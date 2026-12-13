@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6k session-list batch: the row's reopen wait (web `SessionList.tsx`
+  `restoring` / `session.restoring`) and the Cursor automatic-retry setting's
+  own sentences (web `routes/settings/chat.tsx`: the section's title, the
+  switch's description and the dedicated sentence a failed write says instead
+  of the hub's raw error).
+-->
+<resources>
+    <!-- web `session.restoring` -->
+    <string name="sessions_reopen_restoring">セッションを復元しています…</string>
+    <!-- web `settings.chat.modelErrors` -->
+    <string name="settings_section_model_errors">モデルエラー</string>
+    <!-- web `settings.chat.autoBridgeTransientModelErrors.description` -->
+    <string name="settings_cursor_retry_desc">有効にすると、デフォルト名前空間の Cursor セッションは、回復可能なモデルエラーの後に最後のメッセージを 1 回再送信します。オーナー hub の設定（デフォルトはオフ）。他の名前空間はオフのままです。</string>
+    <!-- web `settings.chat.autoBridgeTransientModelErrors.syncFailed` -->
+    <string name="settings_cursor_retry_sync_failed">すべてのアクティブな Cursor セッションを更新できませんでした。設定は変更されていません。</string>
+</resources>

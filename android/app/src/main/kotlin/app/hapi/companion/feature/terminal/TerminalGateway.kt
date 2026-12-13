@@ -38,9 +38,6 @@ sealed interface TerminalGatewayEvent {
     /** Namespace auth rejected (hub middleware message). */
     data class ConnectError(val message: String) : TerminalGatewayEvent
 
-    /** A connection attempt failed before its transport opened (the client keeps retrying). */
-    data class ConnectFailed(val reason: String) : TerminalGatewayEvent
-
     /** Transport lost after having been open (the client auto-reconnects). */
     data class Disconnected(val reason: String) : TerminalGatewayEvent
 }
@@ -53,8 +50,7 @@ fun interface TerminalEventListener {
 /**
  * VM-facing seam over the terminal socket: connect lifecycle plus the four
  * client→hub emits (`terminal:create/write/resize/close` live behind
- * [createTerminal]/[write]/[resize]; the hub keeps a detached terminal until
- * its idle timeout and rebinds it for a re-create with the same id, so no
+ * [createTerminal]/[write]/[resize]; the hub reaps on disconnect, so no
  * explicit close emit exists — matching the web hook, which never sends
  * `terminal:close`). All sends are fire-and-forget and safe to call while
  * disconnected (they drop, like the web `if (!socket.connected) return`).
@@ -86,27 +82,39 @@ interface TerminalGateway {
  * by the client on every attempt, so an expired JWT self-heals.
  */
 class SocketIoTerminalGateway(
-    baseUrl: String,
+    baseUrlProvider: () -> String,
     private val sessionId: String,
     tokenProvider: suspend () -> String?,
     private val listener: TerminalEventListener,
     scope: CoroutineScope,
     httpClient: OkHttpClient? = null,
-    backoffFirstMs: Long = 1_000,
-    backoffMaxMs: Long = 5_000,
 ) : TerminalGateway, SocketIoListener {
+
+    constructor(
+        baseUrl: String,
+        sessionId: String,
+        tokenProvider: suspend () -> String?,
+        listener: TerminalEventListener,
+        scope: CoroutineScope,
+        httpClient: OkHttpClient? = null,
+    ) : this(
+        baseUrlProvider = { baseUrl },
+        sessionId = sessionId,
+        tokenProvider = tokenProvider,
+        listener = listener,
+        scope = scope,
+        httpClient = httpClient,
+    )
 
     private val json = Json { ignoreUnknownKeys = true }
 
     private val client = SocketIoClient(
-        baseUrl = baseUrl,
+        baseUrlProvider = baseUrlProvider,
         namespace = NAMESPACE,
         tokenProvider = tokenProvider,
         listener = this,
         scope = scope,
-        httpClient = httpClient ?: defaultGatewayClient(),
-        backoffFirstMs = backoffFirstMs,
-        backoffMaxMs = backoffMaxMs,
+        httpClient = httpClient ?: SocketIoClient.sharedHttpClient,
     )
 
     override val isConnected: Boolean
@@ -115,6 +123,13 @@ class SocketIoTerminalGateway(
     override fun connect() = client.connect()
 
     override fun disconnect() = client.disconnect()
+
+    fun setLifecycleForeground(foreground: Boolean) = client.setLifecycleForeground(foreground)
+
+    fun onNetworkChanged(available: Boolean, routeChanged: Boolean = false) =
+        client.onNetworkChanged(available = available, routeChanged = routeChanged)
+
+    fun onEndpointChanged() = client.onEndpointChanged()
 
     override fun createTerminal(terminalId: String, cols: Int, rows: Int) {
         client.emit(
@@ -185,10 +200,6 @@ class SocketIoTerminalGateway(
         }
     }
 
-    override fun onConnectAttemptFailed(reason: String) {
-        listener.onEvent(TerminalGatewayEvent.ConnectFailed(reason))
-    }
-
     override fun onDisconnected(reason: String) {
         listener.onEvent(TerminalGatewayEvent.Disconnected(reason))
     }
@@ -200,10 +211,3 @@ class SocketIoTerminalGateway(
         const val NAMESPACE = "/terminal"
     }
 }
-
-/** Same transport policy as [SocketIoClient]'s default: connect-phase timeout only. */
-private fun defaultGatewayClient(): OkHttpClient =
-    OkHttpClient.Builder()
-        .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-        .pingInterval(0, java.util.concurrent.TimeUnit.MILLISECONDS)
-        .build()

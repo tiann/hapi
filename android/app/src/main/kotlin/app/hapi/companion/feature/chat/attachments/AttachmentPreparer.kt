@@ -146,7 +146,9 @@ class AttachmentPreparer(
 
     /** Policy application over in-memory bytes (shared by every pick source). */
     private fun prepareBytes(filename: String, mimeType: String, original: ByteArray, id: String = "att-${UUID.randomUUID()}"): PrepareResult {
-        return when (AttachmentPolicy.planFor(mimeType, original.size.toLong())) {
+        // A WebP that animates is not the still its mime type promises: it uploads as it is (P6w).
+        val animatedWebp = AttachmentPolicy.isWebpMime(mimeType) && AttachmentPolicy.isAnimatedWebp(original)
+        return when (AttachmentPolicy.planFor(mimeType, original.size.toLong(), animatedWebp)) {
             AttachmentPolicy.Plan.Reject -> PrepareResult.TooLarge(filename, original.size.toLong())
 
             AttachmentPolicy.Plan.KeepOriginal -> PrepareResult.Ready(

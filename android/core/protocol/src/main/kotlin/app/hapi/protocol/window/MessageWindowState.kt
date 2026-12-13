@@ -59,6 +59,60 @@ sealed interface OlderLoadOutcome {
 }
 
 /**
+ * Outcome of one forward page load — the gap between a context window's own
+ * newest row and the live head (`fetchNewerMessages` in the web). [Loaded]
+ * means there is still history left to walk; [CaughtUp] means this page
+ * reached the head, and the window is a tail window again.
+ */
+sealed interface NewerLoadOutcome {
+    data class Loaded(
+        val historyVersion: Long,
+        val addedRenderableCount: Int,
+    ) : NewerLoadOutcome
+
+    data class CaughtUp(
+        val historyVersion: Long,
+        val addedRenderableCount: Int,
+    ) : NewerLoadOutcome
+
+    /** Shares [OlderLoadOutcome]'s stop vocabulary — one page-load slot serves both directions. */
+    data class Stopped(val reason: OlderLoadOutcome.StopReason) : NewerLoadOutcome
+
+    data class Failed(val error: Throwable) : NewerLoadOutcome
+}
+
+/**
+ * Outcome of one bounded context load (`loadMessageContext` in the web,
+ * which there collapses everything into `boolean`). The window's rows are
+ * only ever replaced on [Loaded]; every other variant leaves them untouched.
+ */
+sealed interface MessageContextLoadResult {
+    /**
+     * The context window replaced the server rows. [historyVersion] is the
+     * bumped anchor handle, like [OlderLoadOutcome.Applied]'s — the reader
+     * uses it to anchor the scroll to the target row on the new list.
+     */
+    data class Loaded(val historyVersion: Long) : MessageContextLoadResult
+
+    /** A tail sync or page load still holds the window; retry once it settles. */
+    data object Busy : MessageContextLoadResult
+
+    /**
+     * The hub answered `200 null`, or the target row is missing from the
+     * retained response. The window is flagged `requiresLatestReset` (rows
+     * present); only the missing-target path additionally surfaces the
+     * warning.
+     */
+    data object Unavailable : MessageContextLoadResult
+
+    /** A newer generation invalidated this request before it could apply. */
+    data object Stale : MessageContextLoadResult
+
+    /** The request failed; the rows are kept and the warning is surfaced. */
+    data class Failed(val error: Throwable) : MessageContextLoadResult
+}
+
+/**
  * The full window state. Field-for-field port of the web `InternalState`
  * (public `MessageWindowState` + internal cursor/generation fields), with the
  * two `(at, seq)` half-pairs folded into nullable [MessagePosition]s — the web
@@ -79,6 +133,16 @@ data class MessageWindowState(
     val isSyncingTail: Boolean = false,
     val isLoadingMore: Boolean = false,
     val warning: String? = null,
+    /**
+     * The last tail sync failed (web `loadFailed`). [warning] alone cannot say
+     * it: a retry clears the warning the moment it starts, and the reader
+     * must keep the failure notice while its next attempt is out — the
+     * skeleton is the first page's alone. Set by [MessageWindowLogic.finishTailSync]
+     * from the warning it settles with, and left untouched by
+     * [MessageWindowLogic.beginTailSync], so a sync in flight still knows the
+     * load it is retrying had failed.
+     */
+    val loadFailed: Boolean = false,
     val viewMode: MessageViewMode = MessageViewMode.Tail,
     /** Local presentation policy, never persisted or sent to the hub. */
     val historyRetentionLimit: Int = HISTORY_WINDOW_SIZE,
@@ -92,6 +156,22 @@ data class MessageWindowState(
     val oldestPosition: MessagePosition? = null,
     /** Next `after` request position (web `newestPositionAt/Seq`). */
     val newestPosition: MessagePosition? = null,
+    /**
+     * Newest row actually loaded by a context jump
+     * (`MessageWindowStore.loadMessageContext`). [newestPosition] keeps the
+     * authoritative session head so tail sync stays correct; this is the
+     * forward-paging cursor for the gap between the two. Transient and
+     * run-scoped — never persisted ([PersistedMessageWindow] deliberately
+     * omits it, so a re-hydrated window re-derives it on the next jump).
+     */
+    val contextNewestPosition: MessagePosition? = null,
+    /**
+     * A context window stopped short of the head: newer messages exist
+     * between the loaded window ([contextNewestPosition]) and the live head
+     * ([newestPosition]), so the reader can page forward across the gap
+     * instead of only backward. Transient — never persisted.
+     */
+    val hasMoreNewer: Boolean = false,
     /** Cursors are unusable — the next tail sync must fetch a fresh latest page. */
     val requiresLatestReset: Boolean = false,
     /** Re-activation with persisted state: fetch the current tail first. */

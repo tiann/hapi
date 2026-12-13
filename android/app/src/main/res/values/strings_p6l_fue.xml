@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6l first-sighting batch: the four features web `useFue` introduces with a dot
+  and a one-time explainer — the composer's @-mentions
+  (`richComposer.fue*`), its scratchlist switch (`scratchlist.fue*`), its
+  terminal entry (`terminal.toAgent.fue*`) and the rename dialog's title
+  padlock (`dialog.rename.titleLock.fue*`). The sentences are the web's own; a
+  separate table keeps the four locales in step without touching strings.xml.
+-->
+<resources>
+    <string name="composer_rich_mentions_fue_title">New: @mention another session</string>
+    <string name="composer_rich_mentions_fue_body">Type @ to mention another session. It becomes a chip (tap for sidebar-style details). On send, the message includes that session\'s full ID so the agent can inspect_peer or ping_peer.</string>
+
+    <string name="composer_scratchlist_fue_title">New: Scratchlist</string>
+    <string name="composer_scratchlist_fue_body">Park notes &amp; drafts here without sending. The Send button glows amber while you stash. Tap the icon again to leave.</string>
+
+    <string name="composer_terminal_fue_title">Send terminal to agent</string>
+    <string name="composer_terminal_fue_body">Open the session terminal, then tap To agent to put the full scrollback in your composer — or select text first and the button becomes Selection to agent. Add a note if you want, then Send.</string>
+
+    <string name="sessions_rename_title_lock_fue_title">New: lock this title</string>
+    <string name="sessions_rename_title_lock_fue_body">Lock a title so agent activity can\'t rename it automatically. Tap the padlock again to unlock.</string>
+</resources>

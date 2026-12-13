@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6w restart runs: a run the hub has dropped but remembers the end of arrives
+  as `410 run_expired` with the run in its body, and the page settles on it
+  instead of retrying a question that cannot change (web
+  `settings.machines.restartAll.error.runExpired`). The same table's `404` is a
+  run the hub does not have at all.
+-->
+<resources>
+    <string name="restart_error_run_expired">That run has ended and the hub no longer keeps it; what came of it is all that is left.</string>
+</resources>

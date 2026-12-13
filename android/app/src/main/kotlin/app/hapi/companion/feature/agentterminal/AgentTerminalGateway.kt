@@ -36,9 +36,6 @@ sealed interface AgentTerminalGatewayEvent {
     /** Namespace auth rejected (hub middleware message). */
     data class ConnectError(val message: String) : AgentTerminalGatewayEvent
 
-    /** A connection attempt failed before its transport opened (the client keeps retrying). */
-    data class ConnectFailed(val reason: String) : AgentTerminalGatewayEvent
-
     /** Transport lost after having been open (the client auto-reconnects). */
     data class Disconnected(val reason: String) : AgentTerminalGatewayEvent
 }
@@ -81,17 +78,14 @@ interface AgentTerminalGateway {
 /**
  * Production gateway: [AgentTerminalGateway] over the slice-B
  * [SocketIoClient] on the same `/terminal` namespace the user terminal uses
- * (one JWT middleware, one room family). Every failed connection attempt is
- * reported ([AgentTerminalGatewayEvent.ConnectFailed] before the transport
- * opened, [AgentTerminalGatewayEvent.Disconnected] after a drop), so the
- * panel never sits on "connecting" while the hub is unreachable. Mirrors the web hook's output filter
+ * (one JWT middleware, one room family). Mirrors the web hook's output filter
  * exactly: only `terminalId === "agent"` payloads surface; anything else the
  * room carries (never happens today, defensive) is dropped. The
  * [tokenProvider] is re-invoked by the client on every attempt, so an expired
  * JWT self-heals.
  */
 class SocketIoAgentTerminalGateway(
-    baseUrl: String,
+    baseUrlProvider: () -> String,
     private val sessionId: String,
     tokenProvider: suspend () -> String?,
     private val listener: AgentTerminalEventListener,
@@ -99,13 +93,29 @@ class SocketIoAgentTerminalGateway(
     httpClient: OkHttpClient? = null,
 ) : AgentTerminalGateway, SocketIoListener {
 
+    constructor(
+        baseUrl: String,
+        sessionId: String,
+        tokenProvider: suspend () -> String?,
+        listener: AgentTerminalEventListener,
+        scope: CoroutineScope,
+        httpClient: OkHttpClient? = null,
+    ) : this(
+        baseUrlProvider = { baseUrl },
+        sessionId = sessionId,
+        tokenProvider = tokenProvider,
+        listener = listener,
+        scope = scope,
+        httpClient = httpClient,
+    )
+
     private val client = SocketIoClient(
-        baseUrl = baseUrl,
+        baseUrlProvider = baseUrlProvider,
         namespace = NAMESPACE,
         tokenProvider = tokenProvider,
         listener = this,
         scope = scope,
-        httpClient = httpClient ?: defaultAgentGatewayClient(),
+        httpClient = httpClient ?: SocketIoClient.sharedHttpClient,
     )
 
     override val isConnected: Boolean
@@ -114,6 +124,13 @@ class SocketIoAgentTerminalGateway(
     override fun connect() = client.connect()
 
     override fun disconnect() = client.disconnect()
+
+    fun setLifecycleForeground(foreground: Boolean) = client.setLifecycleForeground(foreground)
+
+    fun onNetworkChanged(available: Boolean, routeChanged: Boolean = false) =
+        client.onNetworkChanged(available = available, routeChanged = routeChanged)
+
+    fun onEndpointChanged() = client.onEndpointChanged()
 
     override fun subscribe() {
         client.emit(
@@ -164,20 +181,11 @@ class SocketIoAgentTerminalGateway(
     override fun onEvent(namespace: String, event: String, args: JsonObject?) {
         if (event != "agent-terminal:output") return
         val payload = args ?: return
-        // Defense-in-depth session isolation: when sessionId is present on the
-        // wire payload (standard on hub live emits and replays), drop any
-        // foreign session's output.
-        val payloadSessionId = payload.stringField("sessionId")
-        if (payloadSessionId != null && payloadSessionId != sessionId) return
         // Web hook filter: terminalId must be the literal 'agent' (the hub's
         // buffer replay reuses the same id, anything else is dropped).
         if (payload.stringField("terminalId") != AGENT_TERMINAL_ID) return
         val data = payload.stringField("data") ?: return
         listener.onEvent(AgentTerminalGatewayEvent.Output(data))
-    }
-
-    override fun onConnectAttemptFailed(reason: String) {
-        listener.onEvent(AgentTerminalGatewayEvent.ConnectFailed(reason))
     }
 
     override fun onDisconnected(reason: String) {
@@ -192,10 +200,3 @@ class SocketIoAgentTerminalGateway(
         const val AGENT_TERMINAL_ID = "agent"
     }
 }
-
-/** Same transport policy as [SocketIoClient]'s default: connect-phase timeout only. */
-private fun defaultAgentGatewayClient(): OkHttpClient =
-    OkHttpClient.Builder()
-        .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-        .pingInterval(0, java.util.concurrent.TimeUnit.MILLISECONDS)
-        .build()

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6q chat batch: what a prompt's failed retry of an unknown delivery says (web
+  `queuedMessages.retryFailed` with `retryMissing` / `retryUnavailable` — its own
+  toast, not the cancel's), and what a picked file the hub would not take says
+  (web `attachment.uploadFailed`; the chip keeps the file and offers its retry).
+  Sentences the web client writes carry its key in a comment; a file of its own so
+  the four tables stay in step here without touching strings.xml.
+-->
+<resources>
+    <!-- queuedMessages.retryFailed -->
+    <string name="chat_notice_retry_failed">Retry failed</string>
+    <!-- queuedMessages.retryMissing -->
+    <string name="chat_notice_retry_missing">The message is no longer available</string>
+    <!-- queuedMessages.retryUnavailable -->
+    <string name="chat_notice_retry_unavailable">The agent is still resolving this delivery</string>
+    <!-- attachment.uploadFailed -->
+    <string name="chat_attachment_upload_failed">Upload failed</string>
+    <string name="chat_attachment_upload_failed_hint">The file stayed on your device — tap the chip to try again.</string>
+</resources>

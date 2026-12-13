@@ -94,13 +94,14 @@ class PairingViewModelTest {
     private val credentialStore = InMemoryCredentialStore()
     private val registry = HubRegistry(InMemoryHubRegistryStorage())
 
-    private fun viewModel() = PairingViewModel(
+    private fun viewModel(onRepaired: (String) -> Unit = {}) = PairingViewModel(
         clientFactory = PairingClientFactory { hubUrl ->
             requestedUrls += hubUrl
             client
         },
         credentialStore = credentialStore,
         registry = registry,
+        onRepaired = onRepaired,
         ioDispatcher = dispatcher,
         nowMs = { 1_234L },
     )
@@ -138,6 +139,18 @@ class PairingViewModelTest {
 
         assertEquals(listOf(HUB), registry.state.value.hubs)
         assertEquals(HUB, registry.activeHubUrl)
+    }
+
+    @Test
+    fun `a successful re-pair asks the app graph to rebuild the same hub`() = runVmTest {
+        val repaired = mutableListOf<String>()
+        val vm = viewModel(onRepaired = { repaired += it })
+
+        vm.pair(HUB, "tok")
+        advanceUntilIdle()
+
+        assertEquals(PairingUiState.Success(HUB), vm.state.value)
+        assertEquals(listOf(HUB), repaired)
     }
 
     @Test
@@ -482,43 +495,6 @@ class PairingViewModelTest {
             assertEquals(PairingUiState.Success(HUB), state)
             // Coroutine debugging renames the thread while a coroutine runs on it (" @coroutine#9").
             assertEquals(listOf("pairing-io", "pairing-io"), client.callThreads.map { it.substringBefore(" @") })
-        } finally {
-            Dispatchers.resetMain()
-            io.close()
-            main.close()
-        }
-    }
-
-    @Test
-    fun `passkey sign-in keeps the ceremony on the calling thread and reads its responses off it`() {
-        // The system sheet belongs to the hosting Activity, so the ceremony stays where the model
-        // was called from; the two Hub calls around it go where their bodies are read.
-        val io = Executors.newSingleThreadExecutor { Thread(it, "passkey-io") }.asCoroutineDispatcher()
-        val main = Executors.newSingleThreadExecutor { Thread(it, "passkey-main") }.asCoroutineDispatcher()
-        try {
-            Dispatchers.setMain(main)
-            val ceremonyThreads = ConcurrentLinkedQueue<String>()
-            val platform = FakePasskeyPlatform().apply {
-                getResult = {
-                    ceremonyThreads += Thread.currentThread().name
-                    passkeyAssertion(passkeyUserHandle(HUB))
-                }
-            }
-            val vm = PairingViewModel(
-                clientFactory = PairingClientFactory { client },
-                credentialStore = credentialStore,
-                registry = registry,
-                ioDispatcher = io,
-                nowMs = { 1_234L },
-            )
-            vm.signInWithPasskey(null, platform)
-
-            val state = runBlocking { withTimeout(10_000) { vm.state.first { it !is PairingUiState.Validating && it != PairingUiState.Idle } } }
-
-            assertEquals(PairingUiState.Success(HUB), state)
-            assertEquals(listOf("passkey-main"), ceremonyThreads.map { it.substringBefore(" @") })
-            // The probe, then the verify.
-            assertEquals(listOf("passkey-io", "passkey-io"), client.callThreads.map { it.substringBefore(" @") })
         } finally {
             Dispatchers.resetMain()
             io.close()

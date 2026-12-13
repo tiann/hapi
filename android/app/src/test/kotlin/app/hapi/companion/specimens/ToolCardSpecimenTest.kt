@@ -8,6 +8,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.feature.chat.ChatInteractions
 import app.hapi.companion.feature.chat.LocalChatInteractions
+import app.hapi.companion.feature.chat.PermissionAction
 import app.hapi.companion.feature.chat.PermissionRowOverride
 import app.hapi.companion.feature.chat.blocks.ToolCallBlockView
 import app.hapi.companion.feature.chat.blocks.ToolGroupBlockView
@@ -65,7 +66,7 @@ class ToolCardSpecimenTest {
     private fun approvals(theme: SpecimenTheme) {
         compose.setContent {
             Specimen(theme) {
-                Interactions(mapOf("p2" to PermissionRowOverride.Resolving)) {
+                Interactions(mapOf("p2" to PermissionRowOverride.Resolving(PermissionAction.Allow))) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         ToolCallBlockView(pending("p1", "Bash", mapOf("command" to "rm -rf android/app/build && ./gradlew assembleDebug")), basePath = "/repo")
                         ToolCallBlockView(pending("p2", "Edit", mapOf("file_path" to "/repo/web/src/App.tsx")), basePath = "/repo")

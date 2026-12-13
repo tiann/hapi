@@ -7,13 +7,25 @@ import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+
+/**
+ * First-paint preview truncation metadata (`R3-12`) returned when messages are
+ * fetched with `previewMode=1`. Absent / null on full messages and older hubs.
+ */
+@Serializable
+data class TruncatedContentMeta(
+    val originalBytes: Long,
+    val fields: List<String>,
+)
 
 /**
  * One stored chat message as returned by `GET /api/sessions/:id/messages` and
@@ -40,7 +52,20 @@ data class DecryptedMessage(
     val invokedAt: OptionalField<Long?> = OptionalField.Absent,
     val scheduledAt: Long? = null,
     val deliveryState: String? = null,
+    /**
+     * A live dispatch is still unconfirmed, but is not an invitation to
+     * resend (wire `deliveryPending: z.literal(true).optional()`,
+     * `shared/src/schemas.ts`). The hub persists `delivery_state =
+     * 'dispatching'` and serves the flag on those rows (`hub/src/store/
+     * messages.ts`); null on ordinary rows and older hubs. Never `false` on
+     * the wire — decoded only when literally true, written only when true.
+     */
+    val deliveryPending: Boolean? = null,
     val contentRevision: Long? = null,
+    /** Server-computed content fingerprint when requested with `withRowHashes=1`. */
+    val rowHash: String? = null,
+    /** Present when the hub truncated collapsible content under `previewMode=1` (`R3-12`). */
+    val truncatedContent: TruncatedContentMeta? = null,
 ) {
     /** `invokedAt` collapsed to a plain value (both absent and `null` → null). */
     val invokedAtOrNull: Long? get() = invokedAt.valueOrNull()
@@ -74,7 +99,19 @@ internal object DecryptedMessageSerializer : KSerializer<DecryptedMessage> {
             },
             scheduledAt = obj["scheduledAt"].longOrNull,
             deliveryState = obj["deliveryState"].stringOrNull,
+            deliveryPending = if (obj["deliveryPending"].boolOrNull == true) true else null,
+            rowHash = obj["rowHash"].stringOrNull,
+            truncatedContent = parseTruncatedContent(obj["truncatedContent"]),
         )
+    }
+
+    private fun parseTruncatedContent(element: JsonElement?): TruncatedContentMeta? {
+        val obj = element as? JsonObject ?: return null
+        val originalBytes = obj["originalBytes"].longOrNull ?: return null
+        if (originalBytes < 0L) return null
+        val fieldsArray = obj["fields"] as? JsonArray ?: return null
+        val fields = fieldsArray.mapNotNull { it.stringOrNull }
+        return TruncatedContentMeta(originalBytes = originalBytes, fields = fields)
     }
 
     override fun serialize(encoder: Encoder, value: DecryptedMessage) {
@@ -92,6 +129,22 @@ internal object DecryptedMessageSerializer : KSerializer<DecryptedMessage> {
             }
             value.scheduledAt?.let { put("scheduledAt", JsonPrimitive(it)) }
             value.deliveryState?.let { put("deliveryState", JsonPrimitive(it)) }
+            if (value.deliveryPending == true) put("deliveryPending", JsonPrimitive(true))
+            value.rowHash?.let { put("rowHash", JsonPrimitive(it)) }
+            value.truncatedContent?.let { meta ->
+                put(
+                    "truncatedContent",
+                    buildJsonObject {
+                        put("originalBytes", JsonPrimitive(meta.originalBytes))
+                        put(
+                            "fields",
+                            buildJsonArray {
+                                meta.fields.forEach { add(JsonPrimitive(it)) }
+                            },
+                        )
+                    },
+                )
+            }
         })
     }
 }
@@ -108,4 +161,11 @@ data class AttachmentMetadata(
     val size: Long,
     val path: String,
     val previewUrl: String? = null,
+    /**
+     * The hub holds a preview whose inline base64 it left off this message
+     * page (`stripLargeInlineImagePreviews`) — a stored row read back for a
+     * retry carries the mark and no [previewUrl]. Never encoded when false
+     * (`HapiJson` skips defaults).
+     */
+    val hasPreview: Boolean = false,
 )

@@ -28,6 +28,9 @@ interface SyncTargets {
      */
     fun onMessageEvent(scope: SseSubscriptionKey, event: SyncEvent)
 
+    /** Replayable frames retain the hub's id even when routed from either pipe. */
+    fun onMessageEvent(scope: SseSubscriptionKey, event: SyncEvent, eventId: String?) = onMessageEvent(scope, event)
+
     /** `toast` — visibility-targeted in-app banner; never replayed, no id. */
     fun onToast(event: SyncEvent.Toast)
 
@@ -51,9 +54,24 @@ interface SyncTargets {
      * (`machine-agy-models-updated`; web cancels + invalidates its
      * `machine-agy-models` query in `applyAgyCatalogAnnouncement`). Clients
      * refetch `GET /api/machines/:id/agy-models` — the create form refetches
-     * on open/machine switch, so the default is a no-op.
+     * on open/machine switch, so the default is a no-op. Only a picker that is
+     * open for [machineId] asks again (`AgyCatalogAnnouncements`).
      */
     fun onAgyModelsUpdated(machineId: String) {}
+
+    /**
+     * `session-tasks-changed`: the session's repeat and queue tasks changed.
+     * The event names the session only — clients read
+     * `GET /api/sessions/:id/tasks` again (web `useSSE.ts`). Default no-op, as
+     * above: only a store that holds tasks does something.
+     */
+    fun onSessionTasksChanged(scope: SseSubscriptionKey, event: SyncEvent.SessionTasksChanged, eventId: String? = null) {}
+
+    /** `bots-changed`: bot list or counts changed (`GET /api/bots`). */
+    fun onBotsChanged(scope: SseSubscriptionKey, event: SyncEvent.BotsChanged) {}
+
+    /** `bot-items-changed`: bot ledger changed (`GET /api/bots/:botId/items`). */
+    fun onBotItemsChanged(scope: SseSubscriptionKey, event: SyncEvent.BotItemsChanged) {}
 }
 
 /**
@@ -74,11 +92,11 @@ class SyncEventRouter(private val targets: SyncTargets) {
                     targets.requestFullResync(scope)
                 }
             }
-            is EngineEvent.Sync -> routeSync(scope, event.event)
+            is EngineEvent.Sync -> routeSync(scope, event.event, event.eventId)
         }
     }
 
-    private fun routeSync(scope: SseSubscriptionKey, event: SyncEvent) {
+    private fun routeSync(scope: SseSubscriptionKey, event: SyncEvent, eventId: String?) {
         when (event) {
             is SyncEvent.SessionAdded,
             is SyncEvent.SessionUpdated,
@@ -93,11 +111,20 @@ class SyncEventRouter(private val targets: SyncTargets) {
             is SyncEvent.MessageCancelled,
             is SyncEvent.ScheduledMatured,
             is SyncEvent.MessagesInvalidated,
-            -> targets.onMessageEvent(scope, event)
+            is SyncEvent.StreamDelta,
+            is SyncEvent.StreamBaseline,
+            is SyncEvent.StreamEnd,
+            -> targets.onMessageEvent(scope, event, eventId)
 
             is SyncEvent.MachineUpdated -> targets.onMachineEvent(scope, event)
 
             is SyncEvent.AgyModelsUpdated -> targets.onAgyModelsUpdated(event.machineId)
+
+            is SyncEvent.SessionTasksChanged -> targets.onSessionTasksChanged(scope, event, eventId)
+
+            is SyncEvent.BotsChanged -> targets.onBotsChanged(scope, event)
+
+            is SyncEvent.BotItemsChanged -> targets.onBotItemsChanged(scope, event)
 
             is SyncEvent.Toast -> targets.onToast(event)
 

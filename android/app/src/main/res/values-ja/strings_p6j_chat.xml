@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6j chat parity batch: the message list's attachment size line
+  (`formatAttachmentSize`, web `MessageAttachments.tsx`), the details popup's
+  sentences (web `MessageMetadata.tsx`: tokens per second and the per-agent
+  round breakdown), and the branch-source banner above the thread (web
+  `SessionChat.tsx`). The web writes these labels in English only; the app
+  says them in its four languages, so they live in a table of their own
+  instead of `strings.xml`.
+-->
+<resources>
+    <!-- web `branch.source` — the banner's link text -->
+    <string name="chat_branch_source">この会話（表示テキスト）から分岐</string>
+    <!-- the link's accessibility label -->
+    <string name="chat_branch_source_open">元のセッションを開く</string>
+    <!-- `metadata.conversationBranch.sourceSessionId` -->
+    <string name="chat_branch_source_session">元のセッション %1$s</string>
+    <!-- `messageLocalId` / `messageId` — the row the branch was taken at -->
+    <string name="chat_branch_source_message">分岐点 %1$s</string>
+    <!-- `metadata.conversationBranch.messageCount` -->
+    <string name="chat_branch_source_count">参照エントリ %1$s 件を引き継ぎました</string>
+    <!-- web `branch.filesNotice` -->
+    <string name="chat_branch_files_notice">ファイルはロールバックされません。worktree は現在の HEAD から作成され、未コミットの変更はコピーされません。</string>
+    <!-- web `branch.uncertain` — a launch that has not settled -->
+    <string name="chat_branch_uncertain">起動結果は不明です。別のブランチを作成する前に、このセッションとキュー内の指示を確認してください。</string>
+
+    <!-- tokens per second of the generation phase (web `formatTokensPerSecond`) -->
+    <string name="chat_metadata_tokens_per_second">%1$s tok/s</string>
+    <!-- the round's timing line: duration · turns · tok/s (web `Round: …`) -->
+    <string name="chat_metadata_round">ラウンド：%1$s</string>
+    <string name="chat_metadata_duration">所要時間：%1$s</string>
+    <string name="chat_metadata_model">モデル：%1$s</string>
+    <string name="chat_metadata_models">モデル：%1$s</string>
+    <string name="chat_metadata_model_tier_suffix">"（%1$s）"</string>
+    <string name="chat_metadata_tier">ティア：%1$s</string>
+    <string name="chat_metadata_message_tokens">トークン：%1$s 合計（入力 %2$s / 出力 %3$s）</string>
+    <string name="chat_metadata_turn">%1$s ターン</string>
+    <string name="chat_metadata_turns">%1$s ターン</string>
+    <string name="chat_metadata_round_tokens">トークン：%1$s（入力 %2$s · 出力 %3$s）</string>
+    <string name="chat_metadata_cached_input">キャッシュ入力：%1$s%%</string>
+    <string name="chat_metadata_cost">コスト：%1$s</string>
+    <string name="chat_metadata_agy_tokens">トークン：%1$s</string>
+    <string name="chat_metadata_agy_tokens_breakdown">トークン：%1$s（%2$s）</string>
+    <string name="chat_metadata_agy_input">入力 %1$s</string>
+    <string name="chat_metadata_agy_output">出力 %1$s</string>
+    <string name="chat_metadata_agy_thinking">思考 %1$s</string>
+</resources>

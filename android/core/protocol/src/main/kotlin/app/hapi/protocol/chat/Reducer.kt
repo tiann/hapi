@@ -125,17 +125,37 @@ fun reduceChatBlocks(
     // Synthesize a tool card only for a *pending* permission that has no tool
     // call/result in the transcript — and never one older than the oldest
     // message in the current window (it would mis-sort against newer messages).
+    // Native DSH questions have no deadline: keep them answerable even when
+    // their tool_use is older than the window or was dropped by sidechain
+    // tracing (web reducer.ts — the age cutoff does not apply, and the
+    // rendered-tree walk replaces the raw id check so a permission whose
+    // tool_use id is in the window but was never rendered still synthesizes).
     val oldestMessageTime: Long? = normalized.minOfOrNull { it.createdAt }
+    var renderedToolIds: Set<String>? = null
 
     for ((id, entry) in permissionsById) {
         if (entry.permission.status != "pending") continue
-        if (toolIdsInMessages.contains(id)) continue
         if (rootResult.toolBlocksById.containsKey(id)) continue
 
         val createdAt = entry.permission.createdAt ?: now()
 
-        if (oldestMessageTime != null && createdAt < oldestMessageTime) {
-            continue
+        if (isDshNativeQuestion(entry.input)) {
+            val renderedIds = renderedToolIds ?: buildSet {
+                fun collect(blocks: List<ChatBlock>) {
+                    for (block in blocks) {
+                        if (block !is ToolCallBlock) continue
+                        add(block.id)
+                        collect(block.children)
+                    }
+                }
+                collect(rootResult.blocks)
+            }.also { renderedToolIds = it }
+            if (id in renderedIds) continue
+        } else {
+            if (toolIdsInMessages.contains(id)) continue
+            if (oldestMessageTime != null && createdAt < oldestMessageTime) {
+                continue
+            }
         }
 
         ensureToolBlock(

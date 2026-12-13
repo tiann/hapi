@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6r, чат: что карточка субагента говорит о своих вызовах (web
+  `renderTaskSummary`: "(+N more)", строка "Trace" из `trace.tsx` и её слово
+  `callsSuffix`), и строка, которую страница подробностей показывает, пока
+  дочитывается обрезанное сообщение (web `misc.loading`, `loadingFullContent`).
+-->
+<resources>
+    <!-- web `renderTaskSummary`: "(+{remaining} more)" -->
+    <string name="chat_task_more_tools">(ещё %1$d)</string>
+    <!-- misc.loading -->
+    <string name="chat_tool_loading_full_text">Загрузка…</string>
+    <!-- tool.trace -->
+    <string name="chat_tool_trace">Трассировка</string>
+    <!-- tool.trace.callsSuffix -->
+    <string name="chat_tool_trace_calls">вызовов</string>
+</resources>

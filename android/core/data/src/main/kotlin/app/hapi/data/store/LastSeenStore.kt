@@ -16,7 +16,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,14 +36,16 @@ data class LastSeenState(
     val lastSeen: Map<String, Long> = emptyMap(),
     val server: Map<String, SessionReadState> = emptyMap(),
     val pending: Map<String, PendingRead> = emptyMap(),
+    /** Scope keys whose unread baseline was already seeded (once-per-hub). */
+    val baselines: Set<String> = emptySet(),
 )
 
 /**
  * Per-hub read-state store with:
- * - **5 s throttle on `PUT /read-state`**: the first `read` update for a
- *   session fires immediately; subsequent `read` bumps within [readThrottleMs]
- *   coalesce in [LastSeenState.pending] and fire at most once every
- *   [readThrottleMs]. Leaving a chat ([flush]) or backgrounding
+ * - **5 s throttle on `PUT /read-state`** (web #11): the first `read` update
+ *   for a session fires immediately; subsequent `read` bumps within
+ *   [readThrottleMs] coalesce in [LastSeenState.pending] and fire at most once
+ *   every [readThrottleMs]. Leaving a chat ([flush]) or backgrounding
  *   ([setForeground]`(false)`) immediately flushes coalesced reads.
  * - **Debounced local snapshot persistence**: rapid streaming `markSeen` /
  *   acknowledgement updates coalesce into at most one atomic `fd.sync()` write
@@ -61,11 +62,10 @@ class LastSeenStore(
     @Volatile private var namespace: String? = namespace
     private val mutex = Mutex()
     private val syncLock = Any()
-    private val writeLock = Any()
     @Volatile private var send: (suspend (String, SessionReadStateRequest) -> SessionReadState)? = null
     private var syncJob: Job? = null
     private var persistJob: Job? = null
-    @Volatile private var dirty = false
+    private var dirty = false
     private val throttledSessions = HashSet<String>()
     private val throttleJobs = HashMap<String, Job>()
     private var backgroundFlushRequested = false
@@ -174,18 +174,10 @@ class LastSeenStore(
 
     /** Flushes any debounced in-memory changes to disk durably and waits for completion. */
     suspend fun flushPersistence() {
-        val callerJob = currentCoroutineContext()[Job]
-        val toCancel = synchronized(syncLock) {
-            val existing = persistJob
-            if (existing === callerJob) {
-                persistJob = null
-                null
-            } else {
-                persistJob = null
-                existing
-            }
+        synchronized(syncLock) {
+            persistJob?.cancel()
+            persistJob = null
         }
-        toCancel?.cancel()
         mutex.withLock {
             if (!dirty) return
             val target = file(namespace)
@@ -204,7 +196,7 @@ class LastSeenStore(
         }
     }
 
-    private fun writeAtomic(target: File, snapshot: LastSeenState) = synchronized(writeLock) {
+    private fun writeAtomic(target: File, snapshot: LastSeenState) {
         target.parentFile?.mkdirs()
         val temporary = File(target.parentFile, target.name + ".tmp")
         FileOutputStream(temporary).use { output ->
@@ -228,7 +220,7 @@ class LastSeenStore(
     private suspend fun commit(identity: String? = namespace, transform: (LastSeenState) -> LastSeenState) {
         var shouldScheduleDebounce = false
         mutex.withLock {
-            if (closed || namespace != identity) return
+            if (namespace != identity) return
             val next = transform(_state.value)
             if (next == _state.value) return
             val target = file(namespace)
@@ -254,13 +246,21 @@ class LastSeenStore(
         }
     }
 
-    suspend fun markSeen(sessionId: String, revision: Long, serverState: SessionReadState? = null) {
+    suspend fun markSeen(
+        sessionId: String,
+        revision: Long,
+        serverState: SessionReadState? = null,
+        preservePendingUnread: Boolean = false,
+    ) {
         if (closed || namespace == null || sessionId.isEmpty() || revision < 0) return
         commit { current ->
             val server = SessionReadState.merge(current.server[sessionId], serverState) ?: SessionReadState()
             val seen = maxOf(current.lastSeen[sessionId] ?: 0, server.readRevision)
             val pending = current.pending[sessionId]
-            val manualUnread = server.manualUnread && pending?.request?.expectedVersion != server.version
+            // A layout receipt can be running when the user taps Mark unread.
+            // It must not throw away that explicit operation before it reaches the hub.
+            if (preservePendingUnread && pending?.request?.type == "unread") return@commit current
+            val manualUnread = effectiveManualUnread(server, pending)
             if (seen >= revision && !manualUnread) return@commit current
             val request = SessionReadStateRequest(type = "read", readRevision = maxOf(seen, revision), expectedVersion = serverState?.version ?: server.version)
             current.copy(
@@ -270,6 +270,43 @@ class LastSeenStore(
             )
         }
         sync()
+    }
+
+    /**
+     * Stack semantic (once per scope key): seed every watermark at its
+     * session's current head so a fresh install doesn't light up every row's
+     * unread dot. Idempotent — repeated calls are no-ops.
+     */
+    suspend fun initializeBaseline(scopeKey: String, sessions: Iterable<SessionSummary>) {
+        commit {
+            if (scopeKey in it.baselines) return@commit it
+            val seeded = it.lastSeen.toMutableMap()
+            for (session in sessions) {
+                seeded.getOrPut(session.id) { session.contentRevision ?: 0L }
+            }
+            it.copy(lastSeen = seeded, baselines = it.baselines + scopeKey)
+        }
+    }
+
+    suspend fun markUnread(sessionId: String, serverState: SessionReadState? = null) {
+        if (closed || namespace == null || sessionId.isEmpty()) return
+        commit { current ->
+            val server = SessionReadState.merge(current.server[sessionId], serverState) ?: SessionReadState()
+            val request = SessionReadStateRequest(type = "unread", expectedVersion = server.version)
+            current.copy(
+                lastSeen = current.lastSeen + (sessionId to 0L),
+                server = current.server + (sessionId to server),
+                pending = current.pending + (sessionId to PendingRead(UUID.randomUUID().toString(), request)),
+            )
+        }
+        // Manual unread bypasses read throttling so it persists immediately.
+        synchronized(syncLock) { clearThrottleLocked(sessionId) }
+        sync()
+    }
+
+    /** Marks every session read at its current head (mark-all-read action). */
+    suspend fun markAllSeen(sessions: List<SessionSummary>) {
+        for (summary in sessions) markSeen(summary.id, summary.contentRevision ?: 0, summary.readState)
     }
 
     private fun armReadThrottleLocked(sessionId: String) {
@@ -326,10 +363,21 @@ class LastSeenStore(
                 try {
                     val response = sender(id, pending.request)
                     commit(identity) { current ->
-                        current.copy(
-                            server = current.server + (id to (SessionReadState.merge(current.server[id], response) ?: response)),
-                            pending = if (current.pending[id]?.id == pending.id) current.pending - id else current.pending,
-                        )
+                        val server = SessionReadState.merge(current.server[id], response) ?: response
+                        val newer = current.pending[id]?.takeUnless { it.id == pending.id }
+                        val nextPending = when {
+                            newer == null -> current.pending - id
+                            // Rebase only over our own successful preceding write. A
+                            // version newer than this receipt (e.g. another device's
+                            // manual unread) must still win the normal Hub conflict.
+                            newer.request.expectedVersion == pending.request.expectedVersion &&
+                                response.version == pending.request.expectedVersion + 1 &&
+                                response.version == server.version &&
+                                response.manualUnread == (pending.request.type == "unread") ->
+                                    current.pending + (id to newer.copy(request = newer.request.copy(expectedVersion = response.version)))
+                            else -> current.pending
+                        }
+                        current.copy(server = current.server + (id to server), pending = nextPending)
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -373,17 +421,25 @@ class LastSeenStore(
     }
 
     companion object {
-        /** Minimum interval between `PUT /read-state` requests per session. */
+        /** Minimum interval between `PUT /read-state` requests per session (web #11). */
         const val DEFAULT_READ_THROTTLE_MS: Long = 5_000L
 
         /** Debounce window for local atomic snapshot writes (`fd.sync()`). */
         const val DEFAULT_PERSIST_DEBOUNCE_MS: Long = 500L
 
+        private fun effectiveManualUnread(server: SessionReadState, pending: PendingRead?): Boolean =
+            if (pending?.request?.expectedVersion == server.version) pending.request.type == "unread"
+            else server.manualUnread
+
+        fun isManuallyUnread(summary: SessionSummary, state: LastSeenState): Boolean {
+            val server = SessionReadState.merge(state.server[summary.id], summary.readState) ?: SessionReadState()
+            return effectiveManualUnread(server, state.pending[summary.id])
+        }
+
         fun isUnread(summary: SessionSummary, state: LastSeenState): Boolean {
             val server = SessionReadState.merge(state.server[summary.id], summary.readState) ?: SessionReadState()
-            val pending = state.pending[summary.id]
-            val manual = server.manualUnread && pending?.request?.expectedVersion != server.version
-            return manual || (summary.contentRevision ?: 0) > maxOf(server.readRevision, state.lastSeen[summary.id] ?: 0)
+            return effectiveManualUnread(server, state.pending[summary.id]) ||
+                (summary.contentRevision ?: 0) > maxOf(server.readRevision, state.lastSeen[summary.id] ?: 0)
         }
     }
 }

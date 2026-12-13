@@ -20,6 +20,11 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class NewSessionPrefsData(
     val lastMachineId: String? = null,
+    /**
+     * The agent picked last (web `hapi:newSession:agent`, saved on every pick): the form opens on it, and while
+     * it is there the hub's default agent is not applied (2026-12-04, batch 44).
+     */
+    val lastAgent: String? = null,
     /** Machine id → most-recent-first spawn directories (cap [NewSessionLogic.MAX_RECENT_PATHS]). */
     val recentPaths: Map<String, List<String>> = emptyMap(),
     /**
@@ -35,17 +40,22 @@ data class NewSessionPrefsData(
  * Remembered launch defaults for one `(machineId, agentFlavor)` pair — the
  * DataStore port of web `PreferredLaunchSettings`
  * (`web/src/components/NewSession/preferences.ts`). Field defaults mirror the
- * [NewSessionForm] sentinels; `cursorSelectedBase` is deliberately absent
- * (no Android picker — web-only field).
+ * [NewSessionForm] sentinels; `cursorSelectedBase` rides the dual picker's
+ * base row and `serviceTier` is remembered only while codex's fast tier was
+ * visible at create time (both per the web save/load rules).
  */
 @Serializable
 data class PreferredLaunchSettings(
     /** `'auto'` = no explicit model. */
     val model: String = "auto",
+    /** Cursor only: the dual picker's base row (web `cursorSelectedBase`); wire lives in [NewSessionForm.model]. */
+    val cursorSelectedBase: String = "auto",
     /** Claude launch effort; `'auto'` = omit. */
     val effort: String = "auto",
     /** Codex-family reasoning effort; `'default'` = omit. */
     val modelReasoningEffort: String = "default",
+    /** Codex only (`'fast' | 'standard'`); saved while the fast tier was visible, dropped for other flavors. */
+    val serviceTier: String? = null,
     /**
      * Only written for shared-permission-mode flavors
      * ([NewSessionLogic.usesSharedPermissionModeState]); null otherwise.

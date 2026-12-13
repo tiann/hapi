@@ -1,5 +1,6 @@
 package app.hapi.protocol.chat
 
+import app.hapi.protocol.wire.boolOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
@@ -89,6 +90,14 @@ sealed class AgentEvent {
         /** `"codex"` when synthesized from a native turn-duration record. */
         val provider: String? get() = asString(raw["provider"])
         val turnId: String? get() = asString(raw["turnId"])
+
+        /**
+         * The generation phase's window and output tokens, when the record
+         * carries the pair — what a footer reads `tok/s` from (web
+         * `reducerTimeline.ts` keeps them off a summary without it).
+         */
+        val generationMs: Double? get() = asNumber(raw["generationMs"])
+        val generationOutputTokens: Double? get() = asNumber(raw["generationOutputTokens"])
     }
 
     class TurnSummary(override val raw: JsonObject) : AgentEvent() {
@@ -299,6 +308,14 @@ data class ChatAttachment(
     val size: Double,
     val path: String,
     val previewUrl: String? = null,
+    /**
+     * The hub has an inline preview for this attachment that the message page
+     * left out (its base64 was too large to ride along — web
+     * `stripLargeInlineImagePreviews`): [previewUrl] is then null and the
+     * bytes are fetched lazily from
+     * `GET /api/sessions/:id/messages/:messageId/attachments/:id/preview`.
+     */
+    val hasPreview: Boolean = false,
 )
 
 /** `NormalizedMessage` — one wire message after decode, before reduction. */
@@ -329,6 +346,8 @@ sealed class NormalizedMessage {
         override val invokedAt: Long? = null,
         override val model: String? = null,
         override val agentTimestamp: Long? = null,
+        /** Live-only `↳ Steered` marker (user rows only, web `normalize.ts`). */
+        val steered: Boolean = false,
     ) : NormalizedMessage()
 
     data class Agent(
@@ -384,6 +403,8 @@ data class ToolPermission(
     val decision: String? = null,
     /** Verbatim wire answers (flat or nested format). */
     val answers: JsonElement? = null,
+    /** Agent-offered permission options when the agent state entry carries them (ACP bridge). */
+    val options: List<app.hapi.protocol.wire.AgentStatePermissionOption>? = null,
     val date: Double? = null,
     val createdAt: Long? = null,
     val completedAt: Long? = null,
@@ -398,6 +419,7 @@ data class ToolPermission(
         allowedTools = if ("allowedTools" in seed.presence) seed.allowedTools else allowedTools,
         decision = if ("decision" in seed.presence) seed.decision else decision,
         answers = if ("answers" in seed.presence) seed.answers else answers,
+        options = if ("options" in seed.presence) seed.options else options,
         date = if ("date" in seed.presence) seed.date else date,
         createdAt = if ("createdAt" in seed.presence) seed.createdAt else createdAt,
         completedAt = if ("completedAt" in seed.presence) seed.completedAt else completedAt,
@@ -444,6 +466,20 @@ data class ChatToolCall(
     val createdAt: Long,
     val startedAt: Double? = null,
     val completedAt: Double? = null,
+    /**
+     * Native command duration (web `executionDurationMs`): a Codex
+     * `exec_command_end` reports how long the command itself ran, independent
+     * of when its result reached the hub. It wins over every clock-derived
+     * span (`toolDurationMs`).
+     */
+    val executionDurationMs: Double? = null,
+    /**
+     * Web `startUnavailable`: a result-only command never showed an invocation
+     * timestamp, so subtracting its creation time from its end would be a
+     * made-up span — the card shows nothing rather than that
+     * (`toolDurationMs`).
+     */
+    val startUnavailable: Boolean = false,
     val execStartedAt: Double? = null,
     val execCompletedAt: Double? = null,
     val description: String?,
@@ -473,6 +509,8 @@ class UserTextBlock(
     var status: String?,
     var originalText: String?,
     override var meta: JsonElement?,
+    /** Live-only `↳ Steered` badge flag (web user block `custom.steered`). */
+    var steered: Boolean = false,
 ) : ChatBlock() {
     override val kind: String get() = "user-text"
 }
@@ -480,10 +518,47 @@ class UserTextBlock(
 /**
  * What the user typed when the hub translated the prompt (`meta.translatedFrom`,
  * string only — web `toThreadMessageLike`); [UserTextBlock.text] is then the
- * English actually sent to the agent. Null when no translation happened.
+ * English actually sent to the agent. Null when there is no readable source variant.
  */
 val UserTextBlock.translatedFrom: String?
-    get() = asString(asObject(meta)?.get("translatedFrom"))
+    get() = asString(asObject(meta)?.get("translatedFrom"))?.takeIf { it.isNotBlank() }
+
+/**
+ * The hub could not translate the prompt (`meta.translationFailed === true`,
+ * web `assistant-runtime.ts` → `HappyChatMessageMetadata.translationFailed`):
+ * the row shows "translation failed" and the original text it actually sent.
+ * A failed translation is not a failed send — no retry that would resend it.
+ */
+val UserTextBlock.translationFailed: Boolean
+    get() = asObject(meta)?.get("translationFailed").boolOrNull == true
+
+/**
+ * Which of the three translation markers a user row carries (web
+ * `UserMessage.tsx`): translated (with what the user typed), failed, or —
+ * while a send is out with translation on and the text is not a `/`
+ * command — pending. None of them otherwise.
+ */
+enum class UserTextTranslationState { TRANSLATED, FAILED, PENDING, NONE }
+
+/**
+ * The translation state of a user row as the thread words it (web
+ * `UserMessage.tsx` `isTranslated` / `translationFailed` / pending branch).
+ * `translationEnabled` is the session's effective input-translation state;
+ * a row still on this device (`status == "sending"`) is the one that can be
+ * pending — the pending bubble is the waiting row, and a stored row never is.
+ */
+fun userTextTranslationState(
+    block: UserTextBlock,
+    translationEnabled: Boolean,
+): UserTextTranslationState {
+    val from = block.translatedFrom
+    if (from != null) return UserTextTranslationState.TRANSLATED
+    if (block.translationFailed) return UserTextTranslationState.FAILED
+    if (block.status == "sending" && translationEnabled && !block.text.trimStart().startsWith("/")) {
+        return UserTextTranslationState.PENDING
+    }
+    return UserTextTranslationState.NONE
+}
 
 class AgentTextBlock(
     override val id: String,

@@ -48,6 +48,24 @@ class InspectionReadersTest {
         assertEquals(2_000, messagePreview("x".repeat(1_000_000)).text.length)
     }
 
+    @Test fun suppliedFirstBoundaryKeepsTextAcrossPagingAndRestore() {
+        val text = "a👩🏽‍💻b\r\ncde\r\nend"
+        val budget = TextBudget(3, 4)
+        val first = readTextPage(text, budget = budget)
+        val second = readTextPage(text, first.end, budget)
+        val restore = StateRestorationTester(compose)
+        restore.setContent {
+            HapiTheme { PagedTextContent(text, budget, firstPageEnd = textPageEnd(text, budget = budget)) }
+        }
+        compose.onNodeWithTag("reader-text").assertTextEquals(first.text)
+        compose.onNodeWithTag("reader-next").performClick()
+        compose.onNodeWithTag("reader-text").assertTextEquals(second.text)
+        restore.emulateSavedInstanceStateRestore()
+        compose.onNodeWithTag("reader-text").assertTextEquals(second.text)
+        compose.onNodeWithTag("reader-previous").performClick()
+        compose.onNodeWithTag("reader-text").assertTextEquals(first.text)
+    }
+
     @Test fun largeFontReaderMountsOnlyTheSelectedPageAndRestoresIt() {
         val restore = StateRestorationTester(compose)
         val text = "a".repeat(4_000) + "b".repeat(4_000) + "c".repeat(992_000)
@@ -119,6 +137,7 @@ class InspectionReadersTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val source = mutableStateOf("  👩🏽‍💻\r\nexact clipboard text\t")
+        val grouped = mutableStateOf<ResponseFooter?>(null)
         val launched = AtomicReference<Intent?>()
         val monitor = object : Instrumentation.ActivityMonitor() {
             override fun onStartActivity(intent: Intent?): Instrumentation.ActivityResult? {
@@ -130,11 +149,18 @@ class InspectionReadersTest {
         }
         instrumentation.addMonitor(monitor)
         try {
-            compose.setContent { HapiTheme { FullTextAction(source.value, compact = true) } }
+            compose.setContent {
+                HapiTheme {
+                    val footer = grouped.value
+                    if (footer == null) FullTextAction(source.value, compact = true)
+                    else ResponseActions(footer, onShowDetails = {})
+                }
+            }
             compose.onNodeWithContentDescription(context.getString(R.string.chat_copy_full_content)).performClick()
             compose.runOnIdle {
                 assertEquals(source.value, context.getSystemService(ClipboardManager::class.java).primaryClip!!.getItemAt(0).text.toString())
-                source.value = "exact export 👩🏽‍💻\r\n".repeat(50_000)
+                source.value = "x".repeat(app.hapi.companion.ui.components.TEXT_EXPORT_BUFFER_CHARS - 1) +
+                    "👩🏽‍💻\r\n" + "exact export 👩🏽‍💻\r\n".repeat(50_000)
             }
             compose.onNodeWithContentDescription(context.getString(R.string.chat_export_full_content)).performClick()
             compose.waitUntil(10_000) { launched.get() != null }
@@ -149,6 +175,24 @@ class InspectionReadersTest {
             assertTrue(send.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
             assertFalse(send.hasExtra(Intent.EXTRA_TEXT))
             assertEquals(source.value, context.contentResolver.openInputStream(uri)!!.bufferedReader(Charsets.UTF_8).use { it.readText() })
+
+            compose.runOnIdle {
+                launched.set(null)
+                val blocks = listOf(
+                    AgentTextBlock("first", null, 0, null, text = source.value, meta = null),
+                    AgentTextBlock("last", null, 0, null, text = "second part", meta = null),
+                )
+                grouped.value = buildResponseFooters(blocks, emptyMap()).getValue("last")
+            }
+            compose.onNodeWithContentDescription(context.getString(R.string.chat_export_full_content)).performClick()
+            compose.waitUntil(10_000) { launched.get() != null }
+            @Suppress("DEPRECATION")
+            val groupedSend = launched.get()!!.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
+            @Suppress("DEPRECATION")
+            val groupedUri = groupedSend.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)!!
+            assertFalse(groupedSend.hasExtra(Intent.EXTRA_TEXT))
+            assertEquals(source.value.trim() + "\n\nsecond part",
+                context.contentResolver.openInputStream(groupedUri)!!.bufferedReader(Charsets.UTF_8).use { it.readText() })
         } finally {
             instrumentation.removeMonitor(monitor)
         }

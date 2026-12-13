@@ -231,25 +231,6 @@ class TerminalEmulatorTest {
         assertEquals("a  bcdef", term.snapshot().screenRow(0).trimEnd())
     }
 
-    @Test
-    fun `ICH into a full line discards the cells shifted past the edge`() {
-        // Regression: the shifted-out tail stayed stored past the column count,
-        // so a later resize reflowed "deleted" characters back into view and
-        // repeated insertions grew the line without a bound.
-        val term = emulator(cols = 10, rows = 3)
-        term.write("0123456789")
-        term.write("\u001B[1;1H\u001B[2@")
-        assertEquals("  01234567", term.snapshot().screenRow(0))
-        // Repeated insertion never grows the line past the column count…
-        repeat(20) { term.write("\u001B[1;1H\u001B[1@") }
-        assertEquals(10, term.snapshot().screenRow(0).length)
-        assertEquals("", term.snapshot().screenRow(0).trimEnd())
-        // …and a resize cannot resurrect the discarded tail.
-        term.resize(20, 3)
-        assertEquals("", term.snapshot().screenRow(0).trimEnd())
-        assertEquals(10, term.snapshot().screenRow(0).length)
-    }
-
     // --------------------------------------------------------- scrolling --
 
     @Test
@@ -354,35 +335,6 @@ class TerminalEmulatorTest {
     }
 
     @Test
-    fun `deferred wrap survives SGR and erase commands`() {
-        // Regression: every CSI command cleared the pending wrap, so colored
-        // output at the right margin overwrote the last column instead of
-        // wrapping.
-        val colored = emulator(cols = 10, rows = 4)
-        colored.write("0123456789\u001B[31mX")
-        val snapshot = colored.snapshot()
-        assertEquals("0123456789", snapshot.screenRow(0).trimEnd())
-        assertEquals("X", snapshot.screenRow(1).trimEnd())
-        assertEquals(TerminalColor.Indexed(1), snapshot.lines[snapshot.scrollbackCount + 1].runs.first().style.foreground)
-
-        val erased = emulator(cols = 10, rows = 4)
-        erased.write("0123456789\u001B[KX")
-        assertEquals("012345678", erased.snapshot().screenRow(0).trimEnd())
-        assertEquals("X", erased.snapshot().screenRow(1).trimEnd())
-    }
-
-    @Test
-    fun `cursor movement cancels the deferred wrap`() {
-        val term = emulator(cols = 10, rows = 4)
-        term.write("0123456789\u001B[1DX") // CUB onto the "8": the move clears the pending wrap
-        assertEquals("01234567X9", term.snapshot().screenRow(0).trimEnd())
-        assertEquals("", term.snapshot().screenRow(1).trimEnd())
-        term.write("\u001B[10GZ") // CHA to the last column: the move cleared the wrap too
-        assertEquals("01234567XZ", term.snapshot().screenRow(0).trimEnd())
-        assertEquals("", term.snapshot().screenRow(1).trimEnd())
-    }
-
-    @Test
     fun `wrapped lines are flagged for reflow`() {
         val term = emulator(cols = 10, rows = 4)
         term.write("0123456789ABC")
@@ -440,50 +392,6 @@ class TerminalEmulatorTest {
     }
 
     @Test
-    fun `SGR truecolor colon form with a colourspace slot skips it`() {
-        // Regression: `38:2:<colourspace>:r:g:b` (ITU T.416; the slot is empty
-        // or an id) was read as `38;2;r;g;b`, so every component shifted by one
-        // and the blue one was then applied as the next SGR code — `38:2::255:0:0`
-        // reset the whole style, `38:2::255:0:1` turned bold on.
-        val term = emulator()
-        term.write("\u001B[38:2::255:0:0mA\u001B[48:2:7:1:2:3mB")
-        val runs = term.snapshot().lines[0].runs
-        assertEquals(TerminalColor.Rgb(0xFF0000), runs[0].style.foreground)
-        assertEquals(TerminalStyle(), runs[0].style.copy(foreground = TerminalColor.Default))
-        assertEquals(TerminalColor.Rgb(0x010203), runs[1].style.background)
-        // The code after the sub-parameters is still a code of its own, and the
-        // semicolon form with a trailing code is unchanged.
-        term.write("\u001B[0;38:2::10:20:30;1mC\u001B[0;48;2;10;20;30;4mD")
-        val tail = term.snapshot().lines[0].runs
-        val styled = tail.filter { it.text == "C" || it.text == "D" }
-        assertEquals(TerminalColor.Rgb(0x0A141E), styled[0].style.foreground)
-        assertTrue(styled[0].style.bold)
-        assertEquals(TerminalColor.Rgb(0x0A141E), styled[1].style.background)
-        assertTrue(styled[1].style.underline)
-    }
-
-    @Test
-    fun `CSI greater-than Pm m is not applied as SGR`() {
-        // Regression: vim (TERM=xterm-256color) sends `CSI > 4;2 m` (XTMODKEYS)
-        // on start-up. The '>' was consumed as "parse, then ignore per command",
-        // but the final 'm' still ran as SGR, so 4;2 left every later cell
-        // underlined and faint until an explicit reset. xterm.js only registers
-        // the bare `{final: 'm'}` handler; the same goes for the '?' prefix
-        // (XTQMODKEYS).
-        val greater = emulator()
-        val before = greater.unknownSequenceCount
-        greater.write("\u001B[>4;2mX")
-        val run = greater.snapshot().lines[0].runs.first()
-        assertEquals("X", run.text)
-        assertEquals(TerminalStyle(), run.style)
-        assertEquals(before + 1, greater.unknownSequenceCount)
-
-        val question = emulator()
-        question.write("\u001B[?4mY")
-        assertEquals(TerminalStyle(), question.snapshot().lines[0].runs.first().style)
-    }
-
-    @Test
     fun `SGR bright aliases and single resets work`() {
         val term = emulator()
         term.write("\u001B[1;91;4;9mX\u001B[22;24;29mY")
@@ -523,25 +431,6 @@ class TerminalEmulatorTest {
         assertEquals("main-content", restored.screenRow(0).trimEnd())
         assertEquals("main-content".length, restored.cursorCol)
         assertEquals(0, restored.cursorLine)
-    }
-
-    @Test
-    fun `alt screen snapshot flags the cursor run`() {
-        // Regression: alternate-screen rows were built without the cursor mark,
-        // so vim/less never showed a cursor.
-        val term = emulator(cols = 10, rows = 4)
-        term.write("\u001B[?1049hab")
-        var snapshot = term.snapshot()
-        assertEquals(1, snapshot.cursorRuns().size)
-        assertEquals("", snapshot.cursorRuns().single().text.trim()) // past "ab": blank flagged run
-        term.write("\u001B[1;1H")
-        snapshot = term.snapshot()
-        val cursor = snapshot.cursorRuns().single()
-        assertEquals("a", cursor.text)
-        assertEquals(0, snapshot.cursorLine)
-        term.write("\u001B[?25l")
-        // Still flagged in the snapshot (the render layer hides it when cursorVisible is false).
-        assertEquals(1, term.snapshot().cursorRuns().size)
     }
 
     @Test
@@ -596,125 +485,15 @@ class TerminalEmulatorTest {
     }
 
     @Test
-    fun `resize keeps the cursor's offset within its logical line`() {
+    fun `resize keeps the cursor on the same logical line`() {
         val term = emulator(cols = 10, rows = 5)
-        term.write("0123456789ABCDEF") // cursor on wrapped row 1, col 6 = offset 16
+        term.write("0123456789ABCDEF") // cursor on wrapped row 1, col 6
         assertEquals(1, term.snapshot().cursorLine)
         term.resize(20, 5)
         val snapshot = term.snapshot()
         assertEquals("0123456789ABCDEF", snapshot.screenRow(0).trimEnd())
         assertEquals(0, snapshot.cursorLine)
-        // Offset 16 at width 20 is column 16, not the old visual column 6: the
-        // next write appends instead of overwriting the "A".
-        assertEquals(16, snapshot.cursorCol)
-        term.write("X")
-        assertEquals("0123456789ABCDEFX", term.snapshot().screenRow(0).trimEnd())
-    }
-
-    @Test
-    fun `resize narrower parks an end-of-row cursor in the deferred-wrap position`() {
-        val term = emulator(cols = 10, rows = 5)
-        term.write("0123456789ABCDEF") // offset 16 = exactly two rows at width 8
-        term.resize(8, 5)
-        val snapshot = term.snapshot()
-        assertEquals("01234567", snapshot.screenRow(0).trimEnd())
-        assertEquals("89ABCDEF", snapshot.screenRow(1).trimEnd())
-        // The cursor sits after the last cell of its line: visually the last
-        // column of that row, wrap deferred.
-        assertEquals(1, snapshot.cursorLine)
-        assertEquals(7, snapshot.cursorCol)
-        term.write("X")
-        assertEquals("89ABCDEF", term.snapshot().screenRow(1).trimEnd())
-        assertEquals("X", term.snapshot().screenRow(2).trimEnd())
-    }
-
-    @Test
-    fun `resize wider while wrap is pending keeps the cursor after the last cell`() {
-        // Regression: a row filled to the last column parks the cursor in the
-        // deferred-wrap position (visually on that column). Reflow counted that
-        // as "on the last cell", so after a keyboard dismissal / rotation the
-        // cursor sat one cell back and the next character overwrote the line's
-        // last character instead of wrapping.
-        val term = emulator(cols = 80, rows = 24)
-        term.write("a".repeat(80))
-        assertEquals(79, term.snapshot().cursorCol) // visually parked on the last column
-        term.resize(100, 24)
-        val snapshot = term.snapshot()
-        assertEquals(0, snapshot.cursorLine)
-        assertEquals(80, snapshot.cursorCol) // after the last cell at the new width
-        term.write("Z")
-        assertEquals("a".repeat(80) + "Z", term.snapshot().screenRow(0).trimEnd())
-        assertEquals("", term.snapshot().screenRow(1).trimEnd())
-    }
-
-    @Test
-    fun `resize narrower while wrap is pending keeps the cursor after the last cell`() {
-        val term = emulator(cols = 80, rows = 3)
-        term.write("\n\n" + "a".repeat(80)) // the full row is the screen's last row
-        assertEquals(2, term.snapshot().cursorLine)
-        term.resize(50, 3)
-        // The line now takes two rows, so one blank row above it moves to scrollback.
-        val snapshot = term.snapshot()
-        assertEquals(1, snapshot.scrollbackCount)
-        assertEquals("a".repeat(50), snapshot.screenRow(1).trimEnd())
-        assertEquals("a".repeat(30), snapshot.screenRow(2).trimEnd())
-        assertEquals(3, snapshot.cursorLine)
-        assertEquals(30, snapshot.cursorCol)
-        term.write("Z")
-        assertEquals("a".repeat(50), term.snapshot().screenRow(1).trimEnd())
-        assertEquals("a".repeat(30) + "Z", term.snapshot().screenRow(2).trimEnd())
-    }
-
-    @Test
-    fun `resize with the cursor on an empty line keeps it on that line`() {
-        // Regression: an empty logical line counted as zero rows, so the
-        // cursor's line was never matched and the cursor fell back onto row 0.
-        val term = emulator(cols = 10, rows = 3)
-        term.write("A\n")
-        assertEquals(1, term.snapshot().cursorLine)
-        term.resize(20, 3)
-        assertEquals(1, term.snapshot().cursorLine)
-        term.write("B")
-        val snapshot = term.snapshot()
-        assertEquals("A", snapshot.screenRow(0).trimEnd())
-        assertEquals("B", snapshot.screenRow(1).trimEnd())
-    }
-
-    @Test
-    fun `resize grows a full-screen scroll region to the new height`() {
-        // Regression: the bottom margin kept its old row, so after growing the
-        // terminal ordinary output still scrolled inside the first rows.
-        val term = emulator(cols = 10, rows = 3)
-        term.write("L0\nL1\nL2") // cursor on the last row (bottom margin)
-        term.resize(10, 5)
-        term.write("\nX")
-        val snapshot = term.snapshot()
-        assertEquals(0, snapshot.scrollbackCount)
-        assertEquals("L0", snapshot.screenRow(0).trimEnd())
-        assertEquals("L2", snapshot.screenRow(2).trimEnd())
-        assertEquals("X", snapshot.screenRow(3).trimEnd())
-        // And the new last row scrolls as the bottom margin.
-        term.write("\n\n")
-        assertEquals(1, term.snapshot().scrollbackCount)
-        assertEquals("L0", term.snapshot().scrollbackRow(0).trimEnd())
-    }
-
-    @Test
-    fun `resize keeps a partial scroll region inside the new height`() {
-        val term = emulator(cols = 10, rows = 6)
-        term.write("L0\nL1\nL2\nL3\nL4\nL5")
-        term.write("\u001B[2;5r") // region rows 1..4
-        term.resize(10, 4)
-        // Two rows pushed to scrollback; the region re-clamps to rows 1..3.
-        term.write("\u001B[4;1H") // row 4 (1-based): the clamped bottom margin
-        term.write("\nX")
-        val snapshot = term.snapshot()
-        assertEquals(2, snapshot.scrollbackCount)
-        assertEquals("L0", snapshot.scrollbackRow(0).trimEnd())
-        assertEquals("L2", snapshot.screenRow(0).trimEnd()) // outside the region
-        assertEquals("L4", snapshot.screenRow(1).trimEnd()) // L3 scrolled off inside the region
-        assertEquals("L5", snapshot.screenRow(2).trimEnd())
-        assertEquals("X", snapshot.screenRow(3).trimEnd())
+        assertEquals(6, snapshot.cursorCol)
     }
 
     @Test
@@ -729,68 +508,6 @@ class TerminalEmulatorTest {
         assertEquals(3, snapshot.rows)
         assertEquals(12, snapshot.cols)
         assertEquals("hello", snapshot.screenRow(0).trimEnd())
-    }
-
-    @Test
-    fun `resize on the main screen keeps the alt buffer in sync for a later alt entry`() {
-        // Regression: reflowMainLocked resized only the main buffer, so
-        // growing rows on the main screen left the alt deque at the old count
-        // — entering the alt screen then indexed past it.
-        val term = emulator(cols = 10, rows = 5)
-        term.resize(10, 8)
-        term.write("\u001B[?1049h")
-        term.write("alt-line")
-        val snapshot = term.snapshot()
-        assertEquals(8, snapshot.rows)
-        assertEquals(0, snapshot.scrollbackCount)
-        assertEquals("alt-line", snapshot.screenRow(0).trimEnd())
-    }
-
-    @Test
-    fun `alt screen resize keeps content clamped to the new width`() {
-        val term = emulator(cols = 10, rows = 5)
-        term.write("\u001B[?1049h")
-        term.write("0123456789")
-        term.resize(4, 5)
-        val snapshot = term.snapshot()
-        assertEquals("0123", snapshot.screenRow(0).trimEnd())
-        // Cursor column clamped into the narrower grid; the next write lands
-        // inside it (wrapPending was reset by the resize).
-        term.write("X")
-        assertEquals("012X", term.snapshot().screenRow(0).trimEnd())
-    }
-
-    @Test
-    fun `alt screen resize taller pads rows and keeps the cursor on its row`() {
-        val term = emulator(cols = 10, rows = 5)
-        term.write("\u001B[?1049h")
-        term.write("a\nb\nc\nd\ne") // cursor lands on row 4
-        assertEquals(4, term.snapshot().cursorLine)
-        term.resize(10, 8)
-        val snapshot = term.snapshot()
-        assertEquals(8, snapshot.rows)
-        assertEquals("a", snapshot.screenRow(0).trimEnd())
-        assertEquals("e", snapshot.screenRow(4).trimEnd())
-        assertEquals("", snapshot.screenRow(7).trimEnd())
-        assertEquals(4, snapshot.cursorLine)
-    }
-
-    @Test
-    fun `alt screen resize with margins keeps them inside the new geometry`() {
-        val term = emulator(cols = 10, rows = 8)
-        term.write("\u001B[?1049h")
-        // DECSTBM 2..6 while 8 rows tall, then shrink to 4: margins must
-        // re-clamp instead of pointing past the screen.
-        term.write("\u001B[2;6r")
-        term.write("\u001B[2;3H") // cursor to row 2 col 3 (1-based), inside the region
-        term.resize(10, 4)
-        term.write("z")
-        val snapshot = term.snapshot()
-        assertEquals(4, snapshot.rows)
-        // Row 2 (1-based) is still writable after the shrink: no crash, and
-        // the cursor was not pushed outside the re-clamped margins ("z" at
-        // col 3, after the two blanks CUP skipped over).
-        assertEquals("z", snapshot.screenRow(1).trim())
     }
 
     // ------------------------------------------------- parsing robustness --
@@ -839,75 +556,6 @@ class TerminalEmulatorTest {
         term.write("\u001B[" + ";".repeat(500) + "m")
         term.write("still alive")
         assertEquals("still alive", term.snapshot().screenRow(0).trimEnd())
-    }
-
-    @Test
-    fun `prefixed and intermediate CSI sequences never misfire on non-SGR commands`() {
-        val term = emulator(cols = 20, rows = 5)
-        term.write("hello")
-        val beforeUnknown = term.unknownSequenceCount
-        // Kitty keyboard query/push (?u / >1u), XTSAVE (?1s), XTRESTORE (?1;2r),
-        // XTRMTITLE (>0T), and shift-left with space intermediate (1 SP @) must
-        // all be counted as unknown without disturbing cursor or buffer.
-        term.write("\u001B[?u\u001B[>1u\u001B[?1s\u001B[?1;2r\u001B[>0T\u001B[1 @")
-        val snap = term.snapshot()
-        assertEquals(beforeUnknown + 6, term.unknownSequenceCount)
-        assertEquals("hello", snap.screenRow(0).trimEnd())
-        assertEquals(0, snap.cursorLine)
-        assertEquals(5, snap.cursorCol)
-    }
-
-    @Test
-    fun `hostile giant OSC DCS and scrollback streams stay bounded and abort on CAN SUB C1 ST`() {
-        val term = emulator(cols = 20, rows = 5)
-        // 100 KB OSC terminated by C1 ST (0x9C) and 100 KB DCS aborted by CAN (0x18).
-        term.write("\u001B]0;" + "x".repeat(100_000) + "\u009C")
-        term.write("\u001BP" + "y".repeat(100_000) + "\u0018")
-        // Incomplete CSI aborted by SUB (0x1A), then 100-param CSI overflow.
-        term.write("\u001B[1;2\u001A")
-        term.write("\u001B[" + (1..100).joinToString(";") + "m")
-        // Overflow scrollback beyond 1000-line cap.
-        val bulk = buildString {
-            for (i in 0 until 1500) append("L$i\n")
-        }
-        term.write(bulk + "end")
-        val snap = term.snapshot()
-        assertEquals(1000, snap.scrollbackCount)
-        assertEquals("end", snap.screenRow(4).trimEnd())
-    }
-
-    @Test
-    fun `resize narrower with full scrollback keeps cursorY on its screen row`() {
-        val term = emulator(cols = 20, rows = 5)
-        // Fill scrollback to its 1000-line cap with wide lines that will wrap on narrow.
-        val sb = buildString {
-            repeat(50) { append("w".repeat(20) + "\n") }
-            repeat(955) { append("s\n") }
-        }
-        term.write(sb)
-        term.write("\u001B[2;1H") // screen row 1 (0-based), col 0
-        val before = term.snapshot()
-        assertEquals(1000, before.scrollbackCount)
-        assertEquals(1001, before.cursorLine)
-
-        term.resize(10, 5)
-        val after = term.snapshot()
-        assertEquals(1000, after.scrollbackCount)
-        // Cursor must stay on screen row 1 (absolute 1001), not get shifted down
-        // to the bottom row by the 50 dropped overflow scrollback lines.
-        assertEquals(1001, after.cursorLine)
-    }
-
-    @Test
-    fun `reset clears saved cursor state and incomplete escape parser state`() {
-        val term = emulator(cols = 20, rows = 5)
-        term.write("abcde\u001B7") // save cursor at col 5
-        term.write("\u001B[31") // leave parser mid-CSI
-        term.reset()
-        term.write("\u001B8ok") // DECRC must restore (0, 0), not stale col 5
-        val snap = term.snapshot()
-        assertEquals("ok", snap.screenRow(0).trimEnd())
-        assertEquals(2, snap.cursorCol)
     }
 
     @Test

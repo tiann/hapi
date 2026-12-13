@@ -14,8 +14,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  *
  * 1. [MESSAGES]: current open session's message window catch-up & queued-state reconciliation.
  * 2. [DETAIL]: current open session's detail (`GET /api/sessions/:id`).
- * 3. [NORMAL]: session list (`GET /api/sessions`) and machines (`GET /api/machines`).
- * 4. [BACKGROUND]: lower-priority background refreshes.
+ * 3. [NORMAL]: session list (`GET /api/sessions`), machines (`GET /api/machines`), active session tasks.
+ * 4. [BACKGROUND]: non-active cached task lists refreshed after a global gap.
  */
 enum class GapResyncPriority {
     MESSAGES,
@@ -37,7 +37,7 @@ data class GapResyncStats(
 
 /**
  * Concurrency-bounded, priority-ordered, key-deduplicating queue for SSE gap
- * recovery.
+ * recovery (web `createGapResyncQueue`, #19).
  *
  * - At most [maxConcurrency] (default 3) tasks run concurrently so a recovering
  *   weak network is never flooded with simultaneous full-resync GETs.

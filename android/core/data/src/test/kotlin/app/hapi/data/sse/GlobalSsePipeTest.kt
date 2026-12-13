@@ -67,6 +67,7 @@ class GlobalSsePipeTest {
             transport = transport("gap"),
             tokenProvider = { "jwt" },
             scope = backgroundScope,
+            nowMs = { testScheduler.currentTime },
         )
         val pipe = GlobalSsePipe(engine, targets, backgroundScope)
         pipe.start()
@@ -87,6 +88,7 @@ class GlobalSsePipeTest {
             ),
             tokenProvider = { "jwt" },
             scope = backgroundScope,
+            nowMs = { testScheduler.currentTime },
         )
         val pipe = GlobalSsePipe(engine, targets, backgroundScope)
         pipe.start()

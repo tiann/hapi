@@ -1,0 +1,4349 @@
+{
+    "$description": "hapi design tokens, generated from the web client. Do not edit: run `bun run gen:tokens` (web/scripts/generate-tokens.ts).",
+    "default": {
+        "$type": "color",
+        "$description": "The built-in themes. A token is the web client's CSS custom property without its --app- prefix; a value is what a browser resolves outside Telegram. Alpha is the last hex pair.",
+        "light": {
+            "bg": {
+                "$value": "#ffffff"
+            },
+            "fg": {
+                "$value": "#111827"
+            },
+            "hint": {
+                "$value": "#6b7280"
+            },
+            "link": {
+                "$value": "#111827"
+            },
+            "button": {
+                "$value": "#111827"
+            },
+            "button-text": {
+                "$value": "#ffffff"
+            },
+            "banner-bg": {
+                "$value": "#111827"
+            },
+            "banner-text": {
+                "$value": "#ffffff"
+            },
+            "secondary-bg": {
+                "$value": "#f3f4f6"
+            },
+            "dialog-bg": {
+                "$value": "#ffffff"
+            },
+            "chat-user-bg": {
+                "$value": "#f2f4f6"
+            },
+            "chat-user-surface-bg": {
+                "$value": "#f2f4f6"
+            },
+            "chat-user-fg": {
+                "$value": "#24292f"
+            },
+            "chat-user-chip-bg": {
+                "$value": "#dbeafe"
+            },
+            "chat-user-chip-fg": {
+                "$value": "#1447e6"
+            },
+            "chat-user-chip-action-bg": {
+                "$value": "#1d4ed8"
+            },
+            "chat-user-chip-action-fg": {
+                "$value": "#bfdbfe"
+            },
+            "chat-user-chip-action-hover-fg": {
+                "$value": "#fecaca"
+            },
+            "tool-card-bg": {
+                "$value": "#f2f4f6"
+            },
+            "tool-group-bg": {
+                "$value": "#f2f4f6"
+            },
+            "tool-card-hover-bg": {
+                "$value": "#e9edf2"
+            },
+            "tool-card-accent": {
+                "$value": "#7b8491"
+            },
+            "tool-card-muted-action-fg": {
+                "$value": "#aeb4bd"
+            },
+            "tool-card-subtitle": {
+                "$value": "#6b7280"
+            },
+            "code-header-bg": {
+                "$value": "#eceff2"
+            },
+            "code-header-fg": {
+                "$value": "#717784"
+            },
+            "code-copy-hover-bg": {
+                "$value": "#1118270f"
+            },
+            "inline-code-border": {
+                "$value": "#00000000"
+            },
+            "inline-code-fg": {
+                "$value": "#2d333b"
+            },
+            "md-quote-bg": {
+                "$value": "#f1f3f5"
+            },
+            "md-quote-border": {
+                "$value": "#c9d0d8"
+            },
+            "md-quote-fg": {
+                "$value": "#525965"
+            },
+            "md-table-bg": {
+                "$value": "#f5f6f7"
+            },
+            "md-table-head-bg": {
+                "$value": "#eceff2"
+            },
+            "reasoning-bg": {
+                "$value": "#f2f4f6"
+            },
+            "mermaid-node-fill": {
+                "$value": "#f8fbff"
+            },
+            "mermaid-node-border": {
+                "$value": "#b8cdfd"
+            },
+            "mermaid-cluster-fill": {
+                "$value": "#eef4ff"
+            },
+            "mermaid-text": {
+                "$value": "#2d333b"
+            },
+            "link-muted": {
+                "$value": "#1118272e"
+            },
+            "scrollbar-thumb": {
+                "$value": "#6b728057"
+            },
+            "scrollbar-thumb-hover": {
+                "$value": "#6b728080"
+            },
+            "search-match-bg": {
+                "$value": "#fef3c7"
+            },
+            "search-match-fg": {
+                "$value": "#78350f"
+            },
+            "search-match-outline": {
+                "$value": "#d97706"
+            },
+            "border": {
+                "$value": "#0f172a14"
+            },
+            "divider": {
+                "$value": "#0f172a14"
+            },
+            "subtle-bg": {
+                "$value": "#0f172a0a"
+            },
+            "code-bg": {
+                "$value": "#f5f6f7"
+            },
+            "inline-code-bg": {
+                "$value": "#ebecef"
+            },
+            "diff-added-bg": {
+                "$value": "#e6ffed"
+            },
+            "diff-added-text": {
+                "$value": "#24292e"
+            },
+            "diff-removed-bg": {
+                "$value": "#ffeef0"
+            },
+            "diff-removed-text": {
+                "$value": "#24292e"
+            },
+            "git-staged-color": {
+                "$value": "#34c759"
+            },
+            "git-unstaged-color": {
+                "$value": "#ff9500"
+            },
+            "git-deleted-color": {
+                "$value": "#ff3b30"
+            },
+            "git-renamed-color": {
+                "$value": "#2563eb"
+            },
+            "git-untracked-color": {
+                "$value": "#8e8e93"
+            },
+            "badge-warning-bg": {
+                "$value": "#f59e0b33"
+            },
+            "badge-warning-text": {
+                "$value": "#b45309"
+            },
+            "badge-warning-border": {
+                "$value": "#f59e0b4d"
+            },
+            "badge-success-bg": {
+                "$value": "#22c55e33"
+            },
+            "badge-success-text": {
+                "$value": "#15803d"
+            },
+            "badge-success-border": {
+                "$value": "#22c55e4d"
+            },
+            "badge-error-bg": {
+                "$value": "#ef44442e"
+            },
+            "badge-error-text": {
+                "$value": "#b91c1c"
+            },
+            "badge-error-border": {
+                "$value": "#ef44444d"
+            }
+        },
+        "dark": {
+            "bg": {
+                "$value": "#1c1c1e"
+            },
+            "fg": {
+                "$value": "#ffffff"
+            },
+            "hint": {
+                "$value": "#8e8e93"
+            },
+            "link": {
+                "$value": "#ffffff"
+            },
+            "button": {
+                "$value": "#ffffff"
+            },
+            "button-text": {
+                "$value": "#111827"
+            },
+            "banner-bg": {
+                "$value": "#3a3a3c"
+            },
+            "banner-text": {
+                "$value": "#ffffff"
+            },
+            "secondary-bg": {
+                "$value": "#2c2c2e"
+            },
+            "dialog-bg": {
+                "$value": "#202226"
+            },
+            "chat-user-bg": {
+                "$value": "#2b2f34"
+            },
+            "chat-user-surface-bg": {
+                "$value": "#2b2f34"
+            },
+            "chat-user-fg": {
+                "$value": "#f5f7fa"
+            },
+            "chat-user-chip-bg": {
+                "$value": "#2563eb38"
+            },
+            "chat-user-chip-fg": {
+                "$value": "#93c5fd"
+            },
+            "chat-user-chip-action-bg": {
+                "$value": "#171f32"
+            },
+            "chat-user-chip-action-fg": {
+                "$value": "#7088aa"
+            },
+            "chat-user-chip-action-hover-fg": {
+                "$value": "#f87171"
+            },
+            "tool-card-bg": {
+                "$value": "#2b2f34"
+            },
+            "tool-group-bg": {
+                "$value": "#2b2f34"
+            },
+            "tool-card-hover-bg": {
+                "$value": "#343a41"
+            },
+            "tool-card-accent": {
+                "$value": "#b8c0cb"
+            },
+            "tool-card-muted-action-fg": {
+                "$value": "#7f8792"
+            },
+            "tool-card-subtitle": {
+                "$value": "#b3bac5"
+            },
+            "code-header-bg": {
+                "$value": "#353b43"
+            },
+            "code-header-fg": {
+                "$value": "#c4cbd6"
+            },
+            "code-copy-hover-bg": {
+                "$value": "#ffffff14"
+            },
+            "inline-code-border": {
+                "$value": "#00000000"
+            },
+            "inline-code-fg": {
+                "$value": "#f5f7fa"
+            },
+            "md-quote-bg": {
+                "$value": "#31363d"
+            },
+            "md-quote-border": {
+                "$value": "#6b7481"
+            },
+            "md-quote-fg": {
+                "$value": "#d7dde6"
+            },
+            "md-table-bg": {
+                "$value": "#2a2f35"
+            },
+            "md-table-head-bg": {
+                "$value": "#353b43"
+            },
+            "reasoning-bg": {
+                "$value": "#2b3036"
+            },
+            "mermaid-node-fill": {
+                "$value": "#323843"
+            },
+            "mermaid-node-border": {
+                "$value": "#7aa2ff"
+            },
+            "mermaid-cluster-fill": {
+                "$value": "#2d3440"
+            },
+            "mermaid-text": {
+                "$value": "#edf1f5"
+            },
+            "link-muted": {
+                "$value": "#ffffff33"
+            },
+            "scrollbar-thumb": {
+                "$value": "#c4cbd647"
+            },
+            "scrollbar-thumb-hover": {
+                "$value": "#c4cbd66b"
+            },
+            "search-match-bg": {
+                "$value": "#facc154d"
+            },
+            "search-match-fg": {
+                "$value": "#fef08a"
+            },
+            "search-match-outline": {
+                "$value": "#facc15"
+            },
+            "border": {
+                "$value": "#ffffff14"
+            },
+            "divider": {
+                "$value": "#ffffff14"
+            },
+            "subtle-bg": {
+                "$value": "#ffffff0d"
+            },
+            "code-bg": {
+                "$value": "#2a2f35"
+            },
+            "inline-code-bg": {
+                "$value": "#383e47"
+            },
+            "diff-added-bg": {
+                "$value": "#0d2e1f"
+            },
+            "diff-added-text": {
+                "$value": "#c9d1d9"
+            },
+            "diff-removed-bg": {
+                "$value": "#3f1b23"
+            },
+            "diff-removed-text": {
+                "$value": "#c9d1d9"
+            },
+            "git-staged-color": {
+                "$value": "#4ade80"
+            },
+            "git-unstaged-color": {
+                "$value": "#f59e0b"
+            },
+            "git-deleted-color": {
+                "$value": "#f87171"
+            },
+            "git-renamed-color": {
+                "$value": "#60a5fa"
+            },
+            "git-untracked-color": {
+                "$value": "#9ca3af"
+            },
+            "badge-warning-bg": {
+                "$value": "#fbbf2433"
+            },
+            "badge-warning-text": {
+                "$value": "#fbbf24"
+            },
+            "badge-warning-border": {
+                "$value": "#fbbf244d"
+            },
+            "badge-success-bg": {
+                "$value": "#4ade8033"
+            },
+            "badge-success-text": {
+                "$value": "#4ade80"
+            },
+            "badge-success-border": {
+                "$value": "#4ade804d"
+            },
+            "badge-error-bg": {
+                "$value": "#f8717133"
+            },
+            "badge-error-text": {
+                "$value": "#fca5a5"
+            },
+            "badge-error-border": {
+                "$value": "#f8717159"
+            }
+        },
+        "oled": {
+            "bg": {
+                "$value": "#000000"
+            },
+            "fg": {
+                "$value": "#f5f5f7"
+            },
+            "hint": {
+                "$value": "#8e8e93"
+            },
+            "link": {
+                "$value": "#4ea1ff"
+            },
+            "button": {
+                "$value": "#4ea1ff"
+            },
+            "button-text": {
+                "$value": "#000000"
+            },
+            "banner-bg": {
+                "$value": "#1a1a1c"
+            },
+            "banner-text": {
+                "$value": "#f5f5f7"
+            },
+            "secondary-bg": {
+                "$value": "#0a0a0b"
+            },
+            "dialog-bg": {
+                "$value": "#0c0c0e"
+            },
+            "chat-user-bg": {
+                "$value": "#141414"
+            },
+            "chat-user-surface-bg": {
+                "$value": "#141414"
+            },
+            "chat-user-fg": {
+                "$value": "#f5f7fa"
+            },
+            "chat-user-chip-bg": {
+                "$value": "#4ea1ff2e"
+            },
+            "chat-user-chip-fg": {
+                "$value": "#8fc4ff"
+            },
+            "chat-user-chip-action-bg": {
+                "$value": "#0d1428"
+            },
+            "chat-user-chip-action-fg": {
+                "$value": "#7088aa"
+            },
+            "chat-user-chip-action-hover-fg": {
+                "$value": "#f87171"
+            },
+            "tool-card-bg": {
+                "$value": "#0e0e10"
+            },
+            "tool-group-bg": {
+                "$value": "#0e0e10"
+            },
+            "tool-card-hover-bg": {
+                "$value": "#161618"
+            },
+            "tool-card-accent": {
+                "$value": "#b8c0cb"
+            },
+            "tool-card-muted-action-fg": {
+                "$value": "#6b6f78"
+            },
+            "tool-card-subtitle": {
+                "$value": "#9aa0aa"
+            },
+            "code-header-bg": {
+                "$value": "#161618"
+            },
+            "code-header-fg": {
+                "$value": "#c4cbd6"
+            },
+            "code-copy-hover-bg": {
+                "$value": "#ffffff14"
+            },
+            "inline-code-border": {
+                "$value": "#00000000"
+            },
+            "inline-code-fg": {
+                "$value": "#f5f7fa"
+            },
+            "md-quote-bg": {
+                "$value": "#131316"
+            },
+            "md-quote-border": {
+                "$value": "#3a3a40"
+            },
+            "md-quote-fg": {
+                "$value": "#d7dde6"
+            },
+            "md-table-bg": {
+                "$value": "#0e0e10"
+            },
+            "md-table-head-bg": {
+                "$value": "#161618"
+            },
+            "reasoning-bg": {
+                "$value": "#0e0e10"
+            },
+            "mermaid-node-fill": {
+                "$value": "#16181d"
+            },
+            "mermaid-node-border": {
+                "$value": "#4ea1ff"
+            },
+            "mermaid-cluster-fill": {
+                "$value": "#101216"
+            },
+            "mermaid-text": {
+                "$value": "#edf1f5"
+            },
+            "link-muted": {
+                "$value": "#ffffff38"
+            },
+            "scrollbar-thumb": {
+                "$value": "#c4cbd63d"
+            },
+            "scrollbar-thumb-hover": {
+                "$value": "#c4cbd666"
+            },
+            "search-match-bg": {
+                "$value": "#facc1547"
+            },
+            "search-match-fg": {
+                "$value": "#fef08a"
+            },
+            "search-match-outline": {
+                "$value": "#facc15"
+            },
+            "border": {
+                "$value": "#ffffff1f"
+            },
+            "divider": {
+                "$value": "#ffffff1a"
+            },
+            "subtle-bg": {
+                "$value": "#ffffff0f"
+            },
+            "code-bg": {
+                "$value": "#0e0e10"
+            },
+            "inline-code-bg": {
+                "$value": "#1a1a1d"
+            },
+            "diff-added-bg": {
+                "$value": "#07251a"
+            },
+            "diff-added-text": {
+                "$value": "#c9d1d9"
+            },
+            "diff-removed-bg": {
+                "$value": "#2c1217"
+            },
+            "diff-removed-text": {
+                "$value": "#c9d1d9"
+            },
+            "git-staged-color": {
+                "$value": "#4ade80"
+            },
+            "git-unstaged-color": {
+                "$value": "#f59e0b"
+            },
+            "git-deleted-color": {
+                "$value": "#f87171"
+            },
+            "git-renamed-color": {
+                "$value": "#60a5fa"
+            },
+            "git-untracked-color": {
+                "$value": "#9ca3af"
+            },
+            "badge-warning-bg": {
+                "$value": "#fbbf2429"
+            },
+            "badge-warning-text": {
+                "$value": "#fbbf24"
+            },
+            "badge-warning-border": {
+                "$value": "#fbbf2447"
+            },
+            "badge-success-bg": {
+                "$value": "#4ade8029"
+            },
+            "badge-success-text": {
+                "$value": "#4ade80"
+            },
+            "badge-success-border": {
+                "$value": "#4ade8047"
+            },
+            "badge-error-bg": {
+                "$value": "#f8717129"
+            },
+            "badge-error-text": {
+                "$value": "#fca5a5"
+            },
+            "badge-error-border": {
+                "$value": "#f871714d"
+            }
+        }
+    },
+    "presets": {
+        "$type": "color",
+        "$description": "What applyColorTheme() in web/src/hooks/useColorTheme.ts sets on top of the built-in theme. OLED takes the dark set, as on the web client.",
+        "notion": {
+            "light": {
+                "bg": {
+                    "$value": "#fafafa"
+                },
+                "fg": {
+                    "$value": "#37352f"
+                },
+                "hint": {
+                    "$value": "#787774"
+                },
+                "link": {
+                    "$value": "#3183d8"
+                },
+                "button": {
+                    "$value": "#3183d8"
+                },
+                "button-text": {
+                    "$value": "#ffffff"
+                },
+                "banner-bg": {
+                    "$value": "#3183d8"
+                },
+                "banner-text": {
+                    "$value": "#ffffff"
+                },
+                "secondary-bg": {
+                    "$value": "#f1f1ef"
+                },
+                "dialog-bg": {
+                    "$value": "#f6f6f6"
+                },
+                "chat-user-bg": {
+                    "$value": "#f1f1f1"
+                },
+                "chat-user-fg": {
+                    "$value": "#37352f"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#3183d826"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#3183d8"
+                },
+                "tool-card-bg": {
+                    "$value": "#f1f1f1"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#eaeaea"
+                },
+                "tool-card-accent": {
+                    "$value": "#787774"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#787774b8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#787774"
+                },
+                "code-header-bg": {
+                    "$value": "#eaeaea"
+                },
+                "code-header-fg": {
+                    "$value": "#787774"
+                },
+                "code-bg": {
+                    "$value": "#efefef"
+                },
+                "inline-code-bg": {
+                    "$value": "#efefef"
+                },
+                "inline-code-fg": {
+                    "$value": "#37352f"
+                },
+                "md-quote-bg": {
+                    "$value": "#f1f1f1"
+                },
+                "md-quote-border": {
+                    "$value": "#3183d859"
+                },
+                "md-quote-fg": {
+                    "$value": "#37352f"
+                },
+                "md-table-bg": {
+                    "$value": "#f1f1f1"
+                },
+                "md-table-head-bg": {
+                    "$value": "#eaeaea"
+                },
+                "reasoning-bg": {
+                    "$value": "#f1f1f1"
+                },
+                "border": {
+                    "$value": "#0f172a1a"
+                },
+                "divider": {
+                    "$value": "#0f172a1a"
+                },
+                "subtle-bg": {
+                    "$value": "#0f172a0b"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#78777461"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#7877748f"
+                }
+            },
+            "dark": {
+                "bg": {
+                    "$value": "#191919"
+                },
+                "fg": {
+                    "$value": "#d9d9d8"
+                },
+                "hint": {
+                    "$value": "#9b9a97"
+                },
+                "link": {
+                    "$value": "#3183d8"
+                },
+                "button": {
+                    "$value": "#3183d8"
+                },
+                "button-text": {
+                    "$value": "#ffffff"
+                },
+                "banner-bg": {
+                    "$value": "#3183d8"
+                },
+                "banner-text": {
+                    "$value": "#ffffff"
+                },
+                "secondary-bg": {
+                    "$value": "#252525"
+                },
+                "dialog-bg": {
+                    "$value": "#252525"
+                },
+                "chat-user-bg": {
+                    "$value": "#2e2e2e"
+                },
+                "chat-user-fg": {
+                    "$value": "#d9d9d8"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#3183d83d"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#3183d8"
+                },
+                "tool-card-bg": {
+                    "$value": "#2e2e2e"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#393939"
+                },
+                "tool-card-accent": {
+                    "$value": "#9b9a97"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#9b9a97b8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#9b9a97"
+                },
+                "code-header-bg": {
+                    "$value": "#393939"
+                },
+                "code-header-fg": {
+                    "$value": "#9b9a97"
+                },
+                "code-bg": {
+                    "$value": "#323232"
+                },
+                "inline-code-bg": {
+                    "$value": "#323232"
+                },
+                "inline-code-fg": {
+                    "$value": "#d9d9d8"
+                },
+                "md-quote-bg": {
+                    "$value": "#2e2e2e"
+                },
+                "md-quote-border": {
+                    "$value": "#3183d859"
+                },
+                "md-quote-fg": {
+                    "$value": "#d9d9d8"
+                },
+                "md-table-bg": {
+                    "$value": "#2e2e2e"
+                },
+                "md-table-head-bg": {
+                    "$value": "#393939"
+                },
+                "reasoning-bg": {
+                    "$value": "#2e2e2e"
+                },
+                "border": {
+                    "$value": "#ffffff1c"
+                },
+                "divider": {
+                    "$value": "#ffffff1c"
+                },
+                "subtle-bg": {
+                    "$value": "#ffffff0f"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#9b9a9761"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#9b9a978f"
+                }
+            }
+        },
+        "one": {
+            "light": {
+                "bg": {
+                    "$value": "#fbfbff"
+                },
+                "fg": {
+                    "$value": "#383a42"
+                },
+                "hint": {
+                    "$value": "#696c77"
+                },
+                "link": {
+                    "$value": "#526fff"
+                },
+                "button": {
+                    "$value": "#526fff"
+                },
+                "button-text": {
+                    "$value": "#ffffff"
+                },
+                "banner-bg": {
+                    "$value": "#526fff"
+                },
+                "banner-text": {
+                    "$value": "#ffffff"
+                },
+                "secondary-bg": {
+                    "$value": "#f0f2ff"
+                },
+                "dialog-bg": {
+                    "$value": "#f7f7fb"
+                },
+                "chat-user-bg": {
+                    "$value": "#f2f2f6"
+                },
+                "chat-user-fg": {
+                    "$value": "#383a42"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#526fff26"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#526fff"
+                },
+                "tool-card-bg": {
+                    "$value": "#f2f2f6"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#ebebee"
+                },
+                "tool-card-accent": {
+                    "$value": "#696c77"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#696c77b8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#696c77"
+                },
+                "code-header-bg": {
+                    "$value": "#ebebee"
+                },
+                "code-header-fg": {
+                    "$value": "#696c77"
+                },
+                "code-bg": {
+                    "$value": "#f0f0f4"
+                },
+                "inline-code-bg": {
+                    "$value": "#f0f0f4"
+                },
+                "inline-code-fg": {
+                    "$value": "#383a42"
+                },
+                "md-quote-bg": {
+                    "$value": "#f2f2f6"
+                },
+                "md-quote-border": {
+                    "$value": "#526fff59"
+                },
+                "md-quote-fg": {
+                    "$value": "#383a42"
+                },
+                "md-table-bg": {
+                    "$value": "#f2f2f6"
+                },
+                "md-table-head-bg": {
+                    "$value": "#ebebee"
+                },
+                "reasoning-bg": {
+                    "$value": "#f2f2f6"
+                },
+                "border": {
+                    "$value": "#0f172a1a"
+                },
+                "divider": {
+                    "$value": "#0f172a1a"
+                },
+                "subtle-bg": {
+                    "$value": "#0f172a0b"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#696c7761"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#696c778f"
+                }
+            },
+            "dark": {
+                "bg": {
+                    "$value": "#1f2433"
+                },
+                "fg": {
+                    "$value": "#d8dee9"
+                },
+                "hint": {
+                    "$value": "#aab2c0"
+                },
+                "link": {
+                    "$value": "#7b8cff"
+                },
+                "button": {
+                    "$value": "#7b8cff"
+                },
+                "button-text": {
+                    "$value": "#ffffff"
+                },
+                "banner-bg": {
+                    "$value": "#7b8cff"
+                },
+                "banner-text": {
+                    "$value": "#ffffff"
+                },
+                "secondary-bg": {
+                    "$value": "#2c3245"
+                },
+                "dialog-bg": {
+                    "$value": "#2a2f3d"
+                },
+                "chat-user-bg": {
+                    "$value": "#333845"
+                },
+                "chat-user-fg": {
+                    "$value": "#d8dee9"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#7b8cff3d"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#7b8cff"
+                },
+                "tool-card-bg": {
+                    "$value": "#333845"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#3e4350"
+                },
+                "tool-card-accent": {
+                    "$value": "#aab2c0"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#aab2c0b8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#aab2c0"
+                },
+                "code-header-bg": {
+                    "$value": "#3e4350"
+                },
+                "code-header-fg": {
+                    "$value": "#aab2c0"
+                },
+                "code-bg": {
+                    "$value": "#383c49"
+                },
+                "inline-code-bg": {
+                    "$value": "#383c49"
+                },
+                "inline-code-fg": {
+                    "$value": "#d8dee9"
+                },
+                "md-quote-bg": {
+                    "$value": "#333845"
+                },
+                "md-quote-border": {
+                    "$value": "#7b8cff59"
+                },
+                "md-quote-fg": {
+                    "$value": "#d8dee9"
+                },
+                "md-table-bg": {
+                    "$value": "#333845"
+                },
+                "md-table-head-bg": {
+                    "$value": "#3e4350"
+                },
+                "reasoning-bg": {
+                    "$value": "#333845"
+                },
+                "border": {
+                    "$value": "#ffffff1c"
+                },
+                "divider": {
+                    "$value": "#ffffff1c"
+                },
+                "subtle-bg": {
+                    "$value": "#ffffff0f"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#aab2c061"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#aab2c08f"
+                }
+            }
+        },
+        "proof": {
+            "light": {
+                "bg": {
+                    "$value": "#f8f7f2"
+                },
+                "fg": {
+                    "$value": "#26352f"
+                },
+                "hint": {
+                    "$value": "#64706b"
+                },
+                "link": {
+                    "$value": "#2f7d5b"
+                },
+                "button": {
+                    "$value": "#2f7d5b"
+                },
+                "button-text": {
+                    "$value": "#ffffff"
+                },
+                "banner-bg": {
+                    "$value": "#2f7d5b"
+                },
+                "banner-text": {
+                    "$value": "#ffffff"
+                },
+                "secondary-bg": {
+                    "$value": "#eef1ea"
+                },
+                "dialog-bg": {
+                    "$value": "#f4f3ee"
+                },
+                "chat-user-bg": {
+                    "$value": "#efeeea"
+                },
+                "chat-user-fg": {
+                    "$value": "#26352f"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#2f7d5b26"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#2f7d5b"
+                },
+                "tool-card-bg": {
+                    "$value": "#efeeea"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#e8e7e2"
+                },
+                "tool-card-accent": {
+                    "$value": "#64706b"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#64706bb8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#64706b"
+                },
+                "code-header-bg": {
+                    "$value": "#e8e7e2"
+                },
+                "code-header-fg": {
+                    "$value": "#64706b"
+                },
+                "code-bg": {
+                    "$value": "#edece7"
+                },
+                "inline-code-bg": {
+                    "$value": "#edece7"
+                },
+                "inline-code-fg": {
+                    "$value": "#26352f"
+                },
+                "md-quote-bg": {
+                    "$value": "#efeeea"
+                },
+                "md-quote-border": {
+                    "$value": "#2f7d5b59"
+                },
+                "md-quote-fg": {
+                    "$value": "#26352f"
+                },
+                "md-table-bg": {
+                    "$value": "#efeeea"
+                },
+                "md-table-head-bg": {
+                    "$value": "#e8e7e2"
+                },
+                "reasoning-bg": {
+                    "$value": "#efeeea"
+                },
+                "border": {
+                    "$value": "#0f172a1a"
+                },
+                "divider": {
+                    "$value": "#0f172a1a"
+                },
+                "subtle-bg": {
+                    "$value": "#0f172a0b"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#64706b61"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#64706b8f"
+                }
+            },
+            "dark": {
+                "bg": {
+                    "$value": "#18231f"
+                },
+                "fg": {
+                    "$value": "#d9e4dc"
+                },
+                "hint": {
+                    "$value": "#9dafaa"
+                },
+                "link": {
+                    "$value": "#7fc8a6"
+                },
+                "button": {
+                    "$value": "#7fc8a6"
+                },
+                "button-text": {
+                    "$value": "#111827"
+                },
+                "banner-bg": {
+                    "$value": "#7fc8a6"
+                },
+                "banner-text": {
+                    "$value": "#111827"
+                },
+                "secondary-bg": {
+                    "$value": "#23332d"
+                },
+                "dialog-bg": {
+                    "$value": "#242e2a"
+                },
+                "chat-user-bg": {
+                    "$value": "#2d3733"
+                },
+                "chat-user-fg": {
+                    "$value": "#d9e4dc"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#7fc8a63d"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#7fc8a6"
+                },
+                "tool-card-bg": {
+                    "$value": "#2d3733"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#38423e"
+                },
+                "tool-card-accent": {
+                    "$value": "#9dafaa"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#9dafaab8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#9dafaa"
+                },
+                "code-header-bg": {
+                    "$value": "#38423e"
+                },
+                "code-header-fg": {
+                    "$value": "#9dafaa"
+                },
+                "code-bg": {
+                    "$value": "#313b38"
+                },
+                "inline-code-bg": {
+                    "$value": "#313b38"
+                },
+                "inline-code-fg": {
+                    "$value": "#d9e4dc"
+                },
+                "md-quote-bg": {
+                    "$value": "#2d3733"
+                },
+                "md-quote-border": {
+                    "$value": "#7fc8a659"
+                },
+                "md-quote-fg": {
+                    "$value": "#d9e4dc"
+                },
+                "md-table-bg": {
+                    "$value": "#2d3733"
+                },
+                "md-table-head-bg": {
+                    "$value": "#38423e"
+                },
+                "reasoning-bg": {
+                    "$value": "#2d3733"
+                },
+                "border": {
+                    "$value": "#ffffff1c"
+                },
+                "divider": {
+                    "$value": "#ffffff1c"
+                },
+                "subtle-bg": {
+                    "$value": "#ffffff0f"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#9dafaa61"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#9dafaa8f"
+                }
+            }
+        },
+        "raycast": {
+            "light": {
+                "bg": {
+                    "$value": "#ffffff"
+                },
+                "fg": {
+                    "$value": "#2b2b31"
+                },
+                "hint": {
+                    "$value": "#72727a"
+                },
+                "link": {
+                    "$value": "#ff4d4d"
+                },
+                "button": {
+                    "$value": "#ff4d4d"
+                },
+                "button-text": {
+                    "$value": "#ffffff"
+                },
+                "banner-bg": {
+                    "$value": "#ff4d4d"
+                },
+                "banner-text": {
+                    "$value": "#ffffff"
+                },
+                "secondary-bg": {
+                    "$value": "#fff0f0"
+                },
+                "dialog-bg": {
+                    "$value": "#fbfbfb"
+                },
+                "chat-user-bg": {
+                    "$value": "#f6f6f6"
+                },
+                "chat-user-fg": {
+                    "$value": "#2b2b31"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#ff4d4d26"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#ff4d4d"
+                },
+                "tool-card-bg": {
+                    "$value": "#f6f6f6"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#eeeeee"
+                },
+                "tool-card-accent": {
+                    "$value": "#72727a"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#72727ab8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#72727a"
+                },
+                "code-header-bg": {
+                    "$value": "#eeeeee"
+                },
+                "code-header-fg": {
+                    "$value": "#72727a"
+                },
+                "code-bg": {
+                    "$value": "#f4f4f4"
+                },
+                "inline-code-bg": {
+                    "$value": "#f4f4f4"
+                },
+                "inline-code-fg": {
+                    "$value": "#2b2b31"
+                },
+                "md-quote-bg": {
+                    "$value": "#f6f6f6"
+                },
+                "md-quote-border": {
+                    "$value": "#ff4d4d59"
+                },
+                "md-quote-fg": {
+                    "$value": "#2b2b31"
+                },
+                "md-table-bg": {
+                    "$value": "#f6f6f6"
+                },
+                "md-table-head-bg": {
+                    "$value": "#eeeeee"
+                },
+                "reasoning-bg": {
+                    "$value": "#f6f6f6"
+                },
+                "border": {
+                    "$value": "#0f172a1a"
+                },
+                "divider": {
+                    "$value": "#0f172a1a"
+                },
+                "subtle-bg": {
+                    "$value": "#0f172a0b"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#72727a61"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#72727a8f"
+                }
+            },
+            "dark": {
+                "bg": {
+                    "$value": "#201617"
+                },
+                "fg": {
+                    "$value": "#f3eded"
+                },
+                "hint": {
+                    "$value": "#c9bfc0"
+                },
+                "link": {
+                    "$value": "#ff6363"
+                },
+                "button": {
+                    "$value": "#ff6363"
+                },
+                "button-text": {
+                    "$value": "#ffffff"
+                },
+                "banner-bg": {
+                    "$value": "#ff6363"
+                },
+                "banner-text": {
+                    "$value": "#ffffff"
+                },
+                "secondary-bg": {
+                    "$value": "#321f21"
+                },
+                "dialog-bg": {
+                    "$value": "#2b2223"
+                },
+                "chat-user-bg": {
+                    "$value": "#342b2c"
+                },
+                "chat-user-fg": {
+                    "$value": "#f3eded"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#ff63633d"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#ff6363"
+                },
+                "tool-card-bg": {
+                    "$value": "#342b2c"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#3f3737"
+                },
+                "tool-card-accent": {
+                    "$value": "#c9bfc0"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#c9bfc0b8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#c9bfc0"
+                },
+                "code-header-bg": {
+                    "$value": "#3f3737"
+                },
+                "code-header-fg": {
+                    "$value": "#c9bfc0"
+                },
+                "code-bg": {
+                    "$value": "#393031"
+                },
+                "inline-code-bg": {
+                    "$value": "#393031"
+                },
+                "inline-code-fg": {
+                    "$value": "#f3eded"
+                },
+                "md-quote-bg": {
+                    "$value": "#342b2c"
+                },
+                "md-quote-border": {
+                    "$value": "#ff636359"
+                },
+                "md-quote-fg": {
+                    "$value": "#f3eded"
+                },
+                "md-table-bg": {
+                    "$value": "#342b2c"
+                },
+                "md-table-head-bg": {
+                    "$value": "#3f3737"
+                },
+                "reasoning-bg": {
+                    "$value": "#342b2c"
+                },
+                "border": {
+                    "$value": "#ffffff1c"
+                },
+                "divider": {
+                    "$value": "#ffffff1c"
+                },
+                "subtle-bg": {
+                    "$value": "#ffffff0f"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#c9bfc061"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#c9bfc08f"
+                }
+            }
+        },
+        "rose-pine": {
+            "light": {
+                "bg": {
+                    "$value": "#fffaf3"
+                },
+                "fg": {
+                    "$value": "#575279"
+                },
+                "hint": {
+                    "$value": "#797593"
+                },
+                "link": {
+                    "$value": "#d7827e"
+                },
+                "button": {
+                    "$value": "#d7827e"
+                },
+                "button-text": {
+                    "$value": "#ffffff"
+                },
+                "banner-bg": {
+                    "$value": "#d7827e"
+                },
+                "banner-text": {
+                    "$value": "#ffffff"
+                },
+                "secondary-bg": {
+                    "$value": "#f2e9e1"
+                },
+                "dialog-bg": {
+                    "$value": "#fbf6ef"
+                },
+                "chat-user-bg": {
+                    "$value": "#f6f1ea"
+                },
+                "chat-user-fg": {
+                    "$value": "#575279"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#d7827e26"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#d7827e"
+                },
+                "tool-card-bg": {
+                    "$value": "#f6f1ea"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#eeeae3"
+                },
+                "tool-card-accent": {
+                    "$value": "#797593"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#797593b8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#797593"
+                },
+                "code-header-bg": {
+                    "$value": "#eeeae3"
+                },
+                "code-header-fg": {
+                    "$value": "#797593"
+                },
+                "code-bg": {
+                    "$value": "#f4efe8"
+                },
+                "inline-code-bg": {
+                    "$value": "#f4efe8"
+                },
+                "inline-code-fg": {
+                    "$value": "#575279"
+                },
+                "md-quote-bg": {
+                    "$value": "#f6f1ea"
+                },
+                "md-quote-border": {
+                    "$value": "#d7827e59"
+                },
+                "md-quote-fg": {
+                    "$value": "#575279"
+                },
+                "md-table-bg": {
+                    "$value": "#f6f1ea"
+                },
+                "md-table-head-bg": {
+                    "$value": "#eeeae3"
+                },
+                "reasoning-bg": {
+                    "$value": "#f6f1ea"
+                },
+                "border": {
+                    "$value": "#0f172a1a"
+                },
+                "divider": {
+                    "$value": "#0f172a1a"
+                },
+                "subtle-bg": {
+                    "$value": "#0f172a0b"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#79759361"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#7975938f"
+                }
+            },
+            "dark": {
+                "bg": {
+                    "$value": "#191724"
+                },
+                "fg": {
+                    "$value": "#e0def4"
+                },
+                "hint": {
+                    "$value": "#908caa"
+                },
+                "link": {
+                    "$value": "#ebbcba"
+                },
+                "button": {
+                    "$value": "#ebbcba"
+                },
+                "button-text": {
+                    "$value": "#111827"
+                },
+                "banner-bg": {
+                    "$value": "#ebbcba"
+                },
+                "banner-text": {
+                    "$value": "#111827"
+                },
+                "secondary-bg": {
+                    "$value": "#26233a"
+                },
+                "dialog-bg": {
+                    "$value": "#25232f"
+                },
+                "chat-user-bg": {
+                    "$value": "#2e2c38"
+                },
+                "chat-user-fg": {
+                    "$value": "#e0def4"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#ebbcba3d"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#ebbcba"
+                },
+                "tool-card-bg": {
+                    "$value": "#2e2c38"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#393743"
+                },
+                "tool-card-accent": {
+                    "$value": "#908caa"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#908caab8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#908caa"
+                },
+                "code-header-bg": {
+                    "$value": "#393743"
+                },
+                "code-header-fg": {
+                    "$value": "#908caa"
+                },
+                "code-bg": {
+                    "$value": "#32313c"
+                },
+                "inline-code-bg": {
+                    "$value": "#32313c"
+                },
+                "inline-code-fg": {
+                    "$value": "#e0def4"
+                },
+                "md-quote-bg": {
+                    "$value": "#2e2c38"
+                },
+                "md-quote-border": {
+                    "$value": "#ebbcba59"
+                },
+                "md-quote-fg": {
+                    "$value": "#e0def4"
+                },
+                "md-table-bg": {
+                    "$value": "#2e2c38"
+                },
+                "md-table-head-bg": {
+                    "$value": "#393743"
+                },
+                "reasoning-bg": {
+                    "$value": "#2e2c38"
+                },
+                "border": {
+                    "$value": "#ffffff1c"
+                },
+                "divider": {
+                    "$value": "#ffffff1c"
+                },
+                "subtle-bg": {
+                    "$value": "#ffffff0f"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#908caa61"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#908caa8f"
+                }
+            }
+        },
+        "solarized": {
+            "light": {
+                "bg": {
+                    "$value": "#fdf6e3"
+                },
+                "fg": {
+                    "$value": "#586e75"
+                },
+                "hint": {
+                    "$value": "#839496"
+                },
+                "link": {
+                    "$value": "#b58900"
+                },
+                "button": {
+                    "$value": "#b58900"
+                },
+                "button-text": {
+                    "$value": "#ffffff"
+                },
+                "banner-bg": {
+                    "$value": "#b58900"
+                },
+                "banner-text": {
+                    "$value": "#ffffff"
+                },
+                "secondary-bg": {
+                    "$value": "#eee8d5"
+                },
+                "dialog-bg": {
+                    "$value": "#f9f2e0"
+                },
+                "chat-user-bg": {
+                    "$value": "#f4eddb"
+                },
+                "chat-user-fg": {
+                    "$value": "#586e75"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#b5890026"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#b58900"
+                },
+                "tool-card-bg": {
+                    "$value": "#f4eddb"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#ede6d4"
+                },
+                "tool-card-accent": {
+                    "$value": "#839496"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#839496b8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#839496"
+                },
+                "code-header-bg": {
+                    "$value": "#ede6d4"
+                },
+                "code-header-fg": {
+                    "$value": "#839496"
+                },
+                "code-bg": {
+                    "$value": "#f2ebd9"
+                },
+                "inline-code-bg": {
+                    "$value": "#f2ebd9"
+                },
+                "inline-code-fg": {
+                    "$value": "#586e75"
+                },
+                "md-quote-bg": {
+                    "$value": "#f4eddb"
+                },
+                "md-quote-border": {
+                    "$value": "#b5890059"
+                },
+                "md-quote-fg": {
+                    "$value": "#586e75"
+                },
+                "md-table-bg": {
+                    "$value": "#f4eddb"
+                },
+                "md-table-head-bg": {
+                    "$value": "#ede6d4"
+                },
+                "reasoning-bg": {
+                    "$value": "#f4eddb"
+                },
+                "border": {
+                    "$value": "#0f172a1a"
+                },
+                "divider": {
+                    "$value": "#0f172a1a"
+                },
+                "subtle-bg": {
+                    "$value": "#0f172a0b"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#83949661"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#8394968f"
+                }
+            },
+            "dark": {
+                "bg": {
+                    "$value": "#002b36"
+                },
+                "fg": {
+                    "$value": "#93a1a1"
+                },
+                "hint": {
+                    "$value": "#839496"
+                },
+                "link": {
+                    "$value": "#268bd2"
+                },
+                "button": {
+                    "$value": "#268bd2"
+                },
+                "button-text": {
+                    "$value": "#ffffff"
+                },
+                "banner-bg": {
+                    "$value": "#268bd2"
+                },
+                "banner-text": {
+                    "$value": "#ffffff"
+                },
+                "secondary-bg": {
+                    "$value": "#073642"
+                },
+                "dialog-bg": {
+                    "$value": "#0d3640"
+                },
+                "chat-user-bg": {
+                    "$value": "#173e48"
+                },
+                "chat-user-fg": {
+                    "$value": "#93a1a1"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#268bd23d"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#268bd2"
+                },
+                "tool-card-bg": {
+                    "$value": "#173e48"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#244952"
+                },
+                "tool-card-accent": {
+                    "$value": "#839496"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#839496b8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#839496"
+                },
+                "code-header-bg": {
+                    "$value": "#244952"
+                },
+                "code-header-fg": {
+                    "$value": "#839496"
+                },
+                "code-bg": {
+                    "$value": "#1c424c"
+                },
+                "inline-code-bg": {
+                    "$value": "#1c424c"
+                },
+                "inline-code-fg": {
+                    "$value": "#93a1a1"
+                },
+                "md-quote-bg": {
+                    "$value": "#173e48"
+                },
+                "md-quote-border": {
+                    "$value": "#268bd259"
+                },
+                "md-quote-fg": {
+                    "$value": "#93a1a1"
+                },
+                "md-table-bg": {
+                    "$value": "#173e48"
+                },
+                "md-table-head-bg": {
+                    "$value": "#244952"
+                },
+                "reasoning-bg": {
+                    "$value": "#173e48"
+                },
+                "border": {
+                    "$value": "#ffffff1c"
+                },
+                "divider": {
+                    "$value": "#ffffff1c"
+                },
+                "subtle-bg": {
+                    "$value": "#ffffff0f"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#83949661"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#8394968f"
+                }
+            }
+        },
+        "vercel": {
+            "light": {
+                "bg": {
+                    "$value": "#ffffff"
+                },
+                "fg": {
+                    "$value": "#111111"
+                },
+                "hint": {
+                    "$value": "#666666"
+                },
+                "link": {
+                    "$value": "#0070f3"
+                },
+                "button": {
+                    "$value": "#0070f3"
+                },
+                "button-text": {
+                    "$value": "#ffffff"
+                },
+                "banner-bg": {
+                    "$value": "#0070f3"
+                },
+                "banner-text": {
+                    "$value": "#ffffff"
+                },
+                "secondary-bg": {
+                    "$value": "#f5f5f5"
+                },
+                "dialog-bg": {
+                    "$value": "#fbfbfb"
+                },
+                "chat-user-bg": {
+                    "$value": "#f6f6f6"
+                },
+                "chat-user-fg": {
+                    "$value": "#111111"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#0070f326"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#0070f3"
+                },
+                "tool-card-bg": {
+                    "$value": "#f6f6f6"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#eeeeee"
+                },
+                "tool-card-accent": {
+                    "$value": "#666666"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#666666b8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#666666"
+                },
+                "code-header-bg": {
+                    "$value": "#eeeeee"
+                },
+                "code-header-fg": {
+                    "$value": "#666666"
+                },
+                "code-bg": {
+                    "$value": "#f4f4f4"
+                },
+                "inline-code-bg": {
+                    "$value": "#f4f4f4"
+                },
+                "inline-code-fg": {
+                    "$value": "#111111"
+                },
+                "md-quote-bg": {
+                    "$value": "#f6f6f6"
+                },
+                "md-quote-border": {
+                    "$value": "#0070f359"
+                },
+                "md-quote-fg": {
+                    "$value": "#111111"
+                },
+                "md-table-bg": {
+                    "$value": "#f6f6f6"
+                },
+                "md-table-head-bg": {
+                    "$value": "#eeeeee"
+                },
+                "reasoning-bg": {
+                    "$value": "#f6f6f6"
+                },
+                "border": {
+                    "$value": "#0f172a1a"
+                },
+                "divider": {
+                    "$value": "#0f172a1a"
+                },
+                "subtle-bg": {
+                    "$value": "#0f172a0b"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#66666661"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#6666668f"
+                }
+            },
+            "dark": {
+                "bg": {
+                    "$value": "#000000"
+                },
+                "fg": {
+                    "$value": "#ededed"
+                },
+                "hint": {
+                    "$value": "#a1a1a1"
+                },
+                "link": {
+                    "$value": "#3291ff"
+                },
+                "button": {
+                    "$value": "#3291ff"
+                },
+                "button-text": {
+                    "$value": "#ffffff"
+                },
+                "banner-bg": {
+                    "$value": "#3291ff"
+                },
+                "banner-text": {
+                    "$value": "#ffffff"
+                },
+                "secondary-bg": {
+                    "$value": "#111111"
+                },
+                "dialog-bg": {
+                    "$value": "#0d0d0d"
+                },
+                "chat-user-bg": {
+                    "$value": "#171717"
+                },
+                "chat-user-fg": {
+                    "$value": "#ededed"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#3291ff3d"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#3291ff"
+                },
+                "tool-card-bg": {
+                    "$value": "#171717"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#242424"
+                },
+                "tool-card-accent": {
+                    "$value": "#a1a1a1"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#a1a1a1b8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#a1a1a1"
+                },
+                "code-header-bg": {
+                    "$value": "#242424"
+                },
+                "code-header-fg": {
+                    "$value": "#a1a1a1"
+                },
+                "code-bg": {
+                    "$value": "#1c1c1c"
+                },
+                "inline-code-bg": {
+                    "$value": "#1c1c1c"
+                },
+                "inline-code-fg": {
+                    "$value": "#ededed"
+                },
+                "md-quote-bg": {
+                    "$value": "#171717"
+                },
+                "md-quote-border": {
+                    "$value": "#3291ff59"
+                },
+                "md-quote-fg": {
+                    "$value": "#ededed"
+                },
+                "md-table-bg": {
+                    "$value": "#171717"
+                },
+                "md-table-head-bg": {
+                    "$value": "#242424"
+                },
+                "reasoning-bg": {
+                    "$value": "#171717"
+                },
+                "border": {
+                    "$value": "#ffffff1c"
+                },
+                "divider": {
+                    "$value": "#ffffff1c"
+                },
+                "subtle-bg": {
+                    "$value": "#ffffff0f"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#a1a1a161"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#a1a1a18f"
+                }
+            }
+        },
+        "vs-code-plus": {
+            "light": {
+                "bg": {
+                    "$value": "#ffffff"
+                },
+                "fg": {
+                    "$value": "#24292f"
+                },
+                "hint": {
+                    "$value": "#6e7781"
+                },
+                "link": {
+                    "$value": "#007acc"
+                },
+                "button": {
+                    "$value": "#007acc"
+                },
+                "button-text": {
+                    "$value": "#ffffff"
+                },
+                "banner-bg": {
+                    "$value": "#007acc"
+                },
+                "banner-text": {
+                    "$value": "#ffffff"
+                },
+                "secondary-bg": {
+                    "$value": "#f3f6f8"
+                },
+                "dialog-bg": {
+                    "$value": "#fbfbfb"
+                },
+                "chat-user-bg": {
+                    "$value": "#f6f6f6"
+                },
+                "chat-user-fg": {
+                    "$value": "#24292f"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#007acc26"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#007acc"
+                },
+                "tool-card-bg": {
+                    "$value": "#f6f6f6"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#eeeeee"
+                },
+                "tool-card-accent": {
+                    "$value": "#6e7781"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#6e7781b8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#6e7781"
+                },
+                "code-header-bg": {
+                    "$value": "#eeeeee"
+                },
+                "code-header-fg": {
+                    "$value": "#6e7781"
+                },
+                "code-bg": {
+                    "$value": "#f4f4f4"
+                },
+                "inline-code-bg": {
+                    "$value": "#f4f4f4"
+                },
+                "inline-code-fg": {
+                    "$value": "#24292f"
+                },
+                "md-quote-bg": {
+                    "$value": "#f6f6f6"
+                },
+                "md-quote-border": {
+                    "$value": "#007acc59"
+                },
+                "md-quote-fg": {
+                    "$value": "#24292f"
+                },
+                "md-table-bg": {
+                    "$value": "#f6f6f6"
+                },
+                "md-table-head-bg": {
+                    "$value": "#eeeeee"
+                },
+                "reasoning-bg": {
+                    "$value": "#f6f6f6"
+                },
+                "border": {
+                    "$value": "#0f172a1a"
+                },
+                "divider": {
+                    "$value": "#0f172a1a"
+                },
+                "subtle-bg": {
+                    "$value": "#0f172a0b"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#6e778161"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#6e77818f"
+                }
+            },
+            "dark": {
+                "bg": {
+                    "$value": "#1e1e1e"
+                },
+                "fg": {
+                    "$value": "#d4d4d4"
+                },
+                "hint": {
+                    "$value": "#9cdcfe"
+                },
+                "link": {
+                    "$value": "#3794ff"
+                },
+                "button": {
+                    "$value": "#3794ff"
+                },
+                "button-text": {
+                    "$value": "#ffffff"
+                },
+                "banner-bg": {
+                    "$value": "#3794ff"
+                },
+                "banner-text": {
+                    "$value": "#ffffff"
+                },
+                "secondary-bg": {
+                    "$value": "#252526"
+                },
+                "dialog-bg": {
+                    "$value": "#292929"
+                },
+                "chat-user-bg": {
+                    "$value": "#323232"
+                },
+                "chat-user-fg": {
+                    "$value": "#d4d4d4"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#3794ff3d"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#3794ff"
+                },
+                "tool-card-bg": {
+                    "$value": "#323232"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#3e3e3e"
+                },
+                "tool-card-accent": {
+                    "$value": "#9cdcfe"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#9cdcfeb8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#9cdcfe"
+                },
+                "code-header-bg": {
+                    "$value": "#3e3e3e"
+                },
+                "code-header-fg": {
+                    "$value": "#9cdcfe"
+                },
+                "code-bg": {
+                    "$value": "#373737"
+                },
+                "inline-code-bg": {
+                    "$value": "#373737"
+                },
+                "inline-code-fg": {
+                    "$value": "#d4d4d4"
+                },
+                "md-quote-bg": {
+                    "$value": "#323232"
+                },
+                "md-quote-border": {
+                    "$value": "#3794ff59"
+                },
+                "md-quote-fg": {
+                    "$value": "#d4d4d4"
+                },
+                "md-table-bg": {
+                    "$value": "#323232"
+                },
+                "md-table-head-bg": {
+                    "$value": "#3e3e3e"
+                },
+                "reasoning-bg": {
+                    "$value": "#323232"
+                },
+                "border": {
+                    "$value": "#ffffff1c"
+                },
+                "divider": {
+                    "$value": "#ffffff1c"
+                },
+                "subtle-bg": {
+                    "$value": "#ffffff0f"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#9cdcfe61"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#9cdcfe8f"
+                }
+            }
+        },
+        "xcode": {
+            "light": {
+                "bg": {
+                    "$value": "#f7f9ff"
+                },
+                "fg": {
+                    "$value": "#1f2328"
+                },
+                "hint": {
+                    "$value": "#59636e"
+                },
+                "link": {
+                    "$value": "#0a84ff"
+                },
+                "button": {
+                    "$value": "#0a84ff"
+                },
+                "button-text": {
+                    "$value": "#ffffff"
+                },
+                "banner-bg": {
+                    "$value": "#0a84ff"
+                },
+                "banner-text": {
+                    "$value": "#ffffff"
+                },
+                "secondary-bg": {
+                    "$value": "#eef4ff"
+                },
+                "dialog-bg": {
+                    "$value": "#f3f5fb"
+                },
+                "chat-user-bg": {
+                    "$value": "#eef0f6"
+                },
+                "chat-user-fg": {
+                    "$value": "#1f2328"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#0a84ff26"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#0a84ff"
+                },
+                "tool-card-bg": {
+                    "$value": "#eef0f6"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#e7e9ee"
+                },
+                "tool-card-accent": {
+                    "$value": "#59636e"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#59636eb8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#59636e"
+                },
+                "code-header-bg": {
+                    "$value": "#e7e9ee"
+                },
+                "code-header-fg": {
+                    "$value": "#59636e"
+                },
+                "code-bg": {
+                    "$value": "#eceef4"
+                },
+                "inline-code-bg": {
+                    "$value": "#eceef4"
+                },
+                "inline-code-fg": {
+                    "$value": "#1f2328"
+                },
+                "md-quote-bg": {
+                    "$value": "#eef0f6"
+                },
+                "md-quote-border": {
+                    "$value": "#0a84ff59"
+                },
+                "md-quote-fg": {
+                    "$value": "#1f2328"
+                },
+                "md-table-bg": {
+                    "$value": "#eef0f6"
+                },
+                "md-table-head-bg": {
+                    "$value": "#e7e9ee"
+                },
+                "reasoning-bg": {
+                    "$value": "#eef0f6"
+                },
+                "border": {
+                    "$value": "#0f172a1a"
+                },
+                "divider": {
+                    "$value": "#0f172a1a"
+                },
+                "subtle-bg": {
+                    "$value": "#0f172a0b"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#59636e61"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#59636e8f"
+                }
+            },
+            "dark": {
+                "bg": {
+                    "$value": "#1f2024"
+                },
+                "fg": {
+                    "$value": "#eef2ff"
+                },
+                "hint": {
+                    "$value": "#a9b0bd"
+                },
+                "link": {
+                    "$value": "#409cff"
+                },
+                "button": {
+                    "$value": "#409cff"
+                },
+                "button-text": {
+                    "$value": "#ffffff"
+                },
+                "banner-bg": {
+                    "$value": "#409cff"
+                },
+                "banner-text": {
+                    "$value": "#ffffff"
+                },
+                "secondary-bg": {
+                    "$value": "#2a2c33"
+                },
+                "dialog-bg": {
+                    "$value": "#2a2b2f"
+                },
+                "chat-user-bg": {
+                    "$value": "#333438"
+                },
+                "chat-user-fg": {
+                    "$value": "#eef2ff"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#409cff3d"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#409cff"
+                },
+                "tool-card-bg": {
+                    "$value": "#333438"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#3e3f43"
+                },
+                "tool-card-accent": {
+                    "$value": "#a9b0bd"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#a9b0bdb8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#a9b0bd"
+                },
+                "code-header-bg": {
+                    "$value": "#3e3f43"
+                },
+                "code-header-fg": {
+                    "$value": "#a9b0bd"
+                },
+                "code-bg": {
+                    "$value": "#38393c"
+                },
+                "inline-code-bg": {
+                    "$value": "#38393c"
+                },
+                "inline-code-fg": {
+                    "$value": "#eef2ff"
+                },
+                "md-quote-bg": {
+                    "$value": "#333438"
+                },
+                "md-quote-border": {
+                    "$value": "#409cff59"
+                },
+                "md-quote-fg": {
+                    "$value": "#eef2ff"
+                },
+                "md-table-bg": {
+                    "$value": "#333438"
+                },
+                "md-table-head-bg": {
+                    "$value": "#3e3f43"
+                },
+                "reasoning-bg": {
+                    "$value": "#333438"
+                },
+                "border": {
+                    "$value": "#ffffff1c"
+                },
+                "divider": {
+                    "$value": "#ffffff1c"
+                },
+                "subtle-bg": {
+                    "$value": "#ffffff0f"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#a9b0bd61"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#a9b0bd8f"
+                }
+            }
+        },
+        "linear": {
+            "light": {
+                "bg": {
+                    "$value": "#f7f7fb"
+                },
+                "fg": {
+                    "$value": "#25262f"
+                },
+                "hint": {
+                    "$value": "#70717d"
+                },
+                "link": {
+                    "$value": "#5e6ad2"
+                },
+                "button": {
+                    "$value": "#5e6ad2"
+                },
+                "button-text": {
+                    "$value": "#ffffff"
+                },
+                "banner-bg": {
+                    "$value": "#5e6ad2"
+                },
+                "banner-text": {
+                    "$value": "#ffffff"
+                },
+                "secondary-bg": {
+                    "$value": "#eeeef8"
+                },
+                "dialog-bg": {
+                    "$value": "#f3f3f7"
+                },
+                "chat-user-bg": {
+                    "$value": "#eeeef2"
+                },
+                "chat-user-fg": {
+                    "$value": "#25262f"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#5e6ad226"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#5e6ad2"
+                },
+                "tool-card-bg": {
+                    "$value": "#eeeef2"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#e7e7eb"
+                },
+                "tool-card-accent": {
+                    "$value": "#70717d"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#70717db8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#70717d"
+                },
+                "code-header-bg": {
+                    "$value": "#e7e7eb"
+                },
+                "code-header-fg": {
+                    "$value": "#70717d"
+                },
+                "code-bg": {
+                    "$value": "#ececf0"
+                },
+                "inline-code-bg": {
+                    "$value": "#ececf0"
+                },
+                "inline-code-fg": {
+                    "$value": "#25262f"
+                },
+                "md-quote-bg": {
+                    "$value": "#eeeef2"
+                },
+                "md-quote-border": {
+                    "$value": "#5e6ad259"
+                },
+                "md-quote-fg": {
+                    "$value": "#25262f"
+                },
+                "md-table-bg": {
+                    "$value": "#eeeef2"
+                },
+                "md-table-head-bg": {
+                    "$value": "#e7e7eb"
+                },
+                "reasoning-bg": {
+                    "$value": "#eeeef2"
+                },
+                "border": {
+                    "$value": "#0f172a1a"
+                },
+                "divider": {
+                    "$value": "#0f172a1a"
+                },
+                "subtle-bg": {
+                    "$value": "#0f172a0b"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#70717d61"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#70717d8f"
+                }
+            },
+            "dark": {
+                "bg": {
+                    "$value": "#08090d"
+                },
+                "fg": {
+                    "$value": "#f7f8ff"
+                },
+                "hint": {
+                    "$value": "#a6a8b5"
+                },
+                "link": {
+                    "$value": "#8a91f6"
+                },
+                "button": {
+                    "$value": "#8a91f6"
+                },
+                "button-text": {
+                    "$value": "#ffffff"
+                },
+                "banner-bg": {
+                    "$value": "#8a91f6"
+                },
+                "banner-text": {
+                    "$value": "#ffffff"
+                },
+                "secondary-bg": {
+                    "$value": "#151722"
+                },
+                "dialog-bg": {
+                    "$value": "#141519"
+                },
+                "chat-user-bg": {
+                    "$value": "#1e1f23"
+                },
+                "chat-user-fg": {
+                    "$value": "#f7f8ff"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#8a91f63d"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#8a91f6"
+                },
+                "tool-card-bg": {
+                    "$value": "#1e1f23"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#2b2b2f"
+                },
+                "tool-card-accent": {
+                    "$value": "#a6a8b5"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#a6a8b5b8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#a6a8b5"
+                },
+                "code-header-bg": {
+                    "$value": "#2b2b2f"
+                },
+                "code-header-fg": {
+                    "$value": "#a6a8b5"
+                },
+                "code-bg": {
+                    "$value": "#232428"
+                },
+                "inline-code-bg": {
+                    "$value": "#232428"
+                },
+                "inline-code-fg": {
+                    "$value": "#f7f8ff"
+                },
+                "md-quote-bg": {
+                    "$value": "#1e1f23"
+                },
+                "md-quote-border": {
+                    "$value": "#8a91f659"
+                },
+                "md-quote-fg": {
+                    "$value": "#f7f8ff"
+                },
+                "md-table-bg": {
+                    "$value": "#1e1f23"
+                },
+                "md-table-head-bg": {
+                    "$value": "#2b2b2f"
+                },
+                "reasoning-bg": {
+                    "$value": "#1e1f23"
+                },
+                "border": {
+                    "$value": "#ffffff1c"
+                },
+                "divider": {
+                    "$value": "#ffffff1c"
+                },
+                "subtle-bg": {
+                    "$value": "#ffffff0f"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#a6a8b561"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#a6a8b58f"
+                }
+            }
+        },
+        "lobster": {
+            "light": {
+                "bg": {
+                    "$value": "#fff7f4"
+                },
+                "fg": {
+                    "$value": "#33262b"
+                },
+                "hint": {
+                    "$value": "#7d636a"
+                },
+                "link": {
+                    "$value": "#e84d68"
+                },
+                "button": {
+                    "$value": "#e84d68"
+                },
+                "button-text": {
+                    "$value": "#ffffff"
+                },
+                "banner-bg": {
+                    "$value": "#e84d68"
+                },
+                "banner-text": {
+                    "$value": "#ffffff"
+                },
+                "secondary-bg": {
+                    "$value": "#ffe9e2"
+                },
+                "dialog-bg": {
+                    "$value": "#fbf3f0"
+                },
+                "chat-user-bg": {
+                    "$value": "#f6eeeb"
+                },
+                "chat-user-fg": {
+                    "$value": "#33262b"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#e84d6826"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#e84d68"
+                },
+                "tool-card-bg": {
+                    "$value": "#f6eeeb"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#eee7e4"
+                },
+                "tool-card-accent": {
+                    "$value": "#7d636a"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#7d636ab8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#7d636a"
+                },
+                "code-header-bg": {
+                    "$value": "#eee7e4"
+                },
+                "code-header-fg": {
+                    "$value": "#7d636a"
+                },
+                "code-bg": {
+                    "$value": "#f4ece9"
+                },
+                "inline-code-bg": {
+                    "$value": "#f4ece9"
+                },
+                "inline-code-fg": {
+                    "$value": "#33262b"
+                },
+                "md-quote-bg": {
+                    "$value": "#f6eeeb"
+                },
+                "md-quote-border": {
+                    "$value": "#e84d6859"
+                },
+                "md-quote-fg": {
+                    "$value": "#33262b"
+                },
+                "md-table-bg": {
+                    "$value": "#f6eeeb"
+                },
+                "md-table-head-bg": {
+                    "$value": "#eee7e4"
+                },
+                "reasoning-bg": {
+                    "$value": "#f6eeeb"
+                },
+                "border": {
+                    "$value": "#0f172a1a"
+                },
+                "divider": {
+                    "$value": "#0f172a1a"
+                },
+                "subtle-bg": {
+                    "$value": "#0f172a0b"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#7d636a61"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#7d636a8f"
+                }
+            },
+            "dark": {
+                "bg": {
+                    "$value": "#161821"
+                },
+                "fg": {
+                    "$value": "#f5d7dc"
+                },
+                "hint": {
+                    "$value": "#be9ca5"
+                },
+                "link": {
+                    "$value": "#ff5b6e"
+                },
+                "button": {
+                    "$value": "#ff5b6e"
+                },
+                "button-text": {
+                    "$value": "#ffffff"
+                },
+                "banner-bg": {
+                    "$value": "#ff5b6e"
+                },
+                "banner-text": {
+                    "$value": "#ffffff"
+                },
+                "secondary-bg": {
+                    "$value": "#242333"
+                },
+                "dialog-bg": {
+                    "$value": "#22242c"
+                },
+                "chat-user-bg": {
+                    "$value": "#2b2d35"
+                },
+                "chat-user-fg": {
+                    "$value": "#f5d7dc"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#ff5b6e3d"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#ff5b6e"
+                },
+                "tool-card-bg": {
+                    "$value": "#2b2d35"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#373840"
+                },
+                "tool-card-accent": {
+                    "$value": "#be9ca5"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#be9ca5b8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#be9ca5"
+                },
+                "code-header-bg": {
+                    "$value": "#373840"
+                },
+                "code-header-fg": {
+                    "$value": "#be9ca5"
+                },
+                "code-bg": {
+                    "$value": "#303139"
+                },
+                "inline-code-bg": {
+                    "$value": "#303139"
+                },
+                "inline-code-fg": {
+                    "$value": "#f5d7dc"
+                },
+                "md-quote-bg": {
+                    "$value": "#2b2d35"
+                },
+                "md-quote-border": {
+                    "$value": "#ff5b6e59"
+                },
+                "md-quote-fg": {
+                    "$value": "#f5d7dc"
+                },
+                "md-table-bg": {
+                    "$value": "#2b2d35"
+                },
+                "md-table-head-bg": {
+                    "$value": "#373840"
+                },
+                "reasoning-bg": {
+                    "$value": "#2b2d35"
+                },
+                "border": {
+                    "$value": "#ffffff1c"
+                },
+                "divider": {
+                    "$value": "#ffffff1c"
+                },
+                "subtle-bg": {
+                    "$value": "#ffffff0f"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#be9ca561"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#be9ca58f"
+                }
+            }
+        },
+        "material": {
+            "light": {
+                "bg": {
+                    "$value": "#fffbfe"
+                },
+                "fg": {
+                    "$value": "#1c1b1f"
+                },
+                "hint": {
+                    "$value": "#6f6a73"
+                },
+                "link": {
+                    "$value": "#6750a4"
+                },
+                "button": {
+                    "$value": "#6750a4"
+                },
+                "button-text": {
+                    "$value": "#ffffff"
+                },
+                "banner-bg": {
+                    "$value": "#6750a4"
+                },
+                "banner-text": {
+                    "$value": "#ffffff"
+                },
+                "secondary-bg": {
+                    "$value": "#f2edf7"
+                },
+                "dialog-bg": {
+                    "$value": "#fbf7fa"
+                },
+                "chat-user-bg": {
+                    "$value": "#f6f2f5"
+                },
+                "chat-user-fg": {
+                    "$value": "#1c1b1f"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#6750a426"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#6750a4"
+                },
+                "tool-card-bg": {
+                    "$value": "#f6f2f5"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#eeebed"
+                },
+                "tool-card-accent": {
+                    "$value": "#6f6a73"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#6f6a73b8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#6f6a73"
+                },
+                "code-header-bg": {
+                    "$value": "#eeebed"
+                },
+                "code-header-fg": {
+                    "$value": "#6f6a73"
+                },
+                "code-bg": {
+                    "$value": "#f4f0f3"
+                },
+                "inline-code-bg": {
+                    "$value": "#f4f0f3"
+                },
+                "inline-code-fg": {
+                    "$value": "#1c1b1f"
+                },
+                "md-quote-bg": {
+                    "$value": "#f6f2f5"
+                },
+                "md-quote-border": {
+                    "$value": "#6750a459"
+                },
+                "md-quote-fg": {
+                    "$value": "#1c1b1f"
+                },
+                "md-table-bg": {
+                    "$value": "#f6f2f5"
+                },
+                "md-table-head-bg": {
+                    "$value": "#eeebed"
+                },
+                "reasoning-bg": {
+                    "$value": "#f6f2f5"
+                },
+                "border": {
+                    "$value": "#0f172a1a"
+                },
+                "divider": {
+                    "$value": "#0f172a1a"
+                },
+                "subtle-bg": {
+                    "$value": "#0f172a0b"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#6f6a7361"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#6f6a738f"
+                }
+            },
+            "dark": {
+                "bg": {
+                    "$value": "#1c1b1f"
+                },
+                "fg": {
+                    "$value": "#e6e1e5"
+                },
+                "hint": {
+                    "$value": "#cac4cf"
+                },
+                "link": {
+                    "$value": "#d0bcff"
+                },
+                "button": {
+                    "$value": "#d0bcff"
+                },
+                "button-text": {
+                    "$value": "#111827"
+                },
+                "banner-bg": {
+                    "$value": "#d0bcff"
+                },
+                "banner-text": {
+                    "$value": "#111827"
+                },
+                "secondary-bg": {
+                    "$value": "#2b2930"
+                },
+                "dialog-bg": {
+                    "$value": "#27262a"
+                },
+                "chat-user-bg": {
+                    "$value": "#303033"
+                },
+                "chat-user-fg": {
+                    "$value": "#e6e1e5"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#d0bcff3d"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#d0bcff"
+                },
+                "tool-card-bg": {
+                    "$value": "#303033"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#3c3b3e"
+                },
+                "tool-card-accent": {
+                    "$value": "#cac4cf"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#cac4cfb8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#cac4cf"
+                },
+                "code-header-bg": {
+                    "$value": "#3c3b3e"
+                },
+                "code-header-fg": {
+                    "$value": "#cac4cf"
+                },
+                "code-bg": {
+                    "$value": "#353438"
+                },
+                "inline-code-bg": {
+                    "$value": "#353438"
+                },
+                "inline-code-fg": {
+                    "$value": "#e6e1e5"
+                },
+                "md-quote-bg": {
+                    "$value": "#303033"
+                },
+                "md-quote-border": {
+                    "$value": "#d0bcff59"
+                },
+                "md-quote-fg": {
+                    "$value": "#e6e1e5"
+                },
+                "md-table-bg": {
+                    "$value": "#303033"
+                },
+                "md-table-head-bg": {
+                    "$value": "#3c3b3e"
+                },
+                "reasoning-bg": {
+                    "$value": "#303033"
+                },
+                "border": {
+                    "$value": "#ffffff1c"
+                },
+                "divider": {
+                    "$value": "#ffffff1c"
+                },
+                "subtle-bg": {
+                    "$value": "#ffffff0f"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#cac4cf61"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#cac4cf8f"
+                }
+            }
+        },
+        "matrix": {
+            "light": {
+                "bg": {
+                    "$value": "#f5fff7"
+                },
+                "fg": {
+                    "$value": "#102016"
+                },
+                "hint": {
+                    "$value": "#55735f"
+                },
+                "link": {
+                    "$value": "#10883a"
+                },
+                "button": {
+                    "$value": "#10883a"
+                },
+                "button-text": {
+                    "$value": "#ffffff"
+                },
+                "banner-bg": {
+                    "$value": "#10883a"
+                },
+                "banner-text": {
+                    "$value": "#ffffff"
+                },
+                "secondary-bg": {
+                    "$value": "#e8f8ec"
+                },
+                "dialog-bg": {
+                    "$value": "#f1fbf3"
+                },
+                "chat-user-bg": {
+                    "$value": "#ecf6ee"
+                },
+                "chat-user-fg": {
+                    "$value": "#102016"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#10883a26"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#10883a"
+                },
+                "tool-card-bg": {
+                    "$value": "#ecf6ee"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#e5eee7"
+                },
+                "tool-card-accent": {
+                    "$value": "#55735f"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#55735fb8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#55735f"
+                },
+                "code-header-bg": {
+                    "$value": "#e5eee7"
+                },
+                "code-header-fg": {
+                    "$value": "#55735f"
+                },
+                "code-bg": {
+                    "$value": "#eaf4ec"
+                },
+                "inline-code-bg": {
+                    "$value": "#eaf4ec"
+                },
+                "inline-code-fg": {
+                    "$value": "#102016"
+                },
+                "md-quote-bg": {
+                    "$value": "#ecf6ee"
+                },
+                "md-quote-border": {
+                    "$value": "#10883a59"
+                },
+                "md-quote-fg": {
+                    "$value": "#102016"
+                },
+                "md-table-bg": {
+                    "$value": "#ecf6ee"
+                },
+                "md-table-head-bg": {
+                    "$value": "#e5eee7"
+                },
+                "reasoning-bg": {
+                    "$value": "#ecf6ee"
+                },
+                "border": {
+                    "$value": "#0f172a1a"
+                },
+                "divider": {
+                    "$value": "#0f172a1a"
+                },
+                "subtle-bg": {
+                    "$value": "#0f172a0b"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#55735f61"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#55735f8f"
+                }
+            },
+            "dark": {
+                "bg": {
+                    "$value": "#030806"
+                },
+                "fg": {
+                    "$value": "#d8ffe4"
+                },
+                "hint": {
+                    "$value": "#6aff9b"
+                },
+                "link": {
+                    "$value": "#00ff66"
+                },
+                "button": {
+                    "$value": "#00ff66"
+                },
+                "button-text": {
+                    "$value": "#111827"
+                },
+                "banner-bg": {
+                    "$value": "#00ff66"
+                },
+                "banner-text": {
+                    "$value": "#111827"
+                },
+                "secondary-bg": {
+                    "$value": "#07150d"
+                },
+                "dialog-bg": {
+                    "$value": "#101412"
+                },
+                "chat-user-bg": {
+                    "$value": "#1a1e1c"
+                },
+                "chat-user-fg": {
+                    "$value": "#d8ffe4"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#00ff663d"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#00ff66"
+                },
+                "tool-card-bg": {
+                    "$value": "#1a1e1c"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#262b29"
+                },
+                "tool-card-accent": {
+                    "$value": "#6aff9b"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#6aff9bb8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#6aff9b"
+                },
+                "code-header-bg": {
+                    "$value": "#262b29"
+                },
+                "code-header-fg": {
+                    "$value": "#6aff9b"
+                },
+                "code-bg": {
+                    "$value": "#1f2321"
+                },
+                "inline-code-bg": {
+                    "$value": "#1f2321"
+                },
+                "inline-code-fg": {
+                    "$value": "#d8ffe4"
+                },
+                "md-quote-bg": {
+                    "$value": "#1a1e1c"
+                },
+                "md-quote-border": {
+                    "$value": "#00ff6659"
+                },
+                "md-quote-fg": {
+                    "$value": "#d8ffe4"
+                },
+                "md-table-bg": {
+                    "$value": "#1a1e1c"
+                },
+                "md-table-head-bg": {
+                    "$value": "#262b29"
+                },
+                "reasoning-bg": {
+                    "$value": "#1a1e1c"
+                },
+                "border": {
+                    "$value": "#ffffff1c"
+                },
+                "divider": {
+                    "$value": "#ffffff1c"
+                },
+                "subtle-bg": {
+                    "$value": "#ffffff0f"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#6aff9b61"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#6aff9b8f"
+                }
+            }
+        },
+        "monokai": {
+            "light": {
+                "bg": {
+                    "$value": "#f8f7ef"
+                },
+                "fg": {
+                    "$value": "#3b3a32"
+                },
+                "hint": {
+                    "$value": "#747065"
+                },
+                "link": {
+                    "$value": "#7a8f00"
+                },
+                "button": {
+                    "$value": "#7a8f00"
+                },
+                "button-text": {
+                    "$value": "#ffffff"
+                },
+                "banner-bg": {
+                    "$value": "#7a8f00"
+                },
+                "banner-text": {
+                    "$value": "#ffffff"
+                },
+                "secondary-bg": {
+                    "$value": "#efeee4"
+                },
+                "dialog-bg": {
+                    "$value": "#f4f3eb"
+                },
+                "chat-user-bg": {
+                    "$value": "#efeee7"
+                },
+                "chat-user-fg": {
+                    "$value": "#3b3a32"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#7a8f0026"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#7a8f00"
+                },
+                "tool-card-bg": {
+                    "$value": "#efeee7"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#e8e7df"
+                },
+                "tool-card-accent": {
+                    "$value": "#747065"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#747065b8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#747065"
+                },
+                "code-header-bg": {
+                    "$value": "#e8e7df"
+                },
+                "code-header-fg": {
+                    "$value": "#747065"
+                },
+                "code-bg": {
+                    "$value": "#edece4"
+                },
+                "inline-code-bg": {
+                    "$value": "#edece4"
+                },
+                "inline-code-fg": {
+                    "$value": "#3b3a32"
+                },
+                "md-quote-bg": {
+                    "$value": "#efeee7"
+                },
+                "md-quote-border": {
+                    "$value": "#7a8f0059"
+                },
+                "md-quote-fg": {
+                    "$value": "#3b3a32"
+                },
+                "md-table-bg": {
+                    "$value": "#efeee7"
+                },
+                "md-table-head-bg": {
+                    "$value": "#e8e7df"
+                },
+                "reasoning-bg": {
+                    "$value": "#efeee7"
+                },
+                "border": {
+                    "$value": "#0f172a1a"
+                },
+                "divider": {
+                    "$value": "#0f172a1a"
+                },
+                "subtle-bg": {
+                    "$value": "#0f172a0b"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#74706561"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#7470658f"
+                }
+            },
+            "dark": {
+                "bg": {
+                    "$value": "#272822"
+                },
+                "fg": {
+                    "$value": "#f8f8f2"
+                },
+                "hint": {
+                    "$value": "#cfcfc2"
+                },
+                "link": {
+                    "$value": "#a6e22e"
+                },
+                "button": {
+                    "$value": "#a6e22e"
+                },
+                "button-text": {
+                    "$value": "#111827"
+                },
+                "banner-bg": {
+                    "$value": "#a6e22e"
+                },
+                "banner-text": {
+                    "$value": "#111827"
+                },
+                "secondary-bg": {
+                    "$value": "#33342d"
+                },
+                "dialog-bg": {
+                    "$value": "#32332d"
+                },
+                "chat-user-bg": {
+                    "$value": "#3a3b36"
+                },
+                "chat-user-fg": {
+                    "$value": "#f8f8f2"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#a6e22e3d"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#a6e22e"
+                },
+                "tool-card-bg": {
+                    "$value": "#3a3b36"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#454641"
+                },
+                "tool-card-accent": {
+                    "$value": "#cfcfc2"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#cfcfc2b8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#cfcfc2"
+                },
+                "code-header-bg": {
+                    "$value": "#454641"
+                },
+                "code-header-fg": {
+                    "$value": "#cfcfc2"
+                },
+                "code-bg": {
+                    "$value": "#3f403a"
+                },
+                "inline-code-bg": {
+                    "$value": "#3f403a"
+                },
+                "inline-code-fg": {
+                    "$value": "#f8f8f2"
+                },
+                "md-quote-bg": {
+                    "$value": "#3a3b36"
+                },
+                "md-quote-border": {
+                    "$value": "#a6e22e59"
+                },
+                "md-quote-fg": {
+                    "$value": "#f8f8f2"
+                },
+                "md-table-bg": {
+                    "$value": "#3a3b36"
+                },
+                "md-table-head-bg": {
+                    "$value": "#454641"
+                },
+                "reasoning-bg": {
+                    "$value": "#3a3b36"
+                },
+                "border": {
+                    "$value": "#ffffff1c"
+                },
+                "divider": {
+                    "$value": "#ffffff1c"
+                },
+                "subtle-bg": {
+                    "$value": "#ffffff0f"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#cfcfc261"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#cfcfc28f"
+                }
+            }
+        },
+        "night-owl": {
+            "light": {
+                "bg": {
+                    "$value": "#fbfdff"
+                },
+                "fg": {
+                    "$value": "#25354a"
+                },
+                "hint": {
+                    "$value": "#60708a"
+                },
+                "link": {
+                    "$value": "#4876d9"
+                },
+                "button": {
+                    "$value": "#4876d9"
+                },
+                "button-text": {
+                    "$value": "#ffffff"
+                },
+                "banner-bg": {
+                    "$value": "#4876d9"
+                },
+                "banner-text": {
+                    "$value": "#ffffff"
+                },
+                "secondary-bg": {
+                    "$value": "#eef6ff"
+                },
+                "dialog-bg": {
+                    "$value": "#f7f9fb"
+                },
+                "chat-user-bg": {
+                    "$value": "#f2f4f6"
+                },
+                "chat-user-fg": {
+                    "$value": "#25354a"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#4876d926"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#4876d9"
+                },
+                "tool-card-bg": {
+                    "$value": "#f2f4f6"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#ebedee"
+                },
+                "tool-card-accent": {
+                    "$value": "#60708a"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#60708ab8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#60708a"
+                },
+                "code-header-bg": {
+                    "$value": "#ebedee"
+                },
+                "code-header-fg": {
+                    "$value": "#60708a"
+                },
+                "code-bg": {
+                    "$value": "#f0f2f4"
+                },
+                "inline-code-bg": {
+                    "$value": "#f0f2f4"
+                },
+                "inline-code-fg": {
+                    "$value": "#25354a"
+                },
+                "md-quote-bg": {
+                    "$value": "#f2f4f6"
+                },
+                "md-quote-border": {
+                    "$value": "#4876d959"
+                },
+                "md-quote-fg": {
+                    "$value": "#25354a"
+                },
+                "md-table-bg": {
+                    "$value": "#f2f4f6"
+                },
+                "md-table-head-bg": {
+                    "$value": "#ebedee"
+                },
+                "reasoning-bg": {
+                    "$value": "#f2f4f6"
+                },
+                "border": {
+                    "$value": "#0f172a1a"
+                },
+                "divider": {
+                    "$value": "#0f172a1a"
+                },
+                "subtle-bg": {
+                    "$value": "#0f172a0b"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#60708a61"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#60708a8f"
+                }
+            },
+            "dark": {
+                "bg": {
+                    "$value": "#011627"
+                },
+                "fg": {
+                    "$value": "#d6deeb"
+                },
+                "hint": {
+                    "$value": "#7fdbca"
+                },
+                "link": {
+                    "$value": "#82aaff"
+                },
+                "button": {
+                    "$value": "#82aaff"
+                },
+                "button-text": {
+                    "$value": "#ffffff"
+                },
+                "banner-bg": {
+                    "$value": "#82aaff"
+                },
+                "banner-text": {
+                    "$value": "#ffffff"
+                },
+                "secondary-bg": {
+                    "$value": "#0b2942"
+                },
+                "dialog-bg": {
+                    "$value": "#0e2232"
+                },
+                "chat-user-bg": {
+                    "$value": "#182b3a"
+                },
+                "chat-user-fg": {
+                    "$value": "#d6deeb"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#82aaff3d"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#82aaff"
+                },
+                "tool-card-bg": {
+                    "$value": "#182b3a"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#253745"
+                },
+                "tool-card-accent": {
+                    "$value": "#7fdbca"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#7fdbcab8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#7fdbca"
+                },
+                "code-header-bg": {
+                    "$value": "#253745"
+                },
+                "code-header-fg": {
+                    "$value": "#7fdbca"
+                },
+                "code-bg": {
+                    "$value": "#1d303f"
+                },
+                "inline-code-bg": {
+                    "$value": "#1d303f"
+                },
+                "inline-code-fg": {
+                    "$value": "#d6deeb"
+                },
+                "md-quote-bg": {
+                    "$value": "#182b3a"
+                },
+                "md-quote-border": {
+                    "$value": "#82aaff59"
+                },
+                "md-quote-fg": {
+                    "$value": "#d6deeb"
+                },
+                "md-table-bg": {
+                    "$value": "#182b3a"
+                },
+                "md-table-head-bg": {
+                    "$value": "#253745"
+                },
+                "reasoning-bg": {
+                    "$value": "#182b3a"
+                },
+                "border": {
+                    "$value": "#ffffff1c"
+                },
+                "divider": {
+                    "$value": "#ffffff1c"
+                },
+                "subtle-bg": {
+                    "$value": "#ffffff0f"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#7fdbca61"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#7fdbca8f"
+                }
+            }
+        },
+        "nord": {
+            "light": {
+                "bg": {
+                    "$value": "#eceff4"
+                },
+                "fg": {
+                    "$value": "#2e3440"
+                },
+                "hint": {
+                    "$value": "#667085"
+                },
+                "link": {
+                    "$value": "#5e81ac"
+                },
+                "button": {
+                    "$value": "#5e81ac"
+                },
+                "button-text": {
+                    "$value": "#ffffff"
+                },
+                "banner-bg": {
+                    "$value": "#5e81ac"
+                },
+                "banner-text": {
+                    "$value": "#ffffff"
+                },
+                "secondary-bg": {
+                    "$value": "#e5e9f0"
+                },
+                "dialog-bg": {
+                    "$value": "#e8ebf0"
+                },
+                "chat-user-bg": {
+                    "$value": "#e4e7eb"
+                },
+                "chat-user-fg": {
+                    "$value": "#2e3440"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#5e81ac26"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#5e81ac"
+                },
+                "tool-card-bg": {
+                    "$value": "#e4e7eb"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#dddfe4"
+                },
+                "tool-card-accent": {
+                    "$value": "#667085"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#667085b8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#667085"
+                },
+                "code-header-bg": {
+                    "$value": "#dddfe4"
+                },
+                "code-header-fg": {
+                    "$value": "#667085"
+                },
+                "code-bg": {
+                    "$value": "#e1e4e9"
+                },
+                "inline-code-bg": {
+                    "$value": "#e1e4e9"
+                },
+                "inline-code-fg": {
+                    "$value": "#2e3440"
+                },
+                "md-quote-bg": {
+                    "$value": "#e4e7eb"
+                },
+                "md-quote-border": {
+                    "$value": "#5e81ac59"
+                },
+                "md-quote-fg": {
+                    "$value": "#2e3440"
+                },
+                "md-table-bg": {
+                    "$value": "#e4e7eb"
+                },
+                "md-table-head-bg": {
+                    "$value": "#dddfe4"
+                },
+                "reasoning-bg": {
+                    "$value": "#e4e7eb"
+                },
+                "border": {
+                    "$value": "#0f172a1a"
+                },
+                "divider": {
+                    "$value": "#0f172a1a"
+                },
+                "subtle-bg": {
+                    "$value": "#0f172a0b"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#66708561"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#6670858f"
+                }
+            },
+            "dark": {
+                "bg": {
+                    "$value": "#2e3440"
+                },
+                "fg": {
+                    "$value": "#eceff4"
+                },
+                "hint": {
+                    "$value": "#d8dee9"
+                },
+                "link": {
+                    "$value": "#88c0d0"
+                },
+                "button": {
+                    "$value": "#88c0d0"
+                },
+                "button-text": {
+                    "$value": "#111827"
+                },
+                "banner-bg": {
+                    "$value": "#88c0d0"
+                },
+                "banner-text": {
+                    "$value": "#111827"
+                },
+                "secondary-bg": {
+                    "$value": "#3b4252"
+                },
+                "dialog-bg": {
+                    "$value": "#383e4a"
+                },
+                "chat-user-bg": {
+                    "$value": "#414651"
+                },
+                "chat-user-fg": {
+                    "$value": "#eceff4"
+                },
+                "chat-user-chip-bg": {
+                    "$value": "#88c0d03d"
+                },
+                "chat-user-chip-fg": {
+                    "$value": "#88c0d0"
+                },
+                "tool-card-bg": {
+                    "$value": "#414651"
+                },
+                "tool-card-hover-bg": {
+                    "$value": "#4b505b"
+                },
+                "tool-card-accent": {
+                    "$value": "#d8dee9"
+                },
+                "tool-card-muted-action-fg": {
+                    "$value": "#d8dee9b8"
+                },
+                "tool-card-subtitle": {
+                    "$value": "#d8dee9"
+                },
+                "code-header-bg": {
+                    "$value": "#4b505b"
+                },
+                "code-header-fg": {
+                    "$value": "#d8dee9"
+                },
+                "code-bg": {
+                    "$value": "#454a55"
+                },
+                "inline-code-bg": {
+                    "$value": "#454a55"
+                },
+                "inline-code-fg": {
+                    "$value": "#eceff4"
+                },
+                "md-quote-bg": {
+                    "$value": "#414651"
+                },
+                "md-quote-border": {
+                    "$value": "#88c0d059"
+                },
+                "md-quote-fg": {
+                    "$value": "#eceff4"
+                },
+                "md-table-bg": {
+                    "$value": "#414651"
+                },
+                "md-table-head-bg": {
+                    "$value": "#4b505b"
+                },
+                "reasoning-bg": {
+                    "$value": "#414651"
+                },
+                "border": {
+                    "$value": "#ffffff1c"
+                },
+                "divider": {
+                    "$value": "#ffffff1c"
+                },
+                "subtle-bg": {
+                    "$value": "#ffffff0f"
+                },
+                "scrollbar-thumb": {
+                    "$value": "#d8dee961"
+                },
+                "scrollbar-thumb-hover": {
+                    "$value": "#d8dee98f"
+                }
+            }
+        }
+    },
+    "previews": {
+        "$type": "color",
+        "$description": "Swatches of the color-theme picker, one group per color theme.",
+        "default": {
+            "light": {
+                "$value": "#ffffff"
+            },
+            "dark": {
+                "$value": "#1c1c1e"
+            },
+            "accent": {
+                "$value": "#111827"
+            }
+        },
+        "notion": {
+            "light": {
+                "$value": "#fafafa"
+            },
+            "dark": {
+                "$value": "#191919"
+            },
+            "accent": {
+                "$value": "#3183d8"
+            }
+        },
+        "one": {
+            "light": {
+                "$value": "#fbfbff"
+            },
+            "dark": {
+                "$value": "#1f2433"
+            },
+            "accent": {
+                "$value": "#526fff"
+            }
+        },
+        "proof": {
+            "light": {
+                "$value": "#f8f7f2"
+            },
+            "dark": {
+                "$value": "#18231f"
+            },
+            "accent": {
+                "$value": "#2f7d5b"
+            }
+        },
+        "raycast": {
+            "light": {
+                "$value": "#ffffff"
+            },
+            "dark": {
+                "$value": "#201617"
+            },
+            "accent": {
+                "$value": "#ff5555"
+            }
+        },
+        "rose-pine": {
+            "light": {
+                "$value": "#fffaf3"
+            },
+            "dark": {
+                "$value": "#191724"
+            },
+            "accent": {
+                "$value": "#c65f7b"
+            }
+        },
+        "solarized": {
+            "light": {
+                "$value": "#fdf6e3"
+            },
+            "dark": {
+                "$value": "#002b36"
+            },
+            "accent": {
+                "$value": "#b58900"
+            }
+        },
+        "vercel": {
+            "light": {
+                "$value": "#ffffff"
+            },
+            "dark": {
+                "$value": "#000000"
+            },
+            "accent": {
+                "$value": "#0070f3"
+            }
+        },
+        "vs-code-plus": {
+            "light": {
+                "$value": "#ffffff"
+            },
+            "dark": {
+                "$value": "#1e1e1e"
+            },
+            "accent": {
+                "$value": "#007acc"
+            }
+        },
+        "xcode": {
+            "light": {
+                "$value": "#f7f9ff"
+            },
+            "dark": {
+                "$value": "#1f2024"
+            },
+            "accent": {
+                "$value": "#0a84ff"
+            }
+        },
+        "linear": {
+            "light": {
+                "$value": "#f7f7fb"
+            },
+            "dark": {
+                "$value": "#08090d"
+            },
+            "accent": {
+                "$value": "#5e6ad2"
+            }
+        },
+        "lobster": {
+            "light": {
+                "$value": "#fff7f4"
+            },
+            "dark": {
+                "$value": "#161821"
+            },
+            "accent": {
+                "$value": "#ff5b6e"
+            }
+        },
+        "material": {
+            "light": {
+                "$value": "#fffbfe"
+            },
+            "dark": {
+                "$value": "#1c1b1f"
+            },
+            "accent": {
+                "$value": "#6750a4"
+            }
+        },
+        "matrix": {
+            "light": {
+                "$value": "#f5fff7"
+            },
+            "dark": {
+                "$value": "#030806"
+            },
+            "accent": {
+                "$value": "#00ff66"
+            }
+        },
+        "monokai": {
+            "light": {
+                "$value": "#f8f7ef"
+            },
+            "dark": {
+                "$value": "#272822"
+            },
+            "accent": {
+                "$value": "#a6e22e"
+            }
+        },
+        "night-owl": {
+            "light": {
+                "$value": "#fbfdff"
+            },
+            "dark": {
+                "$value": "#011627"
+            },
+            "accent": {
+                "$value": "#82aaff"
+            }
+        },
+        "nord": {
+            "light": {
+                "$value": "#eceff4"
+            },
+            "dark": {
+                "$value": "#2e3440"
+            },
+            "accent": {
+                "$value": "#88c0d0"
+            }
+        }
+    },
+    "palette": {
+        "$type": "color",
+        "$description": "Tailwind palette colors the native clients paint where the web names one by utility (bg-amber-500): the utility's suffix → --color-<name> of the installed Tailwind's theme.css (an @theme override in index.css wins), as sRGB. The same in every theme.",
+        "blue-500": {
+            "$value": "#2b7fff"
+        },
+        "red-500": {
+            "$value": "#fb2c36"
+        },
+        "amber-500": {
+            "$value": "#fe9a00"
+        },
+        "red-600": {
+            "$value": "#e7000b"
+        },
+        "red-400": {
+            "$value": "#ff6467"
+        },
+        "amber-600": {
+            "$value": "#e17100"
+        },
+        "emerald-600": {
+            "$value": "#009966"
+        },
+        "emerald-500": {
+            "$value": "#00bc7d"
+        },
+        "emerald-700": {
+            "$value": "#007a55"
+        },
+        "emerald-400": {
+            "$value": "#00d492"
+        },
+        "emerald-300": {
+            "$value": "#5ee9b5"
+        },
+        "amber-400": {
+            "$value": "#ffb900"
+        },
+        "amber-300": {
+            "$value": "#ffd230"
+        },
+        "blue-700": {
+            "$value": "#1447e6"
+        },
+        "blue-300": {
+            "$value": "#8ec5ff"
+        },
+        "green-500": {
+            "$value": "#00c950"
+        },
+        "sky-500": {
+            "$value": "#00a6f4"
+        },
+        "sky-600": {
+            "$value": "#0084d1"
+        },
+        "amber-700": {
+            "$value": "#bb4d00"
+        },
+        "red-50": {
+            "$value": "#fef2f2"
+        },
+        "red-900": {
+            "$value": "#82181a"
+        },
+        "red-300": {
+            "$value": "#ffa2a2"
+        },
+        "red-700": {
+            "$value": "#c10007"
+        }
+    }
+}

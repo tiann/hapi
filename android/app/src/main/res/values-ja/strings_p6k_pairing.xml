@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P6k コンパニオンのペアリング：一般設定ページのペアリングカード（web `settings.companion.*`）。 -->
+<resources>
+    <string name="settings_companion_title">コンパニオン</string>
+    <string name="settings_companion_description">Android（スマートフォンまたは Wear OS）の HAPI コンパニオンアプリでスキャンすると、この hub に紐付けられます。ペアリングコードはアクセストークンそのものです。パスワードと同様に扱ってください。</string>
+    <string name="settings_companion_reveal">ペアリング QR を表示</string>
+    <string name="settings_companion_qr_content_description">コンパニオンのペアリング QR コード</string>
+    <string name="settings_companion_copy">リンクをコピー</string>
+    <string name="settings_companion_copied">コピーしました</string>
+    <string name="settings_companion_hide">非表示</string>
+    <string name="settings_companion_no_token">ペアリングには元のアクセストークン（CLI_API_TOKEN）が必要です。このサインインでは保存されていません。コンパニオンアプリにトークンを手動で貼り付けてください。</string>
+</resources>

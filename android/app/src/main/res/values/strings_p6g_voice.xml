@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6g voice batch: the Advanced page's read-only prompt diagnostics — the web's
+  `VoiceDiagnosticsControls` (`web/src/routes/settings/voice-advanced.tsx`,
+  `settings.voice.wireBudget.*`): the backend and language in play, the prompt
+  budget, the composed size and whether the budget trimmed it. The web has the
+  panel but not these sentences, so this file keeps the four tables in step
+  without touching strings.xml.
+-->
+<resources>
+    <!-- Title of the read-only card at the bottom of the Advanced voice page -->
+    <string name="settings_voice_diagnostics_title">Prompt diagnostics</string>
+    <!-- Under the title: what the four rows report, and that none of them writes -->
+    <string name="settings_voice_diagnostics_hint">Read-only: the composed prompt this backend receives — its budget (bytes on the ElevenLabs wire, characters in local storage), its size, and whether the budget trimmed it.</string>
+    <!-- Row: the backend the session would run on (ElevenLabs, Gemini Live, Qwen Realtime) -->
+    <string name="settings_voice_diagnostics_provider">Provider</string>
+    <!-- Row value while the hub offers no backend at all -->
+    <string name="settings_voice_diagnostics_none">Not selected</string>
+    <!-- Row: the dictation language the prompt is composed for (Auto-detect when none) -->
+    <string name="settings_voice_diagnostics_language">Language</string>
+    <!-- Row: how large the composed prompt may get, and on which side the cap counts -->
+    <string name="settings_voice_diagnostics_budget">Prompt budget</string>
+    <!-- Budget value on ElevenLabs: the WebRTC wire cap, in UTF-8 bytes -->
+    <string name="settings_voice_diagnostics_budget_wire">%1$d B</string>
+    <!-- Budget value on the other backends: the local storage cap, in characters -->
+    <string name="settings_voice_diagnostics_budget_storage">%1$d chars</string>
+    <!-- Row: the size of the prompt as a session composes it -->
+    <string name="settings_voice_diagnostics_composed">Composed prompt</string>
+    <!-- Composed size in UTF-8 bytes, as the web counts it -->
+    <string name="settings_voice_diagnostics_composed_bytes">%1$d B</string>
+    <!-- Row: whether the cap above had to cut the prompt -->
+    <string name="settings_voice_diagnostics_trimming">Trimming</string>
+    <!-- Trimming value: the backend's cap cut the prompt -->
+    <string name="settings_voice_diagnostics_trimmed">Trimmed to fit</string>
+    <!-- Trimming value: the prompt fits the cap untouched -->
+    <string name="settings_voice_diagnostics_intact">Not trimmed</string>
+</resources>

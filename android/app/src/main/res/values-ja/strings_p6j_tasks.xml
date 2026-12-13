@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6j タスクバッチ：作成リクエストが往復している間、時計パネルのフォームが処理中で
+  あることを示す（Web `ScheduleTimePicker.tsx` の `creating` カウンタがフォームを
+  ロックする。ここではボタンの下でも進行を伝える）。単独ファイルで四言語をそろえ、
+  strings.xml には触れない。
+-->
+<resources>
+    <!-- 作成ボタンの下、Hub の応答待ちの間に表示 -->
+    <string name="tasks_creating">タスクを作成しています…</string>
+</resources>

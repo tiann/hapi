@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    P6s — 生成媒体：失败按超时 / 503 / 504 / 网络分类的文案，以及重试按钮（C）。
+-->
+<resources>
+    <string name="media_error_timeout">请求超时，请稍后重试。</string>
+    <string name="media_error_unavailable">服务器暂时不可用（503）。</string>
+    <string name="media_error_gateway_timeout">服务器响应超时（504）。</string>
+    <string name="media_error_network">网络连接异常，请检查网络后重试。</string>
+    <string name="media_retry">重试</string>
+</resources>

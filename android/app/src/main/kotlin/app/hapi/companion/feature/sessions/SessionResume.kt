@@ -24,8 +24,11 @@ fun isCursorChatStoreProbeApplicable(
  * Port of `resolveAgentSessionIdFromMetadata` (`web/src/lib/sessionResume.ts`):
  * cross-flavor ids are ignored so this layer cannot claim a session is
  * resumable when the hub will only honor the current flavor's id. Unknown or
- * missing flavors resolve as claude. DSH resolves `dshSessionId` like every
- * other flavor (review 2026-11-04: the hub's `resolveAgentResumeId` does).
+ * missing flavors resolve as claude. Hermes persists gateway sessions in its
+ * daemon state store and Berry in its own SQLite store; Hermes resumes
+ * through ACP `session/resume` (same as dsh) while Berry restores through
+ * ACP `session/load` (`agentCapabilities.loadSession`) — berry has no
+ * `session/resume`.
  */
 fun resolveAgentSessionIdFromMetadata(metadata: SessionMetadata?): String? {
     if (metadata == null) return null
@@ -41,6 +44,11 @@ fun resolveAgentSessionIdFromMetadata(metadata: SessionMetadata?): String? {
         "copilot" -> metadata.copilotSessionId
         "pi" -> metadata.piSessionId
         "dsh" -> metadata.dshSessionId
+        "hermes" -> metadata.hermesSessionId
+        "berry" -> metadata.berrySessionId
+        // ZCode persists sessions in the bridge's lazy id store and resumes
+        // through ACP `session/resume` keyed by zcodeSessionId.
+        "zcode" -> metadata.zcodeSessionId
         else -> metadata.claudeSessionId
     }
 }

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_display_theme_colors_title">カスタムカラー</string>
+    <string name="settings_display_theme_colors_description">現在の外観に適用されます。外観を切り替えると、それぞれ個別にカスタマイズできます。</string>
+    <string name="settings_display_theme_colors_reset">リセット</string>
+    <string name="settings_display_theme_colors_reset_all">すべてリセット</string>
+    <string name="settings_display_theme_colors_expand">カスタマイズ</string>
+    <string name="settings_display_theme_colors_customized">カスタマイズ済み</string>
+    <string name="settings_display_theme_colors_background">背景</string>
+    <string name="settings_display_theme_colors_surface">カードとサーフェス</string>
+    <string name="settings_display_theme_colors_text">テキスト</string>
+    <string name="settings_display_theme_colors_hint">補助テキスト</string>
+    <string name="settings_display_theme_colors_accent">アクセントとリンク</string>
+    <string name="settings_display_theme_colors_border">枠線</string>
+    <string name="settings_display_theme_colors_user_bubble">自分のメッセージの吹き出し</string>
+</resources>

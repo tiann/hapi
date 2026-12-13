@@ -19,14 +19,6 @@ object ShareTurnFileNames {
     /** Longest title allowed in a file name, counted in code points. */
     private const val MAX_TITLE_CODE_POINTS = 80
 
-    /**
-     * Longest title allowed in a file name, counted in UTF-8 bytes. Eighty
-     * CJK code points are 240 bytes; with the prefix, stamp and extension
-     * that passes the usual 255-byte limit of a file name and the PNG write
-     * fails. This cap keeps the whole name under 210 bytes.
-     */
-    private const val MAX_TITLE_UTF8_BYTES = 180
-
     private val WHITESPACE = Regex("\\s+")
     private val DASH_RUN = Regex("-{2,}")
     private val EDGE_TRIM = Regex("^[ .-]+|[ .-]+$")
@@ -41,8 +33,8 @@ object ShareTurnFileNames {
      * normalization, control-character removal, illegal-character
      * replacement, whitespace collapsing (runs become one space, kept in
      * the name like the reference), dash collapsing, edge trimming, a
-     * fallback for empty results, and a length cap in code points and in
-     * UTF-8 bytes (never splitting a code point) with a final edge trim.
+     * fallback for empty results, and a code-point length cap with a
+     * final edge trim.
      */
     fun sanitizeTitle(title: String): String {
         val normalized = Normalizer.normalize(title, Normalizer.Form.NFKC)
@@ -59,33 +51,17 @@ object ShareTurnFileNames {
         val dashed = DASH_RUN.replace(WHITESPACE.replace(cleaned, " "), "-")
         val trimmed = EDGE_TRIM.replace(dashed, "")
         val usable = trimmed.ifEmpty { FALLBACK_TITLE }
-        val byCodePoints = usable.takeCodePointsWhile(MAX_TITLE_CODE_POINTS) { 1 }
-        val byBytes = byCodePoints.takeCodePointsWhile(MAX_TITLE_UTF8_BYTES, ::utf8Width)
-        return EDGE_TRIM.replace(byBytes, "")
-    }
-
-    /** The leading code points of [this] whose running [cost] stays within [limit]. */
-    private fun String.takeCodePointsWhile(limit: Int, cost: (codePoint: Int) -> Int): String {
+        if (usable.codePointCount(0, usable.length) <= MAX_TITLE_CODE_POINTS) return usable
         val builder = StringBuilder()
-        var used = 0
+        var count = 0
         var index = 0
-        while (index < length) {
-            val codePoint = codePointAt(index)
-            val next = used + cost(codePoint)
-            if (next > limit) break
+        while (index < usable.length && count < MAX_TITLE_CODE_POINTS) {
+            val codePoint = usable.codePointAt(index)
             builder.appendCodePoint(codePoint)
-            used = next
+            count++
             index += Character.charCount(codePoint)
         }
-        return builder.toString()
-    }
-
-    /** Width of one code point in UTF-8. */
-    private fun utf8Width(codePoint: Int): Int = when {
-        codePoint < 0x80 -> 1
-        codePoint < 0x800 -> 2
-        codePoint < 0x10000 -> 3
-        else -> 4
+        return EDGE_TRIM.replace(builder.toString(), "")
     }
 
     /**

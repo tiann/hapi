@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6s settings（русский）：что именно сделает «перезапустить все сеансы» ещё до
+  нажатия кнопки (собственный dry run хаба: настоящие числа, причины, по которым
+  остальные остаются как есть, и записи фоновых задач, которые можно удалить по
+  одной), сборка хаба в настройках и в «О приложении», а также то, что страница
+  моделей говорит о неудачном чтении машины и об одном вызове через хаб.
+  Формулировки взяты из русской таблицы web (`web/src/lib/locales/ru.ts`).
+-->
+<resources>
+    <string name="restart_all_plan_counts">Будет перезапущено %1$d из %2$d сессий в сети; остальные %3$d останутся как есть.</string>
+    <string name="restart_all_plan_reasons">Останутся как есть: %1$s.</string>
+    <string name="restart_all_plan_reason_item">%1$d · %2$s</string>
+    <string name="restart_all_plan_some_machine">какая-то машина</string>
+    <string name="restart_all_plan_stale_jobs">У %1$d из них всё ещё висит счётчик фоновой задачи, супервизор которой перестал отчитываться; перезапуск этот счётчик не убирает.</string>
+    <string name="restart_all_stale_list">Записи фоновых задач, отчёты которых прекратились</string>
+    <string name="restart_all_stale_clear">Удалить запись</string>
+    <string name="restart_all_stale_clear_for">Удалить запись фоновой задачи %1$s</string>
+    <string name="restart_all_stale_clearing">Удаляю…</string>
+    <string name="restart_all_stale_cleared">%1$s: запись удалена.</string>
+    <string name="restart_all_stale_changed">%1$s: на хабе уже другая запись; числа выше прочитаны заново.</string>
+    <string name="restart_all_stale_failed">%1$s: хаб не удалил эту запись.</string>
+
+    <string name="settings_hub_health_build">Статус: %1$s · протокол v%2$d · сборка %3$s</string>
+    <string name="settings_about_hub_build">Сборка hub</string>
+    <string name="settings_value_missing">—</string>
+
+    <string name="settings_models_machine_last_read_failed">Последнее чтение (%1$s) не удалось: %2$s.</string>
+    <string name="settings_models_machine_read_error_timeout">машина не ответила вовремя</string>
+    <string name="settings_models_machine_read_error_runner_not_connected">её hapi не подключён</string>
+    <string name="settings_models_machine_read_error_bad_answer">ответ не удалось разобрать</string>
+    <string name="settings_models_machine_read_error_runner_error">её hapi завершился ошибкой</string>
+    <string name="settings_models_machine_read_error_busy">она уже считывалась</string>
+    <string name="settings_models_machine_read_error_not_capable">её hapi нужно обновить</string>
+    <string name="settings_models_machine_notice_handlers_not_registered">Runner этой машины ещё не подключён; как только он подключится, её шлюзы будут проверены автоматически. Ни один шлюз не помечен как недоступный.</string>
+
+    <string name="settings_models_calls_end_ok">Успешно</string>
+    <string name="settings_models_calls_end_cancelled">Отменено</string>
+    <string name="settings_models_calls_end_error">Ошибка</string>
+    <string name="settings_models_calls_end_refused">Отклонено</string>
+    <string name="settings_models_calls_gateway_status">шлюз ответил %1$d</string>
+    <string name="settings_models_calls_provider">машина, держащая ключ: %1$s</string>
+    <string name="settings_models_calls_sent">Отправлено %1$s</string>
+    <string name="settings_models_calls_received">Получено %1$s</string>
+    <string name="settings_models_calls_blocked">Не пущено на входе: %1$d без действующего сеанса, %2$d сверх лимита.</string>
+
+    <string name="settings_models_calls_reason_token_unknown">вызов не принадлежал ни одному открытому сеансу</string>
+    <string name="settings_models_calls_reason_token_expired">сеанс слишком долго простаивал; следующее сообщение всё исправит</string>
+    <string name="settings_models_calls_reason_gateway_not_given">этому сеансу этот шлюз не выдан</string>
+    <string name="settings_models_calls_reason_gateway_unknown">в списке моделей такого шлюза больше нет</string>
+    <string name="settings_models_calls_reason_body_too_large">запрос больше того, что принимает hub</string>
+    <string name="settings_models_calls_reason_holder_offline">машина с ключом этого шлюза не в сети</string>
+    <string name="settings_models_calls_reason_holder_relay_disconnected">машина с ключом в сети, но её линия ретрансляции к hub не подключена</string>
+    <string name="settings_models_calls_reason_holder_not_connected">ни одна машина с ключом не подключена</string>
+    <string name="settings_models_calls_reason_runner_not_admitted">машина с ключом не знает этот сеанс</string>
+    <string name="settings_models_calls_reason_runner_no_key">машина, которая должна была вызвать, не имеет ключа этого шлюза</string>
+    <string name="settings_models_calls_reason_runner_ack_timeout">машина с ключом этого шлюза вовремя не подтвердила, что приняла вызов</string>
+    <string name="settings_models_calls_reason_gateway_unreachable">шлюз недоступен</string>
+    <string name="settings_models_calls_reason_gateway_unreachable_timeout">шлюз не ответил вовремя</string>
+    <string name="settings_models_calls_reason_gateway_unreachable_tls">сертификат шлюза не принят</string>
+    <string name="settings_models_calls_reason_gateway_first_byte_timeout">шлюз вовремя не начал отвечать</string>
+    <string name="settings_models_calls_reason_gateway_stream_idle_timeout">ответ шлюза остановился на полпути</string>
+    <string name="settings_models_calls_reason_holder_went_away">машина с ключом отключилась во время вызова</string>
+    <string name="settings_models_calls_reason_holder_frame_dropped">hub не успел передать вызов</string>
+    <string name="settings_models_calls_reason_hub_time_limit">вызов превысил предел времени hub</string>
+    <string name="settings_models_calls_reason_catalog_switched_off">список моделей выключили во время вызова</string>
+    <string name="settings_models_calls_reason_runner_error">машина, сделавшая вызов, сообщила об ошибке</string>
+    <string name="settings_models_calls_reason_cancelled">сеанс отказался от вызова</string>
+</resources>

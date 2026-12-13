@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6q, чат: что сказано о неудавшемся повторе сообщения с неопределённой доставкой
+  (web `queuedMessages.retryFailed` с `retryMissing` / `retryUnavailable` — своё
+  сообщение, не сообщение об отмене), и о файле, который хаб не принял (web
+  `attachment.uploadFailed`; файл остаётся на карточке с повтором).
+-->
+<resources>
+    <!-- queuedMessages.retryFailed -->
+    <string name="chat_notice_retry_failed">Повтор не удался</string>
+    <!-- queuedMessages.retryMissing -->
+    <string name="chat_notice_retry_missing">Сообщение больше недоступно</string>
+    <!-- queuedMessages.retryUnavailable -->
+    <string name="chat_notice_retry_unavailable">Агент всё ещё обрабатывает эту доставку</string>
+    <!-- attachment.uploadFailed -->
+    <string name="chat_attachment_upload_failed">Ошибка загрузки</string>
+    <string name="chat_attachment_upload_failed_hint">Файл остался на устройстве — нажмите на карточку, чтобы повторить.</string>
+</resources>

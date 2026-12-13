@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6e 语音批次：语音设置欠读者的两条说明——本构建跑不了的实时模式，以及需要
+  WebRTC 依赖决策的 ElevenLabs 助手后端。Web 没有这两句，属本应用自有文案，
+  四语齐备；单列一个文件，四张表保持同步且不动 strings.xml。
+-->
+<resources>
+    <!-- 听写模式下方：Hub 声称支持实时、本构建没有适配器时的说明 -->
+    <string name="settings_voice_transcription_standard_fallback">%1$s 的实时听写需要本应用尚未内置的 WebRTC 客户端，因此只有「标准」模式：说话时没有中间文字，停止录音后才得到转写结果。</string>
+    <!-- 原本提供 ElevenLabs 音色列表的位置，改为只读说明 -->
+    <string name="settings_voice_elevenlabs_convai_unavailable">ElevenLabs 语音对话需要本应用尚未内置的 WebRTC 依赖，本机只能使用 Gemini Live 或 Qwen Realtime；ElevenLabs 请改用 Web 端。</string>
+</resources>

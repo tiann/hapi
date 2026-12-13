@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Exact Web settings.display.themeColors and customizedBadge strings. -->
+    <string name="settings_display_theme_colors_title">Custom colors</string>
+    <string name="settings_display_theme_colors_description">Applies to the current appearance. Switch appearance to customize each one separately.</string>
+    <string name="settings_display_theme_colors_reset">Reset</string>
+    <string name="settings_display_theme_colors_reset_all">Reset all</string>
+    <string name="settings_display_theme_colors_expand">Customize</string>
+    <string name="settings_display_theme_colors_customized">customized</string>
+    <string name="settings_display_theme_colors_background">Background</string>
+    <string name="settings_display_theme_colors_surface">Cards &amp; surfaces</string>
+    <string name="settings_display_theme_colors_text">Text</string>
+    <string name="settings_display_theme_colors_hint">Muted text</string>
+    <string name="settings_display_theme_colors_accent">Accent &amp; links</string>
+    <string name="settings_display_theme_colors_border">Borders</string>
+    <string name="settings_display_theme_colors_user_bubble">Your message bubble</string>
+</resources>

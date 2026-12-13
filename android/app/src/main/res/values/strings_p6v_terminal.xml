@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6v terminal batch: what the grid's own selection says and does, and the two
+  headings the "to agent" draft block opens with. The web keeps those headings as
+  English literals (`web/src/lib/terminal-composer.ts:89`); the draft is read in
+  the chat composer, so the app writes them in the reader's language, all four
+  tables in step and strings.xml untouched.
+-->
+<resources>
+    <!-- the heading of a whole-buffer quote in the composer -->
+    <string name="terminal_draft_output_label">Terminal output</string>
+    <!-- the heading of a selected-span quote in the composer -->
+    <string name="terminal_draft_selection_label">Terminal selection</string>
+    <!-- the selection strip's copy action -->
+    <string name="terminal_copy_selection">Copy selection</string>
+    <!-- the selection strip's reset: the grid follows the terminal again -->
+    <string name="terminal_clear_selection">Clear selection</string>
+    <!-- the selection strip's own name for a screen reader -->
+    <string name="terminal_selection_active">Text selected in the terminal</string>
+</resources>

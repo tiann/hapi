@@ -6,6 +6,7 @@ import app.hapi.data.auth.AuthInterceptor
 import app.hapi.data.auth.CredentialStore
 import app.hapi.data.auth.HubUrls
 import app.hapi.data.auth.TokenAuthenticator
+import app.hapi.data.clock.HubClock
 import app.hapi.data.net.EndpointRewriteInterceptor
 import app.hapi.data.net.HubEndpointRouter
 import app.hapi.data.net.Ipv4PreferredDns
@@ -45,6 +46,8 @@ class HubSession internal constructor(
     /** Optional multi-URL failover router; rewrites requests targeting [baseUrl] transparently. */
     val endpointRouter: HubEndpointRouter? = null,
     dns: Dns = Ipv4PreferredDns.INSTANCE,
+    /** The hub's clock, fed by this session's REST list reads and its SSE heartbeats (web `ApiClient.hubClock`). */
+    private val hubClock: HubClock? = null,
 ) : Closeable {
     /** Public production entry point: cleartext hub origins are rejected. */
     constructor(
@@ -55,6 +58,7 @@ class HubSession internal constructor(
         imageCacheMaxBytes: Long = DEFAULT_IMAGE_CACHE_BYTES,
         endpointRouter: HubEndpointRouter? = null,
         dns: Dns = Ipv4PreferredDns.INSTANCE,
+        hubClock: HubClock? = null,
     ) : this(
         baseUrl = requireHttpsBaseUrl(hubUrl),
         credentialStore = credentialStore,
@@ -63,6 +67,7 @@ class HubSession internal constructor(
         imageCacheMaxBytes = imageCacheMaxBytes,
         endpointRouter = endpointRouter,
         dns = dns,
+        hubClock = hubClock,
     )
 
     private val baseUrl: HttpUrl = baseUrl.newBuilder()
@@ -85,13 +90,9 @@ class HubSession internal constructor(
      */
     private val imageDispatcher: Dispatcher = Dispatcher()
 
-    private fun isHubOrigin(url: HttpUrl): Boolean =
-        endpointRouter?.isAllowedOrigin(url) ?: HubEndpointRouter.sameOrigin(baseUrl, url)
-
     private val baseClient: OkHttpClient = OkHttpClient.Builder()
         .dispatcher(apiDispatcher)
         .dns(dns)
-        .followSslRedirects(false)
         .apply {
             if (endpointRouter != null) {
                 addInterceptor(EndpointRewriteInterceptor(this@HubSession.baseUrl, endpointRouter))
@@ -107,27 +108,12 @@ class HubSession internal constructor(
         .pingInterval(PING_INTERVAL_SECONDS, TimeUnit.SECONDS)
         .build()
 
-    /**
-     * Auth/health client that never follows HTTP redirects so `POST /api/auth`
-     * (carrying the durable access token or passkey session in its body) can
-     * never be redirected to a third-party host or captive portal.
-     */
-    private val authClient: OkHttpClient = baseClient.newBuilder()
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .build()
-
     /** Exposed for the SSE engine ([ensureFreshToken]) and sign-out cache clearing. */
-    val authenticator: TokenAuthenticator = TokenAuthenticator(
-        hubUrl = this.hubUrl,
-        credentialStore = credentialStore,
-        authClient = authClient,
-        authEvents = authEvents,
-        isAllowedOrigin = ::isHubOrigin,
-    )
+    val authenticator: TokenAuthenticator =
+        TokenAuthenticator(this.hubUrl, credentialStore, baseClient, authEvents)
 
     internal val apiClient: OkHttpClient = baseClient.newBuilder()
-        .addInterceptor(AuthInterceptor(authenticator::currentJwt, ::isHubOrigin))
+        .addInterceptor(AuthInterceptor(authenticator::currentJwt))
         .authenticator(authenticator)
         .build()
 
@@ -148,7 +134,8 @@ class HubSession internal constructor(
         baseUrl = baseUrl,
         client = apiClient,
         imageClient = imageClient,
-        authClient = authClient,
+        authClient = baseClient,
+        hubClock = hubClock,
     )
 
     /**

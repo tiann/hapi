@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6j chat parity batch: the message list's attachment size line
+  (`formatAttachmentSize`, web `MessageAttachments.tsx`), the details popup's
+  sentences (web `MessageMetadata.tsx`: tokens per second and the per-agent
+  round breakdown), and the branch-source banner above the thread (web
+  `SessionChat.tsx`). The web writes these labels in English only; the app
+  says them in its four languages, so they live in a table of their own
+  instead of `strings.xml`.
+-->
+<resources>
+    <!-- web `branch.source` — the banner's link text -->
+    <string name="chat_branch_source">Ветка этого разговора (видимый текст)</string>
+    <!-- the link's accessibility label -->
+    <string name="chat_branch_source_open">Открыть исходную сессию</string>
+    <!-- `metadata.conversationBranch.sourceSessionId` -->
+    <string name="chat_branch_source_session">Исходная сессия %1$s</string>
+    <!-- `messageLocalId` / `messageId` — the row the branch was taken at -->
+    <string name="chat_branch_source_message">Точка ветвления %1$s</string>
+    <!-- `metadata.conversationBranch.messageCount` -->
+    <string name="chat_branch_source_count">Перенесено записей: %1$s</string>
+    <!-- web `branch.filesNotice` -->
+    <string name="chat_branch_files_notice">Файлы не откатываются. Рабочее дерево создаётся из текущего HEAD без незакоммиченных изменений.</string>
+    <!-- web `branch.uncertain` — a launch that has not settled -->
+    <string name="chat_branch_uncertain">Результат запуска неизвестен. Прежде чем создавать другую ветку, проверьте эту сессию и поставленную в очередь инструкцию.</string>
+
+    <!-- tokens per second of the generation phase (web `formatTokensPerSecond`) -->
+    <string name="chat_metadata_tokens_per_second">%1$s tok/s</string>
+    <!-- the round's timing line: duration · turns · tok/s (web `Round: …`) -->
+    <string name="chat_metadata_round">Раунд: %1$s</string>
+    <string name="chat_metadata_duration">Длительность: %1$s</string>
+    <string name="chat_metadata_model">Модель: %1$s</string>
+    <string name="chat_metadata_models">Модели: %1$s</string>
+    <string name="chat_metadata_model_tier_suffix">" (%1$s)"</string>
+    <string name="chat_metadata_tier">Уровень: %1$s</string>
+    <string name="chat_metadata_message_tokens">Токены: %1$s всего (вход %2$s / выход %3$s)</string>
+    <string name="chat_metadata_turn">%1$s ход</string>
+    <string name="chat_metadata_turns">%1$s ходов</string>
+    <string name="chat_metadata_round_tokens">Токены: %1$s (вход %2$s · выход %3$s)</string>
+    <string name="chat_metadata_cached_input">Из кэша: %1$s%%</string>
+    <string name="chat_metadata_cost">Стоимость: %1$s</string>
+    <string name="chat_metadata_agy_tokens">Токены: %1$s</string>
+    <string name="chat_metadata_agy_tokens_breakdown">Токены: %1$s (%2$s)</string>
+    <string name="chat_metadata_agy_input">вход %1$s</string>
+    <string name="chat_metadata_agy_output">выход %1$s</string>
+    <string name="chat_metadata_agy_thinking">размышления %1$s</string>
+</resources>

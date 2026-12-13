@@ -65,13 +65,22 @@ data class UsageSummaryResponse(
     val updatedAt: Long,
 )
 
-/** The quota route reports percentage points and optional epoch-millisecond reset dates. */
+/**
+ * The quota routes report percentage points and optional epoch-millisecond
+ * reset dates. [id], [group] and [window] are of `GET /api/machines/{id}/agent-quotas`
+ * (web `AgentQuotaBucket`): which entry it is; [group] null when it is the
+ * account's as a whole; [window] `5h`, `weekly`, … The usage page's route
+ * carries none of the three.
+ */
 @Serializable
 data class AgentQuotaBucket(
     val label: String,
     val remainingPercent: Double,
     val usedPercent: Double,
     val resetsAt: Long? = null,
+    val id: String? = null,
+    val group: String? = null,
+    val window: String? = null,
 )
 
 @Serializable
@@ -84,6 +93,8 @@ data class AgentQuotaAccount(
     val accountLabel: String? = null,
     val creditsLabel: String? = null,
     val note: String? = null,
+    /** When the runner read it (the machine's route carries it; the usage page's does not). */
+    val updatedAt: Long = 0,
 )
 
 @Serializable
@@ -97,6 +108,18 @@ data class UsageMachineQuotas(
 
 @Serializable
 data class UsageQuotasResponse(val machines: List<UsageMachineQuotas>)
+
+/**
+ * `GET /api/machines/{id}/agent-quotas` (web `AgentQuotasResponse`): one
+ * machine's accounts. The hub serves it from a short-lived cache; [fresh]
+ * false says the snapshot is older than that — the runner could not be asked.
+ */
+@Serializable
+data class MachineAgentQuotasResponse(
+    val accounts: List<AgentQuotaAccount>,
+    val fetchedAt: Long,
+    val fresh: Boolean? = null,
+)
 
 /** `GET /api/storage/sqlite` — hub database file sizes in bytes. */
 @Serializable

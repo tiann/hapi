@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6p restart batch, русский (web `settings.machines.restartAll.*`,
+  `web/src/lib/locales/ru.ts`).
+-->
+<resources>
+    <string name="restart_all_button">Перезапустить все сессии…</string>
+    <string name="restart_all_machine_button">Перезапустить сессии этой машины</string>
+    <string name="restart_all_online_count">Сессий в сети: %1$d</string>
+    <string name="restart_all_title">Перезапустить все сессии?</string>
+    <string name="restart_all_description">Онлайн-сеансы (%1$d) будут отключены и открыты заново; идущий ход не прерывается, если не отметить это ниже.</string>
+    <string name="restart_all_interrupt_busy">Перезапускать и сеансы с идущим ходом (ход будет прерван)</string>
+    <string name="restart_all_confirm">Перезапустить</string>
+    <string name="restart_all_confirming">Запускаем…</string>
+    <string name="restart_all_progress_title">Перезапуск сессий</string>
+    <string name="restart_all_starting">Запускаем…</string>
+    <string name="restart_all_progress">%1$d/%2$d · Сейчас: %3$s</string>
+    <string name="restart_all_progress_count">%1$d/%2$d</string>
+
+    <string name="restart_all_status_queued">В очереди</string>
+    <string name="restart_all_status_ending">Закрывается</string>
+    <string name="restart_all_status_resuming">Открывается заново</string>
+    <string name="restart_all_status_restarted">Перезапущена</string>
+    <string name="restart_all_status_skipped">Не тронута</string>
+    <string name="restart_all_status_failed">Ошибка</string>
+
+    <string name="restart_all_skip_other">Не тронута</string>
+    <string name="restart_all_skip_not_running">Она не запущена</string>
+    <string name="restart_all_skip_not_dsh">На месте перезапускаются только сессии dsh</string>
+    <string name="restart_all_skip_not_runner_started">Её процесс запущен не runner-ом, открыть заново нельзя</string>
+    <string name="restart_all_skip_machine_offline">Её машина не в сети</string>
+    <string name="restart_all_skip_busy_turn">В ней идёт ход</string>
+    <string name="restart_all_skip_session_job_running">В ней работает фоновая задача</string>
+    <string name="restart_all_skip_archived">Она в архиве</string>
+    <string name="restart_all_skip_stop_in_flight">Её останавливают</string>
+    <string name="restart_all_skip_runner_not_on_installed_build">Её runner ещё не на установленной сборке</string>
+    <string name="restart_all_skip_permission_needed">Сначала откройте новую сессию dsh на машине %1$s и разрешите «Документы»</string>
+    <string name="restart_all_skip_pty">Сеанс запущен из терминала</string>
+    <string name="restart_all_skip_shared_process">Несколько клиентов делят его процесс</string>
+    <string name="restart_all_skip_no_resume_target">Нет записи, по которой его открыть</string>
+    <string name="restart_all_skip_agent_request_pending">Он ждёт ответа</string>
+    <string name="restart_all_skip_derived_tool_work">Его инструменты ещё работают</string>
+    <string name="restart_all_skip_history_action_in_flight">Идёт действие с историей</string>
+    <string name="restart_all_skip_archived_fork_pending">Создаётся ветка архива</string>
+    <string name="restart_all_skip_opencode_rewind_pending">Идёт откат</string>
+    <string name="restart_all_skip_runner_build_changed">Сборка на машине сменилась посреди прогона</string>
+    <string name="restart_all_skip_over_cap">Сверх лимита одного прогона</string>
+    <string name="restart_all_skip_not_idle">Сейчас он не простаивает</string>
+
+    <string name="restart_all_cancel">Отменить</string>
+    <string name="restart_all_cancelling">Отменяем…</string>
+    <string name="restart_all_cancelled_note">Отменено — то, что уже шло, не прервано.</string>
+    <string name="restart_all_retry_failed">Повторить для %1$d с ошибкой</string>
+    <string name="restart_all_error">Не удалось перезапустить сессии.</string>
+</resources>

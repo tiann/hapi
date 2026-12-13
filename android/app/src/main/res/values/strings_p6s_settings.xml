@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6s settings: what a "restart all sessions" ask would do before anyone presses
+  the button (the hub's own dry run: counts, the reasons the rest are left
+  alone, and the stale background-job records it can clear — web
+  `settings.machines.restartAll.plan.*` / `.staleJobs.*`), the hub's own build
+  in Settings and About (web `settings.*` `health.version`), and what the model
+  page says of a machine whose read failed and of one call that went through the
+  hub (web `modelCatalog.machine.*`, `modelCatalog.calls.*`).
+
+  The four locale files (`values`, `values-zh-rCN`, `values-ja`, `values-ru`)
+  carry the same names; the sentences are the web's own tables, so the two
+  clients say one thing.
+-->
+<resources>
+    <!-- The plan behind the confirm (web `.plan.counts` / `.plan.reasons`). -->
+    <string name="restart_all_plan_counts">This restarts %1$d of the %2$d online sessions; the other %3$d are left alone.</string>
+    <string name="restart_all_plan_reasons">Left alone: %1$s.</string>
+    <!-- One gate of that line: how many sessions, and the words for why. -->
+    <string name="restart_all_plan_reason_item">%1$d · %2$s</string>
+    <!-- The one gate that names a machine (`permission_needed`), in a line where no machine is meant in particular. -->
+    <string name="restart_all_plan_some_machine">a machine</string>
+    <!-- A queued session whose background-job meter still says running although nothing is under way. -->
+    <string name="restart_all_plan_stale_jobs">%1$d of these still show a running background job whose supervisor stopped reporting; a restart does not clear that meter.</string>
+    <string name="restart_all_stale_list">Stale background-job records</string>
+    <string name="restart_all_stale_clear">Clear the record</string>
+    <string name="restart_all_stale_clear_for">Clear the background-job record of %1$s</string>
+    <string name="restart_all_stale_clearing">Clearing…</string>
+    <string name="restart_all_stale_cleared">%1$s: the record is gone.</string>
+    <string name="restart_all_stale_changed">%1$s: the hub holds a different record now; the details above have been read again.</string>
+    <string name="restart_all_stale_failed">%1$s: the hub did not clear that record.</string>
+
+    <!-- The hub's build, as `/health.version` names it; never the app's own version. -->
+    <string name="settings_hub_health_build">Status: %1$s · protocol v%2$d · build %3$s</string>
+    <string name="settings_about_hub_build">Hub build</string>
+    <!-- What is shown where a number the hub did not give would otherwise be invented. -->
+    <string name="settings_value_missing">—</string>
+
+    <!-- A machine whose last read failed (web `modelCatalog.machine.lastReadFailed`). -->
+    <string name="settings_models_machine_last_read_failed">The last read (%1$s) failed: %2$s.</string>
+    <string name="settings_models_machine_read_error_timeout">the machine did not answer in time</string>
+    <string name="settings_models_machine_read_error_runner_not_connected">its hapi is not connected</string>
+    <string name="settings_models_machine_read_error_bad_answer">what it answered could not be understood</string>
+    <string name="settings_models_machine_read_error_runner_error">its hapi failed</string>
+    <string name="settings_models_machine_read_error_busy">it was already being read</string>
+    <string name="settings_models_machine_read_error_not_capable">its hapi needs an update</string>
+    <!-- An ask the hub did not carry out, and that is not a failure: its runner is not connected yet. -->
+    <string name="settings_models_machine_notice_handlers_not_registered">That machine\'s runner is not connected yet; its gateways are tried again on their own as soon as it is. Nothing was marked as unreachable.</string>
+
+    <!-- How one call that went through the hub ended (web `modelCatalog.calls.*`). -->
+    <string name="settings_models_calls_end_ok">Done</string>
+    <string name="settings_models_calls_end_cancelled">Cancelled</string>
+    <string name="settings_models_calls_end_error">Failed</string>
+    <string name="settings_models_calls_end_refused">Refused</string>
+    <string name="settings_models_calls_gateway_status">the gateway answered %1$d</string>
+    <string name="settings_models_calls_provider">the machine that holds the key: %1$s</string>
+    <string name="settings_models_calls_sent">Sent %1$s</string>
+    <string name="settings_models_calls_received">Received %1$s</string>
+    <string name="settings_models_calls_blocked">Blocked at the entry: %1$d without a valid session, %2$d over the rate limit.</string>
+
+    <!-- Why a call did not end well, by the hub's reason code. -->
+    <string name="settings_models_calls_reason_token_unknown">the call did not belong to any open session</string>
+    <string name="settings_models_calls_reason_token_expired">the session had been idle for too long; its next message makes it work again</string>
+    <string name="settings_models_calls_reason_gateway_not_given">this session was not given that gateway</string>
+    <string name="settings_models_calls_reason_gateway_unknown">the model list has no such gateway any more</string>
+    <string name="settings_models_calls_reason_body_too_large">the request was larger than the hub takes</string>
+    <string name="settings_models_calls_reason_holder_offline">the machine holding the gateway\'s key is not online</string>
+    <string name="settings_models_calls_reason_holder_relay_disconnected">the machine holding the key is online, but its relay line to the hub is not</string>
+    <string name="settings_models_calls_reason_holder_not_connected">no machine holding the key is connected</string>
+    <string name="settings_models_calls_reason_runner_not_admitted">the machine that holds the key did not know this session</string>
+    <string name="settings_models_calls_reason_runner_no_key">the machine that should make the call holds no key for the gateway</string>
+    <string name="settings_models_calls_reason_runner_ack_timeout">the machine holding the gateway\'s key did not acknowledge the call in time</string>
+    <string name="settings_models_calls_reason_gateway_unreachable">the gateway could not be reached</string>
+    <string name="settings_models_calls_reason_gateway_unreachable_timeout">the gateway did not answer in time</string>
+    <string name="settings_models_calls_reason_gateway_unreachable_tls">the gateway\'s certificate was not accepted</string>
+    <string name="settings_models_calls_reason_gateway_first_byte_timeout">the gateway did not start answering in time</string>
+    <string name="settings_models_calls_reason_gateway_stream_idle_timeout">the gateway\'s answer stopped part-way</string>
+    <string name="settings_models_calls_reason_holder_went_away">the machine holding the key went away during the call</string>
+    <string name="settings_models_calls_reason_holder_frame_dropped">the hub could not pass the call on in time</string>
+    <string name="settings_models_calls_reason_hub_time_limit">the call ran past the hub\'s time limit</string>
+    <string name="settings_models_calls_reason_catalog_switched_off">the model list was switched off during the call</string>
+    <string name="settings_models_calls_reason_runner_error">the machine that made the call reported an error</string>
+    <string name="settings_models_calls_reason_cancelled">the session gave the call up</string>
+</resources>

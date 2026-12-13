@@ -45,6 +45,26 @@ data class ToolGroupingOptions(
     val hasMoreMessages: Boolean,
     val previousGroups: List<ToolGroupBlock> = emptyList(),
     val codexExplorationCollapsed: Boolean? = null,
+    /**
+     * The grouping mode the [previousGroups] cache was built under (web
+     * `ToolGroupingOptions.previousGroupingMode`). A display-mode switch
+     * re-partitions the thread, so a cache from another mode is dropped —
+     * but its member ids stay addressable through [previousGroups]' member
+     * keys only when the mode matches; when it does not, the fresh ids are
+     * derived from the same boundary tool ids, so locate targets and the
+     * unseen-count anchors still resolve. Null ⇒ the caller has no cache to
+     * guard (first run) and [previousGroups] is taken as-is.
+     */
+    val previousGroupingMode: String? = null,
+    /**
+     * The web's `groupingMode`, which follows its tool-card display setting:
+     * `'grouped'` (the web's default) puts every eligible tool in an ordinary
+     * group; `'classified'` groups only the Codex exploration commands and
+     * leaves the other tools standalone; `'legacy'` (this port's first rule,
+     * kept as the default for callers that predate the setting) ordinary
+     * groups and the exploration ones side by side.
+     */
+    val groupingMode: String = "legacy",
 )
 
 /** The role a block renders under in the thread. */
@@ -55,39 +75,126 @@ fun visibleBlockRole(block: VisibleChatBlock): String = when {
     else -> "assistant"
 }
 
+/**
+ * Port of web `normalizeToolIdentifier` — tool names/kinds are matched after
+ * trimming, lowercasing and stripping every non-alphanumeric character, so
+ * every spelling variant of a tool (`TodoWrite`, `todo_write`, `TODO-WRITE`)
+ * resolves to the same identifier (`todowrite`). DSH reports raw lowercase
+ * snake names (`bash`, `read`, `apply_patch`, `todo_write`), which only
+ * classify through this normalization.
+ */
+fun normalizeToolIdentifier(value: String?): String {
+    if (value == null) return ""
+    val lower = value.trim().lowercase()
+    return buildString {
+        for (char in lower) {
+            if (char in 'a'..'z' || char in '0'..'9') append(char)
+        }
+    }
+}
+
 private val PLAN_TOOL_NAMES = setOf(
-    "TodoWrite",
-    "update_plan",
-    "ExitPlanMode",
-    "exit_plan_mode",
-    "CursorCreatePlan",
-    "CodexReasoning",
+    "todowrite",
+    // hermes todo_list — same plan-milestone treatment as dsh's
+    // todo_write: keep it standalone, never grouped.
+    "todolist",
+    "todo_list",
+    "updateplan",
+    "exitplanmode",
+    "codexreasoning",
 )
 
 private val MILESTONE_TOOL_NAMES = setOf(
-    "Task",
-    "Agent",
-    "CodexAgent",
-    "CursorTask",
-    "TeamCreate",
-    "TeamDelete",
-    "SendMessage",
-    "AgyTaskLog",
-    "Skill",
-    "spawn_agent",
-    "send_input",
-    "send_message",
-    "resume_agent",
-    "followup_task",
-    "wait_agent",
-    "close_agent",
-    "interrupt_agent",
-    "list_agents",
+    "task",
+    "agent",
+    "codexagent",
+    "teamcreate",
+    "teamdelete",
+    "sendmessage",
+    "agytasklog",
+    "agyasynctask",
+    "agyerror",
+    "skill",
+    "spawnagent",
+    "sendinput",
+    "resumeagent",
+    "followuptask",
+    "waitagent",
+    "closeagent",
+    "interruptagent",
+    "listagents",
 )
 
 private val INTERACTIVE_TOOL_NAMES = setOf(
-    "CodexPermission",
+    "codexpermission",
 )
+
+private val READ_TOOL_NAMES = setOf(
+    "read",
+    "notebookread",
+    "readfile",
+    "viewfile",
+    "fileread",
+)
+
+private val SEARCH_TOOL_NAMES = setOf(
+    "search",
+    "grep",
+    "glob",
+    // Berry's `find` arrives with kind 'other' (not its native search kind),
+    // so only the name fallback classifies it — kept in the search bucket.
+    "find",
+    "ls",
+    "listdir",
+    "listfiles",
+    "searchfiles",
+    "grepsearch",
+    "contentsearch",
+)
+
+private val COMMAND_TOOL_NAMES = setOf(
+    "bash",
+    "codexbash",
+    "shell",
+    "shellcommand",
+    "runshellcommand",
+    "runcommand",
+    "executecommand",
+    "terminal",
+)
+
+private val MUTATION_TOOL_NAMES = setOf(
+    "edit",
+    "multiedit",
+    "write",
+    "notebookedit",
+    "codexpatch",
+    "codexdiff",
+    "editfile",
+    "writefile",
+    "replacefilecontent",
+    "writetofile",
+    "applypatch",
+    "patch",
+)
+
+private val WEB_TOOL_NAMES = setOf(
+    "webfetch",
+    "websearch",
+    // hermes web_extract — same URL-driven bucket as web_fetch.
+    "webextract",
+    "fetchurl",
+    "openurl",
+    "urlfetch",
+)
+
+private val READ_NATIVE_KINDS = setOf("read", "readfile", "fileread", "view", "viewfile")
+private val SEARCH_NATIVE_KINDS = setOf("search", "grep", "find", "glob")
+private val COMMAND_NATIVE_KINDS = setOf(
+    "execute", "shell", "bash", "run", "runshell", "runshellcommand", "cmd", "terminal", "command",
+)
+private val MUTATION_NATIVE_KINDS = setOf("edit", "write", "writefile", "replace", "fileedit", "modify", "patch")
+private val WEB_NATIVE_KINDS = setOf("web", "fetch", "webfetch", "websearch", "openurl")
 
 private fun pushUnique(target: MutableList<String>, value: String?) {
     if (value.isNullOrEmpty()) return
@@ -109,19 +216,19 @@ private fun normalizeCommandInput(input: JsonElement?): String? {
 }
 
 fun getToolGroupActionKind(block: ToolCallBlock): ToolGroupActionKind {
-    val name = block.tool.name
+    val nativeKind = normalizeToolIdentifier(block.tool.nativeKind)
+    if (nativeKind in WEB_NATIVE_KINDS) return ToolGroupActionKind.WEB
+    if (nativeKind in READ_NATIVE_KINDS) return ToolGroupActionKind.READ
+    if (nativeKind in SEARCH_NATIVE_KINDS) return ToolGroupActionKind.SEARCH
+    if (nativeKind in COMMAND_NATIVE_KINDS) return ToolGroupActionKind.COMMAND
+    if (nativeKind in MUTATION_NATIVE_KINDS) return ToolGroupActionKind.MUTATION
 
-    if (name == "Read" || name == "NotebookRead") return ToolGroupActionKind.READ
-    if (name == "Grep" || name == "Glob" || name == "LS") return ToolGroupActionKind.SEARCH
-    if (name == "Bash" || name == "CodexBash" || name == "shell_command" || name == "run_shell_command") {
-        return ToolGroupActionKind.COMMAND
-    }
-    if (name == "Edit" || name == "MultiEdit" || name == "Write" || name == "NotebookEdit"
-        || name == "CodexPatch" || name == "CodexDiff"
-    ) {
-        return ToolGroupActionKind.MUTATION
-    }
-    if (name == "WebFetch" || name == "WebSearch") return ToolGroupActionKind.WEB
+    val name = normalizeToolIdentifier(block.tool.name)
+    if (name in WEB_TOOL_NAMES) return ToolGroupActionKind.WEB
+    if (name in READ_TOOL_NAMES) return ToolGroupActionKind.READ
+    if (name in SEARCH_TOOL_NAMES) return ToolGroupActionKind.SEARCH
+    if (name in COMMAND_TOOL_NAMES) return ToolGroupActionKind.COMMAND
+    if (name in MUTATION_TOOL_NAMES) return ToolGroupActionKind.MUTATION
     return ToolGroupActionKind.OTHER
 }
 
@@ -193,16 +300,17 @@ private fun summarizeToolGroup(tools: List<ToolCallBlock>): ToolGroupSummary {
     )
 }
 
-private fun isInteractiveToolBlock(block: ToolCallBlock): Boolean =
-    INTERACTIVE_TOOL_NAMES.contains(block.tool.name)
+internal fun isInteractiveToolBlock(block: ToolCallBlock): Boolean =
+    normalizeToolIdentifier(block.tool.name) in INTERACTIVE_TOOL_NAMES
         || block.tool.permission?.status == "pending"
         || isAskUserQuestionToolName(block.tool.name)
         || isRequestUserInputToolName(block.tool.name)
 
-fun isEligibleForToolGrouping(block: ToolCallBlock): Boolean {
+fun isEligibleForToolGrouping(block: ToolCallBlock, groupingMode: String = "legacy"): Boolean {
+    val normalizedName = normalizeToolIdentifier(block.tool.name)
     if (isSubagentToolName(block.tool.name)) return false
-    if (PLAN_TOOL_NAMES.contains(block.tool.name)) return false
-    if (MILESTONE_TOOL_NAMES.contains(block.tool.name)) return false
+    if (normalizedName in PLAN_TOOL_NAMES) return false
+    if (normalizedName in MILESTONE_TOOL_NAMES) return false
     if (isInteractiveToolBlock(block)) return false
     // Classification selects the group family; shared Codex `unknown`
     // agent commands still belong in ordinary groups. User shell stays separate.
@@ -211,12 +319,22 @@ fun isEligibleForToolGrouping(block: ToolCallBlock): Boolean {
     ) {
         return false
     }
+    // In the classified mode a Codex command that says what it did is groupable
+    // only as an exploration; the others stand on their own.
+    if (groupingMode == "classified" && block.tool.name == "CodexBash" && getCodexCommandActions(block).isNotEmpty()) {
+        return isCodexExplorationTool(block)
+    }
     return true
 }
 
-private fun getGroupingFamily(block: ToolCallBlock): String? {
-    if (!isEligibleForToolGrouping(block)) return null
-    return if (isCodexExplorationTool(block)) "codex-exploration" else "default"
+private fun getGroupingFamily(block: ToolCallBlock, groupingMode: String): String? {
+    if (!isEligibleForToolGrouping(block, groupingMode)) return null
+    val exploration = isCodexExplorationTool(block)
+    return when (groupingMode) {
+        "grouped" -> "default"
+        "classified" -> if (exploration) "codex-exploration" else null
+        else -> if (exploration) "codex-exploration" else "default"
+    }
 }
 
 private fun createToolGroupId(
@@ -262,7 +380,16 @@ fun buildVisibleChatBlocks(
     options: ToolGroupingOptions,
 ): List<VisibleChatBlock> {
     val visibleBlocks = mutableListOf<VisibleChatBlock>()
-    val previousGroups = options.previousGroups
+    // Web `buildVisibleChatBlocks`: the id-reuse cache is only valid for the
+    // mode it was built under — a display-mode switch re-partitions the
+    // thread, and reusing the old ids would pin regrouped rows to the stale
+    // split. With no recorded mode (a caller that predates the setting) the
+    // cache is trusted, as it always was.
+    val previousGroups = if (options.previousGroupingMode == null || options.previousGroupingMode == options.groupingMode) {
+        options.previousGroups
+    } else {
+        emptyList()
+    }
     val reservedGroupIds = previousGroups.mapTo(mutableSetOf()) { it.id }
     val usedIds = blocks.mapTo(mutableSetOf()) { it.id }
 
@@ -274,7 +401,7 @@ fun buildVisibleChatBlocks(
             index += 1
             continue
         }
-        val groupingFamily = getGroupingFamily(block)
+        val groupingFamily = getGroupingFamily(block, options.groupingMode)
         if (groupingFamily == null) {
             visibleBlocks.add(block)
             index += 1
@@ -285,7 +412,7 @@ fun buildVisibleChatBlocks(
         var cursor = index + 1
         while (cursor < blocks.size) {
             val candidate = blocks[cursor]
-            if (candidate !is ToolCallBlock || getGroupingFamily(candidate) != groupingFamily) {
+            if (candidate !is ToolCallBlock || getGroupingFamily(candidate, options.groupingMode) != groupingFamily) {
                 break
             }
             tools.add(candidate)

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6g 语音批次：高级语音页底部的只读提示诊断卡——Web 的 `VoiceDiagnosticsControls`
+  （`web/src/routes/settings/voice-advanced.tsx`、`settings.voice.wireBudget.*`）：
+  当前后端与语言、提示预算、合成大小、是否被预算裁剪。Web 有面板但没这几句，
+  单列一个文件，四张表保持同步且不动 strings.xml。
+-->
+<resources>
+    <!-- 高级语音页底部只读卡的标题 -->
+    <string name="settings_voice_diagnostics_title">提示诊断</string>
+    <!-- 标题下方：四行报告什么，以及没有一行可写 -->
+    <string name="settings_voice_diagnostics_hint">只读：该后端实际收到的合成提示——预算（ElevenLabs 通道按字节，本地存储按字符）、大小，以及是否因预算被裁剪。</string>
+    <!-- 行：本次会话会跑在哪个后端（ElevenLabs、Gemini Live、Qwen Realtime） -->
+    <string name="settings_voice_diagnostics_provider">提供方</string>
+    <!-- 行值：Hub 一个后端都没有时 -->
+    <string name="settings_voice_diagnostics_none">未选择</string>
+    <!-- 行：合成提示使用的听写语言（未设置即自动识别） -->
+    <string name="settings_voice_diagnostics_language">语言</string>
+    <!-- 行：合成提示最多能有多大，以及上限按什么计量 -->
+    <string name="settings_voice_diagnostics_budget">提示预算</string>
+    <!-- ElevenLabs 的预算值：WebRTC 通道上限，UTF-8 字节 -->
+    <string name="settings_voice_diagnostics_budget_wire">%1$d 字节</string>
+    <!-- 其他后端的预算值：本地存储上限，字符 -->
+    <string name="settings_voice_diagnostics_budget_storage">%1$d 字符</string>
+    <!-- 行：会话合成出来的提示大小 -->
+    <string name="settings_voice_diagnostics_composed">合成提示</string>
+    <!-- 合成大小，按 Web 的算法计 UTF-8 字节 -->
+    <string name="settings_voice_diagnostics_composed_bytes">%1$d 字节</string>
+    <!-- 行：上面的上限是否裁剪过提示 -->
+    <string name="settings_voice_diagnostics_trimming">裁剪</string>
+    <!-- 值：后端上限裁掉了提示 -->
+    <string name="settings_voice_diagnostics_trimmed">已按预算裁剪</string>
+    <!-- 值：提示完整落在上限之内 -->
+    <string name="settings_voice_diagnostics_intact">未裁剪</string>
+</resources>

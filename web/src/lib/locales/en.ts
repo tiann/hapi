@@ -22,6 +22,7 @@ export default {
   "branch.current": "Through the latest completed turn",
   "branch.defaultModel": "Harness default",
   "branch.modelsError": "Model discovery unavailable. Retry later or use the harness default.",
+  'modelCatalog.reason.modelMissing': 'The gateway did not list this model last time',
   "branch.workspace": "Workspace",
   "branch.currentWorkspace": "Use the current directory",
   "branch.worktree": "Create a Git worktree from current HEAD",

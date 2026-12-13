@@ -18,7 +18,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import app.hapi.companion.ui.components.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -39,15 +40,16 @@ import app.hapi.companion.R
 import app.hapi.companion.feature.terminal.MODIFIER_ALT
 import app.hapi.companion.feature.terminal.MODIFIER_CTRL
 import app.hapi.companion.feature.terminal.ModifierState
-import app.hapi.companion.feature.terminal.TerminalConnectedColor
 import app.hapi.companion.feature.terminal.TerminalStatus
 import app.hapi.companion.feature.terminal.TerminalGrid
-import app.hapi.companion.feature.terminal.TerminalTypeField
-import app.hapi.companion.feature.terminal.TerminalTypeFieldState
 import app.hapi.companion.feature.terminal.TerminalUiState
 import app.hapi.companion.feature.terminal.applyModifierState
 import app.hapi.companion.feature.terminal.shouldResetModifiers
-import app.hapi.companion.ui.theme.hapi
+
+/** Status dot colors mirror the web indicator (emerald / amber / red / hint). */
+private val AgentTerminalConnectedColor = Color(0xFF10B981)
+private val AgentTerminalConnectingColor = Color(0xFBBF24)
+private val AgentTerminalErrorColor = Color(0xFFEF4444)
 
 /**
  * One agent-panel quick key: raw sequence, optional long-press alternate (web
@@ -69,7 +71,7 @@ private data class AgentQuickKey(
  * Web `QUICK_INPUT_ROWS` (AgentTerminalView's compact touch input): two rows
  * of seven keys, with long-press alternates on `/` → `?` and `-` → `|`.
  */
-private val AGENT_WEB_QUICK_KEY_ROWS: List<List<AgentQuickKey>> = listOf(
+private val AGENT_QUICK_KEY_ROWS: List<List<AgentQuickKey>> = listOf(
     listOf(
         AgentQuickKey("Esc", "\u001b", "Escape"),
         AgentQuickKey("/", "/", "Forward slash", longPress = "?" to "?"),
@@ -91,27 +93,12 @@ private val AGENT_WEB_QUICK_KEY_ROWS: List<List<AgentQuickKey>> = listOf(
 )
 
 /**
- * Android-only third row: the keys a phone keyboard cannot be trusted to
- * deliver. Backspace is the fallback for an IME whose delete never reaches
- * the typing field (soft deletion goes through the retained buffer), Ctrl+C
- * interrupts the agent, Enter submits when the IME hides its action key.
- */
-private val AGENT_ANDROID_QUICK_KEY_ROW: List<AgentQuickKey> = listOf(
-    AgentQuickKey("⌫", "\u007f", "Backspace"),
-    AgentQuickKey("Ctrl+C", "\u0003", "Interrupt process"),
-    AgentQuickKey("Enter", "\r", "Enter"),
-)
-
-private val AGENT_QUICK_KEY_ROWS: List<List<AgentQuickKey>> = AGENT_WEB_QUICK_KEY_ROWS + listOf(AGENT_ANDROID_QUICK_KEY_ROW)
-
-/**
  * Chat-embedded agent PTY view, the Android twin of the web
  * `AgentTerminalView`: status strip, shared [TerminalGrid] cell rendering with
- * auto-scroll, an IME/hardware-key typing target, and the web quick-key rows
- * (input is interactive — the panel is NOT read-only). Composition drives the
- * subscription lifecycle: entering composition subscribes, leaving
- * unsubscribes (the hub idles the CLI when the last viewer goes), exactly like
- * the web `visible` effect.
+ * auto-scroll, and the web quick-key rows (input is interactive — the panel is
+ * NOT read-only). Composition drives the subscription lifecycle: entering
+ * composition subscribes, leaving unsubscribes (the hub idles the CLI when the
+ * last viewer goes), exactly like the web `visible` effect.
  */
 @Composable
 internal fun AgentTerminalPanel(
@@ -149,16 +136,17 @@ internal fun AgentTerminalPanel(
                         fontSizeSp = viewModel.fontSizeSp,
                     ),
                     onGridMeasured = viewModel::onGridMeasured,
+                    // The same copy entry as the terminal screen: the agent panel's
+                    // output is read and quoted just as often, and the row is part
+                    // of the grid, so both surfaces get it from one place.
+                    copyActions = true,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
                 )
-                AgentTerminalInput(
+                AgentQuickKeys(
                     // Web QuickKeyRows: disabled unless the socket is connected.
                     enabled = status == TerminalStatus.Connected,
-                    // Holder-scoped: survives the panel leaving this `when`
-                    // branch on Hide (see AgentTerminalViewModel.typeField).
-                    typeState = viewModel.typeField,
                     onSend = viewModel::sendInput,
                 )
             }
@@ -171,25 +159,22 @@ internal fun AgentTerminalPanel(
 @Composable
 private fun AgentTerminalStrip(state: AgentTerminalUiState, onHide: () -> Unit) {
     val status = state.status
-    // Status dot colors mirror the web indicator through the app's semantic
-    // tokens: presence green (shared with the terminal screen), amber while
-    // connecting (`hapi.warning`), `colorScheme.error`, the hint color when idle.
     val (color, text) = when {
         status == TerminalStatus.Connected && state.subscribed ->
-            TerminalConnectedColor to stringResource(R.string.agent_terminal_status_connected)
+            AgentTerminalConnectedColor to stringResource(R.string.agent_terminal_status_connected)
         status == TerminalStatus.Connecting ->
-            MaterialTheme.hapi.warning to stringResource(R.string.agent_terminal_status_connecting)
+            AgentTerminalConnectingColor to stringResource(R.string.agent_terminal_status_connecting)
         status is TerminalStatus.Error ->
-            MaterialTheme.colorScheme.error to stringResource(R.string.agent_terminal_status_error, status.message)
+            AgentTerminalErrorColor to stringResource(R.string.agent_terminal_status_error, status.message)
         else ->
             // Socket idle / not subscribed: the viewer is NOT attached to the
             // PTY stream (the required idle indication — web has no such state
             // because an unsubscribed panel is display:none).
-            MaterialTheme.hapi.textSecondary to stringResource(R.string.agent_terminal_status_idle)
+            MaterialTheme.colorScheme.onSurfaceVariant to stringResource(R.string.agent_terminal_status_idle)
     }
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = MaterialTheme.hapi.textSecondary,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
@@ -250,26 +235,17 @@ private fun AgentTerminalErrorBanner(message: String, onRetry: () -> Unit) {
     }
 }
 
-// -------------------------------------------------------------- input area --
+// -------------------------------------------------------------- quick keys --
 
 /**
- * The agent panel's input surface: the IME/hardware-key typing target (shared
- * with the terminal screen's Direct mode — on Android the grid itself cannot
- * take focus, so this field is the xterm the web panel has natively) above the
- * web `QuickKeyRows` + `useQuickKeyInput`. Sticky Ctrl/Alt (toggling one
- * clears the other) are shared by every surface and consumed by the first
- * real send.
- *
- * [typeState] comes from the ViewModel (holder-scoped), not `rememberSaveable`:
- * the panel is one branch of ChatScreen's `when`, so a branch-local state is
- * discarded on Hide while the hub has the CLI repaint the same line on re-show
- * — the grid then showed text the field no longer held, and the soft
- * keyboard's Backspace (a text edit on an empty field) could not delete it.
+ * Web `QuickKeyRows` + `useQuickKeyInput`: sticky Ctrl/Alt shared by every key
+ * (toggling one clears the other), consumed by the first real send. There is
+ * no command box — the web agent panel's only input surfaces are the xterm
+ * itself (desktop) and these rows; on Android the rows are the input surface.
  */
 @Composable
-private fun AgentTerminalInput(
+private fun AgentQuickKeys(
     enabled: Boolean,
-    typeState: TerminalTypeFieldState,
     onSend: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -283,16 +259,12 @@ private fun AgentTerminalInput(
         altActive = false
     }
 
-    /** Dispatch shared by the typing field and quick keys: apply the sticky
-     * modifiers, send, consume them. [typed] marks bytes that came out of the
-     * typing field, whose own edit already updated the retained buffer. */
-    fun dispatch(sequence: String, typed: Boolean = false) {
+    /** Quick-key dispatch: apply sticky modifiers, send, consume them. */
+    fun dispatch(sequence: String) {
         if (!enabled || sequence.isEmpty()) return
         val modifierState = ModifierState(ctrl = ctrlActive, alt = altActive)
-        val modified = applyModifierState(sequence, modifierState)
-        onSend(modified)
+        onSend(applyModifierState(sequence, modifierState))
         if (shouldResetModifiers(sequence, modifierState)) resetModifiers()
-        typeState.syncAfterDispatch(modified, typed = typed)
     }
 
     val rowLabel = stringResource(R.string.agent_terminal_quick_keys)
@@ -303,19 +275,6 @@ private fun AgentTerminalInput(
             .semantics { contentDescription = rowLabel },
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        TerminalTypeField(
-            state = typeState,
-            dispatch = { dispatch(it, typed = true) },
-            enabled = enabled,
-            label = stringResource(R.string.terminal_direct_type_input),
-            placeholder = stringResource(R.string.terminal_direct_type_placeholder),
-            // The agent PTY is the session's one long-lived TUI: the viewer's
-            // socket dropping (status leaves Connected) does not touch its
-            // input line, so the retained text still is what the PTY holds
-            // and must survive the reconnect. The PTY is only gone when the
-            // gate drops, and the ViewModel resets the line there.
-            resetWhenDisabled = false,
-        )
         AGENT_QUICK_KEY_ROWS.forEach { row ->
             Row(
                 modifier = Modifier.fillMaxWidth(),

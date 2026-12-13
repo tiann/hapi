@@ -35,21 +35,25 @@ class SendMessageWorker(
         val context = applicationContext.localizedForAppLanguage(appGraph.appLanguage.value)
         return when (val outcome = appGraph.pushActionRunner.sendMessage(sessionId, text, localId)) {
             is PushActionOutcome.Success -> {
-                result(tag, sessionId, channelId, title, context.getString(R.string.notif_reply_sent), autoExpire = true)
+                result(tag, sessionId, channelId, title, context.getString(R.string.notif_reply_sent), autoExpire = true, hubUrl = outcome.hubUrl)
                 Result.success()
             }
             is PushActionOutcome.SessionInactive -> {
-                result(tag, sessionId, channelId, title, context.getString(R.string.notif_session_inactive), autoExpire = false)
+                result(tag, sessionId, channelId, title, context.getString(R.string.notif_session_inactive), autoExpire = false, hubUrl = outcome.hubUrl)
                 Result.failure()
             }
             PushActionOutcome.SessionNotFound -> {
                 result(tag, sessionId, channelId, title, context.getString(R.string.notif_session_not_found), autoExpire = false)
                 Result.failure()
             }
-            is PushActionOutcome.AlreadyHandled, is PushActionOutcome.Failed -> {
+            is PushActionOutcome.AlreadyHandled -> {
+                result(tag, sessionId, channelId, title, context.getString(R.string.notif_reply_failed), autoExpire = false, hubUrl = outcome.hubUrl)
+                Result.failure()
+            }
+            is PushActionOutcome.Failed -> {
                 // AlreadyHandled cannot happen for message sends; treat both
                 // as a hard rejection.
-                result(tag, sessionId, channelId, title, context.getString(R.string.notif_reply_failed), autoExpire = false)
+                result(tag, sessionId, channelId, title, context.getString(R.string.notif_reply_failed), autoExpire = false, hubUrl = outcome.hubUrl)
                 Result.failure()
             }
             PushActionOutcome.Transient -> {
@@ -70,10 +74,11 @@ class SendMessageWorker(
         title: String,
         text: String,
         autoExpire: Boolean,
+        hubUrl: String? = null,
     ) {
         PushNotifications.showActionResult(
             applicationContext.localizedForAppLanguage(appGraph.appLanguage.value),
-            tag, sessionId, channelId, title, text, autoExpire,
+            tag, sessionId, channelId, title, text, autoExpire, hubUrl,
         )
     }
 

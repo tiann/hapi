@@ -20,6 +20,13 @@ object RunnerSkew {
     const val CAPABILITY_CURSOR_CHAT_STORE_STATUS = "cursor-chat-store-status"
 
     /**
+     * `MACHINE_CAPABILITIES.DshHistoricalFork` (`shared/src/runnerCapabilities.ts`):
+     * the runner can verify and cut a DSH native history fork. Optional —
+     * older runners simply keep the client-side entry hidden.
+     */
+    const val CAPABILITY_DSH_HISTORICAL_FORK = "dsh-historical-fork-v1"
+
+    /**
      * Capabilities required on every connected runner. Kept as a `val` list
      * (not a set) so missing-capability reporting stays deterministic.
      */

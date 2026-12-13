@@ -11,7 +11,9 @@ import java.util.Base64
  * (`attachmentAdapter.ts`); on mobile data that is hostile for camera
  * photos, so images above [IMAGE_COMPRESS_THRESHOLD_BYTES] are downscaled
  * to [MAX_IMAGE_DIMENSION] px and re-encoded as JPEG ([COMPRESS_JPEG_QUALITY])
- * before upload. Non-image files always keep their original bytes.
+ * before upload. Non-image files always keep their original bytes, and so do
+ * the images whose bytes an animation would be lost from: a GIF, or an
+ * animated WebP (P6w, read off the file's own head by [isAnimatedWebp]).
  */
 object AttachmentPolicy {
 
@@ -49,6 +51,10 @@ object AttachmentPolicy {
      * Formats that are safe to decode + re-encode as a still JPEG. GIFs are
      * excluded (recompression would drop animation) and SVG/unknown types
      * are not bitmap-decodable — those upload as originals or get rejected.
+     *
+     * WebP is on the list because most of them *are* stills; an animated one
+     * is taken off it per file by [isAnimatedWebp] (P6w) — a flattened
+     * animation is worse than a 6 MB upload.
      */
     private val RECOMPRESSIBLE_IMAGE_MIMES = setOf(
         "image/jpeg",
@@ -77,9 +83,15 @@ object AttachmentPolicy {
      * Recompressible images over the threshold are compressed even when the
      * original exceeds 50 MB — downscaling brings any camera photo far under
      * the cap (the post-compression size is re-checked by the preparer).
+     *
+     * [animatedWebp] (what [isAnimatedWebp] reads off the file's head) takes a
+     * WebP off the recompression list: a still JPEG of an animation is not the
+     * file the operator picked, so the original bytes go up as they are — and
+     * the 50 MB wire cap still decides alone, as it does for a GIF.
      */
-    fun planFor(mimeType: String, sizeBytes: Long): Plan = when {
-        isRecompressibleImageMime(mimeType) && sizeBytes > IMAGE_COMPRESS_THRESHOLD_BYTES ->
+    fun planFor(mimeType: String, sizeBytes: Long, animatedWebp: Boolean = false): Plan = when {
+        isRecompressibleImageMime(mimeType) && !(animatedWebp && isWebpMime(mimeType)) &&
+            sizeBytes > IMAGE_COMPRESS_THRESHOLD_BYTES ->
             Plan.CompressImage
         sizeBytes > MAX_UPLOAD_BYTES -> Plan.Reject
         else -> Plan.KeepOriginal
@@ -93,6 +105,50 @@ object AttachmentPolicy {
 
     fun isRecompressibleImageMime(mimeType: String): Boolean =
         mimeType.lowercase() in RECOMPRESSIBLE_IMAGE_MIMES
+
+    fun isWebpMime(mimeType: String): Boolean = mimeType.lowercase() == "image/webp"
+
+    /**
+     * Whether [head] is the head of an **animated** WebP (P6w): a `RIFF`/`WEBP`
+     * container whose first chunk is `VP8X` with the animation flag (bit 1 of
+     * the flags byte, offset 20) set, or one that carries an `ANIM`/`ANMF`
+     * chunk in its first [ANIMATION_SCAN_BYTES] bytes.
+     *
+     * Only the first bytes of the file are needed — the preparer reads the
+     * whole stream anyway, so this costs a few comparisons and never a decode.
+     * Anything that is not a WebP, or a head too short to say, is `false`:
+     * the file is then treated as the still it claims to be.
+     */
+    fun isAnimatedWebp(head: ByteArray): Boolean {
+        if (head.size < 12) return false
+        if (!head.asciiAt(0, "RIFF") || !head.asciiAt(8, "WEBP")) return false
+        if (head.asciiAt(12, "VP8X") && head.size > ANIMATION_FLAGS_OFFSET) {
+            val flags = head[ANIMATION_FLAGS_OFFSET].toInt() and 0xFF
+            if (flags and VP8X_ANIMATION_FLAG != 0) return true
+        }
+        val scanTo = minOf(head.size, ANIMATION_SCAN_BYTES)
+        for (index in 12 until scanTo - 3) {
+            if (head.asciiAt(index, "ANIM") || head.asciiAt(index, "ANMF")) return true
+        }
+        return false
+    }
+
+    /** The bytes of a WebP that may carry an animation chunk, scanned for `ANIM`/`ANMF`. */
+    private const val ANIMATION_SCAN_BYTES = 96
+
+    /** Where a `VP8X` chunk puts its flags byte: after the 4-byte chunk size. */
+    private const val ANIMATION_FLAGS_OFFSET = 20
+
+    /** `VP8X` flags: bit 1 says the canvas carries frames (the WebP spec's Animation bit). */
+    private const val VP8X_ANIMATION_FLAG = 0x02
+
+    private fun ByteArray.asciiAt(offset: Int, text: String): Boolean {
+        if (offset < 0 || offset + text.length > size) return false
+        for (index in text.indices) {
+            if (this[offset + index].toInt() and 0xFF != text[index].code) return false
+        }
+        return true
+    }
 
     /**
      * Power-of-two `BitmapFactory.Options.inSampleSize` so the decoded bitmap

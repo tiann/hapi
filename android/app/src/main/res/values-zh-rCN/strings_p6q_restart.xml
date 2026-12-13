@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6q restart（中文）：单会话重启的确认与结果，以及批量重启缺的那些词——
+  hub 会说出的 7 个跳过码、10 个失败码，和接口按 code / status 给出的拒绝。
+  句子取自 web 的中文词表（`web/src/lib/locales/zh-CN.ts`）；`restart_error_watch`
+  与 `restart_error_cancel` 是 app 自己的话，web 那里只有英文。
+-->
+<resources>
+    <string name="restart_one_menu">重启会话</string>
+    <string name="restart_one_title">重启这个会话？</string>
+    <string name="restart_one_description">会结束「%1$s」的进程，再用它所在机器的 runner 现在启动的构建重开。正在进行的一轮会一起断掉。</string>
+    <string name="restart_one_confirm">重启</string>
+    <string name="restart_one_confirming">正在重启…</string>
+    <string name="restart_one_busy">这个 namespace 里已经有一批重启在跑了。等它结束，或者到设置页把它停掉。</string>
+
+    <string name="restart_all_skip_restart_too_soon">它刚刚重启过，这次先跳过</string>
+    <string name="restart_all_skip_run_cancelled">这一批被取消了，还没轮到它</string>
+    <string name="restart_all_skip_run_timed_out">这一批超时了，还没轮到它</string>
+    <string name="restart_all_skip_busy">它自己还有事没做完</string>
+    <string name="restart_all_skip_no_machine">它没有挂在任何机器上</string>
+    <string name="restart_all_skip_end_in_flight">它的进程正在被断开</string>
+    <string name="restart_all_skip_session_not_found">它已经不在了</string>
+
+    <string name="restart_all_failed_restart_too_soon">它刚重启过，稍等一下再试</string>
+    <string name="restart_all_failed_restart_disabled">这个 hub 关掉了重启会话的功能</string>
+    <string name="restart_all_failed_restart_in_flight_failed">已经在路上的那次重开没做成</string>
+    <string name="restart_all_failed_restart_failed">重开没做成</string>
+    <string name="restart_all_failed_mark_not_written">hub 没能记下「这个会话欠一个进程」</string>
+    <string name="restart_all_failed_process_end_refused">这个进程 hub 不结束（终端里的，或多个会话共用的）</string>
+    <string name="restart_all_failed_socket_left">它的进程没了，连接还挂着</string>
+    <string name="restart_all_failed_process_not_ended">机器没有确认进程已经结束</string>
+    <string name="restart_all_failed_session_not_resumed">会话没有在已安装构建的进程里回来</string>
+    <string name="restart_all_failed_invalid_permission_mode">这个会话的 flavor 没有这个权限模式</string>
+
+    <string name="restart_error_namespace_forbidden">「重启全部会话」只有 hub 所有者能用。</string>
+    <string name="restart_error_restart_disabled">这个 hub 关掉了重启会话的功能（HAPI_SESSION_RESTART=off）。</string>
+    <string name="restart_error_run_in_progress">这里已经有一批重启在跑了，稍后打开就能看到它的进度。</string>
+    <string name="restart_error_run_not_found">这一批已经没了：hub 不再留着它，或者 hub 重启过。</string>
+    <string name="restart_error_run_not_running">这一批已经结束了，没有可停的。</string>
+    <string name="restart_error_body_too_large">机器或会话的列表太长了。</string>
+    <string name="restart_error_invalid_permission_mode">这个会话的 flavor 没有这个权限模式。</string>
+    <string name="restart_error_restart_too_soon">同一个会话最多每 30 秒重启一次，稍等一下再试。</string>
+    <string name="restart_error_session_not_found">这个会话已经不在了。</string>
+    <string name="restart_error_unauthorized">登录已过期，请重新登录。</string>
+    <string name="restart_error_bad_request">hub 没有接受这个请求。</string>
+    <string name="restart_error_server">hub 没有应答，会话还是原来的样子。</string>
+    <string name="restart_error_watch">跟丢了这一批：它还在 hub 上继续跑。</string>
+    <string name="restart_error_cancel">这一批停不下来。</string>
+    <string name="restart_all_keep_watching">继续观察</string>
+</resources>

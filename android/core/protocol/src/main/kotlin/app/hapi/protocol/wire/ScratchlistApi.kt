@@ -70,6 +70,11 @@ data class ScratchlistEntriesResponse(
     val entries: List<ScratchlistEntry>,
 )
 
+@Serializable
+data class ScratchlistSessionIdsResponse(
+    val sessionIds: List<String> = emptyList(),
+)
+
 /** Envelope of create (201/200) and update responses — the hub-canonical row. */
 @Serializable
 data class ScratchlistEntryResponse(

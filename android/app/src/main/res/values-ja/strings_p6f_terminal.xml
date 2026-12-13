@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6f ターミナル・バッチ：アプリ自身が伝える一文 — ターミナルが起動しなかった
+  こと。Web 側の同じ状態は英語リテラル（useTerminalSocket.ts:167）で、独自の
+  言語表を持たない。読者向けの文言はここに四言語そろえ、strings.xml は触らない。
+-->
+<resources>
+    <!-- 「接続中…」のまま 15 秒（terminal:create に応答が無い）後のエラーバナー -->
+    <string name="terminal_startup_timeout">ターミナルの起動がタイムアウトしました。</string>
+</resources>

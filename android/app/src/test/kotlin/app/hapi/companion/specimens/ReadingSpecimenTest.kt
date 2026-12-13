@@ -51,9 +51,9 @@ class ReadingSpecimenTest {
         compose.setContent {
             Specimen(theme) {
                 Markdown(answer.text)
-                ResponseActions(footer, onShowDetails = {}, onShare = {})
+                ResponseActions(footer, onShowDetails = {})
                 Markdown("Tool-only responses keep just the time:", modifier = Modifier.padding(top = 20.dp))
-                ResponseActions(footer.copy(copyText = null, detailsBlock = null), onShowDetails = {}, onShare = {})
+                ResponseActions(footer.copy(copyText = null, detailsBlock = null), onShowDetails = {})
             }
         }
         compose.captureSpecimen("response-actions", theme)

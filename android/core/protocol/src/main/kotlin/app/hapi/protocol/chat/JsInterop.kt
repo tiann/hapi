@@ -61,128 +61,77 @@ internal fun jsTruthy(value: JsonElement?): Boolean {
 internal fun safeStringify(value: JsonElement?): String {
     if (value == null) return "undefined" // TS String(undefined); unreachable from wire JSON.
     if (value is JsonPrimitive && value.isString) return value.content
-    return buildString { writeSafeStringify(this, value) }
+    val sb = StringBuilder()
+    jsStringifyInto(sb, value, indent = 2, depth = 0)
+    return sb.toString()
 }
 
-/**
- * Streaming variant of [safeStringify]: writes directly into [out] (e.g. a
- * [java.io.BufferedWriter] over a staging file) without materializing the full
- * serialized payload as an intermediate [String] in heap.
- */
-internal fun writeSafeStringify(out: Appendable, value: JsonElement?) {
-    if (value == null) {
-        out.append("undefined")
-        return
-    }
-    if (value is JsonPrimitive && value.isString) {
-        out.append(value.content)
-        return
-    }
-    jsStringifyInto(out, value, indent = 2, depth = 0)
-}
-
-private fun appendSpaces(out: Appendable, count: Int) {
-    repeat(count) { out.append(' ') }
-}
-
-private const val HEX_DIGITS = "0123456789abcdef"
-
-private fun appendUnicodeEscape(out: Appendable, ch: Char) {
-    val code = ch.code
-    out.append("\\u")
-    out.append(HEX_DIGITS[(code ushr 12) and 0xf])
-    out.append(HEX_DIGITS[(code ushr 8) and 0xf])
-    out.append(HEX_DIGITS[(code ushr 4) and 0xf])
-    out.append(HEX_DIGITS[code and 0xf])
-}
-
-private fun jsStringifyInto(out: Appendable, value: JsonElement, indent: Int, depth: Int) {
+private fun jsStringifyInto(sb: StringBuilder, value: JsonElement, indent: Int, depth: Int) {
     when (value) {
-        is JsonNull -> out.append("null")
+        is JsonNull -> sb.append("null")
         is JsonPrimitive -> {
             if (value.isString) {
-                appendJsQuoted(out, value.content)
+                appendJsQuoted(sb, value.content)
             } else {
                 // Fixture inputs are JS-canonical already; normalize the lexeme
                 // through the JS number formatter for exactness.
                 val number = value.content.toDoubleOrNull()
-                out.append(if (number != null) formatJsNumber(number) else value.content)
+                sb.append(if (number != null) formatJsNumber(number) else value.content)
             }
         }
         is JsonArray -> {
             if (value.isEmpty()) {
-                out.append("[]")
+                sb.append("[]")
                 return
             }
-            out.append('[')
-            val childIndent = indent * (depth + 1)
-            val closeIndent = indent * depth
+            sb.append("[")
+            val childPad = " ".repeat(indent * (depth + 1))
+            val closePad = " ".repeat(indent * depth)
             value.forEachIndexed { index, item ->
-                if (index > 0) out.append(',')
-                out.append('\n')
-                appendSpaces(out, childIndent)
-                jsStringifyInto(out, item, indent, depth + 1)
+                if (index > 0) sb.append(",")
+                sb.append("\n").append(childPad)
+                jsStringifyInto(sb, item, indent, depth + 1)
             }
-            out.append('\n')
-            appendSpaces(out, closeIndent)
-            out.append(']')
+            sb.append("\n").append(closePad).append("]")
         }
         is JsonObject -> {
             if (value.isEmpty()) {
-                out.append("{}")
+                sb.append("{}")
                 return
             }
-            out.append('{')
-            val childIndent = indent * (depth + 1)
-            val closeIndent = indent * depth
+            sb.append("{")
+            val childPad = " ".repeat(indent * (depth + 1))
+            val closePad = " ".repeat(indent * depth)
             var first = true
             for ((key, item) in value) {
-                if (!first) out.append(',')
+                if (!first) sb.append(",")
                 first = false
-                out.append('\n')
-                appendSpaces(out, childIndent)
-                appendJsQuoted(out, key)
-                out.append(": ")
-                jsStringifyInto(out, item, indent, depth + 1)
+                sb.append("\n").append(childPad)
+                appendJsQuoted(sb, key)
+                sb.append(": ")
+                jsStringifyInto(sb, item, indent, depth + 1)
             }
-            out.append('\n')
-            appendSpaces(out, closeIndent)
-            out.append('}')
+            sb.append("\n").append(closePad).append("}")
         }
     }
 }
 
-/**
- * JSON.stringify string escaping: `"`, `\`, control chars; everything else
- * verbatim. Unpaired surrogates are the one exception JSON.stringify makes:
- * it emits them as lowercase `\udXXX` escapes, so a code unit that UTF-8
- * could not carry (it would turn into `?` or U+FFFD on the way to bytes)
- * survives the round trip. Valid pairs stay verbatim.
- */
-internal fun appendJsQuoted(out: Appendable, text: String) {
-    out.append('"')
-    var index = 0
-    while (index < text.length) {
-        val ch = text[index]
-        when {
-            ch == '"' -> out.append("\\\"")
-            ch == '\\' -> out.append("\\\\")
-            ch == '\b' -> out.append("\\b")
-            ch == '\u000C' -> out.append("\\f")
-            ch == '\n' -> out.append("\\n")
-            ch == '\r' -> out.append("\\r")
-            ch == '\t' -> out.append("\\t")
-            ch < ' ' -> appendUnicodeEscape(out, ch)
-            ch.isHighSurrogate() && index + 1 < text.length && text[index + 1].isLowSurrogate() -> {
-                out.append(ch).append(text[index + 1])
-                index++
-            }
-            ch.isSurrogate() -> appendUnicodeEscape(out, ch)
-            else -> out.append(ch)
+/** JSON.stringify string escaping: `"`, `\`, control chars; everything else verbatim. */
+internal fun appendJsQuoted(sb: StringBuilder, text: String) {
+    sb.append('"')
+    for (ch in text) {
+        when (ch) {
+            '"' -> sb.append("\\\"")
+            '\\' -> sb.append("\\\\")
+            '\b' -> sb.append("\\b")
+            '\u000C' -> sb.append("\\f")
+            '\n' -> sb.append("\\n")
+            '\r' -> sb.append("\\r")
+            '\t' -> sb.append("\\t")
+            else -> if (ch < ' ') sb.append("\\u%04x".format(ch.code)) else sb.append(ch)
         }
-        index++
     }
-    out.append('"')
+    sb.append('"')
 }
 
 private const val MAX_SAFE_INTEGER_DOUBLE = 9.007199254740991E15

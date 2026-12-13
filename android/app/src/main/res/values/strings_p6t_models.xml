@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6t models: what the model page says of a machine's reach to a gateway, of the
+  machine's own groups, and of the calls the hub's entry turned away — the
+  native twin of `web/src/components/settings/ModelCatalogList.tsx`
+  (`chipForMachine`, `GroupBadges`, `shownCount`), `ModelCatalogMachines.tsx`'s
+  machine headings, and `ModelCatalogCalls.tsx`'s blocked line.
+
+  The four locale files (`values`, `values-zh-rCN`, `values-ja`, `values-ru`)
+  carry the same names; the sentences are the web's own tables, so the two
+  clients say one thing.
+-->
+<resources>
+    <!-- One machine's chip under a model row (web `modelCatalog.chip.*`). -->
+    <string name="settings_models_chip_ok">%1$s ✓</string>
+    <string name="settings_models_chip_bad">%1$s ✗ %2$s</string>
+    <string name="settings_models_chip_muted">%1$s · %2$s</string>
+    <string name="settings_models_chip_reason_bad_key">wrong key</string>
+    <string name="settings_models_chip_reason_unreachable">can\'t connect</string>
+    <string name="settings_models_chip_reason_no_key">no key</string>
+    <string name="settings_models_chip_reason_machine_offline">machine offline</string>
+    <string name="settings_models_chip_reason_machine_old_runner">hapi needs an update</string>
+    <string name="settings_models_chip_reason_unavailable">can\'t use</string>
+    <string name="settings_models_chip_not_checked">not checked yet</string>
+    <string name="settings_models_chip_unsupported">can\'t use</string>
+    <string name="settings_models_chip_own_setup">keeps its own setup</string>
+    <string name="settings_models_chip_old_runner">hapi needs an update</string>
+    <string name="settings_models_chip_offline">offline</string>
+
+    <string name="settings_models_fold_collapse">Collapse this gateway</string>
+    <string name="settings_models_fold_expand">Expand this gateway</string>
+
+    <!-- How many of a gateway's models are ticked of how many there are (web `modelCatalog.shownCount`). -->
+    <string name="settings_models_shown_count">%1$d of %2$d ticked</string>
+    <!-- One heading per machine: how many groups it has (web `modelCatalog.group.count.*`). -->
+    <plurals name="settings_models_group_count"><item quantity="one">1 group</item><item quantity="other">%1$d groups</item></plurals>
+    <string name="settings_models_group_unassigned">Not a group of any machine</string>
+    <!-- What a group is for on its machine (web `modelCatalog.group.*`). -->
+    <string name="settings_models_group_cc_only">For Claude Code only</string>
+    <string name="settings_models_group_dsh_only">For DSH only</string>
+    <string name="settings_models_group_both">For Claude Code and DSH</string>
+    <string name="settings_models_group_dsh_default">DSH default route</string>
+    <string name="settings_models_group_dsh_routes">DSH route %1$s</string>
+    <string name="settings_models_group_also_on">Also a group of %1$s</string>
+
+    <!-- What the recent-calls section is about (web `modelCatalog.calls.description`). -->
+    <string name="settings_models_calls_description">Calls that went through this hub because the gateway\'s key is on another machine: the ones this machine asked for and the ones it made for other machines. No key is recorded, nor anything that was said.</string>
+</resources>

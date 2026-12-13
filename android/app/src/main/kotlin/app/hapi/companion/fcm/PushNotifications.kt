@@ -37,6 +37,7 @@ object PushNotifications {
     /** Internal intent route for notification taps (no public URI on purpose). */
     const val ACTION_OPEN_SESSION = "app.hapi.companion.action.OPEN_SESSION"
     const val EXTRA_SESSION_ID = "app.hapi.companion.extra.SESSION_ID"
+    const val EXTRA_HUB_URL = "app.hapi.companion.extra.HUB_URL"
 
     const val KEY_REMOTE_INPUT = "hapi_reply"
 
@@ -49,8 +50,8 @@ object PushNotifications {
     }
 
     /** Renders [payload] (already past the suppress-when-open check). */
-    fun show(context: Context, payload: PushPayload) {
-        val builder = baseBuilder(context, payload.channelId, payload.sessionId)
+    fun show(context: Context, payload: PushPayload, hubUrl: String? = payload.hubUrl) {
+        val builder = baseBuilder(context, payload.channelId, payload.sessionId, hubUrl)
             .setContentTitle(payload.displayTitle)
             .setContentText(firstLine(payload.displayBody))
             .setStyle(NotificationCompat.BigTextStyle().bigText(payload.displayBody))
@@ -80,8 +81,9 @@ object PushNotifications {
         channelId: String,
         title: String,
         text: String,
+        hubUrl: String? = null,
     ) {
-        val builder = baseBuilder(context, channelId, sessionId)
+        val builder = baseBuilder(context, channelId, sessionId, hubUrl)
             .setContentTitle(title)
             .setContentText(text)
             .setOnlyAlertOnce(true)
@@ -102,8 +104,9 @@ object PushNotifications {
         title: String,
         text: String,
         autoExpire: Boolean,
+        hubUrl: String? = null,
     ) {
-        val builder = baseBuilder(context, channelId, sessionId)
+        val builder = baseBuilder(context, channelId, sessionId, hubUrl)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
@@ -119,10 +122,15 @@ object PushNotifications {
 
     // ------------------------------------------------------------- helpers --
 
-    private fun baseBuilder(context: Context, channelId: String, sessionId: String?) =
+    private fun baseBuilder(
+        context: Context,
+        channelId: String,
+        sessionId: String?,
+        hubUrl: String? = null,
+    ) =
         NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_stat_hapi)
-            .apply { sessionId?.let { setContentIntent(openSessionIntent(context, it)) } }
+            .apply { sessionId?.let { setContentIntent(openSessionIntent(context, it, hubUrl)) } }
 
     private fun notify(context: Context, tag: String, notification: Notification) {
         val manager = NotificationManagerCompat.from(context)
@@ -136,20 +144,29 @@ object PushNotifications {
         }
     }
 
+    internal fun buildOpenSessionIntent(
+        context: Context,
+        sessionId: String,
+        hubUrl: String? = null,
+    ): Intent = Intent(context, MainActivity::class.java)
+        .setAction(ACTION_OPEN_SESSION)
+        .putExtra(EXTRA_SESSION_ID, sessionId)
+        .apply { hubUrl?.takeIf { it.isNotBlank() }?.let { putExtra(EXTRA_HUB_URL, it) } }
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
     /**
      * Tap-through: an explicit intent into [MainActivity] carrying the
-     * session id — MainActivity feeds it to the existing navigation flow
+     * session id (and target hub URL when known, preventing multi-hub mixups)
+     * — MainActivity feeds it to the existing navigation flow
      * (`AppGraph.pendingOpenSessionId`). Deliberately *not* a URI deep link:
      * this route is internal, nothing external should be able to speak it.
      */
-    private fun openSessionIntent(context: Context, sessionId: String): PendingIntent {
-        val intent = Intent(context, MainActivity::class.java)
-            .setAction(ACTION_OPEN_SESSION)
-            .putExtra(EXTRA_SESSION_ID, sessionId)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    private fun openSessionIntent(context: Context, sessionId: String, hubUrl: String? = null): PendingIntent {
+        val intent = buildOpenSessionIntent(context, sessionId, hubUrl)
+        val key = if (hubUrl.isNullOrBlank()) sessionId else "$hubUrl|$sessionId"
         return PendingIntent.getActivity(
             context,
-            requestCode(sessionId, slot = 0),
+            requestCode(key, slot = 0),
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )

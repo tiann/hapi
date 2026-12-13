@@ -1,8 +1,13 @@
 package app.hapi.companion.feature.newsession
 
 import app.hapi.protocol.catalog.AgentFlavor
+import app.hapi.protocol.catalog.PermissionMode
 import app.hapi.protocol.catalog.PermissionModes
 import app.hapi.protocol.wire.CodexModelSummary
+import app.hapi.protocol.wire.LocalImportFlavor
+import app.hapi.protocol.wire.LocalImportRequest
+import app.hapi.protocol.wire.LocalSessionItem
+import app.hapi.protocol.wire.PeerSpawnDefaults
 import app.hapi.protocol.wire.SpawnSessionRequest
 import kotlinx.serialization.Serializable
 
@@ -18,7 +23,7 @@ data class NewSessionForm(
     val directory: String = "",
     /** Flavor id from [AgentFlavor.CREATABLE]. */
     val agent: String = "claude",
-    /** `'auto'` = no explicit model. Flavor-specific meaning: claude presets, codex/opencode/grok/copilot/kimi/pi catalog ids, agy catalog ids, cursor ACP wire ids (`auto` is still sent for cursor). */
+    /** `'auto'` = no explicit model. Flavor-specific meaning: claude presets, codex/opencode/grok/copilot/kimi/pi catalog ids, agy/dsh catalog ids (dsh: opaque `["provider","model"]` tuples), cursor ACP wire ids (`auto` is still sent for cursor). */
     val model: String = "auto",
     /** Cursor only: the dual picker's base row (web `cursorSelectedBase`); wire lives in [model]. */
     val cursorSelectedBase: String = "auto",
@@ -26,9 +31,9 @@ data class NewSessionForm(
     val effort: String = "auto",
     /** Codex reasoning effort; `'default'` = omit. */
     val modelReasoningEffort: String = "default",
-    /** Native permission mode for grok + codex-family flavors. */
+    /** Native permission mode for the flavors whose control is the mode select ([NewSessionLogic.usesNativePermissionSelect]). */
     val permissionMode: String = "default",
-    /** HAPI YOLO preference for the remaining flavors (claude/agy/cursor/pi). */
+    /** HAPI YOLO preference for the one flavor still on the YOLO toggle ([NewSessionLogic.usesYoloToggleCreateForm]: Berry). */
     val yolo: Boolean = false,
     /** `'simple' | 'worktree'`. */
     val sessionType: String = SESSION_TYPE_SIMPLE,
@@ -49,23 +54,83 @@ const val SESSION_TYPE_WORKTREE = "worktree"
 object NewSessionLogic {
 
     /**
-     * Flavors sharing the codex-style native permission select
-     * (`web/src/lib/codexFamilyPermissionAgents.ts`). Gemini is listed for
-     * completeness though it is not creatable.
+     * Flavors sharing the codex-style native permission select (those with
+     * Codex's mode list in `shared/src/flavors.ts`). Gemini is listed for
+     * completeness though it is not creatable. Hermes renders through the
+     * same select with its own option list (`HERMES_PERMISSION_MODES`);
+     * without this entry it would fall back to the legacy YOLO toggle and
+     * safe-yolo would be unreachable at create time. ZCode is the same
+     * shape (`ZCODE_PERMISSION_MODES`; default/read-only/safe-yolo/yolo).
      */
-    val CODEX_FAMILY_PERMISSION_AGENTS = setOf("codex", "gemini", "kimi", "copilot", "opencode")
+    val CODEX_FAMILY_PERMISSION_AGENTS = setOf("codex", "gemini", "kimi", "copilot", "opencode", "dsh", "hermes", "zcode")
 
     fun usesCodexFamilyPermissionModes(flavor: String?): Boolean =
         flavor in CODEX_FAMILY_PERMISSION_AGENTS
 
     /**
-     * Flavors whose permission control is the native-mode select. claude and
-     * grok do not share the codex-family mode set, but they render through
-     * the same native select (web `usesNativePermissionSelect`,
-     * `web/src/lib/codexFamilyPermissionAgents.ts`).
+     * Flavors whose permission control is the native-mode select: every flavor
+     * with launch modes of its own except Berry, which has the YOLO toggle
+     * (web `usesNativePermissionSelect`, from each flavor's
+     * `permissionCreateFormModeSource` in `shared/src/flavors.ts`). Each
+     * renders its own option list (`PermissionModes.forFlavor`): claude and
+     * grok do not share the codex-family set; hermes and zcode go through the
+     * same select (without them safe-yolo would be unreachable at create
+     * time); Antigravity and Cursor do too since the web took their YOLO
+     * toggle away (2026-12-04: the app still showed the toggle for them, and
+     * sent `yolo` where the web sends `permissionMode`).
      */
     fun usesNativePermissionSelect(flavor: String?): Boolean =
-        flavor == "claude" || flavor == "grok" || usesCodexFamilyPermissionModes(flavor)
+        flavor == "claude" || flavor == "grok" || flavor == "agy" || flavor == "cursor" || usesCodexFamilyPermissionModes(flavor)
+
+    /** The one flavor whose create form still carries the persistent YOLO preference (web `usesYoloToggleCreateForm`); Pi's permission is managed. */
+    fun usesYoloToggleCreateForm(flavor: String?): Boolean = flavor == "berry"
+
+    /**
+     * `resolvePermissionModeForFlavor('default', flavor)`: what a form falls back to when nothing is
+     * remembered or the remembered mode left the flavor's launch catalog. Default where the flavor has one;
+     * Antigravity has no Default and starts on Request Review; a flavor with no launch modes (Pi) keeps the
+     * word, which is never sent for it.
+     */
+    fun defaultPermissionMode(flavor: String?): String = resolvePermissionModeForFlavor("default", flavor)
+
+    /** The modes the web calls YOLO (`YOLO_STYLE_PERMISSION_MODES`): the agent approves its own tool calls. */
+    private val YOLO_STYLE_MODES = setOf("yolo", "safe-yolo", "bypassPermissions", "always-proceed")
+
+    /** `YOLO_EQUIVALENTS`, in the web's order: the first one the flavor launches on is what a YOLO intent becomes. */
+    private val YOLO_EQUIVALENTS = listOf("yolo", "always-proceed", "bypassPermissions")
+
+    /** `isYoloStylePermissionMode`. */
+    fun isYoloStylePermissionMode(mode: String?): Boolean = mode in YOLO_STYLE_MODES
+
+    /**
+     * `resolvePermissionModeForFlavor` (`shared/src/peerSpawnDefaults.ts`): maps a permission intent onto a mode
+     * the flavor can launch with. A mode of its own stays; a YOLO one becomes the flavor's own YOLO (Claude's
+     * `bypassPermissions`, Antigravity's `always-proceed`); anything else is Default, or Antigravity's Request
+     * Review, or the first — and `default` for a flavor with no launch modes (Pi), which never sends it.
+     */
+    fun resolvePermissionModeForFlavor(mode: String, flavor: String?): String {
+        val launch = PermissionModes.forFlavor(flavor).map { it.wireId }
+        if (mode in launch) return mode
+        if (mode == "safe-yolo" || mode in YOLO_EQUIVALENTS) {
+            YOLO_EQUIVALENTS.firstOrNull { it in launch }?.let { return it }
+        }
+        if (launch.isEmpty()) return "default"
+        if (flavor == "agy" && "request-review" in launch) return "request-review"
+        if ("default" in launch) return "default"
+        return launch.first()
+    }
+
+    /** `seedNewSessionFromPeerSpawnDefaults`: the hub's default agent, if this client can create it — else Claude. */
+    fun hubDefaultAgent(defaults: PeerSpawnDefaults): String =
+        defaults.agent?.takeIf { agent -> AgentFlavor.CREATABLE.any { it.id == agent } } ?: "claude"
+
+    /** The hub's model for a flavor (`hubPeerSpawnDefaults.models[agent]?.trim()`): null when it has none. */
+    fun hubModelFor(defaults: PeerSpawnDefaults?, agent: String): String? =
+        defaults?.models?.get(agent)?.trim()?.ifEmpty { null }
+
+    /** Whether [mode] is one of the flavor's launch modes (`isPermissionModeAllowedForFlavor`). */
+    fun permissionModeAllowed(mode: String?, flavor: String?): Boolean =
+        mode != null && PermissionModes.forFlavor(flavor).any { it.wireId == mode }
 
     /**
      * Flavors whose create-form permission choice lives in the single
@@ -82,38 +147,54 @@ object NewSessionLogic {
     /**
      * Capture of the form's launch defaults at spawn success (web builds
      * `preferredLaunchSettings` inline in `handleCreate`): the model/effort
-     * fields verbatim, the permission mode only for shared-mode flavors.
+     * fields verbatim, the cursor base row verbatim, the codex service tier
+     * only while the fast tier was visible, and the permission mode only for
+     * shared-mode flavors.
      */
-    fun launchPreferenceFrom(form: NewSessionForm): PreferredLaunchSettings = PreferredLaunchSettings(
+    fun launchPreferenceFrom(
+        form: NewSessionForm,
+        codexFastTierVisible: Boolean = false,
+    ): PreferredLaunchSettings = PreferredLaunchSettings(
         model = form.model,
+        cursorSelectedBase = form.cursorSelectedBase,
         effort = form.effort,
         modelReasoningEffort = form.modelReasoningEffort,
+        serviceTier = form.serviceTier.takeIf { form.agent == "codex" && codexFastTierVisible },
         permissionMode = form.permissionMode.takeIf { usesSharedPermissionModeState(form.agent) },
     )
 
     /**
      * Validation pass over a stored preference before prefill (web
      * `resolvePreferredLaunchSettings`):
-     * - claude's static lists reject stale ids → sentinels; every other
-     *   flavor passes the stored model through for the live-catalog
-     *   reconciliation ([reconcileCodexSelections] is codex's settled-catalog
-     *   equivalent; the remaining flavors have no v1 picker, so their value
-     *   is always `'auto'` anyway);
+     * - claude's static effort list rejects a stale id → the sentinel; a
+     *   stored model passes through for every flavor, claude's included: its
+     *   list is the hub's catalog's, and one the catalog dropped is kept and
+     *   offered as "no longer listed" ([FlavorModelOptions.claudeModelOptions]),
+     *   as the web keeps a saved Claude model; the others go to the live
+     *   catalog's reconciliation ([reconcileCodexSelections] and co.);
+     * - a stored cursor base degrades to `'auto'` unless it is a string (web:
+     *   non-string → 'auto'; the live catalog reconciliation resets unlisted
+     *   bases — [NewSessionViewModel.reconcileCursorSelections]);
+     * - the codex service tier is kept only for codex and only as
+     *   `fast`/`standard` (the live catalog reconciliation resets `fast` when
+     *   the model stops advertising it);
      * - opencode's reasoning effort validates against the static list minus
      *   `xhigh` (web drops that row for opencode);
      * - a stored permission mode that is absent from the flavor's launch
-     *   catalog falls back to `'default'` — never to a stale toggle; non
+     *   catalog falls back to the flavor's own default
+     *   ([defaultPermissionMode]; never to a stale toggle); non
      *   shared-mode flavors resolve to null (not remembered).
+     * - with nothing remembered, the hub's default permission mode for the
+     *   flavor ([hubPermissionMode], Settings → General; its stock one is
+     *   Yolo) — as on the web since 2026-12-04 (batch 44).
      */
     fun resolvePreferredLaunchSettings(
         agent: String?,
         stored: PreferredLaunchSettings?,
+        hubPermissionMode: String? = null,
     ): PreferredLaunchSettings {
-        val model = if (agent == "claude") {
-            stored?.model?.takeIf { it in NewSessionCatalogs.CLAUDE_MODELS.map(OptionItem::value) } ?: "auto"
-        } else {
-            stored?.model ?: "auto"
-        }
+        val model = stored?.model ?: "auto"
+        val cursorSelectedBase = stored?.cursorSelectedBase ?: "auto"
         val effort = if (agent == "claude") {
             stored?.effort?.takeIf { it in NewSessionCatalogs.CLAUDE_EFFORTS.map(OptionItem::value) } ?: "auto"
         } else {
@@ -126,17 +207,28 @@ object NewSessionLogic {
         } else {
             stored?.modelReasoningEffort ?: "default"
         }
+        val serviceTier = stored?.serviceTier
+            ?.takeIf { agent == "codex" && (it == "fast" || it == "standard") }
+        // With nothing remembered the hub's default permission mode is the one (web `hubMode`): mapped onto the
+        // flavor, when that is a mode of its own — the stock `yolo` is Claude's `bypassPermissions`.
         val permissionMode = if (usesSharedPermissionModeState(agent)) {
-            stored?.permissionMode
-                ?.takeIf { mode -> PermissionModes.forFlavor(agent).any { it.wireId == mode } }
-                ?: "default"
+            val remembered = stored?.permissionMode
+            val hubMode = hubPermissionMode?.let { resolvePermissionModeForFlavor(it, agent) }
+            when {
+                remembered != null && permissionModeAllowed(remembered, agent) -> remembered
+                remembered != null -> defaultPermissionMode(agent)
+                hubMode != null && permissionModeAllowed(hubMode, agent) -> hubMode
+                else -> defaultPermissionMode(agent)
+            }
         } else {
             null
         }
         return PreferredLaunchSettings(
             model = model,
+            cursorSelectedBase = cursorSelectedBase,
             effort = effort,
             modelReasoningEffort = modelReasoningEffort,
+            serviceTier = serviceTier,
             permissionMode = permissionMode,
         )
     }
@@ -145,7 +237,7 @@ object NewSessionLogic {
      * Exact spawn body (`POST /api/machines/:id/spawn`), field-for-field port
      * of the web `handleCreate` mapping:
      * - `model` for every flavor picker: claude presets, codex/opencode/grok/
-     *   copilot/kimi/pi/agy catalog ids (only when not `'auto'`); cursor always
+     *   copilot/kimi/pi/agy/dsh catalog ids (only when not `'auto'`); cursor always
      *   sends — `'auto'` or the exact wire id;
      * - `effort` for claude/grok/pi when not `'auto'`; `modelReasoningEffort`
      *   for codex/opencode when not `'default'`;
@@ -169,7 +261,9 @@ object NewSessionLogic {
         val resolvedModel = when (agent) {
             // Cursor pins Auto explicitly instead of omitting `--model`.
             "cursor" -> form.model.trim().ifEmpty { "auto" }
-            "claude", "codex", "opencode", "agy", "grok", "copilot", "kimi", "pi" ->
+            // dsh model ids are opaque ACP config-option values
+            // (`["provider","model"]` tuples) sent back verbatim.
+            "claude", "codex", "opencode", "agy", "grok", "copilot", "kimi", "pi", "dsh" ->
                 form.model.trim().takeIf { it.isNotEmpty() && it != "auto" }
             else -> null
         }
@@ -187,8 +281,13 @@ object NewSessionLogic {
             } else {
                 null
             },
-            yolo = if (agent == "dsh" || usesNativePermissionSelect(agent)) null else form.yolo,
-            permissionMode = if (usesNativePermissionSelect(agent)) form.permissionMode else null,
+            yolo = if (usesNativePermissionSelect(agent)) null else form.yolo,
+            // Only a mode of the flavor's own catalog goes out: Antigravity has no `default` (the hub would refuse it).
+            permissionMode = if (usesNativePermissionSelect(agent)) {
+                form.permissionMode.takeIf { permissionModeAllowed(it, agent) } ?: defaultPermissionMode(agent)
+            } else {
+                null
+            },
             sessionType = form.sessionType,
             worktreeName = if (form.sessionType == SESSION_TYPE_WORKTREE) {
                 form.worktreeName.trim().ifEmpty { null }
@@ -203,6 +302,43 @@ object NewSessionLogic {
             },
             copilotAgentMode = if (agent == "copilot") form.copilotAgentMode else null,
             startingMode = null,
+        )
+    }
+
+    // ------------------------------------------------- history import --
+
+    /**
+     * What Create sends to import the session chosen on the strip of Claude, Cursor, OpenCode or DSH (web
+     * `handleCreate`, the flavor's branch): the session, its own cwd (the form's only when it has none), and the
+     * machine the list came from (the form's as the fallback) — with the form's launch choices, because the
+     * reopen that follows launches with what the import persisted. Claude: its model (null clears one), its
+     * effort (null likewise) and its permission mode. DSH: its model, its permission mode, and a reasoning
+     * effort only when one was picked. OpenCode: its model, its reasoning effort (null when Default) and its
+     * permission mode. Cursor: nothing of these — its import verifies the chat and takes no launch config.
+     */
+    fun buildLocalImportRequest(
+        flavor: LocalImportFlavor,
+        form: NewSessionForm,
+        selected: LocalSessionItem,
+        formMachineId: String,
+        importMachineId: String?,
+    ): LocalImportRequest {
+        val model = form.model.trim().takeIf { it.isNotEmpty() && it != "auto" }
+        val reasoningEffort = form.modelReasoningEffort.takeIf { it != "default" }
+        val agent = flavor.route
+        return LocalImportRequest(
+            sessionIds = listOf(selected.id),
+            cwd = selected.cwd ?: form.trimmedDirectory.ifEmpty { null },
+            machineId = importMachineId ?: formMachineId,
+            includeModel = flavor != LocalImportFlavor.Cursor,
+            model = model,
+            includeEffort = flavor == LocalImportFlavor.Claude,
+            effort = form.effort.takeIf { it != "auto" },
+            includeModelReasoningEffort = flavor == LocalImportFlavor.Opencode || (flavor == LocalImportFlavor.Dsh && reasoningEffort != null),
+            modelReasoningEffort = reasoningEffort,
+            includePermissionMode = flavor != LocalImportFlavor.Cursor,
+            // Only a mode of the flavor's own catalog goes out: the hub refuses any other.
+            permissionMode = form.permissionMode.takeIf { permissionModeAllowed(it, agent) } ?: defaultPermissionMode(agent),
         )
     }
 
@@ -349,7 +485,7 @@ object NewSessionLogic {
      * Draft sanitization on restore (web `loadNewSessionFormDraft`): an
      * uncreatable/unknown agent coerces to claude and drops the
      * agent-dependent fields; a permission mode outside the flavor's catalog
-     * resets to default.
+     * resets to the flavor's own default (web: `resolvePermissionModeForFlavor('default', …)`).
      */
     fun sanitizeDraft(draft: NewSessionForm): NewSessionForm {
         val creatable = AgentFlavor.CREATABLE.any { it.id == draft.agent }
@@ -364,7 +500,7 @@ object NewSessionLogic {
         val allowedModes = PermissionModes.forFlavor(base.agent).map { it.wireId }
         val sessionType = if (base.sessionType == SESSION_TYPE_WORKTREE) SESSION_TYPE_WORKTREE else SESSION_TYPE_SIMPLE
         return base.copy(
-            permissionMode = if (base.permissionMode in allowedModes) base.permissionMode else "default",
+            permissionMode = if (base.permissionMode in allowedModes) base.permissionMode else defaultPermissionMode(base.agent),
             serviceTier = if (base.serviceTier == "fast") "fast" else "standard",
             collaborationMode = if (base.collaborationMode == "plan") "plan" else "default",
             copilotAgentMode = app.hapi.protocol.catalog.CopilotAgentMode.normalize(base.copilotAgentMode).wireId,

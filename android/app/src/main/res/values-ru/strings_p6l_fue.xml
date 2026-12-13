@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P6l: первые показы web `useFue` — упоминания через @, блокнот, отправка терминала и замок названия. -->
+<resources>
+    <string name="composer_rich_mentions_fue_title">Новое: @упоминание другой сессии</string>
+    <string name="composer_rich_mentions_fue_body">Введите @, чтобы упомянуть другую сессию. Она станет чипом (нажмите для деталей в стиле боковой панели). При отправке сообщение включает полный ID этой сессии, чтобы агент мог вызвать inspect_peer или ping_peer.</string>
+
+    <string name="composer_scratchlist_fue_title">Новое: блокнот</string>
+    <string name="composer_scratchlist_fue_body">Откладывайте сюда заметки и черновики без отправки. Пока вы копите записи, кнопка «Отправить» светится янтарным. Чтобы выйти, нажмите иконку ещё раз.</string>
+
+    <string name="composer_terminal_fue_title">Отправить терминал агенту</string>
+    <string name="composer_terminal_fue_body">Откройте терминал сессии и нажмите «Агенту», чтобы положить весь scrollback в поле ввода — или сначала выделите текст, и кнопка станет «Выделение агенту». При желании добавьте заметку и отправьте.</string>
+
+    <string name="sessions_rename_title_lock_fue_title">Новое: заблокировать это название</string>
+    <string name="sessions_rename_title_lock_fue_body">Заблокируйте название, чтобы агент не мог переименовать сессию автоматически. Нажмите на значок замка ещё раз, чтобы разблокировать.</string>
+</resources>

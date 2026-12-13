@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P6y модели: что страница говорит об изменении, которое хаб отклонил. См. `values/strings_p6y_models.xml`. -->
+<resources>
+    <!-- Переименование получило 409 `name-taken`: это имя уже у другого шлюза (web `modelCatalog.error.nameTaken`). -->
+    <string name="settings_models_error_name_taken">Другой шлюз уже называется так.</string>
+</resources>

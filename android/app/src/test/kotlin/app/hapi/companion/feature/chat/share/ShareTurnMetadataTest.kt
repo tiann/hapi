@@ -12,6 +12,7 @@ class ShareTurnMetadataTest {
 
     private fun info(
         flavor: String? = "codex",
+        project: String? = null,
         machineLabel: String? = "MacBook",
         lastActiveAtMs: Long? = 1_234_567_890L,
         modelId: String? = "gpt-5.4",
@@ -24,6 +25,7 @@ class ShareTurnMetadataTest {
     ) = ShareTurnSessionInfo(
         title = "Session",
         flavor = flavor,
+        project = project,
         machineLabel = machineLabel,
         lastActiveAtMs = lastActiveAtMs,
         modelId = modelId,
@@ -118,6 +120,15 @@ class ShareTurnMetadataTest {
         assertNull(ShareTurnMetadata.reasoningEffortForFlavor("claude", "high", "max"))
     }
 
+    @Test fun dshReportsTheReasoningEffortExceptProviderDefault() {
+        // Web parity: dsh publishes `modelReasoningEffort`; the unset value
+        // is '' (Provider default) which drops the whole fact.
+        assertEquals("high", ShareTurnMetadata.reasoningEffortForFlavor("dsh", "high", null))
+        assertEquals("off", ShareTurnMetadata.reasoningEffortForFlavor("dsh", "off", "max"))
+        assertNull(ShareTurnMetadata.reasoningEffortForFlavor("dsh", "", null))
+        assertNull(ShareTurnMetadata.reasoningEffortForFlavor("dsh", null, "max"))
+    }
+
     @Test fun reasoningLabelPrefixFollowsTheLabelSwitch() {
         assertEquals("reasoning low", ShareTurnMetadata.formatReasoningLabel("low", showLabels = true))
         assertEquals("low", ShareTurnMetadata.formatReasoningLabel("low", showLabels = false))
@@ -139,6 +150,46 @@ class ShareTurnMetadataTest {
         assertTrue(labels().contains("fast"))
         assertFalse(labels(info(flavor = "claude")).contains("fast"))
         assertFalse(labels(info(serviceTier = "standard")).contains("fast"))
+    }
+
+    // ------------------------------------------------------ project (P6t) --
+
+    @Test fun projectFollowsTheAgentInTheCaption() {
+        // Web `SESSION_HEADER_METADATA_ORDER`: agent, project, machine, …
+        assertEquals(
+            listOf("Codex", "hapi-web-style", "MacBook", "rel:1234567890", "gpt-5.4", "reasoning xhigh", "fast", "main"),
+            labels(info(project = "hapi-web-style")),
+        )
+    }
+
+    @Test fun projectIsOnByDefaultAndTheSwitchDropsIt() {
+        assertTrue(ShareTurnMetadataPreferences().project, "the project fact ships on, like the header's switch")
+        assertEquals("hapi-web-style", labels(info(project = "hapi-web-style"))[1])
+
+        val off = ShareTurnMetadataPreferences(project = false)
+        val withoutProject = labels(info(project = "hapi-web-style"), off)
+        assertEquals(listOf("Codex", "MacBook", "rel:1234567890", "gpt-5.4", "reasoning xhigh", "fast", "main"), withoutProject)
+        assertFalse(withoutProject.contains("hapi-web-style"))
+    }
+
+    @Test fun projectStaysRightAfterTheAgentWhateverElseIsSwitchedOff() {
+        val preferences = ShareTurnMetadataPreferences(
+            project = true,
+            machine = false,
+            model = false,
+            reasoning = false,
+            fastMode = false,
+            lastActive = false,
+            worktree = false,
+        )
+        assertEquals(listOf("Codex", "hapi-web-style"), labels(info(project = "hapi-web-style"), preferences))
+    }
+
+    @Test fun anUnknownOrBlankProjectAddsNothing() {
+        val defaultCaption = listOf("Codex", "MacBook", "rel:1234567890", "gpt-5.4", "reasoning xhigh", "fast", "main")
+        assertEquals(defaultCaption, labels(info()), "no project known, no gap in the caption")
+        assertEquals(defaultCaption, labels(info(project = "   ")))
+        assertEquals(defaultCaption, labels(info(project = "")))
     }
 
     // --------------------------------------------------- relative time --

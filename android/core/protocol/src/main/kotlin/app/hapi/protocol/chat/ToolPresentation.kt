@@ -5,7 +5,11 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import java.time.chrono.IsoChronology
 import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeFormatterBuilder
+import java.time.format.FormatStyle
+import java.util.Locale
 import kotlin.math.floor
 import kotlin.math.roundToLong
 
@@ -58,13 +62,51 @@ fun formatUnixTimestamp(value: Double, zone: ZoneId = ZoneId.systemDefault()): S
     return date.format(DateTimeFormatter.ofPattern("yyyy/M/d HH:mm:ss"))
 }
 
-fun formatResetTime(value: Double, zone: ZoneId = ZoneId.systemDefault(), today: LocalDate = LocalDate.now(zone)): String {
+/**
+ * Web `formatResetTime`: today's time, or the month, day and time, in the
+ * format locale — `Intl.DateTimeFormat` with no locale given, which is what
+ * the web passes. The month-day form is what its engine makes of
+ * `month: 'short', day: 'numeric'`: the locale's written-out date with the
+ * year taken out and the month cut short (zh and ja "8月12日", en "Aug 12",
+ * ru "12 авг."), a comma where the locale puts one, then the short time.
+ */
+fun formatResetTime(
+    value: Double,
+    zone: ZoneId = ZoneId.systemDefault(),
+    today: LocalDate = LocalDate.now(zone),
+    locale: Locale = Locale.getDefault(Locale.Category.FORMAT),
+): String {
     val date = ZonedDateTime.ofInstant(normalizeTimestamp(value), zone)
-    return if (date.toLocalDate() == today) {
-        date.format(DateTimeFormatter.ofPattern("H:mm"))
+    val formatter = if (date.toLocalDate() == today) {
+        DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale)
     } else {
-        date.format(DateTimeFormatter.ofPattern("MMM d, H:mm"))
+        monthDayTime(locale)
     }
+    // The CLDR of Java 20+ sets the day period off with a narrow no-break
+    // space; the web's prints an ordinary one.
+    return date.format(formatter).replace('\u202f', ' ')
+}
+
+/** `month: 'short', day: 'numeric', hour, minute` in [locale]. */
+internal fun monthDayTime(locale: Locale): DateTimeFormatter {
+    fun datePattern(style: FormatStyle) =
+        DateTimeFormatterBuilder.getLocalizedDateTimePattern(style, null, IsoChronology.INSTANCE, locale)
+    // The medium date where it names the month ("MMM d, y", "y年M月d日", "d MMM y 'г'."),
+    // else the long one (Japanese medium is "y/MM/dd", long is "y年M月d日").
+    val written = datePattern(FormatStyle.MEDIUM).takeIf { Regex("M{3}|L{3}").containsMatchIn(it) }
+        ?: datePattern(FormatStyle.LONG)
+    val monthDay = written
+        .replace("MMMM", "MMM").replace("LLLL", "LLL")
+        // The separator around the year may be a narrow no-break space (Russian), which `\s` does not match.
+        .replace(Regex("[\\s\\u00a0\\u202f,]*y+[\\s\\u00a0\\u202f]*(年|년|'г'\\.?|г\\.?)?"), "")
+        .trim { !it.isLetterOrDigit() }
+    val time = DateTimeFormatterBuilder.getLocalizedDateTimePattern(null, FormatStyle.SHORT, IsoChronology.INSTANCE, locale)
+    // A date that ends in a written unit ("日", "일") is followed by a space;
+    // the others by the comma the locale puts between a date and a time.
+    val glue = if (monthDay.lastOrNull()?.code?.let { it in 0x2E80..0x9FFF } == true) " " else ", "
+    val pattern = monthDay + glue + time
+    return runCatching { DateTimeFormatter.ofPattern(pattern, locale) }
+        .getOrElse { DateTimeFormatter.ofPattern("MMM d, H:mm", locale) }
 }
 
 /** Known types: five_hour → "5-hour", seven_day → "7-day"; else underscores become spaces. */

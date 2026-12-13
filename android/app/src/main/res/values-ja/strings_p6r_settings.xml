@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6r（日本語）：ツールバー編集に加わった 4 つの操作（モデル / 高速モード /
+  推論の強さ / 音声マイク）、会話内の「他のモデル」チェック一覧、一括再起動の
+  再試行ボタンが待つ 30 秒の窓、セッション一覧の「表示にかかった時間」。
+  文言は web の日本語表（`web/src/lib/locales/ja.ts`）から。
+-->
+<resources>
+    <string name="settings_chat_toolbar_item_model">モデル</string>
+    <string name="settings_chat_toolbar_item_fast">高速モード</string>
+    <string name="settings_chat_toolbar_item_effort">推論の強さ</string>
+    <string name="settings_chat_toolbar_item_voice_mic">音声マイク</string>
+
+    <string name="chat_composer_voice_mute">ミュート</string>
+    <string name="chat_composer_voice_unmute">ミュート解除</string>
+
+    <string name="chat_catalog_title">他のモデル</string>
+    <string name="chat_catalog_description">一覧に出すモデルをチェックし、一覧から選び直してください。</string>
+    <string name="chat_catalog_loading">マシンを読み取り中…</string>
+    <string name="chat_catalog_empty">モデルはまだありません。</string>
+    <string name="chat_catalog_save_failed">変更を保存できませんでした</string>
+    <string name="chat_catalog_search">検索またはモデル名を入力…</string>
+    <string name="chat_catalog_shown_count">%2$d 件中 %1$d 件チェック済み</string>
+    <string name="chat_catalog_no_match">一致するモデルはありません。</string>
+    <string name="chat_catalog_read_only">この一覧を変更できるのは hub の所有者だけです。</string>
+
+    <string name="sessions_action_open_trace">表示にかかった時間</string>
+
+    <string name="restart_all_retry_in">%1$d 分後にもう一度</string>
+    <string name="restart_all_retry_window">hub は同じセッションを 30 秒に 1 回までしか再起動しません。この実行のセッションはまだその期間内です。経過するまで待ってください — 失敗ではありません。</string>
+</resources>

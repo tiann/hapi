@@ -3,6 +3,7 @@ package app.hapi.companion.feature.chat
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -17,6 +18,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.*
+import app.hapi.companion.ui.components.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
@@ -25,26 +27,50 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavType
 import androidx.navigation.compose.*
 import androidx.navigation.navArgument
+import app.hapi.companion.ui.components.HapiIcons
+import app.hapi.companion.ui.components.HapiMotion
+import app.hapi.companion.ui.components.rememberReducedMotion
 import app.hapi.companion.R
-import app.hapi.companion.Routes
 import app.hapi.companion.ui.components.FullTextAction
+import app.hapi.companion.ui.components.LocalHapiToasts
+import app.hapi.companion.feature.sessions.ChatOpenTarget
+import app.hapi.data.api.ModelCatalogApi
+import app.hapi.companion.feature.sessions.FuePrefs
+import app.hapi.companion.feature.sessions.LocalSessionActionFailures
+import app.hapi.companion.feature.sessions.SessionActionFailure
 import app.hapi.companion.feature.chat.blocks.*
 import app.hapi.companion.feature.chat.composer.DictationController
+import app.hapi.companion.feature.chat.voice.VoiceAssistantController
+import app.hapi.companion.feature.settings.ChatShortcuts
+import app.hapi.companion.feature.settings.VoiceInputMode
+import app.hapi.companion.feature.share.ShareSeedConsumer
 import app.hapi.companion.ui.markdown.LocalMarkdownLinkHandler
 import app.hapi.companion.ui.markdown.LocalMarkdownRenderCache
-import app.hapi.companion.ui.theme.HapiTypography
-import app.hapi.companion.ui.theme.NeutralChatSurfaces
+import app.hapi.companion.ui.theme.LocalHapiTypeStyles
 import app.hapi.companion.ui.theme.ReadingColumn
 import app.hapi.companion.feature.sessions.SessionExportSupport
+import app.hapi.companion.ui.theme.HapiTypography
+import app.hapi.companion.ui.theme.NeutralChatSurfaces
 import app.hapi.companion.ui.theme.hapi
+import app.hapi.companion.ui.theme.hapiTokens
 import app.hapi.protocol.chat.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Session lifetime surrounds native navigation. The holder stops the pipe on exit,
@@ -57,14 +83,47 @@ internal fun ChatHost(
     onNavigateToSession: (String) -> Unit,
     dictation: DictationController?,
     onOpenFiles: () -> Unit,
+    /**
+     * A workspace file the conversation points at. The host never decides where
+     * it opens: on the wide workspace the caller puts it in the third column
+     * (`wideFilesSessionId` + `widePreview`, web `router.tsx:633-672`), and
+     * otherwise pushes its own file page — so the chat is left standing either
+     * way.
+     */
     onOpenFile: (String, Int?) -> Unit,
-    onOpenSession: (String) -> Unit,
+    onOpenSession: (String, ChatOpenTarget?) -> Unit,
     onOpenScratchlist: (() -> Unit)?,
-    onOpenTerminal: (() -> Unit)? = null,
-    /** Agent PTY panel VM; null in tests/previews without a hub graph. */
-    agentTerminal: app.hapi.companion.feature.agentterminal.AgentTerminalViewModel? = null,
     /** null ⇒ no export entry in the chat overflow menu (tests / previews). */
     sessionExport: SessionExportSupport? = null,
+    onOpenTerminal: (() -> Unit)?,
+    /** Agent PTY panel VM; null in tests/previews without a hub graph. */
+    agentTerminal: app.hapi.companion.feature.agentterminal.AgentTerminalViewModel? = null,
+    voiceAssistant: VoiceAssistantController? = null,
+    voiceInputMode: VoiceInputMode = VoiceInputMode.DICTATION,
+    chatShortcuts: ChatShortcuts = ChatShortcuts.DEFAULT,
+    /**
+     * The hub's model catalog (web `onShowMoreModels` + `ModelCatalogDialog`): the session's model rows
+     * lead into a tick list that writes the catalog in place; null ⇒ no "Show more models…" row.
+     */
+    modelCatalogApi: ModelCatalogApi? = null,
+    /**
+     * The hub has no such session (web: the list, replacing the page). The
+     * chat's own back when null; the host pops to the list.
+     */
+    onSessionNotFound: (() -> Unit)? = null,
+    /**
+     * A markdown link to another page of this app (web SPA path →
+     * [app.hapi.protocol.markdown.HrefDecision.Navigate]): its native route,
+     * which the caller's nav controller pushes. Empty — tests and previews
+     * without one — leaves those links inert.
+     */
+    onOpenSpaRoute: (String) -> Unit = {},
+    /**
+     * First-sighting acknowledgements (web `useFue`): the composer's badges and
+     * the rename dialog's title-lock badge. Null — tests and previews — draws
+     * none of them.
+     */
+    fuePrefs: FuePrefs? = null,
 ) {
     val navigation = rememberNavController()
     val entry by navigation.currentBackStackEntryAsState()
@@ -72,6 +131,7 @@ internal fun ChatHost(
     val transcriptList = rememberLazyListState()
     val keyboard = LocalSoftwareKeyboardController.current
     val state by viewModel.uiState.collectAsState()
+    val location by viewModel.locateTarget.collectAsState()
     val reset by viewModel.inspection.reset.collectAsState()
     var handledReset by rememberSaveable(viewModel.sessionId) { mutableLongStateOf(0L) }
     val latestDictation by rememberUpdatedState(dictation)
@@ -79,34 +139,44 @@ internal fun ChatHost(
     val latestBack by rememberUpdatedState(onBack)
     val latestNavigate by rememberUpdatedState(onNavigateToSession)
     val latestOpenSession by rememberUpdatedState(onOpenSession)
+    val latestOpenSpaRoute by rememberUpdatedState(onOpenSpaRoute)
     val context = LocalContext.current
-    val snackbar = remember { SnackbarHostState() }
+    // Said into the app's toasts (web `ToastProvider`: the strip is the app's, drawn once over
+    // every page — `AppToasts`), so what is said here is up wherever the user goes next, for its time.
+    val toasts = LocalHapiToasts.current
+    val failures = LocalSessionActionFailures.current
+
+    val missingLocation = location as? LocateTarget.Missing
+    LaunchedEffect(viewModel, missingLocation) {
+        val missing = missingLocation ?: return@LaunchedEffect
+        if (viewModel.locateTarget.value != missing) return@LaunchedEffect
+        if (missing.messageUnavailable) toasts.showNotice(context.getString(R.string.chat_search_target_unavailable))
+        viewModel.consumeLocateTarget(missing.version)
+    }
 
     // Keep session events alive while any inspector is covering the conversation.
-    // Supersession is claimed through the retained id (single consumption):
-    // the event is the prompt, the claim decides who navigates.
     LaunchedEffect(viewModel, context) {
         viewModel.events.collect { event ->
             when (event) {
-                is ChatEvent.SessionSuperseded -> {
-                    if (viewModel.consumeSupersededBySessionId(event.sessionId)) {
-                        latestNavigate(event.sessionId)
-                    }
-                }
+                is ChatEvent.SessionSuperseded -> latestNavigate(event.sessionId)
                 ChatEvent.SessionDeleted -> latestBack()
-                is ChatEvent.Notice -> launch { snackbar.showSnackbar(chatNoticeText(context, event.notice)) }
+                is ChatEvent.Notice -> when (val notice = event.notice) {
+                    // Web `reportSessionActionFailure`: the primary operation failure stays distinct from a Bot toast.
+                    is ChatNotice.ArchiveRefused -> failures.report(
+                        SessionActionFailure.Archive(viewModel.sessionId, notice.message, notice.neverAnswered),
+                    )
+                    is ChatNotice.ReopenRefused -> failures.report(
+                        SessionActionFailure.Reopen(viewModel.sessionId, notice.message, notice.neverAnswered),
+                    )
+                    else -> chatNoticeToast(context, notice)?.let { toasts.show(it) }
+                }
             }
         }
     }
-    // A replacement retained while another destination covered this host
-    // (the scratchlist route, whose own collector Back cancels mid-wait)
-    // is consumed here on return, so Back never lands on the obsolete id.
-    val supersededBy by viewModel.supersededBySessionId.collectAsState()
-    LaunchedEffect(supersededBy, viewModel) {
-        supersededBy?.let { id ->
-            if (viewModel.consumeSupersededBySessionId(id)) latestNavigate(id)
-        }
-    }
+
+    // Share-into-app: seed the composer once this session is live
+    // and an armed share names it (see ShareSeedConsumer for the gating).
+    ShareSeedConsumer(viewModel, toasts)
 
     fun pauseReading() {
         reading.followsTail = false
@@ -118,6 +188,7 @@ internal fun ChatHost(
         object : ChatInspectionActions {
             override fun openTool(id: String) {
                 pauseReading()
+                viewModel.ensureFullMessageForBlock(id)
                 viewModel.inspection.retainTool(id)
                 val process = viewModel.inspection.tool(id)?.value?.let(::opensToolProcess) == true
                 navigation.navigate("${if (process) "process" else "tool"}/${Uri.encode(id)}")
@@ -129,6 +200,7 @@ internal fun ChatHost(
             }
             override fun openMessage(id: String) {
                 pauseReading()
+                viewModel.ensureFullMessageForBlock(id)
                 viewModel.inspection.retainMessage(id)
                 navigation.navigate("message/${Uri.encode(id)}")
             }
@@ -136,7 +208,12 @@ internal fun ChatHost(
     }
     DisposableEffect(viewModel) {
         viewModel.start()
-        onDispose { viewModel.setTranscriptVisible(false) }
+        // The notice of a stop is this conversation's, and up until it is closed: leaving takes it
+        // down. The rest of what was said here stays up for its time, as the web's toasts do.
+        onDispose {
+            viewModel.setTranscriptVisible(false)
+            toasts.dismiss(STOP_NOTICE_TOAST)
+        }
     }
     LaunchedEffect(entry?.destination?.route) {
         if (entry?.destination?.route == "thread") viewModel.inspection.clearSelections()
@@ -148,21 +225,15 @@ internal fun ChatHost(
         handledReset = reset
     }
     val interactions = remember(state.flavor, state.permissionOverrides, viewModel) {
-        ChatInteractions(state.flavor, state.permissionOverrides, viewModel::resolvePermission, viewModel::retryFailedMessage)
+        ChatInteractions(
+            flavor = state.flavor,
+            permissionOverrides = state.permissionOverrides,
+            resolvePermission = viewModel::resolvePermission,
+            retryFailedMessage = viewModel::retryFailedMessage,
+            ensureFullMessage = viewModel::ensureFullMessageForBlock,
+        )
     }
     val openFile: (String, Int?) -> Unit = { path, line -> pauseReading(); onOpenFile(path, line) }
-    // A citation to ANOTHER session pushes that chat over this one, so the
-    // transcript leaves the screen: pause reading (it resumes on Back). A
-    // citation to THIS session navigates nowhere and nothing re-composes this
-    // screen, so it must not pause — otherwise the visible chat would stop
-    // acknowledging rendered activity and loading older history until it is
-    // recreated (review: "Preserve transcript visibility for self-citations").
-    val openCitation: (String) -> Unit = { targetId ->
-        if (!Routes.isSelfCitation(viewModel.sessionId, targetId)) {
-            pauseReading()
-            latestOpenSession(targetId)
-        }
-    }
     CompositionLocalProvider(
         LocalChatInspection provides actions,
         LocalChatInteractions provides interactions,
@@ -170,22 +241,41 @@ internal fun ChatHost(
         LocalMarkdownRenderCache provides viewModel.markdownCache,
         LocalMarkdownLinkHandler provides rememberChatLinkHandler(
             onOpenFile = openFile,
-            onOpenSession = openCitation,
+            onOpenSession = { pauseReading(); latestOpenSession(it, null) },
+            onOpenSpaRoute = { target -> pauseReading(); latestOpenSpaRoute(target) },
         ),
     ) {
         NeutralChatSurfaces {
             Box(Modifier.fillMaxSize()) {
-                NavHost(navigation, startDestination = "thread") {
+                // P6f: a chat pushed over the thread follows the device's
+                // reduced-motion setting as the pages above it do.
+                val reduced = rememberReducedMotion()
+                NavHost(
+                    navigation,
+                    startDestination = "thread",
+                    enterTransition = { HapiMotion.pushEnter(reduced) },
+                    exitTransition = { HapiMotion.pushExit(reduced) },
+                    popEnterTransition = { HapiMotion.popEnter(reduced) },
+                    popExitTransition = { HapiMotion.popExit(reduced) },
+                ) {
                     composable("thread") {
                         ChatScreen(
-                            viewModel, media, onBack, snackbarHostState = snackbar,
-                            dictation = dictation, onOpenFiles = { pauseReading(); onOpenFiles() }, onOpenFile = openFile,
-                            onOpenSession = openCitation,
+                            viewModel, media, onBack, toasts = toasts,
+                            dictation = dictation,
+                            voiceAssistant = voiceAssistant,
+                            voiceInputMode = voiceInputMode,
+                            chatShortcuts = chatShortcuts,
+                            onOpenFiles = { pauseReading(); onOpenFiles() }, onOpenFile = openFile,
+                            onOpenSession = { sessionId, target -> pauseReading(); latestOpenSession(sessionId, target) },
+                            onOpenSpaRoute = { target -> pauseReading(); latestOpenSpaRoute(target) },
+                            fuePrefs = fuePrefs,
                             onOpenScratchlist = onOpenScratchlist?.let { open -> { pauseReading(); open() } },
+                            sessionExport = sessionExport,
                             onOpenTerminal = onOpenTerminal?.let { open -> { pauseReading(); open() } },
                             agentTerminal = agentTerminal,
-                            sessionExport = sessionExport,
                             transcriptList = transcriptList, readingState = reading,
+                            onSessionNotFound = onSessionNotFound ?: onBack,
+                            modelCatalogApi = modelCatalogApi,
                         )
                     }
                     for (kind in listOf("group", "tool", "process", "message")) {
@@ -208,15 +298,15 @@ internal fun ChatHost(
                                 }
                                 else -> {
                                     val tool = remember(id, revision) { viewModel.inspection.tool(id) }
+                                    // Web `useExpandTruncatedMessages`: the row may still be a
+                                    // truncated copy, and its page says so while the rest is read.
+                                    val loadingFull = remember(id, revision) { viewModel.blockTextPendingFull(id) }
                                     if (tool == null) MissingInspection(back, close)
-                                    else ToolReader(tool, kind == "process", state.basePath, openFile, back, close)
+                                    else ToolReader(tool, kind == "process", state.basePath, loadingFull, openFile, back, close)
                                 }
                             }
                         }
                     }
-                }
-                if (entry?.destination?.route != "thread") {
-                    SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
                 }
             }
         }
@@ -251,7 +341,7 @@ private fun InspectionScaffold(
 private fun InspectionNotice(stale: Boolean, incomplete: Boolean = false) {
     if (stale || incomplete) Text(
         stringResource(if (stale) R.string.chat_snapshot_notice else R.string.chat_group_history_notice),
-        style = HapiTypography.caption, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = LocalHapiTypeStyles.current.caption, color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(vertical = 8.dp).testTag("inspection-notice"),
     )
 }
@@ -346,7 +436,7 @@ internal fun MessageReader(text: String, stale: Boolean, back: () -> Unit, close
         ReadingColumn(Modifier.padding(padding).fillMaxSize().verticalScroll(scroll)) {
             Column(Modifier.padding(vertical = 16.dp)) {
                 InspectionNotice(stale)
-                SelectionContainer { Text(page.text, style = HapiTypography.body, modifier = Modifier.testTag("reader-text")) }
+                SelectionContainer { Text(page.text, style = LocalHapiTypeStyles.current.body, modifier = Modifier.testTag("reader-text")) }
             }
         }
     }
@@ -354,7 +444,7 @@ internal fun MessageReader(text: String, stale: Boolean, back: () -> Unit, close
 
 @Composable
 private fun ToolReader(
-    inspected: Inspected<ToolCallBlock>, process: Boolean, basePath: String?,
+    inspected: Inspected<ToolCallBlock>, process: Boolean, basePath: String?, loadingFullText: Boolean,
     openFile: (String, Int?) -> Unit, back: () -> Unit, close: () -> Unit,
 ) {
     val block = inspected.value
@@ -366,6 +456,10 @@ private fun ToolReader(
     val presentation = remember(tool.name, tool.input, tool.description, basePath, resources) {
         toolSummaryPresentation(tool, basePath, resources)
     }
+    // Web `trace.tsx` `getTraceChildren`: a subagent's own calls, listed under one
+    // summary line. The page for the process lists them in full already.
+    val traceChildren = remember(block, process) { if (process) null else toolTraceChildren(block) }
+    val openTool = LocalChatInspection.current
     InspectionScaffold(stringResource(if (process) R.string.chat_agent_process else R.string.chat_tool_details), back, close) { padding ->
         ReadingColumn(Modifier.padding(padding)) {
             LazyColumn(
@@ -374,20 +468,24 @@ private fun ToolReader(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 item("notice") { InspectionNotice(inspected.stale) }
+                // Web `ToolDetailDialogContent`'s `loadingFullContent` row: the row on
+                // screen is a truncated copy, and the rest of it is being read.
+                if (loadingFullText) item("loading-full-text") { LoadingFullTextNotice() }
                 item("body") {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        ToolInspectorHeader(presentation, tool.name, tool.state, path?.let { displayToolPath(it, basePath) })
+                        ToolInspectorHeader(presentation, tool.name, tool, path?.let { displayToolPath(it, basePath) })
                         if (path != null && name in setOf("Edit", "MultiEdit", "Write", "NotebookEdit")) {
                             OutlinedButton(
                                 onClick = { openFile(path, null) },
                                 shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(1.dp, MaterialTheme.hapi.divider),
                             ) {
-                                Icon(painterResource(R.drawable.ic_sym_description), contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(HapiIcons.File, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Text(stringResource(R.string.chat_view_current_file), modifier = Modifier.padding(start = 6.dp))
                             }
                         }
                         ToolCallBody(tool, basePath)
+                        if (traceChildren != null) ToolTraceSection(block, traceChildren, basePath) { id -> openTool?.openTool(id) }
                         val permission = tool.permission
                         if (process && !inspected.stale && permission?.status == "pending" && interactions != null) {
                             PendingPermissionFooter(tool, permission.id, interactions.flavor,
@@ -406,16 +504,128 @@ private fun ToolReader(
 }
 
 /**
- * Inspector header (iOS `ToolDetailView`): symbol + friendly title with the
- * raw tool name beneath, a labelled status, and a selectable workspace path.
+ * Web `ToolDetailDialogContent`'s `loadingFullContent` row (`role="status"`,
+ * `aria-live="polite"`): the row this page was opened from is a truncated
+ * copy, and its page is reading the rest of it.
  */
 @Composable
-private fun ToolInspectorHeader(presentation: ToolCardPresentation, rawName: String, state: String, path: String?) {
+private fun LoadingFullTextNotice() {
+    val hint = MaterialTheme.hapi.hint
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.hapiTokens.subtleBg)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .testTag("inspection-loading-full-text")
+            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+    ) {
+        CircularProgressIndicator(color = hint, trackColor = hint.copy(alpha = 0.25f), strokeWidth = 1.5.dp, modifier = Modifier.size(12.dp))
+        Text(stringResource(R.string.chat_tool_loading_full_text), style = HapiTypography.caption, color = hint)
+    }
+}
+
+/**
+ * Web `trace.tsx` `TraceSection`: the calls a subagent made, under one line
+ * that says how many there were and what the run cost — its tokens and its
+ * time, where the result carries them. Open while the call has not finished (a
+ * failed or waiting one says what went wrong there), closed once it has. A row
+ * opens that call's own page, as the tools of a group do.
+ */
+@Composable
+private fun ToolTraceSection(
+    block: ToolCallBlock,
+    children: List<ToolCallBlock>,
+    basePath: String?,
+    onOpen: (String) -> Unit,
+) {
+    val summary = remember(block.tool.result, children.size) { toolTraceSummary(block, children.size) }
+    val callsSuffix = stringResource(R.string.chat_tool_trace_calls)
+    val summaryText = remember(summary, callsSuffix) { traceSummaryText(summary, callsSuffix) }
+    var open by rememberSaveable(block.id) {
+        mutableStateOf(block.tool.name == "CodexAgent" || block.tool.state != ToolState.COMPLETED)
+    }
+    val hint = MaterialTheme.hapi.hint
+    val resources = LocalContext.current.resources
+    val foldState = stringResource(if (open) R.string.chat_reasoning_state_expanded else R.string.chat_reasoning_state_collapsed)
+    Column(Modifier.fillMaxWidth().testTag("tool-trace"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(role = Role.Button) { open = !open }
+                .semantics { stateDescription = foldState }
+                .heightIn(min = 32.dp)
+                .testTag("tool-trace-toggle"),
+        ) {
+            Text(
+                text = if (open) "▾" else "▸",
+                style = HapiTypography.caption,
+                color = hint,
+                modifier = Modifier.width(12.dp),
+            )
+            Text(
+                text = stringResource(R.string.chat_tool_trace),
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                color = hint,
+            )
+            Text(
+                text = "($summaryText)",
+                style = HapiTypography.code.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                color = hint.copy(alpha = 0.7f),
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 6.dp).testTag("tool-trace-summary"),
+            )
+        }
+        if (open) {
+            Column(
+                Modifier.padding(start = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                children.forEach { child ->
+                    val label = remember(child.tool.name, child.tool.input, child.tool.description, basePath, resources) {
+                        val presentation = toolSummaryPresentation(child.tool, basePath, resources)
+                        taskChildLabel(presentation.title, presentation.subtitle)
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(role = Role.Button) { onOpen(child.id) }
+                            .heightIn(min = 32.dp)
+                            .testTag("tool-trace-row-${child.id}"),
+                    ) {
+                        Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) { ToolStatusIndicator(child.tool.state) }
+                        Text(
+                            text = label,
+                            style = HapiTypography.code.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                            color = hint,
+                            maxLines = 2,
+                            modifier = Modifier.padding(start = 8.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Inspector header (iOS `ToolDetailView`): symbol + friendly title with the
+ * raw tool name beneath, a labelled status, the timing grid, and a selectable
+ * workspace path.
+ */
+@Composable
+private fun ToolInspectorHeader(presentation: ToolCardPresentation, rawName: String, tool: ChatToolCall, path: String?) {
+    val state = tool.state
     val secondary = MaterialTheme.hapi.textSecondary
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.Top) {
             Icon(
-                painterResource(presentation.icon), contentDescription = null, tint = secondary,
+                imageVector = presentation.icon, contentDescription = null, tint = secondary,
                 modifier = Modifier.padding(top = 3.dp, end = 10.dp).size(20.dp),
             )
             Column(Modifier.weight(1f)) {
@@ -440,9 +650,61 @@ private fun ToolInspectorHeader(presentation: ToolCardPresentation, rawName: Str
                 )
             }
         }
+        ToolInspectorTiming(tool)
         if (path != null) {
             SelectionContainer(Modifier.padding(start = 30.dp)) {
                 Text(path, style = HapiTypography.caption.copy(fontFamily = HapiTypography.monoFamily), color = secondary)
+            }
+        }
+    }
+}
+
+/**
+ * Web `ToolTimingDetails` (`ToolCard.tsx`:171-203): Started and Finished as
+ * labels over one shared column of values, then how long the call took. A
+ * running tool has no Finished line and keeps counting; a call whose clocks
+ * disagree has no Duration rather than a wrong one.
+ */
+@Composable
+private fun ToolInspectorTiming(tool: ChatToolCall) {
+    var now by remember(tool.id, tool.state) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(tool.id, tool.state) {
+        while (tool.state == ToolState.RUNNING) {
+            delay(1_000)
+            now = System.currentTimeMillis()
+        }
+    }
+    val timing = toolTimingRows(tool, now)
+    if (timing.isEmpty) return
+    val hint = MaterialTheme.hapi.hint
+    val startedLabel = stringResource(R.string.tool_started_at)
+    val completedLabel = stringResource(R.string.tool_completed_at)
+    val durationLabel = stringResource(R.string.tool_duration)
+    val started = timing.startedAt?.let { rememberMessageTimestamp(it) }
+    val completed = timing.completedAt?.let { rememberMessageTimestamp(it) }
+    val rows = listOfNotNull(
+        started?.let { startedLabel to it },
+        completed?.let { completedLabel to it },
+        timing.durationMs?.let { durationLabel to formatToolDuration(it) },
+    )
+    val labelStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium)
+    val valueStyle = HapiTypography.caption.copy(fontFamily = HapiTypography.monoFamily)
+    // Web `grid-cols-[max-content_1fr]`: one label column as wide as its longest word.
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val labelWidth = remember(rows, labelStyle, density) {
+        rows.maxOfOrNull { (label, _) ->
+            with(density) { measurer.measure(AnnotatedString(label), labelStyle).size.width.toDp() }
+        } ?: 0.dp
+    }
+    Column(
+        modifier = Modifier.padding(start = 30.dp).testTag("tool-inspector-timing"),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        rows.forEach { (label, value) ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(label, style = labelStyle, color = hint, modifier = Modifier.width(labelWidth))
+                Text(value, style = valueStyle, color = hint, modifier = Modifier.padding(start = 12.dp))
             }
         }
     }

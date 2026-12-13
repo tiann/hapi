@@ -5,19 +5,23 @@ package app.hapi.companion.feature.settings
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import app.hapi.companion.ui.theme.ColorThemePreset
 import app.hapi.protocol.wire.HubHealthResponse
-import app.hapi.data.api.ApiError
-import app.hapi.protocol.wire.HubSettingsResponse
+import app.hapi.protocol.wire.HubSettings
+import app.hapi.protocol.wire.FeaturesResponse
+import app.hapi.protocol.wire.GithubPrAwarenessFeature
+import app.hapi.protocol.wire.UpdateFeaturesRequest
+import app.hapi.protocol.wire.UpdateHubSettingsRequest
 import java.io.File
 import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -26,7 +30,7 @@ import org.junit.Rule
 import org.junit.rules.TemporaryFolder
 
 /** Builds an unsigned JWT with hub-shaped claims — `JwtPeek` never verifies. */
-private fun fakeJwt(ns: String? = "default", uid: Long = 1): String {
+private fun fakeAuthValue(ns: String? = "default", uid: Long = 1): String {
     fun b64(text: String): String =
         Base64.getUrlEncoder().withoutPadding().encodeToString(text.toByteArray(Charsets.UTF_8))
     val nsPart = ns?.let { ""","ns":"$it"""" } ?: ""
@@ -39,13 +43,17 @@ class SettingsViewModelTest {
     @get:Rule
     val tmp = TemporaryFolder()
 
+    /** What the fake hub was asked to change; a test fills [gate] to hold a change mid-flight. */
+    private val asked = mutableListOf<UpdateFeaturesRequest>()
+    private val gate = CompletableDeferred<Unit>()
+
     // ------------------------------------------------------------- gating --
 
     @Test
     fun `only the default namespace is the owner`() {
-        assertTrue(isOwnerNamespace(fakeJwt(ns = "default")))
-        assertFalse(isOwnerNamespace(fakeJwt(ns = "family")))
-        assertFalse(isOwnerNamespace(fakeJwt(ns = "Default"))) // case-sensitive, like the hub
+        assertTrue(isOwnerNamespace(fakeAuthValue(ns = "default")))
+        assertFalse(isOwnerNamespace(fakeAuthValue(ns = "family")))
+        assertFalse(isOwnerNamespace(fakeAuthValue(ns = "Default"))) // case-sensitive, like the hub
     }
 
     @Test
@@ -53,7 +61,7 @@ class SettingsViewModelTest {
         assertFalse(isOwnerNamespace(null))
         assertFalse(isOwnerNamespace(""))
         assertFalse(isOwnerNamespace("not-a-jwt"))
-        assertFalse(isOwnerNamespace(fakeJwt(ns = null))) // claim absent
+        assertFalse(isOwnerNamespace(fakeAuthValue(ns = null))) // claim absent
     }
 
     // ---------------------------------------------------------- viewmodel --
@@ -64,12 +72,24 @@ class SettingsViewModelTest {
      * run under pure virtual time (same pattern as `NewSessionViewModelTest`).
      */
     private fun runWithViewModel(
-        jwt: String?,
+        authValue: String?,
         health: suspend () -> HubHealthResponse,
+        hubSettings: suspend () -> HubSettings = {
+            HubSettings(sessionSummaryContract = false, sessionSummaryInChat = false)
+        },
+        putHubSettings: suspend (UpdateHubSettingsRequest) -> HubSettings = { patch ->
+            // Default fake echoes the patch over an all-off base.
+            HubSettings(
+                sessionSummaryContract = patch.sessionSummaryContract ?: false,
+                sessionSummaryInChat = patch.sessionSummaryInChat ?: false,
+                autoTitlePerTurn = patch.autoTitlePerTurn,
+                disablePeerTools = patch.disablePeerTools,
+            )
+        },
         fetchCursorRetry: (suspend () -> Boolean?)? = null,
         updateCursorRetry: (suspend (Boolean) -> Boolean?)? = null,
-        fetchSessionSummaries: (suspend () -> HubSettingsResponse?)? = null,
-        setSummaryContract: (suspend (Boolean) -> HubSettingsResponse?)? = null,
+        fetchFeatures: (suspend () -> FeaturesResponse)? = null,
+        patchFeatures: (suspend (UpdateFeaturesRequest) -> FeaturesResponse)? = null,
         assertions: suspend TestScope.(SettingsViewModel) -> Unit,
     ) = runTest {
         val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
@@ -81,12 +101,14 @@ class SettingsViewModelTest {
                 themePrefs = ThemePrefs(dataStore),
                 languagePrefs = LanguagePrefs(dataStore),
                 hubUrl = "https://hub.example",
-                currentJwt = { jwt },
+                authValueProvider = { authValue },
                 fetchHealth = health,
+                fetchHubSettings = hubSettings,
+                putHubSettings = putHubSettings,
                 fetchCursorRetry = fetchCursorRetry,
                 updateCursorRetry = updateCursorRetry,
-                fetchSessionSummaries = fetchSessionSummaries,
-                setSummaryContract = setSummaryContract,
+                fetchFeatures = fetchFeatures,
+                patchFeatures = patchFeatures,
                 scope = scope,
             )
             advanceUntilIdle()
@@ -97,7 +119,7 @@ class SettingsViewModelTest {
     }
 
     @Test fun ownerRetryShowsOnlyConfirmedHubValuesAndReconcilesOnFailure() = runWithViewModel(
-        jwt = fakeJwt(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+        authValue = fakeAuthValue(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
         fetchCursorRetry = { false }, updateCursorRetry = { throw IllegalStateException("runner unavailable") },
     ) { vm ->
         assertEquals(false, vm.cursorRetry.value.enabled)
@@ -109,7 +131,7 @@ class SettingsViewModelTest {
     }
 
     @Test fun olderHubDoesNotOfferOrWriteAnAbsentField() = runWithViewModel(
-        jwt = fakeJwt(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+        authValue = fakeAuthValue(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
         fetchCursorRetry = { null }, updateCursorRetry = { error("unsupported write") },
     ) { vm ->
         vm.setCursorRetry(true)
@@ -118,7 +140,7 @@ class SettingsViewModelTest {
     }
 
     @Test fun guestCannotFetchOrEnableCursorRetry() = runWithViewModel(
-        jwt = fakeJwt(ns = "guest"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+        authValue = fakeAuthValue(ns = "guest"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
         fetchCursorRetry = { error("unexpected read") }, updateCursorRetry = { error("unexpected write") },
     ) { vm ->
         vm.setCursorRetry(true)
@@ -129,7 +151,7 @@ class SettingsViewModelTest {
 
     @Test
     fun `owner flag and hub health resolve from the injected seams`() = runWithViewModel(
-        jwt = fakeJwt(ns = "default"),
+        authValue = fakeAuthValue(ns = "default"),
         health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
     ) { viewModel ->
         assertTrue(viewModel.isOwner.value)
@@ -141,7 +163,7 @@ class SettingsViewModelTest {
 
     @Test
     fun `non-owner namespace hides the dashboards and health failures surface`() = runWithViewModel(
-        jwt = fakeJwt(ns = "guest"),
+        authValue = fakeAuthValue(ns = "guest"),
         health = { throw RuntimeException("connection refused") },
     ) { viewModel ->
         assertFalse(viewModel.isOwner.value)
@@ -152,7 +174,7 @@ class SettingsViewModelTest {
 
     @Test
     fun `theme and language setters persist through the prefs`() = runWithViewModel(
-        jwt = null,
+        authValue = null,
         health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
     ) { viewModel ->
         viewModel.setThemeMode(ThemeMode.OLED)
@@ -165,9 +187,154 @@ class SettingsViewModelTest {
         assertEquals(AppLanguage.SIMPLIFIED_CHINESE, viewModel.language.value)
     }
 
+    // --------------------------------------------------------- hub settings --
+
+    @Test
+    fun `owner loads hub settings once the gate resolves`() = runWithViewModel(
+        authValue = fakeAuthValue(ns = "default"),
+        health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+        hubSettings = {
+            HubSettings(
+                sessionSummaryContract = true,
+                sessionSummaryInChat = false,
+                autoTitlePerTurn = true,
+                disablePeerTools = true,
+            )
+        },
+    ) { viewModel ->
+        val state = viewModel.hubSettings.value
+        assertTrue(state is HubSettingsState.Loaded)
+        assertTrue(state.settings.sessionSummaryContract)
+        assertEquals(true, state.settings.autoTitlePerTurn)
+        assertEquals(true, state.settings.disablePeerTools)
+        assertNull(viewModel.hubSettingsSaveError.value)
+    }
+
+    @Test
+    fun `upstream hub without the fork extensions keeps them null`() = runWithViewModel(
+        authValue = fakeAuthValue(ns = "default"),
+        health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+        hubSettings = { HubSettings(sessionSummaryContract = false, sessionSummaryInChat = true) },
+    ) { viewModel ->
+        val state = viewModel.hubSettings.value
+        assertTrue(state is HubSettingsState.Loaded)
+        assertTrue(state.settings.sessionSummaryInChat)
+        assertNull(state.settings.autoTitlePerTurn)
+        assertNull(state.settings.disablePeerTools)
+    }
+
+    @Test
+    fun `non-owner never fetches hub settings`() = runWithViewModel(
+        authValue = fakeAuthValue(ns = "guest"),
+        health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+        hubSettings = { error("GET /api/hub-settings must not be called for non-owners") },
+    ) { viewModel ->
+        assertFalse(viewModel.isOwner.value)
+        // Sections render only on Loaded; null = hidden, like web with no data.
+        assertNull(viewModel.hubSettings.value)
+    }
+
+    @Test
+    fun `load failure surfaces as Failed and hides the sections`() = runWithViewModel(
+        authValue = fakeAuthValue(ns = "default"),
+        health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+        hubSettings = { throw RuntimeException("403 forbidden") },
+    ) { viewModel ->
+        val state = viewModel.hubSettings.value
+        assertTrue(state is HubSettingsState.Failed)
+        assertEquals("403 forbidden", state.message)
+    }
+
+    @Test
+    fun `update success replaces the loaded state and clears the error`() = runWithViewModel(
+        authValue = fakeAuthValue(ns = "default"),
+        health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+        putHubSettings = { patch ->
+            HubSettings(
+                sessionSummaryContract = patch.sessionSummaryContract ?: false,
+                sessionSummaryInChat = true,
+                autoTitlePerTurn = null,
+                disablePeerTools = null,
+            )
+        },
+    ) { viewModel ->
+        viewModel.updateHubSettings(UpdateHubSettingsRequest(sessionSummaryContract = true))
+        advanceUntilIdle()
+
+        val state = viewModel.hubSettings.value
+        assertTrue(state is HubSettingsState.Loaded)
+        assertTrue(state.settings.sessionSummaryContract)
+        assertTrue(state.settings.sessionSummaryInChat)
+        assertNull(viewModel.hubSettingsSaveError.value)
+    }
+
+    @Test
+    fun `update failure keeps the loaded values and surfaces the message`() = runWithViewModel(
+        authValue = fakeAuthValue(ns = "default"),
+        health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+        putHubSettings = { throw RuntimeException("network down") },
+    ) { viewModel ->
+        viewModel.updateHubSettings(UpdateHubSettingsRequest(disablePeerTools = true))
+        advanceUntilIdle()
+
+        assertEquals("network down", viewModel.hubSettingsSaveError.value)
+        // Last loaded state survives — the switches don't flip on a failed save.
+        val state = viewModel.hubSettings.value
+        assertTrue(state is HubSettingsState.Loaded)
+        assertFalse(state.settings.sessionSummaryContract)
+    }
+
+    @Test
+    fun `a second toggle while a save is in flight is dropped`() {
+        var puts = 0
+        runTest {
+            val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+            try {
+                val dataStore = PreferenceDataStoreFactory.create(scope = scope) {
+                    File(tmp.root, "inflight-${System.nanoTime()}.preferences_pb")
+                }
+                val viewModel = SettingsViewModel(
+                    themePrefs = ThemePrefs(dataStore),
+                    languagePrefs = LanguagePrefs(dataStore),
+                    hubUrl = "https://hub.example",
+                    authValueProvider = { fakeAuthValue(ns = "default") },
+                    fetchHealth = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+                    fetchHubSettings = { HubSettings(false, false) },
+                    putHubSettings = { patch ->
+                        puts++
+                        HubSettings(
+                            sessionSummaryContract = patch.sessionSummaryContract ?: false,
+                            sessionSummaryInChat = false,
+                        )
+                    },
+                    scope = scope,
+                )
+                advanceUntilIdle()
+
+                // Both queued before the first PUT runs → the second is a no-op
+                // (web twin: `if (isPending) return`).
+                viewModel.updateHubSettings(UpdateHubSettingsRequest(sessionSummaryContract = true))
+                viewModel.updateHubSettings(UpdateHubSettingsRequest(sessionSummaryInChat = true))
+                advanceUntilIdle()
+
+                assertEquals(1, puts)
+                assertTrue(
+                    (viewModel.hubSettings.value as HubSettingsState.Loaded)
+                        .settings.sessionSummaryContract,
+                )
+                assertFalse(
+                    (viewModel.hubSettings.value as HubSettingsState.Loaded)
+                        .settings.sessionSummaryInChat,
+                )
+            } finally {
+                scope.coroutineContext[Job]?.cancelAndJoin()
+            }
+        }
+    }
+
     @Test
     fun `color theme preset setter persists through the prefs`() = runWithViewModel(
-        jwt = null,
+        authValue = null,
         health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
     ) { viewModel ->
         viewModel.setPreset(ColorThemePreset.NORD)
@@ -179,162 +346,85 @@ class SettingsViewModelTest {
         )
     }
 
-    // ------------------------------------------------- session summaries --
+    // ------------------------------------------------- the hub's features (batch 53) --
 
-    @Test fun ownerLoadsBothSummarySwitchesOnceTheGateResolves() = runWithViewModel(
-        jwt = fakeJwt(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
-        fetchSessionSummaries = { HubSettingsResponse(sessionSummaryContract = true, sessionSummaryInChat = false) },
-    ) { vm ->
-        assertEquals(SessionSummaryState(contract = true, inChat = false), vm.sessionSummaries.value)
-        assertTrue(vm.sessionSummaries.value.known)
-    }
+    private fun awareness(on: Boolean, source: String = "default") = FeaturesResponse(githubPrAwareness = GithubPrAwarenessFeature(on, source))
 
-    @Test fun olderHubWithoutTheSummarySwitchesKeepsTheSectionHidden() = runWithViewModel(
-        jwt = fakeJwt(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
-        fetchSessionSummaries = { HubSettingsResponse() },
-        setSummaryContract = { error("unsupported write") },
+    @Test
+    fun `the owner loads the hub's features and a change to the PR awareness replaces them`() = runWithViewModel(
+        authValue = fakeAuthValue(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+        fetchFeatures = { awareness(false) },
+        patchFeatures = { request -> asked += request; awareness(request.githubPrAwareness, source = "file") },
     ) { vm ->
-        // Web renders nothing while its query has no data; Android hides the section.
-        assertFalse(vm.sessionSummaries.value.known)
-        vm.setSessionSummary(SessionSummaryField.CONTRACT, true)
         advanceUntilIdle()
-        assertEquals(SessionSummaryState(), vm.sessionSummaries.value)
-    }
+        assertEquals(HubFeaturesState.Loaded(awareness(false)), vm.hubFeatures.value)
 
-    @Test fun failedReadKeepsTheSectionHiddenAndRetryRecovers() {
-        // The first read (the owner gate resolving in init) fails; the next one succeeds.
-        var reads = 0
-        runWithViewModel(
-            jwt = fakeJwt(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
-            fetchSessionSummaries = {
-                reads++
-                if (reads == 1) throw IllegalStateException("network down")
-                HubSettingsResponse(sessionSummaryContract = true, sessionSummaryInChat = false)
-            },
-        ) { vm ->
-            // Failed read: the switches stay hidden (no guessed values) and the
-            // section shows a Retry row with the reason, like the Cursor switch.
-            assertEquals(1, reads)
-            assertFalse(vm.sessionSummaries.value.known)
-            assertEquals(null, vm.sessionSummaries.value.contract)
-            assertEquals("network down", vm.sessionSummaries.value.error)
-            assertEquals(SessionSummaryState(error = "network down"), vm.sessionSummaries.value)
-
-            // Retry (the Retry row's onClick) re-reads and recovers.
-            vm.refreshSessionSummaries()
-            advanceUntilIdle()
-            assertEquals(2, reads)
-            assertEquals(SessionSummaryState(contract = true, inChat = false), vm.sessionSummaries.value)
-            assertTrue(vm.sessionSummaries.value.known)
-            assertEquals(null, vm.sessionSummaries.value.error)
-        }
-    }
-
-    @Test fun readFailureHidesTheSwitchesInsteadOfGuessing() = runWithViewModel(
-        jwt = fakeJwt(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
-        fetchSessionSummaries = { throw IllegalStateException("network down") },
-    ) { vm ->
-        // The switches stay hidden (no guessed values); the section shows
-        // a Retry row with the reason, like the Cursor switch on main.
-        assertFalse(vm.sessionSummaries.value.known)
-        assertEquals("network down", vm.sessionSummaries.value.error)
-        assertEquals(SessionSummaryState(error = "network down"), vm.sessionSummaries.value)
-    }
-
-    @Test fun guestNeverFetchesOrWritesTheSummarySwitches() {
-        var puts = 0
-        var reads = 0
-        runWithViewModel(
-            jwt = fakeJwt(ns = "guest"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
-            fetchSessionSummaries = { reads++; HubSettingsResponse(sessionSummaryContract = false, sessionSummaryInChat = false) },
-            setSummaryContract = { enabled -> puts++; HubSettingsResponse(sessionSummaryContract = enabled, sessionSummaryInChat = false) },
-        ) { vm ->
-            vm.setSessionSummary(SessionSummaryField.CONTRACT, true)
-            vm.refreshSessionSummaries()
-            advanceUntilIdle()
-            // The owner gate blocks both the read and the write: nothing was
-            // requested and nothing is in flight.
-            assertEquals(SessionSummaryState(), vm.sessionSummaries.value)
-            assertFalse(vm.sessionSummaries.value.pending)
-            assertEquals(0, puts)
-            assertEquals(0, reads)
-        }
-    }
-
-    @Test fun successfulWriteReplacesTheConfirmedValues() = runWithViewModel(
-        jwt = fakeJwt(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
-        fetchSessionSummaries = { HubSettingsResponse(sessionSummaryContract = false, sessionSummaryInChat = false) },
-        setSummaryContract = { enabled -> HubSettingsResponse(sessionSummaryContract = enabled, sessionSummaryInChat = false) },
-    ) { vm ->
-        vm.setSessionSummary(SessionSummaryField.CONTRACT, true)
+        vm.setGithubPrAwareness(true)
         advanceUntilIdle()
-        assertEquals(SessionSummaryState(contract = true, inChat = false), vm.sessionSummaries.value)
+
+        assertEquals(listOf(UpdateFeaturesRequest(true)), asked)
+        assertEquals(HubFeaturesState.Loaded(awareness(true, source = "file")), vm.hubFeatures.value)
+        assertFalse(vm.githubPrAwarenessPending.value)
+        assertNull(vm.githubPrAwarenessError.value)
     }
 
-    @Test fun failedWriteKeepsTheConfirmedValuesAndShowsOnlyReconciledState() = runWithViewModel(
-        jwt = fakeJwt(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
-        fetchSessionSummaries = { HubSettingsResponse(sessionSummaryContract = false, sessionSummaryInChat = false) },
-        setSummaryContract = { throw IllegalStateException("hub busy") },
+    @Test
+    fun `a refused change keeps the PR awareness and says why`() = runWithViewModel(
+        authValue = fakeAuthValue(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+        fetchFeatures = { awareness(true) },
+        patchFeatures = { throw IllegalStateException("database is locked") },
     ) { vm ->
-        vm.setSessionSummary(SessionSummaryField.CONTRACT, true)
-        assertEquals(true, vm.sessionSummaries.value.pending)
         advanceUntilIdle()
-        // The switch never flips on a failed save; the re-read hub values
-        // stay, and the error says why.
-        assertEquals(false, vm.sessionSummaries.value.contract)
-        assertEquals(false, vm.sessionSummaries.value.inChat)
-        assertEquals("hub busy", vm.sessionSummaries.value.error)
-        assertFalse(vm.sessionSummaries.value.pending)
+
+        vm.setGithubPrAwareness(false)
+        advanceUntilIdle()
+
+        assertEquals(HubFeaturesState.Loaded(awareness(true)), vm.hubFeatures.value)
+        assertEquals("database is locked", vm.githubPrAwarenessError.value)
+        assertFalse(vm.githubPrAwarenessPending.value)
     }
 
-    @Test fun aSecondToggleWhileAWriteIsInFlightIsDropped() = runTest {
-        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
-        try {
-            val dataStore = PreferenceDataStoreFactory.create(scope = scope) {
-                File(tmp.root, "summary-inflight-${System.nanoTime()}.preferences_pb")
-            }
-            val gate = CompletableDeferred<Unit>()
-            var puts = 0
-            val vm = SettingsViewModel(
-                themePrefs = ThemePrefs(dataStore),
-                languagePrefs = LanguagePrefs(dataStore),
-                hubUrl = "https://hub.example",
-                currentJwt = { fakeJwt(ns = "default") },
-                fetchHealth = { HubHealthResponse(status = "ok", protocolVersion = 1) },
-                fetchSessionSummaries = { HubSettingsResponse(sessionSummaryContract = false, sessionSummaryInChat = false) },
-                setSummaryContract = { enabled ->
-                    puts++
-                    gate.await()
-                    HubSettingsResponse(sessionSummaryContract = enabled, sessionSummaryInChat = false)
-                },
-                scope = scope,
-            )
-            advanceUntilIdle()
-
-            // The first PUT is held open, so the second toggle arrives while
-            // the save is genuinely pending — web's `if (isPending) return`.
-            vm.setSessionSummary(SessionSummaryField.CONTRACT, true)
-            advanceUntilIdle()
-            assertEquals(true, vm.sessionSummaries.value.pending)
-            vm.setSessionSummary(SessionSummaryField.CONTRACT, false)
-            advanceUntilIdle()
-            assertEquals(1, puts)
-            // The held save then lands with ITS value; the dropped toggle left no trace.
-            gate.complete(Unit)
-            advanceUntilIdle()
-            assertEquals(SessionSummaryState(contract = true, inChat = false), vm.sessionSummaries.value)
-        } finally {
-            scope.coroutineContext[Job]?.cancelAndJoin()
-        }
-    }
-
-    @Test fun aRefusedWriteClearsTheSectionLikeTheCursorSwitch() = runWithViewModel(
-        jwt = fakeJwt(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
-        fetchSessionSummaries = { HubSettingsResponse(sessionSummaryContract = true, sessionSummaryInChat = false) },
-        setSummaryContract = { throw ApiError.from(403, """{"error":"Hub settings are only available to the hub owner"}""") },
+    @Test
+    fun `a second tap on the PR awareness while a change is out is dropped`() = runWithViewModel(
+        authValue = fakeAuthValue(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+        fetchFeatures = { awareness(false) },
+        patchFeatures = { request -> asked += request; gate.await(); awareness(request.githubPrAwareness) },
     ) { vm ->
-        vm.setSessionSummary(SessionSummaryField.CONTRACT, false)
         advanceUntilIdle()
-        assertEquals(SessionSummaryState(), vm.sessionSummaries.value)
+
+        vm.setGithubPrAwareness(true)
+        vm.setGithubPrAwareness(false)
+        advanceUntilIdle()
+
+        assertEquals(listOf(UpdateFeaturesRequest(true)), asked)
+        assertTrue(vm.githubPrAwarenessPending.value)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(vm.githubPrAwarenessPending.value)
+    }
+
+    @Test
+    fun `features that cannot be read are Failed, and the switch waits`() = runWithViewModel(
+        authValue = fakeAuthValue(ns = "default"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+        fetchFeatures = { throw IllegalStateException("boom") },
+        patchFeatures = { request -> awareness(request.githubPrAwareness) },
+    ) { vm ->
+        advanceUntilIdle()
+
+        assertEquals(HubFeaturesState.Failed("boom"), vm.hubFeatures.value)
+    }
+
+    @Test
+    fun `non-owner never asks for the features`() = runWithViewModel(
+        authValue = fakeAuthValue(ns = "other"), health = { HubHealthResponse(status = "ok", protocolVersion = 1) },
+        fetchFeatures = { asked += UpdateFeaturesRequest(false); awareness(true) },
+        patchFeatures = { request -> asked += request; awareness(request.githubPrAwareness) },
+    ) { vm ->
+        advanceUntilIdle()
+
+        assertNull(vm.hubFeatures.value)
+        vm.setGithubPrAwareness(true)
+        advanceUntilIdle()
+        assertEquals(emptyList<UpdateFeaturesRequest>(), asked)
     }
 }

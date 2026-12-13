@@ -1,176 +1,241 @@
 package app.hapi.companion.feature.chat
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.annotation.DrawableRes
+import app.hapi.companion.ui.components.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.hapi.companion.R
+import app.hapi.companion.ui.theme.HapiPalette
+import app.hapi.companion.ui.theme.HapiTypography
 import app.hapi.companion.ui.theme.hapi
+import app.hapi.companion.ui.theme.hapiTokens
+import app.hapi.companion.feature.chat.blocks.ChecklistItem
+import app.hapi.companion.feature.chat.blocks.ChecklistList
+import app.hapi.companion.feature.chat.blocks.ChecklistState
+import app.hapi.protocol.chat.formatDuration
 import app.hapi.protocol.chat.SessionStatusData
 import app.hapi.protocol.chat.SessionStatusSubagent
 import app.hapi.protocol.chat.SessionSubagentState
 import app.hapi.protocol.chat.ThreadGoalStatus
 import app.hapi.protocol.chat.elapsedSince
-import app.hapi.protocol.chat.formatCompactDuration
 import kotlinx.coroutines.delay
+
+/** Live-state tone for still-running rows (the web's `text-emerald-600`). */
+private val RunningTone = HapiPalette.emerald600
+
+/** Live-state tone for rows blocked on someone else (the web's `text-amber-600`). */
+private val WaitingTone = HapiPalette.amber600
+
+/** The summary's `▼`: `text-[10px]` on the line height it inherits (4/3). */
+private val MarkerStyle = HapiTypography.wholeLines(TextStyle(fontSize = 10.sp, lineHeight = (40f / 3).sp))
+
+/** A section's heading: `mb-1 text-[11px] font-semibold uppercase tracking-wide text-[hint]` on the 1.5 line a bare `text-[11px]` inherits. */
+private val HeadingStyle = HapiTypography.wholeLines(
+    TextStyle(fontSize = 11.sp, lineHeight = 16.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.275.sp),
+)
 
 /** Two columns once the panel is at least this wide (phone portrait stays single-column). */
 private val TwoColumnMinWidth = 640.dp
 
+/** Scroll cap for the expanded body: half the window, never more than 24rem (`max-h-[min(50dvh,24rem)]`). */
+private val BodyMaxHeight = 384.dp
+
 /**
  * Collapsible summary of what the session is doing right now: thread goal,
  * todo snapshot, in-flight subagents and background terminals. Collapsed by
- * default; expands in place above the transcript, its body at most
- * [bodyMaxHeight] tall (scrolling beyond that). Nothing here ticks while it
- * is collapsed, and the clock only runs while a row is still moving.
+ * default; expands in place above the transcript. The clock only ticks while
+ * at least one row is still moving.
  *
- * [now] supplies the wall clock the elapsed labels are measured against;
- * tests substitute a counted one. [state] holds the expansion so chat panels
- * can share one height budget ([ChatPanels]); a panel on its own keeps its own.
+ * Drawn as the web's `SessionStatusPanel`: a box 12px in from the sides and
+ * the top (`mx-3 mt-3`), 6px corners, a hairline border on the subtle
+ * background; its one line, 12px in and 8px under, reads "Session status" at
+ * 12/16 semibold with a 10px `▼` in the hint color at the other end that
+ * turns over once open; under a rule, the sections 12px in, 10px under and
+ * 12px apart, each under an 11px semibold upper-case heading in the hint
+ * color.
  */
 @Composable
 internal fun SessionStatusPanel(
     status: SessionStatusData,
     modifier: Modifier = Modifier,
-    now: () -> Long = System::currentTimeMillis,
-    state: PanelExpandState = rememberSaveable(saver = PanelExpandState.Saver) { PanelExpandState() },
-    bodyMaxHeight: Dp = panelBodyMaxHeight(expandedPanels = 1),
 ) {
-    val expanded = state.expanded
-    Surface(
+    // A fold of its own, kept across the status updates that arrive while it is
+    // open (and across a rotation): every update is a new `status`, and a fold
+    // that reset with it would slam shut under the reader's finger.
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val fold = animateFloatAsState(
+        targetValue = if (expanded) 1f else 0f,
+        animationSpec = tween(durationMillis = StatusFoldMillis),
+        label = "session-status-fold",
+    )
+
+    val tokens = MaterialTheme.hapiTokens
+    // The border takes a pixel of the box, as a CSS border does.
+    val shape = RoundedCornerShape(6.dp)
+    val foldState = stringResource(
+        if (expanded) R.string.chat_reasoning_state_expanded else R.string.chat_reasoning_state_collapsed,
+    )
+    Column(
         modifier = modifier
-            .testTag("session-status-panel")
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, MaterialTheme.hapi.divider),
+            .testTag("session-status-panel")
+            .padding(start = 12.dp, end = 12.dp, top = 12.dp)
+            .clip(shape)
+            .background(tokens.subtleBg)
+            .border(1.dp, tokens.border, shape)
+            .padding(1.dp),
     ) {
-        Column {
-            Row(
+        // web: `flex items-center gap-2 px-3 py-2 text-xs font-semibold text-[fg]`.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .toggleable(
+                    value = expanded,
+                    role = Role.Button,
+                    onValueChange = { expanded = it },
+                )
+                .semantics { stateDescription = foldState }
+                .testTag("session-status-toggle")
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.session_status_title),
+                style = HapiTypography.wholeLines(MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)),
+                color = tokens.fg,
+            )
+            // web: `ml-auto text-[10px] text-[hint]`, turned over once open. The
+            // turn is animated with the fold, so the two read as one motion.
+            Text(
+                text = "▼",
+                style = MarkerStyle,
+                color = MaterialTheme.hapi.hint,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(role = Role.Button) { state.expanded = !state.expanded }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.session_status_title),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                SessionStatusChevron(expanded = expanded)
-            }
-            if (expanded) {
-                HorizontalDivider(color = MaterialTheme.hapi.divider)
-                StatusSections(
-                    status = status,
-                    nowMs = tickingNowMillis(status.hasLiveElapsed, now),
-                    bodyMaxHeight = bodyMaxHeight,
-                )
+                    .weight(1f)
+                    .wrapContentWidth(Alignment.End)
+                    .rotate(fold.value * 180f),
+            )
+        }
+        // The body is animated open, not swapped in: an `if` here made the box
+        // jump by its whole height in one frame — the thread below it, and the
+        // reader's place in it, with it — and re-composed every row of the body
+        // from nothing on each toggle. `AnimatedVisibility` keeps the body
+        // composed on the way in and out, so the sections keep their state and
+        // the height grows with the gesture.
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(
+                animationSpec = tween(durationMillis = StatusFoldMillis),
+                expandFrom = Alignment.Top,
+            ) + fadeIn(animationSpec = tween(durationMillis = StatusFoldMillis / 2)),
+            exit = shrinkVertically(
+                animationSpec = tween(durationMillis = StatusFoldMillis),
+                shrinkTowards = Alignment.Top,
+            ) + fadeOut(animationSpec = tween(durationMillis = StatusFoldMillis / 2)),
+        ) {
+            Column(Modifier.testTag("session-status-body")) {
+                HorizontalDivider(color = tokens.border)
+                StatusSections(status = status)
             }
         }
     }
 }
 
-/** Collapsed: `>`; expanded, like the tool cards: `v` (Material Symbols, never a text glyph). */
-@Composable
-private fun SessionStatusChevron(expanded: Boolean) {
-    Icon(
-        painterResource(if (expanded) R.drawable.ic_sym_expand_more else R.drawable.ic_sym_chevron_right),
-        contentDescription = null,
-        tint = MaterialTheme.hapi.hint,
-        modifier = Modifier
-            .padding(start = 8.dp)
-            .size(16.dp),
-    )
-}
+/** How long the fold takes to open or close: one gesture, no more. */
+internal const val StatusFoldMillis = 180
 
 /**
- * The one-second clock every expanded section reads. It exists only while
- * [ticking]: composed inside the expanded branch, it starts with the current
- * time the moment the panel opens (or the first row starts moving) and is
- * torn down — coroutine included — when the panel collapses or nothing is
- * left to time.
+ * One-second clock shared by every elapsed label; stands still (and costs
+ * nothing) while no row is live.
+ *
+ * Read from inside the open body only: while the fold is closed there is
+ * nothing on screen reading a clock, and a panel that recomposed itself once a
+ * second behind a closed fold would be the reason a scrolled conversation is
+ * never quite still.
  */
 @Composable
-private fun tickingNowMillis(ticking: Boolean, now: () -> Long): Long {
-    val nowMs = remember { mutableLongStateOf(now()) }
-    if (ticking) {
+private fun rememberNowMillis(hasLiveElapsed: Boolean): Long {
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    if (hasLiveElapsed) {
         LaunchedEffect(Unit) {
             while (true) {
-                nowMs.longValue = now()
                 delay(1000)
+                nowMs = System.currentTimeMillis()
             }
         }
     }
-    return nowMs.longValue
+    return nowMs
 }
 
 private enum class StatusSectionKind { GOAL, TASKS, SUBAGENTS, TERMINALS }
 
-/** Cell of one section; tagged so tests can measure where a lone section lands. */
 @Composable
-private fun RowScope.StatusSectionCell(kind: StatusSectionKind, status: SessionStatusData, nowMs: Long) {
-    Box(modifier = Modifier.weight(1f).testTag("session-status-${kind.name.lowercase()}")) {
-        SectionContent(kind = kind, status = status, nowMs = nowMs)
+private fun StatusSections(status: SessionStatusData) {
+    val nowMs = rememberNowMillis(status.hasLiveElapsed)
+    val sections = remember(status) {
+        listOfNotNull(
+            StatusSectionKind.GOAL.takeIf { status.goal != null },
+            StatusSectionKind.TASKS.takeIf { status.tasks.isNotEmpty() },
+            StatusSectionKind.SUBAGENTS.takeIf { status.subagents.isNotEmpty() },
+            StatusSectionKind.TERMINALS.takeIf {
+                status.terminals.isNotEmpty() || status.undiscoveredTerminalCount > 0
+            },
+        )
     }
-}
+    val halfWindow = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } * 0.5f
 
-@Composable
-private fun StatusSections(status: SessionStatusData, nowMs: Long, bodyMaxHeight: Dp) {
-    val sections = listOfNotNull(
-        StatusSectionKind.GOAL.takeIf { status.goal != null },
-        StatusSectionKind.TASKS.takeIf { status.tasks.isNotEmpty() },
-        StatusSectionKind.SUBAGENTS.takeIf { status.subagents.isNotEmpty() },
-        StatusSectionKind.TERMINALS.takeIf {
-            status.terminals.isNotEmpty() || status.undiscoveredTerminalCount > 0
-        },
-    )
     BoxWithConstraints(
         modifier = Modifier
-            .testTag("session-status-body")
-            .heightIn(max = bodyMaxHeight)
+            .heightIn(max = minOf(halfWindow, BodyMaxHeight))
             .verticalScroll(rememberScrollState()),
     ) {
-        val twoColumns = maxWidth >= TwoColumnMinWidth
-        val rows: List<List<StatusSectionKind>> = if (twoColumns) {
+        val rows: List<List<StatusSectionKind>> = if (maxWidth >= TwoColumnMinWidth) {
             sections.chunked(2)
         } else {
             sections.map { listOf(it) }
@@ -182,12 +247,13 @@ private fun StatusSections(status: SessionStatusData, nowMs: Long, bodyMaxHeight
             rows.forEach { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     row.forEach { kind ->
-                        StatusSectionCell(kind = kind, status = status, nowMs = nowMs)
+                        Box(modifier = Modifier.weight(1f)) {
+                            SectionContent(kind = kind, status = status, nowMs = nowMs)
+                        }
                     }
-                    // In two columns a lone trailing section keeps to its
-                    // half, like the last cell of a flowing grid. In one
-                    // column every section is a lone row and spans the width.
-                    if (twoColumns && row.size == 1) {
+                    // A lone trailing section still spans only its half, like
+                    // the last cell of a flowing grid.
+                    if (row.size == 1 && sections.size > 1) {
                         Box(modifier = Modifier.weight(1f))
                     }
                 }
@@ -195,6 +261,7 @@ private fun StatusSections(status: SessionStatusData, nowMs: Long, bodyMaxHeight
         }
     }
 }
+
 @Composable
 private fun SectionContent(kind: StatusSectionKind, status: SessionStatusData, nowMs: Long) {
     when (kind) {
@@ -206,7 +273,7 @@ private fun SectionContent(kind: StatusSectionKind, status: SessionStatusData, n
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 val used = if (goal.timeUsedSeconds > 0) {
-                    " · " + formatCompactDuration(goal.timeUsedSeconds * 1000)
+                    " · " + formatDuration(goal.timeUsedSeconds * 1000)
                 } else {
                     ""
                 }
@@ -223,13 +290,22 @@ private fun SectionContent(kind: StatusSectionKind, status: SessionStatusData, n
             title = stringResource(R.string.session_status_tasks) +
                 " · ${status.tasks.count { it.status == "completed" }}/${status.tasks.size}",
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                status.tasks.forEach { task ->
-                    TaskRow(text = task.content, status = task.status)
-                }
-            }
+            // The same list the to-do and plan cards draw (web `ChecklistList`).
+            ChecklistList(
+                items = status.tasks.map { task ->
+                    ChecklistItem(
+                        state = when (task.status) {
+                            "completed" -> ChecklistState.DONE
+                            "in_progress" -> ChecklistState.IN_PROGRESS
+                            else -> ChecklistState.PENDING
+                        },
+                        text = task.content.ifEmpty { stringResource(R.string.session_status_task_empty) },
+                    )
+                },
+            )
         }
 
+        // web: `flex flex-col gap-1.5`.
         StatusSectionKind.SUBAGENTS -> Section(title = stringResource(R.string.session_status_subagents)) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 status.subagents.forEach { subagent ->
@@ -295,51 +371,24 @@ private fun goalStatusLabel(status: String): String = when (status) {
     else -> status
 }
 
+/** web: `<section class="min-w-0">` under an `h3` of `mb-1 text-[11px] font-semibold uppercase tracking-wide text-[hint]`. */
 @Composable
 private fun Section(title: String, content: @Composable () -> Unit) {
     Column {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.hapi.hint,
-        )
+        Text(text = title.uppercase(), style = HeadingStyle, color = MaterialTheme.hapi.hint)
         Column(modifier = Modifier.padding(top = 4.dp)) {
             content()
         }
     }
 }
 
-/** One todo: a checked box once done, a neutral spinner while in progress, an empty box otherwise. */
-@Composable
-private fun TaskRow(text: String, status: String) {
-    val completed = status == "completed"
-    val inProgress = status == "in_progress"
-    val tone = if (completed) MaterialTheme.hapi.textSecondary else MaterialTheme.colorScheme.onSurface
-    val trimmed = text.trim()
-    Row {
-        Box(modifier = Modifier.size(16.dp), contentAlignment = Alignment.Center) {
-            when {
-                completed -> Text("☑", style = MaterialTheme.typography.bodyMedium, color = tone)
-                inProgress -> CircularProgressIndicator(
-                    modifier = Modifier.size(14.dp),
-                    strokeWidth = 1.5.dp,
-                    color = MaterialTheme.hapi.textSecondary,
-                )
-                else -> Text("☐", style = MaterialTheme.typography.bodyMedium, color = tone)
-            }
-        }
-        Text(
-            text = trimmed.ifEmpty { stringResource(R.string.session_status_task_empty) },
-            style = MaterialTheme.typography.bodyMedium,
-            color = tone,
-            textDecoration = if (completed) TextDecoration.LineThrough else null,
-            modifier = Modifier.padding(start = 6.dp),
-        )
-    }
-}
-
 @Composable
 private fun SubagentRow(subagent: SessionStatusSubagent, nowMs: Long) {
+    val tone = when (subagent.state) {
+        SessionSubagentState.ERROR -> HapiPalette.red600
+        SessionSubagentState.WAITING -> WaitingTone
+        else -> RunningTone
+    }
     val label = when (subagent.state) {
         SessionSubagentState.ERROR -> stringResource(R.string.session_status_subagent_error)
         SessionSubagentState.WAITING -> stringResource(R.string.session_status_subagent_waiting)
@@ -347,29 +396,10 @@ private fun SubagentRow(subagent: SessionStatusSubagent, nowMs: Long) {
     }
     val elapsed = elapsedSince(subagent.startedAt, subagent.endedAt ?: nowMs)
     Column {
+        // web: `flex min-w-0 items-baseline gap-1.5`: the dot and the state
+        // `text-xs` in the tone, the title `text-sm` in the foreground color.
         Row(verticalAlignment = Alignment.Top) {
-            Box(modifier = Modifier.size(16.dp), contentAlignment = Alignment.Center) {
-                // Same vocabulary as the tool cards: a neutral spinner while
-                // running, an amber hourglass while someone else is expected
-                // to act, a red symbol once it failed.
-                when (subagent.state) {
-                    SessionSubagentState.ERROR -> StatusSymbol(
-                        icon = R.drawable.ic_sym_error,
-                        tint = MaterialTheme.colorScheme.error,
-                        label = label,
-                    )
-                    SessionSubagentState.WAITING -> StatusSymbol(
-                        icon = R.drawable.ic_sym_hourglass_empty,
-                        tint = MaterialTheme.hapi.warning,
-                        label = label,
-                    )
-                    else -> CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 1.5.dp,
-                        color = MaterialTheme.hapi.textSecondary,
-                    )
-                }
-            }
+            Text("●", style = MaterialTheme.typography.labelMedium, color = tone)
             Text(
                 text = subagent.title,
                 style = MaterialTheme.typography.bodyMedium,
@@ -381,12 +411,8 @@ private fun SubagentRow(subagent: SessionStatusSubagent, nowMs: Long) {
             Text(
                 text = label + (elapsed?.let { " · $it" } ?: ""),
                 style = MaterialTheme.typography.labelMedium,
-                color = when (subagent.state) {
-                    SessionSubagentState.ERROR -> MaterialTheme.colorScheme.error
-                    SessionSubagentState.WAITING -> MaterialTheme.hapi.warning
-                    else -> MaterialTheme.hapi.textSecondary
-                },
-                modifier = Modifier.padding(start = 8.dp),
+                color = tone,
+                modifier = Modifier.padding(start = 6.dp),
             )
         }
         subagent.detail?.let { detail ->
@@ -398,17 +424,6 @@ private fun SubagentRow(subagent: SessionStatusSubagent, nowMs: Long) {
             )
         }
     }
-}
-
-/** A tinted Material Symbol that names its meaning to accessibility services. */
-@Composable
-private fun StatusSymbol(@DrawableRes icon: Int, tint: Color, label: String) {
-    Icon(
-        painterResource(icon),
-        contentDescription = label,
-        tint = tint,
-        modifier = Modifier.size(16.dp),
-    )
 }
 
 @Composable

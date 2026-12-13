@@ -3,6 +3,7 @@ package app.hapi.protocol.chat
 import app.hapi.protocol.wire.AgentState
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 
 /** Port of `web/src/chat/reducerTools.ts`. */
 
@@ -30,9 +31,14 @@ fun getPermissions(agentState: AgentState?): LinkedHashMap<String, PermissionEnt
                     decision = entry.decision,
                     allowedTools = entry.allowTools,
                     answers = entry.answers,
+                    options = entry.options,
                     createdAt = entry.createdAt,
                     completedAt = entry.completedAt,
-                    presence = ToolPermission.COMPLETED_KEYS,
+                    presence = if (entry.options != null) {
+                        ToolPermission.COMPLETED_KEYS + "options"
+                    } else {
+                        ToolPermission.COMPLETED_KEYS
+                    },
                 ),
             )
         }
@@ -48,8 +54,13 @@ fun getPermissions(agentState: AgentState?): LinkedHashMap<String, PermissionEnt
                 permission = ToolPermission(
                     id = id,
                     status = "pending",
+                    options = request.options,
                     createdAt = request.createdAt,
-                    presence = ToolPermission.PENDING_KEYS,
+                    presence = if (request.options != null) {
+                        ToolPermission.PENDING_KEYS + "options"
+                    } else {
+                        ToolPermission.PENDING_KEYS
+                    },
                 ),
             )
         }
@@ -217,4 +228,38 @@ fun collectTitleChanges(messages: List<NormalizedMessage>): Map<String, String> 
         }
     }
     return map
+}
+
+/**
+ * A Codex `exec_command_end` tool result, as the web's `commandExecution`
+ * (`normalizeAgent.ts` keeps `{ input, durationMs }` of it): the command it
+ * ran, and how long that took on the machine that ran it — the one duration
+ * that is the tool's own and not a subtraction of two delivery clocks.
+ *
+ * [failed] is the web's `commandFailed`: a status that says the command did
+ * not get to finish, an exit code that is not zero, or an error it reported.
+ */
+data class ToolCommandExecution(
+    /** The input the card shows: only the keys the record actually carries (`command`, `cwd`, `command_actions`, `command_source`). */
+    val input: JsonObject,
+    val durationMs: Double? = null,
+    val failed: Boolean = false,
+)
+
+/** Web `normalizeAgent`'s `commandExecution`: null unless [content] is a Codex `exec_command_end` record. */
+fun toolCommandExecution(content: JsonElement?): ToolCommandExecution? {
+    val output = asObject(content.orNull()) ?: return null
+    if (asString(output["type"]) != "exec_command_end") return null
+    val input = JsonObject(
+        listOf("command", "cwd", "command_actions", "command_source")
+            .mapNotNull { key -> output[key]?.let { key to it } }
+            .toMap(),
+    )
+    val durationMs = asNumber(output["duration_ms"])?.takeIf { it >= 0 }
+    val status = asString(output["status"])
+    val exitCode = asNumber(output["exit_code"])
+    val failed = (status in setOf("failed", "cancelled", "canceled", "declined", "interrupted")) ||
+        (exitCode != null && exitCode != 0.0) ||
+        jsTruthy(output["error"])
+    return ToolCommandExecution(input = input, durationMs = durationMs, failed = failed)
 }

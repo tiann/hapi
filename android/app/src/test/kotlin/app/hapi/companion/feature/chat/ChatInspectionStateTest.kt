@@ -4,6 +4,8 @@ import app.hapi.companion.feature.chat.blocks.previewToolCall
 import app.hapi.protocol.chat.*
 import kotlin.test.*
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 class ChatInspectionStateTest {
     private fun tool(id: String, output: String = "first", state: String = "running") =
@@ -14,6 +16,57 @@ class ChatInspectionStateTest {
     private fun group(tools: List<ToolCallBlock>) = buildVisibleChatBlocks(
         tools, ToolGroupingOptions(hasMoreMessages = false),
     ).filterIsInstance<ToolGroupBlock>().single()
+
+    @Test fun `status revisions notify the inspector without indexing the same window again`() {
+        val inspector = ChatInspectionState()
+        val tools = List(80) { tool("tool-$it") }
+        var visits = 0
+        val observed = object : AbstractList<VisibleChatBlock>() {
+            override val size get() = tools.size
+            override fun get(index: Int) = tools[index].also { visits++ }
+        }
+        inspector.update(observed, epoch = 1)
+        inspector.retainTool("tool-79")
+        repeat(40) {
+            inspector.update(observed, epoch = 1)
+            assertSame(tools.last(), inspector.tool("tool-79")?.value)
+        }
+        assertEquals(80, visits)
+        assertEquals(41L, inspector.revision.value)
+        inspector.update(observed, epoch = 2)
+        assertEquals(1L, inspector.reset.value)
+        assertSame(tools.last(), inspector.tool("tool-79")?.value)
+        assertEquals(160, visits, "an epoch reset discards the old inspection index")
+    }
+
+    @Test fun `closed inspection never scans the stream and reads the latest window on demand`() {
+        val inspector = ChatInspectionState()
+        val base = List(80) { index -> tool("tool-$index") }
+        var reads = 0
+        var snapshot: List<ToolCallBlock> = base
+        repeat(40) { revision ->
+            snapshot = base.dropLast(1) + tool("tool-79", "revision $revision")
+            val value = snapshot
+            inspector.update(object : AbstractList<VisibleChatBlock>() {
+                override val size: Int get() = value.size
+                override fun get(index: Int): VisibleChatBlock = value[index].also { reads++ }
+            }, epoch = 1)
+        }
+        assertEquals(0, reads, "ordinary streaming must not index an unopened inspector")
+        assertEquals(40L, inspector.revision.value)
+        inspector.retainTool("tool-79")
+        assertEquals(80, reads)
+        assertSame(snapshot.last(), inspector.tool("tool-79")?.value)
+        assertEquals(80, reads, "a second read reuses the same index")
+        val next = tool("tool-79", "latest private output", "completed")
+        inspector.update(listOf(next), epoch = 1)
+        assertSame(next, inspector.tool("tool-79")?.value)
+        inspector.update(emptyList(), epoch = 1)
+        assertSame(next, inspector.tool("tool-79")?.value)
+        assertTrue(inspector.tool("tool-79")!!.stale)
+        inspector.clearSelections()
+        assertNull(inspector.tool("tool-79"))
+    }
 
     @Test fun `selected content follows live updates then retains a read only snapshot`() {
         val state = ChatInspectionState()
@@ -71,10 +124,60 @@ class ChatInspectionStateTest {
         assertNotSame(firstProjection, projection.project(listOf(completed)).single())
         val grouped = group((1..12).map { tool("group-$it") })
         val summary = projection.project(listOf(grouped)).single() as ToolGroupBlock
-        assertTrue(summary.tools.isEmpty())
+        // The card's header is worded from the members, so each member keeps its
+        // state, its times, its description and the input fields a title is made
+        // of — never its result, nor its children.
+        assertEquals(12, summary.tools.size)
+        assertEquals("/repo/group-1.kt", (summary.tools.first().tool.input as JsonObject).getValue("file_path").jsonPrimitive.content)
+        assertTrue(summary.tools.all { it.tool.result == null && it.children.isEmpty() })
+        assertEquals("first", (grouped.tools.first().tool.result as JsonPrimitive).content)
         assertEquals(12, grouped.tools.size)
         val outputUpdate = group(grouped.tools.map { tool(it.id, "changed") })
         assertSame(summary, projection.project(listOf(outputUpdate)).single())
+        // A member that changes what the header would say is a new projection.
+        val moved = group(grouped.tools.mapIndexed { index, member ->
+            tool(member.id).also { it.tool = it.tool.copy(input = JsonObject(mapOf("file_path" to JsonPrimitive("/elsewhere-$index.kt")))) }
+        })
+        assertNotSame(summary, projection.project(listOf(moved)).single())
+    }
+
+    @Test fun `streaming result churn never rebuilds immutable header inputs and inspect still sees full data`() {
+        var trims = 0
+        val projection = TranscriptProjection { trims++ }
+        val inspector = ChatInspectionState()
+        val members = List(80) { tool("stream-$it") }
+        val initial = projection.project(listOf(group(members))).single() as ToolGroupBlock
+        assertEquals(80, trims)
+        repeat(32) { revision ->
+            val last = members.last()
+            last.tool = last.tool.copy(result = JsonPrimitive("full details revision $revision"))
+            val raw = group(members)
+            inspector.update(listOf(raw))
+            assertSame(initial, projection.project(listOf(raw)).single())
+            assertEquals("full details revision $revision", (inspector.tool(last.id)?.value?.tool?.result as JsonPrimitive).content)
+            assertNull(initial.tools.last().tool.result)
+        }
+        assertEquals(80, trims)
+
+        val last = members.last()
+        val longPath = "/repo/" + "x".repeat(350)
+        last.tool = last.tool.copy(input = JsonObject(mapOf(
+            "file_path" to JsonPrimitive(longPath), "unneeded" to JsonPrimitive("large payload"),
+        )), executionDurationMs = 123.0)
+        last.createdAt = 8L
+        val changed = projection.project(listOf(group(members))).single() as ToolGroupBlock
+        assertEquals(81, trims)
+        assertNotSame(initial, changed)
+        for (index in 0 until 79) assertSame(initial.tools[index], changed.tools[index])
+        assertEquals(8L, changed.tools.last().createdAt)
+        assertEquals(123.0, changed.tools.last().tool.executionDurationMs)
+        val shortInput = changed.tools.last().tool.input as JsonObject
+        assertEquals(setOf("file_path"), shortInput.keys)
+        assertEquals(longPath.take(240), shortInput.getValue("file_path").jsonPrimitive.content)
+        assertEquals(longPath, (last.tool.input as JsonObject).getValue("file_path").jsonPrimitive.content)
+        projection.project(emptyList())
+        assertNotSame(changed, projection.project(listOf(group(members))).single())
+        assertEquals(161, trims)
     }
 
     @Test fun `inline plan proposals retain results and refresh diagnostics during output updates`() {

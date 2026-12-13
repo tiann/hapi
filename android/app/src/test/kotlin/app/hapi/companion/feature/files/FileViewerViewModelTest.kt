@@ -7,20 +7,15 @@ import app.hapi.protocol.wire.GitCommandResponse
 import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -29,28 +24,26 @@ import kotlinx.coroutines.test.runTest
 class FileViewerViewModelTest {
 
     private fun TestScope.buildViewModel(
-        gateway: FilesGateway,
+        gateway: FakeFilesGateway,
         path: String = "src/app.ts",
         staged: Boolean? = null,
         mode: ViewerMode? = null,
         line: Int? = null,
-        markdownPreviewSource: Flow<Boolean> = emptyFlow(),
-        onMarkdownPreviewChanged: suspend (Boolean) -> Unit = {},
-        pendingDownloadSource: Flow<PendingDownloadRequest?> = MutableStateFlow(null),
-        onPendingDownloadChanged: suspend (PendingDownloadRequest?) -> Unit = {},
-    ): FileViewerViewModel = FileViewerViewModel(
-        sessionId = "s1",
-        path = path,
-        initialStaged = staged,
-        initialMode = mode,
-        focusLine = line,
-        gateway = gateway,
-        scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler)),
-        markdownPreviewSource = markdownPreviewSource,
-        onMarkdownPreviewChanged = onMarkdownPreviewChanged,
-        pendingDownloadSource = pendingDownloadSource,
-        onPendingDownloadChanged = onPendingDownloadChanged,
-    )
+        previewChoice: FilePreviewChoice? = null,
+    ): FileViewerViewModel {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        return FileViewerViewModel(
+            sessionId = "s1",
+            path = path,
+            initialStaged = staged,
+            initialMode = mode,
+            focusLine = line,
+            gateway = gateway,
+            scope = CoroutineScope(SupervisorJob() + dispatcher),
+            previewChoice = previewChoice,
+            computeDispatcher = dispatcher,
+        )
+    }
 
     private fun b64(text: String): String = Base64.getEncoder().encodeToString(text.toByteArray())
 
@@ -127,8 +120,10 @@ class FileViewerViewModelTest {
 
         assertEquals(ViewerMode.FILE, viewModel.state.value.mode)
         assertEquals(12, viewModel.state.value.focusLine)
-        // The diff still loaded, so the user can flip to it.
-        assertIs<DiffUiState.Ready>(viewModel.state.value.diff)
+        // The diff query is gated: FILE mode never sends it until the user
+        // switches to the Diff tab.
+        assertTrue(gateway.diffFileCalls.isEmpty())
+        assertIs<DiffUiState.Loading>(viewModel.state.value.diff)
     }
 
     @Test
@@ -177,136 +172,57 @@ class FileViewerViewModelTest {
 
     @Test
     fun `markdown source applies the persisted choice until the user toggles`() = runTest {
-        // The VM seam takes preview values; Navigation flips the Source pref.
-        val previewSource = MutableStateFlow(true)
+        val choice = RecordingPreviewChoice()
         val gateway = FakeFilesGateway().apply {
             diffFileResult = GitCommandResponse(success = true, stdout = "")
             readFileResult = FileReadResponse(success = true, content = b64("# Title"))
         }
-        val viewModel = buildViewModel(gateway, path = "README.md", markdownPreviewSource = previewSource)
+        val viewModel = buildViewModel(gateway, path = "README.md", previewChoice = choice)
         viewModel.start()
         advanceUntilIdle()
         assertTrue(viewModel.state.value.markdownPreview)
 
-        // A persisted Source choice applies while the user hasn't toggled.
-        previewSource.value = false
+        // A stored Source choice applies while the user hasn't toggled.
+        choice.store(true)
         advanceUntilIdle()
         assertEquals(false, viewModel.state.value.markdownPreview)
 
-        // First user tap wins; later source emissions are ignored. Both steps
+        // First user tap wins; later stored emissions are ignored. Both steps
         // must genuinely emit (MutableStateFlow conflates equal values).
         viewModel.setMarkdownPreview(true)
         advanceUntilIdle()
-        previewSource.value = true
+        choice.store(true)
         advanceUntilIdle()
-        previewSource.value = false
+        choice.store(false)
         advanceUntilIdle()
         assertTrue(viewModel.state.value.markdownPreview)
     }
 
     @Test
-    fun `setMarkdownPreview persists every explicit tap via the hook`() = runTest {
-        val persisted = mutableListOf<Boolean>()
+    fun `setMarkdownPreview persists via the shared choice and skips redundant writes`() = runTest {
+        val choice = RecordingPreviewChoice()
         val gateway = FakeFilesGateway().apply {
             diffFileResult = GitCommandResponse(success = true, stdout = "")
             readFileResult = FileReadResponse(success = true, content = b64("# Title"))
         }
-        val viewModel = buildViewModel(gateway, path = "README.md", onMarkdownPreviewChanged = { persisted += it })
+        val viewModel = buildViewModel(gateway, path = "README.md", previewChoice = choice)
         viewModel.start()
         advanceUntilIdle()
-        assertTrue(persisted.isEmpty())
+        assertTrue(choice.writes.isEmpty())
 
         viewModel.setMarkdownPreview(false)
         advanceUntilIdle()
-        assertEquals(listOf(false), persisted)
+        // The stored axis is Source: tapping the Source chip persists `true`.
+        assertEquals(listOf(true), choice.writes)
 
-        // A same-value tap writes again, like the files-screen sort: the value
-        // on screen may be the temporary default rather than the stored
-        // preference, and the override already blocks the stored one.
+        // Same-value tap changes nothing and writes nothing.
         viewModel.setMarkdownPreview(false)
         advanceUntilIdle()
-        assertEquals(listOf(false, false), persisted)
+        assertEquals(listOf(true), choice.writes)
 
         viewModel.setMarkdownPreview(true)
         advanceUntilIdle()
-        assertEquals(listOf(false, false, true), persisted)
-    }
-
-    @Test
-    fun `explicitly selecting the temporary default preview persists it over the stored preference`() = runTest {
-        // Before markdownPreviewSource emits the viewer shows the web default
-        // (preview); the stored preference is Source. Tapping the already
-        // highlighted Preview chip must still be persisted: the override
-        // already blocks the stored value, so a skipped write would bring the
-        // old preference back on reopen (independent review finding; twin of
-        // the files-screen sort fix).
-        val stored = MutableStateFlow<Boolean?>(null)
-        val persisted = mutableListOf<Boolean>()
-        val gateway = FakeFilesGateway().apply {
-            diffFileResult = GitCommandResponse(success = true, stdout = "")
-            readFileResult = FileReadResponse(success = true, content = b64("# Title"))
-        }
-        val viewModel = buildViewModel(
-            gateway,
-            path = "README.md",
-            markdownPreviewSource = stored.filterNotNull(),
-            onMarkdownPreviewChanged = { persisted += it },
-        )
-        viewModel.start()
-        advanceUntilIdle()
-        assertTrue(viewModel.state.value.markdownPreview)
-
-        viewModel.setMarkdownPreview(true)
-        advanceUntilIdle()
-        assertEquals(listOf(true), persisted)
-
-        // The delayed stored value arrives afterwards and must not win.
-        stored.value = false
-        advanceUntilIdle()
-        assertTrue(viewModel.state.value.markdownPreview)
-    }
-
-    @Test
-    fun `rapid preview toggles reach persistence in interaction order`() = runTest {
-        // Each toggle used to launch an independent coroutine; the first write
-        // could suspend and let a later choice land first, so an older choice
-        // became the persisted one (review Minor, same guarantee as the
-        // files-screen expand/sort writes). Writes now go through one ordered queue.
-        val persisted = mutableListOf<Boolean>()
-        val firstWriteStarted = CompletableDeferred<Unit>()
-        val releaseFirstWrite = CompletableDeferred<Unit>()
-        var writes = 0
-        val gateway = FakeFilesGateway().apply {
-            diffFileResult = GitCommandResponse(success = true, stdout = "")
-            readFileResult = FileReadResponse(success = true, content = b64("# Title"))
-        }
-        val viewModel = buildViewModel(
-            gateway,
-            path = "README.md",
-            onMarkdownPreviewChanged = { choice ->
-                writes++
-                if (writes == 1) {
-                    firstWriteStarted.complete(Unit)
-                    releaseFirstWrite.await()
-                }
-                persisted += choice
-            },
-        )
-        viewModel.start()
-        advanceUntilIdle()
-
-        viewModel.setMarkdownPreview(false) // source
-        // Let the first (suspending) write actually start before the second.
-        firstWriteStarted.await()
-        viewModel.setMarkdownPreview(true) // back to preview
-        advanceUntilIdle()
-
-        // The second write is queued behind the suspended first one, not ahead.
-        assertEquals(emptyList<Boolean>(), persisted)
-
-        releaseFirstWrite.complete(Unit)
-        advanceUntilIdle()
-        assertEquals(listOf(false, true), persisted)
+        assertEquals(listOf(true, false), choice.writes)
     }
 
     @Test
@@ -386,7 +302,12 @@ class FileViewerViewModelTest {
         val viewModel = buildViewModel(gateway)
         viewModel.start()
         advanceUntilIdle()
-        assertEquals(1, gateway.readFileCalls.size) // the initial content read
+        // R3-11: DIFF mode defers full-file fetch until the user switches to FILE tab.
+        assertEquals(0, gateway.readFileCalls.size)
+
+        viewModel.setMode(ViewerMode.FILE)
+        advanceUntilIdle()
+        assertEquals(1, gateway.readFileCalls.size) // lazy content read triggered on tab switch
 
         assertTrue(viewModel.isDownloadable())
         viewModel.requestDownload()
@@ -470,343 +391,50 @@ class FileViewerViewModelTest {
     }
 
     @Test
-    fun `a pending download survives process recreation and resumes its fetch`() = runTest {
-        val persisted = MutableStateFlow<PendingDownloadRequest?>(null)
-        val bytes = byteArrayOf(4, 5, 6)
+    fun `R3-11 DIFF mode lazily skips readFile until switching to FILE tab`() = runTest {
         val gateway = FakeFilesGateway().apply {
-            diffFileResult = GitCommandResponse(success = true, stdout = "")
-            readFileResult = FileReadResponse(
-                success = true,
-                content = Base64.getEncoder().encodeToString(bytes),
-            )
+            diffFileResult = GitCommandResponse(success = true, stdout = sampleDiff)
+            readFileResult = FileReadResponse(success = true, content = b64("keep\nnew\n"))
         }
-
-        val first = buildViewModel(
-            gateway,
-            pendingDownloadSource = persisted,
-            onPendingDownloadChanged = { persisted.value = it },
-        )
-        first.start()
-        advanceUntilIdle()
-        assertTrue(first.isDownloadable())
-        first.requestDownload()
-        advanceUntilIdle()
-        assertNotNull(first.download.value.ready)
-        assertEquals(PendingDownloadRequest("src/app.ts", "app.ts"), persisted.value)
-        // The picker opens for the payload before the process dies: only a
-        // request carrying that marker is resumed by the recreated process
-        // (one whose picker never opened is a leftover and is dropped).
-        first.markPickerLaunched(first.download.value.ready!!)
-        advanceUntilIdle()
-        assertEquals(PendingDownloadRequest("src/app.ts", "app.ts", pickerLaunched = true), persisted.value)
-
-        val second = buildViewModel(
-            gateway,
-            pendingDownloadSource = persisted,
-            onPendingDownloadChanged = { persisted.value = it },
-        )
-        second.start()
-        advanceUntilIdle()
-        val ready = assertNotNull(second.download.value.ready)
-        assertEquals("app.ts", ready.fileName)
-        assertTrue(ready.bytes.contentEquals(bytes))
-        assertEquals(List(4) { "src/app.ts" }, gateway.readFileCalls)
-
-        second.consumeReadyDownload()
-        advanceUntilIdle()
-        assertNull(persisted.value)
-    }
-
-    @Test
-    fun `markPickerLaunched persists the picker-outstanding marker for the ready payload`() = runTest {
-        val persisted = MutableStateFlow<PendingDownloadRequest?>(null)
-        val gateway = FakeFilesGateway().apply {
-            readFiles["src/app.ts"] = FileReadResponse(success = true, content = b64("x"))
-        }
-        val viewModel = buildViewModel(
-            gateway,
-            pendingDownloadSource = persisted,
-            onPendingDownloadChanged = { persisted.value = it },
-        )
-        viewModel.start()
-        advanceUntilIdle()
-        viewModel.requestDownload()
-        advanceUntilIdle()
-
-        viewModel.markPickerLaunched(assertNotNull(viewModel.download.value.ready))
-        advanceUntilIdle()
-
-        // The marker rides the same ordered queue as the request write.
-        assertEquals(PendingDownloadRequest("src/app.ts", "app.ts", pickerLaunched = true), persisted.value)
-    }
-
-    @Test
-    fun `a reported download failure clears the persisted request without looping`() = runTest {
-        val persisted = MutableStateFlow<PendingDownloadRequest?>(null)
-        val gateway = FakeFilesGateway().apply {
-            diffFileResult = GitCommandResponse(success = true, stdout = "")
-            readFileResult = FileReadResponse(success = true, content = b64("x"))
-            readFiles["src/app.ts"] = FileReadResponse(success = false, error = "boom")
-        }
-        val viewModel = buildViewModel(
-            gateway,
-            pendingDownloadSource = persisted,
-            onPendingDownloadChanged = { persisted.value = it },
-        )
+        val viewModel = buildViewModel(gateway, mode = ViewerMode.DIFF)
         viewModel.start()
         advanceUntilIdle()
 
-        viewModel.requestDownload()
-        advanceUntilIdle()
+        assertIs<DiffUiState.Ready>(viewModel.state.value.diff)
+        assertTrue(gateway.readFileCalls.isEmpty(), "readFile must not run while DIFF mode has a valid diff")
 
-        assertEquals("boom", viewModel.download.value.error)
-        assertNull(persisted.value)
-        val readsAfterFailure = gateway.readFileCalls.size
+        viewModel.setMode(ViewerMode.FILE)
         advanceUntilIdle()
-        assertEquals(readsAfterFailure, gateway.readFileCalls.size)
+        assertEquals(listOf("src/app.ts"), gateway.readFileCalls)
+        assertEquals("keep\nnew\n", assertIs<FileContentUiState.Text>(viewModel.state.value.content).text)
+
+        // Switching back and forth does not re-fetch.
+        viewModel.setMode(ViewerMode.DIFF)
+        viewModel.setMode(ViewerMode.FILE)
+        advanceUntilIdle()
+        assertEquals(1, gateway.readFileCalls.size)
     }
 
     @Test
-    fun `cancelling before delayed recovery emits suppresses resume and clears persisted request`() = runTest {
-        val persisted = MutableSharedFlow<PendingDownloadRequest?>(replay = 0)
-        val written = mutableListOf<PendingDownloadRequest?>()
-        val gateway = FakeFilesGateway().apply {
-            diffFileResult = GitCommandResponse(success = true, stdout = "")
-            readFileResult = FileReadResponse(success = true, content = b64("x"))
-        }
-        val viewModel = buildViewModel(
-            gateway,
-            pendingDownloadSource = persisted,
-            onPendingDownloadChanged = { written += it },
-        )
-        viewModel.start()
-        viewModel.cancelPendingDownload()
-        advanceUntilIdle()
+    fun `R3-11 binary detection inspects only the first 8192 bytes`() {
+        val textPrefixWithLateNull = ByteArray(FileViewerViewModel.BINARY_SAMPLE_BYTES + 16) { 'a'.code.toByte() }
+        textPrefixWithLateNull[FileViewerViewModel.BINARY_SAMPLE_BYTES + 4] = 0
+        assertEquals(false, FileViewerViewModel.isBinaryBytes(textPrefixWithLateNull))
 
-        val readsBeforeEmit = gateway.readFileCalls.size
-        persisted.emit(PendingDownloadRequest("src/app.ts", "app.ts"))
-        advanceUntilIdle()
-
-        assertEquals(readsBeforeEmit, gateway.readFileCalls.size)
-        assertNull(viewModel.download.value.ready)
-        assertEquals(listOf<PendingDownloadRequest?>(null), written)
+        val nullInsideSample = ByteArray(FileViewerViewModel.BINARY_SAMPLE_BYTES + 16) { 'a'.code.toByte() }
+        nullInsideSample[FileViewerViewModel.BINARY_SAMPLE_BYTES - 1] = 0
+        assertEquals(true, FileViewerViewModel.isBinaryBytes(nullInsideSample))
     }
 
     @Test
-    fun `a leftover request whose picker never launched is dropped instead of resumed`() = runTest {
-        // The user tapped download and left the viewer while the bytes were
-        // still loading; the request persisted before the fetch outlived it.
-        // No picker was ever opened, so the system owes no result: resuming
-        // would pop the SAF picker on the next visit without any user action.
-        val persisted = MutableStateFlow<PendingDownloadRequest?>(
-            PendingDownloadRequest("src/app.ts", "app.ts"),
-        )
-        val gateway = FakeFilesGateway().apply {
-            diffFileResult = GitCommandResponse(success = true, stdout = "")
-            readFiles["src/app.ts"] = FileReadResponse(
-                success = true,
-                content = Base64.getEncoder().encodeToString(byteArrayOf(4, 5, 6)),
-            )
-        }
-        val viewModel = buildViewModel(
-            gateway,
-            pendingDownloadSource = persisted,
-            onPendingDownloadChanged = { persisted.value = it },
-        )
-        val readsBeforeStart = gateway.readFileCalls.size
-        viewModel.start()
-        advanceUntilIdle()
-
-        // One read for the content, none for the leftover download.
-        assertEquals(readsBeforeStart + 1, gateway.readFileCalls.size, "a leftover request must not be fetched")
-        val download = viewModel.download.value
-        assertFalse(download.fetching)
-        assertNull(download.ready)
-        assertNull(download.error)
-        assertTrue(download.recoveryChecked)
-        assertNull(persisted.value, "the leftover request must be cleared")
-    }
-
-    @Test
-    fun `a download started before the startup check owns the persisted slot`() = runTest {
-        // The persisted-request read is async; the user can act before it
-        // settles. Whatever they started owns the persisted slot — their own
-        // request writes or clear are in flight or done — so the startup check
-        // must neither resume the stale request nor clear the slot out from
-        // under the new one. Modeled by holding the read until the user's
-        // download has run its whole course.
-        val persisted = MutableSharedFlow<PendingDownloadRequest?>(replay = 0)
-        val written = mutableListOf<PendingDownloadRequest?>()
-        val gateway = FakeFilesGateway().apply {
-            diffFileResult = GitCommandResponse(success = true, stdout = "")
-            readFiles["src/app.ts"] = FileReadResponse(success = true, content = b64("x"))
-        }
-        val viewModel = buildViewModel(
-            gateway,
-            pendingDownloadSource = persisted,
-            onPendingDownloadChanged = { written += it },
-        )
-        viewModel.start()
-        advanceUntilIdle()
-        viewModel.requestDownload()
-        advanceUntilIdle()
-        viewModel.markPickerLaunched(assertNotNull(viewModel.download.value.ready))
-        viewModel.consumeReadyDownload()
-        advanceUntilIdle()
-        val expected = listOf<PendingDownloadRequest?>(
-            PendingDownloadRequest("src/app.ts", "app.ts"),
-            PendingDownloadRequest("src/app.ts", "app.ts", pickerLaunched = true),
-            null,
-        )
-        assertEquals(expected, written)
-
-        // The startup check settles only now, reading the stale request, with
-        // the screen back at idle.
-        persisted.emit(PendingDownloadRequest("stale.md", "stale.md", pickerLaunched = true))
-        advanceUntilIdle()
-
-        assertEquals(expected, written, "the stale request must not be cleared over the user's own writes")
-        assertEquals(List(2) { "src/app.ts" }, gateway.readFileCalls, "the stale request must not be resumed")
-    }
-
-    @Test
-    fun `cancelling after the fetch returned but before the state write leaves no ready payload`() = runTest {
-        // The base64 decode after `readFile` returns has no suspension point,
-        // so a cancel landing in that window cannot stop the job; without a
-        // guard it lands `ready` on top of the reset state and the screen
-        // relaunches the picker. The cancel is issued on the job's own thread
-        // right after the fetch returned, which hits the window deterministically.
-        val persisted = MutableStateFlow<PendingDownloadRequest?>(null)
-        val gateway = FakeFilesGateway().apply {
-            diffFileResult = GitCommandResponse(success = true, stdout = "")
-            readFiles["src/app.ts"] = FileReadResponse(
-                success = true,
-                content = Base64.getEncoder().encodeToString(ByteArray(64 * 1024)),
-            )
-        }
-        var cancelNextRead = false
-        lateinit var viewModel: FileViewerViewModel
-        val cancellingGateway = object : FilesGateway by gateway {
-            override suspend fun readFile(sessionId: String, path: String): FileReadResponse {
-                val response = gateway.readFile(sessionId, path)
-                if (cancelNextRead) {
-                    cancelNextRead = false
-                    viewModel.cancelPendingDownload()
-                }
-                return response
-            }
-        }
-        viewModel = buildViewModel(
-            cancellingGateway,
-            pendingDownloadSource = persisted,
-            onPendingDownloadChanged = { persisted.value = it },
-        )
-        viewModel.start()
-        advanceUntilIdle()
-
-        cancelNextRead = true
-        viewModel.requestDownload()
-        advanceUntilIdle()
-
-        val download = viewModel.download.value
-        assertNull(download.ready, "a cancelled job must not leave a ready payload behind")
-        assertFalse(download.fetching)
-        assertNull(download.error)
-        assertNull(persisted.value)
-    }
-
-    @Test
-    fun `picker result arriving before startup recovery reads DataStore still recovers and clears afterward`() = runTest {
-        // Cold process recreation: ActivityResultRegistry can redeliver the SAF
-        // picker result before start()'s async DataStore read finishes. Clearing
-        // DataStore immediately would wipe the record recovery needs.
-        val persisted = MutableStateFlow<PendingDownloadRequest?>(
-            PendingDownloadRequest("src/app.ts", "app.ts", pickerLaunched = true),
-        )
-        val readGate = CompletableDeferred<Unit>()
-        val fetchGate = CompletableDeferred<Unit>()
-        val bytes = byteArrayOf(5, 6, 7)
-        val baseGateway = FakeFilesGateway().apply {
-            diffFileResult = GitCommandResponse(success = true, stdout = "")
-            readFiles["src/app.ts"] = FileReadResponse(
-                success = true,
-                content = Base64.getEncoder().encodeToString(bytes),
-            )
-        }
-        var readCount = 0
-        val gatedGateway = object : FilesGateway by baseGateway {
-            override suspend fun readFile(sessionId: String, path: String): FileReadResponse {
-                // First read is the viewer's initial content load; second is recovery download.
-                if (++readCount > 1) fetchGate.await()
-                return baseGateway.readFile(sessionId, path)
-            }
-        }
-        val viewModel = buildViewModel(
-            gatedGateway,
-            pendingDownloadSource = flow {
-                readGate.await()
-                emit(persisted.value)
-            },
-            onPendingDownloadChanged = { persisted.value = it },
-        )
-
-        viewModel.start()
-        advanceUntilIdle()
-
-        // Picker result arrives while the cold DataStore read is still pending.
-        viewModel.markPickerResultReceived()
-        advanceUntilIdle()
-        assertEquals(
-            PendingDownloadRequest("src/app.ts", "app.ts", pickerLaunched = true),
-            persisted.value,
-            "persisted request must not be cleared before startup recovery reads it",
-        )
-
-        // Startup read settles: recovery captures the request, starts the fetch,
-        // and flushes the deferred clear before the fetch finishes.
-        readGate.complete(Unit)
-        advanceUntilIdle()
-        assertTrue(viewModel.download.value.fetching)
-        assertTrue(viewModel.download.value.recoveryChecked)
-        assertNull(persisted.value, "deferred clear must run once startup recovery has read the request")
-
-        // Recovery fetch finishes with the bytes waiting for the retained URI.
-        fetchGate.complete(Unit)
-        advanceUntilIdle()
-        val ready = assertNotNull(viewModel.download.value.ready)
-        assertEquals("app.ts", ready.fileName)
-        assertTrue(ready.bytes.contentEquals(bytes))
-        assertNull(viewModel.download.value.error)
-    }
-
-    @Test
-    fun `picker result arriving before start still recovers and clears afterward`() = runTest {
-        val persisted = MutableStateFlow<PendingDownloadRequest?>(
-            PendingDownloadRequest("src/app.ts", "app.ts", pickerLaunched = true),
-        )
-        val bytes = byteArrayOf(2, 7, 1)
-        val gateway = FakeFilesGateway().apply {
-            diffFileResult = GitCommandResponse(success = true, stdout = "")
-            readFiles["src/app.ts"] = FileReadResponse(
-                success = true,
-                content = Base64.getEncoder().encodeToString(bytes),
-            )
-        }
-        val viewModel = buildViewModel(
-            gateway,
-            pendingDownloadSource = persisted,
-            onPendingDownloadChanged = { persisted.value = it },
-        )
-
-        viewModel.markPickerResultReceived()
-        advanceUntilIdle()
-        assertNotNull(persisted.value, "clear before start() must wait for startup recovery read")
-
-        viewModel.start()
-        advanceUntilIdle()
-        val ready = assertNotNull(viewModel.download.value.ready)
-        assertEquals("app.ts", ready.fileName)
-        assertTrue(ready.bytes.contentEquals(bytes))
-        assertNull(persisted.value)
+    fun `R3-11 splitSourceChunks splits large files into bounded line chunks`() {
+        val source = (1..175).joinToString("\n") { "line $it" }
+        val chunks = splitSourceChunks(source, linesPerChunk = 80)
+        assertEquals(3, chunks.size)
+        assertEquals(1 to 80, chunks[0].startLine to chunks[0].endLine)
+        assertEquals(81 to 160, chunks[1].startLine to chunks[1].endLine)
+        assertEquals(161 to 175, chunks[2].startLine to chunks[2].endLine)
+        assertEquals("line 1", chunks[0].text.lineSequence().first())
+        assertEquals("line 175", chunks[2].text.lineSequence().last())
     }
 }

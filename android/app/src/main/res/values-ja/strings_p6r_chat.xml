@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6r チャット分：サブエージェントのカードが自分の行った呼び出しについて言うこと
+  （web `renderTaskSummary` の "(+N more)"、`trace.tsx` の "Trace" 行とその
+  `callsSuffix` の語）、および切り詰められたメッセージの全文を読み込んでいる間に
+  詳細ページが出す行（web `misc.loading`、`loadingFullContent`）。
+-->
+<resources>
+    <!-- web `renderTaskSummary`: "(+{remaining} more)" -->
+    <string name="chat_task_more_tools">（他 %1$d 件）</string>
+    <!-- misc.loading -->
+    <string name="chat_tool_loading_full_text">読み込み中…</string>
+    <!-- tool.trace -->
+    <string name="chat_tool_trace">トレース</string>
+    <!-- tool.trace.callsSuffix -->
+    <string name="chat_tool_trace_calls">回の呼び出し</string>
+</resources>

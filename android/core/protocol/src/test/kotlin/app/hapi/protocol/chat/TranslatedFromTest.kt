@@ -37,5 +37,6 @@ class TranslatedFromTest {
         assertNull(userBlock("""{"sentFrom":"webapp"}""").translatedFrom)
         assertNull(userBlock("""{"translatedFrom":42}""").translatedFrom)
         assertNull(userBlock("""{"translatedFrom":null}""").translatedFrom)
+        assertNull(userBlock("""{"translatedFrom":" "}""").translatedFrom)
     }
 }

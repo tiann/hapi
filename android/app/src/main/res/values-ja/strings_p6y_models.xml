@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P6y モデルページ:ハブが変更を断ったときの言葉。`values/strings_p6y_models.xml` を参照。 -->
+<resources>
+    <!-- 名前の変更が 409 `name-taken`:その名前は別のゲートウェイのもの(web `modelCatalog.error.nameTaken`)。 -->
+    <string name="settings_models_error_name_taken">同じ名前のゲートウェイがすでにあります。</string>
+</resources>

@@ -46,11 +46,7 @@ data class SendMessageRequest(
     val localId: String? = null,
     val attachments: List<AttachmentMetadata>? = null,
     val scheduledAt: Long? = null,
-    /**
-     * `'queue' | 'steer' | 'default'`; absent = queue. `default` applies the
-     * hub's `followUpDefault` — older hubs reject it with 400, so send it only
-     * when `GET /api/hub-settings` advertised that field.
-     */
+    /** `'queue' | 'steer'` (`MessageDeliveryModeSchema`); absent = hub default (queue). */
     val deliveryMode: String? = null,
 )
 
@@ -58,6 +54,15 @@ data class SendMessageRequest(
 @Serializable
 data class QueuedStateRequest(
     val localIds: List<String>,
+)
+
+/**
+ * `POST /api/sessions/:id/force-stop`. [kill] is the caller's word that the
+ * session can be resumed once its process is gone, so the Runner may end it.
+ */
+@Serializable
+data class ForceStopRequest(
+    val kill: Boolean,
 )
 
 /**
@@ -100,6 +105,9 @@ data class ResumeSessionRequest(
 @Serializable
 data class ForkConversationRequest(
     val messageLocalId: String? = null,
+    val latestCompleted: Boolean? = null,
+    /** Echo of the fork-preview boundary; absent keeps the legacy behavior. */
+    val boundary: ForkBoundary? = null,
 )
 
 /**
@@ -110,13 +118,17 @@ data class ForkConversationRequest(
 @Serializable
 data class RewindConversationRequest(
     val messageLocalId: String,
+    /** Echo of the fork-preview boundary; absent keeps the legacy behavior. */
+    val boundary: ForkBoundary? = null,
 )
 
-/** `PATCH /api/sessions/:id` (`RenameSessionRequestSchema`, 1–255 chars). */
-@Serializable
-data class RenameSessionRequest(
-    val name: String,
-)
+/**
+ * `PATCH /api/sessions/:id` (`RenameSessionRequestSchema`, 1–255 chars) is
+ * built as a raw object by `HapiApi.renameSession`: its `name` is three-valued
+ * on the wire (a string sets it, an explicit JSON `null` clears it back to the
+ * auto title, absent leaves it), and [HapiJson]'s `explicitNulls = false`
+ * would elide the `null` from a DTO.
+ */
 
 /** `PATCH /api/sessions/:id {translateInput}` — 400 when enabling on a hub without a provider. */
 @Serializable
@@ -124,10 +136,28 @@ data class SetSessionTranslateInputRequest(
     val translateInput: Boolean,
 )
 
-/** `PATCH /api/sessions/:id/summary` (`UpdateSessionSummaryRequestSchema`, 1–255 chars). */
+/**
+ * `PATCH /api/sessions/:id/summary` (`UpdateSessionSummaryRequestSchema`,
+ * 1–255 chars), with the title lock as the rename dialog's padlock has it
+ * (web `updateSessionSummary(text, titleLocked)`); absent leaves the lock alone.
+ */
 @Serializable
 data class UpdateSessionSummaryRequest(
     val text: String,
+    val titleLocked: Boolean? = null,
+)
+
+/**
+ * `POST /api/sessions/:id/jobs/:jobKey/clear-stale` (hub `jobObservation`,
+ * `.strict()`): the exact record the operator confirmed. An older hub without
+ * the route never sees it as an unconditional clear. No `runId` when the job
+ * was created without one — the hub compares what it has.
+ */
+@Serializable
+data class ClearStaleSessionJobRequest(
+    val runId: String? = null,
+    val startedAt: Long,
+    val heartbeatAt: Long,
 )
 
 /** `PUT /api/sessions/:id/pin` (`SetSessionPinnedRequestSchema`). */
@@ -187,6 +217,14 @@ data class MachinePathsExistsRequest(
 data class UploadFileRequest(
     val filename: String,
     val content: String,
+    val mimeType: String,
+)
+
+/** `POST /api/sessions/:id/uploads` (`InitChunkedUploadRequestSchema`). */
+@Serializable
+data class InitChunkedUploadRequest(
+    val filename: String,
+    val size: Long,
     val mimeType: String,
 )
 

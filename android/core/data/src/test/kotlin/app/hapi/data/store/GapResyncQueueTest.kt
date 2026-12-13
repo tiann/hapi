@@ -5,7 +5,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.advanceTimeBy
@@ -13,7 +12,6 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 
-@OptIn(ExperimentalCoroutinesApi::class)
 class GapResyncQueueTest {
 
     @Test
@@ -88,7 +86,7 @@ class GapResyncQueueTest {
         assertTrue(first === dupInFlight)
 
         // Enqueue a NORMAL task, then a BACKGROUND task, then re-enqueue the BACKGROUND key at DETAIL ->
-        // it must dedupe AND jump ahead of NORMAL.
+        // it must dedupe AND jump ahead of NORMAL!
         val normal = queue.enqueue(GapResyncTask("normal", GapResyncPriority.NORMAL) {
             runs += "normal"
         })

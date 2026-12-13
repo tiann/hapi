@@ -3,7 +3,10 @@
 package app.hapi.companion.feature.settings
 
 import app.hapi.data.api.ApiError
+import app.hapi.data.store.UsageQuotaStore
+import app.hapi.protocol.wire.HubSettings
 import app.hapi.protocol.wire.SqliteStorageUsageResponse
+import app.hapi.protocol.wire.UpdateHubSettingsRequest
 import app.hapi.protocol.wire.UsageQuotasResponse
 import app.hapi.protocol.wire.UsageSummaryBucket
 import app.hapi.protocol.wire.UsageSummaryRange
@@ -15,11 +18,18 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 
 /** Range/reload/error-state behavior of the two dashboard ViewModels. */
@@ -34,6 +44,18 @@ class UsageViewModelTest {
      */
     private fun TestScope.newVmScope(): CoroutineScope =
         CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+
+    private fun TestScope.quotaStore(
+        loadQuotas: suspend (Boolean) -> UsageQuotasResponse = { UsageQuotasResponse(emptyList()) },
+        loadSettings: suspend () -> HubSettings = { HubSettings(false, false, agentQuotaAutoRefresh = true) },
+        updateSettings: suspend (UpdateHubSettingsRequest) -> HubSettings = { error("unexpected PUT") },
+    ): UsageQuotaStore = UsageQuotaStore(
+        scope = newVmScope(),
+        loadQuotas = loadQuotas,
+        loadHubSettings = loadSettings,
+        updateHubSettings = updateSettings,
+        nowMs = { testScheduler.currentTime },
+    )
 
     private fun bucket(key: String, total: Long): UsageSummaryBucket = UsageSummaryBucket(
         key = key,
@@ -59,7 +81,7 @@ class UsageViewModelTest {
     fun `loads on start with the device zone and fills the 7d calendar`() = runTest {
         val requested = mutableListOf<Pair<String, String>>()
         val viewModel = UsageViewModel(
-            loadQuotas = { UsageQuotasResponse(emptyList()) },
+            quotaStore = quotaStore(),
             gateway = { range, timeZone ->
                 requested += range to timeZone
                 summary(listOf(bucket("2026-08-18", 7)))
@@ -83,7 +105,7 @@ class UsageViewModelTest {
     fun `switching range refetches and range=all keeps sparse bars`() = runTest {
         val requested = mutableListOf<String>()
         val viewModel = UsageViewModel(
-            loadQuotas = { UsageQuotasResponse(emptyList()) },
+            quotaStore = quotaStore(),
             gateway = { range, _ ->
                 requested += range
                 summary(listOf(bucket("2024-01-01", 3)))
@@ -108,7 +130,7 @@ class UsageViewModelTest {
     @Test
     fun `403 maps to the forbidden error state`() = runTest {
         val viewModel = UsageViewModel(
-            loadQuotas = { UsageQuotasResponse(emptyList()) },
+            quotaStore = quotaStore(),
             gateway = { _, _ -> throw ApiError(status = 403, body = """{"error":"owner only"}""") },
             scope = newVmScope(),
             zone = zone,
@@ -125,7 +147,7 @@ class UsageViewModelTest {
     fun `plain failures keep retry available and retry recovers`() = runTest {
         var fail = true
         val viewModel = UsageViewModel(
-            loadQuotas = { UsageQuotasResponse(emptyList()) },
+            quotaStore = quotaStore(),
             gateway = { _, _ ->
                 if (fail) throw RuntimeException("boom") else summary(emptyList())
             },
@@ -152,11 +174,11 @@ class UsageViewModelTest {
         val snapshot = UsageQuotasResponse(emptyList())
         val vm = UsageViewModel(
             gateway = { _, _ -> summary(emptyList()) },
-            loadQuotas = { refresh ->
+            quotaStore = quotaStore(loadQuotas = { refresh ->
                 calls += refresh
                 failure?.let { throw it }
                 snapshot
-            },
+            }),
             scope = newVmScope(),
         )
         vm.start()
@@ -178,6 +200,158 @@ class UsageViewModelTest {
         assertEquals(null, vm.quotas.value.snapshot)
         assertEquals(failure, vm.quotas.value.failure)
         assertTrue(vm.state.value is UsageUiState.Data)
+    }
+
+    @Test
+    fun `page re-entry revalidates independent 30s setting and 60s quota caches`() = runTest {
+        val settingsReads = mutableListOf<Long>()
+        val quotaReads = mutableListOf<Pair<Long, Boolean>>()
+        val store = quotaStore(
+            loadQuotas = { refresh ->
+                quotaReads += testScheduler.currentTime to refresh
+                UsageQuotasResponse(emptyList())
+            },
+            loadSettings = {
+                settingsReads += testScheduler.currentTime
+                HubSettings(false, false, agentQuotaAutoRefresh = false)
+            },
+        )
+        fun newPage() = UsageViewModel(
+            gateway = { _, _ -> summary(emptyList()) },
+            quotaStore = store,
+            scope = newVmScope(),
+        )
+
+        val first = newPage()
+        first.start()
+        runCurrent()
+        first.stop()
+        advanceTimeBy(29_999)
+        val second = newPage()
+        second.start()
+        runCurrent()
+        assertEquals(listOf(0L), settingsReads)
+        assertEquals(listOf(0L to false), quotaReads)
+        assertEquals(false, second.quotaAutoRefresh.value.enabled)
+
+        second.stop()
+        advanceTimeBy(1)
+        second.start()
+        runCurrent()
+        assertEquals(listOf(0L, 30_000L), settingsReads)
+        assertEquals(listOf(0L to false), quotaReads)
+
+        advanceTimeBy(30_000)
+        runCurrent()
+        // Merely becoming stale while visible does not start a periodic read.
+        assertEquals(listOf(0L, 30_000L), settingsReads)
+        assertEquals(listOf(0L to false), quotaReads)
+        second.stop()
+        second.start()
+        runCurrent()
+        assertEquals(listOf(0L, 30_000L, 60_000L), settingsReads)
+        assertEquals(listOf(0L to false, 60_000L to false), quotaReads)
+        second.stop()
+    }
+
+    @Test
+    fun `stale requests recover after a visible reconnect but not after plain app focus`() = runTest {
+        val foreground = MutableStateFlow(true)
+        val online = MutableStateFlow(true)
+        val offline = ApiError(503)
+        var reads = 0
+        var fail = true
+        val vm = UsageViewModel(
+            gateway = { _, _ -> summary(emptyList()) },
+            quotaStore = quotaStore(loadQuotas = { refresh ->
+                assertFalse(refresh)
+                reads++
+                if (fail) throw offline
+                UsageQuotasResponse(emptyList())
+            }),
+            scope = newVmScope(),
+            foreground = foreground,
+            networkAvailable = online,
+        )
+        vm.start()
+        runCurrent()
+        assertEquals(offline, vm.quotas.value.failure)
+        assertEquals(1, reads)
+
+        foreground.value = false
+        runCurrent()
+        advanceTimeBy(60_000)
+        foreground.value = true
+        runCurrent()
+        assertEquals(1, reads)
+
+        foreground.value = false
+        online.value = false
+        runCurrent()
+        fail = false
+        online.value = true
+        runCurrent()
+        assertEquals(1, reads)
+        foreground.value = true
+        runCurrent()
+        assertEquals(2, reads)
+        assertEquals(null, vm.quotas.value.failure)
+        assertEquals(UsageQuotasResponse(emptyList()), vm.quotas.value.snapshot)
+
+        online.value = false
+        runCurrent()
+        online.value = true
+        runCurrent()
+        assertEquals(2, reads) // Fresh after recovery.
+
+        vm.stop()
+        advanceTimeBy(60_000)
+        online.value = false
+        runCurrent()
+        online.value = true
+        runCurrent()
+        assertEquals(2, reads) // No visible observer.
+    }
+
+    @Test
+    fun `a page re-entering during passive cancellation can load again`() = runTest {
+        var calls = 0
+        var cancelled = false
+        val release = CompletableDeferred<Unit>()
+        val store = quotaStore(loadQuotas = {
+            if (calls++ == 0) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    withContext(NonCancellable) { release.await() }
+                    cancelled = true
+                }
+            }
+            UsageQuotasResponse(emptyList())
+        })
+        fun newPage() = UsageViewModel(
+            gateway = { _, _ -> summary(emptyList()) },
+            quotaStore = store,
+            scope = newVmScope(),
+        )
+        val first = newPage()
+        first.start()
+        runCurrent()
+        assertTrue(first.quotas.value.loading)
+        first.stop()
+        val second = newPage()
+        second.start()
+        runCurrent()
+        assertFalse(cancelled)
+        assertEquals(1, calls)
+
+        release.complete(Unit)
+        runCurrent()
+        assertTrue(cancelled)
+        assertEquals(2, calls)
+        assertFalse(second.quotas.value.loading)
+        assertEquals(null, second.quotas.value.failure)
+        second.stop()
     }
 
     // ------------------------------------------------------------ storage --

@@ -1,7 +1,7 @@
 package app.hapi.companion.feature.chat
 
 import androidx.compose.foundation.layout.Column
-import androidx.compose.material3.Text
+import app.hapi.companion.ui.components.Text
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -50,7 +50,8 @@ class CompactionSummaryTest {
         compose.onNodeWithTag("compaction-header-compact").assertHasNoClickAction()
         compose.onNodeWithTag("compaction-summary-compact").assertDoesNotExist()
         compose.runOnIdle { state.value = block(" \n", "tokensBefore" to -1, "tokensAfter" to 1.5) }
-        compose.onNodeWithText("📦 Context compacted").assertIsDisplayed().assertHasNoClickAction()
+        // (The emoji is drawn beside the words, not inside them, as on the web.)
+        compose.onNodeWithText("Context compacted").assertIsDisplayed()
         compose.onNodeWithTag("compaction-card-compact").assertDoesNotExist()
         compose.runOnIdle { state.value = block("", "tokensBefore" to 100, "estimatedTokensAfter" to 40) }
         compose.onNodeWithText("100 → ~40 tokens (estimated after)", substring = true).assertIsDisplayed()

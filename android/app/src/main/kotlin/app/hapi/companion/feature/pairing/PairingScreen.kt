@@ -1,7 +1,9 @@
 package app.hapi.companion.feature.pairing
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,35 +12,55 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import app.hapi.companion.ui.components.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
 import app.hapi.companion.feature.passkey.passkeyIssueText
+import app.hapi.companion.feature.settings.AppLanguage
+import app.hapi.companion.feature.settings.languageLabel
+import app.hapi.companion.ui.components.HapiChoiceDialog
+import app.hapi.companion.ui.components.HapiDropdownMenu
+import app.hapi.companion.ui.components.HapiIcons
+import app.hapi.companion.ui.components.HapiMenuItem
 
 /**
  * Pairing landing: explains the self-hosted model, offers Scan QR / Manual
  * entry / passkey sign-in, renders the deep-link confirm card ([prefill]) and the "why am I
  * here" [notice] banner (auth-terminal sign-outs, bad links).
+ *
+ * [language] / [onSetLanguage] are the pre-pairing language switch (web's
+ * `LoginPrompt` `LanguageSwitcher`, P6b): with no hub paired yet there is no
+ * Settings page to reach, so the choice has to be offered here. Committing it
+ * runs the same per-app locale chain as Settings and recreates the activity.
  */
 @Composable
 fun PairingScreen(
     state: PairingUiState,
     prefill: BindPrefill?,
     notice: String?,
+    language: AppLanguage,
+    onSetLanguage: (AppLanguage) -> Unit,
     onDismissNotice: () -> Unit,
     onScanQr: () -> Unit,
     onManualEntry: () -> Unit,
@@ -57,6 +79,18 @@ fun PairingScreen(
                 .padding(24.dp),
             verticalArrangement = Arrangement.Center,
         ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                PairingLanguageSwitcher(
+                    language = language,
+                    onSelectLanguage = onSetLanguage,
+                    modifier = Modifier.testTag("pairing-language-switcher"),
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+
             if (notice != null) {
                 NoticeCard(text = notice, onDismiss = onDismissNotice)
                 Spacer(modifier = Modifier.height(16.dp))
@@ -120,6 +154,71 @@ fun PairingScreen(
         }
     }
 }
+
+/**
+ * The app's four languages, one row each, the current one checked (web's
+ * `LanguageSwitcher` list). The names are the languages' own words —
+ * [languageLabel] — so the row reads the same whichever language is active;
+ * only [R.string.settings_language] (the button's label and the menu's
+ * accessibility name) translates.
+ */
+@Composable
+private fun PairingLanguageSwitcher(
+    language: AppLanguage,
+    onSelectLanguage: (AppLanguage) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val title = stringResource(R.string.settings_language)
+    Box(modifier) {
+        TextButton(
+            onClick = { expanded = true },
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+        ) {
+            Icon(
+                imageVector = HapiIcons.Translate,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(text = languageLabel(language), style = MaterialTheme.typography.labelLarge)
+        }
+        // P7c: four languages are a centred choice dialog, the same idiom as
+        // every other picker in the app.
+        if (expanded) {
+            HapiChoiceDialog(onDismissRequest = { expanded = false }, tag = "pairing-language-menu") {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .padding(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 4.dp)
+                        .testTag("pairing-language-title"),
+                )
+                for (option in PairingLanguages) {
+                    HapiMenuItem(
+                        text = { Text(languageLabel(option)) },
+                        onClick = {
+                            expanded = false
+                            // The same choice twice is a no-op: no generation bump, no recreation.
+                            if (option != language) onSelectLanguage(option)
+                        },
+                        checked = option == language,
+                        modifier = Modifier.testTag("pairing-language-${option.storageKey}"),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** The four locales the web offers; [AppLanguage.SYSTEM] is a Settings-only row. */
+private val PairingLanguages = listOf(
+    AppLanguage.ENGLISH,
+    AppLanguage.SIMPLIFIED_CHINESE,
+    AppLanguage.RUSSIAN,
+    AppLanguage.JAPANESE,
+)
 
 /** Shared "validating…" / error block used by all three pairing screens. */
 @Composable

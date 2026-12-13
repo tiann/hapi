@@ -19,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.Modifier
@@ -29,19 +30,25 @@ import app.hapi.data.store.ChatHistoryPagingState
 import app.hapi.protocol.chat.AgentTextBlock
 import app.hapi.protocol.chat.AgentReasoningBlock
 import app.hapi.companion.ui.markdown.MarkdownRenderCache
+import app.hapi.companion.ui.markdown.prepareDocument
 import app.hapi.companion.ui.markdown.LocalMarkdownRenderCache
 import app.hapi.protocol.chat.VisibleChatBlock
+import app.hapi.protocol.chat.UserTextBlock
 import app.hapi.protocol.chat.ToolGroupBlock
 import app.hapi.protocol.chat.ToolGroupingOptions
 import app.hapi.protocol.chat.buildVisibleChatBlocks
 import app.hapi.companion.feature.chat.blocks.previewToolCall
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
+import kotlin.math.abs
 import org.junit.Test
 
 class ChatTranscriptTest {
@@ -86,6 +93,34 @@ class ChatTranscriptTest {
         }
     }
 
+    /**
+     * The web's thread box is `p-3` (12px) and every message root is `px-1`
+     * except the user's own bubble: reading text starts 16px in from the
+     * screen's edge, the bubble ends 12px from it.
+     */
+    @Test fun rowsSitAtTheWebMargins() {
+        val prompt = UserTextBlock(
+            id = "user-1", localId = null, createdAt = 1, invokedAt = 1,
+            text = "A short prompt", attachments = null, status = null, originalText = null, meta = null,
+        )
+        mount(rows(0..2) + prompt)
+        val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        val transcript = compose.onNodeWithTag("chat-transcript").fetchSemanticsNode().boundsInRoot
+        // Past the reading column's cap the column centers instead; not a phone.
+        assumeTrue("needs a phone-width screen", with(compose.density) { transcript.width.toDp() } < 776.dp)
+        val bubble = compose.onNodeWithTag("chat-user-bubble").fetchSemanticsNode().boundsInRoot
+        val text = compose.onNodeWithText("Message 0", substring = true, useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        with(compose.density) {
+            // Edges land on whole pixels; a 2.625x screen rounds 12dp to 12.19.
+            val tolerance = 1.dp.toPx() / 2
+            val margin = root.right - bubble.right
+            val inset = text.left - root.left
+            assertTrue("bubble ends $margin px from the edge", abs(margin - 12.dp.toPx()) <= tolerance)
+            assertTrue("reading text starts $inset px in", abs(inset - 16.dp.toPx()) <= tolerance)
+        }
+    }
+
     private fun rows(range: IntRange): List<VisibleChatBlock> = range.map {
         AgentTextBlock(
             id = "message-$it", localId = null, createdAt = it.toLong(), invokedAt = it.toLong(),
@@ -95,14 +130,145 @@ class ChatTranscriptTest {
 
     private fun makeState(blocks: List<VisibleChatBlock>) = ChatUiState(
         sessionId = "layout-test",
-        header = ChatHeaderUi("Layout test", active = false, thinking = false, subtitle = null),
+        header = ChatHeaderUi("Layout test", active = false, thinking = false),
         flavor = null, basePath = null, blocks = blocks, permissionOverrides = emptyMap(),
         hasMore = true, isLoadingOlder = false, isSyncingTail = false, isInitialLoading = false,
         loadFailed = false, warning = null, tailRevision = 0,
     )
 
-    private fun mount(blocks: List<VisibleChatBlock>, restoration: StateRestorationTester? = null) {
-        markdown.prepare(blocks.mapNotNull { (it as? AgentTextBlock)?.text ?: (it as? AgentReasoningBlock)?.text }.toSet())
+    @Test fun firstPublishedContentViewportIsAlreadyAtTheTail() {
+        // Navigation owns a zero-position LazyListState before the first page
+        // arrives. Recording only the post-idle viewport misses the old flash.
+        val firstContentKeys = AtomicReference<List<Any>?>(null)
+        val firstDrawKeys = AtomicReference<List<Any>?>(null)
+        val draws = AtomicLong()
+        val receipts = AtomicReference<List<Long>>(emptyList())
+        mount(
+            emptyList(),
+            observeLayout = { version, keys ->
+                if (version == 1L) firstContentKeys.compareAndSet(null, keys)
+            },
+            onFirstContentDraw = {
+                draws.incrementAndGet()
+                firstDrawKeys.set(list.layoutInfo.visibleItemsInfo.map { it.key })
+            },
+            onReadRevision = { revision -> receipts.set(receipts.get() + revision) },
+        )
+        assertEquals(0L, draws.get())
+        assertTrue(receipts.get().isEmpty())
+        val firstPage = rows(0..59)
+        markdown.prepare(firstPage.map { (it as AgentTextBlock).text }.toSet())
+        compose.runOnIdle {
+            state.value = state.value.copy(
+                blocks = firstPage, historyVersion = 1, messagesVersion = 1,
+                isSyncingTail = true, readThroughRevision = 4L,
+            )
+        }
+        compose.waitUntil(10_000) { firstContentKeys.get() != null && firstDrawKeys.get() != null }
+        for (first in listOf(firstContentKeys.get().orEmpty(), firstDrawKeys.get().orEmpty())) {
+            assertTrue("Wrong first viewport: $first", "message-59" in first && "message-0" !in first)
+        }
+        assertEquals(true, viewportReports.get().last())
+        assertTrue(receipts.get().isEmpty())
+        compose.runOnIdle { state.value = state.value.copy(isSyncingTail = false) }
+        compose.waitUntil(10_000) { receipts.get().isNotEmpty() }
+        assertEquals(listOf(4L), receipts.get())
+        assertEquals(1L, draws.get())
+    }
+
+    @Test fun coldFirstDrawShowsReadableTailBeforeMarkdownWorkersFinish() {
+        val entered = CountDownLatch(1)
+        val gate = CountDownLatch(1)
+        val tailText = "**Cold tail can be read immediately**"
+        val slowCache = MarkdownRenderCache(parseDocument = { source ->
+            if (source == tailText) {
+                entered.countDown()
+                check(gate.await(15, TimeUnit.SECONDS)) { "Device test did not release the parse gate" }
+            }
+            prepareDocument(source)
+        })
+        val firstDrawKeys = AtomicReference<List<Any>?>(null)
+        val draws = AtomicLong()
+        val firstPage = rows(0..59).dropLast(1) + AgentTextBlock(
+            id = "message-59", localId = null, createdAt = 59, invokedAt = null,
+            text = tailText, meta = null,
+        )
+        try {
+            mount(emptyList(), onFirstContentDraw = {
+                draws.incrementAndGet()
+                firstDrawKeys.compareAndSet(null, list.layoutInfo.visibleItemsInfo.map { it.key })
+            }, renderCache = slowCache)
+            compose.runOnIdle {
+                state.value = state.value.copy(blocks = firstPage, historyVersion = 1, messagesVersion = 1)
+            }
+            compose.waitUntil(8_000) { entered.count == 0L && firstDrawKeys.get() != null }
+            val first = firstDrawKeys.get().orEmpty()
+            assertTrue("Cold first frame used the wrong viewport: $first", "message-59" in first && "message-0" !in first)
+            assertEquals(null, slowCache.cached(tailText))
+            compose.onNodeWithText(tailText).assertIsDisplayed()
+            compose.onNodeWithTag("chat-skeleton").assertDoesNotExist()
+            gate.countDown()
+            compose.waitUntil(8_000) { slowCache.cached(tailText) != null }
+            compose.waitForIdle()
+            compose.onNodeWithText("Cold tail can be read immediately", substring = true, useUnmergedTree = true)
+                .assertIsDisplayed()
+            assertEquals("Settling rich text is not a new session-open draw", 1L, draws.get())
+        } finally {
+            gate.countDown()
+        }
+    }
+
+    @Test fun streamingProseKeepsFinishedParagraphsAndStripsTheFinalFooter() {
+        mount(emptyList())
+        val prefix = "First completed paragraph\n\nSecond completed paragraph\n\nWorking"
+        fun publish(text: String, revision: Long, thinking: Boolean) {
+            compose.runOnIdle {
+                val block = AgentTextBlock("live-prose", null, 1, null, text = text, meta = null)
+                state.value = state.value.copy(
+                    header = state.value.header.copy(thinking = thinking),
+                    blocks = listOf(block), historyVersion = 1, messagesVersion = revision,
+                )
+            }
+        }
+        publish(prefix, 1, thinking = true)
+        compose.onNodeWithText("First completed paragraph", useUnmergedTree = true).assertIsDisplayed()
+        for (revision in 2L..25L) publish(prefix + " token".repeat(revision.toInt() - 1), revision, thinking = true)
+        val final = prefix + " token".repeat(24) + "\n\nDelivered words"
+        publish(final + "\n\nAGENT_NOTIFY_SUMMARY {\"summary\":\"Fixture footer\"}", 26, thinking = false)
+        compose.onNodeWithText("Delivered words", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("AGENT_NOTIFY_SUMMARY", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("agent-text-selectable", useUnmergedTree = true).assertExists()
+    }
+
+    @Test fun forwardPagingUsesTheMeasuredReplacementAnchor() {
+        val old = rows(0..0).single()
+        val replacement = rows(100..100).single()
+        val requests = AtomicReference<List<Pair<String?, List<Any>>>>(emptyList())
+        mount(listOf(old), loadNewer = { id ->
+            requests.set(requests.get() + (id to list.layoutInfo.visibleItemsInfo.map { it.key }))
+        })
+        assertEquals(0, requests.get().size)
+        compose.runOnIdle {
+            state.value = state.value.copy(blocks = listOf(replacement), hasMoreNewer = true, historyVersion = 1, messagesVersion = 1)
+        }
+        compose.waitUntil(5_000) { requests.get().isNotEmpty() }
+        compose.waitForIdle()
+        val (anchorId, visibleKeys) = requests.get().single()
+        assertEquals(replacement.stableId, anchorId)
+        assertTrue(replacement.transcriptKey in visibleKeys)
+        assertTrue(old.transcriptKey !in visibleKeys)
+    }
+
+    private fun mount(
+        blocks: List<VisibleChatBlock>,
+        restoration: StateRestorationTester? = null,
+        observeLayout: (Long, List<Any>) -> Unit = { _, _ -> },
+        onFirstContentDraw: () -> Unit = {},
+        onReadRevision: (Long) -> Unit = {},
+        renderCache: MarkdownRenderCache = markdown,
+        loadNewer: (String?) -> Unit = {},
+    ) {
+        renderCache.prepare(blocks.mapNotNull { (it as? AgentTextBlock)?.text ?: (it as? AgentReasoningBlock)?.text }.toSet())
         state.value = makeState(blocks)
         val content: @Composable () -> Unit = {
             val savedScreens = rememberSaveableStateHolder()
@@ -110,15 +276,21 @@ class ChatTranscriptTest {
                 list = rememberLazyListState()
                 scope = rememberCoroutineScope()
                 HapiTheme {
-                    CompositionLocalProvider(LocalMarkdownRenderCache provides markdown) {
+                    CompositionLocalProvider(LocalMarkdownRenderCache provides renderCache) {
                         ChatTranscript(
                             state = state.value, paging = ChatHistoryPagingState(), jumpToken = jumpToken.value,
                             jumpingLatest = false, onViewport = { follows, needs ->
                                 viewportReports.set(viewportReports.get() + follows)
                                 needsOlder.set(needs)
                             },
-                            onLayout = { version, _ -> layoutVersion.set(version) },
+                            onLayout = { version, _ ->
+                                observeLayout(version, list.layoutInfo.visibleItemsInfo.map { it.key })
+                                layoutVersion.set(version)
+                            },
                             onRetryHistory = {}, onJumpToLatest = {}, listState = list,
+                            onFirstContentDraw = onFirstContentDraw,
+                            onLoadNewer = loadNewer,
+                            onTailDisplayed = { revision, _ -> revision?.let(onReadRevision) },
                             modifier = viewportHeight.value?.let { Modifier.height(it) } ?: Modifier,
                         )
                     }
@@ -194,10 +366,11 @@ class ChatTranscriptTest {
             .filterIsInstance<ToolGroupBlock>().single()
         assertTrue(!group.defaultOpen)
         mount(rows(0..24) + group + rows(25..79), restoration)
-        // Keep the preceding row outside the content-padding/spacing band.
-        // Exercise a partially visible summary, not an item-boundary ambiguity.
-        browse(26, 20)
-        compose.onNodeWithText("12 tools").performClick()
+        // The list has 12dp of leading content padding. Use a density-aware
+        // offset past that band, so the preceding row cannot still be visible.
+        browse(26, with(compose.density) { 16.dp.roundToPx() })
+        // (The card is titled by what its tools did now; its header is found by its tag.)
+        compose.onNodeWithTag("tool-group-header-${group.id}").performClick()
         compose.waitForIdle()
         // Tapping a summary cannot change transcript membership or height.
         assertEquals(group.id, anchor().first)
@@ -353,7 +526,7 @@ class ChatTranscriptTest {
         )
         mount(blocks)
         browse(26, 0)
-        compose.onNodeWithText("Reasoning…").performClick()
+        compose.onNodeWithText("Reasoning").performClick()
         compose.onNodeWithText("Retained reasoning content").assertIsDisplayed()
         browse(55, 0)
         browse(26, 0)

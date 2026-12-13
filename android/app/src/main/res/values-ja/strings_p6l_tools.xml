@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6l ツール分：DSH 各ツール自身のカードタイトル（web `knownTools.tsx`）、
+  読み取り結果の「ファイルの内容」ラベル（web `_results.tsx`:466）、
+  詳細ページのタイミング表のラベル（web `ToolCard.tsx`:186-188）。
+  本バッチの他の表と同じく独立したファイルにして、strings.xml は触らない。
+-->
+<resources>
+    <!-- tool.semanticTitle.runCode -->
+    <string name="tool_run_code">コードを実行</string>
+    <!-- knownTools.tsx `workflow` -->
+    <string name="tool_workflow">ワークフロー</string>
+    <!-- tool.pluginManager.manage -->
+    <string name="tool_plugin_manager">プラグインを管理</string>
+    <!-- tool.pluginMarket.browse -->
+    <string name="tool_plugin_market">プラグインマーケットを見る</string>
+    <!-- tool.jobOutput.read -->
+    <string name="tool_job_output">ジョブの出力を読む</string>
+    <!-- knownTools.tsx `job_output` -->
+    <string name="tool_job_named">ジョブ：%1$s</string>
+    <!-- tool.jobList.list -->
+    <string name="tool_job_list">ジョブを一覧表示</string>
+    <!-- tool.cordisInspect.list -->
+    <string name="tool_cordis_inspect_list">プロバイダーを検査</string>
+    <!-- tool.cordisInspect.query -->
+    <string name="tool_cordis_inspect_query">ランタイムを検査</string>
+    <!-- tool.goal.create_goal -->
+    <string name="tool_create_goal">ゴールを作成</string>
+    <!-- tool.goal.get_goal -->
+    <string name="tool_get_goal">ゴールを取得</string>
+    <!-- tool.goal.update_goal -->
+    <string name="tool_update_goal">ゴールを更新</string>
+    <!-- `_results.tsx` `renderReadTextResult` title -->
+    <string name="tool_file_content">ファイルの内容</string>
+    <!-- tool.startedAt -->
+    <string name="tool_started_at">開始</string>
+    <!-- tool.completedAt -->
+    <string name="tool_completed_at">終了</string>
+    <!-- tool.duration -->
+    <string name="tool_duration">所要時間</string>
+</resources>

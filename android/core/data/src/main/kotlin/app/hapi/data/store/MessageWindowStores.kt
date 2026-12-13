@@ -20,6 +20,7 @@ class MessageWindowStores(
     private val scope: CoroutineScope,
     private val snapshots: WindowSnapshots? = null,
     private val historyRetentionLimit: Int = HISTORY_WINDOW_SIZE,
+    private val previewMode: Boolean = false,
 ) {
     private val mutex = Mutex()
     private val stores = HashMap<String, MessageWindowStore>()
@@ -38,6 +39,7 @@ class MessageWindowStores(
                     snapshots = snapshots,
                     initialState = hydrated,
                     historyRetentionLimit = historyRetentionLimit,
+                    previewMode = previewMode,
                 )
             }
         }

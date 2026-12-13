@@ -1,5 +1,6 @@
 package app.hapi.companion.feature.chat.composer
 
+import app.hapi.protocol.wire.AttachedJob
 import app.hapi.protocol.wire.FileSearchItem
 import app.hapi.protocol.wire.NativeIdDedup
 import app.hapi.protocol.wire.SessionMetadata
@@ -130,6 +131,7 @@ class MentionsTest {
         assertNull(Mentions.mentionQueryOf("hi @jo bye", 7, 7))
         // A selected range suppresses detection.
         assertNull(Mentions.mentionQueryOf("hi @jo", 4, 6))
+        assertNull(Mentions.mentionQueryOf("hi @jo", 6, 4))
         // A mirror that briefly lags a programmatic text swap clamps to tail.
         assertEquals(Mentions.mentionQueryOf("hi @jo"), Mentions.mentionQueryOf("hi @jo", 99, 99))
     }
@@ -668,11 +670,7 @@ class MentionsTest {
         assertEquals("session:aaa-active", activeRow.key)
         assertEquals("@Peer #921: scratchlist", activeRow.label)
         assertEquals("Session · aaa-acti · active", activeRow.description)
-        assertEquals(
-            "See session \"Peer #921: scratchlist\" (/sessions/aaa-active) for context." +
-                Mentions.SESSION_REFERENCE_STEER_SUFFIX,
-            activeRow.insertText,
-        )
+        assertEquals("[Peer #921: scratchlist](/sessions/aaa-active)", activeRow.insertText)
 
         val idle = sessions.first { it.id == "bbb-recent" }
         assertEquals("Session · bbb-rece", Mentions.sessionSuggestion(idle).description)
@@ -683,6 +681,181 @@ class MentionsTest {
         val rows = Mentions.sessionSuggestions(sessions, "scratch", excludeId = "aaa-active")
         assertTrue(rows.first().label.startsWith("@old scratchlist notes"))
         assertTrue(rows.all { it.id != "aaa-active" })
+    }
+
+    // --------------------------------------------------- two-segment list --
+
+    @Test
+    fun `the inactive half is cut on its own and a crowded active half cannot push it out`() {
+        // 25 active sessions ahead of three inactive ones (web: each half is
+        // capped at 20 on its own, `buildSessionMentionSuggestions`).
+        val active = (1..25).map { n ->
+            makeSession("act%02d".format(n), active = true, updatedAt = 1_000L + n, metadata = SessionSummaryMetadata(path = "/w/a$n"))
+        }
+        val inactive = (1..3).map { n ->
+            makeSession("inact%d".format(n), active = false, updatedAt = n.toLong(), metadata = SessionSummaryMetadata(path = "/w/i$n"))
+        }
+
+        val folded = Mentions.buildSessionMentionSuggestions(active + inactive, query = "", inactiveCollapsed = true)
+        val activeRows = folded.filterIsInstance<MentionSuggestion.SessionMention>()
+        assertEquals(20, activeRows.size, "the active half keeps its own 20")
+        assertTrue(activeRows.all { it.id.startsWith("act") })
+        assertTrue(activeRows.none { it.id.startsWith("inact") }, "inactive sessions are not in the active half")
+
+        val open = Mentions.buildSessionMentionSuggestions(active + inactive, query = "", inactiveCollapsed = false)
+        assertEquals(20, open.filterIsInstance<MentionSuggestion.SessionMention>().count { it.id.startsWith("act") })
+        assertEquals(3, open.filterIsInstance<MentionSuggestion.SessionMention>().count { it.id.startsWith("inact") })
+        // Active half, the folding row, then the inactive half.
+        assertEquals(24, open.size)
+        assertEquals(Mentions.INACTIVE_TOGGLE_KEY, open[20].key)
+        assertTrue(open.drop(21).all { it is MentionSuggestion.SessionMention && it.id.startsWith("inact") })
+    }
+
+    @Test
+    fun `the folding row only exists when something is inactive and points the way the fold is`() {
+        val allActive = listOf(makeSession("a1", active = true, updatedAt = 5, metadata = SessionSummaryMetadata(path = "/w/a")))
+        assertTrue(Mentions.buildSessionMentionSuggestions(allActive, "", inactiveCollapsed = false).none { it is MentionSuggestion.ActionRow })
+
+        val mixed = allActive + makeSession("i1", active = false, updatedAt = 1, metadata = SessionSummaryMetadata(path = "/w/i"))
+        val foldedRows = Mentions.buildSessionMentionSuggestions(mixed, "", inactiveCollapsed = true)
+        val foldedRow = foldedRows.filterIsInstance<MentionSuggestion.ActionRow>().single()
+        assertFalse(foldedRow.expanded, "a folded list points at unfolding")
+        // Folded: the active session and the row are there, the inactive one is not.
+        assertEquals(2, foldedRows.size)
+        assertEquals(3, Mentions.buildSessionMentionSuggestions(mixed, "", inactiveCollapsed = false).size)
+
+        val openRow = Mentions.buildSessionMentionSuggestions(mixed, "", inactiveCollapsed = false)
+            .filterIsInstance<MentionSuggestion.ActionRow>().single()
+        assertTrue(openRow.expanded)
+    }
+
+    @Test
+    fun `the keyboard index counts the folding row`() {
+        val mixed = listOf(
+            makeSession("a1", active = true, updatedAt = 5, metadata = SessionSummaryMetadata(path = "/w/a")),
+            makeSession("i1", active = false, updatedAt = 2, metadata = SessionSummaryMetadata(path = "/w/i")),
+        )
+        val rows = Mentions.buildSessionMentionSuggestions(mixed, "", inactiveCollapsed = false)
+        // Index 0 is the active session; index 1 the action row — not the
+        // first inactive session, which is 2 (web's `selectedIndex` walks the
+        // same array, action row and all).
+        assertEquals("a1", (Mentions.suggestionAt(rows, 0) as MentionSuggestion.SessionMention).id)
+        assertTrue(Mentions.suggestionAt(rows, 1) is MentionSuggestion.ActionRow)
+        assertEquals("i1", (Mentions.suggestionAt(rows, 2) as MentionSuggestion.SessionMention).id)
+        assertEquals(1, Mentions.inactiveToggleIndex(rows))
+
+        val folded = Mentions.buildSessionMentionSuggestions(mixed, "", inactiveCollapsed = true)
+        assertEquals(1, Mentions.inactiveToggleIndex(folded))
+        assertNull(Mentions.suggestionAt(folded, 2), "nothing sits behind the folded row")
+        assertNull(Mentions.suggestionAt(rows, rows.size))
+        assertEquals(-1, Mentions.inactiveToggleIndex(emptyList()))
+    }
+
+    @Test
+    fun `a fold keeps a typed query matching inactive sessions reachable`() {
+        val pool = listOf(
+            makeSession("a1", active = true, updatedAt = 5, metadata = SessionSummaryMetadata(path = "/w/a", name = "alpha run")),
+            makeSession("i1", active = false, updatedAt = 2, metadata = SessionSummaryMetadata(path = "/w/i", name = "alpha archive")),
+        )
+        val rows = Mentions.buildSessionMentionSuggestions(pool, "alpha", inactiveCollapsed = false)
+        assertEquals(1, rows.filterIsInstance<MentionSuggestion.ActionRow>().size)
+        assertTrue(rows.any { it is MentionSuggestion.SessionMention && it.id == "i1" })
+        assertEquals(3, rows.size)
+    }
+
+    @Test
+    fun `the mention pool keeps one agent id apart on two machines`() {
+        // The sidebar's key, used by the @ list too (P6v): a native id written by
+        // one of the machine-local agents names a session in one machine's store,
+        // so the same id on two machines is two sessions to cite, not one row seen
+        // twice — and two on the same machine still collapse.
+        val onA = makeSession(
+            id = "machine-a-row",
+            updatedAt = 100,
+            metadata = SessionSummaryMetadata(
+                path = "/w/a",
+                name = "shared native id",
+                flavor = "codex",
+                agentSessionId = "native-1",
+                machineId = "machine-a",
+                nativeIdDedup = NativeIdDedup.resolve(
+                    SessionMetadata(path = "/w/a", host = "h", flavor = "codex", machineId = "machine-a").copy(codexSessionId = "native-1"),
+                ),
+            ),
+        )
+        val onB = makeSession(
+            id = "machine-b-row",
+            updatedAt = 200,
+            metadata = SessionSummaryMetadata(
+                path = "/w/b",
+                name = "shared native id",
+                flavor = "codex",
+                agentSessionId = "native-1",
+                machineId = "machine-b",
+                nativeIdDedup = NativeIdDedup.resolve(
+                    SessionMetadata(path = "/w/b", host = "h", flavor = "codex", machineId = "machine-b").copy(codexSessionId = "native-1"),
+                ),
+            ),
+        )
+        val newerOnB = onB.copy(id = "machine-b-row-2", updatedAt = 300)
+        assertEquals(
+            listOf("machine-a-row", "machine-b-row-2"),
+            Mentions.matchSessionsForMention(listOf(onA, onB, newerOnB), "shared").map { it.id }.sorted(),
+        )
+    }
+
+    @Test
+    fun `the mention pool keeps a duplicate that still drives a live job`() {
+        // A row whose job outlives the agent is not hidden behind a jobless
+        // duplicate here either: the @ list pools what the sidebar lists.
+        val winner = makeSession(
+            id = "winner",
+            active = true,
+            updatedAt = 300,
+            metadata = SessionSummaryMetadata(
+                path = "/w/a",
+                name = "beets import",
+                flavor = "claude",
+                machineId = "m1",
+                agentSessionId = "claude-1",
+                nativeIdDedup = NativeIdDedup.resolve(
+                    SessionMetadata(path = "/w/a", host = "h", flavor = "claude", machineId = "m1").copy(claudeSessionId = "claude-1"),
+                ),
+            ),
+        )
+        val heartbeat = 1_797_000_000_000L
+        val jobLoser = makeSession(
+            id = "job-loser",
+            updatedAt = 100,
+            metadata = SessionSummaryMetadata(
+                path = "/w/a",
+                name = "beets import",
+                flavor = "claude",
+                machineId = "m1",
+                agentSessionId = "claude-1",
+                nativeIdDedup = NativeIdDedup.resolve(
+                    SessionMetadata(path = "/w/a", host = "h", flavor = "claude", machineId = "m1").copy(claudeSessionId = "claude-1"),
+                ),
+            ),
+        ).copy(
+            attachedJob = AttachedJob(
+                key = "beets",
+                label = "beets import",
+                heartbeatAt = heartbeat,
+                startedAt = heartbeat,
+                updatedAt = heartbeat,
+            ),
+        )
+        val hits = Mentions.matchSessionsForMention(listOf(winner, jobLoser), "beets", nowMs = heartbeat + 1_000L)
+        assertTrue(hits.any { it.id == "winner" })
+        assertTrue(hits.any { it.id == "job-loser" })
+        // …until the meter goes quiet: a leftover is not work in progress.
+        val stale = Mentions.matchSessionsForMention(
+            listOf(winner, jobLoser),
+            "beets",
+            nowMs = heartbeat + AttachedJob.STALE_AFTER_MS + 1,
+        )
+        assertEquals(listOf("winner"), stale.map { it.id })
     }
 
     @Test

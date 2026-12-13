@@ -34,8 +34,8 @@ data class VersionedValue<T>(
  *   an explicit wire `null` clears the target field while absence leaves it
  *   untouched.
  *
- * Note `scratchlistUpdatedAt` is carried but never assigned by
- * `applySessionDetailPatch` — replicating the reference client
+ * Note `activeTurnStartedAt` and `scratchlistUpdatedAt` are carried but never
+ * assigned by `applySessionDetailPatch` — replicating the reference client
  * (see `app.hapi.protocol.patch.SessionPatching`).
  */
 data class SessionPatch(
@@ -57,8 +57,8 @@ data class SessionPatch(
     val collaborationMode: String? = null,
     val copilotAgentMode: String? = null,
     val backgroundTaskCount: Int? = null,
-    /** Running background tasks, sent beside [backgroundTaskCount]; null when absent. */
-    val backgroundTasks: List<BackgroundTask>? = null,
+    /** Hub-derived "open tool work in the tail" (see `SessionSummary.derivedToolWork`). */
+    val derivedToolWork: Boolean? = null,
     /** Bare refetch trigger for `GET /sessions/:id/scratchlist`; carries no data. */
     val scratchlistUpdatedAt: Long? = null,
     /**
@@ -77,7 +77,9 @@ object SessionPatches {
         "metadata", "agentState", "todos", "teamState",
         "model", "modelReasoningEffort", "effort", "serviceTier",
         "permissionMode", "collaborationMode", "copilotAgentMode",
-        "backgroundTaskCount", "backgroundTasks", "scratchlistUpdatedAt", "attachedJob",
+        "backgroundTaskCount", "derivedToolWork", "scratchlistUpdatedAt", "attachedJob",
+        // Web-only status-panel list; accepted so the patch is not refetched.
+        "backgroundTasks",
     )
 
     /**
@@ -148,10 +150,7 @@ object SessionPatches {
                     if (mode == "fleet") "interactive" else mode
                 },
                 backgroundTaskCount = obj["backgroundTaskCount"]?.let { it.intOrNull ?: return null },
-                backgroundTasks = obj["backgroundTasks"]?.let { raw ->
-                    val items = raw as? JsonArray ?: return null
-                    items.map { HapiJson.decodeFromJsonElement(BackgroundTask.serializer(), it) }
-                },
+                derivedToolWork = obj["derivedToolWork"]?.let { it.boolOrNull ?: return null },
                 scratchlistUpdatedAt = obj["scratchlistUpdatedAt"]?.let { it.longOrNull ?: return null },
                 attachedJob = obj["attachedJob"]?.let { wrapper ->
                     versioned(wrapper) { value ->

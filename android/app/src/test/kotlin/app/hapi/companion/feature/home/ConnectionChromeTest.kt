@@ -191,7 +191,7 @@ class ConnectionChromeTest {
     }
 
     @Test
-    fun `offline network route surfaces OfflineBanner ahead of reconnecting and clears on recovery`() = runTest {
+    fun `OPT-27 offline network route surfaces OfflineBanner ahead of reconnecting and clears on recovery`() = runTest {
         val outage = MutableStateFlow<OutageNotice?>(null)
         val route = MutableStateFlow<app.hapi.data.sse.NetworkRoute?>(null)
         val chrome = ConnectionChrome(
@@ -226,6 +226,102 @@ class ConnectionChromeTest {
 
             outage.value = null
             assertNull(awaitItem())
+        }
+    }
+
+    // ------------------------------------------------ the auth-refresh strip --
+    // P6o (web `App.tsx:680-689`): `showAuthRefreshBanner = streamConnected &&
+    // !showReconnectingBanner && !isSyncing && isOnline && Boolean(connectionError)`.
+
+    private fun TestScope.authChrome(
+        outage: MutableStateFlow<OutageNotice?>,
+        connected: MutableStateFlow<Boolean>,
+        authRefresh: MutableStateFlow<ConnectionFailure?>,
+        route: MutableStateFlow<app.hapi.data.sse.NetworkRoute?> = MutableStateFlow(null),
+    ) = ConnectionChrome(
+        globalOutageNotice = outage,
+        scope = backgroundScope,
+        nowMs = { currentTime },
+        networkRoute = route,
+        globalStreamConnected = connected,
+        authRefreshNotice = authRefresh,
+    )
+
+    @Test
+    fun `the auth-refresh strip shows on a live stream and goes away with the failure`() = runTest {
+        val outage = MutableStateFlow<OutageNotice?>(null)
+        val connected = MutableStateFlow(true)
+        val authRefresh = MutableStateFlow<ConnectionFailure?>(null)
+        val chrome = authChrome(outage, connected, authRefresh)
+        chrome.notice.test {
+            assertNull(awaitItem())
+            val failure = ConnectionFailure(DisconnectReason.AuthRefreshFailure, 401)
+            authRefresh.value = failure
+            assertEquals(GlobalConnectionNotice.AuthRefresh(failure), awaitItem())
+            authRefresh.value = null
+            assertNull(awaitItem())
+        }
+    }
+
+    @Test
+    fun `a stream that is down never shows the auth-refresh strip`() = runTest {
+        val outage = MutableStateFlow<OutageNotice?>(null)
+        val connected = MutableStateFlow(false)
+        val authRefresh = MutableStateFlow<ConnectionFailure?>(null)
+        val chrome = authChrome(outage, connected, authRefresh)
+        chrome.notice.test {
+            assertNull(awaitItem())
+            // Web requires `streamConnected`: with the pipe down the reconnecting
+            // banner is the one with something to say.
+            authRefresh.value = ConnectionFailure(DisconnectReason.AuthRefreshFailure, 401)
+            runCurrent()
+            expectNoEvents()
+            // The stream comes back with the sign-in still broken: now it shows.
+            connected.value = true
+            assertEquals(
+                GlobalConnectionNotice.AuthRefresh(ConnectionFailure(DisconnectReason.AuthRefreshFailure, 401)),
+                awaitItem(),
+            )
+            // And the stream dropping again takes it away (the drop is the other
+            // banner's to speak for).
+            connected.value = false
+            assertNull(awaitItem())
+        }
+    }
+
+    @Test
+    fun `offline, syncing and reconnecting all outrank the auth-refresh strip`() = runTest {
+        val outage = MutableStateFlow<OutageNotice?>(null)
+        val connected = MutableStateFlow(true)
+        val route = MutableStateFlow<app.hapi.data.sse.NetworkRoute?>(app.hapi.data.sse.NetworkRoute(networkId = 1L))
+        val failure = ConnectionFailure(DisconnectReason.AuthRefreshFailure, 401)
+        val authRefresh = MutableStateFlow<ConnectionFailure?>(null)
+        val chrome = authChrome(outage, connected, authRefresh, route)
+        chrome.notice.test {
+            assertNull(awaitItem())
+            authRefresh.value = failure
+            assertEquals(GlobalConnectionNotice.AuthRefresh(failure), awaitItem())
+
+            // A full resync in flight wins over it.
+            chrome.onResyncEvent(true)
+            advanceTimeBy(300)
+            runCurrent()
+            assertEquals(GlobalConnectionNotice.Syncing, awaitItem())
+            chrome.onResyncEvent(false)
+            assertEquals(GlobalConnectionNotice.AuthRefresh(failure), awaitItem())
+
+            // A drop the reconnecting banner speaks for wins over it too.
+            val drop = ConnectionFailure(DisconnectReason.TransportError, 502)
+            outage.value = OutageNotice(drop)
+            assertEquals(GlobalConnectionNotice.Reconnecting(drop), awaitItem())
+            outage.value = null
+            assertEquals(GlobalConnectionNotice.AuthRefresh(failure), awaitItem())
+
+            // And true offline outranks everything.
+            route.value = app.hapi.data.sse.NetworkRoute(networkId = null)
+            assertEquals(GlobalConnectionNotice.Offline, awaitItem())
+            route.value = app.hapi.data.sse.NetworkRoute(networkId = 2L)
+            assertEquals(GlobalConnectionNotice.AuthRefresh(failure), awaitItem())
         }
     }
 }

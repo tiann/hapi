@@ -36,7 +36,7 @@ class DataStoreSessionExportFormatStore(
         dataStore.edit { it[KEY] = format.storageValue }
     }
 
-    private companion object {
+    internal companion object {
         val KEY = stringPreferencesKey("session_export_format")
     }
 }

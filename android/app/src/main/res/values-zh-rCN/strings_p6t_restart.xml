@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6t restart controls: one machine's restart button now says which machine it
+  belongs to (web `settings.machines.restartAll.machineButtonFor`), and the
+  run's spoken progress ends in a sentence of its own (web `.live.done`).
+-->
+<resources>
+    <string name="restart_all_machine_button_for">重启本机会话：%1$s</string>
+    <string name="restart_all_progress_done">已结束：%1$d/%2$d</string>
+</resources>

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6r 聊天批次：子代理卡片说自己发起的那些调用（web `renderTaskSummary` 的
+  "(+N more)"、`trace.tsx` 的 "Trace" 行与它的 `callsSuffix` 词），以及详情页在被截断
+  的消息读回全文期间显示的那一行（web `misc.loading`，`loadingFullContent`）。
+-->
+<resources>
+    <!-- web `renderTaskSummary`: "(+{remaining} more)" -->
+    <string name="chat_task_more_tools">（另有 %1$d 个）</string>
+    <!-- misc.loading -->
+    <string name="chat_tool_loading_full_text">加载中…</string>
+    <!-- tool.trace -->
+    <string name="chat_tool_trace">追踪</string>
+    <!-- tool.trace.callsSuffix -->
+    <string name="chat_tool_trace_calls">次调用</string>
+</resources>

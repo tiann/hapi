@@ -1,0 +1,2321 @@
+{
+  "$description": "The web client's icons as SVG path data, for the native clients. Generated from web/src by `bun run gen:icons`; do not edit.",
+  "icons": {
+    "close": {
+      "$source": "components/icons.tsx CloseIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M6 18 18 6M6 6l12 12"
+        }
+      ]
+    },
+    "arrow-left": {
+      "$source": "components/icons.tsx ArrowLeftIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M19 12H5m7-7-7 7 7 7"
+        }
+      ]
+    },
+    "arrow-right": {
+      "$source": "components/icons.tsx ArrowRightIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M5 12h14m-7-7 7 7-7 7"
+        }
+      ]
+    },
+    "minus": {
+      "$source": "components/icons.tsx MinusIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M5 12h14"
+        }
+      ]
+    },
+    "plus": {
+      "$source": "components/icons.tsx PlusIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M12 5v14M5 12h14"
+        }
+      ]
+    },
+    "share": {
+      "$source": "components/icons.tsx ShareIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 1.5,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M9 8.25H7.5a2.25 2.25 0 0 0-2.25 2.25v9a2.25 2.25 0 0 0 2.25 2.25h9a2.25 2.25 0 0 0 2.25-2.25v-9a2.25 2.25 0 0 0-2.25-2.25H15m0-3-3-3m0 0-3 3m3-3v12"
+        }
+      ]
+    },
+    "plus-circle": {
+      "$source": "components/icons.tsx PlusCircleIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 1.5,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M12 9v6m3-3H9m12 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"
+        }
+      ]
+    },
+    "copy": {
+      "$source": "components/icons.tsx CopyIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M11 9h9a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2h-9a2 2 0 0 1 -2 -2v-9a2 2 0 0 1 2 -2z"
+        },
+        {
+          "d": "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"
+        }
+      ]
+    },
+    "check": {
+      "$source": "components/icons.tsx CheckIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M20 6 L9 17 L4 12"
+        }
+      ]
+    },
+    "mark-all-read": {
+      "$source": "components/icons.tsx MarkAllReadIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "m3 5 2 2 4-4"
+        },
+        {
+          "d": "M13 5h8"
+        },
+        {
+          "d": "m3 12 2 2 4-4"
+        },
+        {
+          "d": "M13 12h8"
+        },
+        {
+          "d": "m3 19 2 2 4-4"
+        },
+        {
+          "d": "M13 19h8"
+        }
+      ]
+    },
+    "info": {
+      "$source": "components/icons.tsx InfoIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0z"
+        },
+        {
+          "d": "M12 11v5"
+        },
+        {
+          "d": "M12 8h.01"
+        }
+      ]
+    },
+    "archive": {
+      "$source": "components/icons.tsx ArchiveIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M3 3h18a1 1 0 0 1 1 1v3a1 1 0 0 1 -1 1h-18a1 1 0 0 1 -1 -1v-3a1 1 0 0 1 1 -1z"
+        },
+        {
+          "d": "M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"
+        },
+        {
+          "d": "M10 12h4"
+        }
+      ]
+    },
+    "pin-off": {
+      "$source": "components/icons.tsx PinOffIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M12 17v5"
+        },
+        {
+          "d": "M15 9.34V4h2V2H7.66"
+        },
+        {
+          "d": "M9 9v4l-2 2h8"
+        },
+        {
+          "d": "M5 17h12"
+        },
+        {
+          "d": "m2 2 20 20"
+        }
+      ]
+    },
+    "fork": {
+      "$source": "components/icons.tsx ForkIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M4.5 4a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0z"
+        },
+        {
+          "d": "M16.5 4a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0z"
+        },
+        {
+          "d": "M16.5 20a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0z"
+        },
+        {
+          "d": "M6 5.5v4.75A5.75 5.75 0 0 0 11.75 16H16.5"
+        },
+        {
+          "d": "M12 16a5.75 5.75 0 0 0 5.75-5.75V5.5"
+        }
+      ]
+    },
+    "rewind": {
+      "$source": "components/icons.tsx RewindIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M3 12a9 9 0 1 0 3-6.7"
+        },
+        {
+          "d": "M3 4 L3 10 L9 10"
+        }
+      ]
+    },
+    "refresh": {
+      "$source": "components/icons.tsx RefreshIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M21 12a9 9 0 1 1-3-6.7"
+        },
+        {
+          "d": "M21 3 L21 9 L15 9"
+        }
+      ]
+    },
+    "schedule": {
+      "$source": "components/icons.tsx ScheduleIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0z"
+        },
+        {
+          "d": "M12 7 L12 12 L15.5 14"
+        }
+      ]
+    },
+    "stopped-badge": {
+      "$source": "components/icons.tsx StoppedBadgeIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 3.6,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M7.2 6.2a8.6 8.6 0 1 0 9.6 0"
+        },
+        {
+          "d": "M12 2v8.4"
+        }
+      ]
+    },
+    "hand": {
+      "$source": "components/icons.tsx HandIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2"
+        },
+        {
+          "d": "M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2"
+        },
+        {
+          "d": "M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8"
+        },
+        {
+          "d": "M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"
+        }
+      ]
+    },
+    "message": {
+      "$source": "components/icons.tsx MessageIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M7.9 20A9 9 0 1 0 4 16.1L2 22Z"
+        }
+      ]
+    },
+    "loader": {
+      "$source": "components/icons.tsx LoaderIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M12 2L12 6"
+        },
+        {
+          "d": "M12 18L12 22"
+        },
+        {
+          "d": "M4.93 4.93L7.76 7.76"
+        },
+        {
+          "d": "M16.24 16.24L19.07 19.07"
+        },
+        {
+          "d": "M2 12L6 12"
+        },
+        {
+          "d": "M18 12L22 12"
+        },
+        {
+          "d": "M4.93 19.07L7.76 16.24"
+        },
+        {
+          "d": "M16.24 7.76L19.07 4.93"
+        }
+      ]
+    },
+    "wrap": {
+      "$source": "components/icons.tsx WrapIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M3 6h18"
+        },
+        {
+          "d": "M3 12h13a3 3 0 0 1 0 6h-4"
+        },
+        {
+          "d": "M15 15 L12 18 L15 21"
+        },
+        {
+          "d": "M3 18h4"
+        }
+      ]
+    },
+    "search": {
+      "$source": "components/SessionList.tsx SearchIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M3 11a8 8 0 1 0 16 0a8 8 0 1 0 -16 0z"
+        },
+        {
+          "d": "m21 21-4.35-4.35"
+        }
+      ]
+    },
+    "sort-filter": {
+      "$source": "components/SessionListViewMenu.tsx SortFilterIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M3 6h13"
+        },
+        {
+          "d": "M3 12h9"
+        },
+        {
+          "d": "M3 18h5"
+        },
+        {
+          "d": "m17 15 3 3 3-3"
+        },
+        {
+          "d": "M20 18V6"
+        }
+      ]
+    },
+    "group-more": {
+      "$source": "components/SessionList.tsx MoreHorizontalIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M3.5 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0z",
+          "fill": true,
+          "stroke": false
+        },
+        {
+          "d": "M10.5 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0z",
+          "fill": true,
+          "stroke": false
+        },
+        {
+          "d": "M17.5 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0z",
+          "fill": true,
+          "stroke": false
+        }
+      ]
+    },
+    "more-horizontal": {
+      "$source": "components/SessionList.tsx MoreHorizontalIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M3.5 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0z",
+          "fill": true,
+          "stroke": false
+        },
+        {
+          "d": "M10.5 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0z",
+          "fill": true,
+          "stroke": false
+        },
+        {
+          "d": "M17.5 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0z",
+          "fill": true,
+          "stroke": false
+        }
+      ]
+    },
+    "chevron-down": {
+      "$source": "components/SessionList.tsx ChevronDownIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "m6 9 6 6 6-6"
+        }
+      ]
+    },
+    "date-chevron": {
+      "$source": "components/SessionDateFilter.tsx SessionDateFilterMenuRow",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 1.5,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "m9 6 6 6-6 6"
+        }
+      ]
+    },
+    "chevron": {
+      "$source": "components/SessionList.tsx ChevronIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M9 18 L15 12 L9 6"
+        }
+      ]
+    },
+    "x": {
+      "$source": "components/SessionList.tsx XIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M18 6 6 18"
+        },
+        {
+          "d": "m6 6 12 12"
+        }
+      ]
+    },
+    "pinned-section": {
+      "$source": "components/SessionList.tsx PinnedSectionIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": true,
+      "strokeWidth": null,
+      "strokeLinecap": "butt",
+      "strokeLinejoin": "miter",
+      "shapes": [
+        {
+          "d": "M12 17v5",
+          "fill": false,
+          "stroke": true,
+          "strokeWidth": 2,
+          "strokeLinecap": "round"
+        },
+        {
+          "d": "M5 17h14",
+          "fill": false,
+          "stroke": true,
+          "strokeWidth": 2,
+          "strokeLinecap": "round"
+        },
+        {
+          "d": "M7 4V2h10v2l-2 5v4l2 2H7l2-2V9Z"
+        }
+      ]
+    },
+    "scope-metadata": {
+      "$source": "components/SessionList.tsx ScopeMetadataIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2z"
+        },
+        {
+          "d": "M6.7 10a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0 -3.6 0z"
+        },
+        {
+          "d": "M5.5 16.6c.5-1.3 1.6-2 3-2s2.5.7 3 2"
+        },
+        {
+          "d": "M14.5 9.5h4M14.5 13.5h4"
+        }
+      ]
+    },
+    "scope-content": {
+      "$source": "components/SessionList.tsx ScopeContentIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M21 15a2 2 0 0 1-2 2H8l-4 4V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2Z"
+        },
+        {
+          "d": "M8 8.5h9M8 12.5h6"
+        }
+      ]
+    },
+    "bulb": {
+      "$source": "components/SessionRowSummary.tsx BulbIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M9 18h6"
+        },
+        {
+          "d": "M10 22h4"
+        },
+        {
+          "d": "M12 2a7 7 0 0 0-4 12c.6.6 1 1.2 1 2h6c0-.8.4-1.4 1-2a7 7 0 0 0-4-12Z"
+        }
+      ]
+    },
+    "preview-arrow-up": {
+      "$source": "components/SessionList.tsx SessionPreviewArrowIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M12 19V5m-6 6 6-6 6 6"
+        }
+      ]
+    },
+    "preview-arrow-down": {
+      "$source": "components/SessionList.tsx SessionPreviewArrowIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M12 5v14m6-6-6 6-6-6"
+        }
+      ]
+    },
+    "session-back": {
+      "$source": "components/SessionHeader.tsx SessionHeader",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M15 18 L9 12 L15 6"
+        }
+      ]
+    },
+    "files": {
+      "$source": "components/SessionHeader.tsx FilesIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M14 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"
+        },
+        {
+          "d": "M14 2v6h6"
+        }
+      ]
+    },
+    "concise-view": {
+      "$source": "components/SessionHeader.tsx ConciseViewIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"
+        },
+        {
+          "d": "M8 9h8"
+        },
+        {
+          "d": "M8 13h5"
+        }
+      ]
+    },
+    "outline": {
+      "$source": "components/SessionHeader.tsx OutlineIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M8 6h13"
+        },
+        {
+          "d": "M8 12h13"
+        },
+        {
+          "d": "M8 18h13"
+        },
+        {
+          "d": "M3 6h.01"
+        },
+        {
+          "d": "M3 12h.01"
+        },
+        {
+          "d": "M3 18h.01"
+        }
+      ]
+    },
+    "terminal": {
+      "$source": "components/SessionHeader.tsx TerminalIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M4 17 L10 11 L4 5"
+        },
+        {
+          "d": "M12 19L20 19"
+        }
+      ]
+    },
+    "more-vertical": {
+      "$source": "components/SessionHeader.tsx MoreVerticalIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": true,
+      "strokeWidth": null,
+      "strokeLinecap": "butt",
+      "strokeLinejoin": "miter",
+      "shapes": [
+        {
+          "d": "M10 5a2 2 0 1 0 4 0a2 2 0 1 0 -4 0z"
+        },
+        {
+          "d": "M10 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0z"
+        },
+        {
+          "d": "M10 19a2 2 0 1 0 4 0a2 2 0 1 0 -4 0z"
+        }
+      ]
+    },
+    "attachment": {
+      "$source": "components/AssistantChat/ComposerButtons.tsx AttachmentIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M21.44 11.05l-8.49 8.49a5.5 5.5 0 0 1-7.78-7.78l8.49-8.49a3.5 3.5 0 0 1 4.95 4.95l-8.49 8.49a1.5 1.5 0 0 1-2.12-2.12l7.78-7.78"
+        }
+      ]
+    },
+    "settings": {
+      "$source": "components/AssistantChat/ComposerButtons.tsx SettingsIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z"
+        },
+        {
+          "d": "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"
+        }
+      ]
+    },
+    "composer-collapse": {
+      "$source": "components/AssistantChat/ComposerButtons.tsx ComposerExpandIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M8 3v5H3"
+        },
+        {
+          "d": "m3 3 5 5"
+        },
+        {
+          "d": "M16 3v5h5"
+        },
+        {
+          "d": "m21 3-5 5"
+        },
+        {
+          "d": "M8 21v-5H3"
+        },
+        {
+          "d": "m3 21 5-5"
+        },
+        {
+          "d": "M16 21v-5h5"
+        },
+        {
+          "d": "m21 21-5-5"
+        }
+      ]
+    },
+    "composer-expand": {
+      "$source": "components/AssistantChat/ComposerButtons.tsx ComposerExpandIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M8 3H3v5"
+        },
+        {
+          "d": "m3 3 5 5"
+        },
+        {
+          "d": "M16 3h5v5"
+        },
+        {
+          "d": "m21 3-5 5"
+        },
+        {
+          "d": "M8 21H3v-5"
+        },
+        {
+          "d": "m3 21 5-5"
+        },
+        {
+          "d": "M16 21h5v-5"
+        },
+        {
+          "d": "m21 21-5-5"
+        }
+      ]
+    },
+    "abort-spinner": {
+      "$source": "components/AssistantChat/ComposerButtons.tsx AbortIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "butt",
+      "strokeLinejoin": "miter",
+      "shapes": [
+        {
+          "d": "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0z",
+          "strokeOpacity": 0.25
+        },
+        {
+          "d": "M12 2a10 10 0 0 1 10 10",
+          "strokeOpacity": 0.75
+        }
+      ]
+    },
+    "spinner": {
+      "$source": "components/Spinner.tsx Spinner",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": null,
+      "strokeLinecap": "butt",
+      "strokeLinejoin": "miter",
+      "shapes": [
+        {
+          "d": "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0z",
+          "stroke": true,
+          "strokeWidth": 2.5,
+          "opacity": 0.25
+        },
+        {
+          "d": "M21 12a9 9 0 0 0-9-9",
+          "stroke": true,
+          "strokeWidth": 2.5,
+          "strokeLinecap": "round",
+          "opacity": 0.75
+        }
+      ]
+    },
+    "question-check": {
+      "$source": "components/ToolCard/askUserQuestionOptionCard.tsx AskUserQuestionSelectionControl",
+      "viewBox": [
+        0,
+        0,
+        16,
+        16
+      ],
+      "fill": false,
+      "strokeWidth": null,
+      "strokeLinecap": "butt",
+      "strokeLinejoin": "miter",
+      "shapes": [
+        {
+          "d": "M3.5 8.2l2.8 2.8 6.2-6",
+          "stroke": true,
+          "strokeWidth": 2,
+          "strokeLinecap": "round",
+          "strokeLinejoin": "round"
+        }
+      ]
+    },
+    "abort": {
+      "$source": "components/AssistantChat/ComposerButtons.tsx AbortIcon",
+      "viewBox": [
+        0,
+        0,
+        16,
+        16
+      ],
+      "fill": true,
+      "strokeWidth": null,
+      "strokeLinecap": "butt",
+      "strokeLinejoin": "miter",
+      "shapes": [
+        {
+          "d": "M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0ZM1.5 8a6.5 6.5 0 1 0 13 0 6.5 6.5 0 0 0-13 0Zm4-2.5a.5.5 0 0 1 .5-.5h4a.5.5 0 0 1 .5.5v4a.5.5 0 0 1-.5.5h-4a.5.5 0 0 1-.5-.5v-4Z"
+        }
+      ]
+    },
+    "send": {
+      "$source": "components/AssistantChat/ComposerButtons.tsx SendIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2.5,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M12 19L12 5"
+        },
+        {
+          "d": "M5 12 L12 5 L19 12"
+        }
+      ]
+    },
+    "stop": {
+      "$source": "components/AssistantChat/ComposerButtons.tsx StopIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": true,
+      "strokeWidth": null,
+      "strokeLinecap": "butt",
+      "strokeLinejoin": "miter",
+      "shapes": [
+        {
+          "d": "M8 6h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2v-8a2 2 0 0 1 2 -2z"
+        }
+      ]
+    },
+    "scratchlist-toggle": {
+      "$source": "components/AssistantChat/ComposerButtons.tsx ScratchlistToggleIcon",
+      "viewBox": [
+        0,
+        0,
+        16,
+        16
+      ],
+      "fill": false,
+      "strokeWidth": 1.5,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M3.5 2.5h6L12.5 5.5v8a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z"
+        },
+        {
+          "d": "M9.5 2.5v3h3M5 8.5h6M5 11h4"
+        }
+      ]
+    },
+    "voice-assistant": {
+      "$source": "components/AssistantChat/ComposerButtons.tsx VoiceAssistantIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M12 6v12"
+        },
+        {
+          "d": "M8 9v6"
+        },
+        {
+          "d": "M16 9v6"
+        },
+        {
+          "d": "M4 11v2"
+        },
+        {
+          "d": "M20 11v2"
+        }
+      ]
+    },
+    "composer-chevron": {
+      "$source": "components/AssistantChat/ComposerButtons.tsx ChevronIcon",
+      "viewBox": [
+        0,
+        0,
+        10,
+        10
+      ],
+      "fill": false,
+      "strokeWidth": 1.5,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "miter",
+      "shapes": [
+        {
+          "d": "M2.5 3.75L5 6.25L7.5 3.75"
+        }
+      ]
+    },
+    "paperclip": {
+      "$source": "components/AssistantChat/AttachmentPicker.tsx PaperclipIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M21.44 11.05l-8.49 8.49a5.5 5.5 0 0 1-7.78-7.78l8.49-8.49a3.5 3.5 0 0 1 4.95 4.95l-8.49 8.49a1.5 1.5 0 0 1-2.12-2.12l7.78-7.78"
+        }
+      ]
+    },
+    "photo": {
+      "$source": "components/AssistantChat/AttachmentPicker.tsx PhotoIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 1.8,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M6 4h12a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-10a3 3 0 0 1 3 -3z"
+        },
+        {
+          "d": "M7 9.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0z"
+        },
+        {
+          "d": "m3 16 4.5-4.5a2 2 0 0 1 2.8 0l2.2 2.2 1.2-1.2a2 2 0 0 1 2.8 0L21 15.9"
+        }
+      ]
+    },
+    "camera": {
+      "$source": "components/AssistantChat/AttachmentPicker.tsx CameraIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 1.8,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M4 8.5A2.5 2.5 0 0 1 6.5 6H8l1.2-2h5.6L16 6h1.5A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5Z"
+        },
+        {
+          "d": "M8.75 12.5a3.25 3.25 0 1 0 6.5 0a3.25 3.25 0 1 0 -6.5 0z"
+        }
+      ]
+    },
+    "file": {
+      "$source": "components/AssistantChat/AttachmentPicker.tsx FileIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 1.8,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M6 3h8l4 4v14H6z"
+        },
+        {
+          "d": "M14 3v5h5M9 13h6M9 17h6"
+        }
+      ]
+    },
+    "folder": {
+      "$source": "components/NewSession/DirectorySection.tsx FolderIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"
+        }
+      ]
+    },
+    "attachment-remove": {
+      "$source": "components/AssistantChat/AttachmentItem.tsx RemoveIcon",
+      "viewBox": [
+        0,
+        0,
+        12,
+        12
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M3 3L9 9"
+        },
+        {
+          "d": "M9 3L3 9"
+        }
+      ]
+    },
+    "attachment-error": {
+      "$source": "components/AssistantChat/AttachmentItem.tsx ErrorIcon",
+      "viewBox": [
+        0,
+        0,
+        16,
+        16
+      ],
+      "fill": false,
+      "strokeWidth": null,
+      "strokeLinecap": "butt",
+      "strokeLinejoin": "miter",
+      "shapes": [
+        {
+          "d": "M2 8a6 6 0 1 0 12 0a6 6 0 1 0 -12 0z",
+          "stroke": true,
+          "strokeWidth": 1.5
+        },
+        {
+          "d": "M8 5v4",
+          "stroke": true,
+          "strokeWidth": 1.5,
+          "strokeLinecap": "round"
+        },
+        {
+          "d": "M7.25 11a0.75 0.75 0 1 0 1.5 0a0.75 0.75 0 1 0 -1.5 0z",
+          "fill": true
+        }
+      ]
+    },
+    "attachment-drag": {
+      "$source": "components/AssistantChat/AttachmentItem.tsx DragHandleIcon",
+      "viewBox": [
+        0,
+        0,
+        14,
+        14
+      ],
+      "fill": true,
+      "strokeWidth": null,
+      "strokeLinecap": "butt",
+      "strokeLinejoin": "miter",
+      "shapes": [
+        {
+          "d": "M3 3a1 1 0 1 0 2 0a1 1 0 1 0 -2 0z"
+        },
+        {
+          "d": "M9 3a1 1 0 1 0 2 0a1 1 0 1 0 -2 0z"
+        },
+        {
+          "d": "M3 7a1 1 0 1 0 2 0a1 1 0 1 0 -2 0z"
+        },
+        {
+          "d": "M9 7a1 1 0 1 0 2 0a1 1 0 1 0 -2 0z"
+        },
+        {
+          "d": "M3 11a1 1 0 1 0 2 0a1 1 0 1 0 -2 0z"
+        },
+        {
+          "d": "M9 11a1 1 0 1 0 2 0a1 1 0 1 0 -2 0z"
+        }
+      ]
+    },
+    "share-turn": {
+      "$source": "components/AssistantChat/messages/ShareTurnButton.tsx ShareIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M15 5a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z"
+        },
+        {
+          "d": "M3 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z"
+        },
+        {
+          "d": "M15 19a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z"
+        },
+        {
+          "d": "M8.6 10.7 15.4 6.3"
+        },
+        {
+          "d": "M8.6 13.3 15.4 17.7"
+        }
+      ]
+    },
+    "pin": {
+      "$source": "components/SessionActionMenu.tsx PinIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M12 17v5"
+        },
+        {
+          "d": "M5 17h14"
+        },
+        {
+          "d": "M7 4V2h10v2l-2 5v4l2 2H7l2-2V9Z"
+        }
+      ]
+    },
+    "pin-filled": {
+      "$source": "components/SessionActionMenu.tsx PinIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": true,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M12 17v5"
+        },
+        {
+          "d": "M5 17h14"
+        },
+        {
+          "d": "M7 4V2h10v2l-2 5v4l2 2H7l2-2V9Z"
+        }
+      ]
+    },
+    "trash": {
+      "$source": "components/SessionActionMenu.tsx TrashIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M3 6h18"
+        },
+        {
+          "d": "M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"
+        },
+        {
+          "d": "M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"
+        },
+        {
+          "d": "M10 11L10 17"
+        },
+        {
+          "d": "M14 11L14 17"
+        }
+      ]
+    },
+    "edit": {
+      "$source": "components/SessionActionMenu.tsx EditIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"
+        },
+        {
+          "d": "m15 5 4 4"
+        }
+      ]
+    },
+    "unread": {
+      "$source": "components/SessionActionMenu.tsx UnreadIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": null,
+      "strokeLinecap": "butt",
+      "strokeLinejoin": "miter",
+      "shapes": [
+        {
+          "d": "M8 12a4 4 0 1 0 8 0a4 4 0 1 0 -8 0z",
+          "fill": true
+        }
+      ]
+    },
+    "download": {
+      "$source": "components/SessionActionMenu.tsx DownloadIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"
+        },
+        {
+          "d": "M7 10 L12 15 L17 10"
+        },
+        {
+          "d": "M12 15L12 3"
+        }
+      ]
+    },
+    "reopen": {
+      "$source": "components/SessionActionMenu.tsx ReopenIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"
+        },
+        {
+          "d": "M3 3v5h5"
+        }
+      ]
+    },
+    "sync": {
+      "$source": "components/SessionActionMenu.tsx SyncIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M3 12a9 9 0 0 1 15-6.7L21 8"
+        },
+        {
+          "d": "M21 3v5h-5"
+        },
+        {
+          "d": "M21 12a9 9 0 0 1-15 6.7L3 16"
+        },
+        {
+          "d": "M3 21v-5h5"
+        }
+      ]
+    },
+    "translate": {
+      "$source": "components/SessionActionMenu.tsx TranslateIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "m5 8 6 6"
+        },
+        {
+          "d": "m4 14 6-6 2-3"
+        },
+        {
+          "d": "M2 5h12"
+        },
+        {
+          "d": "M7 2h1"
+        },
+        {
+          "d": "m22 22-5-10-5 10"
+        },
+        {
+          "d": "M14 18h6"
+        }
+      ]
+    },
+    "queue-clock": {
+      "$source": "components/AssistantChat/QueuedMessagesBar.tsx ClockIcon",
+      "viewBox": [
+        0,
+        0,
+        16,
+        16
+      ],
+      "fill": false,
+      "strokeWidth": null,
+      "strokeLinecap": "butt",
+      "strokeLinejoin": "miter",
+      "shapes": [
+        {
+          "d": "M2 8a6 6 0 1 0 12 0a6 6 0 1 0 -12 0z",
+          "stroke": true,
+          "strokeWidth": 1.5
+        },
+        {
+          "d": "M8 5v3.5l2.5 1.5",
+          "stroke": true,
+          "strokeWidth": 1.5,
+          "strokeLinecap": "round",
+          "strokeLinejoin": "round"
+        }
+      ]
+    },
+    "queue-steer": {
+      "$source": "components/AssistantChat/QueuedMessagesBar.tsx SteerIcon",
+      "viewBox": [
+        0,
+        0,
+        16,
+        16
+      ],
+      "fill": false,
+      "strokeWidth": null,
+      "strokeLinecap": "butt",
+      "strokeLinejoin": "miter",
+      "shapes": [
+        {
+          "d": "M9.5 1 3 9h3.8L6 15l6.5-8H8.7L9.5 1Z",
+          "stroke": true,
+          "strokeWidth": 1.2,
+          "strokeLinejoin": "round"
+        }
+      ]
+    },
+    "queue-edit": {
+      "$source": "components/AssistantChat/ScratchlistPanel.tsx PencilIcon",
+      "viewBox": [
+        0,
+        0,
+        16,
+        16
+      ],
+      "fill": false,
+      "strokeWidth": null,
+      "strokeLinecap": "butt",
+      "strokeLinejoin": "miter",
+      "shapes": [
+        {
+          "d": "M11.5 2.5a1.414 1.414 0 0 1 2 2L5 13H3v-2L11.5 2.5Z",
+          "stroke": true,
+          "strokeWidth": 1.4,
+          "strokeLinecap": "round",
+          "strokeLinejoin": "round"
+        }
+      ]
+    },
+    "tool-terminal": {
+      "$source": "components/ToolCard/icons.tsx TerminalIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 1.8,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2z"
+        },
+        {
+          "d": "M7 9l3 3-3 3"
+        },
+        {
+          "d": "M11 15h6"
+        }
+      ]
+    },
+    "tool-search": {
+      "$source": "components/ToolCard/icons.tsx SearchIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 1.8,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M5 11a6 6 0 1 0 12 0a6 6 0 1 0 -12 0z"
+        },
+        {
+          "d": "M20 20l-3.5-3.5"
+        }
+      ]
+    },
+    "tool-eye": {
+      "$source": "components/ToolCard/icons.tsx EyeIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 1.8,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M2.5 12s3.5-7 9.5-7 9.5 7 9.5 7-3.5 7-9.5 7-9.5-7-9.5-7z"
+        },
+        {
+          "d": "M9.5 12a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0z"
+        }
+      ]
+    },
+    "tool-file-diff": {
+      "$source": "components/ToolCard/icons.tsx FileDiffIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 1.8,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M14 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7z"
+        },
+        {
+          "d": "M14 2v5h5"
+        },
+        {
+          "d": "M9 12h2"
+        },
+        {
+          "d": "M9 16h6"
+        },
+        {
+          "d": "M13 12h2"
+        }
+      ]
+    },
+    "tool-globe": {
+      "$source": "components/ToolCard/icons.tsx GlobeIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 1.8,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0z"
+        },
+        {
+          "d": "M3 12h18"
+        },
+        {
+          "d": "M12 3a12 12 0 0 1 0 18"
+        },
+        {
+          "d": "M12 3a12 12 0 0 0 0 18"
+        }
+      ]
+    },
+    "tool-clipboard": {
+      "$source": "components/ToolCard/icons.tsx ClipboardIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 1.8,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M9 3h6a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-6a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1z"
+        },
+        {
+          "d": "M9 7H7a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-2"
+        }
+      ]
+    },
+    "tool-bulb": {
+      "$source": "components/ToolCard/icons.tsx BulbIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 1.8,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M9 18h6"
+        },
+        {
+          "d": "M10 22h4"
+        },
+        {
+          "d": "M8 10a4 4 0 1 1 8 0c0 1.6-.8 2.4-1.7 3.4-.6.7-1.3 1.4-1.3 2.6h-2c0-1.2-.7-1.9-1.3-2.6C8.8 12.4 8 11.6 8 10z"
+        }
+      ]
+    },
+    "tool-puzzle": {
+      "$source": "components/ToolCard/icons.tsx PuzzleIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 1.8,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M9 3a2 2 0 0 1 2 2v1h2V5a2 2 0 1 1 4 0v3h-3v2h1a2 2 0 1 1 0 4h-1v2h3v3H6a2 2 0 0 1-2-2v-3h3v-2H6a2 2 0 1 1 0-4h1V8H4V5a2 2 0 0 1 2-2h3z"
+        }
+      ]
+    },
+    "tool-rocket": {
+      "$source": "components/ToolCard/icons.tsx RocketIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 1.8,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M12 2c4 1 6 4 7 8-2 1-4 2-7 2s-5-1-7-2c1-4 3-7 7-8z"
+        },
+        {
+          "d": "M9 14l-2 6 5-3"
+        },
+        {
+          "d": "M15 14l2 6-5-3"
+        },
+        {
+          "d": "M10.8 8.5a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0 -2.4 0z"
+        }
+      ]
+    },
+    "tool-sparkles": {
+      "$source": "components/ToolCard/icons.tsx SparklesIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 1.8,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M12 3l1.1 3.2L16 7.3l-2.9 1.1L12 11.6l-1.1-3.2L8 7.3l2.9-1.1L12 3z"
+        },
+        {
+          "d": "M18.5 11.5l.6 1.8 1.8.6-1.8.6-.6 1.8-.6-1.8-1.8-.6 1.8-.6.6-1.8z"
+        },
+        {
+          "d": "M6 13l.9 2.6 2.6.9-2.6.9L6 20l-.9-2.6-2.6-.9 2.6-.9L6 13z"
+        }
+      ]
+    },
+    "tool-wrench": {
+      "$source": "components/ToolCard/icons.tsx WrenchIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 1.8,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M21 7a5 5 0 0 1-7 4L7 18a2 2 0 0 1-3-3l7-7a5 5 0 0 1 6-6l-3 3 4 4 3-3z"
+        }
+      ]
+    },
+    "tool-question": {
+      "$source": "components/ToolCard/icons.tsx QuestionIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 1.8,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0z"
+        },
+        {
+          "d": "M9.5 9a2.5 2.5 0 1 1 4.1 1.9c-.9.7-1.6 1.3-1.6 2.6"
+        },
+        {
+          "d": "M12 17h.01"
+        }
+      ]
+    },
+    "tool-users": {
+      "$source": "components/ToolCard/icons.tsx UsersIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 1.8,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"
+        },
+        {
+          "d": "M5 7a4 4 0 1 0 8 0a4 4 0 1 0 -8 0z"
+        },
+        {
+          "d": "M22 21v-2a4 4 0 0 0-3-3.87"
+        },
+        {
+          "d": "M16 3.13a4 4 0 0 1 0 7.75"
+        }
+      ]
+    },
+    "tool-message-square": {
+      "$source": "components/ToolCard/icons.tsx MessageSquareIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 1.8,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"
+        }
+      ]
+    },
+    "tool-alert-triangle": {
+      "$source": "components/ToolCard/icons.tsx AlertTriangleIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 1.8,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"
+        },
+        {
+          "d": "M12 9v4"
+        },
+        {
+          "d": "M12 17h.01"
+        }
+      ]
+    },
+    "tool-status-done": {
+      "$source": "components/ToolCard/ToolCard.tsx ToolStatusIcon",
+      "viewBox": [
+        0,
+        0,
+        16,
+        16
+      ],
+      "fill": false,
+      "strokeWidth": null,
+      "strokeLinecap": "butt",
+      "strokeLinejoin": "miter",
+      "shapes": [
+        {
+          "d": "M2 8a6 6 0 1 0 12 0a6 6 0 1 0 -12 0z",
+          "stroke": true,
+          "strokeWidth": 1.5
+        },
+        {
+          "d": "M5.2 8.3l1.8 1.8 3.8-4",
+          "stroke": true,
+          "strokeWidth": 1.5,
+          "strokeLinecap": "round",
+          "strokeLinejoin": "round"
+        }
+      ]
+    },
+    "tool-status-error": {
+      "$source": "components/ToolCard/ToolCard.tsx ToolStatusIcon",
+      "viewBox": [
+        0,
+        0,
+        16,
+        16
+      ],
+      "fill": false,
+      "strokeWidth": null,
+      "strokeLinecap": "butt",
+      "strokeLinejoin": "miter",
+      "shapes": [
+        {
+          "d": "M2 8a6 6 0 1 0 12 0a6 6 0 1 0 -12 0z",
+          "stroke": true,
+          "strokeWidth": 1.5
+        },
+        {
+          "d": "M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8",
+          "stroke": true,
+          "strokeWidth": 1.5,
+          "strokeLinecap": "round"
+        }
+      ]
+    },
+    "tool-status-pending": {
+      "$source": "components/ToolCard/ToolCard.tsx ToolStatusIcon",
+      "viewBox": [
+        0,
+        0,
+        16,
+        16
+      ],
+      "fill": false,
+      "strokeWidth": null,
+      "strokeLinecap": "butt",
+      "strokeLinejoin": "miter",
+      "shapes": [
+        {
+          "d": "M6 7h4a1.5 1.5 0 0 1 1.5 1.5v3a1.5 1.5 0 0 1 -1.5 1.5h-4a1.5 1.5 0 0 1 -1.5 -1.5v-3a1.5 1.5 0 0 1 1.5 -1.5z",
+          "stroke": true,
+          "strokeWidth": 1.5
+        },
+        {
+          "d": "M6 7V5.8a2 2 0 0 1 4 0V7",
+          "stroke": true,
+          "strokeWidth": 1.5,
+          "strokeLinecap": "round"
+        }
+      ]
+    },
+    "tool-status-running": {
+      "$source": "components/ToolCard/ToolCard.tsx ToolStatusIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": null,
+      "strokeLinecap": "butt",
+      "strokeLinejoin": "miter",
+      "shapes": [
+        {
+          "d": "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0z",
+          "stroke": true,
+          "strokeWidth": 2.5,
+          "opacity": 0.25
+        },
+        {
+          "d": "M21 12a9 9 0 0 0-9-9",
+          "stroke": true,
+          "strokeWidth": 2.5,
+          "strokeLinecap": "round",
+          "opacity": 0.75
+        }
+      ]
+    },
+    "tool-details": {
+      "$source": "components/ToolCard/ToolCard.tsx DetailsIcon",
+      "viewBox": [
+        0,
+        0,
+        16,
+        16
+      ],
+      "fill": false,
+      "strokeWidth": null,
+      "strokeLinecap": "butt",
+      "strokeLinejoin": "miter",
+      "shapes": [
+        {
+          "d": "M6 3l5 5-5 5",
+          "stroke": true,
+          "strokeWidth": 1.5,
+          "strokeLinecap": "round",
+          "strokeLinejoin": "round"
+        }
+      ]
+    },
+    "cli-output": {
+      "$source": "components/CliOutputBlock.tsx CliIcon",
+      "viewBox": [
+        0,
+        0,
+        16,
+        16
+      ],
+      "fill": false,
+      "strokeWidth": null,
+      "strokeLinecap": "butt",
+      "strokeLinejoin": "miter",
+      "shapes": [
+        {
+          "d": "M3 4.5l3 3-3 3",
+          "stroke": true,
+          "strokeWidth": 1.5,
+          "strokeLinecap": "round",
+          "strokeLinejoin": "round"
+        },
+        {
+          "d": "M8.5 10.5h4",
+          "stroke": true,
+          "strokeWidth": 1.5,
+          "strokeLinecap": "round"
+        }
+      ]
+    },
+    "reasoning-chevron": {
+      "$source": "components/assistant-ui/reasoning.tsx ChevronIcon",
+      "viewBox": [
+        0,
+        0,
+        24,
+        24
+      ],
+      "fill": false,
+      "strokeWidth": 2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "shapes": [
+        {
+          "d": "M9 18 L15 12 L9 6"
+        }
+      ]
+    }
+  }
+}

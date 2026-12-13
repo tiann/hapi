@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_config_collaboration_mode">Режим совместной работы</string>
+    <string name="chat_config_copilot_agent_mode">Режим агента</string>
+    <string name="chat_status_more_questions">Ещё вопросов: %1$d</string>
+    <string name="chat_context_cache">Кэш: %1$s</string>
+    <string name="chat_context_used">Использовано: %1$s (%2$d%%)</string>
+    <string name="chat_context_used_tokens">Использовано: %1$s</string>
+    <string name="chat_context_remaining">Осталось: %1$s (%2$d%%)</string>
+</resources>

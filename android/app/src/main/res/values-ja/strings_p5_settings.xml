@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P5 settings parity batch (General notifications, the chat tool-card
+  preview and custom surface color, the Voice credentials panel): the web's
+  own sentences (web/src/lib/locales/<locale>.ts) under the web's key in the
+  comment, and the app's own where Android differs (the web's lines name
+  browsers and Home Screen apps). A file of its own so the four tables stay
+  in step here without touching strings.xml (RussianLocaleResourcesTest
+  compares that one).
+-->
+<resources>
+    <!-- settings.notifications.title -->
+    <string name="settings_section_notifications">通知</string>
+    <!-- settings.notifications.push -->
+    <string name="settings_notifications_push">このデバイスでのプッシュ通知</string>
+    <!-- settings.notifications.description（Web のホーム画面の一文は省略：Android に PWA のインストールは不要） -->
+    <string name="settings_notifications_description">エージェントが入力を必要としたとき、またはターンを完了したときに通知します。</string>
+    <!-- app：Web の unsupported はブラウザと HTTPS の話；ここではビルドのプッシュ設定 -->
+    <string name="settings_notifications_unsupported">このビルドではプッシュ通知を利用できません（プッシュ設定がありません）。</string>
+    <!-- settings.notifications.denied、デバイスのみ（ブラウザはない） -->
+    <string name="settings_notifications_denied">通知がブロックされています。デバイスの設定で許可してください。</string>
+    <!-- settings.notifications.failed -->
+    <string name="settings_notifications_failed">通知を更新できませんでした。接続を確認してもう一度お試しください。</string>
+    <!-- app -->
+    <string name="settings_notifications_open_settings">システムの通知設定を開く</string>
+    <!-- app -->
+    <string name="settings_notifications_manual_path">Android 設定 → アプリ → HAPI → 通知 を手動で開いてください。</string>
+    <!-- app：NotificationChannels の 5 チャンネルへの入口 -->
+    <string name="settings_notifications_channels">通知チャンネル</string>
+    <!-- app -->
+    <string name="settings_notifications_channels_blocked">%1$d 件がブロック中</string>
+    <!-- app -->
+    <string name="settings_notifications_channel_blocked">ブロック中</string>
+    <!-- settings.chat.toolCardDisplay.preview -->
+    <string name="settings_chat_tool_card_display_preview">プレビュー</string>
+    <!-- settings.chat.toolCardDisplay.preview.grouped -->
+    <string name="settings_chat_tool_card_display_preview_grouped">連続するツール呼び出しを 1 つのカードにまとめる</string>
+    <!-- settings.chat.toolCardDisplay.preview.compact -->
+    <string name="settings_chat_tool_card_display_preview_compact">各ツールを個別に表示し、ターミナルカードにはコマンドのみ表示する</string>
+    <!-- settings.chat.toolCardDisplay.preview.detailed -->
+    <string name="settings_chat_tool_card_display_preview_detailed">各ツールを個別に表示し、ターミナルカードには出力のプレビューを含める</string>
+    <!-- settings.chat.surfaceColor.custom -->
+    <string name="settings_chat_surface_custom">カスタムカラー</string>
+    <!-- settings.voice.credentials.hint、Web の browser はここではアプリ -->
+    <string name="settings_voice_credentials_hint">OpenAI、ElevenLabs、または Groq を選択してください。キーは hub に保持され、アプリが長期間有効なプロバイダーのシークレットを保持することはありません。</string>
+    <!-- settings.voice.credentials.assistantHint -->
+    <string name="settings_voice_credentials_assistant_hint">ElevenLabs、Gemini Live、または Qwen Realtime のキーを追加してください。キーは hub に保持されます。</string>
+    <!-- settings.voice.credentials.provider -->
+    <string name="settings_voice_credentials_provider">プロバイダー</string>
+    <!-- settings.voice.credentials.openaiCompatible -->
+    <string name="settings_voice_credentials_openai_compatible">OpenAI 互換 / ローカル</string>
+    <!-- settings.voice.credentials.geminiLive -->
+    <string name="settings_voice_credentials_gemini_live">Gemini Live</string>
+    <!-- settings.voice.credentials.qwenRealtime -->
+    <string name="settings_voice_credentials_qwen_realtime">Qwen Realtime</string>
+    <!-- credential placeholder -->
+    <string name="settings_voice_credentials_credential_placeholder">API キーを貼り付け</string>
+    <!-- credential replacement -->
+    <string name="settings_voice_credentials_credential_replace">置き換えるには新しいキーを貼り付け</string>
+    <!-- settings.voice.credentials.save -->
+    <string name="settings_voice_credentials_save">hub に保存</string>
+    <!-- settings.voice.credentials.saved -->
+    <string name="settings_voice_credentials_saved">保存しました。プロバイダー一覧を更新しました。</string>
+    <!-- settings.voice.credentials.cleared -->
+    <string name="settings_voice_credentials_cleared">hub の設定から削除しました。</string>
+    <!-- settings.voice.credentials.saveFailed -->
+    <string name="settings_voice_credentials_save_failed">認証情報を保存できませんでした。</string>
+    <!-- settings.voice.credentials.configuredAs -->
+    <string name="settings_voice_credentials_configured_as">%1$s 経由で設定済み：%2$s</string>
+    <!-- settings.voice.credentials.source.env -->
+    <string name="settings_voice_credentials_source_env">環境変数</string>
+    <!-- settings.voice.credentials.source.settings -->
+    <string name="settings_voice_credentials_source_settings">設定</string>
+    <!-- settings.voice.credentials.envLocked -->
+    <string name="settings_voice_credentials_env_locked">このキーは hub の環境変数から取得されており、ここでは変更できません。</string>
+    <!-- settings.voice.credentials.maxDuration.hint -->
+    <string name="settings_voice_credentials_max_duration_hint">1 回の ElevenLabs 音声会話を続けられる長さの上限です。未設定の場合、ElevenLabs は新しいエージェントにデフォルトで 600 秒を適用します。hub のデフォルトは 1800 秒です。範囲：%1$s～%2$s。</string>
+    <!-- settings.voice.credentials.maxDuration.invalid -->
+    <string name="settings_voice_credentials_max_duration_invalid">%1$s から %2$s の間の整数（秒）を入力してください。</string>
+    <!-- settings.voice.credentials.maxDuration.save -->
+    <string name="settings_voice_credentials_max_duration_save">長さを保存</string>
+    <!-- settings.voice.credentials.maxDuration.reset -->
+    <string name="settings_voice_credentials_max_duration_reset">デフォルトに戻す</string>
+    <!-- settings.voice.credentials.maxDuration.saved -->
+    <string name="settings_voice_credentials_max_duration_saved">保存しました。新規および既存の hub 管理エージェントに適用されます。</string>
+</resources>

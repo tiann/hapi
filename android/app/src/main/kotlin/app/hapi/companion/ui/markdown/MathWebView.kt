@@ -228,6 +228,7 @@ internal fun KaTeXMathBlock(
             ),
         factory = { context ->
             MathWebView(context).also { view ->
+                view.overScrollMode = android.view.View.OVER_SCROLL_NEVER
                 view.onHeightChanged = heightState::onHeightReported
             }
         },

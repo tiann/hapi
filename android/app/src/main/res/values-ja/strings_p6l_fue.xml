@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P6l: web `useFue` の初回表示 4 件（@メンション・スクラッチリスト・ターミナル送信・タイトルロック）。 -->
+<resources>
+    <string name="composer_rich_mentions_fue_title">新機能：他のセッションを @ メンション</string>
+    <string name="composer_rich_mentions_fue_body">@ を入力すると、他のセッションをメンションできます。チップとして表示されます（タップするとサイドバーと同様の詳細が表示されます）。送信時、メッセージにそのセッションの完全な ID が含まれ、エージェントが inspect_peer や ping_peer を使えるようになります。</string>
+
+    <string name="composer_scratchlist_fue_title">新機能：スクラッチリスト</string>
+    <string name="composer_scratchlist_fue_body">メモや下書きを送信せずにここに置いておけます。保管中は「送信」ボタンが琥珀色に光ります。アイコンをもう一度タップすると終了します。</string>
+
+    <string name="composer_terminal_fue_title">ターミナルをエージェントに送信</string>
+    <string name="composer_terminal_fue_body">セッションのターミナルを開き、「エージェントへ」をタップすると、スクロールバック全体が入力欄に入ります。先にテキストを選択すると、ボタンは「選択範囲をエージェントへ」になります。必要ならメモを追加して、送信してください。</string>
+
+    <string name="sessions_rename_title_lock_fue_title">新機能：タイトルのロック</string>
+    <string name="sessions_rename_title_lock_fue_body">タイトルをロックすると、エージェントの動作で自動的に名前が変更されなくなります。南京錠をもう一度タップするとロックを解除できます。</string>
+</resources>

@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6p restart batch, 日本語 (web `settings.machines.restartAll.*`,
+  `web/src/lib/locales/ja.ts`).
+-->
+<resources>
+    <string name="restart_all_button">すべてのセッションを再起動…</string>
+    <string name="restart_all_machine_button">このマシンのセッションを再起動</string>
+    <string name="restart_all_online_count">オンライン %1$d セッション</string>
+    <string name="restart_all_title">すべてのセッションを再起動しますか？</string>
+    <string name="restart_all_description">%1$d 個のオンライン会話を切断して開き直します。実行中のターンは、指定しない限り中断しません。</string>
+    <string name="restart_all_interrupt_busy">実行中のターンがある会話も再起動する（そのターンは中断されます）</string>
+    <string name="restart_all_confirm">再起動</string>
+    <string name="restart_all_confirming">開始中…</string>
+    <string name="restart_all_progress_title">セッションを再起動中</string>
+    <string name="restart_all_starting">開始中…</string>
+    <string name="restart_all_progress">%1$d/%2$d · 現在: %3$s</string>
+    <string name="restart_all_progress_count">%1$d/%2$d</string>
+
+    <string name="restart_all_status_queued">待機中</string>
+    <string name="restart_all_status_ending">終了中</string>
+    <string name="restart_all_status_resuming">開き直し中</string>
+    <string name="restart_all_status_restarted">再起動済み</string>
+    <string name="restart_all_status_skipped">対象外</string>
+    <string name="restart_all_status_failed">失敗</string>
+
+    <string name="restart_all_skip_other">対象外</string>
+    <string name="restart_all_skip_not_running">起動していません</string>
+    <string name="restart_all_skip_not_dsh">その場で再起動できるのは dsh セッションだけです</string>
+    <string name="restart_all_skip_not_runner_started">runner が起動したプロセスではないため開き直せません</string>
+    <string name="restart_all_skip_machine_offline">マシンがオフラインです</string>
+    <string name="restart_all_skip_busy_turn">ターンを実行中です</string>
+    <string name="restart_all_skip_session_job_running">バックグラウンドジョブが動作中です</string>
+    <string name="restart_all_skip_archived">アーカイブ済みです</string>
+    <string name="restart_all_skip_stop_in_flight">停止処理中です</string>
+    <string name="restart_all_skip_runner_not_on_installed_build">runner がまだインストール済みビルドではありません</string>
+    <string name="restart_all_skip_permission_needed">まず %1$s で新しい dsh セッションを開き、「書類」を許可してください</string>
+    <string name="restart_all_skip_pty">ターミナルから起動されたため開き直せません</string>
+    <string name="restart_all_skip_shared_process">複数のクライアントが同じプロセスを共有しています</string>
+    <string name="restart_all_skip_no_resume_target">開き直すための記録がありません</string>
+    <string name="restart_all_skip_agent_request_pending">回答待ちです</string>
+    <string name="restart_all_skip_derived_tool_work">ツールがまだ実行中です</string>
+    <string name="restart_all_skip_history_action_in_flight">履歴操作の途中です</string>
+    <string name="restart_all_skip_archived_fork_pending">アーカイブ分岐の作成中です</string>
+    <string name="restart_all_skip_opencode_rewind_pending">巻き戻しの途中です</string>
+    <string name="restart_all_skip_runner_build_changed">実行中にマシンのビルドが変わりました</string>
+    <string name="restart_all_skip_over_cap">1 回の上限を超えています</string>
+    <string name="restart_all_skip_not_idle">現在アイドルではありません</string>
+
+    <string name="restart_all_cancel">中止</string>
+    <string name="restart_all_cancelling">中止中…</string>
+    <string name="restart_all_cancelled_note">中止しました — すでに実行中だったものは中断していません。</string>
+    <string name="restart_all_retry_failed">失敗した %1$d 件を再試行</string>
+    <string name="restart_all_error">セッションを再起動できませんでした。</string>
+</resources>

@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P5 chat / session parity batch: the conversation's own sentences that the
+  web client writes (web/src/lib/locales/<locale>.ts), each under the web's
+  key in its comment. A file of its own so the four tables stay in step here
+  without touching strings.xml (RussianLocaleResourcesTest compares that one).
+-->
+<resources>
+    <!-- runner.skew.banner.restartNeedsNewerBinary -->
+    <string name="runner_skew_restart_needs_newer_binary">Restart only helps after a newer HAPI CLI is installed on that host. It does not download packages.</string>
+    <!-- runner.skew.banner.restartNeedsSupervisor -->
+    <string name="runner_skew_restart_needs_supervisor">Restart only works when the runner is supervised (HAPI_RUNNER_SUPERVISED=1 / systemd). Unsupervised stop would leave the host offline.</string>
+    <!-- dialog.uri.description -->
+    <string name="chat_link_open_description">This link uses a custom URI scheme. Make sure you trust this link before opening it.</string>
+    <!-- dialog.uri.alwaysAllow -->
+    <string name="chat_link_always_allow">Always allow %1$s:</string>
+    <!-- router.tsx SessionPage: the label of a session the hub has no record of -->
+    <string name="chat_session_not_found_returning">Session not found. Returning to sessions…</string>
+    <!-- session.modelError.banner.title -->
+    <string name="model_error_banner_title">MODEL ERROR — %1$s</string>
+    <!-- session.modelError.banner.subtitle.transient -->
+    <string name="model_error_banner_subtitle_transient">transient</string>
+    <!-- session.modelError.banner.subtitle.nonTransient -->
+    <string name="model_error_banner_subtitle_non_transient">non-transient</string>
+    <!-- session.modelError.banner.claimedDone -->
+    <string name="model_error_banner_claimed_done">The agent claimed completion before this error. The work is likely INCOMPLETE.</string>
+    <!-- session.modelError.banner.midExecution -->
+    <string name="model_error_banner_mid_execution">The last agent turn failed mid-execution.</string>
+    <!-- session.modelError.banner.recoveredTitle -->
+    <string name="model_error_banner_recovered_title">RECOVERED — continued after %1$s</string>
+    <!-- session.modelError.banner.recoveredBody -->
+    <string name="model_error_banner_recovered_body">HAPI bridged the failure and re-sent your last message. Dismiss when you no longer need this notice.</string>
+    <!-- session.modelError.banner.bridgeFailedTitle -->
+    <string name="model_error_banner_bridge_failed_title">BRIDGE FAILED — %1$s</string>
+    <!-- session.modelError.banner.bridgeFailedBody -->
+    <string name="model_error_banner_bridge_failed_body">The automatic or manual bridge retry failed. Check the session or dismiss this notice.</string>
+    <!-- session.modelError.banner.bridgeRetry -->
+    <string name="model_error_banner_bridge_retry">Bridge &amp; retry</string>
+    <!-- session.modelError.banner.bridging -->
+    <string name="model_error_banner_bridging">Bridging…</string>
+    <!-- session.modelError.banner.bridgeFailed -->
+    <string name="model_error_banner_bridge_failed">Bridge failed — try again or dismiss.</string>
+    <!-- session.modelError.banner.viewRaw -->
+    <string name="model_error_banner_view_raw">View raw error</string>
+    <!-- composer.modelPicker.showMore -->
+    <string name="chat_config_show_more_models">Show more models…</string>
+    <!-- tool.goal.empty -->
+    <string name="tool_goal_empty">No goal set</string>
+    <!-- tool.goal.tokens -->
+    <string name="tool_goal_tokens">%1$s tokens</string>
+    <!-- tool.goal.budget -->
+    <string name="tool_goal_budget">Budget: %1$s tokens</string>
+    <!-- tool.goal.unlimited -->
+    <string name="tool_goal_unlimited">No limit</string>
+    <!-- tool.goal.budgetUsed -->
+    <string name="tool_goal_budget_used">Token budget used</string>
+    <!-- tool.goal.thread -->
+    <string name="tool_goal_thread">Thread</string>
+    <!-- tool.goal.created -->
+    <string name="tool_goal_created">Created</string>
+    <!-- tool.goal.updated -->
+    <string name="tool_goal_updated">Updated</string>
+    <!-- tool.goal.raw -->
+    <string name="tool_goal_raw">Raw JSON</string>
+    <!-- tool.goal.requested -->
+    <string name="tool_goal_requested">Requested goal</string>
+    <!-- tool.goal.requestedStatus -->
+    <string name="tool_goal_requested_status">Requested status</string>
+    <!-- session.status.goal.budgetLimited -->
+    <string name="session_status_goal_budget_limited_camel">Limited</string>
+    <!-- session.status.goal.usageLimited -->
+    <string name="session_status_goal_usage_limited_camel">Usage limited</string>
+</resources>

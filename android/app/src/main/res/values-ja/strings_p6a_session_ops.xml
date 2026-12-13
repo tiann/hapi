@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6a session-ops parity batch: the rename dialog's title padlock and
+  clear-to-auto hint, and the delete dialog's stale-job confirmation — the
+  web client's own sentences (web/src/lib/locales/<locale>.ts), each under the
+  web's key in its comment. A file of its own so the four tables stay in step
+  here without touching strings.xml (RussianLocaleResourcesTest compares that
+  one).
+-->
+<resources>
+    <!-- dialog.rename.titleLock (the padlock's name to accessibility services) -->
+    <string name="sessions_rename_title_lock">エージェントによる更新からタイトルをロック</string>
+    <!-- dialog.rename.lockTitle (the padlock while unlocked) -->
+    <string name="sessions_rename_lock_title">タイトルをロック：エージェントによる更新を防止</string>
+    <!-- dialog.rename.unlockTitle (the padlock while locked) -->
+    <string name="sessions_rename_unlock_title">タイトルのロックを解除：エージェントによる更新を許可</string>
+    <!-- dialog.rename.clearHint -->
+    <string name="sessions_rename_clear_hint">空のまま保存するとカスタム名を削除し、自動生成のタイトルに戻ります</string>
+    <!-- dialog.delete.clearMeter -->
+    <!-- dialog.delete.clearMeterDetail -->
+    <!-- dialog.delete.jobChanged -->
+</resources>

@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6p restart batch: "restart all sessions" on the Machines page — the header's
+  count and button, the confirm with its `includeBusy` tick, the run's progress
+  dialog, the six statuses and the twenty reasons the hub's plan leaves a
+  session alone (web `settings.machines.restartAll.*`, `web/src/lib/locales/*`).
+  The sentences are the web's own; a separate table keeps the four locales in
+  step without touching strings.xml.
+-->
+<resources>
+    <string name="restart_all_button">Restart all sessions…</string>
+    <string name="restart_all_machine_button">Restart this machine\'s sessions</string>
+    <string name="restart_all_online_count">%1$d online sessions</string>
+    <string name="restart_all_title">Restart all sessions?</string>
+    <string name="restart_all_description">%1$d online sessions will be disconnected and opened again; a turn in flight is left alone unless you ask for it.</string>
+    <string name="restart_all_interrupt_busy">Also restart sessions with a turn in flight (interrupts it)</string>
+    <string name="restart_all_confirm">Restart</string>
+    <string name="restart_all_confirming">Starting…</string>
+    <string name="restart_all_progress_title">Restarting sessions</string>
+    <string name="restart_all_starting">Starting…</string>
+    <string name="restart_all_progress">%1$d/%2$d · Current: %3$s</string>
+    <string name="restart_all_progress_count">%1$d/%2$d</string>
+
+    <string name="restart_all_status_queued">Queued</string>
+    <string name="restart_all_status_ending">Ending</string>
+    <string name="restart_all_status_resuming">Reopening</string>
+    <string name="restart_all_status_restarted">Restarted</string>
+    <string name="restart_all_status_skipped">Left alone</string>
+    <string name="restart_all_status_failed">Failed</string>
+
+    <string name="restart_all_skip_other">Left alone</string>
+    <string name="restart_all_skip_not_running">It is not running</string>
+    <string name="restart_all_skip_not_dsh">Only dsh sessions are restarted in place</string>
+    <string name="restart_all_skip_not_runner_started">Its process was not started by a runner, so it cannot be opened again</string>
+    <string name="restart_all_skip_machine_offline">Its machine is offline</string>
+    <string name="restart_all_skip_busy_turn">A turn is in flight in it</string>
+    <string name="restart_all_skip_session_job_running">A background job is running in it</string>
+    <string name="restart_all_skip_archived">It is archived</string>
+    <string name="restart_all_skip_stop_in_flight">It is being stopped</string>
+    <string name="restart_all_skip_runner_not_on_installed_build">Its runner is not on the installed build yet</string>
+    <string name="restart_all_skip_permission_needed">Open a new dsh session on %1$s and allow \"Documents\" first</string>
+    <string name="restart_all_skip_pty">It was started from a terminal</string>
+    <string name="restart_all_skip_shared_process">Several clients share its process</string>
+    <string name="restart_all_skip_no_resume_target">There is nothing to open it again with</string>
+    <string name="restart_all_skip_agent_request_pending">It is waiting for an answer</string>
+    <string name="restart_all_skip_derived_tool_work">Its tools are still running</string>
+    <string name="restart_all_skip_history_action_in_flight">It is in the middle of a history action</string>
+    <string name="restart_all_skip_archived_fork_pending">It is forking an archived branch</string>
+    <string name="restart_all_skip_opencode_rewind_pending">It is rewinding</string>
+    <string name="restart_all_skip_runner_build_changed">Its machine changed build in the middle of the run</string>
+    <string name="restart_all_skip_over_cap">Over the limit of one run</string>
+    <string name="restart_all_skip_not_idle">It is not idle now</string>
+
+    <string name="restart_all_cancel">Cancel</string>
+    <string name="restart_all_cancelling">Cancelling…</string>
+    <string name="restart_all_cancelled_note">Cancelled — what was already in flight was not interrupted.</string>
+    <string name="restart_all_retry_failed">Retry the %1$d that failed</string>
+    <string name="restart_all_error">Could not restart the sessions.</string>
+</resources>

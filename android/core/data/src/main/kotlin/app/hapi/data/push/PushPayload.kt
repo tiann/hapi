@@ -77,6 +77,8 @@ data class PushPayload(
     val notifySummary: PushNotifySummary?,
     /** Hub coalescing tag (`FcmSendPayload.tag`), when present on the data map. */
     val tag: String?,
+    /** Hub origin URL that emitted this push, when supplied by the hub/relay. */
+    val hubUrl: String? = null,
 ) {
 
     /**
@@ -188,6 +190,7 @@ data class PushPayload(
                 contractVersion = data["contractVersion"]?.takeIf { it.isNotBlank() },
                 notifySummary = data["notifySummary"]?.let(::parseNotifySummary),
                 tag = data["tag"]?.takeIf { it.isNotBlank() },
+                hubUrl = data["hubUrl"]?.takeIf { it.isNotBlank() },
             )
         }
 

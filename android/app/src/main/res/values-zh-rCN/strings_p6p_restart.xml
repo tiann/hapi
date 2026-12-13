@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6p restart batch, 简体中文 (web `settings.machines.restartAll.*`,
+  `web/src/lib/locales/zh-CN.ts`).
+-->
+<resources>
+    <string name="restart_all_button">重启全部会话…</string>
+    <string name="restart_all_machine_button">重启本机会话</string>
+    <string name="restart_all_online_count">%1$d 个在线会话</string>
+    <string name="restart_all_title">重启全部会话？</string>
+    <string name="restart_all_description">%1$d 个在线会话会被强制断开并重开；正在跑的一轮默认跳过，不打断。</string>
+    <string name="restart_all_interrupt_busy">也重启正在跑的会话（会中断当前一轮）</string>
+    <string name="restart_all_confirm">重启</string>
+    <string name="restart_all_confirming">正在开始…</string>
+    <string name="restart_all_progress_title">正在重启会话</string>
+    <string name="restart_all_starting">正在开始…</string>
+    <string name="restart_all_progress">%1$d/%2$d · 当前：%3$s</string>
+    <string name="restart_all_progress_count">%1$d/%2$d</string>
+
+    <string name="restart_all_status_queued">排队中</string>
+    <string name="restart_all_status_ending">正在断开</string>
+    <string name="restart_all_status_resuming">正在重开</string>
+    <string name="restart_all_status_restarted">已重启</string>
+    <string name="restart_all_status_skipped">已跳过</string>
+    <string name="restart_all_status_failed">失败</string>
+
+    <string name="restart_all_skip_other">已跳过</string>
+    <string name="restart_all_skip_not_running">它没有在运行</string>
+    <string name="restart_all_skip_not_dsh">只有 dsh 会话能就地重开</string>
+    <string name="restart_all_skip_not_runner_started">它的进程不是 runner 起的，重开不了</string>
+    <string name="restart_all_skip_machine_offline">它所在的机器离线</string>
+    <string name="restart_all_skip_busy_turn">它有一轮正在跑</string>
+    <string name="restart_all_skip_session_job_running">它有后台任务在跑</string>
+    <string name="restart_all_skip_archived">它已归档</string>
+    <string name="restart_all_skip_stop_in_flight">正在停止它</string>
+    <string name="restart_all_skip_runner_not_on_installed_build">它的 runner 还没在已安装的构建上</string>
+    <string name="restart_all_skip_permission_needed">先在 %1$s 新开一个 dsh 会话并允许「文稿」</string>
+    <string name="restart_all_skip_pty">它是终端里起的，重开不了</string>
+    <string name="restart_all_skip_shared_process">多个客户端共用它的进程</string>
+    <string name="restart_all_skip_no_resume_target">找不到能重开它的记录</string>
+    <string name="restart_all_skip_agent_request_pending">它在等一个回答</string>
+    <string name="restart_all_skip_derived_tool_work">它的工具还在跑</string>
+    <string name="restart_all_skip_history_action_in_flight">它正在做历史操作</string>
+    <string name="restart_all_skip_archived_fork_pending">它正在建归档分支</string>
+    <string name="restart_all_skip_opencode_rewind_pending">它正在回滚</string>
+    <string name="restart_all_skip_runner_build_changed">它的机器在批次中间换了构建</string>
+    <string name="restart_all_skip_over_cap">超出单次上限</string>
+    <string name="restart_all_skip_not_idle">它现在不是空闲的</string>
+
+    <string name="restart_all_cancel">取消</string>
+    <string name="restart_all_cancelling">正在取消…</string>
+    <string name="restart_all_cancelled_note">已取消 —— 已经在进行的那几次不会被中断。</string>
+    <string name="restart_all_retry_failed">重试失败的 %1$d 个</string>
+    <string name="restart_all_error">重启不了这些会话。</string>
+</resources>

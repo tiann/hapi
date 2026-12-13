@@ -29,6 +29,9 @@ fun summary(
     futureScheduledMessageCount: Int = 0,
     nextScheduledAt: Long? = null,
     metadata: app.hapi.protocol.wire.SessionSummaryMetadata? = null,
+    attachedJob: app.hapi.protocol.wire.AttachedJob? = null,
+    attachedJobState: String? = null,
+    attachedJobLiveUntil: Long? = null,
 ): SessionSummary = SessionSummary(
     id = id,
     active = active,
@@ -49,6 +52,9 @@ fun summary(
     backgroundTaskCount = 0,
     futureScheduledMessageCount = futureScheduledMessageCount,
     nextScheduledAt = nextScheduledAt,
+    attachedJob = attachedJob,
+    attachedJobState = attachedJobState,
+    attachedJobLiveUntil = attachedJobLiveUntil,
     model = null,
     modelReasoningEffort = null,
     effort = null,
@@ -114,8 +120,8 @@ fun machineUpdatedEvent(machineId: String, dataJson: String?): SyncEvent.Machine
 
 fun fullSessionJson(session: Session): String = HapiJson.encodeToString(session)
 
-fun sessionsResponseJson(vararg sessions: SessionSummary): String =
-    HapiJson.encodeToString(SessionsResponse(sessions.toList()))
+fun sessionsResponseJson(vararg sessions: SessionSummary, serverTime: Long? = null): String =
+    HapiJson.encodeToString(SessionsResponse(sessions.toList(), serverTime))
 
 fun MockWebServer.enqueueJson(body: String, code: Int = 200) {
     enqueue(

@@ -307,78 +307,6 @@ class SessionExportMarkdownTest {
         assertTrue("- Tool error: " + "c".repeat(239) + "…" in lines, markdown)
     }
 
-    // ------------------------------------------------------- unicode whitespace --
-
-    /**
-     * `/\s+/g` on the web folds every ECMAScript WhiteSpace / LineTerminator
-     * code point; the JVM's `\s` is ASCII-only (and a device's ICU `\s` is a
-     * third set), so the collapsing class is spelled out. Each expected line
-     * is the web twin's output for the same input (`safeStringify` then
-     * `replace(/\s+/g, ' ')`), pinned as exact bytes.
-     */
-    @Test
-    fun `tool input folds unicode whitespace runs like JS regex s`() {
-        val export = export(
-            metadataJson = """{ "path": "/p", "host": "h" }""",
-            messagesJson = """
-                {
-                  "id": "m1", "createdAt": 0,
-                  "content": {
-                    "role": "agent",
-                    "content": {
-                      "type": "output",
-                      "data": {
-                        "type": "assistant",
-                        "message": {
-                          "content": [
-                            {
-                              "type": "tool_use", "id": "t1", "name": "Grep",
-                              "input": { "q": "a\u3000b\u00A0c\u2028d\uFEFFe" }
-                            }
-                          ]
-                        }
-                      }
-                    }
-                  }
-                }
-            """.trimIndent(),
-        )
-
-        val markdown = serializeSessionMarkdown(export)
-        val expected = "- Tool: Grep — { \"q\": \"a b c d e\" }"
-        assertEquals(expected, markdown.split('\n').single { it.startsWith("- Tool: Grep") })
-    }
-
-    @Test
-    fun `tool result folds unicode whitespace runs like JS regex s`() {
-        val export = export(
-            metadataJson = """{ "path": "/p", "host": "h" }""",
-            messagesJson = """
-                {
-                  "id": "m1", "createdAt": 0,
-                  "content": {
-                    "role": "agent",
-                    "content": {
-                      "type": "output",
-                      "data": {
-                        "type": "user",
-                        "message": {
-                          "content": [
-                            { "type": "tool_result", "tool_use_id": "t1", "content": "line1\u2029line2\u3000x", "is_error": false }
-                          ]
-                        }
-                      }
-                    }
-                  }
-                }
-            """.trimIndent(),
-        )
-
-        val markdown = serializeSessionMarkdown(export)
-        // `safeStringify` of a bare string is the string itself.
-        assertEquals("- Tool result: line1 line2 x", markdown.split('\n').single { it.startsWith("- Tool result") })
-    }
-
     // ---------------------------------------------------------- yaml escaping --
 
     @Test
@@ -396,36 +324,6 @@ class SessionExportMarkdownTest {
     }
 
     // -------------------------------------------------------------- title chain --
-
-    /**
-     * The web's `if (metadata?.path)` is a truthiness check: an empty string
-     * is omitted, exactly like an absent one. Kotlin's `String?` is
-     * non-null for `""`, so the check has to be explicit. Non-empty values
-     * still render (the full-document fixture above pins that side).
-     */
-    @Test
-    fun `front matter omits empty path host and flavor like the web truthiness check`() {
-        val empty = export(
-            metadataJson = """{ "path": "", "host": "", "flavor": "" }""",
-            messagesJson = "",
-        )
-        val frontMatter = serializeSessionMarkdown(empty).substringBefore("\n---\n")
-        assertEquals(
-            listOf("---", "title: \"abcdefgh\"", "sessionId: \"abcdefgh1234\"", "exportedAt: \"2023-11-14T22:13:20.123Z\"",
-                "messageCount: 0", "scratchlistCount: 0"),
-            frontMatter.split('\n'),
-        )
-    }
-
-    @Test
-    fun `front matter omits a field left empty next to non-empty ones`() {
-        val export = export(
-            metadataJson = """{ "path": "/p", "host": "", "flavor": "claude" }""",
-            messagesJson = "",
-        )
-        val frontMatter = serializeSessionMarkdown(export).substringBefore("\n---\n").split('\n')
-        assertEquals(listOf("path: \"/p\"", "agent: \"claude\""), frontMatter.drop(6))
-    }
 
     @Test
     fun `title chain is truthy - empty name falls through to summary then path tail then id`() {

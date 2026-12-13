@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6s チャット分：スレッド先頭での引き下げ、および停止が中断したプロンプトを
+  入力欄へ戻したときに入力欄の上に残す行。strings.xml を触らずに四分の一の表を
+  揃えるための独立ファイル。
+-->
+<resources>
+    <!-- 先頭での引き下げ、トリガー前（P6s） -->
+    <string name="chat_pull_to_load_keep_pulling">さらに引っ張る</string>
+    <!-- 先頭での引き下げ、トリガー到達：離すと読み込む -->
+    <string name="chat_pull_to_load_release">離して読み込む</string>
+    <!-- 停止したプロンプトが空の入力欄へ戻った -->
+    <string name="chat_interrupted_prompt_restored">中断しました — プロンプトを入力欄へ戻しました。</string>
+    <!-- 入力欄に下書きがあったため、プロンプトは戻していない -->
+    <string name="chat_interrupted_prompt_kept">中断しました — 入力欄に下書きがあるため、プロンプトは戻していません。</string>
+    <!-- 中断の行のボタン -->
+    <string name="chat_interrupted_prompt_dismiss">了解</string>
+</resources>

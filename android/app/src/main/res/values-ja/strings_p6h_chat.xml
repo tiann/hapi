@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_config_collaboration_mode">コラボレーションモード</string>
+    <string name="chat_config_copilot_agent_mode">Agent モード</string>
+    <string name="chat_status_more_questions">その他の質問：%1$d</string>
+    <string name="chat_context_cache">キャッシュ：%1$s</string>
+    <string name="chat_context_used">使用済み：%1$s（%2$d%%）</string>
+    <string name="chat_context_used_tokens">使用済み：%1$s</string>
+    <string name="chat_context_remaining">残り：%1$s（%2$d%%）</string>
+</resources>

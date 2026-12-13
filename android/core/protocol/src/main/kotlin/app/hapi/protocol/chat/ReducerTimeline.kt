@@ -9,12 +9,6 @@ import kotlinx.serialization.json.put
 
 /** Port of `web/src/chat/reducerTimeline.ts` — tool pairing, stream coalescing, agent-run cards. */
 
-private data class AgentRunTiming(val turnId: String, val status: String, val nativeStart: Boolean, val nativeFinish: Boolean, val startedAt: Double?, val completedAt: Double?)
-
-private fun applyAgentRunTiming(block: ToolCallBlock, timing: AgentRunTiming) {
-    block.tool = block.tool.copy(startedAt = timing.startedAt, completedAt = timing.completedAt)
-}
-
 class ReduceContext(
     val permissionsById: Map<String, PermissionEntry>,
     val groups: Map<String, List<NormalizedMessage>>,
@@ -46,6 +40,12 @@ private fun getAgentRunStartedAt(event: JsonObject): Double? =
 
 private fun getAgentRunCompletedAt(event: JsonObject): Double? =
     getEventNumber(event, "completedAt") ?: getEventNumber(event, "completed_at")
+
+private data class AgentRunTiming(val turnId: String, val status: String, val nativeStart: Boolean, val nativeFinish: Boolean, val startedAt: Double?, val completedAt: Double?)
+
+private fun applyAgentRunTiming(block: ToolCallBlock, timing: AgentRunTiming) {
+    block.tool = block.tool.copy(startedAt = timing.startedAt, completedAt = timing.completedAt)
+}
 
 private fun setEarliestStartedAt(block: ToolCallBlock, startedAt: Double?) {
     if (startedAt == null) return
@@ -385,10 +385,10 @@ fun reduceTimeline(
     val blocks = mutableListOf<ChatBlock>()
     val toolBlocksById = HashMap<String, ToolCallBlock>()
     val agentRunBlocksByCardId = HashMap<String, ToolCallBlock>()
-    val agentRunTimingByAgentId = HashMap<String, AgentRunTiming>()
     val agentRunCardByAgentId = LinkedHashMap<String, String>()
     val agentRunTraceMessagesByCardId = HashMap<String, MutableList<NormalizedMessage>>()
     val pendingAgentRunCardByFingerprint = LinkedHashMap<String, String>()
+    val agentRunTimingByAgentId = HashMap<String, AgentRunTiming>()
     val textBlocksByStreamId = HashMap<String, AgentTextBlock>()
     val reasoningBlocksByStreamId = HashMap<String, AgentReasoningBlock>()
     var hasReadyEvent = false
@@ -618,6 +618,12 @@ fun reduceTimeline(
             if (eventType == "turn-duration") {
                 val raw = msg.event.raw
                 if (asString(raw["provider"]) == "codex") {
+                    // The generation pair rides conditionally (web
+                    // `reducerTimeline.ts`): a native record without it must
+                    // not invent a rate, and one with it keeps `tok/s`.
+                    val generationMs = asNumber(raw["generationMs"])
+                    val generationOutputTokens = asNumber(raw["generationOutputTokens"])
+                    val carriesGeneration = generationMs != null && generationOutputTokens != null
                     attachCodexRoundSummaryToLatestGroup(
                         blocks,
                         RoundSummary(
@@ -626,6 +632,8 @@ fun reduceTimeline(
                             modelUsage = linkedMapOf(),
                             numTurns = 1.0,
                             durationMs = asNumber(raw["durationMs"]),
+                            generationMs = generationMs.takeIf { carriesGeneration },
+                            generationOutputTokens = generationOutputTokens.takeIf { carriesGeneration },
                         )
                     )
                     continue
@@ -721,6 +729,7 @@ fun reduceTimeline(
                 if (agentIdTruthy) {
                     agentRunCardByAgentId[agentId!!] = cardId
                 }
+
                 var timing = agentId?.let { agentRunTimingByAgentId[it] }
                 timing?.let { applyAgentRunTiming(block, it) }
 
@@ -771,33 +780,35 @@ fun reduceTimeline(
                         var recoveredFinish = if (nextState == ToolState.RUNNING) null else completedAt
                         if (nextState != ToolState.RUNNING && recoveredFinish == null) {
                             if (!unknownFinish || previous?.nativeFinish == true) recoveredFinish = previous?.completedAt
-                            if (recoveredFinish == null && !unknownFinish && !previousTerminal) recoveredFinish = msg.createdAt.toDouble()
                         }
-                        val recovered = AgentRunTiming(agentTurnId, status, startedAt != null || previous?.nativeStart == true,
-                            nextState != ToolState.RUNNING && (completedAt != null || previous?.nativeFinish == true),
-                            recoveredStart, recoveredFinish)
-                        timing = recovered
-                        agentRunTimingByAgentId[agentId] = recovered
-                        applyAgentRunTiming(block, recovered)
+                        timing = AgentRunTiming(
+                            turnId = agentTurnId,
+                            status = status,
+                            nativeStart = startedAt != null,
+                            nativeFinish = completedAt != null,
+                            startedAt = recoveredStart,
+                            completedAt = recoveredFinish,
+                        )
+                        agentRunTimingByAgentId[agentId] = timing
+                        applyAgentRunTiming(block, timing)
                     }
                     val patch = LinkedHashMap<String, JsonElement>()
                     patch["agentId"] = agentId?.let(::JsonPrimitive) ?: JsonNull
                     patch["agentStatus"] = JsonPrimitive(status)
                     patch["statusText"] = JsonPrimitive(
-                        if (timing != null) status
-                            else getEventString(event, "statusText") ?: getEventString(event, "status_text") ?: status
+                        getEventString(event, "statusText") ?: getEventString(event, "status_text") ?: status
                     )
                     patch.putAll(getAgentRunDisplayPatch(event))
                     patchAgentRunInput(block, patch)
                     block.tool = block.tool.copy(state = nextState)
-                    if (nextState == ToolState.RUNNING && timing == null) {
+                    if (nextState == ToolState.RUNNING) {
                         setEarliestStartedAt(block, startedAt ?: msg.createdAt.toDouble())
                     }
-                    if (timing == null && (nextState == ToolState.COMPLETED || nextState == ToolState.ERROR)) {
+                    if (nextState == ToolState.COMPLETED || nextState == ToolState.ERROR) {
                         setEarliestStartedAt(block, startedAt)
-                        val fallback = if (event["completedAt"] == JsonNull || event["completed_at"] == JsonNull)
-                            block.tool.completedAt else msg.createdAt.toDouble()
-                        block.tool = block.tool.copy(completedAt = getAgentRunCompletedAt(event) ?: fallback)
+                        block.tool = block.tool.copy(
+                            completedAt = getAgentRunCompletedAt(event) ?: msg.createdAt.toDouble()
+                        )
                     }
                     if (event.containsKey("result")) {
                         block.tool = block.tool.copy(result = event.getValue("result"))
@@ -842,8 +853,7 @@ fun reduceTimeline(
                     refreshAgentRunChildren(traceCardId)
                     if (traceBlock.tool.state != ToolState.COMPLETED && traceBlock.tool.state != ToolState.ERROR) {
                         traceBlock.tool = traceBlock.tool.copy(state = ToolState.RUNNING)
-                        timing?.let { applyAgentRunTiming(traceBlock, it) }
-                            ?: setEarliestStartedAt(traceBlock, startedAt ?: msg.createdAt.toDouble())
+                        setEarliestStartedAt(traceBlock, startedAt ?: msg.createdAt.toDouble())
                     }
                     continue
                 }
@@ -903,6 +913,7 @@ fun reduceTimeline(
                     status = msg.status,
                     originalText = msg.originalText,
                     meta = msg.meta,
+                    steered = msg.steered,
                 )
             )
             continue
@@ -1085,7 +1096,13 @@ fun reduceTimeline(
                             continue
                         }
 
-                        val permission = context.permissionsById[c.id]?.permission
+                        val permissionEntry = context.permissionsById[c.id]
+                        // The native tool_use carries the raw DSH input; the
+                        // correlated permission (same tool call id) supplies
+                        // the versioned form and its answer rules (web
+                        // `withRequestFreeTextFlags`' DSH branch: the whole
+                        // request input replaces the tool call's own).
+                        val input = if (isDshNativeQuestion(permissionEntry?.input)) permissionEntry?.input else c.input
 
                         val block = ensureToolBlock(
                             blocks, toolBlocksById, c.id,
@@ -1097,13 +1114,13 @@ fun reduceTimeline(
                                 localId = msg.localId,
                                 meta = msg.meta,
                                 name = c.name,
-                                input = c.input,
+                                input = input,
                                 description = c.description,
                                 nativeTitle = c.nativeTitle,
                                 nativeKind = c.nativeKind,
                                 hasProgress = c.hasProgress,
                                 progress = c.progress,
-                                permission = permission,
+                                permission = permissionEntry?.permission,
                                 agentTimestamp = msg.agentTimestamp,
                             )
                         )
@@ -1185,6 +1202,12 @@ fun reduceTimeline(
                             }
                         }
 
+                        // A Codex `exec_command_end` carries the command and how
+                        // long it ran (web `commandExecution`): the tool's own
+                        // duration, unlike anything the hub's clocks can tell.
+                        val command = toolCommandExecution(c.content)
+                        val existing = toolBlocksById[c.toolUseId]
+
                         val block = ensureToolBlock(
                             blocks, toolBlocksById, c.toolUseId,
                             ToolBlockSeed(
@@ -1194,8 +1217,8 @@ fun reduceTimeline(
                                 model = msg.model,
                                 localId = msg.localId,
                                 meta = msg.meta,
-                                name = permissionEntry?.toolName ?: "Tool",
-                                input = permissionEntry?.input ?: JsonNull,
+                                name = permissionEntry?.toolName ?: if (command != null) "CodexBash" else "Tool",
+                                input = existing?.tool?.input ?: permissionEntry?.input ?: command?.input ?: JsonNull,
                                 description = null,
                                 permission = permission,
                                 // NOTE: no agentTimestamp seed here — execStartedAt must
@@ -1207,7 +1230,12 @@ fun reduceTimeline(
                             result = c.content,
                             completedAt = msg.createdAt.toDouble(),
                             execCompletedAt = msg.agentTimestamp?.toDouble(),
-                            state = if (c.isError) ToolState.ERROR else ToolState.COMPLETED,
+                            executionDurationMs = command?.durationMs ?: block.tool.executionDurationMs,
+                            // A result-only command never showed a start: the hub
+                            // clock it arrived on is not one (`startUnavailable`).
+                            startUnavailable = if (command != null && existing == null) true else block.tool.startUnavailable,
+                            startedAt = if (command != null && existing == null) null else block.tool.startedAt,
+                            state = if (c.isError || command?.failed == true) ToolState.ERROR else ToolState.COMPLETED,
                         )
                     }
 

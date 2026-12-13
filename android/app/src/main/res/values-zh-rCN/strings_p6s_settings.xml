@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6s settings（中文）：按下按钮之前，「重启全部会话」到底会做什么（hub 自己的
+  dry run：真实数字、其余会话被留下的原因、可以逐条清掉的失联后台任务记录），
+  设置页与关于页里的 hub 构建号，以及模型页对「上次读取失败」和「一通调用怎么结束」
+  的说法。句子取自 web 的中文词表（`web/src/lib/locales/zh-CN.ts`）。
+-->
+<resources>
+    <string name="restart_all_plan_counts">%2$d 个在线会话里会重开 %1$d 个，另外 %3$d 个原样留着。</string>
+    <string name="restart_all_plan_reasons">留着的是：%1$s。</string>
+    <string name="restart_all_plan_reason_item">%1$d 个 · %2$s</string>
+    <string name="restart_all_plan_some_machine">某台机器</string>
+    <string name="restart_all_plan_stale_jobs">其中 %1$d 个会话还挂着一条后台任务计量器：它的监督进程早已不再上报，重启也不会把这条记录清掉。</string>
+    <string name="restart_all_stale_list">已失去心跳的后台任务记录</string>
+    <string name="restart_all_stale_clear">清掉这条记录</string>
+    <string name="restart_all_stale_clear_for">清掉 %1$s 的后台任务记录</string>
+    <string name="restart_all_stale_clearing">正在清掉…</string>
+    <string name="restart_all_stale_cleared">%1$s：记录已清掉。</string>
+    <string name="restart_all_stale_changed">%1$s：hub 上已经是另一条记录，上面的数字已重新读过。</string>
+    <string name="restart_all_stale_failed">%1$s：hub 没有清掉这条记录。</string>
+
+    <string name="settings_hub_health_build">状态：%1$s · 协议 v%2$d · 构建 %3$s</string>
+    <string name="settings_about_hub_build">Hub 构建</string>
+    <string name="settings_value_missing">—</string>
+
+    <string name="settings_models_machine_last_read_failed">上一次读取（%1$s）失败：%2$s。</string>
+    <string name="settings_models_machine_read_error_timeout">机器没有按时回答</string>
+    <string name="settings_models_machine_read_error_runner_not_connected">它的 hapi 没连上</string>
+    <string name="settings_models_machine_read_error_bad_answer">它答的内容看不懂</string>
+    <string name="settings_models_machine_read_error_runner_error">它的 hapi 出错了</string>
+    <string name="settings_models_machine_read_error_busy">它正在被读取</string>
+    <string name="settings_models_machine_read_error_not_capable">它的 hapi 要升级</string>
+    <string name="settings_models_machine_notice_handlers_not_registered">这台机器的 runner 还没连上；连上后会自动探测。没有把任何网关标成「连不上」。</string>
+
+    <string name="settings_models_calls_end_ok">成</string>
+    <string name="settings_models_calls_end_cancelled">取消</string>
+    <string name="settings_models_calls_end_error">出错</string>
+    <string name="settings_models_calls_end_refused">被拒</string>
+    <string name="settings_models_calls_gateway_status">网关回 %1$d</string>
+    <string name="settings_models_calls_provider">持钥匙的机器：%1$s</string>
+    <string name="settings_models_calls_sent">发出 %1$s</string>
+    <string name="settings_models_calls_received">收到 %1$s</string>
+    <string name="settings_models_calls_blocked">在入口被挡掉：%1$d 次没有有效的会话，%2$d 次超过限速。</string>
+
+    <string name="settings_models_calls_reason_token_unknown">这通调用不属于任何打开着的会话</string>
+    <string name="settings_models_calls_reason_token_expired">会话闲置太久；发下一句消息就好</string>
+    <string name="settings_models_calls_reason_gateway_not_given">这个会话没有被给这个网关</string>
+    <string name="settings_models_calls_reason_gateway_unknown">清单里已经没有这个网关了</string>
+    <string name="settings_models_calls_reason_body_too_large">请求体超过 hub 的上限</string>
+    <string name="settings_models_calls_reason_holder_offline">持有这个网关钥匙的机器不在线</string>
+    <string name="settings_models_calls_reason_holder_relay_disconnected">持钥匙的机器在线，但它的代发连接没接上</string>
+    <string name="settings_models_calls_reason_holder_not_connected">没有持钥匙的机器连着</string>
+    <string name="settings_models_calls_reason_runner_not_admitted">持钥匙的机器不认识这个会话</string>
+    <string name="settings_models_calls_reason_runner_no_key">该发起调用的机器没有这个网关的钥匙</string>
+    <string name="settings_models_calls_reason_runner_ack_timeout">持有这个网关钥匙的机器没有按时确认收到这通调用</string>
+    <string name="settings_models_calls_reason_gateway_unreachable">连不上网关</string>
+    <string name="settings_models_calls_reason_gateway_unreachable_timeout">网关没有按时回答</string>
+    <string name="settings_models_calls_reason_gateway_unreachable_tls">网关的证书不被接受</string>
+    <string name="settings_models_calls_reason_gateway_first_byte_timeout">网关没有按时开始回答</string>
+    <string name="settings_models_calls_reason_gateway_stream_idle_timeout">网关的回答中途停了</string>
+    <string name="settings_models_calls_reason_holder_went_away">持钥匙的机器在调用中途走了</string>
+    <string name="settings_models_calls_reason_holder_frame_dropped">hub 没来得及把它传过去</string>
+    <string name="settings_models_calls_reason_hub_time_limit">调用超过了 hub 的时限</string>
+    <string name="settings_models_calls_reason_catalog_switched_off">调用中途清单被停用了</string>
+    <string name="settings_models_calls_reason_runner_error">发起调用的机器报了错</string>
+    <string name="settings_models_calls_reason_cancelled">会话放弃了这通调用</string>
+</resources>

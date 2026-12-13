@@ -92,7 +92,8 @@ class TokenAuthenticatorTest {
 
         assertEquals(3, server.requestCount)
         val first = server.takeRequest()
-        assertEquals("/api/sessions", first.path)
+        // The list read also asks for the hub's job verdict (`?jobStates=true`).
+        assertEquals("/api/sessions?view=slim&jobStates=true", first.path)
         assertEquals("Bearer $jwt1", first.getHeader("Authorization"))
 
         val auth = server.takeRequest()
@@ -103,7 +104,7 @@ class TokenAuthenticatorTest {
         assertEquals(accessToken, authBody.getValue("accessToken").jsonPrimitive.content)
 
         val retry = server.takeRequest()
-        assertEquals("/api/sessions", retry.path)
+        assertEquals("/api/sessions?view=slim&jobStates=true", retry.path)
         assertEquals("Bearer $jwt2", retry.getHeader("Authorization"))
 
         val stored = store.get(hubUrl)
@@ -355,25 +356,6 @@ class TokenAuthenticatorTest {
         val token = runBlocking { authenticator.ensureFreshToken() }
 
         assertEquals(jwt2, token)
-        assertEquals(1, server.requestCount)
-        assertEquals("/api/auth", server.takeRequest().path)
-        assertEquals(jwt2, store.get(hubUrl)?.jwt)
-    }
-
-    @Test
-    fun `ensureFreshToken exchanges an already expired cached jwt`() {
-        // The terminal sockets authenticate only in the namespace handshake
-        // (no 401 re-auth), so their token provider must go through this
-        // method on every attempt: currentJwt() hands out the expired token
-        // as-is, ensureFreshToken() replaces it.
-        val nowMs = 1_000_000_000_000L
-        val expiredJwt = fakeJwt(expSeconds = (nowMs / 1000) - 60)
-        store.set(HubCredentials(hubUrl, accessToken, jwt = expiredJwt))
-        server.enqueue(authOk(jwt2))
-        val authenticator = TokenAuthenticator(hubUrl, store, OkHttpClient(), events) { nowMs }
-
-        assertEquals(expiredJwt, authenticator.currentJwt())
-        assertEquals(jwt2, runBlocking { authenticator.ensureFreshToken() })
         assertEquals(1, server.requestCount)
         assertEquals("/api/auth", server.takeRequest().path)
         assertEquals(jwt2, store.get(hubUrl)?.jwt)

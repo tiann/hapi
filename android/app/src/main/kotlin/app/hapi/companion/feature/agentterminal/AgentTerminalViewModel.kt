@@ -3,10 +3,8 @@ package app.hapi.companion.feature.agentterminal
 import app.hapi.companion.feature.terminal.TerminalEmulator
 import app.hapi.companion.feature.terminal.TerminalSnapshot
 import app.hapi.companion.feature.terminal.TerminalStatus
-import app.hapi.companion.feature.terminal.TerminalTypeFieldState
 import app.hapi.data.store.SessionDetailStore
 import app.hapi.protocol.wire.Session
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
@@ -85,18 +83,6 @@ class AgentTerminalViewModel(
     /** Web AgentTerminalView hardcodes fontSize 13 (deviation-free parity). */
     internal val fontSizeSp = AGENT_FONT_SP
 
-    /**
-     * The typing field's retained line (web: the xterm instance, which lives
-     * for as long as the chat does and keeps its input line across
-     * hide/show). Holder-scoped like the socket: the panel is one branch of
-     * ChatScreen's `when`, so a `rememberSaveable` inside it is discarded on
-     * Hide — and the hub has the CLI repaint on re-show, so the grid still
-     * showed the typed line while the field was empty, leaving the soft
-     * keyboard's Backspace (a text edit on an empty field) nothing to delete.
-     * Dropped only when the PTY is really gone: [stopForGate].
-     */
-    internal val typeField = TerminalTypeFieldState()
-
     private val emulator = TerminalEmulator(
         initialCols = TerminalEmulator.DEFAULT_COLS,
         initialRows = AGENT_INITIAL_ROWS,
@@ -116,17 +102,17 @@ class AgentTerminalViewModel(
     private val state = MutableStateFlow(AgentTerminalUiState(snapshot = emulator.snapshot()))
     val uiState: StateFlow<AgentTerminalUiState> = state.asStateFlow()
 
-    /** Set once [close] runs — guards against late buffered events reconnecting. */
-    private val closed = AtomicBoolean(false)
-
     /** Web `subscribedRef`: the viewer wants the stream right now. */
-    @Volatile private var subscribedWanted = false
+    private var subscribedWanted = false
 
     /** True once any output landed — gates the pre-replay emulator reset. */
     private var receivedOutput = false
 
     /** Socket has been opened at least once (lazy connect, reset by gate stop). */
-    @Volatile private var connectStarted = false
+    private var connectStarted = false
+
+    /** Set while WE call disconnect(), so the Disconnected event maps to Idle. */
+    private var closingByUser = false
 
     private var lastCols: Int? = null
     private var lastRows: Int? = null
@@ -134,14 +120,7 @@ class AgentTerminalViewModel(
     init {
         scope.launch {
             for (event in events) {
-                if (closed.get()) break
-                try {
-                    handle(event)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    // Never kill the VM event loop on malformed terminal payloads.
-                }
+                runCatching { handle(event) }
             }
         }
         scope.launch {
@@ -149,12 +128,18 @@ class AgentTerminalViewModel(
                 events.trySend(VmEvent.DetailChanged(detail))
             }
         }
-        // No detail fetch of its own: the chat screen under this panel loads
-        // the detail (ChatViewModel.start → loadDetail) and this flow follows
-        // the same cache. A second GET here raced that one and could overwrite
-        // an SSE patch that landed in between. A panel opened before the
-        // detail arrives stays on the LOADING gate until the chat's fetch lands;
-        // if that fetch failed, the chat's degraded banner owns the retry.
+        // The chat screen under this panel loads the detail anyway; fetch only
+        // when nothing is cached (panel opened cold, e.g. process-death restore).
+        if (sessionStore.currentDetail(sessionId) == null) {
+            scope.launch {
+                try {
+                    sessionStore.loadSessionDetail(sessionId)
+                } catch (expected: Exception) {
+                    if (expected is CancellationException) throw expected
+                    // Offline: the gate stays LOADING; retry by re-entering the panel.
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------- UI inputs --
@@ -186,11 +171,11 @@ class AgentTerminalViewModel(
      * after, which would strand a buffered channel event.
      */
     fun close() {
-        if (!closed.compareAndSet(false, true)) return
+        closingByUser = true
         if (subscribedWanted) gateway.unsubscribe()
         subscribedWanted = false
-        connectStarted = false
         gateway.disconnect()
+        closingByUser = false
         state.update { it.copy(status = TerminalStatus.Idle, subscribed = false) }
     }
 
@@ -219,7 +204,6 @@ class AgentTerminalViewModel(
     // ---------------------------------------------------------------- events --
 
     private fun handle(event: VmEvent) {
-        if (closed.get()) return
         when (event) {
             is VmEvent.FromGateway -> handleGateway(event.event)
             is VmEvent.VisibleChanged -> handleVisible(event.visible)
@@ -233,11 +217,7 @@ class AgentTerminalViewModel(
     private fun handleGateway(event: AgentTerminalGatewayEvent) {
         when (event) {
             AgentTerminalGatewayEvent.NamespaceConnected -> {
-                // A handshake that was in flight when the gate dropped (or the
-                // holder closed) can still land here after we stopped the
-                // client: the reader coroutine may have queued it just before
-                // disconnect() cancelled it. Nothing is live any more.
-                if (!connectStarted) return
+                if (closingByUser) return
                 // Clear-then-replay: subscribe triggers a CLI repaint (or hub
                 // buffer replay) of the WHOLE screen; resetting first avoids
                 // duplicated content (known web quirk, not replicated).
@@ -267,18 +247,16 @@ class AgentTerminalViewModel(
             }
             is AgentTerminalGatewayEvent.ConnectError ->
                 state.update { it.copy(status = TerminalStatus.Error(event.message)) }
-            is AgentTerminalGatewayEvent.ConnectFailed ->
-                // Automatic retries continue underneath; Retry is the user's
-                // explicit re-entry.
-                state.update { it.copy(status = TerminalStatus.Error("Connection failed: ${event.reason}")) }
             is AgentTerminalGatewayEvent.Disconnected ->
-                // Transport lost after it was open (the client auto-reconnects
-                // unless its auth budget is spent, in which case Retry revives
-                // it). We never disconnect a live panel ourselves: close() and
-                // stopForGate() stop the client synchronously and the real
-                // client reports no event for that, so this is always a loss.
-                // The PTY's input line is untouched by it — see [typeField].
-                state.update { it.copy(status = TerminalStatus.Error("Disconnected: ${event.reason}")) }
+                state.update {
+                    it.copy(
+                        status = if (closingByUser) {
+                            TerminalStatus.Idle
+                        } else {
+                            TerminalStatus.Error("Disconnected: ${event.reason}")
+                        },
+                    )
+                }
         }
     }
 
@@ -346,7 +324,6 @@ class AgentTerminalViewModel(
     // -------------------------------------------------------------- helpers --
 
     private fun beginConnect() {
-        if (closed.get()) return
         connectStarted = true
         state.update { it.copy(status = TerminalStatus.Connecting) }
         gateway.connect()
@@ -354,15 +331,13 @@ class AgentTerminalViewModel(
 
     /** Gate dropped below OK mid-flight: mirror the web unmount cleanup. */
     private fun stopForGate() {
+        closingByUser = true
         if (subscribedWanted && gateway.isConnected) gateway.unsubscribe()
         gateway.disconnect()
+        closingByUser = false
         connectStarted = false
         receivedOutput = false
         emulator.reset()
-        // The session's PTY went with it (archived/finished): the retained
-        // line stood for that PTY's input and must not turn a later Backspace
-        // into DEL for a line that no longer exists.
-        typeField.reset()
         state.update {
             it.copy(status = TerminalStatus.Idle, subscribed = false, snapshot = emulator.snapshot())
         }

@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6j chat parity batch: the message list's attachment size line
+  (`formatAttachmentSize`, web `MessageAttachments.tsx`), the details popup's
+  sentences (web `MessageMetadata.tsx`: tokens per second and the per-agent
+  round breakdown), and the branch-source banner above the thread (web
+  `SessionChat.tsx`). The web writes these labels in English only; the app
+  says them in its four languages, so they live in a table of their own
+  instead of `strings.xml`.
+-->
+<resources>
+    <!-- web `branch.source` — the banner's link text -->
+    <string name="chat_branch_source">Branched from this conversation (visible text)</string>
+    <!-- the link's accessibility label -->
+    <string name="chat_branch_source_open">Open the source session</string>
+    <!-- `metadata.conversationBranch.sourceSessionId` -->
+    <string name="chat_branch_source_session">Source session %1$s</string>
+    <!-- `messageLocalId` / `messageId` — the row the branch was taken at -->
+    <string name="chat_branch_source_message">Branch point %1$s</string>
+    <!-- `metadata.conversationBranch.messageCount` -->
+    <string name="chat_branch_source_count">%1$s reference entries carried over</string>
+    <!-- web `branch.filesNotice` -->
+    <string name="chat_branch_files_notice">Files are not rolled back. A worktree starts at current HEAD and does not copy uncommitted changes.</string>
+    <!-- web `branch.uncertain` — a launch that has not settled -->
+    <string name="chat_branch_uncertain">Launch outcome is uncertain. Inspect this session and its queued instruction before creating another branch.</string>
+
+    <!-- tokens per second of the generation phase (web `formatTokensPerSecond`) -->
+    <string name="chat_metadata_tokens_per_second">%1$s tok/s</string>
+    <!-- the round's timing line: duration · turns · tok/s (web `Round: …`) -->
+    <string name="chat_metadata_round">Round: %1$s</string>
+    <string name="chat_metadata_duration">Duration: %1$s</string>
+    <string name="chat_metadata_model">Model: %1$s</string>
+    <string name="chat_metadata_models">Models: %1$s</string>
+    <string name="chat_metadata_model_tier_suffix">" (%1$s)"</string>
+    <string name="chat_metadata_tier">Tier: %1$s</string>
+    <string name="chat_metadata_message_tokens">Tokens: %1$s total (%2$s in / %3$s out)</string>
+    <string name="chat_metadata_turn">%1$s turn</string>
+    <string name="chat_metadata_turns">%1$s turns</string>
+    <string name="chat_metadata_round_tokens">Tokens: %1$s (%2$s in · %3$s out)</string>
+    <string name="chat_metadata_cached_input">Cached input: %1$s%%</string>
+    <string name="chat_metadata_cost">Cost: %1$s</string>
+    <string name="chat_metadata_agy_tokens">Tokens: %1$s</string>
+    <string name="chat_metadata_agy_tokens_breakdown">Tokens: %1$s (%2$s)</string>
+    <string name="chat_metadata_agy_input">%1$s in</string>
+    <string name="chat_metadata_agy_output">%1$s out</string>
+    <string name="chat_metadata_agy_thinking">%1$s thinking</string>
+</resources>

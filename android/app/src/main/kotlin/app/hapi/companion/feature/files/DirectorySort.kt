@@ -2,6 +2,8 @@ package app.hapi.companion.feature.files
 
 import app.hapi.protocol.wire.DirectoryEntry
 import app.hapi.protocol.wire.FileSearchItem
+import java.text.Collator
+import java.util.Locale
 
 /**
  * Browse-tree / search sort choice — the Android twin of web
@@ -42,6 +44,36 @@ data class DirectorySort(
 }
 
 /**
+ * The name collator, cached per language — web `new Intl.Collator(locale, {
+ * numeric: true, sensitivity: 'base' })` built once per
+ * [sortDirectoryEntries] call, kept here because a `Collator` is costly to
+ * build and the tree re-sorts on every sort change.
+ *
+ * The two settings are the web's `sensitivity: 'base'`: [Collator.PRIMARY]
+ * weighs letters only, so `cafe` and `Café` land on the same rung (no case, no
+ * accent), and [Collator.CANONICAL_DECOMPOSITION] makes a precomposed `é`
+ * equal the `e` + combining accent a macOS filesystem may hand back. Java's
+ * `Collator` has no numeric mode at all, so digit runs are compared by
+ * [DirectorySortLogic] itself (see [DirectorySortLogic.naturalNameCompare]) —
+ * the collator only ever sees digit-free chunks.
+ *
+ * `Collator` is not thread-safe, so one instance lives per (thread, locale):
+ * the page sorts on its own scope's threads and the instance is never shared
+ * across them.
+ */
+internal object NameCollators {
+    private val perThread = ThreadLocal.withInitial { HashMap<Locale, Collator>() }
+
+    fun forLocale(locale: Locale): Collator =
+        checkNotNull(perThread.get()).getOrPut(locale) {
+            Collator.getInstance(locale).apply {
+                decomposition = Collator.CANONICAL_DECOMPOSITION
+                strength = Collator.PRIMARY
+            }
+        }
+}
+
+/**
  * Pure sort logic (web `directory-sort.ts` twin — same file drives the web
  * tests `directory-sort.test.ts`):
  *
@@ -50,36 +82,62 @@ data class DirectorySort(
  *   size);
  * - `modified`/`size` compare numerically with missing values always last,
  *   regardless of direction; ties break by name ascending;
- * - names use a natural, case-insensitive order (web `Intl.Collator` with
- *   `numeric: true`, `sensitivity: 'base'`): digit runs compare numerically so
- *   `file2` < `file10`. Java's `Collator` has no numeric mode, so the digit
- *   awareness is hand-rolled here; accent folding beyond lowercasing is not
- *   attempted (the practical name corpus is ASCII).
+ * - names use the reader's language: web `Intl.Collator(locale, { numeric: true,
+ *   sensitivity: 'base' })`. A [java.text.Collator] for [locale] compares the
+ *   letters (so `Ä` folds onto `A`, `白` sits where its reading puts it, and
+ *   Cyrillic sorts as Cyrillic) while digit runs compare numerically — so
+ *   `file2` < `file10` — because Java's collator has no numeric mode.
  */
 object DirectorySortLogic {
 
     /** Web `sortDirectoryEntries` (dirs-first variant for the Browse tree). */
-    fun sortEntries(entries: List<DirectoryEntry>, sort: DirectorySort): List<DirectoryEntry> =
-        entries.sortedWith(entriesComparator(sort))
+    fun sortEntries(
+        entries: List<DirectoryEntry>,
+        sort: DirectorySort,
+        locale: Locale = Locale.getDefault(),
+    ): List<DirectoryEntry> = entries.sortedWith(entriesComparator(sort, locale))
 
     /** Web `sortFileSearchItems` (flat list — no dirs-first rule). */
-    fun sortSearchItems(items: List<FileSearchItem>, sort: DirectorySort): List<FileSearchItem> =
-        items.sortedWith(searchComparator(sort))
+    fun sortSearchItems(
+        items: List<FileSearchItem>,
+        sort: DirectorySort,
+        locale: Locale = Locale.getDefault(),
+    ): List<FileSearchItem> = items.sortedWith(searchComparator(sort, locale))
 
-    fun entriesComparator(sort: DirectorySort): Comparator<DirectoryEntry> = Comparator { left, right ->
-        val leftDir = left.type == "directory"
-        val rightDir = right.type == "directory"
-        when {
-            leftDir != rightDir -> if (leftDir) -1 else 1
-            // Directories have no meaningful size: keep them alphabetic.
-            sort.field == DirectorySortField.SIZE && leftDir ->
-                compareNames(left.name, right.name, DirectorySortDirection.ASC)
-            else -> entryFieldCompare(left.name, left.modified, left.size, right.name, right.modified, right.size, sort)
+    fun entriesComparator(
+        sort: DirectorySort,
+        locale: Locale = Locale.getDefault(),
+    ): Comparator<DirectoryEntry> {
+        val names = NameCollators.forLocale(locale)
+        return Comparator { left, right ->
+            val leftDir = left.type == "directory"
+            val rightDir = right.type == "directory"
+            when {
+                leftDir != rightDir -> if (leftDir) -1 else 1
+                // Directories have no meaningful size: keep them alphabetic.
+                sort.field == DirectorySortField.SIZE && leftDir ->
+                    compareNames(left.name, right.name, DirectorySortDirection.ASC, names)
+                else -> entryFieldCompare(
+                    left.name, left.modified, left.size,
+                    right.name, right.modified, right.size,
+                    sort, names,
+                )
+            }
         }
     }
 
-    fun searchComparator(sort: DirectorySort): Comparator<FileSearchItem> = Comparator { left, right ->
-        entryFieldCompare(left.fileName, left.modified, left.size, right.fileName, right.modified, right.size, sort)
+    fun searchComparator(
+        sort: DirectorySort,
+        locale: Locale = Locale.getDefault(),
+    ): Comparator<FileSearchItem> {
+        val names = NameCollators.forLocale(locale)
+        return Comparator { left, right ->
+            entryFieldCompare(
+                left.fileName, left.modified, left.size,
+                right.fileName, right.modified, right.size,
+                sort, names,
+            )
+        }
     }
 
     private fun entryFieldCompare(
@@ -90,16 +148,17 @@ object DirectorySortLogic {
         rightModified: Long?,
         rightSize: Long?,
         sort: DirectorySort,
+        names: Collator,
     ): Int = when (sort.field) {
-        DirectorySortField.NAME -> compareNames(leftName, rightName, sort.direction)
+        DirectorySortField.NAME -> compareNames(leftName, rightName, sort.direction, names)
         DirectorySortField.MODIFIED ->
             compareOptionalNumbers(leftModified, rightModified, sort.direction)
                 .takeIf { it != 0 }
-                ?: compareNames(leftName, rightName, DirectorySortDirection.ASC)
+                ?: compareNames(leftName, rightName, DirectorySortDirection.ASC, names)
         DirectorySortField.SIZE ->
             compareOptionalNumbers(leftSize, rightSize, sort.direction)
                 .takeIf { it != 0 }
-                ?: compareNames(leftName, rightName, DirectorySortDirection.ASC)
+                ?: compareNames(leftName, rightName, DirectorySortDirection.ASC, names)
     }
 
     /** Web `compareOptionalNumbers`: missing values sink regardless of direction. */
@@ -114,33 +173,52 @@ object DirectorySortLogic {
         return if (direction == DirectorySortDirection.ASC) left.compareTo(right) else right.compareTo(left)
     }
 
-    private fun compareNames(left: String, right: String, direction: DirectorySortDirection): Int {
-        val result = naturalNameCompare(left, right)
+    private fun compareNames(
+        left: String,
+        right: String,
+        direction: DirectorySortDirection,
+        names: Collator,
+    ): Int {
+        val result = naturalNameCompare(left, right, names)
         return if (direction == DirectorySortDirection.ASC) result else -result
     }
 
+    /** [naturalNameCompare] in the app's language (web passes `Locale` explicitly). */
+    fun naturalNameCompare(left: String, right: String): Int =
+        naturalNameCompare(left, right, NameCollators.forLocale(Locale.getDefault()))
+
     /**
-     * Natural, case-insensitive comparison: alphanumeric runs compare
-     * numerically (`file2` < `file10`), other chunks char-wise lowercased.
+     * Natural, language-aware comparison: alphanumeric runs compare
+     * numerically (`file2` < `file10`), the letter chunks around them through
+     * [names] (web `numeric: true` + the language's collation).
+     *
+     * The chunking is what keeps "numeric" faithful: a digit run is only ever
+     * weighed against another digit run, so the collator never sees `10` as the
+     * letter pair `1`,`0`. A digit run meeting a letter run sorts first, as
+     * digits before letters is the collation every locale shares.
      */
-    fun naturalNameCompare(left: String, right: String): Int {
+    fun naturalNameCompare(left: String, right: String, names: Collator): Int {
         var li = 0
         var ri = 0
         while (li < left.length && ri < right.length) {
-            val lc = left[li]
-            val rc = right[ri]
-            if (lc.isDigit() && rc.isDigit()) {
+            val leftDigit = left[li].isDigit()
+            val rightDigit = right[ri].isDigit()
+            if (leftDigit && rightDigit) {
                 val lEnd = digitRunEnd(left, li)
                 val rEnd = digitRunEnd(right, ri)
                 val cmp = compareDigitRuns(left.substring(li, lEnd), right.substring(ri, rEnd))
                 if (cmp != 0) return cmp
                 li = lEnd
                 ri = rEnd
+            } else if (leftDigit != rightDigit) {
+                return if (leftDigit) -1 else 1
             } else {
-                val cmp = lc.lowercaseChar().compareTo(rc.lowercaseChar())
+                val lEnd = nonDigitRunEnd(left, li)
+                val rEnd = nonDigitRunEnd(right, ri)
+                val cmp = names.compare(left.substring(li, lEnd), right.substring(ri, rEnd))
                 if (cmp != 0) return cmp
-                li++
-                ri++
+                li = lEnd
+                ri = rEnd
             }
         }
         // Whoever still has characters left sorts after the exhausted prefix.
@@ -150,6 +228,12 @@ object DirectorySortLogic {
     private fun digitRunEnd(s: String, start: Int): Int {
         var i = start
         while (i < s.length && s[i].isDigit()) i++
+        return i
+    }
+
+    private fun nonDigitRunEnd(s: String, start: Int): Int {
+        var i = start
+        while (i < s.length && !s[i].isDigit()) i++
         return i
     }
 

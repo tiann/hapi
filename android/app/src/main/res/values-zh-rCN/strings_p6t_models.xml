@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6t models: what the model page says of a machine's reach to a gateway, of the
+  machine's own groups, and of the calls the hub's entry turned away — the
+  native twin of `web/src/components/settings/ModelCatalogList.tsx`
+  (`chipForMachine`, `GroupBadges`, `shownCount`), `ModelCatalogMachines.tsx`'s
+  machine headings, and `ModelCatalogCalls.tsx`'s blocked line.
+
+  The four locale files (`values`, `values-zh-rCN`, `values-ja`, `values-ru`)
+  carry the same names; the sentences are the web's own tables, so the two
+  clients say one thing.
+-->
+<resources>
+    <!-- One machine's chip under a model row (web `modelCatalog.chip.*`). -->
+    <string name="settings_models_chip_ok">%1$s ✓</string>
+    <string name="settings_models_chip_bad">%1$s ✗ %2$s</string>
+    <string name="settings_models_chip_muted">%1$s · %2$s</string>
+    <string name="settings_models_chip_reason_bad_key">密钥不对</string>
+    <string name="settings_models_chip_reason_unreachable">连不上</string>
+    <string name="settings_models_chip_reason_no_key">没有密钥</string>
+    <string name="settings_models_chip_reason_machine_offline">机器离线</string>
+    <string name="settings_models_chip_reason_machine_old_runner">hapi 需要更新</string>
+    <string name="settings_models_chip_reason_unavailable">用不了</string>
+    <string name="settings_models_chip_not_checked">尚未检查</string>
+    <string name="settings_models_chip_unsupported">用不了</string>
+    <string name="settings_models_chip_own_setup">保留自己的配置</string>
+    <string name="settings_models_chip_old_runner">hapi 需要更新</string>
+    <string name="settings_models_chip_offline">离线</string>
+
+    <string name="settings_models_fold_collapse">收起这个网关</string>
+    <string name="settings_models_fold_expand">展开这个网关</string>
+
+    <!-- How many of a gateway's models are ticked of how many there are (web `modelCatalog.shownCount`). -->
+    <string name="settings_models_shown_count">已勾 %1$d / %2$d</string>
+    <!-- One heading per machine: how many groups it has (web `modelCatalog.group.count.*`). -->
+    <plurals name="settings_models_group_count"><item quantity="one">%1$d 个分组</item><item quantity="other">%1$d 个分组</item></plurals>
+    <string name="settings_models_group_unassigned">不属于任何机器的分组</string>
+    <!-- What a group is for on its machine (web `modelCatalog.group.*`). -->
+    <string name="settings_models_group_cc_only">仅给 Claude Code 用</string>
+    <string name="settings_models_group_dsh_only">仅给 DSH 用</string>
+    <string name="settings_models_group_both">Claude Code 与 DSH 都用</string>
+    <string name="settings_models_group_dsh_default">DSH 默认路由</string>
+    <string name="settings_models_group_dsh_routes">DSH 路由 %1$s</string>
+    <string name="settings_models_group_also_on">也是 %1$s 的分组</string>
+
+    <!-- What the recent-calls section is about (web `modelCatalog.calls.description`). -->
+    <string name="settings_models_calls_description">因为这些网关的密钥在别的机器上，这些调用经由本 hub 转发：本机发起的，以及本机替别的机器发出的。不记录密钥，也不记录说过的内容。</string>
+</resources>

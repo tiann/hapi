@@ -1,6 +1,7 @@
 package app.hapi.data.store
 
 import app.hapi.protocol.wire.HapiJson
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import kotlinx.coroutines.CoroutineScope
@@ -9,8 +10,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.encodeToStream
 
 /**
  * Generic debounced JSON snapshot: one value ↔ one file. Backs the stores'
@@ -81,12 +84,13 @@ class JsonSnapshotStore<T : Any>(
         synchronized(lock) { if (pending === value) pending = null }
     }
 
+    @OptIn(ExperimentalSerializationApi::class)
     private fun writeAtomically(value: T) {
         file.parentFile?.mkdirs()
         val tmp = File(file.parentFile, file.name + ".tmp")
-        FileOutputStream(tmp).use { out ->
-            out.write(json.encodeToString(serializer, value).toByteArray(Charsets.UTF_8))
-            out.fd.sync()
+        BufferedOutputStream(FileOutputStream(tmp)).use { out ->
+            json.encodeToStream(serializer, value, out)
+            out.flush()
         }
         if (!tmp.renameTo(file)) {
             // Windows-style rename-over-existing failure; not expected on

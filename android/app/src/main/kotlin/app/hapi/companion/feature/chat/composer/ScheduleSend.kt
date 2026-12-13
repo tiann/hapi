@@ -138,6 +138,34 @@ object ScheduleSend {
     }
 
     /**
+     * Where the caret goes in text that [maskDateInput] or [maskTimeInput] has
+     * just reshaped: after the [digits]th digit, past a separator that follows
+     * it (a separator belongs between that digit and the next). None typed yet:
+     * the start. More digits than the shape keeps (it caps them): the end.
+     *
+     * A field that holds its text as a plain string keeps its caret where it was
+     * counted in characters, which is before any separator put in since: on a
+     * number pad, where every digit arrives on its own, the fifth digit of a
+     * date landed before the fourth — "20261207" came out "2026-10-72", and
+     * "1430" came out "14:03" (2026-12-06, on a device).
+     */
+    fun caretAfterDigits(text: String, digits: Int): Int {
+        if (digits <= 0) return 0
+        var seen = 0
+        text.forEachIndexed { index, ch ->
+            if (ch in '0'..'9') {
+                seen++
+                if (seen == digits) {
+                    var caret = index + 1
+                    while (caret < text.length && text[caret] !in '0'..'9') caret++
+                    return caret
+                }
+            }
+        }
+        return text.length
+    }
+
+    /**
      * Parse the two specific-tab fields (`YYYY-MM-DD` + `HH:mm`, the web's
      * `datetime-local` minute resolution split across two boxes) as local
      * wall time in [zone] → epoch ms. Strict date resolution (Feb 30 is

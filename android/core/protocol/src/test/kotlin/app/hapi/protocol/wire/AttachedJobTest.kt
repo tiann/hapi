@@ -28,6 +28,9 @@ class AttachedJobTest {
         assertEquals("Import", decoded.attachedJob?.label)
         assertEquals(true, decoded.attachedJob?.isRunning)
         assertEquals(7L, decoded.attachedJobUpdatedAt)
+        // The run generation a delete's 409 names and `clear-stale` must echo; absent when the job has none.
+        assertEquals("r1", decoded.attachedJob?.runId)
+        assertNull(HapiJson.decodeFromString(AttachedJob.serializer(), """{"key":"import","label":"Import","heartbeatAt":1,"startedAt":1,"updatedAt":1}""").runId)
 
         val paused = HapiJson.decodeFromString(SessionSummary.serializer(), row.replace("\"running\"", "\"paused\""))
         assertEquals(false, paused.attachedJob?.isRunning, "A new status must not fail the list")
@@ -35,6 +38,27 @@ class AttachedJobTest {
         val legacy = HapiJson.decodeFromString(SessionSummary.serializer(), """{"id":"s1","active":false}""")
         assertNull(legacy.attachedJob)
         assertEquals(0L, legacy.attachedJobUpdatedAt)
+    }
+
+    @Test
+    fun `the jobs route answer decodes the whole list with the primary`() {
+        val terminal = jobJson.replace("\"running\"", "\"succeeded\"").replace("\"key\":\"import\"", "\"key\":\"export\"")
+        val response = HapiJson.decodeFromString(
+            SessionJobsResponse.serializer(),
+            """{"jobs":[$jobJson,$terminal],"primary":$jobJson}""",
+        )
+        assertEquals(listOf("import", "export"), response.jobs.map { it.key })
+        assertTrue(response.jobs.first().isRunning)
+        assertFalse(response.jobs.last().isRunning, "only the running ones block a delete")
+        assertEquals("Import", response.primary?.label)
+        assertEquals(response.jobs.first(), response.primary, "the row shows the earliest-started running job")
+
+        // An empty session and a jobless hub both decode; `primary` is null then.
+        val empty = HapiJson.decodeFromString(SessionJobsResponse.serializer(), """{"jobs":[],"primary":null}""")
+        assertTrue(empty.jobs.isEmpty())
+        assertNull(empty.primary)
+        val bare = HapiJson.decodeFromString(SessionJobsResponse.serializer(), """{"jobs":[]}""")
+        assertNull(bare.primary)
     }
 
     @Test
@@ -81,13 +105,62 @@ class AttachedJobTest {
         assertNull(job.copy(total = null).fraction, "No honest fraction: indeterminate bar")
         assertFalse(job.isStale(AttachedJob.STALE_AFTER_MS))
         assertTrue(job.isStale(AttachedJob.STALE_AFTER_MS + 1))
+        // `isLive`: running work its supervisor still reports — the only meter a
+        // delete may not touch (web `isLiveJob`). A stale row is a leftover.
+        assertTrue(job.isLive(AttachedJob.STALE_AFTER_MS))
+        assertFalse(job.isLive(AttachedJob.STALE_AFTER_MS + 1))
+        assertFalse(
+            job.copy(status = "succeeded").isLive(AttachedJob.STALE_AFTER_MS),
+            "Only running work is live",
+        )
+        // A list projection trusts the newest running heartbeat the hub names (web
+        // `isAttachedJobLive`: `latestRunningHeartbeatAt ?? heartbeatAt`), so a session
+        // whose projected primary row is old still reads as live while any job reports.
+        val projected = job.copy(heartbeatAt = 0, latestRunningHeartbeatAt = AttachedJob.STALE_AFTER_MS)
+        assertFalse(projected.isLive(AttachedJob.STALE_AFTER_MS + 1), "this row stopped reporting")
+        assertTrue(projected.isLiveForSection(AttachedJob.STALE_AFTER_MS + 1), "a sibling is still reporting")
 
-        assertEquals("<1m", formatCompactElapsed(59_999))
+        // The web's own: seconds under a minute, not a floor of one minute.
+        assertEquals("0s", formatCompactElapsed(0))
+        assertEquals("59s", formatCompactElapsed(59_999))
         assertEquals("5m", formatCompactElapsed(5 * 60_000L))
         assertEquals("3h 5m", formatCompactElapsed(3 * 3_600_000L + 5 * 60_000L))
         assertEquals("2h", formatCompactElapsed(2 * 3_600_000L))
         assertEquals("1d 2h", formatCompactElapsed(26 * 3_600_000L))
         assertEquals("12", formatJobQuantity(12.0))
         assertEquals("1.5", formatJobQuantity(1.5))
+    }
+
+    @Test
+    fun `the jobs answer carries the hub's verdict and its own clock`() {
+        val response = HapiJson.decodeFromString(
+            SessionJobsResponse.serializer(),
+            """{"jobs":[$jobJson],"primary":$jobJson,"primaryState":"live","serverTime":1700000000000}""",
+        )
+        assertEquals("live", response.primaryState)
+        assertEquals(1_700_000_000_000L, response.serverTime)
+        assertEquals(AttachedJobPrimaryState.LIVE, response.primaryVerdict)
+        // The three words the hub answers with (web `AttachedJobPrimaryState`).
+        assertEquals(AttachedJobPrimaryState.STALE, response.copy(primaryState = "stale").primaryVerdict)
+        assertEquals(AttachedJobPrimaryState.NONE, response.copy(primaryState = "none").primaryVerdict)
+    }
+
+    @Test
+    fun `a jobs answer without a verdict or a clock still decodes, and its silence licenses nothing`() {
+        // A hub of an earlier build sends neither field: the answer must not fail the whole
+        // delete flow, and its silence must not read as "the rows stopped reporting" either.
+        val older = HapiJson.decodeFromString(
+            SessionJobsResponse.serializer(),
+            """{"jobs":[$jobJson],"primary":$jobJson}""",
+        )
+        assertNull(older.primaryState)
+        assertNull(older.serverTime)
+        assertEquals(AttachedJobPrimaryState.NONE, older.primaryVerdict)
+        assertEquals(AttachedJobPrimaryState.NONE, SessionJobsResponse().primaryVerdict)
+
+        // A word this client does not know reads the same way, never as `stale`.
+        assertEquals(AttachedJobPrimaryState.NONE, older.copy(primaryState = "paused").primaryVerdict)
+        assertEquals(AttachedJobPrimaryState.NONE, older.copy(primaryState = "LIVE").primaryVerdict)
+        assertEquals(AttachedJobPrimaryState.NONE, AttachedJobPrimaryState.fromWire(null))
     }
 }

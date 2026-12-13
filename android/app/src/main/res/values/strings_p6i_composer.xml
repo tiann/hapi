@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6i composer parity batch: the expand/collapse button of the composer
+  toolbar and its full-screen editor, and the two first-sighting badges
+  (FUE, web `useFue` / `Fue.tsx`) of the session list — its sort & filter
+  button and the search's scope endcap. Sentences the web client writes
+  carry its key in a comment (web/src/lib/locales/<locale>.ts); the rest are
+  the app's own, translated in all four. A file of its own so the four tables
+  stay in step here without touching strings.xml.
+-->
+<resources>
+    <!-- composer.expand — the toolbar button / `ComposerExpandButton` aria-label -->
+    <string name="chat_composer_expand">Expand message editor</string>
+    <!-- composer.collapse — the same button while the editor fills the window -->
+    <string name="chat_composer_collapse">Collapse message editor</string>
+    <!-- settings.chat.composerToolbar.item.expand — the toolbar item's name in Settings -->
+    <string name="settings_chat_toolbar_item_expand">Expand message editor</string>
+    <!-- sessions.view.fueTitle — the sort & filter menu's one-time explainer -->
+    <string name="sessions_view_fue_title">New: sort &amp; filter</string>
+    <!-- sessions.view.fueBody -->
+    <string name="sessions_view_fue_body">Change the sort order, filter by status, or show active/unread sessions first. Your choices are remembered.</string>
+    <!-- sessions.search.scope.fueTitle — the search scope endcap's one-time explainer -->
+    <string name="sessions_search_scope_fue_title">New: search message text</string>
+    <!-- sessions.search.scope.fueBody -->
+    <string name="sessions_search_scope_fue_body">This icon toggles what you search — session details, or every message inside each session. Tap it again to switch back.</string>
+    <!-- fue.newFeatureDot — the badge's spoken name -->
+    <string name="fue_new_feature_dot">New feature available</string>
+    <!-- fue.gotIt — the explainer's affirmative dismiss -->
+    <string name="fue_got_it">Got it</string>
+    <!-- fue.closeAriaLabel — the explainer's close button -->
+    <string name="fue_close_aria_label">Close explainer</string>
+</resources>

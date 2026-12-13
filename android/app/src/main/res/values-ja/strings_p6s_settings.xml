@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6s settings（日本語）：ボタンを押す前に「すべてのセッションを再起動」が何をするか
+  （hub 自身の dry run：実際の数、残す理由、1 件ずつ消せる心拍の止まった
+  バックグラウンドジョブの記録）、設定と About の hub ビルド番号、そしてモデル画面が
+  「前回の読み取りに失敗」と「1 件の呼び出しがどう終わったか」をどう言うか。
+  文言は web の日本語表（`web/src/lib/locales/ja.ts`）から。
+-->
+<resources>
+    <string name="restart_all_plan_counts">オンラインの %2$d 件のうち %1$d 件を開き直し、残り %3$d 件はそのままにします。</string>
+    <string name="restart_all_plan_reasons">そのままにする理由: %1$s。</string>
+    <string name="restart_all_plan_reason_item">%1$d 件 · %2$s</string>
+    <string name="restart_all_plan_some_machine">いずれかのマシン</string>
+    <string name="restart_all_plan_stale_jobs">このうち %1$d 件には、監督プロセスが報告をやめたままのバックグラウンドジョブのメーターが残っています。再起動してもこの記録は消えません。</string>
+    <string name="restart_all_stale_list">心拍が止まったバックグラウンドジョブの記録</string>
+    <string name="restart_all_stale_clear">記録を消す</string>
+    <string name="restart_all_stale_clear_for">%1$s のバックグラウンドジョブの記録を消す</string>
+    <string name="restart_all_stale_clearing">消しています…</string>
+    <string name="restart_all_stale_cleared">%1$s：記録を消しました。</string>
+    <string name="restart_all_stale_changed">%1$s：ハブ側の記録が別のものになっていました。上の数字は読み直しています。</string>
+    <string name="restart_all_stale_failed">%1$s：ハブはこの記録を消しませんでした。</string>
+
+    <string name="settings_hub_health_build">状態: %1$s · プロトコル v%2$d · ビルド %3$s</string>
+    <string name="settings_about_hub_build">hub のビルド</string>
+    <string name="settings_value_missing">—</string>
+
+    <string name="settings_models_machine_last_read_failed">前回の読み取り（%1$s）に失敗しました：%2$s。</string>
+    <string name="settings_models_machine_read_error_timeout">マシンが時間内に応答しませんでした</string>
+    <string name="settings_models_machine_read_error_runner_not_connected">その hapi が接続されていません</string>
+    <string name="settings_models_machine_read_error_bad_answer">返ってきた内容を理解できませんでした</string>
+    <string name="settings_models_machine_read_error_runner_error">その hapi でエラーが起きました</string>
+    <string name="settings_models_machine_read_error_busy">すでに読み取り中でした</string>
+    <string name="settings_models_machine_read_error_not_capable">その hapi は更新が必要です</string>
+    <string name="settings_models_machine_notice_handlers_not_registered">このマシンの runner はまだ接続されていません。接続されると自動的に試されます。「接続できない」の印はどこにも付きません。</string>
+
+    <string name="settings_models_calls_end_ok">成功</string>
+    <string name="settings_models_calls_end_cancelled">キャンセル</string>
+    <string name="settings_models_calls_end_error">エラー</string>
+    <string name="settings_models_calls_end_refused">拒否</string>
+    <string name="settings_models_calls_gateway_status">ゲートウェイの応答：%1$d</string>
+    <string name="settings_models_calls_provider">鍵を持つマシン：%1$s</string>
+    <string name="settings_models_calls_sent">送信 %1$s</string>
+    <string name="settings_models_calls_received">受信 %1$s</string>
+    <string name="settings_models_calls_blocked">入口で止めた呼び出し：有効なセッションなし %1$d 件、レート制限超過 %2$d 件。</string>
+
+    <string name="settings_models_calls_reason_token_unknown">この呼び出しは開いているセッションのものではありません</string>
+    <string name="settings_models_calls_reason_token_expired">セッションが長くアイドルでした。次のメッセージで再び使えます</string>
+    <string name="settings_models_calls_reason_gateway_not_given">このセッションにはそのゲートウェイが与えられていません</string>
+    <string name="settings_models_calls_reason_gateway_unknown">モデル一覧にそのゲートウェイはもうありません</string>
+    <string name="settings_models_calls_reason_body_too_large">リクエストが hub の上限を超えていました</string>
+    <string name="settings_models_calls_reason_holder_offline">このゲートウェイの鍵を持つマシンがオンラインではありません</string>
+    <string name="settings_models_calls_reason_holder_relay_disconnected">鍵を持つマシンはオンラインですが、hub への中継接続がありません</string>
+    <string name="settings_models_calls_reason_holder_not_connected">鍵を持つマシンが接続されていません</string>
+    <string name="settings_models_calls_reason_runner_not_admitted">鍵を持つマシンがこのセッションを知りませんでした</string>
+    <string name="settings_models_calls_reason_runner_no_key">呼び出すはずのマシンにこのゲートウェイの鍵がありません</string>
+    <string name="settings_models_calls_reason_runner_ack_timeout">このゲートウェイの鍵を持つマシンが、呼び出しを受け取ったことを時間内に知らせませんでした</string>
+    <string name="settings_models_calls_reason_gateway_unreachable">ゲートウェイに接続できません</string>
+    <string name="settings_models_calls_reason_gateway_unreachable_timeout">ゲートウェイが時間内に応答しませんでした</string>
+    <string name="settings_models_calls_reason_gateway_unreachable_tls">ゲートウェイの証明書が受け付けられませんでした</string>
+    <string name="settings_models_calls_reason_gateway_first_byte_timeout">ゲートウェイが時間内に応答を始めませんでした</string>
+    <string name="settings_models_calls_reason_gateway_stream_idle_timeout">ゲートウェイの応答は途中で止まりました</string>
+    <string name="settings_models_calls_reason_holder_went_away">呼び出し中に鍵を持つマシンがいなくなりました</string>
+    <string name="settings_models_calls_reason_holder_frame_dropped">hub が時間内に渡せませんでした</string>
+    <string name="settings_models_calls_reason_hub_time_limit">呼び出しが hub の制限時間を超えました</string>
+    <string name="settings_models_calls_reason_catalog_switched_off">呼び出し中にモデル一覧がオフにされました</string>
+    <string name="settings_models_calls_reason_runner_error">呼び出したマシンがエラーを報告しました</string>
+    <string name="settings_models_calls_reason_cancelled">セッションが呼び出しを中止しました</string>
+</resources>

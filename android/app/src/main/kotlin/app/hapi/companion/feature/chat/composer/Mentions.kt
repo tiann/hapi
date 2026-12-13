@@ -1,10 +1,12 @@
 package app.hapi.companion.feature.chat.composer
 
+import app.hapi.companion.feature.sessions.SessionListFilters
 import app.hapi.protocol.wire.FileSearchItem
 import app.hapi.protocol.wire.NativeIdDedup
 import app.hapi.protocol.wire.SessionSummary
 import java.text.BreakIterator
 import java.util.Locale
+import java.util.regex.Pattern
 
 /**
  * One composer `@`-mention row: [SessionMention] (session chips) or
@@ -18,10 +20,10 @@ sealed interface MentionSuggestion {
     val label: String
     val description: String
 
-    /** Verbatim replacement for the active `@word` (textarea-mode semantics). */
+    /** Wire representation for sessions; literal replacement for file mentions. */
     val insertText: String
 
-    /** A mentionable conversation; [insertText] is Copy-reference prose. */
+    /** A conversation atom. The id, not its visible title, is its identity. */
     data class SessionMention(
         val id: String,
         /** Display title (`title || idPrefix8`, web `sessionMention.title`). */
@@ -29,8 +31,9 @@ sealed interface MentionSuggestion {
         override val key: String,
         override val label: String,
         override val description: String,
-        override val insertText: String,
-    ) : MentionSuggestion
+    ) : MentionSuggestion {
+        override val insertText: String get() = ComposerSegments.sessionLink(id, title)
+    }
 
     /** A session file hit; [insertText] is the flavor's `@path` mention form. */
     data class FileMention(
@@ -39,19 +42,40 @@ sealed interface MentionSuggestion {
         override val description: String,
         override val insertText: String,
     ) : MentionSuggestion
+
+    /**
+     * The "expand / fold the inactive sessions" row the two-segment session
+     * list puts between its halves (web `session:inactive-toggle`,
+     * `buildSessionMentionSuggestions`): picking it folds the segment the
+     * operator just looked at instead of inserting anything — [insertText] is
+     * empty, and [expanded] says which way the row currently points (the
+     * dropdown reads the row's own word for it).
+     *
+     * It is an ordinary row of the list, so the keyboard index counts it: the
+     * first inactive session sits one past it, not where the active segment
+     * ended (web's `selectedIndex` walks the same array).
+     */
+    data class ActionRow(
+        override val key: String,
+        val expanded: Boolean,
+    ) : MentionSuggestion {
+        override val label: String get() = ""
+        override val description: String get() = ""
+        override val insertText: String get() = ""
+    }
 }
 
 /**
  * Pure logic behind the composer's `@`-mention autocomplete (B-M16a): trigger
- * detection, session ranking, insertion prose, and file-mention formatting.
+ * detection, session ranking, session atom metadata, and file-mention formatting.
  * The UI dropdown lives in `ChatComposer`; `ChatViewModel` drives the sources
  * (session-list rows + `GET /api/sessions/:id/files`, codex/copilot only).
  *
  * Web 同构/分歧:
  * - Trigger mirrors `web/src/utils/findActiveWord.ts` byte-for-byte (hard-stop
  *   scan, `@` boundary rule, `.`/`/` path continuation, bare-`@` popup) and
- *   evaluates at the composer caret: [mentionQueryOf] takes the live selection
- *   reported through the composer's `TextFieldValue` (collapsed caret ⇒
+ *   evaluates at the composer caret: [mentionQueryOf] takes the live mirror
+ *   selection reported by the native editor (collapsed caret ⇒
  *   detect; a selected range suppresses suggestions, like the web).
  * - Like the web, there is NO code-fence awareness — a ``` block suppresses
  *   nothing; the character rules above are the whole anti-false-trigger set.
@@ -81,10 +105,7 @@ object Mentions {
     val FILE_MENTION_FLAVORS = setOf("codex", "copilot")
 
     /** Hard stops — the active-word scan never crosses (`findActiveWord.ts`). */
-    private val STOP_CHARACTERS = "\n,()[]{}<>;!?.".toSet() + MENTION_MIRROR_CHAR
-
-    /** Rich-composer mirror atom (U+FFFC) — hard word boundary. */
-    private const val MENTION_MIRROR_CHAR = '￼'
+    private val STOP_CHARACTERS = "\n,()[]{}<>;!?.".toSet() + COMPOSER_MENTION_MIRROR_CHAR
 
     // --------------------------------------------------------- active word --
 
@@ -110,7 +131,7 @@ object Mentions {
     private fun isPrefixBoundaryBefore(content: String, index: Int): Boolean {
         if (index == 0) return true
         val prev = content[index - 1]
-        return prev == ' ' || prev == '\n' || prev == MENTION_MIRROR_CHAR
+        return prev == ' ' || prev == '\n' || prev == COMPOSER_MENTION_MIRROR_CHAR
     }
 
     private fun findActiveWordStart(
@@ -206,7 +227,7 @@ object Mentions {
     /**
      * The active `@` mention query for the composer text, evaluated at the
      * [selectionStart]/[selectionEnd] caret reported by the composer's
-     * `TextFieldValue` (a non-collapsed selection suppresses detection, like
+     * native editor (a non-collapsed selection suppresses detection, like
      * the web). Returns the search term after `@` (may be empty for a bare
      * `@`), or null when no mention word is active. Selection values outside
      * the text are clamped — the mirror can briefly lag a programmatic text
@@ -215,7 +236,7 @@ object Mentions {
     fun mentionQueryOf(text: String, selectionStart: Int, selectionEnd: Int): String? {
         if (text.isEmpty()) return null
         val start = selectionStart.coerceIn(0, text.length)
-        val end = selectionEnd.coerceIn(start, text.length)
+        val end = selectionEnd.coerceIn(0, text.length)
         val activeWord = findActiveWord(text, start, end) ?: return null
         if (!activeWord.activeWord.startsWith('@')) return null
         return activeWordQuery(activeWord.activeWord)
@@ -241,25 +262,18 @@ object Mentions {
         suggestion: String,
         addSpace: Boolean = true,
     ): TextEdit {
-        val activeWord = findActiveWord(content, selectionStart, selectionEnd)
-        if (activeWord == null) {
-            val beforeCursor = content.substring(0, selectionStart)
-            val afterCursor = content.substring(selectionEnd)
-            val suggestionWithSpace = if (addSpace) "$suggestion " else suggestion
-            return TextEdit(
-                text = beforeCursor + suggestionWithSpace + afterCursor,
-                cursorPosition = selectionStart + suggestionWithSpace.length,
-            )
-        }
-        val beforeWord = content.substring(0, activeWord.offset)
-        val afterWord = content.substring(activeWord.endOffset)
-        var suggestionToInsert = suggestion
-        if (addSpace && (afterWord.isEmpty() || afterWord[0] != ' ')) {
-            suggestionToInsert += " "
-        }
+        val selection = ComposerSelection(selectionStart, selectionEnd).clamp(content.length)
+        val activeWord = findActiveWord(content, selection.start, selection.end)
+        val start = activeWord?.offset ?: selection.min
+        val end = activeWord?.endOffset ?: selection.max
+        val beforeWord = content.substring(0, start)
+        val afterWord = content.substring(end)
+        val suggestionToInsert = if (addSpace && (afterWord.isEmpty() || afterWord[0] != ' ')) {
+            "$suggestion "
+        } else suggestion
         return TextEdit(
             text = beforeWord + suggestionToInsert + afterWord,
-            cursorPosition = activeWord.offset + suggestionToInsert.length,
+            cursorPosition = start + suggestionToInsert.length,
         )
     }
 
@@ -286,20 +300,23 @@ object Mentions {
     fun buildSessionReferencePath(sessionId: String): String =
         "/sessions/${encodeUriComponent(sessionId)}"
 
+    private val GRAPHEME = Pattern.compile("\\X")
+
     private fun truncateGraphemes(value: String, maxLength: Int): String {
         if (maxLength <= 0 || value.isEmpty()) return ""
-        val boundaries = BreakIterator.getCharacterInstance(Locale.ROOT)
-        boundaries.setText(value)
-        val sb = StringBuilder()
-        var start = boundaries.first()
-        while (start != BreakIterator.DONE) {
-            val end = boundaries.next()
-            if (end == BreakIterator.DONE) break
-            if (sb.length + (end - start) > maxLength) break
-            sb.append(value, start, end)
-            start = end
+        if (value.length <= maxLength) return value
+        // As in TextPaging: Android's ICU and the JVM regex engine recognize different sets of
+        // graphemes. Accept only boundaries recognized by both so a ZWJ sequence, combining mark,
+        // or flag is never split at the UTF-16 limit on either runtime.
+        val boundaries = BreakIterator.getCharacterInstance(Locale.ROOT).apply { setText(value) }
+        val matcher = GRAPHEME.matcher(value)
+        var last = 0
+        while (matcher.find()) {
+            val end = matcher.end()
+            if (end > maxLength) break
+            if (boundaries.isBoundary(end)) last = end
         }
-        return sb.toString()
+        return value.substring(0, last)
     }
 
     /**
@@ -311,9 +328,9 @@ object Mentions {
     private val JS_WHITESPACE_REGEX =
         Regex("[\\t\\n\\u000B\\u000C\\r \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]+")
 
-    /** Whitespace-normalize + trim + 120-grapheme cap (`sanitizeSessionReferenceTitle`). */
+    /** Whitespace-normalize + trim + 120 UTF-16-unit cap at a whole grapheme boundary. */
     internal fun sanitizeSessionReferenceTitle(sessionTitle: String): String =
-        truncateGraphemes(sessionTitle.replace(JS_WHITESPACE_REGEX, " ").trim(), 120)
+        truncateGraphemes(sessionTitle.replace(JS_WHITESPACE_REGEX, " ").trim(' '), 120)
 
     /** `JSON.stringify` string quoting (V8 escape set, lowercase `\u00xx`). */
     internal fun jsonQuote(value: String): String {
@@ -382,46 +399,18 @@ object Mentions {
         return session.id.take(8)
     }
 
-    /** Dedupe key from the hub-resolved identity (`getSessionDedupKey`); null = no key. */
-    private fun sessionDedupKey(session: SessionSummary): String? =
-        NativeIdDedup.key(session.metadata?.nativeIdDedup)
-
-    /** Sidebar dedupe (`deduplicateSessionsByAgentId`): one representative per agent id. */
+    /**
+     * Sidebar dedupe (`deduplicateSessionsByAgentId`), borrowed whole rather
+     * than copied: the `@` list must pool the same rows the sidebar lists —
+     * one representative per dedup key, plus the losing views that hold work
+     * the sidebar keeps too (a job still reporting on an unarchived session).
+     */
     private fun deduplicateSessionsByAgentId(
         sessions: List<SessionSummary>,
         selectedSessionId: String?,
-    ): List<SessionSummary> {
-        val byAgentId = LinkedHashMap<String, MutableList<SessionSummary>>()
-        val result = ArrayList<SessionSummary>()
-        for (session in sessions) {
-            val key = sessionDedupKey(session)
-            if (key == null) {
-                result += session
-                continue
-            }
-            byAgentId.getOrPut(key) { mutableListOf() }.add(session)
-        }
-        val comparator = compareByDescending<SessionSummary> { it.active }
-            .thenBy { it.id != selectedSessionId }
-            .thenByDescending { it.globalPinned == true }
-            .thenByDescending { it.pinned == true }
-            .thenByDescending { it.updatedAt }
-        for (group in byAgentId.values) {
-            group.sortWith(comparator)
-            val preferred = group.first()
-            // An excluded current row or inactive preferred row without content
-            // must not hide a mentionable member of its group.
-            val needsFallback = preferred.id == selectedSessionId ||
-                (!preferred.active && preferred.hasConversationContent != true)
-            val candidate = if (needsFallback) {
-                group.firstOrNull { it.id != selectedSessionId && it.hasConversationContent == true } ?: preferred
-            } else {
-                preferred
-            }
-            result += candidate
-        }
-        return result
-    }
+        nowMs: Long,
+    ): List<SessionSummary> =
+        SessionListFilters.deduplicateSessionsByAgentId(sessions, selectedSessionId, nowMs)
 
     /** Searchable fields — web diverges by also matching worktree/machine labels. */
     private fun sessionSearchFields(session: SessionSummary): List<String> {
@@ -485,9 +474,11 @@ object Mentions {
         query: String,
         excludeId: String? = null,
         limit: Int = SESSION_LIMIT,
+        /** The list's clock, for the job exception the dedup carries (see [deduplicateSessionsByAgentId]). */
+        nowMs: Long = System.currentTimeMillis(),
     ): List<SessionSummary> {
         val normalized = query.trim().lowercase()
-        val candidates = deduplicateSessionsByAgentId(sessions, excludeId)
+        val candidates = deduplicateSessionsByAgentId(sessions, excludeId, nowMs)
         class Scored(val session: SessionSummary, val score: Long)
         val scored = ArrayList<Scored>()
         for (session in candidates) {
@@ -512,16 +503,14 @@ object Mentions {
 
     /** Dropdown row for a session hit (web: label `@<title|idPrefix8>`, `Session · …`). */
     fun sessionSuggestion(session: SessionSummary): MentionSuggestion.SessionMention {
-        val title = sessionTitle(session)
         val idPrefix = session.id.take(8)
-        val displayTitle = title.ifEmpty { idPrefix }
+        val displayTitle = ComposerSegments.session(session.id, sessionTitle(session)).title
         return MentionSuggestion.SessionMention(
             id = session.id,
             title = displayTitle,
             key = "session:${session.id}",
             label = "@$displayTitle",
             description = if (session.active) "Session · $idPrefix · active" else "Session · $idPrefix",
-            insertText = buildSessionReferenceText(title, session.id),
         )
     }
 
@@ -542,6 +531,85 @@ object Mentions {
         query: String,
         excludeId: String? = null,
         limit: Int = SESSION_LIMIT,
+        nowMs: Long = System.currentTimeMillis(),
     ): List<MentionSuggestion.SessionMention> =
-        matchSessionsForMention(sessions, query, excludeId, limit).map(::sessionSuggestion)
+        matchSessionsForMention(sessions, query, excludeId, limit, nowMs).map(::sessionSuggestion)
+
+    // ------------------------------------------------ two-segment shortlist --
+
+    /** The action row that expands / folds the inactive half (web `session:inactive-toggle`). */
+    const val INACTIVE_TOGGLE_KEY: String = "session:inactive-toggle"
+
+    /**
+     * Ranked mention pool with no cap: the sidebar-deduped sessions that carry
+     * conversation content, the current session left out, ordered as the web
+     * orders them (its `matchSessionsForMention` called with `limit:
+     * Infinity`) — active first, then by score. Unlike
+     * [matchSessionsForMention] an empty query keeps archived sessions: they
+     * are part of what the inactive half lists.
+     */
+    internal fun rankSessionsForMention(
+        sessions: List<SessionSummary>,
+        query: String,
+        excludeId: String? = null,
+        nowMs: Long = System.currentTimeMillis(),
+    ): List<SessionSummary> {
+        val normalized = query.trim().lowercase()
+        class Scored(val session: SessionSummary, val score: Long)
+        val scored = ArrayList<Scored>()
+        for (session in deduplicateSessionsByAgentId(sessions, excludeId, nowMs)) {
+            if (excludeId != null && session.id == excludeId) continue
+            // Empty stubs are not reference targets, regardless of their title.
+            if (session.hasConversationContent != true) continue
+            val score = if (normalized.isEmpty()) {
+                session.updatedAt
+            } else {
+                if (!sessionMatchesQuery(session, normalized)) continue
+                scoreMatchedSession(session, normalized)
+            }
+            scored += Scored(session, score)
+        }
+        return scored
+            .sortedWith(compareByDescending<Scored> { it.session.active }.thenByDescending { it.score })
+            .map { it.session }
+    }
+
+    /**
+     * The dropdown's session rows in two halves (web
+     * `buildSessionMentionSuggestions`): up to [SESSION_LIMIT] active
+     * sessions, then — when there are inactive ones — the action row that
+     * expands or folds them, and, while unfolded, up to [SESSION_LIMIT]
+     * inactive ones. Each half is cut on its own, so a crowd of active
+     * sessions can never crowd out the inactive ones. File hits follow the
+     * whole thing (the caller appends them).
+     */
+    fun buildSessionMentionSuggestions(
+        sessions: List<SessionSummary>,
+        query: String,
+        excludeId: String? = null,
+        inactiveCollapsed: Boolean,
+        nowMs: Long = System.currentTimeMillis(),
+    ): List<MentionSuggestion> {
+        val matches = rankSessionsForMention(sessions, query, excludeId, nowMs)
+        val active = matches.filter { it.active }.take(SESSION_LIMIT)
+        val inactive = matches.filter { !it.active }.take(SESSION_LIMIT)
+        val rows: MutableList<MentionSuggestion> = active.map(::sessionSuggestion).toMutableList()
+        if (inactive.isEmpty()) return rows
+        rows += MentionSuggestion.ActionRow(key = INACTIVE_TOGGLE_KEY, expanded = !inactiveCollapsed)
+        if (!inactiveCollapsed) rows += inactive.map(::sessionSuggestion)
+        return rows
+    }
+
+    /**
+     * The row a keyboard walk lands on at [index]. Every row of the list
+     * counts — the folding action row included — which is what keeps a walk
+     * from being off by one as soon as the list has one (web's
+     * `selectedIndex` walks the same array, action rows and all).
+     */
+    fun suggestionAt(suggestions: List<MentionSuggestion>, index: Int): MentionSuggestion? =
+        suggestions.getOrNull(index)
+
+    /** Where the folding action row sits in the list (its keyboard index), or -1 when there is none. */
+    fun inactiveToggleIndex(suggestions: List<MentionSuggestion>): Int =
+        suggestions.indexOfFirst { it.key == INACTIVE_TOGGLE_KEY }
 }

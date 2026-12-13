@@ -290,11 +290,27 @@ class ShareInbox(
         mutableBatches.value = value
     }
 
-    private fun payload(batchId: String, fileId: String) = File(root, "$batchId/$fileId")
+    private fun payload(batchId: String, fileId: String) = payloadFile(root, batchId, fileId)
     private class Oversize : Exception()
 
     companion object {
         const val RETENTION_MS = 24L * 60 * 60 * 1000
+
+        /**
+         * Inbox directory under `noBackupFilesDir` — the durable payload area
+         * the app graph builds ([app.hapi.companion.di.AppGraph.shareInbox]).
+         * Named here so non-graph readers (the share screen's thumbnails) can
+         * resolve a copied payload without holding the inbox instance.
+         */
+        const val ROOT_DIR = "share-inbox"
+
+        /**
+         * One copied payload inside an inbox [root] (`<root>/<batchId>/<fileId>`)
+         * — the exact path [ShareInbox] writes and
+         * [ShareInbox.file] hands out.
+         */
+        fun payloadFile(root: File, batchId: String, fileId: String): File = File(root, "$batchId/$fileId")
+
         private val ID_PATTERN = Regex("[a-f0-9-]{36}")
         private fun validId(id: String): Boolean = ID_PATTERN.matches(id)
     }

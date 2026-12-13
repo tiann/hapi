@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6j 任务批次：创建请求在途时，时钟面板的表单会说明正在处理（Web
+  `ScheduleTimePicker.tsx` 的 `creating` 计数把表单锁住；这里的按钮另外说出进度）。
+  单列一个文件，四张表保持同步且不动 strings.xml。
+-->
+<resources>
+    <!-- 创建按钮下方，Hub 还没答复时显示 -->
+    <string name="tasks_creating">正在创建任务…</string>
+</resources>

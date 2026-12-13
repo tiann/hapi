@@ -3,6 +3,7 @@ package app.hapi.protocol.window
 import app.hapi.protocol.wire.AttachmentMetadata
 import app.hapi.protocol.wire.DecryptedMessage
 import app.hapi.protocol.wire.OptionalField
+import app.hapi.protocol.wire.boolOrNull
 import app.hapi.protocol.wire.hasExplicitNullInvokedAt
 import app.hapi.protocol.wire.isUserMessage
 import app.hapi.protocol.wire.stringOrNull
@@ -51,6 +52,14 @@ enum class MessageStatus(val wire: String) {
 data class WindowMessage(
     val wire: DecryptedMessage,
     val status: MessageStatus? = null,
+    /**
+     * Live-only `↳ Steered` marker: set by a steered `messages-consumed`
+     * (or carried across merges); the hub never persists it, so snapshots
+     * re-hydrate it like the web's window persistence does.
+     */
+    val steered: Boolean = false,
+    /** Transient ownership of a local Steer receipt's hold; never serialized. */
+    internal val steerReceiptHold: Boolean = false,
 ) {
     val id: String get() = wire.id
     val seq: Long? get() = wire.seq
@@ -61,6 +70,18 @@ data class WindowMessage(
     val positionAt: Long get() = wire.positionAt
 
     val invokedAtOrNull: Long? get() = wire.invokedAtOrNull
+
+    /**
+     * Web `message.deliveryPending === true`: a live dispatch is still
+     * unconfirmed (the wire flag the hub serves for `delivery_state =
+     * 'dispatching'`, or the client's own marking of a steer in flight). Not
+     * an invitation to resend — see [MessageWindowLogic.markDispatching].
+     */
+    val deliveryPending: Boolean get() = wire.deliveryPending == true
+
+    /** Authoritative delivery verdict, with the collapsed status as a fallback for older snapshots. */
+    val deliveryUnconfirmed: Boolean
+        get() = wire.deliveryState == "indeterminate" || deliveryPending || status == MessageStatus.Indeterminate
 
     /** A row is optimistic iff it has a localId and `id === localId`. */
     val isOptimistic: Boolean
@@ -82,12 +103,14 @@ data class WindowMessage(
 fun DecryptedMessage.asWindowMessage(status: MessageStatus? = null): WindowMessage =
     WindowMessage(
         this,
-        status ?: if (deliveryState == "indeterminate") MessageStatus.Indeterminate else null,
+        status ?: if (deliveryState == "indeterminate" || deliveryPending == true) MessageStatus.Indeterminate else null,
     )
 
 /**
- * Serializes as the wire object plus an optional `status` key — the same
- * shape the web persists (and the pagination fixtures use for op inputs).
+ * Serializes as the wire object plus optional `status` / `steered` keys —
+ * the same shape the web persists (and the pagination fixtures use for op
+ * inputs). `steered` is written only when true, mirroring the status pattern,
+ * so old snapshots without the key decode with the default.
  */
 internal object WindowMessageSerializer : KSerializer<WindowMessage> {
     override val descriptor: SerialDescriptor =
@@ -98,9 +121,9 @@ internal object WindowMessageSerializer : KSerializer<WindowMessage> {
             ?: throw SerializationException("WindowMessage supports JSON only")
         val obj = input.decodeJsonElement() as? JsonObject
             ?: throw SerializationException("WindowMessage must be a JSON object")
-        return WindowMessage(
-            wire = input.json.decodeFromJsonElement(DecryptedMessage.serializer(), obj),
-            status = MessageStatus.fromWire(obj["status"].stringOrNull),
+        val wire = input.json.decodeFromJsonElement(DecryptedMessage.serializer(), obj)
+        return wire.asWindowMessage(MessageStatus.fromWire(obj["status"].stringOrNull)).copy(
+            steered = obj["steered"].boolOrNull ?: false,
         )
     }
 
@@ -111,6 +134,7 @@ internal object WindowMessageSerializer : KSerializer<WindowMessage> {
         output.encodeJsonElement(buildJsonObject {
             wireObject.forEach { (key, element) -> put(key, element) }
             value.status?.let { put("status", JsonPrimitive(it.wire)) }
+            if (value.steered) put("steered", true)
         })
     }
 }

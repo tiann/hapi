@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6k chat edges: the words this batch adds. The edit diff (web
+  `EditView.tsx` + `DiffView.tsx`) shows its first ToolPageBudget worth of rows
+  and offers the rest with this one sentence; the search-match bar and the
+  reasoning card read from the existing tables. Kept in a table of its own so
+  the four languages stay together and `strings.xml` is untouched by this batch.
+-->
+<resources>
+    <!-- web `DiffView`'s paged body: how many rows the next page adds -->
+    <string name="chat_diff_more_lines">Show %1$d more lines</string>
+</resources>

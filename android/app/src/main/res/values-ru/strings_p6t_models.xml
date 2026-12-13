@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6t models: what the model page says of a machine's reach to a gateway, of the
+  machine's own groups, and of the calls the hub's entry turned away — the
+  native twin of `web/src/components/settings/ModelCatalogList.tsx`
+  (`chipForMachine`, `GroupBadges`, `shownCount`), `ModelCatalogMachines.tsx`'s
+  machine headings, and `ModelCatalogCalls.tsx`'s blocked line.
+
+  The four locale files (`values`, `values-zh-rCN`, `values-ja`, `values-ru`)
+  carry the same names; the sentences are the web's own tables, so the two
+  clients say one thing.
+-->
+<resources>
+    <!-- One machine's chip under a model row (web `modelCatalog.chip.*`). -->
+    <string name="settings_models_chip_ok">%1$s ✓</string>
+    <string name="settings_models_chip_bad">%1$s ✗ %2$s</string>
+    <string name="settings_models_chip_muted">%1$s · %2$s</string>
+    <string name="settings_models_chip_reason_bad_key">неверный ключ</string>
+    <string name="settings_models_chip_reason_unreachable">нет связи</string>
+    <string name="settings_models_chip_reason_no_key">нет ключа</string>
+    <string name="settings_models_chip_reason_machine_offline">машина офлайн</string>
+    <string name="settings_models_chip_reason_machine_old_runner">hapi нужно обновить</string>
+    <string name="settings_models_chip_reason_unavailable">недоступно</string>
+    <string name="settings_models_chip_not_checked">ещё не проверяли</string>
+    <string name="settings_models_chip_unsupported">недоступно</string>
+    <string name="settings_models_chip_own_setup">свои настройки</string>
+    <string name="settings_models_chip_old_runner">hapi нужно обновить</string>
+    <string name="settings_models_chip_offline">офлайн</string>
+
+    <string name="settings_models_fold_collapse">Свернуть этот шлюз</string>
+    <string name="settings_models_fold_expand">Развернуть этот шлюз</string>
+
+    <!-- How many of a gateway's models are ticked of how many there are (web `modelCatalog.shownCount`). -->
+    <string name="settings_models_shown_count">Выбрано %1$d из %2$d</string>
+    <!-- One heading per machine: how many groups it has (web `modelCatalog.group.count.*`). -->
+    <plurals name="settings_models_group_count"><item quantity="one">%1$d группа</item><item quantity="few">%1$d группы</item><item quantity="many">%1$d групп</item><item quantity="other">%1$d групп</item></plurals>
+    <string name="settings_models_group_unassigned">Не группа ни одной машины</string>
+    <!-- What a group is for on its machine (web `modelCatalog.group.*`). -->
+    <string name="settings_models_group_cc_only">Только для Claude Code</string>
+    <string name="settings_models_group_dsh_only">Только для DSH</string>
+    <string name="settings_models_group_both">Для Claude Code и DSH</string>
+    <string name="settings_models_group_dsh_default">Маршрут DSH по умолчанию</string>
+    <string name="settings_models_group_dsh_routes">Маршрут DSH %1$s</string>
+    <string name="settings_models_group_also_on">Также группа %1$s</string>
+
+    <!-- What the recent-calls section is about (web `modelCatalog.calls.description`). -->
+    <string name="settings_models_calls_description">Вызовы, прошедшие через этот hub, потому что ключ шлюза лежит на другой машине: те, что запросила эта машина, и те, что она сделала для других. Ни ключ, ни сказанное не записываются.</string>
+</resources>

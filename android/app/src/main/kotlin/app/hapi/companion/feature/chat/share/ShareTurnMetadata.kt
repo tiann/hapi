@@ -9,11 +9,14 @@ import java.util.Locale
 /**
  * Which session facts the shared card's header mentions. The defaults mirror
  * the long-standing header configuration: everything current except the two
- * creation/modification stamps.
+ * creation/modification stamps. [project] is on by default, like the header's
+ * own switch (web `useSessionHeaderMetadata`), and sits right after the agent
+ * in the caption — the web's `SESSION_HEADER_METADATA_ORDER`.
  */
 data class ShareTurnMetadataPreferences(
     val showLabels: Boolean = true,
     val agent: Boolean = true,
+    val project: Boolean = true,
     val machine: Boolean = true,
     val model: Boolean = true,
     val reasoning: Boolean = true,
@@ -27,10 +30,15 @@ data class ShareTurnMetadataPreferences(
 /**
  * Session facts a shared card can cite. Every field is optional; missing
  * facts simply drop out of the header line.
+ *
+ * [project] is the session's project name — the worktree's base path, else the
+ * workspace path, as the thread's own header names it
+ * (`SessionListViewModel.projectLabel`).
  */
 data class ShareTurnSessionInfo(
     val title: String,
     val flavor: String? = null,
+    val project: String? = null,
     val machineLabel: String? = null,
     val lastActiveAtMs: Long? = null,
     val modelId: String? = null,
@@ -98,14 +106,16 @@ object ShareTurnMetadata {
     /**
      * Reasoning effort a flavor reports: code agents and pi report one
      * only when it is set (an unset effort drops the whole fact); other
-     * flavors report none.
+     * flavors report none. Web truth (`getReasoningEffortForFlavor`):
+     * Codex/OpenCode/DSH publish model reasoning effort, Pi publishes
+     * effort.
      */
     fun reasoningEffortForFlavor(
         flavor: String?,
         modelReasoningEffort: String?,
         effort: String?,
     ): String? = when (flavor) {
-        "codex", "opencode" -> modelReasoningEffort?.trim()?.takeIf { it.isNotEmpty() }
+        "codex", "opencode", "dsh" -> modelReasoningEffort?.trim()?.takeIf { it.isNotEmpty() }
         "pi" -> effort?.trim()?.takeIf { it.isNotEmpty() }
         else -> null
     }
@@ -123,6 +133,10 @@ object ShareTurnMetadata {
      * `Machine:`-style prefixes) and the agent fact uses the flavor's
      * display label, matching this app's own header style — a deliberate
      * divergence from the browser card's prefixed, raw-id form.
+     *
+     * The order is the web's `SESSION_HEADER_METADATA_ORDER`, with the project
+     * second: agent, project, machine, last active, model, reasoning, fast mode,
+     * created, updated, worktree (P6t).
      */
     fun buildLabels(
         info: ShareTurnSessionInfo,
@@ -133,6 +147,9 @@ object ShareTurnMetadata {
         val flavor = info.flavor?.trim()?.takeIf { it.isNotEmpty() }
         if (preferences.agent) {
             flavor?.let { add(Flavors.label(it)) }
+        }
+        if (preferences.project) {
+            info.project?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
         }
         if (preferences.machine) {
             info.machineLabel?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)

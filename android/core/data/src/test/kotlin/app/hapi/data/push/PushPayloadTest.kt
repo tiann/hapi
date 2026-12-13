@@ -258,4 +258,16 @@ class PushPayloadTest {
         assertFalse(shouldSuppressPush(appForeground = true, openChatSessionId = "s2", payloadSessionId = "s1"))
         assertFalse(shouldSuppressPush(appForeground = true, openChatSessionId = null, payloadSessionId = "s1"))
     }
+
+    @Test
+    fun `R3-11 parse extracts optional hubUrl for multi-hub notification routing`() {
+        val withHub = PushPayload.parse(permissionData("hubUrl" to "https://hub-b.example"))!!
+        assertEquals("https://hub-b.example", withHub.hubUrl)
+
+        val blankHub = PushPayload.parse(permissionData("hubUrl" to "   "))!!
+        assertNull(blankHub.hubUrl)
+
+        val noHub = PushPayload.parse(permissionData())!!
+        assertNull(noHub.hubUrl)
+    }
 }

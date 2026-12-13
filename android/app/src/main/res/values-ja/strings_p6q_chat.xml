@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6q チャット分：配信結果が不明なメッセージの再試行が失敗したときの文言（web
+  `queuedMessages.retryFailed` と `retryMissing` / `retryUnavailable`——キャンセルの
+  トーストではなく、これ専用のもの）と、選んだファイルをハブが受け取らなかったときの
+  文言（web `attachment.uploadFailed`。ファイルはチップに残り、タップで再試行できる）。
+-->
+<resources>
+    <!-- queuedMessages.retryFailed -->
+    <string name="chat_notice_retry_failed">再試行に失敗しました</string>
+    <!-- queuedMessages.retryMissing -->
+    <string name="chat_notice_retry_missing">メッセージはすでに存在しません</string>
+    <!-- queuedMessages.retryUnavailable -->
+    <string name="chat_notice_retry_unavailable">エージェントがこの配信をまだ処理中です</string>
+    <!-- attachment.uploadFailed -->
+    <string name="chat_attachment_upload_failed">アップロードに失敗しました</string>
+    <string name="chat_attachment_upload_failed_hint">ファイルは端末に残っています。チップをタップして再試行してください。</string>
+</resources>

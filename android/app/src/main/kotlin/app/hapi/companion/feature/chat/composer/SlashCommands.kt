@@ -8,7 +8,10 @@ import app.hapi.protocol.wire.SlashCommand
  * `ChatComposer`; `ChatViewModel` drives these over the session's
  * `metadata.slashCommands` + the `GET /slash-commands` RPC result.
  *
- * The `$` trigger is handled separately by [SkillSuggestions].
+ * This object is the `/` trigger's own logic. The `$` skills trigger is
+ * [SkillSuggestions] (over the hub's `GET /skills` and the [RecentSkills]
+ * timestamps); both share the single-token rule and the one dropdown in
+ * `ChatComposer` — slash rows win while there are any.
  */
 object SlashCommands {
     /**
