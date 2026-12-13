@@ -325,6 +325,7 @@ vi.mock('./utils/cursorAcpBackend', () => ({
             setSessionInfoUpdateListener: vi.fn(),
             refreshSessionInfo: vi.fn(async () => {}),
             discardPendingMessageBuffers: vi.fn(async () => {}),
+            flushPendingMessageBuffers: vi.fn(async () => {}),
             onPermissionRequest: vi.fn(),
             registerExtensionRequestHandler: vi.fn(),
             disconnect: vi.fn(async () => {
@@ -3323,6 +3324,46 @@ describe('cursorAcpRemoteLauncher', () => {
 
         expect(client.sendAgentMessage.mock.calls.length).toBe(beforeHarness);
         expect(session.thinking).toBe(false);
+
+        session.queue.close();
+        await launched;
+    });
+
+    it('marks the end of a turn Grok Build starts by itself, unless its speech is silenced (#2930)', async () => {
+        const doneFooter =
+            'AGENT_NOTIFY_SUMMARY {"version":1,"agent":"a","project":"hapi","status":"done","summary":"Topic closed"}';
+        harness.promptMessages = [
+            { type: 'text', text: 'Started the review; it runs in the background.' },
+            { type: 'turn_complete', stopReason: 'end_turn' }
+        ];
+        const session = makeSession(null, { keepQueueOpen: true });
+        const client = session.client as unknown as { sendSessionEvent: ReturnType<typeof vi.fn> };
+        session.queue.push('review it', { permissionMode: 'default' } as EnhancedMode);
+        const launched = cursorAcpRemoteLauncher(session);
+        await vi.waitFor(() => expect(harness.promptCalls).toBe(1));
+        await vi.waitFor(() => expect(session.thinking).toBe(false));
+
+        const backend = vi.mocked(createCursorAcpBackend).mock.results.at(-1)!.value;
+        const handler = (method: string) => backend.registerExtensionRequestHandler.mock.calls
+            .filter(([name]: [string]) => name === method).at(-1)![1] as (params: unknown) => Promise<unknown>;
+        const readies = () => client.sendSessionEvent.mock.calls.filter(([event]) => event?.type === 'ready').length;
+        const selfTurn = async (text: string) => {
+            await handler('_x.ai/queue/changed')({ sessionId: 's', entries: [], runningPromptId: 'remote-turn-1' });
+            harness.lastPromptOnUpdate?.({ type: 'text', text });
+            await handler('_x.ai/session_notification')({ sessionId: 's', update: { sessionUpdate: 'turn_completed' } });
+        };
+
+        // The wakeup closes the topic with its own done footer: its end is still marked.
+        const before = readies();
+        await selfTurn(`Review passed; merged.\n\n${doneFooter}`);
+        expect(backend.flushPendingMessageBuffers).toHaveBeenCalled();
+        expect(session.thinking).toBe(false);
+        expect(readies()).toBe(before + 1);
+
+        // After that done close, a further wakeup's speech is silenced, and so is its end.
+        await selfTurn('Shell finished; here is a redundant summary.');
+        expect(session.thinking).toBe(false);
+        expect(readies()).toBe(before + 1);
 
         session.queue.close();
         await launched;

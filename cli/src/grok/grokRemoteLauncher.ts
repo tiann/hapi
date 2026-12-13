@@ -56,6 +56,7 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
     private instructionsSent = false
     /** A HAPI prompt owns the turn: from setup to its end. */
     private promptInFlight = false
+    private selfTurns: { running: () => boolean } | null = null
     private readonly conversationHistory = new GrokConversationHistory(() => this.backend)
 
     constructor(
@@ -139,7 +140,7 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
         await backend.initialize()
         if (this.shouldExit) return
         // Turns Grok starts by itself after a background task (#2930): show the work and mark the end.
-        watchGrokSelfTurns(backend, {
+        this.selfTurns = watchGrokSelfTurns(backend, {
             promptInFlight: () => this.promptInFlight,
             onStart: () => session.onThinkingChange(true),
             onEnd: async () => {
@@ -485,9 +486,11 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
             } finally {
                 this.conversationHistory.setBusy(false)
                 this.promptInFlight = false
-                session.onThinkingChange(false)
+                // A self-started turn still running past this prompt keeps the session busy and marks its own end.
+                const selfTurnRunning = this.selfTurns?.running() === true
+                session.onThinkingChange(selfTurnRunning)
                 await this.permissionHandler?.cancelAll('Prompt finished')
-                if (session.queue.size() === 0 && !this.shouldExit) {
+                if (session.queue.size() === 0 && !this.shouldExit && !selfTurnRunning) {
                     session.sendSessionEvent({ type: 'ready' })
                 }
             }

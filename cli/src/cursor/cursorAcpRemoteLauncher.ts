@@ -151,6 +151,9 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
     private turnHasSteeredInput = false;
     private lastAssistantText: string | null = null;
     private turnHasModelError = false;
+    private grokSelfTurns: { running: () => boolean } | null = null;
+    /** A Grok self-started turn published speech (not silenced by the #2267 gate). */
+    private selfTurnSpoke = false;
     /**
      * Text-classifier hit retained until `backend.prompt` settles. Callbacks
      * run before the promise rejects, so recording text immediately would
@@ -1405,7 +1408,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 this.attemptProducedToolActivity = false;
                 this.pendingStderrFailure = null;
                 this.pendingTextFailure = null;
-                session.onThinkingChange(false);
+                session.onThinkingChange(this.grokSelfTurnRunning() && !this.postCloseHarnessGate.closedWithDone);
                 await this.permissionAdapter?.cancelAll('Prompt finished');
                 await this.extensionAdapter?.cancelAll('Prompt finished');
                 // Always clear Bridge attribution. Permission-card abort sets
@@ -1437,7 +1440,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 // have NotificationHub announce a normal completion for a turn
                 // that never ran — the false completion this path exists to
                 // prevent — even if the retry then fails.
-                if (!requeueBatch && session.queue.size() === 0 && !this.shouldExit) {
+                // A Grok self-started turn still running marks its own end (#2930).
+                if (!requeueBatch && session.queue.size() === 0 && !this.shouldExit && !this.grokSelfTurnRunning()) {
                     sendReady();
                 }
             }
@@ -1664,29 +1668,34 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
     /**
      * Grok Build (the engine behind this flavor) starts turns by itself when a
      * background task finishes (#2930). Show that work, and mark its end like
-     * any other turn so a peer waiting on the reply hears it. Speech after a
-     * done close stays silenced (#2267), and so does its turn end.
+     * any other turn so a peer waiting on the reply hears it — when it said
+     * anything: speech after a done close stays silenced (#2267), and so does
+     * the end of a turn that said nothing else.
      */
     private wireGrokSelfTurns(backend: AcpSdkBackend): void {
         const session = this.session;
-        watchGrokSelfTurns(backend, {
+        this.grokSelfTurns = watchGrokSelfTurns(backend, {
             promptInFlight: () => this.promptInFlight,
             onStart: () => {
-                if (shouldSuppressPostCloseHarnessThinking(this.postCloseHarnessGate, {
-                    softSteerOutstanding: this.softSteerOutstanding(),
-                    thinking: true
-                })) return;
-                session.onThinkingChange(true);
+                this.selfTurnSpoke = false;
+                if (!this.postCloseHarnessGate.closedWithDone) session.onThinkingChange(true);
             },
             onEnd: async () => {
                 await backend.flushPendingMessageBuffers();
+                const spoke = this.selfTurnSpoke;
+                this.selfTurnSpoke = false;
                 if (this.promptInFlight || this.backend !== backend) return;
                 session.onThinkingChange(false);
-                if (!this.postCloseHarnessGate.closedWithDone && !this.turnHasModelError && session.queue.size() === 0) {
+                if (spoke && !this.turnHasModelError && session.queue.size() === 0) {
                     session.sendSessionEvent({ type: 'ready' });
                 }
             }
         });
+    }
+
+    /** A Grok self-started turn still running past a HAPI prompt's end keeps the session busy. */
+    private grokSelfTurnRunning(): boolean {
+        return this.grokSelfTurns?.running() === true;
     }
 
     private wireAgentActivityThinking(backend: AcpSdkBackend, session: CursorSession): void {
@@ -1790,6 +1799,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 live: message.live === true
             });
         }
+        if (!this.promptInFlight && message.type === 'text') this.selfTurnSpoke = true;
         const converted = convertAgentMessage(message, this.currentBackendModel);
         if (converted) {
             this.session.sendAgentMessage(converted);
