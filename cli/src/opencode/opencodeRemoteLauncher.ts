@@ -1503,6 +1503,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             // setup or native mutations are still in flight (same fence as grok).
             this.conversationHistory.setBusy(true);
             const releaseRuntime = session.takeDequeuedRuntimeRelease?.() ?? this.runtimeGate.enterRuntime();
+            let compactAbortController: AbortController | null = null;
             try {
                 if (this.shouldExit) {
                     if (this.recoveryStarted && batch.mode.operation !== undefined) {
@@ -1551,7 +1552,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
 
                 // Install the controller before async model/effort changes so
                 // handleAbort() can cancel this batch even before HTTP work starts.
-                const compactAbortController = isCompactBatch ? new AbortController() : null;
+                compactAbortController = isCompactBatch ? new AbortController() : null;
                 if (compactAbortController) {
                     this.compactAbortController = compactAbortController;
                     this.compactOperationPhase = 'idle';
@@ -1600,15 +1601,15 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                             // than a `null` placeholder.
                             batch.mode.model = requestedModel;
                         } catch (error) {
-                            if (this.recoveryAttempt.loss && !isCompactBatch) {
+                            if (this.recoveryAttempt.loss) {
                                 // The generation was lost while this model RPC
-                                // was in flight, so its outcome is unknown. Return
-                                // the batch to the queue for recovery or fence
-                                // settlement instead of dropping it unacknowledged.
-                                requeue();
+                                // was in flight, so its outcome is unknown.
+                                // Ordinary prompts requeue for recovery; an
+                                // already-acknowledged /compact ends without
+                                // rolling back the user's selected model.
+                                if (!isCompactBatch) requeue();
                                 break;
                             }
-                            // A /compact that loses its child applies main's rollback; recovery does not replay control commands.
                             const message = error instanceof Error ? error.message : String(error);
                             const methodNotFound = /method not found/i.test(message);
                             if (methodNotFound && this.setModelSupported === undefined) {
@@ -1659,15 +1660,16 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                                     this.rollbackReasoningEffort(batch, resolvedEffort);
                                 }
                             } catch (error) {
-                                if (this.recoveryAttempt.loss && !isCompactBatch) {
+                                if (this.recoveryAttempt.loss) {
                                     // The generation was lost while this effort
                                     // RPC was in flight, so its outcome is
-                                    // unknown. Return the batch to the queue for
-                                    // recovery or fence settlement.
-                                    requeue();
+                                    // unknown. Ordinary prompts requeue for
+                                    // recovery; an already-acknowledged /compact
+                                    // ends without rolling back the user's
+                                    // selected reasoning effort.
+                                    if (!isCompactBatch) requeue();
                                     break;
                                 }
-                                // A /compact that loses its child applies main's rollback; recovery does not replay control commands.
                                 const message = error instanceof Error ? error.message : String(error);
                                 const methodNotFound = /method not found/i.test(message);
                                 if (methodNotFound && this.setEffortSupported === undefined) {
@@ -2025,6 +2027,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     }
                 }
             } finally {
+                if (compactAbortController && this.compactAbortController === compactAbortController) {
+                    this.compactAbortController = null;
+                    this.compactOperationPhase = 'idle';
+                }
                 // Only ordinary prompts return to the queue on unexpected child
                 // loss so either the replacement answers them or fencing settles them.
                 delivery.finish(this.recoveryAttempt.loss !== null && batch.mode.operation === undefined);

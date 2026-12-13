@@ -10509,6 +10509,122 @@ describe('opencodeRemoteLauncher child-exit recovery', () => {
         }
     });
 
+    it('preserves selected model and reasoning effort when /compact loses its child during setup', async () => {
+        // Case 1: child dies while /compact is applying a newly selected model.
+        {
+            const gate = enableRecovery();
+            harness.discoverV2Rest = true;
+            harness.discoveredPort = 41234;
+            harness.discoveredPassword = 'fixture-password';
+            harness.sessionModelsMetadata = { currentModelId: 'ollama/current', availableModels: [] };
+            const { session, sessionEvents } = createSessionStub([], { keepOpen: true });
+            session.setModel('ollama/current');
+            Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+            const modelRollbacks: Array<string | null> = [];
+            const setModelCalls: string[] = [];
+            let loads = 0;
+            harness.loadSessionImpl = async () => { loads++; return 'native-1'; };
+            let modelCalls = 0;
+            harness.setModelImpl = async (_sessionId, modelId) => {
+                modelCalls++;
+                setModelCalls.push(modelId);
+                if (modelCalls === 1) {
+                    const error = new Error('ACP process exited');
+                    harness.exitListener?.(error, { childProcessExited: true });
+                    throw error;
+                }
+            };
+
+            let ready = false;
+            const running = opencodeRemoteLauncher(session as never, {
+                onModelRollback: (model) => modelRollbacks.push(model),
+                onCompactAvailabilityChange: (supported) => { if (supported) ready = true; }
+            });
+            try {
+                await vi.waitFor(() => expect(ready).toBe(true));
+                session.setModel('ollama/switched');
+                session.queue.pushIsolated('', createCompactMode('ollama/switched'), 'compact-model');
+
+                await vi.waitFor(() => expect(loads).toBe(2));
+                session.queue.push('after-model-recovery', createMode(session.model ?? undefined), 'prompt-model');
+                await vi.waitFor(() => expect(harness.promptCount).toBe(1));
+
+                expect(modelRollbacks).toEqual([]);
+                expect(session.model).toBe('ollama/switched');
+                expect(setModelCalls).toEqual(['ollama/switched', 'ollama/switched']);
+                expect(sessionEvents.some(event => String(event.message ?? '').includes('Failed to switch model'))).toBe(false);
+                expect(compactHarness.v2Calls).toEqual([]);
+            } finally {
+                session.queue.close();
+                await running;
+            }
+        }
+
+        // Case 2: child dies while /compact is applying a newly selected reasoning effort.
+        {
+            const gate = enableRecovery();
+            harness.discoverV2Rest = true;
+            harness.discoveredPort = 41234;
+            harness.discoveredPassword = 'fixture-password';
+            harness.sessionModelsMetadata = { currentModelId: 'ollama/current', availableModels: [] };
+            harness.thoughtLevelOption = {
+                id: 'effort',
+                currentValue: 'low',
+                options: [
+                    { value: 'low', name: 'Low' },
+                    { value: 'high', name: 'High' }
+                ]
+            };
+            const { session, sessionEvents, setModelReasoningEffort } = createSessionStub([], { keepOpen: true });
+            session.setModel('ollama/current');
+            let selectedEffort: string | null = 'low';
+            Object.assign(session, { sessionId: 'native-1', runtimeGate: gate });
+            const effortRollbacks: Array<string | null> = [];
+            const effortCalls: string[] = [];
+            let loads = 0;
+            harness.loadSessionImpl = async () => { loads++; return 'native-1'; };
+            harness.setModelImpl = null;
+            let configCalls = 0;
+            harness.setConfigOptionImpl = async (_sessionId, _configId, value) => {
+                configCalls++;
+                effortCalls.push(value);
+                if (configCalls === 1) {
+                    const error = new Error('ACP process exited');
+                    harness.exitListener?.(error, { childProcessExited: true });
+                    throw error;
+                }
+            };
+
+            let ready = false;
+            const running = opencodeRemoteLauncher(session as never, {
+                onReasoningEffortRollback: (effort) => {
+                    effortRollbacks.push(effort);
+                    selectedEffort = effort;
+                },
+                onCompactAvailabilityChange: (supported) => { if (supported) ready = true; }
+            });
+            try {
+                await vi.waitFor(() => expect(ready).toBe(true));
+                selectedEffort = 'high';
+                session.queue.pushIsolated('', { ...createCompactMode('ollama/current'), modelReasoningEffort: selectedEffort }, 'compact-effort');
+
+                await vi.waitFor(() => expect(loads).toBe(2));
+                session.queue.push('after-effort-recovery', createModeWithEffort('ollama/current', selectedEffort), 'prompt-effort');
+                await vi.waitFor(() => expect(harness.promptCount).toBe(2));
+
+                expect(effortRollbacks).toEqual([]);
+                expect(setModelReasoningEffort).not.toHaveBeenCalled();
+                expect(selectedEffort).toBe('high');
+                expect(effortCalls).toEqual(['high', 'high']);
+                expect(sessionEvents.some(event => String(event.message ?? '').includes('Failed to switch reasoning effort'))).toBe(false);
+                expect(compactHarness.v2Calls).toEqual([]);
+            } finally {
+                session.queue.close();
+                await running;
+            }
+        }
+    });
+
     it('fences when verification throws instead of crash-archiving', async () => {
         const gate = enableRecovery();
         const { session, sessionEvents } = createSessionStub([{ message: 'first', mode: createMode() }]);
