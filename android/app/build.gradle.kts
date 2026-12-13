@@ -121,14 +121,17 @@ android {
         // Berry version = <our semver>-<upstream release it tracks>. CI's official
         // name arrives as hapiVersionName; preview builds pass berryVersionName.
         // Both set at once must agree, so no silent variant name can ship.
-        versionName = providers.gradleProperty("berryVersionName")
-            .orElse(providers.gradleProperty("hapiVersionName").orElse("0.0.1-v29.270-stack"))
-            .get()
         val hapiVersionName = providers.gradleProperty("hapiVersionName").orNull
         val berryVersionName = providers.gradleProperty("berryVersionName").orNull
         if (hapiVersionName != null && berryVersionName != null && hapiVersionName != berryVersionName) {
             throw GradleException("hapiVersionName and berryVersionName disagree; pass a single explicit version name")
         }
+        // The release-version script rewrites this default, so the literal
+        // must keep the `providers.gradleProperty("hapiVersionName").orElse("…")`
+        // shape it pattern-matches on. Preview names arrive as a separate
+        // override below, not inside the chain.
+        versionName = providers.gradleProperty("hapiVersionName").orElse("0.0.1-v29.270-stack").get()
+        berryVersionName?.let { versionName = it }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
