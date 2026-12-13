@@ -233,6 +233,7 @@ jobs:
                   RESULT_BUNDLE: ${{ matrix.bundle }}
                   XCODE_FIRST: 'false'
                   SNAPSHOT_HIT: ${{ steps.device.outputs.cache-hit }}
+                  SEED_SNAPSHOT: ${{ github.event_name == 'push' }}
               run: |
                   products="$RUNNER_TEMP/hapi-test-build/Build/Products"
                   shopt -s nullglob
@@ -272,8 +273,8 @@ jobs:
                   fi
                   devices=~/Library/Developer/CoreSimulator/Devices
                   DEVICE_ID=$(ios/scripts/test-transcript.sh --reuse-device)
-                  if [[ $SNAPSHOT_HIT != true && $DEVICE != iphone-b ]]; then
-                      # Seed once per image: finish first boot on the pristine device,
+                  if [[ $SEED_SNAPSHOT == true && $SNAPSHOT_HIT != true && $DEVICE != iphone-b ]]; then
+                      # Seed once per image (main only; PRs cannot save it): finish first boot on the pristine device,
                       # shut it down and clone it before anything is installed.
                       echo "TIMING $DEVICE-seed-start $(date -u +%FT%TZ)"
                       # Let first-boot indexing settle before the clone (fixed 60 s).
