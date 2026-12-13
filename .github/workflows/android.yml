@@ -52,7 +52,7 @@ jobs:
               if: ${{ !cancelled() }}
               uses: actions/upload-artifact@v4
               with:
-                  name: android-jvm-profile-attempt-${{ github.run_attempt }}
+                  name: android-jvm-profile
                   path: |
                       android/build/reports/profile/*.html
                       android/**/build/test-results/**/*.xml
@@ -80,7 +80,7 @@ jobs:
               if: ${{ !cancelled() }}
               uses: actions/upload-artifact@v4
               with:
-                  name: android-lint-profile-attempt-${{ github.run_attempt }}
+                  name: android-lint-profile
                   path: android/build/reports/profile/*.html
                   if-no-files-found: error
                   retention-days: 1
@@ -118,7 +118,7 @@ jobs:
               if: always()
               uses: actions/upload-artifact@v4
               with:
-                  name: android-test-results-api-${{ matrix.api-level }}-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+                  name: android-test-results-api-${{ matrix.api-level }}-shard-${{ matrix.shard }}
                   path: |
                       android/app/build/reports/androidTests/**
                       android/app/build/outputs/androidTest-results/**
