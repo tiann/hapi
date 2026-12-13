@@ -144,14 +144,6 @@ final class TranscriptTypographyTests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
-
-        let summary: [String: Any] = [
-            "attachment": name, "bytes": data.count, "sampleCount": samples.count,
-            "anchorID": anchorID, "expectedAnchorOffset": Double(expectedOffset),
-        ]
-        if let line = try? JSONSerialization.data(withJSONObject: summary, options: [.sortedKeys]) {
-            print("HAPI_TRANSCRIPT_DIAGNOSTIC_SUMMARY \(String(decoding: line, as: UTF8.self))")
-        }
     }
 
     func testEqualItemsResizeAtLargeTextAndKeepTheHistoryAnchor() async throws {

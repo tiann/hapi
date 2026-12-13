@@ -223,8 +223,6 @@ final class GeneratedMediaTests: XCTestCase {
         while FileManager.default.fileExists(atPath: url.path), clock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
-        let waited = start.duration(to: clock.now).components
-        print("MEDIA_RELEASE_WAIT ms=\(waited.seconds * 1_000 + waited.attoseconds / 1_000_000_000_000_000)")
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
     }
 

@@ -83,11 +83,9 @@ struct ScratchlistAttachmentFlowTests {
         try await expectEventually { tray.allReady }
         tray.discardAllDetached()
         try await Task.sleep(for: .milliseconds(30))
-        let started = Date()
-        let deleted = await waitUntil {
+        _ = await waitUntil {
             await http.requests.contains { $0.httpMethod == "DELETE" && $0.url!.path.hasSuffix("/park-2") }
         }
-        print("FIXED_WAIT scratchlist-delete ms=\(Int(Date().timeIntervalSince(started) * 1000) + 30) met=\(deleted)")
         #expect(await http.requests.contains { $0.httpMethod == "DELETE" && $0.url!.path.hasSuffix("/park-2") })
     }
 

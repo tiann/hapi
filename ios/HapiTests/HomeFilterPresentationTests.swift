@@ -329,7 +329,4 @@ func waitForSessionListNavigation(
         }
         try await Task.sleep(for: .milliseconds(20))
     }
-    if start.duration(to: clock.now) > .milliseconds(600) {
-        print("Session list navigation took over 600 ms at \(file):\(line)")
-    }
 }

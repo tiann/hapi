@@ -356,9 +356,6 @@ final class ManualEntryPresentationTests: XCTestCase {
         while !field.isFirstResponder, clock.now < deadline {
             try await Task.sleep(for: .milliseconds(50))
         }
-        // How long focus took to land (CI collects it to spot slow product focus).
-        let waited = start.duration(to: clock.now).components
-        print("FOCUS_WAIT ms=\(waited.seconds * 1_000 + waited.attoseconds / 1_000_000_000_000_000) focused=\(field.isFirstResponder)")
     }
 
     private func waitForText(_ text: String, in field: UITextField, file: StaticString = #filePath, line: UInt = #line) async throws {

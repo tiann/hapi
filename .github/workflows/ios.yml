@@ -201,7 +201,6 @@ jobs:
                               "$DEVELOPER_DIR"/../{PlugIns,Frameworks,SharedFrameworks} \
                               -type f -name '*.plist' -print0 > "$RUNNER_TEMP/profile-files"
                           test -s "$RUNNER_TEMP/profile-files"
-                          python3 -c 'import sys; print("PROFILE_FILES", sys.stdin.buffer.read().count(bytes(1)))' < "$RUNNER_TEMP/profile-files"
                           nice -n 10 xargs -0 /bin/cat < "$RUNNER_TEMP/profile-files" > /dev/null
                           echo "TIMING preread-end $(date -u +%FT%TZ)"
                       ) &

@@ -401,15 +401,11 @@ final class SessionSplitPresentationTests: XCTestCase {
             return level
         }
         let deadline = ContinuousClock.now.advanced(by: .seconds(15))
-        let initial = pressure()
-        var current = initial
-        var polls = 0
+        var current = pressure()
         while let level = current, (level == 2 || level == 4), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(250))
-            polls += 1
             current = pressure()
         }
-        print("IPAD_WINDOW pressure=\(initial ?? -1) after=\(current ?? -1) polls=\(polls) at=\(Date().timeIntervalSince1970)")
     }
 #endif
 
@@ -446,13 +442,6 @@ final class SessionSplitPresentationTests: XCTestCase {
     }
 
     private func settle(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
-        let started = Date()
-        defer {
-            let elapsed = Date().timeIntervalSince(started)
-            if elapsed >= 1 {
-                print("SPLIT_WAIT line=\(line) start=\(started.timeIntervalSince1970) seconds=\(elapsed)")
-            }
-        }
         for _ in 0..<150 {
             try await Task.sleep(for: .milliseconds(20))
             if condition() {

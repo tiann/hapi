@@ -333,8 +333,7 @@ func configEventually(
 }
 
 /// Waits the old fixed delay, then up to `timeout` more until `condition` holds.
-/// It never fails by itself: the caller's unchanged assertions decide. The
-/// logged total shows how long a loaded simulator really needed.
+/// It never fails by itself: the caller's unchanged assertions decide.
 @MainActor
 func waitAtLeast(
     _ label: String, _ minimum: Duration, timeout: Duration = .seconds(2),
@@ -347,6 +346,4 @@ func waitAtLeast(
     while !condition() && clock.now < deadline {
         try await Task.sleep(for: .milliseconds(20))
     }
-    let elapsed = (clock.now - start).components
-    print("FIXED_WAIT \(label) ms=\(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000) met=\(condition())")
 }
