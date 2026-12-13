@@ -714,6 +714,61 @@ describe('cli session handlers', () => {
         expect(data?.updatedAt).toBeGreaterThanOrEqual(session.updatedAt)
     })
 
+    it('stores, acknowledges and broadcasts answered requests without copied tool inputs', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('compact-completed', { path: '/tmp', host: 'h' }, null, 'default')
+        const socket = new FakeSocket()
+        const webEvents: SyncEvent[] = []
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: session as StoredSession }),
+            emitAccessError: () => {
+                throw new Error('unexpected access error')
+            },
+            onWebappEvent: (event) => {
+                webEvents.push(event)
+            }
+        })
+        const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
+        const asyncQuestion = { ...question, isBlocking: false }
+        const plan = { plan: '# Steps' }
+        const acks: unknown[] = []
+
+        socket.trigger('update-state', {
+            sid: session.id,
+            expectedVersion: session.agentStateVersion,
+            agentState: {
+                requests: { 'call-pending': { tool: 'AskUserQuestion', arguments: question, createdAt: 2 } },
+                completedRequests: {
+                    'call-ask': { tool: 'AskUserQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved', answers: { 0: ['A'] } },
+                    'call-sync-rui': { tool: 'request_user_input', arguments: { ...question, isBlocking: true }, createdAt: 1, completedAt: 2, status: 'approved' },
+                    'call-async-rui': { tool: 'request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'resolved' },
+                    'call-fn-async-rui': { tool: 'functions.request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'resolved' },
+                    'call-cursor-plan': { tool: 'CursorCreatePlan', arguments: plan, createdAt: 1, completedAt: 2, status: 'approved' },
+                    'call-cursor-ask': { tool: 'CursorAskQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+                }
+            }
+        }, (response) => acks.push(response))
+
+        const expected = {
+            requests: { 'call-pending': { tool: 'AskUserQuestion', arguments: question, createdAt: 2 } },
+            completedRequests: {
+                'call-ask': { tool: 'AskUserQuestion', arguments: null, createdAt: 1, completedAt: 2, status: 'approved', answers: { 0: ['A'] } },
+                'call-sync-rui': { tool: 'request_user_input', arguments: null, createdAt: 1, completedAt: 2, status: 'approved' },
+                'call-async-rui': { tool: 'request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'resolved' },
+                'call-fn-async-rui': { tool: 'functions.request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'resolved' },
+                'call-cursor-plan': { tool: 'CursorCreatePlan', arguments: plan, createdAt: 1, completedAt: 2, status: 'approved' },
+                'call-cursor-ask': { tool: 'CursorAskQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+            }
+        }
+        expect(store.sessions.getSession(session.id)?.agentState).toEqual(expected)
+        expect(acks).toEqual([{ result: 'success', version: session.agentStateVersion + 1, agentState: expected }])
+        const cliUpdate = socket.roomEvents.find((entry) => entry.event === 'update')?.data as { body: { agentState: { value: unknown } } }
+        expect(cliUpdate.body.agentState.value).toEqual(expected)
+        const webUpdate = webEvents.find((event) => event.type === 'session-updated')
+        expect((webUpdate?.data as { agentState?: { value: unknown } }).agentState?.value).toEqual(expected)
+    })
+
     it('update-metadata broadcasts the merged value, not the pre-merge payload', () => {
         const store = new Store(':memory:')
         const session = store.sessions.getOrCreateSession(

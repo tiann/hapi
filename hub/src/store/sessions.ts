@@ -380,7 +380,8 @@ export function getOrCreateSession(
     }
 
     const metadataJson = JSON.stringify(preserveSessionTitle(null, metadata))
-    const agentStateJson = agentState === null || agentState === undefined ? null : JSON.stringify(agentState)
+    const compactedAgentState = compactAnsweredRequestInputs(agentState)
+    const agentStateJson = compactedAgentState === null || compactedAgentState === undefined ? null : JSON.stringify(compactedAgentState)
 
     prepareCached(db, `
         INSERT INTO sessions (
@@ -533,7 +534,8 @@ export function adoptPreallocatedSession(
             existing.metadata,
             mergeSessionMetadata(existing.metadata, adoptSanitized),
         ))
-        const agentStateJson = agentState === null || agentState === undefined ? null : JSON.stringify(agentState)
+        const compactedAgentState = compactAnsweredRequestInputs(agentState)
+        const agentStateJson = compactedAgentState === null || compactedAgentState === undefined ? null : JSON.stringify(compactedAgentState)
         const stubTag = machineSpawnPreallocTag(id)
 
         // CAS on the stub tag — concurrent adopt / metadata release cannot win a race.
@@ -699,11 +701,11 @@ export function updateSessionAgentState(
     namespace: string
 ): VersionedUpdateResult<unknown | null> {
     const now = Date.now()
-    const normalized = agentState ?? null
+    const normalized = compactAnsweredRequestInputs(agentState ?? null)
     const prior = prepareCached(db, 'SELECT agent_state FROM sessions WHERE id = ? AND namespace = ?')
         .get(id, namespace) as { agent_state: string | null } | undefined
 
-    return updateVersionedField({
+    const result = updateVersionedField({
         db,
         table: 'sessions',
         id,
@@ -723,6 +725,36 @@ export function updateSessionAgentState(
             touch_updated_at: hasNewAgentStateRequest(safeJsonParse(prior?.agent_state ?? null), normalized) ? 1 : 0
         }
     })
+    if (result.result === 'version-mismatch') {
+        return { ...result, value: compactAnsweredRequestInputs(result.value) }
+    }
+    return result
+}
+
+function keepsAnsweredInput(entry: unknown): boolean {
+    if (!isPlainObject(entry) || typeof entry.tool !== 'string') return false
+    const tool = entry.tool.startsWith('functions.') ? entry.tool.slice('functions.'.length) : entry.tool
+    if (tool === 'CursorCreatePlan' || tool === 'CursorAskQuestion') return true
+    return tool === 'request_user_input' && isPlainObject(entry.arguments) && entry.arguments.isBlocking === false
+}
+
+// Clear copied tool inputs on answered requests while preserving the key as null
+// for schema compatibility. Pending requests, cross-turn async questions
+// (isBlocking: false), CursorCreatePlan, and CursorAskQuestion retain their arguments.
+export function compactAnsweredRequestInputs(agentState: unknown): unknown {
+    if (!isPlainObject(agentState) || !isPlainObject(agentState.completedRequests)) return agentState
+    const completed = agentState.completedRequests
+    const needsCompaction = Object.values(completed).some(
+        (entry) => isPlainObject(entry) && entry.arguments != null && !keepsAnsweredInput(entry)
+    )
+    if (!needsCompaction) return agentState
+    const compacted = Object.fromEntries(Object.entries(completed).map(([id, entry]) => [
+        id,
+        isPlainObject(entry) && entry.arguments != null && !keepsAnsweredInput(entry)
+            ? { ...entry, arguments: null }
+            : entry
+    ]))
+    return { ...agentState, completedRequests: compacted }
 }
 
 // Routine agent-state snapshots (usage, controlledByUser, request

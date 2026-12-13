@@ -2192,3 +2192,38 @@ describe('DSH metadata carry-forward', () => {
         expect('dshConfirmedNativeId' in merged).toBe(false)
     })
 })
+
+describe('answered request input compaction', () => {
+    it('compacts create, adopt, and version-mismatch reads of legacy rows', () => {
+        const store = makeStore()
+        const initial = {
+            requests: {},
+            completedRequests: {
+                bash: { tool: 'Bash', arguments: { command: 'ls' }, status: 'approved' },
+                plan: { tool: 'CursorCreatePlan', arguments: { plan: '# Plan' }, status: 'approved' }
+            }
+        }
+        const created = store.sessions.getOrCreateSession('create-compact', { path: '/tmp/p', host: 'h' }, initial, 'default')
+        expect(created.agentState).toEqual({
+            requests: {},
+            completedRequests: {
+                bash: { tool: 'Bash', arguments: null, status: 'approved' },
+                plan: { tool: 'CursorCreatePlan', arguments: { plan: '# Plan' }, status: 'approved' }
+            }
+        })
+
+        const stubId = randomUUID()
+        store.sessions.getOrCreateSession(`machine-spawn:${stubId}`, { path: '/tmp/p', host: 'h' }, null, 'default', undefined, undefined, undefined, stubId)
+        const adopted = store.sessions.adoptPreallocatedSession(stubId, 'adopt-compact', { path: '/tmp/p', host: 'h' }, initial, 'default')
+        expect(adopted.agentState).toEqual(created.agentState)
+
+        ;(store as unknown as { db: Database }).db.prepare('UPDATE sessions SET agent_state = ? WHERE id = ?').run(JSON.stringify(initial), created.id)
+        const mismatch = store.sessions.updateSessionAgentState(created.id, { requests: {}, completedRequests: {} }, created.agentStateVersion + 99, 'default')
+        expect(mismatch).toEqual({
+            result: 'version-mismatch',
+            version: created.agentStateVersion,
+            value: created.agentState
+        })
+        store.close()
+    })
+})
