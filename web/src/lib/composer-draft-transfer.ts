@@ -1,4 +1,5 @@
 import { clearDraft, getDraft, saveDraft } from '@/lib/composer-drafts'
+import { getComposerDraftScope, scopedDraftKey } from '@/lib/composerDraftScope'
 import {
     getDraftAttachments,
     getRestoredUploadMetadata,
@@ -98,7 +99,7 @@ export function clearComposerDraftSnapshot(sessionId: string): void {
     liveSnapshots.delete(sessionId)
     // Keep completedHandoffs: a handed-off source must stay tombstoned so
     // unmount cleanup cannot recreate the obsolete draft.
-    inactiveVisibleIds.delete(sessionId)
+    inactiveVisibleIds.delete(scopedDraftKey(sessionId))
     pendingTransfers.delete(sessionId)
 }
 
@@ -109,7 +110,7 @@ export function composerDraftWasHandedOff(sessionId: string): boolean {
 
 /** Drop per-mount visibility tracking so a remount does not treat hidden stored files as user-removed. */
 export function resetInactiveComposerAttachmentVisibility(sessionId: string): void {
-    inactiveVisibleIds.delete(sessionId)
+    inactiveVisibleIds.delete(scopedDraftKey(sessionId))
 }
 
 /** Test/helper: drop the handoff tombstone so a session id can be reused. */
@@ -142,7 +143,7 @@ function mergeAttachmentsById(
 
 async function loadPersistedAttachments(
     sessionId: string,
-    options: { throwOnError?: boolean } = {},
+    options: { throwOnError?: boolean; scope?: string } = {},
 ): Promise<AttachmentDraftInput[]> {
     return (await getDraftAttachments(sessionId, options)).map((file, index) => {
         const metadata = getRestoredUploadMetadata(file)
@@ -160,10 +161,13 @@ async function persistInactiveComposerAttachmentsNow(
     sessionId: string,
     text: string,
     visibleAttachments: readonly AttachmentDraftInput[],
+    scope: string,
 ): Promise<AttachmentDraftInput[]> {
+    const scopedKey = scopedDraftKey(sessionId, scope)
+    const isCurrentScope = () => scope === getComposerDraftScope()
     // A queued persist may settle during/after the source move — buffer onto
     // the in-flight transfer instead of recreating the retiring source row.
-    if (pendingTransfers.has(sessionId)) {
+    if (isCurrentScope() && pendingTransfers.has(sessionId)) {
         // A newer synchronous barrier edit already recorded latest; keep it.
         // Re-read the map after awaits — TS would otherwise keep a stale
         // `pending.latest` narrowing across the async gap.
@@ -171,57 +175,59 @@ async function persistInactiveComposerAttachmentsNow(
         if (latestBeforeRead) {
             return latestBeforeRead.attachments
         }
-        saveDraft(sessionId, text)
-        const previousVisibleIds = inactiveVisibleIds.get(sessionId) ?? new Set<string>()
+        saveDraft(sessionId, text, scope)
+        const previousVisibleIds = inactiveVisibleIds.get(scopedKey) ?? new Set<string>()
         // Fail closed: never publish pending.latest / liveSnapshots from a
         // best-effort empty read that would erase hidden stored files on move.
-        const stored = await loadPersistedAttachments(sessionId, { throwOnError: true })
-        const latestAfterRead = pendingTransfers.get(sessionId)?.latest
-        if (latestAfterRead) {
-            return latestAfterRead.attachments
-        }
-        // Transfer may have finished while we read storage.
-        if (!pendingTransfers.has(sessionId)) {
-            if (composerDraftWasHandedOff(sessionId)) {
-                return [...visibleAttachments]
+        const stored = await loadPersistedAttachments(sessionId, { throwOnError: true, scope })
+        if (isCurrentScope()) {
+            const latestAfterRead = pendingTransfers.get(sessionId)?.latest
+            if (latestAfterRead) {
+                return latestAfterRead.attachments
             }
-        } else {
-            const retained = stored.filter((item) => !previousVisibleIds.has(item.id))
-            const merged = mergeAttachmentsById(retained, visibleAttachments)
-            const pending = pendingTransfers.get(sessionId)
-            if (pending) {
-                pending.latest = { text, attachments: merged }
+            // Transfer may have finished while we read storage.
+            if (!pendingTransfers.has(sessionId)) {
+                if (composerDraftWasHandedOff(sessionId)) {
+                    return [...visibleAttachments]
+                }
+            } else {
+                const retained = stored.filter((item) => !previousVisibleIds.has(item.id))
+                const merged = mergeAttachmentsById(retained, visibleAttachments)
+                const pending = pendingTransfers.get(sessionId)
+                if (pending) {
+                    pending.latest = { text, attachments: merged }
+                }
+                liveSnapshots.set(sessionId, { text, attachments: merged })
+                inactiveVisibleIds.set(scopedKey, new Set(visibleAttachments.map((item) => item.id)))
+                return merged
             }
-            liveSnapshots.set(sessionId, { text, attachments: merged })
-            inactiveVisibleIds.set(sessionId, new Set(visibleAttachments.map((item) => item.id)))
-            return merged
         }
     }
-    if (composerDraftWasHandedOff(sessionId)) {
+    if (isCurrentScope() && composerDraftWasHandedOff(sessionId)) {
         return [...visibleAttachments]
     }
-    saveDraft(sessionId, text)
-    const previousVisibleIds = inactiveVisibleIds.get(sessionId) ?? new Set<string>()
-    const stored = await loadPersistedAttachments(sessionId, { throwOnError: true })
+    saveDraft(sessionId, text, scope)
+    const previousVisibleIds = inactiveVisibleIds.get(scopedKey) ?? new Set<string>()
+    const stored = await loadPersistedAttachments(sessionId, { throwOnError: true, scope })
     // Drop ids that were previously visible but are gone now (operator removed
     // a failed-resume pick). Hidden stored files outside that set are retained.
     const retained = stored.filter((item) => !previousVisibleIds.has(item.id))
     const merged = mergeAttachmentsById(retained, visibleAttachments)
-    inactiveVisibleIds.set(sessionId, new Set(visibleAttachments.map((item) => item.id)))
+    inactiveVisibleIds.set(scopedKey, new Set(visibleAttachments.map((item) => item.id)))
 
     if (visibleAttachments.length === 0) {
         // Inactive composers must not publish a live snapshot of hidden files.
-        liveSnapshots.delete(sessionId)
+        if (isCurrentScope()) liveSnapshots.delete(sessionId)
         // Do not clear completedHandoffs here — that tombstone must survive
         // empty inactive remounts after a cross-session move.
         if (previousVisibleIds.size > 0) {
-            saveDraftAttachments(sessionId, retained)
+            saveDraftAttachments(sessionId, retained, scope)
         }
         return retained
     }
 
-    saveDraftAttachments(sessionId, merged)
-    setComposerDraftSnapshot(sessionId, text, merged)
+    saveDraftAttachments(sessionId, merged, scope)
+    if (isCurrentScope()) setComposerDraftSnapshot(sessionId, text, merged)
     return merged
 }
 
@@ -235,17 +241,20 @@ export async function persistInactiveComposerAttachments(
     sessionId: string,
     text: string,
     visibleAttachments: readonly AttachmentDraftInput[],
+    scope = getComposerDraftScope(),
 ): Promise<AttachmentDraftInput[]> {
+    const scopedKey = scopedDraftKey(sessionId, scope)
+    const isCurrentScope = scope === getComposerDraftScope()
     // Source session was already moved to a resumed id — do not recreate it.
-    if (composerDraftWasHandedOff(sessionId)) {
+    if (isCurrentScope && composerDraftWasHandedOff(sessionId)) {
         return []
     }
     // Transfer in flight: record the latest visible state for the target, and
     // never write IndexedDB under the retiring source id.
-    const pending = pendingTransfers.get(sessionId)
+    const pending = isCurrentScope ? pendingTransfers.get(sessionId) : undefined
     if (pending) {
         pending.latestText = text
-        saveDraft(sessionId, text)
+        saveDraft(sessionId, text, scope)
         // Empty visible during transfer is common (hidden stored files). Do not
         // invent pending.latest with attachments: [] — that would erase IDB.
         if (visibleAttachments.length === 0) {
@@ -263,25 +272,25 @@ export async function persistInactiveComposerAttachments(
         const attachments = [...visibleAttachments]
         pending.latest = { text, attachments }
         liveSnapshots.set(sessionId, { text, attachments })
-        inactiveVisibleIds.set(sessionId, new Set(attachments.map((item) => item.id)))
+        inactiveVisibleIds.set(scopedKey, new Set(attachments.map((item) => item.id)))
         return attachments
     }
-    const previous = inactivePersistQueue.get(sessionId) ?? Promise.resolve([] as AttachmentDraftInput[])
+    const previous = inactivePersistQueue.get(scopedKey) ?? Promise.resolve([] as AttachmentDraftInput[])
     const next = previous
         .catch(() => [] as AttachmentDraftInput[])
-        .then(() => persistInactiveComposerAttachmentsNow(sessionId, text, visibleAttachments))
-    inactivePersistQueue.set(sessionId, next)
+        .then(() => persistInactiveComposerAttachmentsNow(sessionId, text, visibleAttachments, scope))
+    inactivePersistQueue.set(scopedKey, next)
     try {
         return await next
     } finally {
-        if (inactivePersistQueue.get(sessionId) === next) {
-            inactivePersistQueue.delete(sessionId)
+        if (inactivePersistQueue.get(scopedKey) === next) {
+            inactivePersistQueue.delete(scopedKey)
         }
     }
 }
 
-async function awaitInactivePersist(sessionId: string): Promise<void> {
-    const pending = inactivePersistQueue.get(sessionId)
+async function awaitInactivePersist(sessionId: string, scope = getComposerDraftScope()): Promise<void> {
+    const pending = inactivePersistQueue.get(scopedDraftKey(sessionId, scope))
     if (pending) await pending.catch(() => {})
 }
 
@@ -473,7 +482,7 @@ export async function transferComposerDraft(
                 clearDraft(sourceSessionId)
                 completedHandoffs.set(sourceSessionId, targetSessionId)
                 liveSnapshots.delete(sourceSessionId)
-                inactiveVisibleIds.delete(sourceSessionId)
+                inactiveVisibleIds.delete(scopedDraftKey(sourceSessionId))
             } catch (error) {
                 // Hub resume already succeeded; keep navigating. Copy text + in-memory
                 // attachments to the target without claiming a durable handoff so the

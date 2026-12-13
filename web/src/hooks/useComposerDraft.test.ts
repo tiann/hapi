@@ -162,8 +162,8 @@ describe('useComposerDraft', () => {
 
         unmount()
 
-        expect(mockSaveDraft).toHaveBeenCalledWith('session-1', 'my draft')
-        expect(mockSaveDraftAttachments).toHaveBeenCalledWith('session-1', [])
+        expect(mockSaveDraft).toHaveBeenCalledWith('session-1', 'my draft', '')
+        expect(mockSaveDraftAttachments).toHaveBeenCalledWith('session-1', [], '')
     })
 
     it('saves draft when the page becomes hidden, without unmounting (hapi#1882)', async () => {
@@ -184,8 +184,8 @@ describe('useComposerDraft', () => {
         Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
         document.dispatchEvent(new Event('visibilitychange'))
 
-        expect(mockSaveDraft).toHaveBeenCalledWith('session-1', 'my draft')
-        expect(mockSaveDraftAttachments).toHaveBeenCalledWith('session-1', [])
+        expect(mockSaveDraft).toHaveBeenCalledWith('session-1', 'my draft', '')
+        expect(mockSaveDraftAttachments).toHaveBeenCalledWith('session-1', [], '')
 
         Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
     })
@@ -288,7 +288,7 @@ describe('useComposerDraft', () => {
         ))
         await act(async () => flushRAF())
 
-        expect(mockGetDraftAttachments).toHaveBeenCalledWith('session-1')
+        expect(mockGetDraftAttachments).toHaveBeenCalledWith('session-1', { scope: '' })
         expect(addAttachment).not.toHaveBeenCalled()
         expect(result.current).toEqual({
             sessionId: 'session-1',
@@ -321,13 +321,14 @@ describe('useComposerDraft', () => {
             await Promise.resolve()
         })
 
-        expect(mockSaveDraft).toHaveBeenCalledWith('session-1', 'typed')
+        expect(mockSaveDraft).toHaveBeenCalledWith('session-1', 'typed', '')
         expect(mockSaveDraftAttachments).toHaveBeenCalledWith(
             'session-1',
             expect.arrayContaining([
                 expect.objectContaining({ file: stored }),
                 expect.objectContaining({ id: 'partial', file: partial }),
             ]),
+            '',
         )
     })
     it('reports immediate complete hydration when no session exists', () => {

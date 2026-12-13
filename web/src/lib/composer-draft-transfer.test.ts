@@ -723,7 +723,7 @@ describe('persistInactiveComposerAttachments', () => {
 
         await persistInactiveComposerAttachments('session-inactive', 'typed', [])
 
-        expect(mocks.saveDraft).toHaveBeenCalledWith('session-inactive', 'typed')
+        expect(mocks.saveDraft).toHaveBeenCalledWith('session-inactive', 'typed', '')
         expect(mocks.saveDraftAttachments).not.toHaveBeenCalled()
     })
 
@@ -742,7 +742,7 @@ describe('persistInactiveComposerAttachments', () => {
         ])).rejects.toThrow(/idb merge read failed/)
 
         expect(mocks.saveDraftAttachments).not.toHaveBeenCalled()
-        expect(mocks.getDraftAttachments).toHaveBeenCalledWith('old-pending', { throwOnError: true })
+        expect(mocks.getDraftAttachments).toHaveBeenCalledWith('old-pending', { throwOnError: true, scope: '' })
 
         // Transfer must not see a live-only-B snapshot and skip the strict read.
         mocks.getDraft.mockReturnValue('typed')
@@ -769,7 +769,7 @@ describe('persistInactiveComposerAttachments', () => {
         expect(mocks.saveDraftAttachments).toHaveBeenCalledWith('session-inactive', [
             expect.objectContaining({ id: 'stored-a', file: stored }),
             expect.objectContaining({ id: 'picked-b', file: picked }),
-        ])
+        ], '')
     })
 
     it('removes a previously visible failed pick from storage when the operator clears it', async () => {
@@ -796,7 +796,7 @@ describe('persistInactiveComposerAttachments', () => {
 
         expect(mocks.saveDraftAttachments).toHaveBeenLastCalledWith('session-inactive', [
             expect.objectContaining({ id: 'stored-a', file: storedA }),
-        ])
+        ], '')
     })
 
     it('serializes concurrent persist calls so an older read cannot overwrite a newer merge', async () => {

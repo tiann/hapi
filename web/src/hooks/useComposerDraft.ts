@@ -7,7 +7,7 @@ import {
     type AttachmentDraftInput,
 } from '@/lib/composer-attachment-drafts'
 import { persistInactiveComposerAttachments, composerDraftWasHandedOff } from '@/lib/composer-draft-transfer'
-import { composerDraftIdentityScope, getComposerDraftScope, setComposerDraftScope } from '@/lib/composerDraftScope'
+import { composerDraftIdentityScope, setComposerDraftScope } from '@/lib/composerDraftScope'
 import { useOptionalAppContext } from '@/lib/app-context'
 
 const liveComposers = new Map<string, { getText: () => string; setText: (text: string) => void }>()
@@ -132,7 +132,7 @@ export function useComposerDraft(
             if (!canRestoreAttachments) {
                 // Peek at stored blobs without restoring them into the inactive
                 // adapter so schedule/exclusion UI still knows they exist.
-                void getDraftAttachments(sessionId).then((files) => {
+                void getDraftAttachments(sessionId, { scope }).then((files) => {
                     if (disposed) return
                     setHydration({
                         sessionId,
@@ -152,7 +152,7 @@ export function useComposerDraft(
                 return
             }
 
-            void getDraftAttachments(sessionId).then(async (files) => {
+            void getDraftAttachments(sessionId, { scope }).then(async (files) => {
                 // The promise belongs to this session's effect. A later keyed
                 // session can already be hydrating when it settles, so never
                 // publish old status or rehydrate old files after disposal.
@@ -214,27 +214,22 @@ export function useComposerDraft(
         // account must not turn this final save into the other account's draft.
         const persistNow = () => {
             if (composerDraftWasHandedOff(sessionId)) return
-            const previousScope = getComposerDraftScope()
-            setComposerDraftScope(scope)
-            try {
-                if (draftReadyRef.current) {
-                    saveDraft(sessionId, composerTextRef.current)
-                }
-                if (canRestoreAttachments && (attachmentsRef.current.length > 0 || attachmentsReadyRef.current)) {
-                    saveDraftAttachments(sessionId, [...attachmentsRef.current])
-                } else if (!canRestoreAttachments && attachmentsRef.current.length > 0) {
-                    // Merge visible pending picks into IndexedDB; do not replace the
-                    // hidden stored list with only the incomplete visible set.
-                    void persistInactiveComposerAttachments(
-                        sessionId,
-                        composerTextRef.current,
-                        attachmentsRef.current,
-                    ).catch((error) => {
-                        console.warn('[composer-draft] inactive persistence failed', error)
-                    })
-                }
-            } finally {
-                setComposerDraftScope(previousScope)
+            if (draftReadyRef.current) {
+                saveDraft(sessionId, composerTextRef.current, scope)
+            }
+            if (canRestoreAttachments && (attachmentsRef.current.length > 0 || attachmentsReadyRef.current)) {
+                saveDraftAttachments(sessionId, [...attachmentsRef.current], scope)
+            } else if (!canRestoreAttachments && attachmentsRef.current.length > 0) {
+                // Merge visible pending picks into IndexedDB; do not replace the
+                // hidden stored list with only the incomplete visible set.
+                void persistInactiveComposerAttachments(
+                    sessionId,
+                    composerTextRef.current,
+                    attachmentsRef.current,
+                    scope,
+                ).catch((error) => {
+                    console.warn('[composer-draft] inactive persistence failed', error)
+                })
             }
         }
 

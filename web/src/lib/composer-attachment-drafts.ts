@@ -162,9 +162,9 @@ function setCachedFiles(sessionId: string, files: File[]): void {
 
 export async function getDraftAttachments(
     sessionId: string,
-    options: { throwOnError?: boolean } = {},
+    options: { throwOnError?: boolean; scope?: string } = {},
 ): Promise<File[]> {
-    const key = scopedDraftKey(sessionId)
+    const key = scopedDraftKey(sessionId, options.scope)
     const cached = cache.get(key)
     if (cached) return cached.map(copyFile)
 
@@ -191,8 +191,12 @@ export async function getDraftAttachments(
     }
 }
 
-export function saveDraftAttachments(sessionId: string, attachments: AttachmentDraftInput[]): void {
-    const key = scopedDraftKey(sessionId)
+export function saveDraftAttachments(
+    sessionId: string,
+    attachments: AttachmentDraftInput[],
+    scope?: string,
+): void {
+    const key = scopedDraftKey(sessionId, scope)
     if (attachments.length === 0) {
         // Keep an empty cache entry as a tombstone until the queued IndexedDB
         // delete completes, so a fast remount cannot read and restore stale files.
@@ -226,7 +230,7 @@ export async function moveDraftAttachments(
     const targetKey = scopedDraftKey(targetSessionId, scope)
     if (sourceSessionId === targetSessionId) {
         const attachments = resolveAttachments()
-        saveDraftAttachments(targetSessionId, attachments)
+        saveDraftAttachments(targetSessionId, attachments, scope)
         await awaitPendingWrites(targetKey)
         return attachments
     }

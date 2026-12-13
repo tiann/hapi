@@ -107,11 +107,13 @@ export function getDraft(sessionId: string): string {
     return drafts[scopedDraftKey(sessionId)] ?? ''
 }
 
-export function saveDraft(sessionId: string, text: string): void {
-    markDraftEdited(sessionId)
+export function saveDraft(sessionId: string, text: string, scope = getComposerDraftScope()): void {
+    if (scope === getComposerDraftScope()) {
+        markDraftEdited(sessionId)
+    }
     const trimmed = text.trim()
     const drafts = hydrate()
-    const key = scopedDraftKey(sessionId)
+    const key = scopedDraftKey(sessionId, scope)
     if (!trimmed) {
         delete drafts[key]
     } else {
