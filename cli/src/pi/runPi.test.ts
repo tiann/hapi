@@ -532,6 +532,32 @@ describe('Pi abort queue boundary', () => {
         expect(readyCalls()).toBe(1);
     });
 
+    it('posts ready again when an agent lifecycle starts after the lifecycle-missing fallback went idle', async () => {
+        const running = runPi({ workingDirectory: '/work' });
+        await vi.waitFor(() => expect(harness.onEvent).not.toBeNull());
+        harness.onEvent!({ type: 'response', command: 'get_state', success: true, data: {} });
+        await completeHistoryInitialization();
+        const readyCalls = () => harness.session.sendSessionEvent.mock.calls.filter(([event]) => event?.type === 'ready').length;
+
+        const onUserMessage = harness.session.onUserMessage.mock.calls.at(-1)![0] as (message: unknown, localId: string) => void;
+        onUserMessage({ role: 'user', content: { type: 'text', text: 'slow start' } }, 'slow-id');
+        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'prompt', message: 'slow start' })));
+        const prompt = harness.sent.find((item) => (item as { message?: string }).message === 'slow start') as { id: string };
+        harness.onEvent!({ type: 'response', id: prompt.id, command: 'prompt', success: true });
+        // No agent_start within the grace: the fallback syncs history and goes idle.
+        await vi.waitFor(() => expect(harness.sent.filter((item) => (item as { type?: string }).type === 'get_entries')).toHaveLength(3), { timeout: 3_000 });
+        await replyToHistoryCommand('get_entries', 3, { entries: [], leafId: null });
+        await vi.waitFor(() => expect(readyCalls()).toBe(1), { timeout: 3_000 });
+
+        harness.onEvent!({ type: 'agent_start' });
+        harness.onEvent!({ type: 'agent_settled' });
+        await replyToHistoryCommand('get_entries', 4, { entries: [], leafId: null });
+        await vi.waitFor(() => expect(readyCalls()).toBe(2));
+
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
     it('does not pump the next prompt when cleanup rejects a pending settlement sync', async () => {
         const running = runPi({ workingDirectory: '/work' });
         await vi.waitFor(() => expect(harness.onEvent).not.toBeNull());

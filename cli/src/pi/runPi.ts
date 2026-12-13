@@ -628,6 +628,9 @@ export async function runPi(opts: {
         onAgentLifecycleStarted: () => {
             const wasStarted = agentLifecycleStarted;
             agentLifecycleStarted = true;
+            // A lifecycle that starts late (after the lifecycle-missing
+            // fallback already went idle) or on Pi's own still ends a turn.
+            readyPending = true;
             const guard = activeAbortGuard;
             if (!guard || guard.lifecycleStartedAtRequest || wasStarted || guard.compensationStarted) return;
 
