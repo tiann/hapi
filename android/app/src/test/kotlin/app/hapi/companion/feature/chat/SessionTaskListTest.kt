@@ -91,7 +91,7 @@ class SessionTaskListTest {
                             onRetry = {},
                             onEdit = {},
                             onCancel = {},
-                            composerHeight = 130.dp,
+                            composerHeight = { 130.dp },
                             modifier = Modifier.fillMaxSize(),
                             now = { now },
                         )

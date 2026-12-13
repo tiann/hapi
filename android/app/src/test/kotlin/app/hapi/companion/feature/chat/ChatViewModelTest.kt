@@ -1180,10 +1180,15 @@ class ChatViewModelTest {
             harness.viewModel.start()
             val state = harness.viewModel.uiState.first { it.blocks.isNotEmpty() }
             assertTrue(expectation(state.blocks), "fixture $name should satisfy its block expectation")
-            for (block in state.blocks.filterIsInstance<ToolCallBlock>()) {
-                app.hapi.companion.feature.chat.blocks.planProposalMarkdown(block.tool)?.let { plan ->
-                    assertTrue(harness.viewModel.markdownCache.cached(plan) != null, "Plans must be prepared before publication")
+            val markdownSources = state.blocks.mapNotNull { block ->
+                when (block) {
+                    is AgentTextBlock -> block.text
+                    is ToolCallBlock -> app.hapi.companion.feature.chat.blocks.planProposalMarkdown(block.tool)
+                    else -> null
                 }
+            }
+            for (source in markdownSources) {
+                assertNull(harness.viewModel.markdownCache.cached(source), "Publication must not prepare Markdown: $name")
             }
             harness.viewModel.stop()
         }

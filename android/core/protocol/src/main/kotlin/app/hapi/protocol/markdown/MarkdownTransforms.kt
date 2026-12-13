@@ -690,32 +690,57 @@ object MarkdownTransforms {
      * same marker character at least as long as its opener carrying nothing
      * else (trailing spaces aside).
      */
-    fun hasUnclosedTrailingFence(source: String): Boolean = openFenceAtEnd(source) != null
-
-    /** The marker and info of the fence left open at the end of [source], if any. */
-    private fun openFenceAtEnd(source: String): Pair<Char, String>? {
-        var fenceChar: Char? = null
-        var fenceLength = 0
-        var info = ""
-        for (line in source.split("\n")) {
-            val match = FENCE_LINE.find(line) ?: continue
-            val marker = match.groupValues[1]
-            val ch = marker[0]
-            val rest = match.groupValues[2]
-            if (fenceChar == null) {
-                // A backtick fence's info string cannot hold a backtick (GFM 4.5).
-                if (ch == '`' && '`' in rest) continue
-                fenceChar = ch
-                fenceLength = marker.length
-                info = rest
-            } else if (ch == fenceChar && marker.length >= fenceLength && rest.isBlank()) {
-                fenceChar = null
-                fenceLength = 0
-                info = ""
-            }
+    fun hasUnclosedTrailingFence(source: String): Boolean {
+        val fence = StreamingFence(source)
+        var start = 0
+        while (start < source.length) {
+            val newline = source.indexOf('\n', start)
+            fence.accept(start, if (newline < 0) source.length else newline)
+            if (newline < 0) break
+            start = newline + 1
         }
-        val open = fenceChar ?: return null
-        return open to info
+        return fence.open
+    }
+
+    /** Use the original fence grammar against line ranges, not allocated line/group strings. */
+    private class StreamingFence(private val source: String) {
+        private var matcher: java.util.regex.Matcher? = null
+        private var marker: Char = ' '
+        private var width = 0
+        val open: Boolean get() = width != 0
+
+        /** True even for a matching marker that cannot open/close the active fence. */
+        fun accept(start: Int, end: Int): Boolean {
+            var at = start
+            while (at < end && at - start < 3 && source[at] == ' ') at++
+            if (end - at < 3) return false
+            val kind = source[at]
+            if ((kind != '`' && kind != '~') || source[at + 1] != kind || source[at + 2] != kind) return false
+            val match = matcher ?: FENCE_LINE.toPattern().matcher(source).also { matcher = it }
+            if (!match.region(start, end).find()) return false
+            val markerLength = match.end(1) - match.start(1)
+            val infoStart = match.start(2)
+            val infoEnd = match.end(2)
+            if (!open) {
+                if (kind == '~' || (infoStart until infoEnd).none { source[it] == '`' }) {
+                    marker = kind
+                    width = markerLength
+                }
+            } else if (kind == marker && markerLength >= width && allWhitespace(source, infoStart, infoEnd)) {
+                width = 0
+            }
+            return true
+        }
+    }
+
+    private fun allWhitespace(source: String, start: Int, end: Int): Boolean {
+        for (index in start until end) if (!source[index].isWhitespace()) return false
+        return true
+    }
+
+    private fun bracketMathCloses(source: String, start: Int, end: Int): Boolean {
+        for (index in start until end - 1) if (source[index] == '\\' && source[index + 1] == ']') return true
+        return false
     }
 
     // ── Streaming block split (`splitStreamingMarkdownBlocks`) ───────────────
@@ -756,8 +781,7 @@ object MarkdownTransforms {
     fun splitStreamingMarkdownBlocks(source: String): StreamingMarkdownBlocks {
         if (source.isEmpty()) return StreamingMarkdownBlocks(emptyList(), "", hasUnclosedFence = false)
         val completedBlocks = ArrayList<String>()
-        var fenceChar: Char? = null
-        var fenceLength = 0
+        val fence = StreamingFence(source)
         var inDollarMath = false
         var inBracketMath = false
         var blockStart = 0
@@ -773,42 +797,30 @@ object MarkdownTransforms {
                 else -> newlineIndex
             }
             val nextPos = if (newlineIndex == -1) length else newlineIndex + 1
-            val line = source.substring(lineStart, lineEnd)
-
-            val fence = FENCE_LINE.find(line)
-            if (fence != null) {
-                val marker = fence.groupValues[1]
-                val rest = fence.groupValues[2]
-                val ch = marker[0]
-                if (fenceChar == null) {
-                    // A backtick fence's info string cannot hold a backtick (GFM 4.5).
-                    if (ch == '~' || '`' !in rest) {
-                        fenceChar = ch
-                        fenceLength = marker.length
-                    }
-                } else if (ch == fenceChar && marker.length >= fenceLength && rest.isBlank()) {
-                    fenceChar = null
-                    fenceLength = 0
-                }
-            } else if (fenceChar == null) {
-                val trimmed = line.trim()
+            if (!fence.accept(lineStart, lineEnd) && !fence.open) {
+                var start = lineStart
+                while (start < lineEnd && source[start].isWhitespace()) start++
+                val dollarStart = lineEnd - start >= 2 && source[start] == '$' && source[start + 1] == '$'
+                val bracketStart = lineEnd - start >= 2 && source[start] == '\\' && source[start + 1] == '['
                 when {
-                    inDollarMath -> if (trimmed.endsWith("$$")) inDollarMath = false
-                    inBracketMath -> if (trimmed.contains("\\]")) inBracketMath = false
-                    trimmed.startsWith("$$") -> if (trimmed.length == 2 || !trimmed.endsWith("$$")) inDollarMath = true
-                    trimmed.startsWith("\\[") && !trimmed.contains("\\]") -> inBracketMath = true
+                    inDollarMath || (!inBracketMath && dollarStart) -> {
+                        var end = lineEnd
+                        while (end > start && source[end - 1].isWhitespace()) end--
+                        val closes = end - start >= 2 && source[end - 1] == '$' && source[end - 2] == '$'
+                        inDollarMath = !closes || (!inDollarMath && end - start == 2)
+                    }
+                    inBracketMath || bracketStart -> inBracketMath = !bracketMathCloses(source, start, lineEnd)
                 }
             }
 
             // A blank line closes a block only when nothing multi-line is open,
             // and only when something follows it (the last one is the tail's).
-            if (fenceChar == null && !inDollarMath && !inBracketMath && newlineIndex != -1 && nextPos < length) {
+            if (!fence.open && !inDollarMath && !inBracketMath && newlineIndex != -1 && nextPos < length) {
                 val nextChar = source[nextPos]
                 val isDoubleNewline = nextChar == '\n' ||
                     (nextChar == '\r' && nextPos + 1 < length && source[nextPos + 1] == '\n')
                 if (isDoubleNewline) {
-                    val candidate = source.substring(blockStart, lineEnd)
-                    if (candidate.isNotBlank()) completedBlocks.add(candidate)
+                    if (!allWhitespace(source, blockStart, lineEnd)) completedBlocks.add(source.substring(blockStart, lineEnd))
                     // Swallow the whole run of breaks: a block never starts with
                     // the blank lines the previous one ended with.
                     var afterSeparator = if (nextChar == '\r') nextPos + 2 else nextPos + 1
@@ -830,7 +842,7 @@ object MarkdownTransforms {
         return StreamingMarkdownBlocks(
             completedBlocks = completedBlocks,
             tailBlock = source.substring(blockStart),
-            hasUnclosedFence = fenceChar != null,
+            hasUnclosedFence = fence.open,
         )
     }
 

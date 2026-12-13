@@ -425,6 +425,31 @@ class MessageWindowStoreContextLoadTest {
     }
 
     @Test
+    fun `unavailable context does not index the current window before or after the request`() = runTest {
+        val rows = List(600) { index -> agentRow("old-$index", index + 1L, index + 500L).asWindowMessage() }
+        for (missingInResponse in listOf(false, true)) {
+            val api = GatedMessagesApi()
+            val reads = java.util.concurrent.atomic.AtomicInteger()
+            val observed = object : AbstractList<app.hapi.protocol.window.WindowMessage>() {
+                override val size: Int = rows.size
+                override fun get(index: Int) = rows[index].also { reads.incrementAndGet() }
+            }
+            val store = MessageWindowStore("s", api, backgroundScope,
+                initialState = MessageWindowState("s", epoch = 1, messages = observed))
+            val load = backgroundScope.async { store.loadMessageContext("not-present") }
+            assertEquals("not-present", api.contextArrivals.receive())
+            assertEquals(0, reads.get(), "reserving the search must not index history")
+            api.releaseContext(if (missingInResponse) contextResponse(
+                messages = contextRows(), targetMessageId = "not-present", epoch = 1,
+                nextBefore = 1000L to 10L, snapshotHead = 5000L to 15L,
+            ) else null)
+            assertEquals(MessageContextLoadResult.Unavailable, load.await())
+            assertEquals(0, reads.get(), "an unavailable context must not index unused history")
+            assertTrue(store.state.value.requiresLatestReset)
+        }
+    }
+
+    @Test
     fun `a context response without the target row warns and forces a reset`() = runTest {
         val api = GatedMessagesApi()
         val initial = MessageWindowState(

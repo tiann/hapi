@@ -1189,6 +1189,7 @@
     <string name="chat_open_trace_none">No open trace recorded for this session yet.</string>
     <string name="chat_open_trace_cached">Cached</string>
     <string name="chat_open_trace_loading">Loading initial messages…</string>
+    <string name="chat_open_trace_first_draw">First message draw: %1$s</string>
     <string name="chat_open_trace_summary">First %1$s · Settled %2$s · Reqs: %3$d · Rows: %4$d</string>
     <string name="chat_open_trace_col_request">Request</string>
     <string name="chat_open_trace_col_start">Start</string>

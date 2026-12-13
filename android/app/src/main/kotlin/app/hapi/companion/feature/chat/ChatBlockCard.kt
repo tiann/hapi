@@ -49,7 +49,7 @@ data class ChatMedia(
     /**
      * Reads one session-workspace file through the authed files route
      * (`gateway.readFile`) and answers the base64 of its bytes — the payload a
-     * markdown relative image is painted from (`data:<mime>;base64,…`), as the
+     * markdown relative image is decoded from, as the
      * web's `ChatMarkdownImage` does. Null (or the default) ⇒ relative srcs
      * cannot be read in place and keep the hub-URL / link degradation; a null
      * result from a wired reader means the hub has no such file (404 is the

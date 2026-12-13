@@ -8,6 +8,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.assertCountEquals
@@ -58,8 +59,10 @@ class PendingPanelInteractionTest {
 
     private val now = 1_797_000_000_000L
 
-    private fun mount(panel: Panel, session: Session = Session()) {
+    private fun mount(panel: Panel, session: Session = Session(),
+                      composerHeight: () -> androidx.compose.ui.unit.Dp = { 130.dp }, onComposed: () -> Unit = {}) {
         compose.setContent {
+            SideEffect(onComposed)
             HapiTheme(dynamicColor = false) {
                 Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
                     Box(Modifier.fillMaxSize()) {
@@ -72,7 +75,7 @@ class PendingPanelInteractionTest {
                             onRetry = { session.retried += it },
                             onEdit = { session.edited += it },
                             onCancel = { session.cancelled += it },
-                            composerHeight = 130.dp,
+                            composerHeight = { composerHeight() },
                             modifier = Modifier.fillMaxSize(),
                             now = { now },
                         )
@@ -93,6 +96,21 @@ class PendingPanelInteractionTest {
         id = id, localId = id, text = "message $id", attachmentNames = emptyList(), scheduledAt = null,
         canAct = canAct, canSteer = canSteer, canDeliverNow = canDeliverNow, indeterminate = indeterminate,
     )
+
+    @Test
+    fun `composer growth moves the tab by half the growth without recomposing the host`() {
+        var height by mutableStateOf(130.dp)
+        var composed = 0
+        mount(Panel(listOf(row("a"))), composerHeight = { height }, onComposed = { composed++ })
+        val tab = compose.onNodeWithTag("pending-tab")
+        val before = tab.fetchSemanticsNode().boundsInRoot.top
+        val count = compose.runOnIdle { composed }
+        compose.runOnIdle { height = 210.dp }
+        val after = tab.fetchSemanticsNode().boundsInRoot.top
+        val density = compose.density.density
+        assertEquals(40f * density, before - after, 1f)
+        assertEquals(count, compose.runOnIdle { composed })
+    }
 
     @Test
     fun `the tab opens the sheet and its scrim its close button and the back key close it`() {

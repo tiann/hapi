@@ -30,6 +30,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
 
 internal const val CLIPBOARD_TEXT_LIMIT = 64 * 1024
 
@@ -52,22 +53,35 @@ internal class FullTextCopyState(
  * transient checkmark); null keeps "Copied" until the source changes.
  */
 @Composable
-internal fun rememberFullTextCopy(source: String, revertAfterMs: Long? = null): FullTextCopyState {
+internal fun rememberFullTextCopy(source: String, revertAfterMs: Long? = null): FullTextCopyState =
+    rememberFullTextCopyOnClick(source, source.length > CLIPBOARD_TEXT_LIMIT, { source }, revertAfterMs)
+
+/** Keep the click atomic with the visible revision; join large sources on the file/export worker. */
+@Composable
+internal fun rememberFullTextCopyOnClick(
+    sourceKey: Any,
+    prefersExport: Boolean,
+    readSource: () -> String?,
+    revertAfterMs: Long? = null,
+    exportChunks: (() -> Sequence<String>)? = null,
+): FullTextCopyState {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var copyFailed by remember(source) { mutableStateOf(false) }
+    var copyFailed by remember(sourceKey) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
-    var copied by remember(source) { mutableStateOf(false) }
-    var failed by remember(source) { mutableStateOf(false) }
-    val export = source.length > CLIPBOARD_TEXT_LIMIT || copyFailed
+    var copied by remember(sourceKey) { mutableStateOf(false) }
+    var failed by remember(sourceKey) { mutableStateOf(false) }
+    val export = prefersExport || copyFailed
     if (revertAfterMs != null && copied) {
         LaunchedEffect(Unit) {
             delay(revertAfterMs)
             copied = false
         }
     }
-    val action: () -> Unit = {
+    val action: () -> Unit = click@{
+        if (busy) return@click
         if (!export) {
+            val source = readSource() ?: return@click
             copyFailed = runCatching {
                 context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("HAPI", source))
             }.isFailure
@@ -77,10 +91,12 @@ internal fun rememberFullTextCopy(source: String, revertAfterMs: Long? = null): 
             scope.launch {
                 try {
                     val file = withContext(Dispatchers.IO) {
+                        val chunks = exportChunks?.invoke() ?: sequenceOf(readSource() ?: return@withContext null)
                         val directory = File(context.cacheDir, "text-exports").apply { mkdirs() }
                         directory.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 86_400_000 }?.forEach { it.delete() }
-                        File.createTempFile("hapi-", ".txt", directory).apply { writeText(source, Charsets.UTF_8) }
-                    }
+                        val file = File.createTempFile("hapi-", ".txt", directory)
+                        writeUtf8TextExport(file, chunks) { coroutineContext.ensureActive() }
+                    } ?: return@launch
                     val uri = FileProvider.getUriForFile(context, context.packageName + ".attachments", file)
                     val send = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"

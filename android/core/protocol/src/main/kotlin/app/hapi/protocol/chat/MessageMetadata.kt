@@ -67,6 +67,25 @@ internal const val METADATA_PART_SEPARATOR = " · "
 /** Web `', '` — between the model ids of one round. */
 internal const val METADATA_MODEL_SEPARATOR = ", "
 
+/** Cheap presence check for a details affordance. Format the localized lines only once opened. */
+fun hasMessageMetadataLabels(metadata: MessageMetadataInput): Boolean {
+    val round = metadata.roundSummary
+    if (round == null) return metadata.durationMs?.let { it >= 0 } == true ||
+        metadata.model != null || metadata.usage != null || (metadata.turnCount ?: 0) >= 2
+
+    if (round.modelUsage.isNotEmpty() || metadata.model != null) return true
+    if (round.provider == "agy") {
+        // A cache percentage requires inputTokens, which already emits the breakdown.
+        val agy = round.agyUsage
+        if (agy != null && (agy.totalTokens != null || agy.inputTokens != null ||
+                agy.outputTokens != null || agy.thinkingTokens != null)) return true
+    } else if (round.usage != null || round.totalCostUsd?.let { it > 0 } == true) {
+        return true
+    }
+    return round.durationMs?.let { it >= 0 } == true || round.numTurns?.let { it > 0 } == true ||
+        tokensPerSecond(round.generationMs, round.generationOutputTokens) != null
+}
+
 /**
  * Build the metadata label lines for one message. A round summary, when
  * present, wins entirely over the per-message fields; otherwise the lines
@@ -233,14 +252,15 @@ internal fun formatTokensPerSecond(
     generationOutputTokens: Double?,
     labels: MessageMetadataLabels = MessageMetadataLabels(),
 ): String? {
-    if (generationMs == null || !isSafeInteger(generationMs) || generationMs <= 0) return null
-    if (generationOutputTokens == null || !isSafeInteger(generationOutputTokens) || generationOutputTokens <= 0) {
-        return null
-    }
-    val tokensPerSecond = generationOutputTokens / (generationMs / 1_000.0)
-    if (!tokensPerSecond.isFinite()) return null
+    val rate = tokensPerSecond(generationMs, generationOutputTokens) ?: return null
     // Web `toFixed(1)`: always one decimal, even on a whole rate ("20.0 tok/s").
-    return labels.tokensPerSecond.format(String.format(Locale.US, "%.1f", tokensPerSecond))
+    return labels.tokensPerSecond.format(String.format(Locale.US, "%.1f", rate))
+}
+
+private fun tokensPerSecond(generationMs: Double?, generationOutputTokens: Double?): Double? {
+    if (generationMs == null || !isSafeInteger(generationMs) || generationMs <= 0) return null
+    if (generationOutputTokens == null || !isSafeInteger(generationOutputTokens) || generationOutputTokens <= 0) return null
+    return (generationOutputTokens / (generationMs / 1_000.0)).takeIf { it.isFinite() }
 }
 
 private fun turnLabel(numTurns: Double, labels: MessageMetadataLabels): String =

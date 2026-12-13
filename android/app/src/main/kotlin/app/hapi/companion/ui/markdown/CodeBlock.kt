@@ -21,6 +21,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -60,7 +61,6 @@ import dev.snipme.highlights.model.BoldHighlight
 import dev.snipme.highlights.model.CodeHighlight
 import dev.snipme.highlights.model.ColorHighlight
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 /**
  * How much of a block is coloured (P6y). Highlighting is budgeted, never
@@ -119,8 +119,8 @@ private val CodeBodyVertical = 14.dp
 private val GUTTER_PADDING = 24.dp
 
 private data class HighlightKey(
-    val codeHash: Int,
-    val codeLength: Int,
+    /** Exact colored prefix, never the potentially huge uncolored suffix. */
+    val source: String,
     val language: String?,
     val dark: Boolean,
     val text: Int,
@@ -150,15 +150,15 @@ private object HighlightCache {
     @Synchronized
     fun put(key: HighlightKey, value: List<CodeHighlight>) {
         // The same block is one entry: replacing it is not a second block's worth of characters.
-        map.remove(key)?.let { chars -= key.codeLength }
+        map.remove(key)?.let { chars -= key.source.length }
         map[key] = value
-        chars += key.codeLength
+        chars += key.source.length
         // Access order is least-recently-used first, so dropping from the front keeps the
         // blocks the reader is actually looking at.
         while (map.size > 1 && (map.size > HIGHLIGHT_CACHE_SIZE || chars > HIGHLIGHT_CACHE_MAX_CHARS)) {
             val eldest = map.entries.first()
             map.remove(eldest.key)
-            chars -= eldest.key.codeLength
+            chars -= eldest.key.source.length
         }
     }
 
@@ -172,6 +172,14 @@ private object HighlightCache {
         chars = 0
     }
 }
+
+/** Shared CPU budget: a visible transcript or terminal burst cannot start a worker per card. */
+private val codeHighlightPreparation = CodeHighlightPreparation(
+    dispatcher = Dispatchers.Default,
+    parallelism = 2,
+    cached = HighlightCache::get,
+    publish = HighlightCache::put,
+) { key -> CodeHighlighter.highlight(key.source, key.language, CodeColors(key.dark, key.text)) }
 
 /**
  * Test seam (P6y): the highlight cache's own view of itself — `(entries,
@@ -188,12 +196,12 @@ internal fun highlightCachePut(
     textColorArgb: Int,
     spans: List<CodeHighlight> = emptyList(),
 ) {
-    HighlightCache.put(HighlightKey(code.hashCode(), code.length, language?.lowercase(), dark, textColorArgb), spans)
+    HighlightCache.put(HighlightKey(code, language?.lowercase(), dark, textColorArgb), spans)
 }
 
 /** Test seam (P6y): reads [code]'s entry (and so refreshes its place in the LRU order). */
 internal fun highlightCacheGet(code: String, language: String?, dark: Boolean, textColorArgb: Int): List<CodeHighlight>? =
-    HighlightCache.get(HighlightKey(code.hashCode(), code.length, language?.lowercase(), dark, textColorArgb))
+    HighlightCache.get(HighlightKey(code, language?.lowercase(), dark, textColorArgb))
 
 /** Test seam (P6y): empties the cache, so a budget test starts from zero whatever ran before it. */
 internal fun highlightCacheClear() = HighlightCache.clear()
@@ -284,34 +292,21 @@ fun CodeBlock(
     val tokens = MaterialTheme.hapiTokens
     val codeWrap = LocalCodeWrap.current
     val textColor = LocalContentColor.current
-    // The web's `stripTrailingNewline`: one newline at the end closes the
-    // last line, it does not start another (the gutter and the code both).
-    val shown = remember(code) { code.removeSuffix("\n") }
-    val lines = remember(shown) { countLines(shown) }
     val bodyStyle = codeLineOr(compact)
-    // Nothing left to lay out still takes its line.
-    val oneLine = if (shown.isEmpty()) with(LocalDensity.current) { bodyStyle.lineHeight.toDp() } else 0.dp
-    val collapsed = collapseLongContent && (code.length > COLLAPSE_CHAR_THRESHOLD || lines > COLLAPSE_LINE_THRESHOLD)
     // When collapsed, only highlight and lay out the visible prefix instead of
     // measuring tens of thousands of hidden lines just to clip them at collapsedHeight.
     val previewMaxLines = remember(collapsedHeight, bodyStyle) {
         val lineHeightSp = bodyStyle.lineHeight.value.coerceAtLeast(12f)
         maxOf(COLLAPSE_PREVIEW_MIN_LINES, (collapsedHeight.value / lineHeightSp).toInt() + 6)
     }
-    val renderedCode = remember(shown, collapsed, previewMaxLines) {
-        if (collapsed) truncateCollapsedPreview(shown, previewMaxLines, COLLAPSE_PREVIEW_MAX_CHARS) else shown
+    val body = remember(code, collapseLongContent, previewMaxLines) {
+        codeBlockBody(code, collapseLongContent, previewMaxLines)
     }
-    val renderedLines = remember(renderedCode, lines, collapsed) {
-        if (collapsed) countLines(renderedCode) else lines
-    }
-    val lineNumbers = remember(startLine, renderedLines) {
-        buildString(renderedLines * 5) {
-            for (i in 0 until renderedLines) {
-                if (i > 0) append('\n')
-                append(startLine + i)
-            }
-        }
-    }
+    val collapsed = body.collapsed
+    val renderedCode = body.rendered
+    val renderedLines = body.lines
+    // Nothing left to lay out still takes its line, unlike a heavily clipped preview.
+    val oneLine = if (code.isEmpty() || code == "\n") with(LocalDensity.current) { bodyStyle.lineHeight.toDp() } else 0.dp
     // CSS `uppercase`; Compose 1.8 has no text transform, so the label itself is.
     val label = (title?.takeIf { it.isNotBlank() } ?: language?.takeIf { it != "unknown" } ?: fallbackLabel)
         .lowercase().uppercase()
@@ -386,7 +381,10 @@ fun CodeBlock(
                     // two or three rows (a two-column layout would not: the
                     // code column grows, the gutter's line does not).
                     val highlighted = highlightedCode(renderedCode, language, textColor)
-                    val wrapped = remember(renderedCode, startLine) { wrappedCodeLines(renderedCode, startLine) }
+                    val styleEnd = remember(highlighted) { codeStyleEnd(highlighted) }
+                    val wrapped = remember(renderedCode, startLine, renderedLines) {
+                        wrappedCodeLines(renderedCode, startLine, renderedLines)
+                    }
                     val gutterMin = gutterWidth(bodyStyle, maxOf(digits(startLine + renderedLines - 1), 3))
                     Column(
                         modifier = Modifier
@@ -396,6 +394,7 @@ fun CodeBlock(
                             .padding(top = CodeBodyVertical, bottom = CodeBodyVertical),
                     ) {
                         for (line in wrapped) {
+                            val bodyLine = wrappedCodeLineText(renderedCode, highlighted, line, styleEnd)
                             Row(modifier = Modifier.fillMaxWidth()) {
                                 Text(
                                     text = line.number.toString(),
@@ -416,7 +415,7 @@ fun CodeBlock(
                                     // newline are clipped by the slice, so the
                                     // colour of every line is the colour the
                                     // whole block gives it.
-                                    text = highlighted.subSequence(line.start, line.end),
+                                    text = bodyLine,
                                     style = bodyStyle,
                                     softWrap = true,
                                     color = textColor,
@@ -428,6 +427,14 @@ fun CodeBlock(
                         }
                     }
                 } else {
+                    val lineNumbers = remember(startLine, renderedLines) {
+                        buildString(renderedLines * 5) {
+                            for (i in 0 until renderedLines) {
+                                if (i > 0) append('\n')
+                                append(startLine + i)
+                            }
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -530,46 +537,55 @@ private fun gutterWidth(style: TextStyle, digits: Int): Dp {
  * it per line (`WrappedCodeLine.start/end`) and the no-wrap branch draws it
  * whole — so the cut only decides where the colour stops.
  *
- * The slice is [highlightSliceEnd]: a pure function of the code and the two
- * caps, so the cache's key (which already carries the code's hash and length)
- * describes the spans it holds.
+ * State and cache keep spans for the exact [highlightSliceEnd] prefix. The
+ * visible [AnnotatedString] always uses the current body, including any uncolored
+ * suffix, even on the first composition of a new revision.
  */
 @Composable
 private fun highlightedCode(code: String, language: String?, textColor: Color): AnnotatedString {
     val end = remember(code) { highlightSliceEnd(code) }
-    val eligible = language != null &&
-        code.isNotBlank() &&
-        end > 0 &&
-        CodeHighlighter.knows(language)
+    val prefix = remember(code, end) { if (end == code.length) code else code.substring(0, end) }
     val text = textColor.toArgb()
     val dark = MaterialTheme.hapi.isDark
-    val key = HighlightKey(code.hashCode(), code.length, language?.lowercase(), dark, text)
-
-    val highlighted by produceState(
-        initialValue = HighlightCache.get(key)?.let { applyHighlights(code, end, it) } ?: AnnotatedString(code),
-        key1 = key,
-    ) {
-        // Producer restarts on key change: reset synchronously (cache or plain)
-        // so a recycled composable never shows spans from the previous code.
-        val cached = HighlightCache.get(key)
-        value = cached?.let { applyHighlights(code, end, it) } ?: AnnotatedString(code)
-        if (cached == null && eligible) {
-            // Only the slice is highlighted, off the main thread; the remainder is text.
-            val spans = withContext(Dispatchers.Default) {
-                CodeHighlighter.highlight(code.substring(0, end), language, CodeColors(dark, text))
-            }
-            HighlightCache.put(key, spans)
-            value = applyHighlights(code, end, spans)
-        }
+    val normalizedLanguage = language?.lowercase()
+    val hasCode = remember(prefix) { prefix.isNotBlank() }
+    if (normalizedLanguage == null || !hasCode || !CodeHighlighter.knows(normalizedLanguage)) {
+        return remember(code) { AnnotatedString(code) }
     }
-    return highlighted
+    val highlightKey = remember(prefix, normalizedLanguage, dark, text) { HighlightKey(prefix, normalizedLanguage, dark, text) }
+    val spans = key(highlightKey) {
+        val ready = remember(highlightKey) { HighlightCache.get(highlightKey) }
+        val resolved by produceState(ready) {
+            if (ready == null) {
+                value = codeHighlightPreparation.get(highlightKey)
+            }
+        }
+        resolved
+    }
+    return remember(code, end, spans) {
+        if (spans.isNullOrEmpty()) AnnotatedString(code) else applyHighlights(code, end, spans)
+    }
 }
 
 /** Counts the lines [code] lays out as: newlines plus one, an empty text being one line of nothing. */
-private fun countLines(code: String): Int {
+private fun countLines(code: String, endExclusive: Int = code.length): Int {
     var lines = 1
-    for (ch in code) if (ch == '\n') lines += 1
+    for (index in 0 until endExclusive) if (code[index] == '\n') lines += 1
     return lines
+}
+
+internal data class CodeBlockBody(val rendered: String, val lines: Int, val collapsed: Boolean)
+
+/** A collapsed card never counts or copies hidden lines. Copy/export still uses the original code. */
+internal fun codeBlockBody(code: String, canCollapse: Boolean, previewLines: Int): CodeBlockBody {
+    // One terminal newline closes its line and is not an extra gutter row.
+    val sourceEnd = if (code.endsWith('\n')) code.length - 1 else code.length
+    val collapsesBySize = canCollapse && code.length > COLLAPSE_CHAR_THRESHOLD
+    val lines = if (collapsesBySize) 0 else countLines(code, sourceEnd)
+    val collapsed = collapsesBySize || (canCollapse && lines > COLLAPSE_LINE_THRESHOLD)
+    val end = if (collapsed) collapsedPreviewEnd(code, sourceEnd, previewLines, COLLAPSE_PREVIEW_MAX_CHARS) else sourceEnd
+    val rendered = if (end == code.length) code else code.substring(0, end)
+    return CodeBlockBody(rendered, if (collapsed) countLines(rendered) else lines, collapsed)
 }
 
 /**
@@ -635,8 +651,8 @@ internal data class WrappedCodeLine(val number: Int, val start: Int, val end: In
  * [startLine]. A block's trailing newline already ended its last line
  * (`CodeBlock`'s `stripTrailingNewline`), so nothing here makes an extra one.
  */
-internal fun wrappedCodeLines(code: String, startLine: Int): List<WrappedCodeLine> {
-    val lines = ArrayList<WrappedCodeLine>(countLines(code))
+internal fun wrappedCodeLines(code: String, startLine: Int, lineCount: Int = countLines(code)): List<WrappedCodeLine> {
+    val lines = ArrayList<WrappedCodeLine>(lineCount)
     var start = 0
     var number = startLine
     for (index in code.indices) {
@@ -648,26 +664,44 @@ internal fun wrappedCodeLines(code: String, startLine: Int): List<WrappedCodeLin
     return lines
 }
 
+/** The highlighter emits only span styles. After the last span, don't intersect every span with each line. */
+internal fun codeStyleEnd(highlighted: AnnotatedString): Int = highlighted.spanStyles.maxOfOrNull { it.end } ?: 0
+
+@Composable
+private fun wrappedCodeLineText(
+    code: String,
+    highlighted: AnnotatedString,
+    line: WrappedCodeLine,
+    styleEnd: Int,
+): AnnotatedString = if (line.start >= styleEnd) {
+    // A delayed highlighting result must not invalidate the plain suffix.
+    remember(code, line) { plainCodeLine(code, line) }
+} else {
+    remember(highlighted, line) { highlighted.subSequence(line.start, line.end) }
+}
+
+internal fun plainCodeLine(code: String, line: WrappedCodeLine): AnnotatedString =
+    AnnotatedString(code.substring(line.start, line.end))
+
 /**
  * Truncates [code] to at most [maxLines] lines and [maxChars] characters for
  * collapsed preview rendering, so huge outputs never highlight or measure
  * thousands of off-screen lines.
  */
 internal fun truncateCollapsedPreview(code: String, maxLines: Int, maxChars: Int): String {
-    if (code.isEmpty()) return code
-    val charBound = minOf(code.length, maxChars)
-    var lines = 1
-    var end = charBound
-    for (i in 0 until charBound) {
-        if (code[i] == '\n') {
-            if (lines >= maxLines) {
-                end = i
-                break
-            }
-            lines += 1
-        }
-    }
+    val end = collapsedPreviewEnd(code, code.length, maxLines, maxChars)
     return if (end == code.length) code else code.substring(0, end)
+}
+
+private fun collapsedPreviewEnd(code: String, sourceEnd: Int, maxLines: Int, maxChars: Int): Int {
+    val bound = minOf(sourceEnd, maxChars).coerceAtLeast(0)
+    var lines = 1
+    for (index in 0 until bound) {
+        if (code[index] != '\n') continue
+        if (lines >= maxLines) return index
+        lines++
+    }
+    return bound
 }
 
 /**

@@ -1174,6 +1174,7 @@
     <string name="chat_open_trace_none">このセッションのトレースはまだ記録されていません。</string>
     <string name="chat_open_trace_cached">キャッシュ済み</string>
     <string name="chat_open_trace_loading">初期メッセージを読み込み中…</string>
+    <string name="chat_open_trace_first_draw">最初のメッセージ描画：%1$s</string>
     <string name="chat_open_trace_summary">初回 %1$s · 完了 %2$s · リクエスト %3$d · 行 %4$d</string>
     <string name="chat_open_trace_col_request">リクエスト</string>
     <string name="chat_open_trace_col_start">開始</string>

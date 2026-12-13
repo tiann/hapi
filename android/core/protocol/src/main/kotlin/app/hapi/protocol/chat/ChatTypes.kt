@@ -518,10 +518,10 @@ class UserTextBlock(
 /**
  * What the user typed when the hub translated the prompt (`meta.translatedFrom`,
  * string only — web `toThreadMessageLike`); [UserTextBlock.text] is then the
- * English actually sent to the agent. Null when no translation happened.
+ * English actually sent to the agent. Null when there is no readable source variant.
  */
 val UserTextBlock.translatedFrom: String?
-    get() = asString(asObject(meta)?.get("translatedFrom"))
+    get() = asString(asObject(meta)?.get("translatedFrom"))?.takeIf { it.isNotBlank() }
 
 /**
  * The hub could not translate the prompt (`meta.translationFailed === true`,

@@ -123,7 +123,7 @@ internal fun SettingsAboutScreen(gateway: SettingsBackupGateway, onBack: () -> U
         busy = busy,
         error = error,
         hubBuild = hubBuild,
-        update = UpdatePanel(
+        update = if (BuildConfig.BUILD_TYPE == "candidate") null else UpdatePanel(
             state = updateState,
             currentVersion = updates.currentVersion,
             onCheck = updates::checkForUpdate,

@@ -51,6 +51,8 @@ class ChatTranscriptTargetTest {
     @Test
     fun `a late target centers when it enters the window and never follows a new tail`() {
         mount(rows(40..79), "m-23")
+        // Wrong-window rows are measured for the locator, but the cold surface is still the skeleton.
+        compose.onNodeWithTag("chat-skeleton").assertIsDisplayed()
         compose.runOnIdle {
             assertFalse(following)
             assertTrue(listState.canScrollForward)
@@ -59,7 +61,9 @@ class ChatTranscriptTargetTest {
         }
         compose.waitForIdle()
         awaitLocate()
+        compose.waitForIdle()
         assertCentered()
+        compose.onNodeWithTag("chat-skeleton").assertDoesNotExist()
 
         // A later layout change gets one correction without another consumption.
         compose.runOnIdle { height.value = 340.dp }

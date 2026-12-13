@@ -14,6 +14,15 @@ import kotlin.test.assertTrue
  * branch entry that is only drawn where the hub can actually cut.
  */
 class P6sTranscriptTest {
+    @Test fun `history prefetch stops scanning once beyond a viewport`() {
+        var reads = 0
+        assertFalse(withinHistoryPrefetchDistance(10_000, 20, 300) { reads++; 100 })
+        assertEquals(3, reads)
+        assertTrue(withinHistoryPrefetchDistance(3, 0, 300) { 100 })
+        assertFalse(withinHistoryPrefetchDistance(3, 1, 300) { 100 })
+        assertFalse(withinHistoryPrefetchDistance(4, 301, 300) { error("Already beyond the viewport") })
+    }
+
     // ------------------------------------------------------ B: pull to load --
 
     private val trigger = 64f

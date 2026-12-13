@@ -2,16 +2,22 @@ package app.hapi.companion.feature.chat.blocks
 
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
+import app.hapi.companion.ui.markdown.LocalMarkdownRenderCache
+import app.hapi.companion.ui.markdown.MarkdownRenderCache
 import app.hapi.companion.ui.theme.HapiTheme
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import app.hapi.protocol.chat.AgentTextBlock
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import org.junit.Rule
 import org.junit.runner.RunWith
@@ -37,12 +43,13 @@ class StreamingProseBlocksTest {
 
     private val twoBlocksAndATail = "First paragraph\n\nSecond paragraph\n\nStreaming tail"
 
-    private fun mount(text: String, streaming: Boolean) {
+    private fun mount(text: String, streaming: Boolean, cache: MarkdownRenderCache? = null) {
         compose.setContent {
             HapiTheme(darkTheme = false, dynamicColor = false, oled = false) {
                 Surface {
                     CompositionLocalProvider(
                         LocalStreamingBlocks provides if (streaming) setOf("a1") else emptySet(),
+                        LocalMarkdownRenderCache provides cache,
                     ) {
                         AgentTextBlockView(AgentTextBlock(id = "a1", localId = null, createdAt = 0, invokedAt = null, text = text, meta = null))
                     }
@@ -70,6 +77,25 @@ class StreamingProseBlocksTest {
         assertEquals(1, tagCount("agent-text-seam-2"))
         // And it is still ONE selectable surface, so a drag across the boundary
         // is one selection and not two.
+        assertEquals(1, tagCount("agent-text-selectable"))
+    }
+
+    @Test
+    fun `spacing follows the visible prepared tree without waiting on the parser`() {
+        val dispatcher = TestCoroutineScheduler()
+        val cache = MarkdownRenderCache(parseDispatcher = StandardTestDispatcher(dispatcher))
+        mount("First paragraph\n\n- one\n- two", streaming = true, cache = cache)
+        val seam = compose.onNodeWithTag("agent-text-seam-1")
+        // Only readable source is currently drawn. A speculative synchronous seam parse would
+        // already reserve the list gap even though the actual renderer is still showing Text.
+        assertEquals(0L, cache.stats().parses)
+        seam.assertHeightIsEqualTo(12.dp)
+        compose.onNodeWithText("- one\n- two").assertExists()
+        dispatcher.advanceUntilIdle()
+        compose.waitForIdle()
+        // The prepared list already owns 12dp of the 16dp combined gap.
+        seam.assertHeightIsEqualTo(4.dp)
+        assertEquals(2L, cache.stats().parses)
         assertEquals(1, tagCount("agent-text-selectable"))
     }
 
@@ -109,7 +135,91 @@ class StreamingProseBlocksTest {
         assertEquals(1, tagCount("agent-text-tail"))
     }
 
-    // ------------------------------------------------------------- the seam --
+    @Test
+    fun `append-only updates reuse settled chunks and rescan only the live tail`() {
+        val cache = StreamingProseChunksCache()
+        val first = cache.update("One\n\nTail", streaming = true)
+        val second = cache.update("One\n\nTail grows", streaming = true)
+
+        assertSame(first[0], second[0])
+        assertEquals(listOf("One", "Tail grows"), second.map { it.text })
+        assertTrue(second.last().isTail)
+
+        val third = cache.update("One\n\nTail grows\n\nNext", streaming = true)
+        assertSame(first[0], third[0])
+        assertEquals(listOf("One", "Tail grows", "Next"), third.map { it.text })
+        assertTrue(third.last().isTail)
+    }
+
+    @Test
+    fun `live tail revisions share the whole completed list without mutating older plans`() {
+        val cache = StreamingProseChunksCache()
+        val prefix = (1..200).joinToString("\n\n") { "Paragraph $it" } + "\n\n"
+        val initial = cache.update(prefix + "Tail", true)
+        var newest = initial
+        repeat(64) { revision ->
+            newest = cache.update(prefix + "Tail" + ".".repeat(revision + 1), true)
+            assertSame(initial.completed, newest.completed)
+        }
+        assertEquals(200, initial.completed.size)
+        assertEquals("Tail", initial.tail?.text)
+        assertEquals("Tail" + ".".repeat(64), newest.tail?.text)
+        val promoted = cache.update(prefix + newest.tail?.text + "\n\nNew tail", true)
+        assertEquals(201, promoted.completed.size)
+        assertEquals(200, newest.completed.size)
+        assertSame(initial[199], promoted[199])
+        assertEquals("New tail", promoted.tail?.text)
+    }
+
+    @Test
+    fun `append cache preserves fenced tail until its closer and next boundary`() {
+        val cache = StreamingProseChunksCache()
+        val open = cache.update("Intro\n\n```kotlin\nval x = 1", streaming = true)
+        assertEquals(listOf("Intro", "```kotlin\nval x = 1"), open.map { it.text })
+        assertTrue(open.last().isTail)
+
+        val closed = cache.update("Intro\n\n```kotlin\nval x = 1\n```\n\nAfter", streaming = true)
+        assertEquals(listOf("Intro", "```kotlin\nval x = 1\n```", "After"), closed.map { it.text })
+        assertTrue(closed.last().isTail)
+    }
+
+    @Test
+    fun `append cache falls back when a document-wide reference definition appears`() {
+        val cache = StreamingProseChunksCache()
+        val before = cache.update("Uses [ref] here\n\nTail", streaming = true)
+        val after = cache.update("Uses [ref] here\n\nTail\n\n[ref]: https://example.org/a", streaming = true)
+
+        assertEquals(2, before.size)
+        assertEquals(1, after.size)
+        assertTrue(after.single().isTail)
+        assertEquals("Uses [ref] here\n\nTail\n\n[ref]: https://example.org/a", after.single().text)
+    }
+
+    @Test
+    fun `append cache matches canonical splitter across boundary edge cases`() {
+        val sources = listOf(
+            "\t\n\n",
+            "A\n\n\r\nB\n\nC",
+            "Intro\n\n```kt\nvalue\n\nmore\n```\n\nAfter",
+            "Uses [ref] here\n\nTail\n\n[ref]: https://example.org/a",
+            "Uses [x]: inline\n\nTail",
+            "Before\n\n$$\nx = 1\n\nmore\n$$\n\nAfter",
+            "Before\n\n[unclosed\n\nTail]: https://example.org/a",
+        )
+        sources.forEach { source ->
+            val cache = StreamingProseChunksCache()
+            for (length in 0..source.length) {
+                val prefix = source.substring(0, length)
+                assertEquals(streamingProseChunks(prefix, streaming = true), cache.update(prefix, streaming = true), "prefix=$length")
+            }
+        }
+
+        val mode = StreamingProseChunksCache()
+        val settled = "One\n\nTail"
+        mode.update(settled, streaming = false)
+        assertEquals(streamingProseChunks(settled, streaming = true), mode.update(settled, streaming = true))
+    }
+
 
     @Test
     fun `the seam gap is the gap the split took out`() {

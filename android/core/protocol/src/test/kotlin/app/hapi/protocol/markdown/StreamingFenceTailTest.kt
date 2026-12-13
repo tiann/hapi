@@ -1,6 +1,7 @@
 package app.hapi.protocol.markdown
 
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -73,6 +74,23 @@ class StreamingFenceTailTest {
         assertFalse(unclosed("```mer`maid\ngraph TD"))
         // A tilde fence's info string may.
         assertTrue(unclosed("~~~mer`maid\ngraph TD"))
+    }
+
+    @Test
+    fun `range scanner keeps boundary lines around CRLF fences and display math`() {
+        val fence = "   ````mermaid\r\nA --> B\r\n\r\n```\r\n````\t"
+        val math = "\\[a\n\n$$ stays within bracket math\n\\]\u2003"
+        val source = "First\r\n\r\n$fence\r\n\r\n$math\n\nTail"
+        val split = MarkdownTransforms.splitStreamingMarkdownBlocks(source)
+        assertEquals(listOf("First", fence, math), split.completedBlocks)
+        assertEquals("Tail", split.tailBlock)
+        assertFalse(split.hasUnclosedFence)
+        assertFalse(unclosed(source))
+        val opened = "First\r\n\r\n   ~~~mermaid\r\nA --> B\r\n\r\n````"
+        val partial = MarkdownTransforms.splitStreamingMarkdownBlocks(opened)
+        assertEquals(listOf("First"), partial.completedBlocks)
+        assertTrue(partial.hasUnclosedFence)
+        assertTrue(unclosed(opened))
     }
 
     @Test

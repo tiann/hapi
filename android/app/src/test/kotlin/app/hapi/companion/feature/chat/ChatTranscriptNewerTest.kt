@@ -42,6 +42,7 @@ class ChatTranscriptNewerTest {
     private val state = mutableStateOf(thread(emptyList()))
     private val height = mutableStateOf(520.dp)
     private val jump = mutableStateOf(0L)
+    private val target = mutableStateOf<String?>(null)
     private val requested = Collections.synchronizedList(mutableListOf<String?>())
     private var following = true
 
@@ -54,6 +55,16 @@ class ChatTranscriptNewerTest {
         assertEquals("m-1", requested.first())
         assertEquals(false, following, "the end of the loaded rows is not the end of the conversation")
         assertEquals(1, requested.size)
+    }
+
+    @Test
+    fun `ending an unresolved locate rechecks a short window without changing its versions`() {
+        target.value = "raw-id-not-in-window"
+        mount(rows(1..2), hasMoreNewer = true)
+        assertEquals(0, requested.size)
+        compose.runOnIdle { target.value = null }
+        compose.waitForIdle()
+        assertEquals(listOf("m-1"), requested.toList())
     }
 
     @Test
@@ -136,6 +147,9 @@ class ChatTranscriptNewerTest {
                         modifier = Modifier.height(height.value),
                         listState = listState,
                         readingState = reading,
+                        targetMessageId = target.value,
+                        targetScrollPending = false,
+                        locatingMessage = target.value != null,
                     )
                 }
             }

@@ -51,7 +51,7 @@ import app.hapi.companion.R
 import app.hapi.companion.feature.chat.MessagePageBudget
 import app.hapi.companion.feature.chat.PagedTextContent
 import app.hapi.companion.feature.chat.displayPath
-import app.hapi.companion.feature.chat.readTextPage
+import app.hapi.companion.feature.chat.textPageEnd
 import app.hapi.companion.feature.chat.terminalCommand
 import app.hapi.companion.ui.components.DiffView
 import app.hapi.companion.ui.components.HapiCircleDotGlyph
@@ -1018,9 +1018,9 @@ private fun AgentStatusCards(cards: List<AgentStatusCard>) {
                 card.text?.takeIf { it.isNotBlank() }?.let { text ->
                     // A long account of an agent's last turn is a document, paged
                     // rather than cut: the reader moves through it a page at a time.
-                    val long = remember(text) { readTextPage(text, budget = MessagePageBudget).end < text.length }
-                    if (long) {
-                        PagedTextContent(text, MessagePageBudget) { page ->
+                    val firstPageEnd = remember(text) { textPageEnd(text, budget = MessagePageBudget) }
+                    if (firstPageEnd < text.length) {
+                        PagedTextContent(text, MessagePageBudget, firstPageEnd = firstPageEnd) { page ->
                             Text(
                                 text = page,
                                 style = HapiTypography.rowSubtitle,

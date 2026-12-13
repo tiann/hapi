@@ -35,6 +35,8 @@ jobs:
             HAPI_UPLOAD_KEY_PASSWORD: ${{ secrets.HAPI_UPLOAD_KEY_PASSWORD }}
         steps:
             - uses: actions/checkout@v4
+              with:
+                  fetch-depth: 0
             - uses: actions/setup-java@v4
               with:
                   distribution: temurin
@@ -63,6 +65,13 @@ jobs:
                       -PhapiVersionName="$HAPI_VERSION_NAME" \
                       :core:protocol:test :core:data:testDebugUnitTest :app:testDebugUnitTest \
                       :app:assembleRelease :app:bundleRelease
+            - name: Verify signed release artifacts
+              run: |
+                  set -euo pipefail
+                  python3 scripts/verify-android-release.py \
+                      app/build/outputs/apk/release/app-release.apk \
+                      app/build/outputs/bundle/release/app-release.aab \
+                      "$HAPI_VERSION_CODE" "$HAPI_VERSION_NAME"
             - uses: actions/upload-artifact@v4
               with:
                   name: hapi-android-${{ inputs.version_code }}

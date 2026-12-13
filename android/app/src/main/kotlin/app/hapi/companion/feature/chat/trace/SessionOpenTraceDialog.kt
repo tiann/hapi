@@ -59,6 +59,13 @@ fun SessionOpenTraceDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.hapi.hint,
                     )
+                    trace.firstContentDrawMs?.let { elapsed ->
+                        Text(
+                            text = stringResource(R.string.chat_open_trace_first_draw, formatOpenTraceMs(elapsed)),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.hapi.hint,
+                        )
+                    }
                     if (trace.legs.isNotEmpty()) {
                         Row(modifier = Modifier.fillMaxWidth()) {
                             Text(

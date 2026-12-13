@@ -28,6 +28,26 @@ class TextPagingTest {
         assertEquals(source, parts.joinToString(""))
     }
 
+    @Test fun combinedPreviewMatchesIndependentBudgetsAtUnicodeAndLineBoundaries() {
+        val random = kotlin.random.Random(19)
+        val words = listOf("👨‍👩‍👧‍👦", "e\u0301", "🇨🇳", "中", "x", " ", "\r\n", "\r", "\n", "\u0085", "\u2028", "\u2029")
+        val samples = buildList {
+            add("")
+            add("👨‍👩‍👧‍👦".repeat(2_001)) // >8k UTF-16 units but well inside the inline grapheme budget
+            add("👩🏽‍💻".repeat(8_001))
+            add("x".repeat(2_000) + "\r\n".repeat(120))
+            add("\n".repeat(23) + "e\u0301".repeat(8_001))
+            repeat(35) {
+                add(buildString { repeat(random.nextInt(50, 12_000)) { append(words.random(random)) } })
+            }
+        }
+        for (sample in samples) {
+            val inline = readTextPage(sample, budget = InlineMessageBudget)
+            val expected = if (inline.end == sample.length) inline else readTextPage(sample, budget = MessagePreviewBudget)
+            assertEquals("UTF-16 size=${sample.length}", expected, messagePreview(sample))
+        }
+    }
+
     @Test fun giantSingleLinesAndNewlinesHaveBoundedLayoutInput() {
         val giant = "x".repeat(1_000_000)
         assertEquals(2_000, messagePreview(giant).text.length)

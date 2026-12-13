@@ -1,9 +1,10 @@
 package app.hapi.companion.feature.chat.blocks
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import app.hapi.companion.feature.chat.PagedTextContent
 import app.hapi.companion.feature.chat.ToolPageBudget
-import app.hapi.companion.feature.chat.readTextPage
+import app.hapi.companion.feature.chat.textPageEnd
 import app.hapi.companion.ui.markdown.CodeBlock
 
 /**
@@ -31,8 +32,9 @@ internal fun ToolTextContent(
             CodeBlock(code = it, language = language, compact = false, title = title, startLine = startLine ?: 1)
         }
     }
-    if (fitsToolPage(code)) render(code)
-    else PagedTextContent(code, ToolPageBudget, content = render)
+    val firstPageEnd = remember(code) { textPageEnd(code, budget = ToolPageBudget) }
+    if (firstPageEnd == code.length) render(code)
+    else PagedTextContent(code, ToolPageBudget, firstPageEnd = firstPageEnd, content = render)
 }
 
-internal fun fitsToolPage(text: String): Boolean = readTextPage(text, budget = ToolPageBudget).end == text.length
+internal fun fitsToolPage(text: String): Boolean = textPageEnd(text, budget = ToolPageBudget) == text.length

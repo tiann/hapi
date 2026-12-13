@@ -10,10 +10,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasProgressBarRangeInfo
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import app.hapi.companion.ui.theme.HapiTheme
+import app.hapi.protocol.chat.UserTextBlock
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import org.junit.Rule
@@ -30,8 +33,7 @@ import org.robolectric.annotation.GraphicsMode
  * to draw — an assistant paragraph, a tool card, the reader's own bubble on the
  * right, a code block with a header of its own — in the places it will draw them.
  * The reader's eye is already where the first row will land, the page does not
- * jump when the rows arrive, and nothing turns or pulses: a still sketch of a
- * page, faded in once.
+ * jump when the rows arrive, and nothing fades, turns or pulses.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -113,12 +115,40 @@ class ChatSkeletonTest {
     fun `nothing in it moves`() {
         compose.mainClock.autoAdvance = false
         mount()
-        compose.mainClock.advanceTimeBy(400)
         val first = compose.onNodeWithTag("chat-skeleton").fetchSemanticsNode().size
         compose.mainClock.advanceTimeBy(2_000)
         val later = compose.onNodeWithTag("chat-skeleton").fetchSemanticsNode().size
-        // No shimmer, no pulse, no reflow: the fade is alpha only.
+        // The skeleton is present on its first layout and does not reflow.
         assertEquals(first, later)
         assertTrue(first.height > 0)
     }
+
+    @Test
+    fun `pending text has its own space below the cold skeleton`() {
+        val text = "Restored pending prompt"
+        val waiting = ThreadWaitingRow(
+            row = QueuedRowUi(
+                id = "local", localId = "local", text = text, attachmentNames = emptyList(), scheduledAt = null,
+                canAct = false, canSteer = false, sending = false, canStopSend = false,
+            ),
+            block = UserTextBlock(
+                id = "local", localId = "local", createdAt = 1, invokedAt = null, text = text,
+                attachments = null, status = null, originalText = null, meta = null,
+            ),
+            phase = SendPhase.Waiting,
+            arrived = false,
+        )
+        compose.setContent {
+            HapiTheme(darkTheme = false, dynamicColor = false, oled = false) {
+                Surface {
+                    ChatOpeningPlaceholder(waiting, ChatHeaderUi("Test", active = true, thinking = false), null)
+                }
+            }
+        }
+        compose.onNodeWithText(text, useUnmergedTree = true).assertIsDisplayed()
+        val skeleton = compose.onNodeWithTag("chat-skeleton").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val prompt = unmerged("chat-waiting-row")
+        assertTrue(skeleton.height > 0 && prompt.height > 0 && skeleton.bottom <= prompt.top)
+    }
+
 }

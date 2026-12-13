@@ -4,7 +4,6 @@ import app.hapi.protocol.wire.HapiJson
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonObject
 
 /** Parsed `AGENT_NOTIFY_SUMMARY {...}` trailing status summary (web `NotifySummary`). */
 data class NotifySummary(
@@ -21,6 +20,11 @@ data class NotifySummaryDisplay(
     val summary: NotifySummary,
 )
 
+data class NotifySummaryProse(
+    val visibleText: String,
+    val summary: NotifySummary?,
+)
+
 /**
  * Port of `shared/src/messages.ts` `splitNotifySummary` / `stripNotifySummaryFooter` /
  * `extractNotifySummary`: strips machine-readable `AGENT_NOTIFY_SUMMARY {...}` footers
@@ -30,81 +34,91 @@ data class NotifySummaryDisplay(
 object NotifySummaryParser {
     private const val PREFIX = "AGENT_NOTIFY_SUMMARY"
 
-    private data class LineMatch(val jsonPart: String, val start: Int)
+    // A null object represents a strippable near miss, not a parsed summary.
+    private data class Footer(val start: Int, val obj: JsonObject?)
 
-    private data class LastLine(
-        val lines: List<String>,
-        val lastIdx: Int,
-        val line: String,
-    )
-
-    fun extractNotifySummary(text: String?): NotifySummary? {
-        if (text.isNullOrEmpty()) return null
-        val last = lastNonEmptyLine(text) ?: return null
-        val match = matchLine(last.line) ?: return null
-        return parseJson(match.jsonPart)
-    }
-
-    fun splitNotifySummary(text: String?): NotifySummaryDisplay? {
-        if (text.isNullOrEmpty()) return null
-        val last = lastNonEmptyLine(text) ?: return null
-        val match = matchLine(last.line) ?: return null
-        val summary = parseJson(match.jsonPart) ?: return null
-        return NotifySummaryDisplay(
-            visibleText = visibleTextBefore(last, match.start),
-            summary = summary,
+    /** Strip the display footer once, and expose its metadata only when requested and valid. */
+    fun displayProse(text: String, includeSummary: Boolean): NotifySummaryProse {
+        val footer = findFooter(text, stripNearMisses = true) ?: return NotifySummaryProse(text, null)
+        return NotifySummaryProse(
+            visibleText = visibleTextBefore(text, footer.start),
+            summary = if (includeSummary) footer.obj?.toSummary() else null,
         )
     }
 
+    fun extractNotifySummary(text: String?): NotifySummary? {
+        if (text == null) return null
+        return findFooter(text, stripNearMisses = false)?.obj?.toSummary()
+    }
+
+    fun splitNotifySummary(text: String?): NotifySummaryDisplay? {
+        if (text == null) return null
+        val footer = findFooter(text, stripNearMisses = false) ?: return null
+        val summary = footer.obj?.toSummary() ?: return null
+        return NotifySummaryDisplay(visibleTextBefore(text, footer.start), summary)
+    }
+
     fun stripNotifySummaryFooter(text: String): String {
-        if (text.isEmpty()) return text
-        val last = lastNonEmptyLine(text) ?: return text
-        val start = matchLine(last.line)?.start ?: strippableNearMissStart(last.line) ?: return text
-        return visibleTextBefore(last, start)
+        val footer = findFooter(text, stripNearMisses = true) ?: return text
+        return visibleTextBefore(text, footer.start)
     }
 
-    private fun lastNonEmptyLine(text: String): LastLine? {
-        val lines = text.split('\n')
-        var idx = lines.lastIndex
-        while (idx >= 0 && lines[idx].trim().isEmpty()) idx--
-        if (idx < 0) return null
-        return LastLine(lines = lines, lastIdx = idx, line = lines[idx].trimEnd())
-    }
+    private fun findFooter(text: String, stripNearMisses: Boolean): Footer? {
+        // Trim the trailing whitespace by index, then locate the last nonblank LF-delimited line.
+        val lineEnd = trimEndIndex(text, text.length)
+        if (lineEnd < PREFIX.length) return null
+        val lineStart = text.lastIndexOf('\n', lineEnd - 1) + 1
+        if (lineEnd - lineStart < PREFIX.length) return null
+        val firstMarker = text.indexOf(PREFIX, lineStart)
+        if (firstMarker < 0) return null
 
-    private fun visibleTextBefore(last: LastLine, start: Int): String {
-        val prefix = last.line.substring(0, start).trimEnd()
-        val visible = last.lines.subList(0, last.lastIdx).toMutableList()
-        if (prefix.isNotEmpty()) visible.add(prefix)
-        return visible.joinToString("\n").trimEnd()
-    }
-
-    private fun eligibleTokenStarts(line: String): List<Int> {
-        val starts = mutableListOf<Int>()
-        var idx = line.indexOf(PREFIX)
-        while (idx >= 0) {
-            val prefix = line.substring(0, idx)
-            if (prefix.trim().isEmpty() || !line[idx - 1].isWhitespace()) {
-                starts.add(idx)
+        val contentStart = skipWhitespace(text, lineStart, firstMarker)
+        var start = firstMarker
+        while (start >= 0) {
+            // Standalone (possibly indented) and glued markers qualify; prose separated by
+            // whitespace does not. Try candidates in source order, including after a bad JSON suffix.
+            if (start == contentStart || !text[start - 1].isWhitespace()) {
+                val jsonStart = skipWhitespace(text, start + PREFIX.length, lineEnd)
+                if (jsonStart < lineEnd && text[jsonStart] == '{' && text[lineEnd - 1] == '}') {
+                    val obj = runCatching {
+                        HapiJson.parseToJsonElement(text.substring(jsonStart, lineEnd)) as? JsonObject
+                    }.getOrNull()
+                    if (obj != null) return Footer(start, obj)
+                }
             }
-            idx = line.indexOf(PREFIX, idx + PREFIX.length)
+            start = text.indexOf(PREFIX, start + PREFIX.length)
         }
-        return starts
+
+        // Only a marker that owns its line can be a strippable near miss. A later
+        // valid marker has precedence over it, so classify it only after the strict scan.
+        if (!stripNearMisses || firstMarker != contentStart) return null
+        val payloadStart = skipWhitespace(text, firstMarker + PREFIX.length, lineEnd)
+        if (payloadStart == lineEnd) return null
+        if (text[payloadStart] == '{') {
+            val objectEnd = jsonObjectEnd(text, payloadStart, lineEnd)
+            // lineEnd is already trimmed, so anything between these offsets is trailing content.
+            if (objectEnd >= 0 && objectEnd < lineEnd) return null
+        }
+        return Footer(firstMarker, null)
     }
 
-    private fun matchLine(line: String): LineMatch? {
-        for (idx in eligibleTokenStarts(line)) {
-            val jsonPart = line.substring(idx + PREFIX.length).trim()
-            if (!jsonPart.startsWith('{') || !jsonPart.endsWith('}')) continue
-            val obj = runCatching { HapiJson.parseToJsonElement(jsonPart) as? JsonObject }.getOrNull()
-            if (obj != null) return LineMatch(jsonPart, idx)
-        }
-        return null
+    private fun skipWhitespace(text: String, start: Int, end: Int): Int {
+        var index = start
+        while (index < end && text[index].isWhitespace()) index++
+        return index
     }
 
-    private fun parseJson(jsonPart: String): NotifySummary? {
-        val obj = runCatching { HapiJson.parseToJsonElement(jsonPart).jsonObject }.getOrNull() ?: return null
-        fun str(key: String): String? = (obj[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        val version = (obj["version"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+    private fun trimEndIndex(text: String, end: Int): Int {
+        var index = end
+        while (index > 0 && text[index - 1].isWhitespace()) index--
+        return index
+    }
+
+    private fun visibleTextBefore(text: String, start: Int): String = text.substring(0, trimEndIndex(text, start))
+
+    private fun JsonObject.toSummary(): NotifySummary {
+        fun str(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val version = (this["version"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
         return NotifySummary(
             version = version,
             agent = str("agent"),
@@ -115,11 +129,11 @@ object NotifySummaryParser {
         )
     }
 
-    private fun jsonObjectEnd(text: String): Int {
+    private fun jsonObjectEnd(text: String, start: Int, end: Int): Int {
         var depth = 0
         var inString = false
         var escaped = false
-        for (i in text.indices) {
+        for (i in start until end) {
             val c = text[i]
             if (inString) {
                 if (escaped) escaped = false
@@ -137,23 +151,5 @@ object NotifySummaryParser {
             }
         }
         return -1
-    }
-
-    private fun strippableNearMissStart(line: String): Int? {
-        if (matchLine(line) != null) return null
-        for (start in eligibleTokenStarts(line)) {
-            val jsonPart = line.substring(start + PREFIX.length).trim()
-            if (jsonPart.isEmpty()) continue
-            val isTrailingContent = if (jsonPart.startsWith('{')) {
-                val end = jsonObjectEnd(jsonPart)
-                end >= 0 && jsonPart.substring(end).trim().isNotEmpty()
-            } else {
-                false
-            }
-            if (!isTrailingContent && line.substring(0, start).trim().isEmpty()) {
-                return start
-            }
-        }
-        return null
     }
 }

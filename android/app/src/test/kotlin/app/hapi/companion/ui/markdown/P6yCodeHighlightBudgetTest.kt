@@ -179,6 +179,23 @@ class P6yCodeHighlightBudgetTest {
     private fun block(i: Int, chars: Int): String = "b" + i.toString().padStart(7, '0') + "x".repeat(chars - 8)
 
     @Test
+    fun `equal-length equal-hash source text cannot hit another entry`() {
+        highlightCacheClear()
+        try {
+            val first = "val x = Aa"
+            val second = "val x = BB"
+            assertEquals(first.length, second.length)
+            assertEquals(first.hashCode(), second.hashCode())
+            highlightCachePut(first, "kotlin", false, ink)
+            assertNull(highlightCacheGet(second, "kotlin", false, ink))
+            highlightCachePut(second, "kotlin", false, ink)
+            assertEquals(2 to first.length * 2, highlightCacheStats())
+        } finally {
+            highlightCacheClear()
+        }
+    }
+
+    @Test
     fun `one block is one entry however often it is put`() {
         highlightCacheClear()
         val code = block(0, 1_000)
@@ -258,6 +275,31 @@ class P6yCodeBlockHighlightBudgetComposeTest {
             .fetchSemanticsNodes()
             .mapNotNull { it.config.getOrNull(SemanticsProperties.Text) }
             .flatten()
+
+    @Test
+    fun `changing only the uncoloured suffix reuses prefix spans without painting stale text`() {
+        highlightCacheClear()
+        try {
+            val original = "$code\n// previous suffix"
+            val latest = "$code\n// current suffix"
+            val source = androidx.compose.runtime.mutableStateOf(original)
+            compose.setContent {
+                HapiTheme(darkTheme = false, dynamicColor = false) {
+                    CodeBlock(code = source.value, language = "kotlin", showActions = false)
+                }
+            }
+            compose.waitUntil(5_000) { texts().any { it.text == original && it.spanStyles.isNotEmpty() } }
+            val spans = texts().single { it.text == original }.spanStyles
+            assertEquals(1 to highlightSliceEnd(original), highlightCacheStats())
+            source.value = latest
+            compose.waitForIdle()
+            assertTrue(texts().none { it.text == original })
+            assertEquals(spans, texts().single { it.text == latest }.spanStyles)
+            assertEquals(1 to highlightSliceEnd(latest), highlightCacheStats())
+        } finally {
+            highlightCacheClear()
+        }
+    }
 
     @Test
     fun `a 421-line block is coloured at the head and plain after the cut`() {

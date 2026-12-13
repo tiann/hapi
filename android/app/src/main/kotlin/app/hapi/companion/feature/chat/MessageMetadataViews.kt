@@ -22,7 +22,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.R
 import app.hapi.companion.ui.components.FullTextCopyIcon
+import app.hapi.companion.ui.components.FullTextCopyState
 import app.hapi.companion.ui.components.rememberFullTextCopy
+import app.hapi.companion.ui.components.rememberFullTextCopyOnClick
 import app.hapi.companion.ui.theme.HapiTypography
 import app.hapi.companion.ui.theme.hapi
 import app.hapi.protocol.chat.MessageMetadataLabels
@@ -44,6 +46,12 @@ import app.hapi.companion.ui.components.HapiIcons
  * user message's runs the other way (web `align="end"`): the time, share,
  * the fork options, copy. An item with nothing to show is left out.
  *
+ * @param copyText a user message's own words, already materialized: the row
+ * gates on them directly and copies them as they are.
+ * @param footer the assistant run closing on this row: the copy button gates
+ * on [ResponseFooter.hasCopyText] alone, and the run's parts are joined only
+ * by the click that copies them — a footer rebuilt for every streaming
+ * revision never pays for the join.
  * @param afterEndMargin the margin the block above ends with on the web (a
  * reasoning block's `my-3`, a review card's `my-1`): the row's own `mt-1`
  * folds into it, as CSS margins of neighbours do.
@@ -53,6 +61,7 @@ internal fun MessageActionsRow(
     modifier: Modifier = Modifier,
     alignEnd: Boolean = false,
     copyText: String? = null,
+    footer: ResponseFooter? = null,
     history: (@Composable () -> Unit)? = null,
     branch: (() -> Unit)? = null,
     share: (() -> Unit)? = null,
@@ -62,7 +71,11 @@ internal fun MessageActionsRow(
     /** Reserved in the same row as the delivered timestamp/actions. */
     sendStatus: (@Composable () -> Unit)? = null,
 ) {
-    val copy = copyText?.takeIf { it.isNotBlank() }?.let { rememberFullTextCopy(it, revertAfterMs = 1_500) }
+    val copy: FullTextCopyState? = when {
+        copyText != null && copyText.isNotBlank() -> rememberFullTextCopy(copyText, revertAfterMs = 1_500)
+        footer != null && footer.hasCopyText -> rememberRunCopy(footer, revertAfterMs = 1_500)
+        else -> null
+    }
     val detailsLabel = stringResource(R.string.chat_message_details)
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -142,6 +155,17 @@ internal fun MessageActionsRow(
     }
 }
 
+/** Preparation stays lazy but the click captures this revision immediately. */
+@Composable
+private fun rememberRunCopy(footer: ResponseFooter, revertAfterMs: Long): FullTextCopyState =
+    rememberFullTextCopyOnClick(
+        sourceKey = footer.copyKey,
+        prefersExport = footer.requiresExport,
+        readSource = { footer.copyText },
+        revertAfterMs = revertAfterMs,
+        exportChunks = footer::copyChunks,
+    )
+
 /** An agent response's row: its footer's copy, details and time, with [history] and [share] between. */
 @Composable
 internal fun ResponseActions(
@@ -153,7 +177,7 @@ internal fun ResponseActions(
 ) {
     MessageActionsRow(
         modifier = modifier,
-        copyText = footer.copyText,
+        footer = footer,
         history = history,
         share = share,
         info = footer.detailsBlock?.let { details -> { onShowDetails(details) } },

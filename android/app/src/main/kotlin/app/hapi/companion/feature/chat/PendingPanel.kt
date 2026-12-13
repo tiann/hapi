@@ -45,7 +45,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -213,7 +215,7 @@ internal fun PendingPanelHost(
     onRetry: (messageId: String) -> Unit,
     onEdit: (messageId: String) -> Unit,
     onCancel: (messageId: String) -> Unit,
-    composerHeight: Dp,
+    composerHeight: Density.() -> Dp,
     modifier: Modifier = Modifier,
     operationPending: Boolean = false,
     now: () -> Long = System::currentTimeMillis,
@@ -318,7 +320,9 @@ internal fun PendingPanelHost(
                 attention = summary.needsAttention,
                 onClick = { onOpenChange(true) },
                 // The thread is the space above the composer: the tab is centred in that.
-                modifier = Modifier.align(Alignment.CenterEnd).offset(y = -composerHeight / 2),
+                modifier = Modifier.align(Alignment.CenterEnd).offset {
+                    IntOffset(0, (-composerHeight() / 2).roundToPx())
+                },
             )
         }
     }

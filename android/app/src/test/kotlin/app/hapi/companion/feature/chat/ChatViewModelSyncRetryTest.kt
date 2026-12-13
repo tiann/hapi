@@ -3,6 +3,7 @@ package app.hapi.companion.feature.chat
 import app.hapi.companion.feature.sessions.ChatOpenTarget
 import app.hapi.data.api.MessagesQuery
 import app.hapi.protocol.wire.MessagesResponse
+import app.hapi.protocol.window.MessageContextLoadResult
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -170,30 +171,18 @@ class ChatViewModelSyncRetryTest {
         failSyncWithRows(h)
         val store = h.messageWindows.open(SESSION_ID)
 
-        // An epoch reset: the cursors are gone, so a cursor catch-up would only fail again. The fresh first
-        // page is what `loadMessageContext`'s `200 null` answer asks for, with the rows still there.
-        store.loadMessageContext("m1")
-        // Wait for the reset to be *applied* rather than for one more scheduler round: `runCurrent()` returns
-        // when the queue is drained, not when the store has finished the work the queue started, and on a loaded
-        // runner the two are not the same instant (2026-12-12, twice red in CI, green in isolation).
-        //
-        // Bounded on purpose. A bare `first { }` on a state that never arrives does not fail here — it leaves a
-        // collector suspended, and `runTest` reports the whole case as `UncompletedCoroutinesError` from
-        // `TestBuilders.kt`, which says nothing about what the store was doing (third CI red, 2026-12-12). Pumping
-        // the scheduler a bounded number of rounds instead means a miss fails with the state that was actually
-        // there.
-        var rounds = 0
-        while (!store.state.value.requiresLatestReset && rounds < 100) {
-            runCurrent()
-            if (!store.state.value.requiresLatestReset) advanceTimeBy(50L)
-            rounds += 1
+        // Enter through the same ownership boundary as search. Without a target lock a background
+        // retry can invalidate the context request while it is on real Dispatchers.IO; pumping
+        // virtual time after a Stale result cannot make that request apply.
+        store.setTargetLock(true, "m1")
+        try {
+            assertEquals(MessageContextLoadResult.Unavailable, store.loadMessageContext("m1"))
+            assertTrue(store.state.value.requiresLatestReset)
+        } finally {
+            store.setTargetLock(false, "m1")
         }
-        assertTrue(
-            store.state.value.requiresLatestReset,
-            "the reset is applied before the window is measured (state: ${store.state.value}, " +
-                "asks: ${api.queries.value})",
-        )
-        // A fallback poll already on its way before the reset may land after it; measure from the reset.
+        runCurrent()
+        assertFalse(store.isTargetLocked, "the reset flag, not a target lock, must suppress cursor retries")
         val before = tailAsks(api)
         assertTrue(
             store.state.value.loadFailed,
@@ -201,12 +190,7 @@ class ChatViewModelSyncRetryTest {
         )
 
         advanceTimeBy(120_000L)
-        // Pump, not one round: `advanceTimeBy` runs what is due *now*, and on a loaded runner the work it
-        // starts is still queued when the very next line reads the fake — the same shape as the reset wait
-        // above, which pumps for the same reason (fourth CI red of this case, 2026-12-12; green in isolation).
-        repeat(20) { runCurrent() }
-        // The queries are in the message on purpose: this case has been red in CI and green here, and a count
-        // alone says nothing about *which* ask appeared. The next red names it.
+        runCurrent()
         assertEquals(
             before,
             tailAsks(api),

@@ -1183,6 +1183,7 @@
     <string name="chat_open_trace_none">当前会话尚未记录打开追踪。</string>
     <string name="chat_open_trace_cached">已命中缓存</string>
     <string name="chat_open_trace_loading">正在加载首屏消息…</string>
+    <string name="chat_open_trace_first_draw">首次正文绘制：%1$s</string>
     <string name="chat_open_trace_summary">首行 %1$s · 稳定 %2$s · 请求 %3$d · 条数 %4$d</string>
     <string name="chat_open_trace_col_request">请求</string>
     <string name="chat_open_trace_col_start">起点</string>

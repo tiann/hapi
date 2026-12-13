@@ -143,26 +143,26 @@ class MarkdownImagesTest {
     }
 
     @Test
-    fun `a workspace image reads into a data url`() = runTest {
-        val dataUrl = markdownWorkspaceImageDataUrl("shots/bug.png") { path ->
+    fun `a workspace image reads into exact bytes`() = runTest {
+        val bytes = markdownWorkspaceImageBytes("shots/bug.png") { path ->
             if (path == "shots/bug.png") pngBase64 else null
         }
-        assertEquals("data:image/png;base64,$pngBase64", dataUrl)
+        assertEquals(pngBase64, bytes?.let { java.util.Base64.getEncoder().encodeToString(it) })
     }
 
     @Test
     fun `a workspace image that is missing or unreadable reads to null`() = runTest {
         // 404: the hub has no such file, and the picture degrades to its link.
-        assertNull(markdownWorkspaceImageDataUrl("shots/gone.png") { null })
+        assertNull(markdownWorkspaceImageBytes("shots/gone.png") { null })
         // A transport failure is the same answer, not a crash.
-        assertNull(markdownWorkspaceImageDataUrl("shots/bug.png") { error("offline") })
+        assertNull(markdownWorkspaceImageBytes("shots/bug.png") { error("offline") })
         // Not an image by extension: never read at all.
         var reads = 0
-        assertNull(markdownWorkspaceImageDataUrl("notes.md") { reads += 1; pngBase64 })
+        assertNull(markdownWorkspaceImageBytes("notes.md") { reads += 1; pngBase64 })
         assertEquals(0, reads)
         // An undecodable payload is refused, and so is an empty one.
-        assertNull(markdownWorkspaceImageDataUrl("shots/bug.png") { "not base64 %%%" })
-        assertNull(markdownWorkspaceImageDataUrl("shots/bug.png") { "" })
+        assertNull(markdownWorkspaceImageBytes("shots/bug.png") { "not base64 %%%" })
+        assertNull(markdownWorkspaceImageBytes("shots/bug.png") { "" })
     }
 
     // ── intrinsic shape (native: 3:4 placeholder, exact once decoded) ─────────

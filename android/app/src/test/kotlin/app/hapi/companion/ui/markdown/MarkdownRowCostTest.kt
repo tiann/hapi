@@ -88,23 +88,23 @@ class MarkdownRowCostTest {
     }
 
     @Test
-    fun `prose never walks its document looking for images`() {
+    fun `prose never queries gallery entries`() {
         // Pre-parsed, so the claim is about the document and not about a parse that
         // has not landed yet: a document with no image node is never walked.
         val cache = MarkdownRenderCache()
         cache.prepare(setOf(prose))
-        MarkdownGalleryWalks.reset()
+        MarkdownGalleryQueries.reset()
         mount(cache) { Markdown(prose) }
-        assertEquals(0, MarkdownGalleryWalks.total(), "30 paragraphs of prose carried no image")
+        assertEquals(0, MarkdownGalleryQueries.total(), "30 paragraphs of prose carried no image")
     }
 
     @Test
-    fun `a block with a picture walks its document once`() {
+    fun `a closed picture gallery never queries entries`() {
         val text = "![a picture](https://example.com/a.png)\n\nand its caption"
         val cache = MarkdownRenderCache()
         cache.prepare(setOf(text))
-        MarkdownGalleryWalks.reset()
+        MarkdownGalleryQueries.reset()
         mount(cache) { Markdown(text) }
-        assertEquals(1, MarkdownGalleryWalks.total())
+        assertEquals(0, MarkdownGalleryQueries.total())
     }
 }

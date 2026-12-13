@@ -68,6 +68,23 @@ class UnseenBlocksTest {
     )
 
     @Test
+    fun `long unseen suffix reads each row once and keeps exact accessibility count`() {
+        val anchor = agent("anchor")
+        val suffix = listOf(agent("continued")) + List(150) { user("new-$it") }
+        val rows = listOf(anchor) + suffix
+        val reads = IntArray(rows.size)
+        val observed = object : AbstractList<app.hapi.protocol.chat.VisibleChatBlock>() {
+            override val size = rows.size
+            override fun get(index: Int) = rows[index].also { reads[index]++ }
+        }
+        assertEquals(150, countUnseenBlocks(observed, createUnseenWatermark(listOf(anchor))))
+        assertEquals(List(rows.size) { 1 }, reads.toList())
+        reads.fill(0)
+        assertEquals(0, countUnseenBlocks(observed, createUnseenWatermark(listOf(user("trimmed")))))
+        assertEquals(List(rows.size) { 1 }, reads.toList())
+    }
+
+    @Test
     fun `no watermark, or an empty one, counts nothing`() {
         assertEquals(0, countUnseenBlocks(listOf(user("a")), null))
         assertEquals(0, countUnseenBlocks(listOf(user("a")), createUnseenWatermark(emptyList())))

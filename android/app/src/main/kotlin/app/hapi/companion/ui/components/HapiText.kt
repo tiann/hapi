@@ -240,6 +240,18 @@ fun Text(
     )
 }
 
+/** For undecorated native-placement text: do not allocate an annotated paragraph just to draw a string. */
+@Composable
+internal fun NativePlainText(
+    text: String,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+    onTextLayout: ((TextLayoutResult) -> Unit)? = null,
+) {
+    val color = style.color.takeOrElse { LocalContentColor.current }
+    BasicText(text = text, modifier = modifier, style = style.merge(color = color), onTextLayout = onTextLayout)
+}
+
 @Composable
 private fun LineBoxText(
     text: AnnotatedString,
@@ -274,6 +286,20 @@ private fun LineBoxText(
         fontStyle = fontStyle,
         letterSpacing = letterSpacing,
     )
+    if (LocalNativeTextPlacement.current) {
+        BasicText(
+            text = text,
+            modifier = modifier,
+            style = resolved,
+            onTextLayout = onTextLayout ?: {},
+            overflow = overflow,
+            softWrap = softWrap,
+            maxLines = maxLines,
+            minLines = minLines,
+            inlineContent = inlineContent,
+        )
+        return
+    }
     val measurer = LocalLineBoxes.current ?: rememberTextMeasurer()
     // Measured as this text is laid out: the composition can give a part of it
     // another density or font scale, or resolve fonts another way.
@@ -456,6 +482,9 @@ private class LineBoxes(
         }
     }
 }
+
+/** Keep Compose in charge of both measurement and glyph placement for opt-in text surfaces. */
+internal val LocalNativeTextPlacement = compositionLocalOf { false }
 
 /** Where a text's paragraphs go: [top] px down from the text's top, [height] px tall. */
 internal class Placement(val top: Int, val height: Int)

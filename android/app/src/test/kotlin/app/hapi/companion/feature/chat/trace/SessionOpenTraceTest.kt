@@ -42,6 +42,23 @@ class SessionOpenTraceTest {
     }
 
     @Test
+    fun `a warm store is not a drawn row and drawing can arrive after requests settle`() {
+        var clock = 1_030L
+        val tracker = SessionOpenTraceTracker(nowMs = { clock })
+        tracker.beginOpen("s1", fromCache = true, initialRows = 12, startedAtMs = 1_000L)
+        assertEquals(30L, tracker.trace.value?.firstRowMs)
+        assertEquals(null, tracker.trace.value?.firstContentDrawMs)
+        clock = 1_060L
+        tracker.finish(12)
+        clock = 1_085L
+        tracker.markFirstContentDraw()
+        clock = 1_100L
+        tracker.markFirstContentDraw()
+        assertEquals(85L, tracker.trace.value?.firstContentDrawMs)
+        assertEquals(60L, tracker.trace.value?.settledMs)
+    }
+
+    @Test
     fun `dialog displays cached summary and request leg table`() {
         composeRule.setContent {
             HapiTheme(darkTheme = false, dynamicColor = false) {

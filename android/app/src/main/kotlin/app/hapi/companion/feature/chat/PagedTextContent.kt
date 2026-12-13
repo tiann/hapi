@@ -27,11 +27,15 @@ internal fun PagedTextContent(
     source: String,
     budget: TextBudget = MessagePageBudget,
     modifier: Modifier = Modifier,
+    firstPageEnd: Int? = null,
     content: @Composable (String) -> Unit = { Text(it, modifier = Modifier.testTag("reader-text")) },
 ) {
     var starts by rememberSaveable { mutableStateOf(listOf(0)) }
     val start = starts.last().coerceAtMost(source.length)
-    val page = remember(source, start, budget) { readTextPage(source, start, budget) }
+    val page = remember(source, start, budget, firstPageEnd) {
+        if (start == 0 && firstPageEnd != null) TextPage(source.substring(0, firstPageEnd), firstPageEnd)
+        else readTextPage(source, start, budget)
+    }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         FullTextAction(source)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

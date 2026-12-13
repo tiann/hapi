@@ -49,6 +49,50 @@ class MessageLayoutTest {
         assertEquals(listOf(false, false, true), layout.toolOnly.toList())
     }
 
+    @Test fun `rebuilds of the same ordered roles reuse layout through token and receipt updates`() {
+        val memo = MessageLayoutMemo()
+        fun rows(revision: Int) = List(80) { index ->
+            if (index % 2 == 0) user("u-$index-$revision")
+            else text("agent-$index").apply { this.text = "revision $revision" }
+        }
+        val initial = memo.layout(rows(0))
+        repeat(40) { kotlin.test.assertSame(initial, memo.layout(rows(it + 1))) }
+        val bridged = listOf(
+            tool("t1"),
+            app.hapi.protocol.chat.CliOutputBlock("cli", null, 0, null, text = "stdout", source = "assistant", meta = null),
+            tool("t2"),
+        )
+        val joined = memo.layout(bridged)
+        val userOutput = app.hapi.protocol.chat.CliOutputBlock("cli", null, 0, null, text = "stdout", source = "user", meta = null)
+        val split = memo.layout(listOf(bridged[0], userOutput, bridged[2]))
+        assertEquals(listOf(true, false, false), joined.starts.toList())
+        assertEquals(listOf(false, false, false), joined.toolOnly.toList())
+        assertEquals(listOf(true, true, true), split.starts.toList())
+        assertEquals(listOf(true, false, true), split.toolOnly.toList())
+        assertEquals(80, initial.starts.size)
+    }
+
+    @Test fun `shuffled and trimmed windows match the uncached role and tool-only rules`() {
+        val random = kotlin.random.Random(77)
+        val memo = MessageLayoutMemo()
+        val source = List(60) { index -> when (index % 4) {
+            0 -> user("u-$index")
+            1 -> text("a-$index")
+            2 -> tool("t-$index")
+            else -> event("s-$index")
+        } }
+        repeat(400) {
+            val blocks = source.shuffled(random).take(random.nextInt(61))
+            val layout = memo.layout(blocks)
+            val groups = blocks.indices.groupBy { index ->
+                (0..index).count { it == 0 || app.hapi.protocol.chat.visibleBlockRole(blocks[it - 1]) != app.hapi.protocol.chat.visibleBlockRole(blocks[it]) }
+            }.values
+            assertEquals(blocks.indices.map { index -> groups.any { it.first() == index } }, layout.starts.toList())
+            assertEquals(blocks.indices.map { index -> groups.any { it.last() == index } }, layout.ends.toList())
+            assertEquals(blocks.indices.map { index -> groups.first { index in it }.all { blocks[it].isToolPart() } }, layout.toolOnly.toList())
+        }
+    }
+
     @Test fun `an empty thread has no messages`() {
         val layout = messageLayout(emptyList())
         assertEquals(0, layout.starts.size)

@@ -66,6 +66,22 @@ class UserTextBubbleTest {
         assertCopied(original)
     }
 
+    @Test fun `an empty original variant cannot erase the readable wire message`() {
+        val body = "Readable first\nReadable second\nReadable third"
+        mount(prompt(body, meta = JsonObject(mapOf("translatedFrom" to JsonPrimitive(" \n ")))))
+        compose.onNodeWithText(body, useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("chat-user-translation-toggle").assertDoesNotExist()
+        assertCopied(body)
+    }
+
+    @Test fun `a partial translation echo keeps the original and offers no blank variant`() {
+        val original = "第一行\n第二行\n第三行"
+        mount(prompt(" ", meta = JsonObject(mapOf("translatedFrom" to JsonPrimitive(original)))))
+        compose.onNodeWithText(original, useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("chat-user-translation-toggle").assertDoesNotExist()
+        assertCopied(original)
+    }
+
     @Test fun `the branch reference starts folded and copying the prompt leaves it out`() {
         val reference = "Reference from the original conversation"
         val instruction = "Carry on from here"
@@ -104,6 +120,33 @@ class UserTextBubbleTest {
         compose.onNodeWithText("Translating…").assertExists()
         compose.runOnIdle { waiting.value = inFlight(prompt("/help", status = "sending")) }
         compose.onNodeWithText("Translating…").assertDoesNotExist()
+    }
+
+    @Test fun `a three-line prompt retains its exact wording before and after the same local message settles`() {
+        val text = "第一行 Alpha\n第二行 Beta\n第三行 Gamma"
+        val pending = prompt(text, localId = "three-lines", status = "sending")
+        val delivered = UserTextBlock("three-lines-echo", "three-lines", 1, null, text, null, "sent", null, null)
+        val settled = mutableStateOf(false)
+        compose.setContent {
+            HapiTheme(darkTheme = false, dynamicColor = false) {
+                TranscriptFixture(
+                    thread(if (settled.value) delivered else null),
+                    if (settled.value) null else inFlight(pending),
+                )
+            }
+        }
+
+        compose.onNodeWithTag("chat-user-prompt-plain", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText(text, useUnmergedTree = true).assertExists()
+        compose.runOnIdle { settled.value = true }
+        compose.onNodeWithText(text, useUnmergedTree = true).assertExists()
+    }
+
+    @Test fun `only plain input skips the formatting path`() {
+        assertTrue(app.hapi.companion.feature.chat.blocks.isPlainPromptText("第一行\r\nSecond line\nثالث سطر"))
+        for (rich in listOf("**bold**", "1. list", "a\n---", "第一段\r\n \r\n第二段", "docs/README.md", "www.example.test", "[x](y)", "&amp;", "`code`")) {
+            assertFalse(app.hapi.companion.feature.chat.blocks.isPlainPromptText(rich), rich)
+        }
     }
 
     @OptIn(ExperimentalTestApi::class)
@@ -189,6 +232,12 @@ class UserTextBubbleTest {
         )
     }
 
+    @Test fun `a prompt with only a markdown reference definition remains readable`() {
+        val source = "[reference]: https://example.test"
+        mount(prompt(source))
+        compose.onNodeWithText(source).assertExists()
+    }
+
     @Test fun `a prompt's single line breaks stay line breaks, blocks stay blocks`() {
         val wire = "first line\nsecond line\n\n- one\n- two\n\n```\ncode boat\n```"
         mount(prompt(wire))
@@ -200,6 +249,29 @@ class UserTextBubbleTest {
         assertTrue(texts.any { it.contains("one") })
         assertTrue(texts.any { it.contains("two") })
         assertTrue(texts.any { it.contains("code boat") })
+    }
+
+    @Test fun `search highlights plain words without switching renderer or moving the three lines`() {
+        val text = "First line\nSecond line\nThird line"
+        val query = mutableStateOf<SearchMatchTarget?>(null)
+        var anchored: Float? = null
+        compose.setContent {
+            HapiTheme(darkTheme = false, dynamicColor = false) {
+                CompositionLocalProvider(
+                    LocalSearchMatch provides query.value,
+                    LocalSearchWordAnchor provides { y -> anchored = y },
+                ) { UserTextBlockView(prompt(text)) }
+            }
+        }
+        val plain = compose.onNodeWithTag("chat-user-prompt-plain", useUnmergedTree = true)
+        val before = plain.fetchSemanticsNode().boundsInRoot
+        compose.runOnIdle { query.value = SearchMatchTarget("Second") }
+        assertEquals(before, plain.fetchSemanticsNode().boundsInRoot)
+        compose.onNodeWithTag("chat-user-prompt-markdown").assertDoesNotExist()
+        assertTrue(annotatedTexts().first { it.text == text }.spanStyles.any {
+            it.item.background != androidx.compose.ui.graphics.Color.Unspecified
+        })
+        assertNotNull(anchored, "the search highlight has a viewport anchor")
     }
 
     @Test fun `a search hit in a rendered prompt reports where it landed`() {

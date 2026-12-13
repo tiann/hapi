@@ -1180,6 +1180,7 @@
     <string name="chat_open_trace_none">Для этой сессии трассировка ещё не записана.</string>
     <string name="chat_open_trace_cached">Из кэша</string>
     <string name="chat_open_trace_loading">Загрузка первых сообщений…</string>
+    <string name="chat_open_trace_first_draw">Первая отрисовка сообщения: %1$s</string>
     <string name="chat_open_trace_summary">Первая строка %1$s · Готово %2$s · Запросы: %3$d · Строки: %4$d</string>
     <string name="chat_open_trace_col_request">Запрос</string>
     <string name="chat_open_trace_col_start">Старт</string>
