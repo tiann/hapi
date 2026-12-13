@@ -278,3 +278,16 @@ describe('translated user prompt', () => {
         }
     })
 })
+
+describe('long user message', () => {
+    it('starts collapsed and toggles with Show more / Show less', () => {
+        state.message = { ...state.message, content: [{ type: 'text', text: 'x'.repeat(4001) }],
+            metadata: { custom: { ...state.message.metadata.custom, kind: 'user', isTranscriptEcho: false } } }
+        mount()
+        const toggle = screen.getByRole('button', { name: 'Show more' })
+        expect(toggle.getAttribute('aria-expanded')).toBe('false')
+        expect(toggle.previousElementSibling?.className).toContain('max-h-60')
+        fireEvent.click(toggle)
+        expect(screen.getByRole('button', { name: 'Show less' }).previousElementSibling?.className ?? '').not.toContain('max-h-60')
+    })
+})

@@ -31,6 +31,7 @@ jobs:
                   share-turn.spec.ts
                   share-turn-blob-export.spec.ts
                   composer-attachment-controls.spec.ts
+                  composer-long-paste.spec.ts
                   image-preview-back.spec.ts
                   opencode-fork-buttons.spec.ts
                   auth-network-recovery.spec.ts

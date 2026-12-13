@@ -129,13 +129,14 @@ async function writeDraft(record: StoredAttachmentDraft | null, sessionId: strin
     })
 }
 
-function queueWrite(record: StoredAttachmentDraft | null, sessionId: string): void {
+function queueWrite(record: StoredAttachmentDraft | null, sessionId: string): Promise<void> {
     const previous = pendingWrites.get(sessionId) ?? Promise.resolve()
     const next = previous.catch(() => {}).then(() => writeDraft(record, sessionId))
     pendingWrites.set(sessionId, next)
     void next.catch(() => {}).finally(() => {
         if (pendingWrites.get(sessionId) === next) pendingWrites.delete(sessionId)
     })
+    return next
 }
 
 async function awaitPendingWrites(...sessionIds: string[]): Promise<void> {
@@ -188,19 +189,18 @@ export async function getDraftAttachments(
     }
 }
 
-export function saveDraftAttachments(sessionId: string, attachments: AttachmentDraftInput[]): void {
+export function saveDraftAttachments(sessionId: string, attachments: AttachmentDraftInput[]): Promise<void> {
     if (attachments.length === 0) {
         // Keep an empty cache entry as a tombstone until the queued IndexedDB
         // delete completes, so a fast remount cannot read and restore stale files.
         setCachedFiles(sessionId, [])
-        queueWrite(null, sessionId)
-        return
+        return queueWrite(null, sessionId)
     }
 
     const storedFiles = attachments.map(toStoredFile)
     const copies = storedFiles.map(toFile)
     setCachedFiles(sessionId, copies)
-    queueWrite({
+    return queueWrite({
         sessionId,
         files: storedFiles,
         updatedAt: Date.now(),

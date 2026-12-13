@@ -32,6 +32,7 @@ import {
     type SessionMentionTooltipModel,
 } from '@/lib/sessionReference'
 import { SessionRowSummary } from '@/components/SessionRowSummary'
+import { isLongMessage, type LongPaste } from '@/lib/longMessage'
 import type { SessionSummary } from '@/types/api'
 
 export type RichComposerInputHandle = {
@@ -74,6 +75,7 @@ type Props = {
     onMirrorChange: (state: { text: string; selection: ComposerSelection }) => void
     onKeyDown?: (e: ReactKeyboardEvent<HTMLDivElement>) => void
     onPaste?: (e: ReactClipboardEvent<HTMLDivElement>) => void
+    onTextPaste?: (paste: LongPaste | null) => void
     onFocus?: (e: ReactFocusEvent<HTMLDivElement>) => void
     onEdit?: () => void
     /** Live session meta for chip hover / aria-label (from useSessions). */
@@ -685,6 +687,7 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
         onMirrorChange,
         onKeyDown,
         onPaste,
+        onTextPaste,
         onFocus,
         onEdit,
         resolveSessionMentionTooltip,
@@ -973,12 +976,12 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
 
     const handleInput = useCallback((_e: ReactFormEvent<HTMLDivElement>) => {
         clearMentionTooltip()
+        onEdit?.()
         if (composingRef.current) {
             const root = rootRef.current
             if (root) setDomIsEmpty(editorDomIsEmpty(root))
             return
         }
-        onEdit?.()
         emitFromDom()
     }, [clearMentionTooltip, emitFromDom, onEdit])
 
@@ -989,15 +992,19 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
         const selection = getMirrorSelection(root)
         // Parse wire markdown so `[title](/sessions/<id>)` paste restores chips
         // (copy/cut put that format on the clipboard). Plain prose stays text.
-        const result = insertSegmentsInComposerSegments(
-            segments,
-            selection,
-            parseComposerSegments(text),
-        )
+        const inserted = parseComposerSegments(text)
+        const result = insertSegmentsInComposerSegments(segments, selection, inserted)
         recordUndo(segments, selection)
-        commitSegments(root, result.segments, result.selection)
+        const draft = commitSegments(root, result.segments, result.selection)
         onEdit?.()
-    }, [commitSegments, onEdit, recordUndo])
+        if (!onTextPaste) return
+        if (!isLongMessage(text)) {
+            onTextPaste(null)
+            return
+        }
+        const start = serializeComposerSelection(segments, { start: 0, end: selection.start })?.length ?? 0
+        onTextPaste({ text, draft, start, end: start + serializeComposerSegments(inserted).length })
+    }, [commitSegments, onEdit, onTextPaste, recordUndo])
 
     const handleCopyOrCut = useCallback((e: ReactClipboardEvent<HTMLDivElement>, cut: boolean) => {
         const root = rootRef.current
@@ -1025,7 +1032,7 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
         // Contenteditable default paste inserts HTML; nested blocks collapse in
         // segmentsFromEditor without depth-aware breaks. Force plain text.
         e.preventDefault()
-        insertPlainClipboardText(e.clipboardData?.getData('text/plain') ?? '')
+        insertPlainClipboardText((e.clipboardData?.getData('text/plain') ?? '').replace(/\r\n?/g, '\n'))
     }, [insertPlainClipboardText, onPaste])
 
     const applyBackwardDelete = useCallback((
