@@ -65,7 +65,9 @@ Pass `waitForReply: true` to `ping_peer` or `spawn_peer` and the calling agent c
 - HAPI stops waiting after 6 hours and tells the caller to check the peer with `inspect_peer`.
 - If the caller is busy in another turn, the reply follows the hub's [follow-up default](./composer.md#sending-while-the-agent-is-working): steered into that turn, or queued until it ends.
 
-This watch runs inside the calling session's HAPI process: if that process exits first, the reply stays only in the peer session. Pi peers do not report the end of a turn to the calling process, so for them the hub waits instead, as with `replyVia: "hub"`. From a shell there is `--receipt caller` on `hapi ping-peer` and `hapi spawn-peer`, which waits the same way and so blocks until the peer's turn ends.
+This watch runs inside the calling session's HAPI process: if that process exits first, the reply stays only in the peer session. From a shell there is `--receipt caller` on `hapi ping-peer` and `hapi spawn-peer`, which waits the same way and so blocks until the peer's turn ends.
+
+Pi peers do not report the end of a turn to the calling process, so for them the hub waits instead, exactly as with `replyVia: "hub"` below: the tool or shell command returns once the receipt is registered, and the hub's limits apply rather than the 6-hour one above.
 
 ### Letting the hub wait
 
