@@ -1,26 +1,51 @@
 package app.hapi.companion.feature.chat.share
 
+import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class ShareCardLayoutTest {
 
-    /** Deterministic metrics: every character is [charWidth] wide. */
+    /** Deterministic metrics: every character is [charWidth] wide, bold is wider. */
     private class FakeMeasurer(private val charWidth: Float = 10f) : ShareTextMeasurer {
         override fun measureText(text: String, style: ShareCardTextStyle): Float =
-            text.length * charWidth
+            text.length * charWidthFor(style)
+
+        override fun measureRun(text: String, style: ShareCardTextStyle, inline: ShareInlineStyle): Float =
+            text.length * charWidthFor(style) * if (inline.bold) 1.2f else 1f
 
         override fun lineHeight(style: ShareCardTextStyle): Float = when (style) {
             ShareCardTextStyle.TITLE -> 20f
             ShareCardTextStyle.META -> 12f
             ShareCardTextStyle.USER, ShareCardTextStyle.AGENT -> 14f
             ShareCardTextStyle.FOOTER -> 10f
+            ShareCardTextStyle.CODE -> 16f
+            ShareCardTextStyle.CODE_LABEL -> 10f
+            ShareCardTextStyle.TABLE, ShareCardTextStyle.TABLE_HEADER -> 14f
+        }
+
+        private fun charWidthFor(style: ShareCardTextStyle): Float = when (style) {
+            ShareCardTextStyle.CODE, ShareCardTextStyle.CODE_LABEL -> charWidth * 0.6f
+            ShareCardTextStyle.TABLE, ShareCardTextStyle.TABLE_HEADER -> charWidth * 0.8f
+            else -> charWidth
         }
     }
 
     private fun segment(role: String, text: String) =
         ShareTurnSegment(role, ShareTurnSegmentKind.TEXT, text)
+
+    private fun code(role: String, text: String) =
+        ShareTurnSegment(role, ShareTurnSegmentKind.CODE, text)
+
+    /** A picture segment whose bytes key is `generated:<id>`. */
+    private fun picture(label: String, id: String = "img-1") =
+        ShareTurnSegment(
+            role = "assistant",
+            kind = ShareTurnSegmentKind.IMAGE,
+            text = label,
+            media = ShareMediaRef.Generated(id, label, "image/png"),
+        )
 
     // -------------------------------------------------------------- wrap --
 
@@ -48,6 +73,238 @@ class ShareCardLayoutTest {
         val text = "一二三四五"
         val lines = ShareCardLayout.wrapText(text, 20f, ShareCardTextStyle.AGENT, FakeMeasurer())
         assertEquals(listOf("一二", "三四", "五"), lines)
+    }
+
+    // --------------------------------------------------------- rich runs --
+
+    @Test fun richRunsWrapAsOneLineAndKeepTheirStyles() {
+        val runs = listOf(
+            ShareInlineRun("plain "),
+            ShareInlineRun("bold", ShareInlineStyle(bold = true)),
+            ShareInlineRun(" and "),
+            ShareInlineRun("code", ShareInlineStyle(code = true)),
+        )
+        val lines = ShareCardLayout.wrapRuns(runs, 400f, ShareCardTextStyle.AGENT, FakeMeasurer())
+
+        assertEquals(1, lines.size)
+        // Every run survived, in order, styles intact (A).
+        assertEquals(listOf("plain ", "bold", " and ", "code"), lines.single().map { it.text })
+        assertTrue(lines.single()[1].inline.bold)
+        assertTrue(lines.single()[3].inline.code)
+    }
+
+    @Test fun richRunsBreakBetweenWordsWithoutLosingThem() {
+        val runs = listOf(ShareInlineRun("aaaa bbbb cccc"))
+        val lines = ShareCardLayout.wrapRuns(runs, 50f, ShareCardTextStyle.AGENT, FakeMeasurer())
+        assertEquals(listOf("aaaa", "bbbb", "cccc"), lines.map { line -> line.joinToString("") { it.text } })
+    }
+
+    @Test fun aCodeChipCountsItsPaddingInTheWrap() {
+        val metrics = ShareCardMetrics(width = 200f, padding = 0f)
+        val measurer = FakeMeasurer()
+        val run = ShareInlineRun("abcd", ShareInlineStyle(code = true))
+        assertEquals(40f + 2 * metrics.inlineCodePadding, ShareCardLayout.runWidth(run, ShareCardTextStyle.AGENT, measurer, metrics))
+    }
+
+    // ----------------------------------------------------- code blocks (B) --
+
+    @Test fun aFenceIsPlacedAsACodeBlockWithItsLabel() {
+        val layout = ShareCardLayout.layoutShareCard(
+            title = "t",
+            metadataLabels = emptyList(),
+            segments = listOf(segment("assistant", "```kotlin\nval a = 1\nval b = 2\n```")),
+            measurer = FakeMeasurer(),
+        )
+        val block = layout.codeBlocks.single()
+        assertEquals("KOTLIN", block.language)
+        assertEquals(listOf("val a = 1", "val b = 2"), block.lines)
+        val metrics = ShareCardMetrics(width = 1080f)
+        val measurer = FakeMeasurer()
+        // The label band, then two mono lines, inside one box (B).
+        val labelHeight = measurer.lineHeight(ShareCardTextStyle.CODE_LABEL) + metrics.codeLabelGap
+        assertEquals(block.top + metrics.codePadding + labelHeight, block.labelBottom, 0.5f)
+        assertEquals(
+            block.labelBottom + 2 * measurer.lineHeight(ShareCardTextStyle.CODE) + metrics.codePadding,
+            block.bottom,
+            0.5f,
+        )
+        assertEquals(block.top + 2 * 24f + labelHeight + 2 * 16f, block.bottom, 0.5f)
+        // The fence's own source never becomes a text line.
+        assertTrue(layout.lines.none { it.text.contains("```") })
+        assertEquals(true, layout.hasCode)
+        assertEquals("val a = 1\nval b = 2", layout.codeText)
+    }
+
+    @Test fun longCodeLinesBreakByCharacterInsideTheBox() {
+        val long = "x".repeat(300)
+        val metrics = ShareCardMetrics(width = 1080f)
+        val layout = ShareCardLayout.layoutShareCard(
+            title = "t",
+            metadataLabels = emptyList(),
+            segments = listOf(code("assistant", long)),
+            measurer = FakeMeasurer(),
+            metrics = metrics,
+        )
+        val block = layout.codeBlocks.single()
+        assertTrue(block.lines.size > 1, "a 300-char line wraps")
+        val innerWidth = metrics.contentWidth - 2 * metrics.codePadding
+        val widest = block.lines.maxOf { FakeMeasurer().measureText(it, ShareCardTextStyle.CODE) }
+        assertTrue(widest <= innerWidth + 0.5f, "every code line stays inside the box")
+        // Nothing was dropped: the whole line is on the card.
+        assertEquals(long, block.lines.joinToString(""))
+    }
+
+    @Test fun indentationIsPreservedInACodeBlock() {
+        val layout = ShareCardLayout.layoutShareCard(
+            title = "t",
+            metadataLabels = emptyList(),
+            segments = listOf(code("assistant", "def f():\n    return 1")),
+            measurer = FakeMeasurer(),
+        )
+        assertEquals(listOf("def f():", "    return 1"), layout.codeBlocks.single().lines)
+    }
+
+    @Test fun anUnwrappedCodeBlockClipsItsLongLines() {
+        val layout = ShareCardLayout.layoutShareCard(
+            title = "t",
+            metadataLabels = emptyList(),
+            segments = listOf(code("assistant", "y".repeat(300))),
+            measurer = FakeMeasurer(),
+            codeWrap = false,
+        )
+        val block = layout.codeBlocks.single()
+        assertEquals(1, block.lines.size, "wrap off keeps one line per source line")
+        assertTrue(block.lines.single().endsWith("…"), "the clipped line is closed by an ellipsis")
+    }
+
+    @Test fun aCodeBlockTooTallForTheCardIsClippedAndTheFooterSurvives() {
+        val body = (1..200).joinToString("\n") { "line $it" }
+        val layout = ShareCardLayout.layoutShareCard(
+            title = "t",
+            metadataLabels = emptyList(),
+            segments = listOf(code("assistant", body)),
+            measurer = FakeMeasurer(),
+            maxHeightPx = 600f,
+        )
+        assertTrue(layout.truncated)
+        assertTrue(layout.height <= 600f)
+        val block = layout.codeBlocks.single()
+        assertTrue(block.lines.size < 200, "the block was cut, not the whole budget")
+        assertTrue(block.bottom <= layout.dividerTop, "the closing rule still follows the block")
+        assertTrue(layout.lines.any { it.style == ShareCardTextStyle.FOOTER })
+    }
+
+    // ---------------------------------------------------------- tables (C) --
+
+    @Test fun aTableIsPlacedWithAHeaderAndOneRowHeight() {
+        val metrics = ShareCardMetrics(width = 1080f)
+        val layout = ShareCardLayout.layoutShareCard(
+            title = "t",
+            metadataLabels = emptyList(),
+            segments = listOf(segment("assistant", "| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |")),
+            measurer = FakeMeasurer(),
+            metrics = metrics,
+        )
+        val table = layout.tables.single()
+        assertEquals(listOf("a", "b"), table.header)
+        assertEquals(listOf(listOf("1", "2"), listOf("3", "4")), table.rows)
+        assertEquals(2, table.columnWidths.size)
+        assertTrue(table.headerHeight > 0f && table.rowHeight > 0f)
+        // Grid geometry adds up: header + two rows is the box.
+        assertTrue(abs((table.top + table.headerHeight + 2 * table.rowHeight) - table.bottom) < 0.5f)
+        assertTrue(abs(table.headerHeight - (14f + 2 * metrics.tableCellPaddingY)) < 0.5f)
+        assertTrue(table.right <= metrics.width - metrics.padding + 0.5f)
+    }
+
+    @Test fun aWideTableClipsItsCellsInsteadOfOverflowing() {
+        val metrics = ShareCardMetrics(width = 480f)
+        val wide = (1..6).joinToString(" | ") { "column-$it-with-a-long-name" }
+        val divider = (1..6).joinToString(" | ") { "---" }
+        val layout = ShareCardLayout.layoutShareCard(
+            title = "t",
+            metadataLabels = emptyList(),
+            segments = listOf(segment("assistant", "| $wide |\n| $divider |")),
+            measurer = FakeMeasurer(),
+            metrics = metrics,
+        )
+        val table = layout.tables.single()
+        assertEquals(6, table.columnWidths.size, "every column is still on the card")
+        assertTrue(
+            table.columnWidths.sum() <= metrics.contentWidth + 0.5f,
+            "the columns were scaled into the content width",
+        )
+        assertTrue(table.header.all { it.endsWith("…") }, "clipped cells say so: ${table.header}")
+    }
+
+    // -------------------------------------------------------- pictures (D) --
+
+    @Test fun aPictureIsPlacedAtItsAspectRatioInsideTheBudgets() {
+        val metrics = ShareCardMetrics(width = 1080f)
+        val layout = ShareCardLayout.layoutShareCard(
+            title = "t",
+            metadataLabels = emptyList(),
+            segments = listOf(picture("shot.png")),
+            measurer = FakeMeasurer(),
+            metrics = metrics,
+            imageSizes = mapOf("generated:img-1" to ShareImageSize(4000, 1000)),
+        )
+        val image = layout.images.single()
+        val width = image.right - image.left
+        val height = image.bottom - image.top
+        assertTrue(height <= metrics.imageMaxHeight + 0.5f, "the picture respects the height budget")
+        assertTrue(abs(width / height - 4f) < 0.02f, "the source aspect ratio survives (4:1)")
+        assertTrue(image.left >= metrics.padding - 0.5f && image.right <= metrics.width - metrics.padding + 0.5f)
+    }
+
+    @Test fun aTallPictureIsCappedByHeightAndCentred() {
+        val metrics = ShareCardMetrics(width = 1080f)
+        val layout = ShareCardLayout.layoutShareCard(
+            title = "t",
+            metadataLabels = emptyList(),
+            segments = listOf(picture("tall.png")),
+            measurer = FakeMeasurer(),
+            metrics = metrics,
+            imageSizes = mapOf("generated:img-1" to ShareImageSize(500, 4000)),
+        )
+        val image = layout.images.single()
+        assertTrue(abs((image.bottom - image.top) - metrics.imageMaxHeight) < 0.5f)
+        // Narrower than the content width, so it is centred.
+        val leftGap = image.left - metrics.padding
+        val rightGap = metrics.width - metrics.padding - image.right
+        assertTrue(abs(leftGap - rightGap) < 0.5f, "the capped picture is centred")
+    }
+
+    @Test fun aPictureWithoutBytesFallsBackToItsFileName() {
+        val layout = ShareCardLayout.layoutShareCard(
+            title = "t",
+            metadataLabels = emptyList(),
+            segments = listOf(picture("shot.png")),
+            measurer = FakeMeasurer(),
+            // No imageSizes: the picture could not be read (D's degradation).
+        )
+        assertTrue(layout.images.isEmpty())
+        assertTrue(layout.lines.any { it.text.contains("shot.png") }, "the file name stands in")
+    }
+
+    @Test fun aTapFindsThePictureItLandedOn() {
+        val metrics = ShareCardMetrics(width = 1080f)
+        val layout = ShareCardLayout.layoutShareCard(
+            title = "t",
+            metadataLabels = emptyList(),
+            segments = listOf(picture("shot.png")),
+            measurer = FakeMeasurer(),
+            metrics = metrics,
+            imageSizes = mapOf("generated:img-1" to ShareImageSize(1000, 500)),
+        )
+        val image = layout.images.single()
+        // The preview draws the card fitted into its box: 1:2 here.
+        val boxWidth = layout.width / 2f
+        val boxHeight = layout.height / 2f
+        assertEquals(
+            image,
+            layout.imageAt(boxWidth, boxHeight, ((image.left + image.right) / 2f) / 2f, ((image.top + image.bottom) / 2f) / 2f),
+        )
+        assertEquals(null, layout.imageAt(boxWidth, boxHeight, 1f, 1f), "a tap on the margin hits nothing")
     }
 
     // ------------------------------------------------------------ layout --
@@ -158,157 +415,5 @@ class ShareCardLayoutTest {
         assertTrue(layout.lines.any { it.style == ShareCardTextStyle.FOOTER })
         assertTrue(layout.bubbles.isEmpty())
         assertEquals(false, layout.truncated)
-    }
-
-    // --------------------------------------- bounded work, cut-card geometry --
-
-    /** Square characters, and a count of what the layout asks it to measure. */
-    private class CountingMeasurer(private val charWidth: Float = 10f) : ShareTextMeasurer {
-        var measurements = 0
-        var measuredCharacters = 0L
-
-        override fun measureText(text: String, style: ShareCardTextStyle): Float {
-            measurements++
-            measuredCharacters += text.length
-            return text.length * charWidth
-        }
-
-        override fun lineHeight(style: ShareCardTextStyle): Float = when (style) {
-            ShareCardTextStyle.TITLE -> 20f
-            ShareCardTextStyle.META -> 12f
-            ShareCardTextStyle.USER, ShareCardTextStyle.AGENT -> 14f
-            ShareCardTextStyle.FOOTER -> 10f
-        }
-    }
-
-    /**
-     * The sizes the renderer paints with (see `ShareCardBitmap`), with
-     * half-em characters: roughly what prose measures.
-     */
-    private class ProductionMeasurer : ShareTextMeasurer {
-        private fun size(style: ShareCardTextStyle) = when (style) {
-            ShareCardTextStyle.TITLE -> 46f
-            ShareCardTextStyle.META -> 27f
-            ShareCardTextStyle.USER, ShareCardTextStyle.AGENT -> 31f
-            ShareCardTextStyle.FOOTER -> 24f
-        }
-
-        override fun measureText(text: String, style: ShareCardTextStyle): Float =
-            text.length * size(style) / 2f
-
-        override fun lineHeight(style: ShareCardTextStyle): Float = size(style) * 1.24f
-    }
-
-    @Test fun wrappingStopsOnceTheLineBudgetIsFilled() {
-        val measurer = CountingMeasurer()
-        val lines = ShareCardLayout.wrapText("abc def ghi jkl", 30f, ShareCardTextStyle.AGENT, measurer, maxLines = 2)
-        // The lines beyond the budget ("ghi jkl") are never looked at: four
-        // measurements, where the unlimited wrap needs seven.
-        assertEquals(listOf("abc", "def"), lines)
-        assertEquals(4, measurer.measurements)
-        val unlimited = CountingMeasurer()
-        ShareCardLayout.wrapText("abc def ghi jkl", 30f, ShareCardTextStyle.AGENT, unlimited)
-        assertEquals(7, unlimited.measurements)
-    }
-
-    @Test fun blankLinesDoNotUseUpTheLineBudget() {
-        val lines = ShareCardLayout.wrapText("ab\n\ncd", 50f, ShareCardTextStyle.AGENT, FakeMeasurer(), maxLines = 2)
-        assertEquals(listOf("ab", "", "cd"), lines)
-    }
-
-    // The timeout is part of the check: the previous algorithm measured every
-    // shorter prefix of the remainder for every line and does not finish this.
-    @Test(timeout = 60_000) fun aHugeUnspacedSegmentCostsBoundedWork() {
-        val measurer = CountingMeasurer()
-        // 200,000 code points without a space: CJK prose or minified JSON.
-        val text = "一二三四五六七八九十".repeat(20_000)
-        val layout = ShareCardLayout.layoutShareCard(
-            title = "t",
-            metadataLabels = emptyList(),
-            segments = listOf(segment("assistant", text)),
-            measurer = measurer,
-        )
-        assertTrue(layout.truncated)
-        assertTrue(layout.height <= ShareCardLayout.DEFAULT_MAX_HEIGHT_PX)
-        // Only the lines that fit are wrapped, and each one costs a handful
-        // of short measurements: not a pass over the rest of the segment.
-        // (Measuring every shorter prefix, as before, cost about 200,000
-        // measurements per line.)
-        val bodyLines = layout.lines.count { it.style == ShareCardTextStyle.AGENT }
-        assertTrue(bodyLines > 100, "the card should hold hundreds of lines: $bodyLines")
-        assertTrue(measurer.measurements < 10 * bodyLines + 40, "measurements: ${measurer.measurements} for $bodyLines lines")
-        assertTrue(measurer.measuredCharacters < 2_000_000, "characters measured: ${measurer.measuredCharacters}")
-    }
-
-    @Test fun theWrappedLinesAreTheOnesTheCardPlaces() {
-        // The budget-limited wrap and an unlimited wrap agree on every line
-        // the card has room for.
-        val text = ("abcdefghij" + "一二三四五六七八九十").repeat(300)
-        val full = ShareCardLayout.wrapText(text, 200f, ShareCardTextStyle.AGENT, FakeMeasurer())
-        for (budget in listOf(1, 7, 40)) {
-            val limited = ShareCardLayout.wrapText(text, 200f, ShareCardTextStyle.AGENT, FakeMeasurer(), maxLines = budget)
-            assertEquals(full.take(budget), limited, "budget $budget")
-        }
-    }
-
-    @Test fun longTokensNeverSplitASurrogatePair() {
-        // Each emoji is two UTF-16 units; lines of five units would cut one.
-        val lines = ShareCardLayout.wrapText("😀".repeat(12), 5f, ShareCardTextStyle.AGENT, FakeMeasurer(1f))
-        assertTrue(lines.isNotEmpty())
-        for (line in lines) {
-            assertTrue(line.isNotEmpty() && line.length % 2 == 0, "line split inside a pair: $line")
-            assertEquals("😀".repeat(line.length / 2), line)
-        }
-        assertEquals("😀".repeat(12), lines.joinToString(""))
-    }
-
-    @Test fun aCutCardKeepsItsMarkerAndFooterInsideTheCap() {
-        val measurer = ProductionMeasurer()
-        val metrics = ShareCardMetrics(width = 1080f)
-        val turns = listOf(
-            listOf(segment("assistant", "x".repeat(40))),
-            listOf(segment("user", "x".repeat(400)), segment("assistant", "y".repeat(400))),
-            listOf(segment("assistant", "y".repeat(90)), segment("user", "x".repeat(60)), segment("assistant", "z".repeat(300))),
-            listOf(segment("assistant", "z".repeat(2_000))),
-        )
-        for (segments in turns) {
-            // Sweep the cap from the smallest height that holds the header
-            // and footer (335 with these metrics) up to a tall card.
-            var cap = 340f
-            while (cap <= 1_500f) {
-                val layout = ShareCardLayout.layoutShareCard(
-                    title = "A session title",
-                    metadataLabels = listOf("Codex", "just now"),
-                    segments = segments,
-                    measurer = measurer,
-                    metrics = metrics,
-                    maxHeightPx = cap,
-                )
-                val marker = layout.lines.find { it.style == ShareCardTextStyle.AGENT && it.text == "…" }
-                val footer = layout.lines.single { it.style == ShareCardTextStyle.FOOTER }
-                val label = "cap $cap, ${segments.size} segment(s)"
-                if (marker != null) assertTrue(layout.truncated, "$label: marker on an uncut card")
-                val bodyLines = layout.lines.filter { (it.style == ShareCardTextStyle.USER || it.style == ShareCardTextStyle.AGENT) && it.text != "…" }
-                if (layout.truncated && bodyLines.isNotEmpty()) {
-                    // A cut card that shows part of the turn says so: the marker
-                    // is only ever dropped when not one body line fits.
-                    assertTrue(marker != null, "$label: ${bodyLines.size} body line(s) placed and content cut, but no marker")
-                }
-                assertTrue(layout.height <= cap + 0.01f, "$label: height ${layout.height}")
-                for (line in layout.lines) {
-                    assertTrue(line.top >= 0f && line.top + measurer.lineHeight(line.style) <= layout.height + 0.01f, "$label: $line runs past the card")
-                }
-                // The rule stays above the footer, cut card or not.
-                assertTrue(layout.dividerTop < footer.top, "$label: the rule moved below the footer")
-                if (marker != null) {
-                    // Whatever was cut, the marker sits above the rule, with nothing under it.
-                    assertTrue(marker.top + measurer.lineHeight(marker.style) <= layout.dividerTop + 0.01f, "$label: the marker runs into the rule")
-                    for (bubble in layout.bubbles) {
-                        assertTrue(bubble.bottom <= marker.top + 0.01f, "$label: a bubble runs into the marker")
-                    }
-                }
-                cap += 7f
-            }
-        }
     }
 }

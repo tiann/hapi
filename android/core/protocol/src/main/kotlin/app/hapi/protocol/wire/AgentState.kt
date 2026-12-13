@@ -16,6 +16,21 @@ import kotlinx.serialization.json.JsonNull
 @Serializable
 data class AgentState(
     val controlledByUser: Boolean? = null,
+    /**
+     * The CLI reports a turn running that a queued message can be delivered
+     * into right away (`catalog.Flavors.hasActiveSteeringTurn`); absent when
+     * it says nothing.
+     */
+    val steeringActive: Boolean? = null,
+    /**
+     * Observed dequeue during live context compaction (`AgentStateSchema`,
+     * `shared/src/schemas.ts`); **not** a consumption ACK. The ids are
+     * `localId`s of queued rows the Codex CLI pulled for compaction; the web
+     * gates them on `agentFlavor === 'codex' && session.active &&
+     * agentState.steeringActive === true` before showing
+     * `queuedMessages.compactionPending` (`SessionChat.tsx`).
+     */
+    val codexCompactionPendingMessageIds: List<String>? = null,
     /** `'local' | 'remote' | 'pty'` — mode the session was started in. */
     val startingMode: String? = null,
     /** Pending requests keyed by request id (the `:rid` in the approve/deny routes). */
@@ -24,6 +39,14 @@ data class AgentState(
     val completedRequests: Map<String, AgentStateCompletedRequest>? = null,
     /** Current actionable shared Codex proposal's tool-call id; null withdraws its menu. */
     val codexPlanProposalId: String? = null,
+)
+
+/** One agent-side permission option (`AgentStatePermissionOptionSchema`). */
+@Serializable
+data class AgentStatePermissionOption(
+    val optionId: String,
+    val name: String? = null,
+    val kind: String? = null,
 )
 
 /** A pending tool-permission / user-input request (`AgentStateRequestSchema`). */
@@ -35,6 +58,12 @@ data class AgentStateRequest(
     val createdAt: Long? = null,
     /** Native correlation only; approve/deny uses the request map key. */
     val toolCallId: String? = null,
+    /**
+     * Agent-offered permission options (id/name/kind), forwarded by the ACP
+     * bridge so clients can gate their footers on what the agent supports
+     * (e.g. no `allow_always` kind → no "Allow for session" button).
+     */
+    val options: List<AgentStatePermissionOption>? = null,
 )
 
 /** A resolved request (`AgentStateCompletedRequestSchema`). */
@@ -53,6 +82,8 @@ data class AgentStateCompletedRequest(
     /** `'approved' | 'approved_for_session' | 'denied' | 'abort'`. */
     val decision: String? = null,
     val allowTools: List<String>? = null,
+    /** Permission options the card offered; carried through completion for resumed viewers. */
+    val options: List<AgentStatePermissionOption>? = null,
     /**
      * Answers to AskUserQuestion / request_user_input. Two wire formats:
      * flat `{question: string[]}` and nested `{question: {answers: string[]}}` —

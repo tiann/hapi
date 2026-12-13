@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6w 再起動の実行（日本語）：hub が保持をやめた実行は `410 run_expired` として実行ごと
+  返り、ページはそれで決着させます。文は web の日本語表
+  （`web/src/lib/locales/ja.ts`）から取っています。
+-->
+<resources>
+    <string name="restart_error_run_expired">その実行はずっと前に終わっており、hub はもう保持していません。残っているのは結果だけです。</string>
+</resources>

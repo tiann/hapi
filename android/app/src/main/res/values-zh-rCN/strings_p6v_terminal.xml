@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6v 终端批次：网格自身选区说的话与能做的事，以及「发给 agent」草稿块开头的两个
+  标题。Web 侧这两个标题是英文常量（web/src/lib/terminal-composer.ts:89）；草稿在
+  聊天输入框里被读，所以面向读者的措辞放在这里，四语言齐全，不改动 strings.xml。
+-->
+<resources>
+    <!-- 整缓冲引用在输入框里的标题 -->
+    <string name="terminal_draft_output_label">终端输出</string>
+    <!-- 选中片段引用在输入框里的标题 -->
+    <string name="terminal_draft_selection_label">终端选中内容</string>
+    <!-- 选区条上的复制动作 -->
+    <string name="terminal_copy_selection">复制选中内容</string>
+    <!-- 选区条上的复位：网格重新跟随终端输出 -->
+    <string name="terminal_clear_selection">清除选中内容</string>
+    <!-- 选区条给读屏的名字 -->
+    <string name="terminal_selection_active">终端中已选中文本</string>
+</resources>

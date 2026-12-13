@@ -1,186 +1,226 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package app.hapi.companion.feature.chat.blocks
 
-import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.border
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import app.hapi.companion.ui.components.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.R
-import app.hapi.companion.ui.markdown.Markdown
 import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.companion.ui.theme.HapiTypography
 import app.hapi.companion.ui.theme.hapi
+import app.hapi.companion.ui.theme.hapiTokens
 import app.hapi.protocol.chat.CodexReview
 import app.hapi.protocol.chat.CodexReviewBlock
 import app.hapi.protocol.chat.CodexReviewFinding
 import kotlin.math.roundToInt
 
 /**
- * Codex `/review` verdict card (web `CodexReviewCard`): header with the
- * overall-correctness badge (+ confidence), the explanation as markdown, and
- * the findings list collapsed behind a count row.
+ * Codex `/review` verdict card (web `CodexReviewCard`): a bordered card on the
+ * subtle background — a header row with "Codex review" and, when the review
+ * has them, badges for the verdict and the confidence; under a divider, the
+ * explanation as plain text, "N findings" and every finding as its own white
+ * card (priority badge, title, body, location and confidence).
  */
 @Composable
 fun CodexReviewBlockView(block: CodexReviewBlock, modifier: Modifier = Modifier) {
     val review = block.review
-    val colors = MaterialTheme.hapi
-    var findingsOpen by rememberSaveable(block.id) { mutableStateOf(false) }
-
+    val tokens = MaterialTheme.hapiTokens
+    // `my-1` in a message that is `px-1` wide: 4px above and below the card,
+    // and nothing at its sides — the message's own 4px are the row's. (A
+    // border takes a pixel of its box, as a CSS border does.)
+    val shape = RoundedCornerShape(8.dp)
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = modifier.fillMaxWidth().animateContentSize(),
+        shape = shape,
+        color = tokens.subtleBg,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .border(1.dp, tokens.border, shape)
+            .testTag("review-card-${block.id}"),
     ) {
+        Box(Modifier.padding(1.dp)) {
         Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.chat_review_title),
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.weight(1f),
-                )
-                review.overallCorrectness?.let { verdict ->
-                    VerdictBadge(verdict)
-                }
-                formatPercent(review.overallConfidenceScore)?.let { confidence ->
-                    Spacer(modifier = Modifier.width(6.dp))
+            ReviewHeader(
+                title = stringResource(R.string.chat_review_title),
+                verdict = review.overallCorrectness?.takeIf { it.isNotBlank() },
+                confidence = formatPercent(review.overallConfidenceScore),
+            )
+            Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                review.overallExplanation?.takeIf { it.isNotBlank() }?.let { explanation ->
                     Text(
-                        text = confidence,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.hint,
+                        text = explanation,
+                        style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 24.sp),
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
-            }
-            review.overallExplanation?.takeIf { it.isNotBlank() }?.let { explanation ->
-                HorizontalDivider(color = colors.divider)
-                Markdown(
-                    text = explanation,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                )
-            }
-            if (review.findings.isNotEmpty()) {
-                HorizontalDivider(color = colors.divider)
-                val findingsLabel = if (review.findings.size == 1) {
-                    stringResource(R.string.chat_review_findings_one)
-                } else {
-                    stringResource(R.string.chat_review_findings_many, review.findings.size)
-                }
-                Text(
-                    text = (if (findingsOpen) "▾ " else "▸ ") + findingsLabel,
-                    style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { findingsOpen = !findingsOpen }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                )
-                if (findingsOpen) {
-                    Column(
-                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        review.findings.forEach { FindingRow(it) }
+                val findingCount = review.findings.size
+                if (findingCount > 0) {
+                    Text(
+                        text = if (findingCount == 1) stringResource(R.string.chat_review_findings_one)
+                        else stringResource(R.string.chat_review_findings_many, findingCount),
+                        style = HapiTypography.wholeLines(HapiTypography.caption.copy(fontWeight = FontWeight.Medium)),
+                        color = MaterialTheme.hapi.hint,
+                        modifier = Modifier.padding(top = if (review.overallExplanation.isNullOrBlank()) 0.dp else 12.dp),
+                    )
+                    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        review.findings.forEach { FindingItem(it) }
                     }
                 }
             }
         }
+        }
     }
 }
 
+/**
+ * The header (`flex flex-wrap items-center gap-2 border-b px-3 py-2`): the
+ * title takes what the badges leave; when it would not fit beside them it has
+ * the row to itself and the badges wrap under it.
+ */
 @Composable
-private fun VerdictBadge(verdict: String) {
-    val (container, content) = when {
-        verdict.contains("incorrect", ignoreCase = true) ->
-            MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
-        verdict.contains("correct", ignoreCase = true) ->
-            Color(0xFF34C759).copy(alpha = 0.18f) to MaterialTheme.colorScheme.onSurface
-        else ->
-            MaterialTheme.colorScheme.surfaceContainerHigh to MaterialTheme.colorScheme.onSurfaceVariant
+private fun ReviewHeader(title: String, verdict: String?, confidence: String?) {
+    val tokens = MaterialTheme.hapiTokens
+    Layout(
+        modifier = Modifier.fillMaxWidth(),
+        content = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            verdict?.let { ReviewBadge(it, tokens.bg, MaterialTheme.colorScheme.onSurface, tokens.border) }
+            confidence?.let { ReviewBadge(it, tokens.bg, MaterialTheme.hapi.hint, tokens.border) }
+        },
+    ) { measurables, constraints ->
+        val gap = 8.dp.roundToPx()
+        val padH = 12.dp.roundToPx()
+        val padV = 8.dp.roundToPx()
+        val width = constraints.maxWidth - padH * 2
+        val title = measurables[0]
+        val badges = measurables.drop(1)
+        val badgesWidth = badges.sumOf { it.maxIntrinsicWidth(Constraints.Infinity) } + gap * badges.size
+        val beside = title.maxIntrinsicWidth(Constraints.Infinity) + badgesWidth <= width
+        val loose = Constraints(minWidth = 0, maxWidth = width, minHeight = 0, maxHeight = constraints.maxHeight)
+        val titleWidth = if (beside) width - badgesWidth else width
+        val titlePlaceable = title.measure(loose.copy(minWidth = titleWidth, maxWidth = titleWidth))
+        val badgePlaceables = badges.map { it.measure(loose) }
+        val badgesHeight = badgePlaceables.maxOfOrNull { it.height } ?: 0
+        val titleHeight = titlePlaceable.height
+        // `items-center`: the shorter of the title and the badges sits in the middle of the row.
+        val rowHeight = maxOf(titleHeight, badgesHeight)
+        val height = padV * 2 + rowHeight + if (beside) 0 else gap + badgesHeight
+        layout(constraints.maxWidth, height) {
+            titlePlaceable.place(padH, padV + (rowHeight - titleHeight) / 2)
+            var x = padH + if (beside) width - badgesWidth + gap else 0
+            val underTitle = padV + titleHeight + gap
+            for (p in badgePlaceables) {
+                p.place(x, if (beside) padV + (rowHeight - p.height) / 2 else underTitle)
+                x += p.width + gap
+            }
+        }
     }
+    HorizontalDivider(color = MaterialTheme.hapi.divider, modifier = Modifier.fillMaxWidth())
+}
+
+/**
+ * `rounded-md border px-1.5 py-0.5 text-[11px] font-medium leading-4`: the
+ * border takes a pixel of the box, so 3px and 7px of padding inside it.
+ */
+@Composable
+private fun ReviewBadge(text: String, container: Color, content: Color, border: Color) {
     Text(
-        text = verdict,
-        style = MaterialTheme.typography.labelSmall,
+        text = text,
+        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
         color = content,
+        maxLines = 1,
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
             .background(container)
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+            .border(1.dp, border, RoundedCornerShape(6.dp))
+            .padding(horizontal = 7.dp, vertical = 3.dp),
     )
 }
 
+/** One finding: `rounded-lg border bg-[app-bg] p-3`. */
 @Composable
-private fun FindingRow(finding: CodexReviewFinding) {
-    val colors = MaterialTheme.hapi
+private fun FindingItem(finding: CodexReviewFinding) {
+    val tokens = MaterialTheme.hapiTokens
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val hint = MaterialTheme.hapi.hint
+    val shape = RoundedCornerShape(8.dp)
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.fillMaxWidth(),
+        shape = shape,
+        color = tokens.bg,
+        modifier = Modifier.fillMaxWidth().border(1.dp, tokens.border, shape).padding(1.dp),
     ) {
-        Column(modifier = Modifier.padding(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.padding(12.dp).testTag("review-finding")) {
+            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 finding.priority?.let { priority ->
-                    val p = priority.roundToInt()
-                    Text(
-                        text = "P$p",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (p <= 1) MaterialTheme.colorScheme.onErrorContainer
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(
-                                if (p <= 1) MaterialTheme.colorScheme.errorContainer
-                                else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            )
-                            .padding(horizontal = 4.dp, vertical = 1.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    val (container, content, border) = when (priority.roundToInt()) {
+                        0, 1 -> Triple(tokens.badgeErrorBg, tokens.badgeErrorText, tokens.badgeErrorBorder)
+                        2 -> Triple(tokens.badgeWarningBg, tokens.badgeWarningText, tokens.badgeWarningBorder)
+                        else -> Triple(tokens.subtleBg, hint, tokens.border)
+                    }
+                    ReviewBadge("P${priority.roundToInt()}", container, content, border)
                 }
                 Text(
                     text = finding.title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 24.sp, fontWeight = FontWeight.SemiBold),
+                    color = onSurface,
+                    modifier = Modifier.weight(1f),
                 )
             }
             Text(
                 text = finding.body,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 4.dp),
+                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 24.sp),
+                color = onSurface,
+                modifier = Modifier.padding(top = 8.dp),
             )
-            formatLocation(finding)?.let { location ->
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(top = 8.dp),
+            ) {
+                // `mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs leading-5 text-[hint]`: 12/20 lines.
                 Text(
-                    text = location,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = HapiTypography.monoFamily, fontSize = 10.sp),
-                    color = colors.hint,
-                    modifier = Modifier.padding(top = 4.dp),
+                    text = formatLocation(finding) ?: stringResource(R.string.chat_review_location_missing),
+                    style = HapiTypography.wholeLines(HapiTypography.code.copy(fontSize = 12.sp, lineHeight = 20.sp)),
+                    color = hint,
                 )
+                formatPercent(finding.confidenceScore)?.let {
+                    Text(
+                        text = stringResource(R.string.chat_review_confidence, it),
+                        style = HapiTypography.wholeLines(HapiTypography.caption.copy(lineHeight = 20.sp)),
+                        color = hint,
+                    )
+                }
             }
         }
     }

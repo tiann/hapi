@@ -9,8 +9,8 @@ import okio.buffer
 
 /**
  * OkHttp [RequestBody] wrapper that reports bytes written to the transport
- * sink in real time. Used by attachment uploads so slow mobile uplinks show
- * live percentage / byte progress.
+ * sink in real time (OPT-27). Used by attachment uploads so slow mobile
+ * uplinks show live percentage / byte progress.
  */
 class CountingRequestBody(
     private val delegate: RequestBody,
@@ -20,10 +20,6 @@ class CountingRequestBody(
     override fun contentType(): MediaType? = delegate.contentType()
 
     override fun contentLength(): Long = delegate.contentLength()
-
-    override fun isOneShot(): Boolean = delegate.isOneShot()
-
-    override fun isDuplex(): Boolean = delegate.isDuplex()
 
     override fun writeTo(sink: BufferedSink) {
         val total = contentLength()

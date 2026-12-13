@@ -34,7 +34,7 @@ class InMemoryHubRegistryStorage(initial: String? = null) : HubRegistryStorage {
 }
 
 /**
- * Logical hub identity decoupled from transport endpoints:
+ * Logical hub identity decoupled from transport endpoints (OPT-20):
  * [id] (equal to [primaryUrl]) stays the stable persistence primary key across
  * credentials, snapshots, drafts, and navigation, while [fallbackUrls] supply
  * ordered failover origins for [app.hapi.data.net.HubEndpointRouter].
@@ -137,7 +137,7 @@ class HubRegistry(private val storage: HubRegistryStorage) {
                 else -> current.activeHubUrl ?: normalized
             }
             val nextFallbacks = if (fallbackUrls != null) {
-                val cleaned = normalizeFallbackList(normalized, fallbackUrls, excludedOrigins = hubs.toSet())
+                val cleaned = normalizeFallbackList(normalized, fallbackUrls)
                 if (cleaned.isEmpty()) current.fallbackUrlsByHub - normalized
                 else current.fallbackUrlsByHub + (normalized to cleaned)
             } else {
@@ -162,7 +162,7 @@ class HubRegistry(private val storage: HubRegistryStorage) {
         var stored: List<String> = emptyList()
         mutate { current ->
             if (normalized !in current.hubs) return@mutate current
-            val cleaned = normalizeFallbackList(normalized, rawFallbacks, excludedOrigins = current.hubs.toSet())
+            val cleaned = normalizeFallbackList(normalized, rawFallbacks)
             stored = cleaned
             val nextFallbacks = if (cleaned.isEmpty()) {
                 current.fallbackUrlsByHub - normalized
@@ -223,12 +223,11 @@ class HubRegistry(private val storage: HubRegistryStorage) {
             ?.let(HubUrls::normalize)
             ?.takeIf { it in hubs }
             ?: hubs.firstOrNull()
-        val hubSet = hubs.toSet()
         val fallbacks = buildMap {
             for ((rawKey, rawList) in state.fallbackUrlsByHub) {
                 val primary = HubUrls.normalize(rawKey) ?: continue
-                if (primary !in hubSet) continue
-                val cleaned = normalizeFallbackList(primary, rawList, excludedOrigins = hubSet)
+                if (primary !in hubs) continue
+                val cleaned = normalizeFallbackList(primary, rawList)
                 if (cleaned.isNotEmpty()) put(primary, cleaned)
             }
         }
@@ -248,14 +247,10 @@ class HubRegistry(private val storage: HubRegistryStorage) {
                 .mapNotNull(::normalizeFallbackEntry)
                 .distinct()
 
-        private fun normalizeFallbackList(
-            primary: String,
-            rawFallbacks: List<String>,
-            excludedOrigins: Set<String> = emptySet(),
-        ): List<String> =
+        private fun normalizeFallbackList(primary: String, rawFallbacks: List<String>): List<String> =
             rawFallbacks
                 .mapNotNull(::normalizeFallbackEntry)
-                .filter { it != primary && it !in excludedOrigins }
+                .filter { it != primary }
                 .distinct()
 
         private fun normalizeFallbackEntry(raw: String): String? {

@@ -122,14 +122,23 @@ class DeviceRegistrar(
      * self-healing server-side — the hub prunes tokens FCM reports dead.)
      */
     suspend fun unregisterHub(hubUrl: String) {
-        val token = tokenSource.currentToken() ?: return
         try {
-            gateway.unregister(hubUrl, token)
+            unregisterHubOrThrow(hubUrl)
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (_: Exception) {
             // Best effort by design.
         }
+    }
+
+    /**
+     * Same DELETE, but reports the outcome: the Notifications switch uses it
+     * so an offline/failed unregister stays visible as `failed` instead of
+     * silently pretending the device was removed.
+     */
+    suspend fun unregisterHubOrThrow(hubUrl: String) {
+        val token = tokenSource.currentToken() ?: return
+        gateway.unregister(hubUrl, token)
     }
 
     private suspend fun registerHubs(hubs: List<String>, presetToken: String? = null) {

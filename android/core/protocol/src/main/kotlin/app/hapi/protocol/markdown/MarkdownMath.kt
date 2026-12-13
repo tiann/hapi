@@ -23,7 +23,11 @@ import org.commonmark.node.Text
  * - `$$...$$` on its own lines -> [MathKind.DISPLAY] (micromark math flow);
  *   mid-paragraph `$$...$$` -> [MathKind.INLINE] (math text), closing run must
  *   be the same size as the opening run.
- * - Single `$...$` NEVER opens math (currency protection, GitHub parity).
+ * - Single `$...$` -> [MathKind.INLINE], under the currency guards of
+ *   [findSingleDollarClose]: the opener is followed by a non-space, the closer
+ *   is preceded by a non-space and not followed by a digit, and the pair never
+ *   crosses a blank line or a block construct. `$200/mo`, `$5 and $10` and
+ *   `$5-$10` therefore stay prose while `$x^2$` is math.
  * - `\[...\]` -> [MathKind.DISPLAY], `\( ... \)` -> [MathKind.INLINE]; the
  *   opener `\(`/`\[` may be escaped by an odd run of backslashes.
  * - Code spans, fenced/indented code, html and link/image/definition
@@ -41,7 +45,7 @@ import org.commonmark.node.Text
 internal object MarkdownMath {
 
     /** Cheap pre-check: sources without any of these substrings skip the whole two-parse dance. */
-    val MATH_HINT: Regex = Regex("""\$\$|\\\[|\\\(""")
+    val MATH_HINT: Regex = Regex("""\$\$|\\\[|\\\(|\$[^\s$][^$\n]*\$""")
 
     private const val PLACEHOLDER_BASE = 0xE000
     private const val PLACEHOLDER_END = 0xF8FF
@@ -122,8 +126,8 @@ internal object MarkdownMath {
      * prefix or <= 3 spaces) with only whitespace after it, closing on a later
      * line inside the same container that is just a `$$` run of >= the opening
      * size; otherwise text math inside a paragraph, closing on an equal-sized
-     * run with no blank line or protected range in between. Single `$` never
-     * opens math.
+     * run with no blank line or protected range in between. A single `$` is
+     * inline math under [findSingleDollarClose]'s currency guards.
      */
     private fun findDollarMath(source: String, mask: BooleanArray): List<MathMatch> {
         val matches = mutableListOf<MathMatch>()
@@ -133,7 +137,18 @@ internal object MarkdownMath {
             if (p < 0) break
             var size = 0
             while (p + size < source.length && source[p + size] == '$') size++
-            if (size < 2 || isProtected(mask, p, size) || !isUnescapedDelimiter(source, p)) {
+            if (isProtected(mask, p, size) || !isUnescapedDelimiter(source, p)) {
+                cursor = p + 1
+                continue
+            }
+            if (size == 1) {
+                // Single `$...$`: inline math under the currency guards below.
+                val close = findSingleDollarClose(source, mask, p)
+                if (close != null) {
+                    matches.add(MathMatch(MathKind.INLINE, source.substring(p + 1, close), p, close + 1, ""))
+                    cursor = close + 1
+                    continue
+                }
                 cursor = p + 1
                 continue
             }
@@ -176,6 +191,57 @@ internal object MarkdownMath {
     }
 
     private class CloseSpan(val start: Int, val end: Int)
+
+    /**
+     * Closing `$` of a single-dollar formula (P6z): the currency-shaped guards
+     * that keep `$200/mo`, `$5 and $10` and `$5-$10` prose — KaTeX's own
+     * auto-render rules, which is what the web's `$…$` help text promises:
+     *
+     * - the opener is followed by a non-space character (`$ x$` stays text);
+     * - the closer is preceded by a non-space character (a `$` after a gap
+     *   cannot close, so `$200/mo and the bill is $80` never pairs);
+     * - the closer is not followed by a digit (`$5-$10` — the closer opens the
+     *   next amount, not math);
+     * - nothing protected (code, links, html) lies between them, and neither a
+     *   blank line nor a paragraph-interrupting block does (`$x` on its own
+     *   line stays text when the paragraph ends).
+     *
+     * An escaped `\$` is skipped whole, so it can never open or close.
+     */
+    private fun findSingleDollarClose(source: String, mask: BooleanArray, open: Int): Int? {
+        if (open + 1 >= source.length) return null
+        if (source[open + 1].isWhitespace()) return null
+        var i = open + 1
+        while (i < source.length) {
+            val c = source[i]
+            when {
+                c == '\\' -> i += 2
+                c == '\n' -> {
+                    var j = i + 1
+                    while (j < source.length && (source[j] == ' ' || source[j] == '\t')) j++
+                    if (j >= source.length || source[j] == '\n') return null
+                    if (PARAGRAPH_INTERRUPT.containsMatchIn(source.substring(j).lineSequence().first())) return null
+                    i++
+                }
+                c == '$' -> {
+                    var run = 0
+                    while (i + run < source.length && source[i + run] == '$') run++
+                    if (run == 1 && i > open + 1 &&
+                        !source[i - 1].isWhitespace() &&
+                        !isProtected(mask, i, 1) &&
+                        isUnescapedDelimiter(source, i) &&
+                        !containsProtectedRange(mask, open + 1, i) &&
+                        (i + 1 >= source.length || !source[i + 1].isDigit())
+                    ) {
+                        return i
+                    }
+                    i += run
+                }
+                else -> i++
+            }
+        }
+        return null
+    }
 
     /**
      * Closing `$$` line for flow math: container prefix / <= 3 spaces, then a `$` run >= [size].

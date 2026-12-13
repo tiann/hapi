@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_notification_entry_title">Настройки уведомлений для значка</string>
+    <string name="settings_notification_entry_permission_required">Чтобы значок отображался, разрешите уведомления HAPI в настройках Android.</string>
+    <string name="settings_notification_entry_app_blocked">Уведомления HAPI отключены в настройках Android.</string>
+    <string name="settings_notification_entry_channel_blocked">Канал уведомлений о непрочитанных сессиях отключён в настройках Android.</string>
+    <string name="settings_notification_entry_channel_badges_disabled">Значки для канала уведомлений о непрочитанных сессиях отключены.</string>
+    <string name="settings_notification_entry_manual_path">Откройте настройки Android: Приложения → HAPI → Уведомления → %1$s.</string>
+</resources>

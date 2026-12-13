@@ -14,8 +14,12 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.navigation
 import androidx.navigation.compose.rememberNavController
 import androidx.test.core.app.ActivityScenario
+import app.hapi.companion.feature.sessions.ChatOpenTarget
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -33,6 +37,7 @@ class HubNavigationRestorationTest {
     private val activeHubUrl = mutableStateOf<String?>(HUB_A)
     private lateinit var navController: NavHostController
     private var firstComposedDestination: String? = null
+    private val composedTargets = mutableListOf<Pair<String, ChatOpenTarget>>()
 
     @Test fun sameHubRecreationKeepsTheExactOpenChat() = withNavigation { scenario ->
         openChat()
@@ -41,6 +46,107 @@ class HubNavigationRestorationTest {
 
         assertEquals("NavHost must have restored the chat before the Hub guard runs", Routes.CHAT, firstComposedDestination)
         assertDestination(Routes.CHAT, SESSION)
+    }
+
+    @Test fun chatSearchRouteRoundTripsUnicodeAndReservedCharacters() = withNavigation {
+        val target = ChatOpenTarget("m/#&?+", "中 文 + 100%?x=a&y=b/#", "req/&+")
+        compose.runOnIdle {
+            navController.navigate(Routes.chat(SESSION, target))
+            val unbound = checkNotNull(navController.currentBackStackEntry)
+            assertEquals(target, unbound.chatOpenTarget())
+            assertFalse(unbound.isChatFromHub(HUB_A))
+            assertFalse(unbound.isChatFromHub(HUB_B))
+        }
+    }
+
+    @Test fun chatRouteIgnoresIncompleteSearchButKeepsIndependentPendingRequest() = withNavigation {
+        assertEquals(Routes.chat(SESSION), Routes.chat(SESSION, ChatOpenTarget(messageId = "m", messageQuery = " ")))
+        compose.runOnIdle {
+            navController.navigate("chat/$SESSION?messageId=unpaired&pendingRequestId=req")
+            assertEquals(ChatOpenTarget(pendingRequestId = "req"), navController.currentBackStackEntry?.chatOpenTarget())
+            navController.navigate(Routes.chat(SESSION, ChatOpenTarget("message", "null")))
+            assertEquals(ChatOpenTarget("message", "null"), navController.currentBackStackEntry?.chatOpenTarget())
+        }
+    }
+
+    @Test fun consumedTargetReplacesOnlyTheActiveChatEntryAndSurvivesRestoration() = withNavigation { scenario ->
+        val target = ChatOpenTarget(messageId = "message", messageQuery = "find me")
+        compose.runOnIdle {
+            navController.navigateHubChat(HUB_A, SESSION, target)
+            val initial = checkNotNull(navController.currentBackStackEntry)
+            val initialStore = initial.viewModelStore
+            navController.navigate(Routes.files(SESSION))
+            navController.replaceConsumedChatTarget(initial, SESSION)
+            assertEquals(Routes.FILES, navController.currentDestination?.route)
+            navController.popBackStack()
+            navController.replaceConsumedChatTarget(initial, SESSION)
+            val clean = checkNotNull(navController.currentBackStackEntry)
+            assertEquals(initial.id, clean.id)
+            assertSame(initialStore, clean.viewModelStore)
+            assertNull(clean.chatOpenTarget())
+            assertTrue(clean.isChatFromHub(HUB_A))
+            assertFalse(clean.isChatFromHub(HUB_B))
+            assertEquals(Routes.HOME, navController.previousBackStackEntry?.destination?.route)
+        }
+        scenario.recreate()
+        scenario.mountNavigation()
+        compose.runOnIdle {
+            assertEquals(Routes.CHAT, navController.currentDestination?.route)
+            assertNull(navController.currentBackStackEntry?.chatOpenTarget())
+            navController.popBackStack()
+            assertEquals(Routes.HOME, navController.currentDestination?.route)
+        }
+    }
+
+    @Test fun outgoingTargetCannotUseTheNewHubWithTheSameSessionAndMessageIds() = withNavigation {
+        val first = ChatOpenTarget("same-message", "from A")
+        val second = ChatOpenTarget("same-message", "from B")
+        compose.runOnIdle { navController.navigateHubChat(HUB_A, SESSION, first) }
+        compose.runOnIdle {
+            val exiting = checkNotNull(navController.currentBackStackEntry)
+            assertTrue(exiting.isChatFromHub(HUB_A))
+            activeHubUrl.value = HUB_B
+            // Guard during the transition, before HandleActiveHubNavigation has popped the old entry.
+            assertFalse(exiting.isChatFromHub(HUB_B))
+        }
+        assertDestination(Routes.HOME)
+        compose.runOnIdle { navController.navigateHubChat(HUB_B, SESSION, second) }
+        compose.runOnIdle { assertEquals(setOf(HUB_A to first, HUB_B to second), composedTargets.toSet()) }
+    }
+
+    @Test fun restoringATargetOnlyAcceptsItsBoundHub() = withNavigation { scenario ->
+        val target = ChatOpenTarget("message", "A only")
+        compose.runOnIdle { navController.navigateHubChat(HUB_A, SESSION, target) }
+        scenario.recreate()
+        scenario.mountNavigation(hubUrl = HUB_A)
+        compose.runOnIdle {
+            val restored = checkNotNull(navController.currentBackStackEntry)
+            assertEquals(target, restored.chatOpenTarget())
+            assertTrue(restored.isChatFromHub(HUB_A))
+            assertFalse(restored.isChatFromHub(HUB_B))
+            composedTargets.clear()
+        }
+        scenario.recreate()
+        scenario.mountNavigation(hubUrl = HUB_B)
+        assertDestination(Routes.HOME)
+        compose.runOnIdle { assertTrue(composedTargets.none { (hub, seen) -> hub == HUB_B && seen == target }) }
+    }
+
+    @Test fun newTargetDoesNotReuseTheSameChatEntryWhenTheWideSidebarHasNoHomeToPopTo() = withNavigation {
+        val target = ChatOpenTarget("new-target", "find")
+        compose.runOnIdle {
+            navController.navigate(Routes.PAIRING) { popUpTo(0) { inclusive = true } }
+            navController.navigateHubChat(HUB_A, SESSION) { launchSingleTop = true }
+            val ordinary = checkNotNull(navController.currentBackStackEntry)
+            navController.navigateHubChat(HUB_A, SESSION, target) {
+                popUpTo(Routes.HOME)
+                launchSingleTop = true
+            }
+            val focused = checkNotNull(navController.currentBackStackEntry)
+            assertTrue(focused.id != ordinary.id)
+            assertEquals(target, focused.chatOpenTarget())
+            assertTrue(focused.isChatFromHub(HUB_A))
+        }
     }
 
     @Test fun switchingHubPopsTheOldChatAndItsFiles() = withNavigation {
@@ -127,6 +233,23 @@ class HubNavigationRestorationTest {
         compose.runOnIdle { assertNull(navController.previousBackStackEntry) }
     }
 
+    @Test fun terminalRouteMatchesPatternAndPopsCleanlyOnHubSwitch() = withNavigation {
+        // P6z: the terminal carries the session rail's fold too
+        // (`sidebar={sidebar}`), so it renders with the rail as the chat has it.
+        assertEquals("chat/{sessionId}/terminal?sidebar={sidebar}", Routes.TERMINAL)
+        assertEquals("chat/$SESSION/terminal", Routes.terminal(SESSION))
+        org.junit.Assert.assertTrue(Routes.TERMINAL in hubScopedSessionRoutes)
+
+        openChat()
+        compose.runOnIdle { navController.navigate(Routes.terminal(SESSION)) }
+        assertDestination(Routes.TERMINAL, SESSION)
+
+        compose.runOnIdle { activeHubUrl.value = HUB_B }
+
+        assertDestination(Routes.HOME)
+        compose.runOnIdle { assertNull(navController.previousBackStackEntry) }
+    }
+
     private fun withNavigation(block: (ActivityScenario<ComponentActivity>) -> Unit) {
         ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
             scenario.mountNavigation()
@@ -145,7 +268,14 @@ class HubNavigationRestorationTest {
                 HandleActiveHubNavigation(nav, hub)
                 NavHost(nav, startDestination = start) {
                     composable(Routes.HOME) { BasicText("Sessions") }
-                    composable(Routes.CHAT) { BasicText("Chat") }
+                    composable(Routes.CHAT, arguments = chatNavArguments) { entry ->
+                        val currentHub = activeHubUrl.value ?: return@composable
+                        if (!entry.isChatFromHub(currentHub)) return@composable
+                        val target = entry.chatOpenTarget()
+                        if (target != null) SideEffect { composedTargets += currentHub to target }
+                        BasicText("Chat")
+                    }
+                    composable(Routes.TERMINAL) { BasicText("Terminal") }
                     composable(Routes.FILES) { BasicText("Files") }
                     composable(Routes.SHARE) { BasicText("Share") }
                     navigation(startDestination = Routes.PAIRING_LANDING, route = Routes.PAIRING) {

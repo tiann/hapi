@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6r (русский): четыре действия, добавленные в редактор панели ввода
+  (модель / быстрый режим / усилие / микрофон голоса), список моделей с
+  отметками внутри разговора, окно ожидания кнопки повтора массового
+  перезапуска и «Время открытия» в списке сессий. Тексты — из русской таблицы
+  web (`web/src/lib/locales/ru.ts`).
+-->
+<resources>
+    <string name="settings_chat_toolbar_item_model">Модель</string>
+    <string name="settings_chat_toolbar_item_fast">Быстрый режим</string>
+    <string name="settings_chat_toolbar_item_effort">Усилие</string>
+    <string name="settings_chat_toolbar_item_voice_mic">Микрофон голоса</string>
+
+    <string name="chat_composer_voice_mute">Выключить звук</string>
+    <string name="chat_composer_voice_unmute">Включить звук</string>
+
+    <string name="chat_catalog_title">Другие модели</string>
+    <string name="chat_catalog_description">Отметьте модели, которые должны быть в списке, затем выберите модель из списка.</string>
+    <string name="chat_catalog_loading">Чтение машин…</string>
+    <string name="chat_catalog_empty">Моделей пока нет.</string>
+    <string name="chat_catalog_save_failed">Не удалось сохранить изменение</string>
+    <string name="chat_catalog_search">Поиск или введите имя модели…</string>
+    <string name="chat_catalog_shown_count">Отмечено %1$d из %2$d</string>
+    <string name="chat_catalog_no_match">Подходящих моделей нет.</string>
+    <string name="chat_catalog_read_only">Менять этот список может только владелец hub.</string>
+
+    <string name="sessions_action_open_trace">Время открытия</string>
+
+    <string name="restart_all_retry_in">Ещё раз через %1$d мин</string>
+    <string name="restart_all_retry_window">hub перезапускает одну сессию не чаще раза в 30 с, и сессии этого запуска ещё внутри этого окна. Дождитесь его конца — это не ошибка.</string>
+</resources>

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6p output batch: reading the terminal's output (a grid of rows where the web
+  has a selectable xterm canvas, so the copies it offers are the reader's own:
+  the rows on screen, or the whole buffer), and two settings sentences that say
+  what the choice does — the session list's status-mode hints (web
+  `settings.display.sessionListStatus.detailedDescription`,
+  `display.tsx:199`) and the three reasoning-effort shortcuts (web
+  `settings.shortcuts.description.effort`, `.effortDecrease`,
+  `.effortIncrease`, `shortcuts.tsx:56-58`). Sentences the web client writes
+  carry its key in a comment; a file of its own so the four tables stay in step
+  here without touching strings.xml.
+-->
+<resources>
+    <!-- the terminal's copy row: what the reader can see, and everything the buffer holds -->
+    <string name="terminal_copy_visible">Copy visible</string>
+    <string name="terminal_copy_buffer">Copy buffer</string>
+    <!-- settings.display.sessionListStatus.detailedDescription -->
+    <string name="settings_display_status_mode_description">Choose which status hints appear in the session list. Basic shows runtime state; Extended also shows permission, input, background-task, new-activity, scheduled-message (clock icon) and repeat or queue task (repeat icon) hints.</string>
+    <!-- settings.shortcuts.description.effort -->
+    <string name="settings_shortcuts_description_effort">Cycle through the reasoning effort options in the composer.</string>
+    <!-- settings.shortcuts.description.effortDecrease -->
+    <string name="settings_shortcuts_description_effort_decrease">Decrease the current reasoning effort in the composer.</string>
+    <!-- settings.shortcuts.description.effortIncrease -->
+    <string name="settings_shortcuts_description_effort_increase">Increase the current reasoning effort in the composer.</string>
+</resources>

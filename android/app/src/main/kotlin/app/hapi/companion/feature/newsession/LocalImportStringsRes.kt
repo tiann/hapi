@@ -1,0 +1,166 @@
+package app.hapi.companion.feature.newsession
+
+import android.content.Context
+import app.hapi.companion.R
+import app.hapi.protocol.wire.LocalImportFlavor
+
+/**
+ * The words of one flavor's history import from the resources (web `claudeImport.*`, `cursorImport.*`,
+ * `opencodeSync.*`, `dshSync.*` — cut from the web's own locale files). The web has no Russian for the OpenCode
+ * ones; there they fall back to English, as they do here.
+ */
+internal fun localImportStrings(context: Context, flavor: LocalImportFlavor): LocalImportStrings = when (flavor) {
+        LocalImportFlavor.Claude -> LocalImportStrings(
+            inlineTitle = context.getString(R.string.claude_import_inline_title),
+            inlineDescription = context.getString(R.string.claude_import_inline_description),
+            inlineClear = context.getString(R.string.claude_import_inline_clear),
+            inlineChoose = context.getString(R.string.claude_import_inline_choose),
+            dialogTitle = context.getString(R.string.claude_import_dialog_title),
+            dialogDescription = context.getString(R.string.claude_import_dialog_description),
+            concurrentWarning = context.getString(R.string.claude_import_dialog_concurrent_warning),
+            loading = context.getString(R.string.claude_import_loading),
+            empty = context.getString(R.string.claude_import_empty),
+            selectedCount = context.getString(R.string.claude_import_selected_count),
+            clearAll = context.getString(R.string.claude_import_clear_all),
+            selectAll = context.getString(R.string.claude_import_select_all),
+            allDirectories = context.getString(R.string.claude_import_all_directories),
+            search = context.getString(R.string.claude_import_search),
+            imported = context.getString(R.string.claude_import_imported),
+            importing = context.getString(R.string.claude_import_importing),
+            confirm = context.getString(R.string.claude_import_confirm),
+            successTitle = context.getString(R.string.claude_import_success_title),
+            successBody = context.getString(R.string.claude_import_success_body),
+            failedTitle = context.getString(R.string.claude_import_failed_title),
+            failedBody = context.getString(R.string.claude_import_failed_body),
+            failedPartial = context.getString(R.string.claude_import_failed_partial),
+            errorDiverged = context.getString(R.string.claude_import_error_diverged),
+            errorAlreadyImported = context.getString(R.string.claude_import_error_already_imported),
+            errorActive = context.getString(R.string.claude_import_error_active),
+        )
+        LocalImportFlavor.Cursor -> LocalImportStrings(
+            inlineTitle = context.getString(R.string.cursor_import_inline_title),
+            inlineDescription = context.getString(R.string.cursor_import_inline_description),
+            inlineClear = context.getString(R.string.cursor_import_inline_clear),
+            inlineChoose = context.getString(R.string.cursor_import_inline_choose),
+            dialogTitle = context.getString(R.string.cursor_import_dialog_title),
+            dialogDescription = context.getString(R.string.cursor_import_dialog_description),
+            concurrentWarning = context.getString(R.string.cursor_import_dialog_concurrent_warning),
+            loading = context.getString(R.string.cursor_import_loading),
+            empty = context.getString(R.string.cursor_import_empty),
+            selectedCount = context.getString(R.string.cursor_import_selected_count),
+            clearAll = context.getString(R.string.cursor_import_clear_all),
+            selectAll = context.getString(R.string.cursor_import_select_all),
+            allDirectories = context.getString(R.string.cursor_import_all_directories),
+            search = context.getString(R.string.cursor_import_search),
+            imported = context.getString(R.string.cursor_import_imported),
+            importing = context.getString(R.string.cursor_import_importing),
+            confirm = context.getString(R.string.cursor_import_confirm),
+            successTitle = context.getString(R.string.cursor_import_success_title),
+            successBody = context.getString(R.string.cursor_import_success_body),
+            failedTitle = context.getString(R.string.cursor_import_failed_title),
+            failedBody = context.getString(R.string.cursor_import_failed_body),
+            failedPartial = context.getString(R.string.cursor_import_failed_partial),
+            // Cursor's table has sentences of its own for its codes only (no `diverged` / `alreadyImported` / `active`).
+            errorsByCode = mapOf(
+                "agent_binary_not_found" to context.getString(R.string.cursor_import_error_agent_binary_not_found),
+                "already_imported" to context.getString(R.string.cursor_import_error_already_imported),
+                "ambiguous_legacy_store" to context.getString(R.string.cursor_import_error_ambiguous_legacy_store),
+                "corrupted_store" to context.getString(R.string.cursor_import_error_corrupted_store),
+                "missing_on_disk_store" to context.getString(R.string.cursor_import_error_missing_on_disk_store),
+                "target_already_exists" to context.getString(R.string.cursor_import_error_target_already_exists),
+                "verify_load_failed" to context.getString(R.string.cursor_import_error_verify_load_failed),
+                "verify_timeout" to context.getString(R.string.cursor_import_error_verify_timeout)
+            ),
+        )
+        LocalImportFlavor.Opencode -> LocalImportStrings(
+            inlineTitle = context.getString(R.string.opencode_import_inline_title),
+            inlineDescription = context.getString(R.string.opencode_import_inline_description),
+            inlineClear = context.getString(R.string.opencode_import_inline_clear),
+            inlineChoose = context.getString(R.string.opencode_import_inline_choose),
+            dialogTitle = context.getString(R.string.opencode_import_dialog_title),
+            dialogDescription = context.getString(R.string.opencode_import_dialog_description),
+            concurrentWarning = context.getString(R.string.opencode_import_dialog_concurrent_warning),
+            loading = context.getString(R.string.opencode_import_loading),
+            empty = context.getString(R.string.opencode_import_empty),
+            selectedCount = context.getString(R.string.opencode_import_selected_count),
+            clearAll = context.getString(R.string.opencode_import_clear_all),
+            selectAll = context.getString(R.string.opencode_import_select_all),
+            allDirectories = context.getString(R.string.opencode_import_all_directories),
+            search = context.getString(R.string.opencode_import_search),
+            imported = context.getString(R.string.opencode_import_imported),
+            importing = context.getString(R.string.opencode_import_importing),
+            confirm = context.getString(R.string.opencode_import_confirm),
+            successTitle = context.getString(R.string.opencode_import_success_title),
+            successBody = context.getString(R.string.opencode_import_success_body),
+            failedTitle = context.getString(R.string.opencode_import_failed_title),
+            failedBody = context.getString(R.string.opencode_import_failed_body),
+            failedPartial = context.getString(R.string.opencode_import_failed_partial),
+            errorDiverged = context.getString(R.string.opencode_import_error_diverged),
+            errorAlreadyImported = context.getString(R.string.opencode_import_error_already_imported),
+            errorActive = context.getString(R.string.opencode_import_error_active),
+        )
+        LocalImportFlavor.Dsh -> LocalImportStrings(
+            inlineTitle = context.getString(R.string.dsh_import_inline_title),
+            inlineDescription = context.getString(R.string.dsh_import_inline_description),
+            inlineClear = context.getString(R.string.dsh_import_inline_clear),
+            inlineChoose = context.getString(R.string.dsh_import_inline_choose),
+            dialogTitle = context.getString(R.string.dsh_import_dialog_title),
+            dialogDescription = context.getString(R.string.dsh_import_dialog_description),
+            loading = context.getString(R.string.dsh_import_loading),
+            empty = context.getString(R.string.dsh_import_empty),
+            selectedCount = context.getString(R.string.dsh_import_selected_count),
+            clearAll = context.getString(R.string.dsh_import_clear_all),
+            selectAll = context.getString(R.string.dsh_import_select_all),
+            allDirectories = context.getString(R.string.dsh_import_all_directories),
+            search = context.getString(R.string.dsh_import_search),
+            imported = context.getString(R.string.dsh_import_imported),
+            importing = context.getString(R.string.dsh_import_importing),
+            confirm = context.getString(R.string.dsh_import_confirm),
+            successTitle = context.getString(R.string.dsh_import_success_title),
+            successBody = context.getString(R.string.dsh_import_success_body),
+            failedTitle = context.getString(R.string.dsh_import_failed_title),
+            failedBody = context.getString(R.string.dsh_import_failed_body),
+            failedPartial = context.getString(R.string.dsh_import_failed_partial),
+            errorDiverged = context.getString(R.string.dsh_import_error_diverged),
+            errorAlreadyImported = context.getString(R.string.dsh_import_error_already_imported),
+            errorActive = context.getString(R.string.dsh_import_error_active),
+            errorTooLarge = context.getString(R.string.dsh_import_error_too_large),
+            errorUnreadable = context.getString(R.string.dsh_import_error_unreadable),
+        )
+}
+
+/**
+ * Pi's words (`piImport.*`): the web's Pi dialog is the shared one in Pi's words — with the two labels only Pi's
+ * table has (`needsAttention`, `messages`). Pi's own controller keeps its sentences elsewhere; only what the shared
+ * dialog reads is here.
+ */
+internal fun Context.piImportStrings(): LocalImportStrings = LocalImportStrings(
+    inlineTitle = getString(R.string.pi_import_inline_title),
+    inlineDescription = getString(R.string.pi_import_inline_description),
+    inlineClear = getString(R.string.pi_import_inline_clear),
+    inlineChoose = getString(R.string.pi_import_inline_choose),
+    dialogTitle = getString(R.string.pi_import_dialog_title),
+    dialogDescription = getString(R.string.pi_import_dialog_description),
+    concurrentWarning = getString(R.string.pi_import_dialog_concurrent_warning),
+    loading = getString(R.string.pi_import_loading),
+    empty = getString(R.string.pi_import_empty),
+    // The web has one sentence for any count; Pi's resources keep a second form for one, which says the same.
+    selectedCount = getString(R.string.pi_import_selected_count_many),
+    selectedCountOne = getString(R.string.pi_import_selected_count_one),
+    clearAll = getString(R.string.pi_import_clear_all),
+    selectAll = getString(R.string.pi_import_select_all),
+    allDirectories = getString(R.string.pi_import_all_directories),
+    search = getString(R.string.pi_import_search),
+    imported = getString(R.string.pi_import_imported),
+    importing = getString(R.string.pi_import_importing),
+    confirm = getString(R.string.pi_import_confirm),
+    successTitle = getString(R.string.pi_import_success_title),
+    successBody = getString(R.string.pi_import_success_body_many),
+    failedTitle = getString(R.string.pi_import_failed_title),
+    failedBody = getString(R.string.pi_import_failed_body),
+    failedPartial = getString(R.string.pi_import_failed_partial),
+    errorDiverged = getString(R.string.pi_import_error_diverged),
+    errorActive = getString(R.string.pi_import_error_active),
+    needsAttention = getString(R.string.pi_import_needs_attention),
+    messages = getString(R.string.pi_import_messages),
+)

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P6p output batch: копирование вывода терминала (видимые строки и весь буфер), а также описания режима статуса в списке сессий и трёх горячих клавиш глубины рассуждения. -->
+<resources>
+    <string name="terminal_copy_visible">Копировать видимое</string>
+    <string name="terminal_copy_buffer">Копировать буфер</string>
+    <string name="settings_display_status_mode_description">Выберите, какие подсказки статуса показывать в списке сессий. Базовые показывают состояние выполнения; расширенные также показывают подсказки о разрешениях, вводе, фоновых задачах, новой активности, отложенных сообщениях (иконка часов) и задачах повтора или очереди (иконка повтора).</string>
+    <string name="settings_shortcuts_description_effort">Перебирает доступные уровни рассуждения в поле ввода чата.</string>
+    <string name="settings_shortcuts_description_effort_decrease">Понижает текущий уровень рассуждения в поле ввода чата.</string>
+    <string name="settings_shortcuts_description_effort_increase">Повышает текущий уровень рассуждения в поле ввода чата.</string>
+</resources>

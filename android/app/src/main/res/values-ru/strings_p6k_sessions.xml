@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6k session-list batch: the row's reopen wait (web `SessionList.tsx`
+  `restoring` / `session.restoring`) and the Cursor automatic-retry setting's
+  own sentences (web `routes/settings/chat.tsx`: the section's title, the
+  switch's description and the dedicated sentence a failed write says instead
+  of the hub's raw error).
+-->
+<resources>
+    <!-- web `session.restoring` -->
+    <string name="sessions_reopen_restoring">Восстановление сессии…</string>
+    <!-- web `settings.chat.modelErrors` -->
+    <string name="settings_section_model_errors">Ошибки модели</string>
+    <!-- web `settings.chat.autoBridgeTransientModelErrors.description` -->
+    <string name="settings_cursor_retry_desc">Если включено, после устранимой ошибки модели сессии Cursor в пространстве имён по умолчанию один раз повторно отправляют последнее сообщение. Это настройка владельца хаба, по умолчанию она выключена. В других пространствах имён она всегда выключена.</string>
+    <!-- web `settings.chat.autoBridgeTransientModelErrors.syncFailed` -->
+    <string name="settings_cursor_retry_sync_failed">Не удалось обновить все активные сессии Cursor. Настройка не изменилась.</string>
+</resources>

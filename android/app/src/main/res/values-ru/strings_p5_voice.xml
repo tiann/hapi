@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P5 voice parity batch: the Voice & personality page's persona and sounds
+  controls (identity and character layers, the speaking style presets with
+  their hints, the Gemini affective-dialog switch, the Qwen and
+  select-a-backend notes). Every sentence is the web's own
+  (web/src/lib/locales/<locale>.ts) under the web's key in the comment. A
+  file of its own so the four tables stay in step here without touching
+  strings.xml (RussianLocaleResourcesTest compares that one).
+-->
+<resources>
+    <!-- settings.voice.advanced.hint -->
+    <string name="settings_voice_advanced_hint">Идентичность, характер, фикстуры, ползунки. Значения по умолчанию подходят — открывайте только если хотите перенастроить.</string>
+    <!-- settings.voice.advanced.customizedBadge -->
+    <string name="settings_voice_customized_badge">изменено</string>
+    <!-- settings.voice.identity.hint -->
+    <string name="settings_voice_identity_layer_hint">Кто такой голосовой ассистент. HAPI — это приложение; здесь можно переименовать или ребрендировать персону (например, «надзиратель»). Ограничения провайдера всегда применяются отдельно.</string>
+    <!-- settings.voice.identity.reset -->
+    <string name="settings_voice_identity_reset">Сбросить идентичность</string>
+    <!-- settings.voice.identity.default -->
+    <string name="settings_voice_identity_default">Встроенная идентичность по умолчанию</string>
+    <!-- settings.voice.identity.customized -->
+    <string name="settings_voice_identity_customized">Своя идентичность</string>
+    <!-- settings.voice.character.promptHint -->
+    <string name="settings_voice_character_layer_hint">Тон и стиль. Текст предустановленной подачи объединяется сюда, когда характер пуст. Компонуется с правилами платформы во время выполнения на всех голосовых бэкендах.</string>
+    <!-- settings.voice.character.reset -->
+    <string name="settings_voice_character_reset">Сбросить характер</string>
+    <!-- settings.voice.character.appendPreset -->
+    <string name="settings_voice_character_append_preset">Добавить предустановленный текст подачи</string>
+    <!-- settings.voice.layers.resetAll -->
+    <string name="settings_voice_layers_reset_all">Сбросить идентичность и характер</string>
+    <!-- settings.voice.layers.composedNote -->
+    <string name="settings_voice_layers_composed_note">Промпт во время выполнения = правила платформы + ваша идентичность + характер (все бэкенды).</string>
+    <!-- settings.voice.character.presetSlidersHint -->
+    <string name="settings_voice_preset_sliders_hint">Предустановки настраивают ползунки TTS ElevenLabs и необязательную формулировку подачи (слой характера).</string>
+    <!-- settings.voice.character.preset.balancedHint -->
+    <string name="settings_voice_preset_balanced_hint">Тёплая и сосредоточенная — подходит для повседневных задач.</string>
+    <!-- settings.voice.character.preset.warmHint -->
+    <string name="settings_voice_preset_warm_hint">Более живая подача; аудио-теги ElevenLabs, когда доступны.</string>
+    <!-- settings.voice.character.preset.calmHint -->
+    <string name="settings_voice_preset_calm_hint">Медленный, размеренный тон для долгих или поздних сессий.</string>
+    <!-- settings.voice.character.preset.directHint -->
+    <string name="settings_voice_preset_direct_hint">Кратко и эффективно — минимум лишнего.</string>
+    <!-- settings.voice.character.preset.customHint -->
+    <string name="settings_voice_preset_custom_hint">Вы управляете ползунками и системным промптом выше.</string>
+    <!-- settings.voice.tuning.gemini -->
+    <string name="settings_voice_tuning_gemini">Gemini Live</string>
+    <!-- settings.voice.tuning.affectiveDialog -->
+    <string name="settings_voice_tuning_affective_dialog">Аффективный диалог</string>
+    <!-- settings.voice.tuning.affectiveDialogHint -->
+    <string name="settings_voice_tuning_affective_dialog_hint">Подстраивать подачу под ваш тон (Gemini v1alpha).</string>
+    <!-- settings.voice.tuning.qwenHint -->
+    <string name="settings_voice_tuning_qwen_hint">У Qwen здесь нет ползунков TTS — отредактируйте голосовой системный промпт выше; эмоции подстраиваются под вашу речь.</string>
+    <!-- settings.voice.tuning.selectBackend -->
+    <string name="settings_voice_tuning_select_backend">Ползунки для каждого бэкенда появляются при выборе голосового бэкенда.</string>
+</resources>

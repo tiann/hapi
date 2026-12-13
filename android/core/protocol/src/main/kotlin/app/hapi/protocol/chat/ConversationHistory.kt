@@ -85,3 +85,71 @@ fun findLatestCompletedBoundaryKey(
     }
     return candidate
 }
+
+/**
+ * Port of web `resolveAssistantForkPoints` (`web/src/lib/assistant-fork-points.ts`):
+ * native historical forks exclude the selected user prompt, so the next
+ * recorded user prompt anchors a fork after an assistant turn. Maps the
+ * assistant run's first block key to that user's `localId`; the mapping never
+ * bridges across unrepresented events or system/user-role CLI boundaries, and
+ * an assistant run whose following user row is not loaded (or carries no
+ * point) gets no guessed anchor.
+ */
+fun resolveAssistantForkAnchors(
+    blocks: List<VisibleChatBlock>,
+    points: Map<String, Boolean>?,
+): Map<String, String> {
+    val anchors = mutableMapOf<String, String>()
+    var assistantKey: String? = null
+    for (block in blocks) {
+        when {
+            block is UserTextBlock -> {
+                val localId = block.localId
+                if (assistantKey != null && !localId.isNullOrEmpty() && points?.get(localId) == true) {
+                    anchors[assistantKey!!] = localId
+                }
+                assistantKey = null
+            }
+            visibleBlockRole(block) == "assistant" -> {
+                if (assistantKey == null) assistantKey = block.threadKey
+            }
+            else -> assistantKey = null
+        }
+    }
+    return anchors
+}
+
+/**
+ * Port of web `deriveDshHistoryPoints` (`web/src/lib/dshFork.ts`): DSH fork
+ * anchors are invoked user `localId`s with at least one completed round
+ * (invoked user + assistant text) before them, because the cut is exclusive —
+ * before the selected user — so a fork always ends on the previous complete
+ * round and the first turn is never an anchor. Mirrors the hub-side proof's
+ * own rule closely enough to avoid offering entries the hub would refuse.
+ */
+fun deriveDshHistoryPoints(blocks: List<VisibleChatBlock>): Map<String, Boolean> {
+    val points = mutableMapOf<String, Boolean>()
+    var completedRounds = 0
+    var roundStarted = false
+    var roundHasAssistantText = false
+    for (block in blocks) {
+        when (block) {
+            is UserTextBlock -> {
+                if (roundStarted && roundHasAssistantText) completedRounds += 1
+                roundStarted = block.invokedAt != null && !block.localId.isNullOrEmpty()
+                roundHasAssistantText = false
+                val localId = block.localId
+                if (roundStarted && localId != null && completedRounds >= 1) {
+                    points[localId] = true
+                }
+            }
+            is AgentTextBlock -> if (block.text.isNotBlank()) {
+                // A complete DSH turn always ends with assistant text (the
+                // hub-side turn proof requires it).
+                roundHasAssistantText = true
+            }
+            else -> Unit
+        }
+    }
+    return points
+}

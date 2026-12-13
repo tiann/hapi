@@ -198,6 +198,39 @@ class ScheduleSendTest {
     }
 
     @Test
+    fun `digits typed one key at a time land in their places`() {
+        // A number pad sends one digit at a time, each at the caret the last one left. With the caret kept where it
+        // was counted in characters it sat before a separator put in since, and every digit after it landed before
+        // the one before it: "20261207" came out "2026-10-72", "1430" came out "14:03" (on a device, 2026-12-06).
+        assertEquals("2026-12-07", typed("", 0, "20261207", ScheduleSend::maskDateInput))
+        assertEquals("2026-11-05", typed("", 0, "20261105", ScheduleSend::maskDateInput))
+        assertEquals("14:30", typed("", 0, "1430", ScheduleSend::maskTimeInput))
+        assertEquals("09:05", typed("", 0, "0905", ScheduleSend::maskTimeInput))
+    }
+
+    @Test
+    fun `the caret in a shaped field sits after a digit, never on a separator`() {
+        assertEquals(0, ScheduleSend.caretAfterDigits("2026-12-07", 0))
+        assertEquals(4, ScheduleSend.caretAfterDigits("2026", 4))
+        assertEquals(5, ScheduleSend.caretAfterDigits("2026-12-07", 4))
+        assertEquals(8, ScheduleSend.caretAfterDigits("2026-12-07", 6))
+        assertEquals(10, ScheduleSend.caretAfterDigits("2026-12-07", 8))
+        assertEquals(3, ScheduleSend.caretAfterDigits("14:30", 2))
+        // More digits before the caret than the shape keeps: the end.
+        assertEquals(10, ScheduleSend.caretAfterDigits("2026-12-07", 9))
+    }
+
+    @Test
+    fun `deleting and typing in the middle keep the other digits where they were`() {
+        // Two keys of backspace at the end of a date, then 15: the day is 15.
+        assertEquals("2026-12-15", typed("2026-12-07", 10, "\b\b15", ScheduleSend::maskDateInput))
+        // A digit put in between the two digits of a month: the month's second digit is now the first of the day.
+        assertEquals("2026-19-2", typed("2026-12", 6, "9", ScheduleSend::maskDateInput))
+        // Everything taken out, one key at a time.
+        assertEquals("", typed("14:30", 5, "\b\b\b\b\b", ScheduleSend::maskTimeInput))
+    }
+
+    @Test
     fun `mask output feeds the parser unchanged`() {
         // The mask's output IS the parser's input format: a fully-typed
         // digit sequence parses exactly like hand-formatted text.
@@ -256,6 +289,10 @@ class ScheduleSendTest {
             "Dec 31, 11:30 PM",
             ScheduleSend.formatScheduledTime(fire, ZoneOffset.UTC, Locale.US, now = { now }),
         )
+        assertEquals(
+            "Jan 1, 2027, 8:30 AM",
+            ScheduleSend.formatScheduledTime(fire, ZoneId.of("Asia/Tokyo"), Locale.US, now = { now }),
+        )
     }
 
     @Test
@@ -281,5 +318,25 @@ class ScheduleSendTest {
                 ZoneOffset.UTC, Locale("ru"), now = { now },
             ),
         )
+    }
+
+    /** [keys] typed one at a time into a field that holds [start] with its caret at [caret]; `\b` is backspace. What it holds. */
+    private fun typed(start: String, caret: Int, keys: String, mask: (String) -> String): String {
+        var text = start
+        var at = caret
+        for (key in keys) {
+            if (key == '\b') {
+                if (at == 0) continue
+                text = text.substring(0, at - 1) + text.substring(at)
+                at--
+            } else {
+                text = text.substring(0, at) + key + text.substring(at)
+                at++
+            }
+            val typed = text
+            text = mask(typed)
+            at = ScheduleSend.caretAfterDigits(text, typed.substring(0, at).count { it in '0'..'9' })
+        }
+        return text
     }
 }

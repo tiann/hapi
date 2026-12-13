@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P5 chat / session parity batch: the conversation's own sentences that the
+  web client writes (web/src/lib/locales/<locale>.ts), each under the web's
+  key in its comment. A file of its own so the four tables stay in step here
+  without touching strings.xml (RussianLocaleResourcesTest compares that one).
+-->
+<resources>
+    <!-- runner.skew.banner.restartNeedsNewerBinary -->
+    <string name="runner_skew_restart_needs_newer_binary">仅当该主机已安装更新的 HAPI CLI 时，重启才有意义。不会远程下载或安装软件包。</string>
+    <!-- runner.skew.banner.restartNeedsSupervisor -->
+    <string name="runner_skew_restart_needs_supervisor">仅在受监督运行器上可用（HAPI_RUNNER_SUPERVISED=1 / systemd）。无监督 stop 会让主机离线。</string>
+    <!-- dialog.uri.description -->
+    <string name="chat_link_open_description">此链接使用自定义 URI 协议。请确认您信任此链接后再打开。</string>
+    <!-- dialog.uri.alwaysAllow -->
+    <string name="chat_link_always_allow">始终允许 %1$s:</string>
+    <!-- router.tsx SessionPage: the label of a session the hub has no record of -->
+    <string name="chat_session_not_found_returning">未找到会话。正在返回会话列表…</string>
+    <!-- session.modelError.banner.title -->
+    <string name="model_error_banner_title">模型错误 — %1$s</string>
+    <!-- session.modelError.banner.subtitle.transient -->
+    <string name="model_error_banner_subtitle_transient">暂时性</string>
+    <!-- session.modelError.banner.subtitle.nonTransient -->
+    <string name="model_error_banner_subtitle_non_transient">非暂时性</string>
+    <!-- session.modelError.banner.claimedDone -->
+    <string name="model_error_banner_claimed_done">代理在此错误之前声称任务已完成。工作可能未完成。</string>
+    <!-- session.modelError.banner.midExecution -->
+    <string name="model_error_banner_mid_execution">上一轮代理在执行过程中失败。</string>
+    <!-- session.modelError.banner.recoveredTitle -->
+    <string name="model_error_banner_recovered_title">已恢复 — 已在 %1$s 后继续</string>
+    <!-- session.modelError.banner.recoveredBody -->
+    <string name="model_error_banner_recovered_body">HAPI 已桥接该失败并重新发送你的上一条消息。不再需要此提示时请忽略。</string>
+    <!-- session.modelError.banner.bridgeFailedTitle -->
+    <string name="model_error_banner_bridge_failed_title">桥接失败 — %1$s</string>
+    <!-- session.modelError.banner.bridgeFailedBody -->
+    <string name="model_error_banner_bridge_failed_body">自动或手动桥接重试失败。请检查会话，或忽略此提示。</string>
+    <!-- session.modelError.banner.bridgeRetry -->
+    <string name="model_error_banner_bridge_retry">桥接并重试</string>
+    <!-- session.modelError.banner.bridging -->
+    <string name="model_error_banner_bridging">桥接中…</string>
+    <!-- session.modelError.banner.bridgeFailed -->
+    <string name="model_error_banner_bridge_failed">桥接失败 — 请重试或忽略。</string>
+    <!-- session.modelError.banner.viewRaw -->
+    <string name="model_error_banner_view_raw">查看原始错误</string>
+    <!-- composer.modelPicker.showMore -->
+    <string name="chat_config_show_more_models">显示更多模型…</string>
+    <!-- tool.goal.empty -->
+    <string name="tool_goal_empty">未设置目标</string>
+    <!-- tool.goal.tokens -->
+    <string name="tool_goal_tokens">%1$s token</string>
+    <!-- tool.goal.budget -->
+    <string name="tool_goal_budget">预算：%1$s token</string>
+    <!-- tool.goal.unlimited -->
+    <string name="tool_goal_unlimited">无限制</string>
+    <!-- tool.goal.budgetUsed -->
+    <string name="tool_goal_budget_used">Token 预算用量</string>
+    <!-- tool.goal.thread -->
+    <string name="tool_goal_thread">会话</string>
+    <!-- tool.goal.created -->
+    <string name="tool_goal_created">创建时间</string>
+    <!-- tool.goal.updated -->
+    <string name="tool_goal_updated">更新时间</string>
+    <!-- tool.goal.raw -->
+    <string name="tool_goal_raw">原始 JSON</string>
+    <!-- tool.goal.requested -->
+    <string name="tool_goal_requested">请求的目标</string>
+    <!-- tool.goal.requestedStatus -->
+    <string name="tool_goal_requested_status">请求的状态</string>
+    <!-- session.status.goal.budgetLimited -->
+    <string name="session_status_goal_budget_limited_camel">已受限</string>
+    <!-- session.status.goal.usageLimited -->
+    <string name="session_status_goal_usage_limited_camel">用量受限</string>
+</resources>

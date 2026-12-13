@@ -1,12 +1,14 @@
 package app.hapi.companion.feature.terminal
 
+import app.hapi.companion.feature.files.SessionFollow
 import app.hapi.data.store.SessionDetailStore
 import app.hapi.protocol.wire.Session
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,6 +25,27 @@ sealed interface TerminalStatus {
 
 /** `terminal:exit` payload surfaced in the exited banner. */
 data class TerminalExitInfo(val code: Int?, val signal: String?)
+
+/**
+ * Web `EXIT_NAVIGATION_DELAY_MS`: how long the exited marker and banner stay on
+ * screen before the terminal route hands the user back to the chat.
+ */
+internal const val TERMINAL_EXIT_RETURN_DELAY_MS = 700L
+
+/**
+ * Web `TERMINAL_READY_TIMEOUT_MS` (`useTerminalSocket.ts:5`): how long a
+ * `terminal:create` may go unanswered — the hub accepting the namespace and then
+ * never (or refusing to) open the PTY leaves the screen on "Connecting…"
+ * forever without it.
+ */
+internal const val TERMINAL_READY_TIMEOUT_MS = 15_000L
+
+/**
+ * The sentence the timed-out wait reports (web parity, `useTerminalSocket.ts:167`).
+ * The banner shows the app's translation of this same state — see
+ * `terminal_startup_timeout`.
+ */
+internal const val TERMINAL_STARTUP_TIMEOUT_MESSAGE = "Terminal startup timed out."
 
 /** Session-side gating for the terminal route (web `useSession` + support check). */
 data class TerminalSessionUi(
@@ -41,64 +64,45 @@ data class TerminalUiState(
     val exitInfo: TerminalExitInfo? = null,
     val session: TerminalSessionUi = TerminalSessionUi(),
     val snapshot: TerminalSnapshot,
-    /** Persisted font size (sp) from [TerminalViewModel.TERMINAL_FONT_SIZES]. */
+    /** Persisted font size (sp) from [TerminalFontSizes]. */
     val fontSizeSp: Int,
+    /**
+     * The PTY exited and the web's short look at the marker has passed: the
+     * screen leaves for the chat (web `EXIT_NAVIGATION_DELAY_MS`). Cleared
+     * again by Retry, a reconnect, or a session that went inactive.
+     */
+    val exitReturnDue: Boolean = false,
 )
 
-/** Font-size persistence (SharedPreferences in production; in-memory in tests). */
+/** The Web terminal size ladder, in px there and sp here. */
+internal object TerminalFontSizes {
+    val values = listOf(9, 11, 13, 15, 17)
+    const val DEFAULT = 13
+
+    fun parse(raw: String?): Int? = raw?.trim()?.toDoubleOrNull()?.let { number ->
+        values.firstOrNull { it.toDouble() == number }
+    }
+}
+
+/** Font-size persistence; the view model stays injectable and never blocks on disk. */
 interface TerminalFontPrefs {
-    fun load(): Int?
-    fun save(sizeSp: Int)
+    suspend fun load(): Int?
+    suspend fun save(sizeSp: Int)
+    suspend fun reset() = save(TerminalFontSizes.DEFAULT)
 
     companion object {
         /** No-op persistence: default font size, nothing written back. */
         val NOOP: TerminalFontPrefs = object : TerminalFontPrefs {
-            override fun load(): Int? = null
-            override fun save(sizeSp: Int) = Unit
+            override suspend fun load(): Int? = null
+            override suspend fun save(sizeSp: Int) = Unit
         }
-    }
-}
-
-/**
- * Terminal ids of the terminal screens this process has left, by session —
- * the Android counterpart of the web route's `detachedTerminalIds` (#2199).
- *
- * The hub keeps a detached terminal (its PTY and scrollback) until a 15 minute
- * idle timeout and caps a session at 4 terminals, counting the detached ones;
- * `terminal:create` for a retained id rebinds it instead of registering another.
- * So a screen that is left parks its id here and the next screen for the same
- * session claims it (reattaching the shell that is still running); a mounted
- * screen holds its own id, so a concurrent screen for the session still gets a
- * fresh one — two viewers must never drive one PTY. Once the hub reaped the
- * terminal (process exit, idle timeout) the id is simply registered anew.
- *
- * Thread-safe: the ViewModel is constructed and cleared on the main thread,
- * but a process-wide table must not rely on that.
- */
-class TerminalIdRegistry {
-    private val parked = HashMap<String, String>()
-
-    /** Removes and returns the id parked for [sessionId], or null. */
-    @Synchronized
-    fun claim(sessionId: String): String? = parked.remove(sessionId)
-
-    /** Parks [terminalId] as the session's retained terminal, replacing any previous one. */
-    @Synchronized
-    fun park(sessionId: String, terminalId: String) {
-        parked[sessionId] = terminalId
-    }
-
-    companion object {
-        /** The process-wide table production screens share. */
-        val PROCESS = TerminalIdRegistry()
     }
 }
 
 /**
  * Terminal screen state machine: owns the [TerminalEmulator], one
  * per-viewer [terminalId] (stable across reconnects — the hub replays the
- * buffer for a re-created id; claimed from [terminalIds] when an earlier
- * screen of this session parked one), and the socket lifecycle gate.
+ * buffer for a re-created id), and the socket lifecycle gate.
  *
  * Every public entry point funnels through one channel so ALL emulator and
  * state access happens on a single reader coroutine — gateway callbacks arrive
@@ -113,19 +117,22 @@ class TerminalIdRegistry {
  *   socket client keeps auto-reconnecting underneath (like socket.io-client),
  *   but a fatal auth failure stops after a bounded budget and surfaces the
  *   reason instead of retrying forever.
- * - `terminal:exit` writes the same `[process exited…]` marker into the buffer
- *   but STAYS on the screen (web auto-navigates back after 700 ms).
+ * - `terminal:exit` writes the same `[process exited…]` marker into the buffer,
+ *   shows the exited banner for [EXIT_RETURN_DELAY_MS], then hands the screen
+ *   back to the chat — the web's `EXIT_NAVIGATION_DELAY_MS` timer, kept in the
+ *   view model so a Retry inside that window cancels it.
+ * - A `terminal:create` the hub never answers is the web's
+ *   [TERMINAL_READY_TIMEOUT_MS] deadline: the app waits those 15 s on
+ *   "Connecting…" and then reports the timeout, with Retry already on screen.
  */
 class TerminalViewModel(
     val sessionId: String,
     sessionStore: SessionDetailStore,
     gatewayFactory: (TerminalEventListener) -> TerminalGateway,
     private val fontPrefs: TerminalFontPrefs = TerminalFontPrefs.NOOP,
-    private val terminalIds: TerminalIdRegistry = TerminalIdRegistry.PROCESS,
     private val scope: CoroutineScope,
 ) {
-    /** This screen's terminal id: the session's parked one if an earlier screen left it, else fresh. */
-    internal val terminalId = terminalIds.claim(sessionId) ?: "term-$sessionId-" + randomTerminalSuffix()
+    internal val terminalId = "term-$sessionId-" + randomTerminalSuffix()
 
     private val gateway = gatewayFactory { event -> events.trySend(VmEvent.FromGateway(event)) }
 
@@ -136,7 +143,6 @@ class TerminalViewModel(
 
     private sealed interface VmEvent {
         data class FromGateway(val event: TerminalGatewayEvent) : VmEvent
-        data class DetailUpdated(val detail: Session?) : VmEvent
         data class GridMeasured(val cols: Int, val rows: Int) : VmEvent
         data class WriteRequested(val data: String) : VmEvent
         data object RetryRequested : VmEvent
@@ -148,7 +154,7 @@ class TerminalViewModel(
     private val state = MutableStateFlow(
         TerminalUiState(
             snapshot = emulator.snapshot(),
-            fontSizeSp = sanitizeFontSize(fontPrefs.load()),
+            fontSizeSp = TerminalFontSizes.DEFAULT,
         ),
     )
     val uiState: StateFlow<TerminalUiState> = state.asStateFlow()
@@ -156,38 +162,63 @@ class TerminalViewModel(
     /** True once the first terminal:output lands — gates clear-then-replay resets. */
     private var receivedOutput = false
 
+    private val followState = MutableStateFlow<String?>(null)
+
+    /**
+     * The newer session this terminal belongs to after the hub hands the
+     * conversation over (`metadata.supersededBySessionId`, appearing after the
+     * screen opened — see [SessionFollow]), or null. The navigation layer
+     * replaces the route; the terminal itself never navigates.
+     */
+    val followTarget: StateFlow<String?> = followState.asStateFlow()
+    private val sessionFollow = SessionFollow(sessionId)
+
     /** Web `connectOnceRef`: the first connect attempt has been made for this size. */
     private var connectStarted = false
 
-    /** Set once [close] runs — guards against late buffered events reconnecting. */
-    private val closed = AtomicBoolean(false)
-
     /** Set while WE call disconnect(), so the Disconnected event maps to Idle. */
-    private val closingByUser = AtomicBoolean(false)
+    private var closingByUser = false
+
+    /** Pending web `exitNavTimerRef`: one exit timer per screen. */
+    private var exitReturnJob: Job? = null
+
+    /**
+     * Pending web `readyTimerRef`: armed by every `terminal:create`, cancelled by
+     * `terminal:ready`, by any error or disconnect, and by a retry — so a hub
+     * that takes the socket and then never opens the PTY surfaces an error
+     * instead of a screen that waits forever.
+     */
+    private var readyTimeoutJob: Job? = null
 
     private var lastCols: Int? = null
     private var lastRows: Int? = null
 
-    /** Geometry sent with the last `terminal:create` — the PTY's size until a resize goes out. */
-    private var createdCols: Int? = null
-    private var createdRows: Int? = null
-
     init {
         scope.launch {
+            val savedFontSize = sanitizeFontSize(fontPrefs.load())
+            state.update { it.copy(fontSizeSp = savedFontSize) }
             for (event in events) {
-                if (closed.get()) break
                 try {
                     handle(event)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    // Never kill the VM event loop on malformed terminal payloads.
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // One failed terminal command or preference write must not stop the reader.
                 }
             }
         }
         scope.launch {
             sessionStore.sessionDetail(sessionId).collect { detail ->
-                events.trySend(VmEvent.DetailUpdated(detail))
+                // The conversation was handed to a newer id while this shell is
+                // open: the terminal follows it (only a supersession that
+                // arrived after the screen opened — see [SessionFollow]). A
+                // detail that has not loaded yet is no observation: the shell
+                // reads it from the hub, and one opened on an already-superseded
+                // session must not follow it when that answer lands.
+                if (detail != null) {
+                    sessionFollow.observe(detail.metadata?.supersededBySessionId)?.let { followState.value = it }
+                }
+                onDetail(detail)
             }
         }
         // The chat screen below this route usually cached the detail already;
@@ -228,18 +259,12 @@ class TerminalViewModel(
     }
 
     /**
-     * Leaves the screen for good: stops the socket and parks [terminalId] for
-     * the next screen of this session ([TerminalIdRegistry]) — the hub keeps a
-     * detached terminal, shell and scrollback included, until its idle timeout,
-     * and `terminal:create` for the parked id rebinds it instead of registering
-     * another one (web `detachedTerminalIds`). Synchronous on purpose — the
-     * holder cancels its scope right after this, which would strand a buffered
-     * channel event (and the socket).
+     * Leaves the screen for good: stops the socket (the hub reaps the PTY on
+     * disconnect). Synchronous on purpose — the holder cancels its scope right
+     * after this, which would strand a buffered channel event (and the socket).
      */
     fun close() {
-        if (!closed.compareAndSet(false, true)) return
         disconnectForGood()
-        terminalIds.park(sessionId, terminalId)
     }
 
     // --------------------------------------------------------------- session --
@@ -271,11 +296,9 @@ class TerminalViewModel(
 
     // ---------------------------------------------------------------- events --
 
-    private fun handle(event: VmEvent) {
-        if (closed.get()) return
+    private suspend fun handle(event: VmEvent) {
         when (event) {
             is VmEvent.FromGateway -> handleGateway(event.event)
-            is VmEvent.DetailUpdated -> onDetail(event.detail)
             is VmEvent.GridMeasured -> handleGridMeasured(event.cols, event.rows)
             is VmEvent.WriteRequested ->
                 if (state.value.status == TerminalStatus.Connected) {
@@ -289,7 +312,7 @@ class TerminalViewModel(
     private fun handleGateway(event: TerminalGatewayEvent) {
         when (event) {
             TerminalGatewayEvent.NamespaceConnected -> {
-                if (closingByUser.get() || closed.get()) return
+                if (closingByUser) return
                 // Clear-then-replay: a fresh create makes the hub replay its
                 // buffer; resetting first avoids the duplicated scrollback the
                 // web client shows after reconnects.
@@ -302,21 +325,13 @@ class TerminalViewModel(
                     publishSnapshot()
                 }
                 state.update { it.copy(status = TerminalStatus.Connecting, exitInfo = null) }
-                val cols = lastCols ?: TerminalEmulator.DEFAULT_COLS
-                val rows = lastRows ?: TerminalEmulator.DEFAULT_ROWS
-                createdCols = cols
-                createdRows = rows
-                gateway.createTerminal(terminalId, cols, rows)
+                gateway.createTerminal(terminalId, lastCols ?: TerminalEmulator.DEFAULT_COLS, lastRows ?: TerminalEmulator.DEFAULT_ROWS)
+                scheduleReadyTimeout()
             }
             is TerminalGatewayEvent.Ready -> {
                 if (event.terminalId != terminalId) return
+                cancelReadyTimeout()
                 state.update { it.copy(status = TerminalStatus.Connected, exitInfo = null) }
-                // The grid may have been re-measured between terminal:create and
-                // terminal:ready (keyboard, font step): the PTY was created at the
-                // older size and that resize was gated on Connected — sync it now,
-                // or the remote rows/cols disagree with the grid until the next
-                // size change (the same measurement would be deduplicated).
-                syncCreatedGeometry()
             }
             is TerminalGatewayEvent.Output -> {
                 if (event.terminalId != terminalId) return
@@ -326,6 +341,7 @@ class TerminalViewModel(
             }
             is TerminalGatewayEvent.Exit -> {
                 if (event.terminalId != terminalId) return
+                cancelReadyTimeout()
                 // Same marker text the web route writes into xterm.
                 emulator.write(
                     "\r\n[process exited" +
@@ -336,20 +352,23 @@ class TerminalViewModel(
                 state.update {
                     it.copy(status = TerminalStatus.Error("Terminal exited."), exitInfo = TerminalExitInfo(event.code, event.signal))
                 }
+                // Web `onExit`: the marker is read for a moment, then the route
+                // goes back to the chat. Retry/reconnect cancel the timer.
+                scheduleExitReturn()
             }
             is TerminalGatewayEvent.TerminalError -> {
                 if (event.terminalId != terminalId) return
+                cancelReadyTimeout()
                 state.update { it.copy(status = TerminalStatus.Error(event.message)) }
             }
-            is TerminalGatewayEvent.ConnectError ->
+            is TerminalGatewayEvent.ConnectError -> {
+                cancelReadyTimeout()
                 state.update { it.copy(status = TerminalStatus.Error(event.message)) }
-            is TerminalGatewayEvent.ConnectFailed ->
-                // Automatic retries continue underneath (web `connect_error` → error
-                // state); Retry is the user's explicit re-entry.
-                state.update { it.copy(status = TerminalStatus.Error("Connection failed: ${event.reason}")) }
+            }
             is TerminalGatewayEvent.Disconnected -> {
+                cancelReadyTimeout()
                 // closingByUser disconnects map to idle (web: 'io client disconnect').
-                if (closingByUser.get()) {
+                if (closingByUser) {
                     state.update { it.copy(status = TerminalStatus.Idle) }
                 } else {
                     state.update { it.copy(status = TerminalStatus.Error("Disconnected: ${event.reason}")) }
@@ -369,31 +388,19 @@ class TerminalViewModel(
         val session = state.value.session
         when {
             !connectStarted && session.loaded && session.active && session.supported -> beginConnect()
-            state.value.status == TerminalStatus.Connected -> {
+            state.value.status == TerminalStatus.Connected ->
                 gateway.resize(terminalId, safeCols, safeRows)
-                createdCols = safeCols
-                createdRows = safeRows
-            }
-            // Still connecting: terminal:create is in flight or its Ready is;
-            // the PTY is synced to the latest measurement on Ready.
             else -> Unit
-        }
-    }
-
-    /** Re-sends the measured geometry if it differs from what the PTY was created with. */
-    private fun syncCreatedGeometry() {
-        val cols = lastCols ?: return
-        val rows = lastRows ?: return
-        if (cols != createdCols || rows != createdRows) {
-            gateway.resize(terminalId, cols, rows)
-            createdCols = cols
-            createdRows = rows
         }
     }
 
     private fun handleRetry() {
         val session = state.value.session
         if (!session.loaded || !session.active || !session.supported || lastCols == null) return
+        // Web clears its exit timer whenever the socket is connecting/connected,
+        // and its ready timer on the re-create below.
+        cancelExitReturn()
+        cancelReadyTimeout()
         state.update { it.copy(status = TerminalStatus.Connecting, exitInfo = null) }
         if (gateway.isConnected) {
             // Socket still live (retry after terminal:exit): re-create directly.
@@ -403,17 +410,16 @@ class TerminalViewModel(
                 publishSnapshot()
             }
             gateway.createTerminal(terminalId, lastCols!!, lastRows!!)
-            createdCols = lastCols
-            createdRows = lastRows
+            scheduleReadyTimeout()
         } else {
             connectStarted = true
             gateway.connect()
         }
     }
 
-    private fun handleFontStep(up: Boolean) {
-        val ladder = TERMINAL_FONT_SIZES
-        val index = ladder.indexOf(state.value.fontSizeSp).let { if (it < 0) ladder.indexOf(DEFAULT_FONT_SP) else it }
+    private suspend fun handleFontStep(up: Boolean) {
+        val ladder = TerminalFontSizes.values
+        val index = ladder.indexOf(state.value.fontSizeSp)
         val next = (index + if (up) 1 else -1)
         if (next !in ladder.indices) return
         val size = ladder[next]
@@ -424,17 +430,59 @@ class TerminalViewModel(
     // -------------------------------------------------------------- helpers --
 
     private fun beginConnect() {
-        if (closed.get()) return
         connectStarted = true
+        cancelExitReturn()
+        cancelReadyTimeout()
         state.update { it.copy(status = TerminalStatus.Connecting, exitInfo = null) }
         gateway.connect()
     }
 
     private fun disconnectForGood() {
-        closingByUser.set(true)
+        closingByUser = true
         gateway.disconnect()
-        closingByUser.set(false)
+        closingByUser = false
+        cancelExitReturn()
+        cancelReadyTimeout()
         state.update { it.copy(status = TerminalStatus.Idle) }
+    }
+
+    /**
+     * Web `emitCreate`'s `readyTimerRef`: a `terminal:create` that is never
+     * answered (`terminal:ready` never lands) reports the timeout instead of
+     * waiting forever — the hub can take the namespace and then stall or refuse
+     * to open the PTY.
+     */
+    private fun scheduleReadyTimeout() {
+        cancelReadyTimeout()
+        readyTimeoutJob = scope.launch {
+            delay(TERMINAL_READY_TIMEOUT_MS)
+            // Still waiting for the PTY: Ready, an error, a retry, or leaving the
+            // screen cancelled this job, and a late timer must not overwrite a
+            // terminal that came up in the meantime.
+            if (state.value.status != TerminalStatus.Connecting) return@launch
+            state.update { it.copy(status = TerminalStatus.Error(TERMINAL_STARTUP_TIMEOUT_MESSAGE)) }
+        }
+    }
+
+    private fun cancelReadyTimeout() {
+        readyTimeoutJob?.cancel()
+        readyTimeoutJob = null
+    }
+
+    /** Web `exitNavTimerRef.current = setTimeout(goBack, EXIT_NAVIGATION_DELAY_MS)`. */
+    private fun scheduleExitReturn() {
+        exitReturnJob?.cancel()
+        exitReturnJob = scope.launch {
+            delay(TERMINAL_EXIT_RETURN_DELAY_MS)
+            state.update { it.copy(exitReturnDue = true) }
+        }
+    }
+
+    /** Anything that gives the screen a live terminal again clears the pending return. */
+    private fun cancelExitReturn() {
+        exitReturnJob?.cancel()
+        exitReturnJob = null
+        if (state.value.exitReturnDue) state.update { it.copy(exitReturnDue = false) }
     }
 
     private fun publishSnapshot() {
@@ -442,13 +490,9 @@ class TerminalViewModel(
     }
 
     private fun sanitizeFontSize(stored: Int?): Int =
-        stored?.let { size -> TERMINAL_FONT_SIZES.firstOrNull { it == size } } ?: DEFAULT_FONT_SP
+        stored?.takeIf { it in TerminalFontSizes.values } ?: TerminalFontSizes.DEFAULT
 
     private companion object {
-        /** Web `useTerminalFontSize` ladder, in px there and sp here. */
-        val TERMINAL_FONT_SIZES = intArrayOf(9, 11, 13, 15, 17)
-        const val DEFAULT_FONT_SP = 13
-
         fun randomTerminalSuffix(): String =
             UUID.randomUUID().toString().replace("-", "").take(8)
     }

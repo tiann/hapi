@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6y models: what the model page says of a change the hub refused. One refusal
+  has words of its own — a gateway renamed to the name another gateway already
+  has (`ModelCatalogError('name-taken', …)` in `hub/src/sync/modelCatalogService.ts`,
+  `modelCatalog.error.nameTaken` in `web/src/lib/locales/*.ts`) — and every other
+  refusal keeps the hub's own sentence.
+
+  The four locale files (`values`, `values-zh-rCN`, `values-ja`, `values-ru`)
+  carry the same names; the sentences are the web's own, so both clients say one
+  thing about the same answer.
+-->
+<resources>
+    <!-- A rename answered 409 `name-taken`: the name is another gateway's (web `modelCatalog.error.nameTaken`). -->
+    <string name="settings_models_error_name_taken">Another gateway already has this name.</string>
+</resources>

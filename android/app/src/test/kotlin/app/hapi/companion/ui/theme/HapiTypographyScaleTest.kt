@@ -7,20 +7,34 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * Contract of the app-wide Material type scale: the reading tokens drive
- * their anchored slots, body slots drop Material's tracking, every other slot
- * stays byte-for-byte at the Material platform default, and the bundled
- * monospace code family never reaches a reading slot.
+ * Contract of the app-wide Material type scale: the reading tokens carry the
+ * web client's metrics, the caption token drives its anchored slot, body
+ * slots drop Material's tracking, every other slot stays byte-for-byte at the
+ * Material platform default, and the bundled monospace code family never
+ * reaches a reading slot.
  */
 class HapiTypographyScaleTest {
 
     private val platformDefaults = Typography()
 
     @Test
-    fun `body token drives the large reading slot`() {
-        val scale = HapiTypography.scale
-        assertEquals(HapiTypography.body.fontSize, scale.bodyLarge.fontSize)
-        assertEquals(HapiTypography.body.lineHeight, scale.bodyLarge.lineHeight)
+    fun `reading text is the web client's chat text`() {
+        // --app-chat-font-size (0.9375rem) and --app-chat-line-height (1.75rem).
+        assertEquals(15.sp, HapiTypography.body.fontSize)
+        assertEquals(28.sp, HapiTypography.body.lineHeight)
+        // The Material slot keeps 16/24, the web's text-base: reading text reads
+        // the token through LocalHapiTypeStyles, not this slot.
+        assertEquals(platformDefaults.bodyLarge.fontSize, HapiTypography.scale.bodyLarge.fontSize)
+        assertEquals(platformDefaults.bodyLarge.lineHeight, HapiTypography.scale.bodyLarge.lineHeight)
+    }
+
+    @Test
+    fun `headings are the web markdown's`() {
+        // markdown-text.tsx: text-[1.05rem], text-base, 0.95 / 0.92 / 0.9 / 0.88rem.
+        assertEquals(listOf(16.8f, 16f, 15.2f, 14.7f, 14.4f, 14.1f), (1..6).map { HapiTypography.heading(it).fontSize.value })
+        // `text-base` brings the second its own 24px line; the rest keep the body's 28.
+        assertEquals(24.sp, HapiTypography.heading(2).lineHeight)
+        for (level in listOf(1, 3, 4, 5, 6)) assertEquals(28.sp, HapiTypography.heading(level).lineHeight)
     }
 
     @Test

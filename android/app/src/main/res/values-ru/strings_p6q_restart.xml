@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6q restart (по-русски): перезапуск одной сессии — вопрос и ответ, — и слова,
+  которых не хватало прогону: семь причин, по которым hub оставляет сессию как
+  есть, десять кодов отказа строки и отказы, что приходят по `code` или статусу.
+  Тексты — из русской таблицы web (`web/src/lib/locales/ru.ts`);
+  `restart_error_watch` и `restart_error_cancel` написаны для приложения.
+-->
+<resources>
+    <string name="restart_one_menu">Перезапустить сессию</string>
+    <string name="restart_one_title">Перезапустить эту сессию?</string>
+    <string name="restart_one_description">Процесс «%1$s» будет завершён, и сессия откроется заново на той сборке, которую сейчас запускает runner её машины. Идущий ход будет прерван.</string>
+    <string name="restart_one_confirm">Перезапустить</string>
+    <string name="restart_one_confirming">Перезапускаем…</string>
+    <string name="restart_one_busy">В этом namespace уже идёт прогон перезапуска. Дождитесь его окончания или остановите его на странице настроек.</string>
+
+    <string name="restart_all_skip_restart_too_soon">его перезапускали мгновение назад; этот раз пропущен</string>
+    <string name="restart_all_skip_run_cancelled">Прогон отменили, до этой сессии очередь не дошла</string>
+    <string name="restart_all_skip_run_timed_out">У прогона кончилось время, до этой сессии очередь не дошла</string>
+    <string name="restart_all_skip_busy">В ней ещё идёт своя работа</string>
+    <string name="restart_all_skip_no_machine">Она не привязана ни к одной машине</string>
+    <string name="restart_all_skip_end_in_flight">Её процесс уже завершают</string>
+    <string name="restart_all_skip_session_not_found">Её больше нет</string>
+
+    <string name="restart_all_failed_restart_too_soon">Её перезапускали совсем недавно; повторите чуть позже</string>
+    <string name="restart_all_failed_restart_disabled">Перезапуск сессий на этом hub выключен</string>
+    <string name="restart_all_failed_restart_in_flight_failed">Уже начатый перезапуск не удался</string>
+    <string name="restart_all_failed_restart_failed">Перезапуск не удался</string>
+    <string name="restart_all_failed_mark_not_written">Hub не смог записать, что этой сессии положен процесс</string>
+    <string name="restart_all_failed_process_end_refused">Этот процесс hub не завершает (терминальный или общий для нескольких сессий)</string>
+    <string name="restart_all_failed_socket_left">Процесс исчез, а соединение осталось</string>
+    <string name="restart_all_failed_process_not_ended">Машина не подтвердила завершение процесса</string>
+    <string name="restart_all_failed_session_not_resumed">Сессия не вернулась в процессе установленной сборки</string>
+    <string name="restart_all_failed_invalid_permission_mode">У этого flavor сессии нет такого режима разрешений</string>
+
+    <string name="restart_error_namespace_forbidden">Перезапуск всех сессий доступен только владельцу hub.</string>
+    <string name="restart_error_restart_disabled">Перезапуск сессий на этом hub выключен (HAPI_SESSION_RESTART=off).</string>
+    <string name="restart_error_run_in_progress">Здесь уже идёт прогон перезапуска; откройте его через минуту.</string>
+    <string name="restart_error_run_not_found">Этого прогона больше нет: hub его не хранит или был перезапущен.</string>
+    <string name="restart_error_run_not_running">Прогон уже завершился, останавливать нечего.</string>
+    <string name="restart_error_body_too_large">Список машин или сессий слишком длинный.</string>
+    <string name="restart_error_invalid_permission_mode">У этого flavor сессии нет такого режима разрешений.</string>
+    <string name="restart_error_restart_too_soon">Сессию перезапускают не чаще раза в 30 секунд; повторите чуть позже.</string>
+    <string name="restart_error_session_not_found">Этой сессии больше нет.</string>
+    <string name="restart_error_unauthorized">Вы вышли из системы; войдите снова.</string>
+    <string name="restart_error_bad_request">Hub не принял запрос.</string>
+    <string name="restart_error_server">Hub не ответил; сессия осталась как была.</string>
+    <string name="restart_error_watch">Прогон потерян из виду; в hub он продолжается.</string>
+    <string name="restart_error_cancel">Прогон не удалось остановить.</string>
+    <string name="restart_all_keep_watching">Продолжить наблюдение</string>
+</resources>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6t チャット分: カードに収まらない Codex diff が残す一行と、図を全画面で開く
+  ときのラベル。四つの表をここで揃えるための独立ファイル（strings.xml は触らない）。
+-->
+<resources>
+    <!-- カードに収まらない Codex パッチ/diff: この行で詳細ページを開く -->
+    <string name="chat_tool_diff_folded">完全な diff を表示</string>
+    <!-- 描画済みの図のタップ領域と、その読み上げ名（P6t E） -->
+    <string name="mermaid_open_fullscreen">図を全画面で開く</string>
+</resources>

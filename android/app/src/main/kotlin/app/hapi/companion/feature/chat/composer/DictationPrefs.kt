@@ -64,7 +64,7 @@ class DataStoreDictationPrefs(
     }
 
     companion object {
-        private val PROVIDER_KEY = stringPreferencesKey("dictation_provider")
-        private val LANGUAGE_KEY = stringPreferencesKey("dictation_language")
+        internal val PROVIDER_KEY = stringPreferencesKey("dictation_provider")
+        internal val LANGUAGE_KEY = stringPreferencesKey("dictation_language")
     }
 }

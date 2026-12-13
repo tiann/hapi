@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6h: the chat's settings sheet and composer line in the app's own words —
+  the two numbered modes (codex collaboration, copilot agent), the pending
+  requests the line lists, and the context readout behind its meter. Kept out
+  of strings.xml so that table, and its Russian comparison, stays untouched.
+-->
+<resources>
+    <string name="chat_config_collaboration_mode">Collaboration mode</string>
+    <string name="chat_config_copilot_agent_mode">Agent mode</string>
+    <string name="chat_status_more_questions">More questions: %1$d</string>
+    <string name="chat_context_cache">Cache: %1$s</string>
+    <string name="chat_context_used">Used: %1$s (%2$d%%)</string>
+    <string name="chat_context_used_tokens">Used: %1$s</string>
+    <string name="chat_context_remaining">Remaining: %1$s (%2$d%%)</string>
+</resources>

@@ -1,6 +1,5 @@
 package app.hapi.protocol.chat
 
-import app.hapi.protocol.wire.BackgroundTask
 import app.hapi.protocol.wire.TodoItem
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -366,7 +365,7 @@ class SessionStatusTest {
     }
 
     @Test
-    fun `names no command while more launches are unfinished than the running count`() {
+    fun `keeps terminals started after an anonymous notice as confirmed`() {
         val blocks = listOf(
             toolBlock(
                 name = "Bash",
@@ -385,61 +384,13 @@ class SessionStatusTest {
                 startedAt = 100.0,
             ),
         )
-        // One of the two ended without a notice naming it. The count says
-        // how many run, not which: picking the later launch would be a guess.
-        val countOnly = buildSessionStatusData(
-            goal = null, tasks = emptyList(), blocks = blocks,
-            messages = listOf(taskNotification(taskId = null)),
-            backgroundTaskCount = 1,
-        )!!
-        assertEquals(0, countOnly.terminals.size)
-        assertEquals(1, countOnly.undiscoveredTerminalCount)
-        assertEquals(listOf("cargo watch", "bun run dev"), countOnly.possibleTerminalCommands)
-
-        // The hub's task ids settle it.
-        val byIds = buildSessionStatusData(
-            goal = null, tasks = emptyList(), blocks = blocks,
-            messages = listOf(taskNotification(taskId = null)),
-            backgroundTaskCount = 1,
-            backgroundTasks = listOf(BackgroundTask(id = "bg-old", type = "local_bash", description = "bun run dev")),
-        )!!
-        assertEquals(
-            listOf(SessionStatusTerminal(id = "bg-old", command = "bun run dev", cwd = null, startedAt = 100)),
-            byIds.terminals,
-        )
-        assertEquals(0, byIds.undiscoveredTerminalCount)
-    }
-
-    @Test
-    fun `lists a hub-named task whose launch is outside the window without an elapsed time`() {
         val data = buildSessionStatusData(
-            goal = null, tasks = emptyList(), blocks = emptyList(), messages = emptyList(),
-            backgroundTaskCount = 2,
-            backgroundTasks = listOf(
-                BackgroundTask(id = "bg-9", type = "local_bash", description = "make watch"),
-                BackgroundTask(id = "bg-10", type = "local_bash"),
-            ),
+            goal = null, tasks = emptyList(), blocks = blocks,
+            messages = listOf(taskNotification(taskId = null)),
+            backgroundTaskCount = 1,
         )!!
-        assertEquals(
-            listOf(
-                SessionStatusTerminal(id = "bg-9", command = "make watch", cwd = null, startedAt = 0),
-                SessionStatusTerminal(id = "bg-10", command = "bg-10", cwd = null, startedAt = 0),
-            ),
-            data.terminals,
-        )
+        assertEquals(listOf("bg-late"), data.terminals.map { it.id })
         assertEquals(0, data.undiscoveredTerminalCount)
-        // Nothing here can tick.
-        assertFalseHasLive(data)
-    }
-
-    @Test
-    fun `lists every unfinished launch once they fit the running count`() {
-        val data = buildSessionStatusData(
-            goal = null, tasks = emptyList(), blocks = terminalBlocks(), messages = emptyList(),
-            backgroundTaskCount = 3,
-        )!!
-        assertEquals(listOf("bg-1", "bg-2"), data.terminals.map { it.id })
-        assertEquals(1, data.undiscoveredTerminalCount)
         assertEquals(0, data.possibleTerminalCommands.size)
     }
 
@@ -470,44 +421,6 @@ class SessionStatusTest {
     }
 
     @Test
-    fun `names a launch the tool phrased as moved to the background`() {
-        // The web recognizes both launch phrasings (`background[^\n]*\bID: <id>`):
-        // Claude Code's "Command running in background with ID: <id>" and the
-        // "moved to the background (ID: <id>)" wording. Same fixture as the web test.
-        val blocks = listOf(
-            toolBlock(
-                name = "Bash",
-                toolId = "bash-2",
-                state = "completed",
-                input = buildJsonObject { put("command", "bun test --watch") },
-                result = buildJsonArray {
-                    add(
-                        buildJsonObject {
-                            put("type", "text")
-                            put("text", "Command was moved to the background (ID: bg-2).")
-                        },
-                    )
-                },
-                startedAt = 123.0,
-            ),
-        )
-
-        // Without the hub's list the launch itself names the terminal.
-        val data = buildSessionStatusData(goal = null, tasks = emptyList(), blocks = blocks, messages = emptyList())
-        assertEquals(listOf("bg-2"), data?.terminals?.map { it.id })
-
-        // With it, the launch supplies the command and the start; the hub row only the id.
-        val byIds = buildSessionStatusData(
-            goal = null, tasks = emptyList(), blocks = blocks, messages = emptyList(),
-            backgroundTasks = listOf(BackgroundTask(id = "bg-2", type = "local_bash", description = "Watch tests")),
-        )
-        assertEquals(
-            listOf(SessionStatusTerminal(id = "bg-2", command = "bun test --watch", cwd = null, startedAt = 123)),
-            byIds?.terminals,
-        )
-    }
-
-    @Test
     fun `prefers an explicit command over description and tool name`() {
         fun commandFor(input: JsonObject?, description: String?): String =
             buildSessionStatusData(
@@ -530,7 +443,7 @@ class SessionStatusTest {
     }
 
     @Test
-    fun `lists every unfinished launch when the hub gives neither a count nor a list`() {
+    fun `uses the latest anonymous notice time across several notices`() {
         val blocks = listOf(
             toolBlock(
                 name = "Bash",
@@ -546,7 +459,8 @@ class SessionStatusTest {
             messages = listOf(taskNotification(taskId = null, createdAt = 120), taskNotification(taskId = null, createdAt = 260)),
             backgroundTaskCount = null,
         )!!
-        // Anonymous notices settle nothing; without a count there is no bound to compare against.
+        // 150 <= 260 (the later anonymous notice) → uncertain, and with no
+        // authoritative count every uncertain terminal is still listed.
         assertEquals(listOf("bg-1"), data.terminals.map { it.id })
         assertEquals(0, data.possibleTerminalCommands.size)
         assertEquals(0, data.undiscoveredTerminalCount)

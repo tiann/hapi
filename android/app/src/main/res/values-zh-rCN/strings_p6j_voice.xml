@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6j 语音批次：高级语音页在 P6g 诊断卡之下新增的两处——上次语音会话的上下文提示
+  （Web `settings.voice.contextNotice`，由 `storeVoiceContextNotice` 写入）与只读
+  平台规则折叠块（Web `settings.voice.fixtures.title` / `fixtures.hint`，
+  `VoiceAdvancedControls.tsx` 的折叠行与 `<pre>`）。文案用 Web 原文，单列文件，
+  四张表保持同步且不动 strings.xml。
+-->
+<resources>
+    <!-- 行：上次准备上下文时说了什么（历史在连接后补发，或被通道上限裁剪） -->
+    <string name="settings_voice_context_notice">上次语音会话</string>
+    <!-- 折叠块标题：随应用发布的平台规则 -->
+    <string name="settings_voice_fixtures_title">平台规则（只读）</string>
+    <!-- 展开后的说明：这些规则从哪来，以及此处不可编辑 -->
+    <string name="settings_voice_fixtures_hint">随应用发布：工具、路由、语音输出规则。升级 HAPI 时更新，此处不可编辑。</string>
+</resources>

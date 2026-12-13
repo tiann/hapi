@@ -1,6 +1,7 @@
 package app.hapi.companion.feature.scratchlist
 
 import android.net.Uri
+import app.hapi.companion.feature.files.SessionFollow
 import app.hapi.data.store.ScratchlistAttachmentDeleteResult
 import app.hapi.data.store.ScratchlistCreateResult
 import app.hapi.data.store.ScratchlistMoveDirection
@@ -10,8 +11,9 @@ import app.hapi.protocol.wire.ScratchlistAttachment
 import app.hapi.protocol.wire.ScratchlistAttachmentLimits
 import app.hapi.protocol.wire.ScratchlistEntry
 import app.hapi.protocol.wire.ScratchlistErrorCodes
+import app.hapi.protocol.wire.SessionSummary
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -19,10 +21,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
 
 /** What [ScratchlistScreen] renders as the entry list. */
@@ -47,7 +49,7 @@ data class ScratchlistEditorState(
 )
 
 sealed interface ScratchlistEvent {
-    /** Transient failure/notice for a snackbar (resolved to a string at the UI layer). */
+    /** Transient failure/notice for a toast (resolved to a string at the UI layer). */
     data class Notice(val notice: ScratchlistNotice) : ScratchlistEvent
 }
 
@@ -114,12 +116,21 @@ fun interface ScratchlistAttachmentImporter {
  * then a best-effort attachment delete to free session bytes). On a **new**
  * entry uploads accumulate locally and travel with the create; dismissing the
  * draft best-effort deletes the now-orphaned uploads.
+ *
+ * P6x C: the workbench hangs off one session, so it moves with the conversation
+ * when the hub hands it to a newer id (`metadata.supersededBySessionId`: a
+ * resume, a reopen, a merge) — the files browser's, the file viewer's and the
+ * terminal's rule ([SessionFollow]), read from the same session list. The page
+ * reports one move; the route replacement is the navigation layer's, which also
+ * dedupes it against the chat's own report of the same transition.
  */
 class ScratchlistViewModel(
     val sessionId: String,
     private val store: SessionScratchlist,
     private val scope: CoroutineScope,
     private val importer: ScratchlistAttachmentImporter? = null,
+    /** Session summaries, read for one thing: `metadata.supersededBySessionId`. */
+    private val sessions: Flow<List<SessionSummary>> = emptyFlow(),
 ) {
     val uiState: StateFlow<ScratchlistUiState> = store.state(sessionId)
         .map { st ->
@@ -153,10 +164,8 @@ class ScratchlistViewModel(
     /**
      * Web `handlePromoteToQueue` state machine: [send] runs the attachment
      * staging + queue send (the chat ViewModel below this route); an
-     * accepted send deletes the entry — under [NonCancellable], because the
-     * message is already on the hub and Back may clear this holder any time
-     * — a rejected one keeps it with a notice — either way the busy flag
-     * clears.
+     * accepted send deletes the entry, a rejected one keeps it with a
+     * notice — either way the busy flag clears.
      */
     fun promoteToQueue(entry: ScratchlistEntry, send: suspend (ScratchlistEntry) -> Boolean) {
         if (_busyPromoteEntryId.value != null) return
@@ -171,15 +180,8 @@ class ScratchlistViewModel(
                     false
                 }
                 if (accepted) {
-                    // The send is on the hub, so the delete must outlive this
-                    // holder (Back clears it): interrupted mid-DELETE, the
-                    // real store has already dropped the entry locally but
-                    // the hub keeps it — it reappears on the next refresh and
-                    // a second promote delivers the text twice.
-                    withContext(NonCancellable) {
-                        if (!store.deleteEntry(sessionId, entry.entryId)) {
-                            notice(ScratchlistNotice.DeleteFailed)
-                        }
+                    if (!store.deleteEntry(sessionId, entry.entryId)) {
+                        notice(ScratchlistNotice.DeleteFailed)
                     }
                 } else {
                     notice(ScratchlistNotice.PromoteToQueueFailed)
@@ -192,11 +194,36 @@ class ScratchlistViewModel(
 
     private var opened = false
 
+    private val followState = MutableStateFlow<String?>(null)
+
+    /**
+     * The newer session this page moves to when the hub hands the conversation
+     * over after the page opened ([SessionFollow]), or null. The navigation
+     * layer replaces the route with it — and, when the third column of the wide
+     * workspace was showing this session's files, carries the column across to
+     * the same new id through its one hand-over gate; a view model navigates
+     * nothing.
+     */
+    val followTarget: StateFlow<String?> = followState.asStateFlow()
+
+    private val sessionFollow = SessionFollow(sessionId)
+
     /** Idempotent; call from the screen's composition, paired with [stop]. */
     fun start() {
         if (opened) return
         opened = true
         store.open(sessionId)
+        // Only a supersession that arrives *while the page is open* moves it: a
+        // session that was already superseded when the reader opened the page was
+        // opened by name, on purpose. A row the list has not answered for yet is
+        // no observation at all, so a page opened before its own row arrived does
+        // not mistake "not in the list" for "not superseded".
+        scope.launch {
+            sessions.collect { summaries ->
+                val summary = summaries.firstOrNull { it.id == sessionId } ?: return@collect
+                sessionFollow.observe(summary.metadata?.supersededBySessionId)?.let { followState.value = it }
+            }
+        }
     }
 
     fun stop() {
@@ -218,11 +245,6 @@ class ScratchlistViewModel(
             notice(ScratchlistNotice.AtCapDeleteFirst)
             return
         }
-        // Busy-promote freeze (web `busyEntryId`): the in-flight send holds
-        // this entry's snapshot and the accepted send deletes it — edits made
-        // now would be dropped undelivered. The card disables itself; this is
-        // the ViewModel half of the guard.
-        if (entry != null && _busyPromoteEntryId.value == entry.entryId) return
         _editor.value = if (entry == null) {
             ScratchlistEditorState()
         } else {
@@ -257,10 +279,6 @@ class ScratchlistViewModel(
      */
     fun saveEditor() {
         val editor = _editor.value ?: return
-        // Same freeze as [openEditor]: an editor opened before the promote
-        // started must not save either — the update would land just before
-        // the accepted send deletes the entry, losing the edits silently.
-        if (editor.entryId != null && _busyPromoteEntryId.value == editor.entryId) return
         val text = editor.text.trim()
         if (text.isEmpty() && editor.attachments.isEmpty()) {
             // Nothing to keep: a new draft just closes; an existing entry
@@ -290,7 +308,6 @@ class ScratchlistViewModel(
 
     /** Sheet delete (or a per-card affordance); optimistic with store rollback. */
     fun deleteEntry(entryId: String) {
-        if (_busyPromoteEntryId.value == entryId) return
         if (_editor.value?.entryId == entryId) _editor.value = null
         scope.launch {
             if (!store.deleteEntry(sessionId, entryId)) {
@@ -304,7 +321,6 @@ class ScratchlistViewModel(
      * cache — no protocol request; the next refetch restores hub order.
      */
     fun moveEntry(entryId: String, direction: ScratchlistMoveDirection) {
-        if (_busyPromoteEntryId.value == entryId) return
         store.moveEntry(sessionId, entryId, direction)
     }
 
@@ -314,7 +330,6 @@ class ScratchlistViewModel(
     fun addAttachment(uri: Uri) {
         val importer = importer ?: return
         val editor = _editor.value ?: return
-        if (editor.entryId != null && _busyPromoteEntryId.value == editor.entryId) return
         if (editor.isUploading) return
         _editor.value = editor.copy(isUploading = true)
         scope.launch {
@@ -351,10 +366,6 @@ class ScratchlistViewModel(
             store.deleteAttachment(sessionId, attachment.id)
             return
         }
-        if (editor.entryId != null && _busyPromoteEntryId.value == editor.entryId) {
-            store.deleteAttachment(sessionId, attachment.id)
-            return
-        }
         val next = editor.attachments + attachment
         _editor.value = editor.copy(attachments = next)
         if (editor.entryId != null) {
@@ -377,7 +388,6 @@ class ScratchlistViewModel(
     /** Strip ✕: detach (existing entries PUT immediately) and free the stored file. */
     fun removeAttachment(attachment: ScratchlistAttachment) {
         val editor = _editor.value ?: return
-        if (editor.entryId != null && _busyPromoteEntryId.value == editor.entryId) return
         val next = editor.attachments.filter { it.id != attachment.id }
         if (next.size == editor.attachments.size) return
         _editor.value = editor.copy(attachments = next)

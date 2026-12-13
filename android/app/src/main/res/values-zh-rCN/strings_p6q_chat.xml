@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6q 聊天批次：一条投递结果未知的消息重试失败时说的话（web
+  `queuedMessages.retryFailed` 配 `retryMissing` / `retryUnavailable`——它是自己的
+  提示，不是取消的），以及挑的文件Hub没有收下时说的话（web `attachment.uploadFailed`；
+  文件留在卡片上，点一下重试）。
+-->
+<resources>
+    <!-- queuedMessages.retryFailed -->
+    <string name="chat_notice_retry_failed">重试失败</string>
+    <!-- queuedMessages.retryMissing -->
+    <string name="chat_notice_retry_missing">消息已不存在</string>
+    <!-- queuedMessages.retryUnavailable -->
+    <string name="chat_notice_retry_unavailable">代理仍在处理这条消息的发送结果</string>
+    <!-- attachment.uploadFailed -->
+    <string name="chat_attachment_upload_failed">上传失败</string>
+    <string name="chat_attachment_upload_failed_hint">文件还在你设备上——点一下卡片重试。</string>
+</resources>

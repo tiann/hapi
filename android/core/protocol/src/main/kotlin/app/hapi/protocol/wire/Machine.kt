@@ -61,7 +61,12 @@ data class RunnerState(
     val lastSpawnError: JsonElement? = null,
 )
 
-/** `MachineHealthSchema`. */
+/**
+ * `MachineHealthSchema`. The `disk*` trio arrived with the hub's `df` read of
+ * the runner user's home filesystem: every field is optional, and a runner (or
+ * a stored record) from before them simply carries none — decoding is not
+ * affected either way.
+ */
 @Serializable
 data class MachineHealth(
     val collectedAt: Long,
@@ -70,6 +75,11 @@ data class MachineHealth(
     val cpuPercent: Double? = null,
     val memoryPercent: Double? = null,
     val uptimeSeconds: Double? = null,
+    /** Size of the filesystem holding the runner user's home (where workspaces and uploads land). */
+    val diskTotalBytes: Double? = null,
+    val diskUsedBytes: Double? = null,
+    /** Space available to unprivileged users (`df` "Avail"). */
+    val diskAvailableBytes: Double? = null,
 )
 
 /**

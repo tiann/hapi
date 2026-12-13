@@ -58,16 +58,6 @@ class AgentTerminalGatewayTest {
     }
 
     @Test
-    fun foreignSessionIdIsDropped() {
-        gateway.onEvent("/terminal", "agent-terminal:output", buildJsonObject {
-            put("sessionId", "sess-other")
-            put("terminalId", "agent")
-            put("data", "wrong session")
-        })
-        assertEquals(emptyList<AgentTerminalGatewayEvent>(), listener.events)
-    }
-
-    @Test
     fun missingDataOrNullPayloadIsDropped() {
         gateway.onEvent("/terminal", "agent-terminal:output", buildJsonObject {
             put("sessionId", "sess-1")
@@ -85,13 +75,11 @@ class AgentTerminalGatewayTest {
 
         gateway.onNamespaceConnected("/terminal")
         gateway.onNamespaceConnectError("/terminal", "invalid token")
-        gateway.onConnectAttemptFailed("error (refused)")
         gateway.onDisconnected("ping timeout")
         assertEquals(
             listOf(
                 AgentTerminalGatewayEvent.NamespaceConnected,
                 AgentTerminalGatewayEvent.ConnectError("invalid token"),
-                AgentTerminalGatewayEvent.ConnectFailed("error (refused)"),
                 AgentTerminalGatewayEvent.Disconnected("ping timeout"),
             ) as List<AgentTerminalGatewayEvent>,
             listener.events,

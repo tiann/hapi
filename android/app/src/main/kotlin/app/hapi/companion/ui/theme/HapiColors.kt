@@ -9,9 +9,10 @@ import androidx.compose.ui.graphics.Color
 
 /**
  * Semantic color tokens that Material3's scheme does not cover: markdown,
- * code, and diff surfaces. Values mirror the web client's CSS custom
- * properties (`web/src/index.css`) for its light / dark / OLED themes so both
- * clients read the same.
+ * code, and diff surfaces. The three themes are the web client's CSS custom
+ * properties (`web/src/index.css`) read through [HapiTokenSet.toExtendedColors],
+ * so both clients paint from the same values. New code reads
+ * `MaterialTheme.hapiTokens` instead, whose names match the stylesheet.
  *
  * [HapiExtendedColors.warning] extends the set with the amber caution accent
  * the web renders via Tailwind's `text-amber-500`; here it splits per theme
@@ -34,6 +35,12 @@ data class HapiExtendedColors(
     val tableBackground: Color,
     val tableHeaderBackground: Color,
     val divider: Color,
+    /**
+     * Extended-thinking card fill (web `--app-reasoning-bg`). Deliberately NOT
+     * a Material3 role: it must stay distinguishable from the tool-card
+     * surface (`surfaceContainerLow`) under every theme.
+     */
+    val reasoningBackground: Color,
     val diffAddBackground: Color,
     val diffAddText: Color,
     val diffRemoveBackground: Color,
@@ -44,116 +51,30 @@ data class HapiExtendedColors(
     /** Amber caution accent for warning bands (context indicator, cautions). */
     val warning: Color,
     /**
-     * Amber fill for a control that itself carries an "amber means held / not
-     * sent" contract (web `bg-amber-500`, the scratchlist send button), with
-     * [onWarningFill] as its foreground. [warning] stays a text / glyph tint.
-     */
-    val warningFill: Color,
-    val onWarningFill: Color,
-    /**
-     * Secondary reading text (iOS `textSecondary`): tool subtitles, reasoning
-     * labels, status captions. Darker than [hint], which stays for
-     * placeholders and disabled-looking metadata.
+     * Secondary reading text: tool subtitles, reasoning labels, status
+     * captions (`--app-tool-card-subtitle`).
      */
     val textSecondary: Color,
-    /** Neutral fill for inline transcript cards (tools, approvals, groups). */
+    /** Fill for inline transcript cards: tools, approvals, groups (`--app-tool-card-bg`). */
     val cardSurface: Color,
-    /** Composer card fill: lifts off the canvas instead of sinking into it. */
+    /** Composer card fill (`--app-secondary-bg`, the web composer's own fill). */
     val composerSurface: Color,
 )
 
-/** Mirrors `:root` (light) tokens in web/src/index.css. */
-val HapiLightExtendedColors = HapiExtendedColors(
-    isDark = false,
-    codeBackground = Color(0xFFF5F6F7),
-    codeHeaderBackground = Color(0xFFECEFF2),
-    codeHeaderForeground = Color(0xFF717784),
-    inlineCodeBackground = Color(0xFFEBECEF),
-    inlineCodeForeground = Color(0xFF2D333B),
-    blockquoteBackground = Color(0xFFF1F3F5),
-    blockquoteBar = Color(0xFFC9D0D8),
-    blockquoteForeground = Color(0xFF525965),
-    tableBackground = Color(0xFFF5F6F7),
-    tableHeaderBackground = Color(0xFFECEFF2),
-    divider = Color(0xFFE2E5E9),
-    diffAddBackground = Color(0xFFE6FFED),
-    diffAddText = Color(0xFF24292E),
-    diffRemoveBackground = Color(0xFFFFEEF0),
-    diffRemoveText = Color(0xFF24292E),
-    diffHunkBackground = Color(0xFFECEFF2),
-    link = Color(0xFF111827),
-    hint = Color(0xFF6B7280),
-    // Amber-700: 5.0:1 on white.
-    warning = Color(0xFFB45309),
-    warningFill = Color(0xFFF59E0B),
-    onWarningFill = Color(0xFFFFFFFF),
-    textSecondary = Color(0xFF52555E),
-    cardSurface = Color(0xFFF6F7F9),
-    composerSurface = Color(0xFFFFFFFF),
-)
-
-/** Mirrors `[data-theme="dark"]` tokens in web/src/index.css. */
-val HapiDarkExtendedColors = HapiExtendedColors(
-    isDark = true,
-    codeBackground = Color(0xFF2A2F35),
-    codeHeaderBackground = Color(0xFF353B43),
-    codeHeaderForeground = Color(0xFFC4CBD6),
-    inlineCodeBackground = Color(0xFF383E47),
-    inlineCodeForeground = Color(0xFFF5F7FA),
-    blockquoteBackground = Color(0xFF31363D),
-    blockquoteBar = Color(0xFF6B7481),
-    blockquoteForeground = Color(0xFFD7DDE6),
-    tableBackground = Color(0xFF2A2F35),
-    tableHeaderBackground = Color(0xFF353B43),
-    divider = Color(0xFF3A3F45),
-    diffAddBackground = Color(0xFF0D2E1F),
-    diffAddText = Color(0xFFC9D1D9),
-    diffRemoveBackground = Color(0xFF3F1B23),
-    diffRemoveText = Color(0xFFC9D1D9),
-    diffHunkBackground = Color(0xFF353B43),
-    link = Color(0xFFFFFFFF),
-    hint = Color(0xFF8E8E93),
-    // Amber-400: 10.2:1 on the M3 dark surface.
-    warning = Color(0xFFFBBF24),
-    warningFill = Color(0xFFF59E0B),
-    onWarningFill = Color(0xFFFFFFFF),
-    textSecondary = Color(0xFFA8ADB8),
-    cardSurface = Color(0xFF171A21),
-    composerSurface = Color(0xFF1C2028),
-)
-
 /**
- * Mirrors `[data-theme="oled"]` tokens: pure-black canvas, elevation from
- * borders instead of gray fills.
+ * `:root` (light). The values are the web stylesheet's own: [HapiTokensLight]
+ * is generated from `web/src/index.css`.
  */
-val HapiOledExtendedColors = HapiExtendedColors(
-    isDark = true,
-    codeBackground = Color(0xFF0E0E10),
-    codeHeaderBackground = Color(0xFF161618),
-    codeHeaderForeground = Color(0xFFC4CBD6),
-    inlineCodeBackground = Color(0xFF1A1A1D),
-    inlineCodeForeground = Color(0xFFF5F7FA),
-    blockquoteBackground = Color(0xFF131316),
-    blockquoteBar = Color(0xFF3A3A40),
-    blockquoteForeground = Color(0xFFD7DDE6),
-    tableBackground = Color(0xFF0E0E10),
-    tableHeaderBackground = Color(0xFF161618),
-    divider = Color(0xFF26262A),
-    diffAddBackground = Color(0xFF07251A),
-    diffAddText = Color(0xFFC9D1D9),
-    diffRemoveBackground = Color(0xFF2C1217),
-    diffRemoveText = Color(0xFFC9D1D9),
-    diffHunkBackground = Color(0xFF161618),
-    link = Color(0xFF4EA1FF),
-    hint = Color(0xFF8E8E93),
-    // Amber-400 on the pure-black canvas.
-    warning = Color(0xFFFBBF24),
-    warningFill = Color(0xFFF59E0B),
-    onWarningFill = Color(0xFFFFFFFF),
-    textSecondary = Color(0xFFA8ADB8),
-    cardSurface = Color(0xFF0A0A0C),
-    composerSurface = Color(0xFF131316),
-)
+val HapiLightExtendedColors: HapiExtendedColors
+    get() = HapiTokensLight.toExtendedColors()
+
+/** `[data-theme="dark"]`, from [HapiTokensDark]. */
+val HapiDarkExtendedColors: HapiExtendedColors
+    get() = HapiTokensDark.toExtendedColors()
+
+/** `[data-theme="oled"]` -- the pure-black canvas, from [HapiTokensOled]. */
+val HapiOledExtendedColors: HapiExtendedColors
+    get() = HapiTokensOled.toExtendedColors()
 
 val LocalHapiExtendedColors = staticCompositionLocalOf { HapiLightExtendedColors }
 

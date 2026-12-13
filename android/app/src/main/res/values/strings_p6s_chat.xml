@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6s chat batch: the pull past the top of the thread and the line a stop
+  leaves over the composer when it hands the interrupted prompt back. A file of
+  its own so the four tables stay in step here without touching strings.xml.
+-->
+<resources>
+    <!-- the pull past the top, before the trigger (P6s) -->
+    <string name="chat_pull_to_load_keep_pulling">Keep pulling</string>
+    <!-- the pull past the top, at and past the trigger: letting go loads -->
+    <string name="chat_pull_to_load_release">Release to load</string>
+    <!-- the stop's prompt went back into an empty composer -->
+    <string name="chat_interrupted_prompt_restored">Interrupted — the prompt is back in the composer.</string>
+    <!-- the stop's prompt was not put back: the composer already held a draft -->
+    <string name="chat_interrupted_prompt_kept">Interrupted — the composer already had a draft, so the prompt was not put back.</string>
+    <!-- the interrupted line's action -->
+    <string name="chat_interrupted_prompt_dismiss">Got it</string>
+</resources>

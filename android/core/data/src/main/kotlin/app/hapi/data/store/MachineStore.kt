@@ -26,15 +26,13 @@ interface MachineListStore {
     val machines: StateFlow<List<Machine>>
 
     /**
-     * Whether the hub has told this process anything about [machines] yet: a
-     * successful [refresh] or an [applyMachineEvent]. A production store that
-     * cold-started from its snapshot reports `false` until then — the list is
-     * still served (elsewhere a stale list beats none), but its `active`
-     * flags are as old as the last run, so anything that presents presence
-     * (an online badge) must wait for this. Fakes have no snapshot and
-     * default to `true`.
+     * Persisted machine id → name cache ([MachineLabelStore]): the fallback
+     * for a machine whose row is gone — the hub lists online runners only, so
+     * an offline machine would otherwise lose its name. Empty where the store
+     * keeps no cache (tests, previews).
      */
-    val isLive: StateFlow<Boolean> get() = ALWAYS_LIVE
+    val machineLabels: StateFlow<Map<String, String>>
+        get() = NO_MACHINE_LABELS
 
     /** `GET /api/machines`. Throws on failure. */
     suspend fun refresh()
@@ -46,8 +44,8 @@ interface MachineListStore {
     fun applyMachineEvent(event: SyncEvent.MachineUpdated)
 }
 
-/** [MachineListStore.isLive] for stores without a cold-start snapshot (fakes). */
-private val ALWAYS_LIVE = MutableStateFlow(true)
+/** What a store without a label cache answers; shared so the flow identity is stable. */
+internal val NO_MACHINE_LABELS: StateFlow<Map<String, String>> = MutableStateFlow(emptyMap())
 
 /**
  * Online machines for one hub. `machine-updated` handling is the exact web
@@ -59,14 +57,15 @@ private val ALWAYS_LIVE = MutableStateFlow(true)
  *    carries too little to upsert → refetch;
  * 4. absent / unparseable data → refetch.
  *
- * The cold-start snapshot is served as-is (a stale list beats none); [isLive]
- * says whether the hub has since replaced or touched it, so presence read
- * from the list can wait for that.
+ * Every list the store settles on is also written back to [labelStore]
+ * (web `useMachineLabels`'s localStorage write), so a machine that later goes
+ * offline keeps the name it had instead of an id prefix.
  */
 class MachineStore(
     private val api: HapiApi,
     private val scope: CoroutineScope,
     snapshotDir: File? = null,
+    private val labelStore: MachineLabelStore? = null,
     private val refreshBatchMs: Long = REFRESH_BATCH_MS,
 ) : MachineListStore {
 
@@ -81,9 +80,14 @@ class MachineStore(
     private val _machines = MutableStateFlow(snapshot?.load() ?: emptyList())
     override val machines: StateFlow<List<Machine>> = _machines.asStateFlow()
 
-    // Nothing heard from the hub yet: whatever the list holds is the snapshot.
-    private val _isLive = MutableStateFlow(false)
-    override val isLive: StateFlow<Boolean> = _isLive.asStateFlow()
+    /** The cached names, written back below; empty when this store has no cache. */
+    override val machineLabels: StateFlow<Map<String, String>> = labelStore?.labels ?: NO_MACHINE_LABELS
+
+    init {
+        // The snapshot the process restarts on is a settled list too: its names
+        // are what the cache must keep once the hub stops listing them.
+        _machines.value.takeIf { it.isNotEmpty() }?.let(::recordLabels)
+    }
 
     private val refreshMutex = Mutex()
     private val refreshQueued = AtomicBoolean(false)
@@ -96,9 +100,6 @@ class MachineStore(
     override suspend fun refresh() {
         refreshMutex.withLock {
             val response = api.getMachines()
-            // The hub answered (throws above otherwise): from here on the
-            // list is what it said, not the snapshot.
-            _isLive.value = true
             updateMachines { response.machines }
         }
     }
@@ -119,8 +120,6 @@ class MachineStore(
     }
 
     override fun applyMachineEvent(event: SyncEvent.MachineUpdated) {
-        // Machine events only arrive over an open hub connection.
-        _isLive.value = true
         when (val data = event.data) {
             OptionalField.Absent -> scheduleRefresh()
             is OptionalField.Present -> {
@@ -168,7 +167,27 @@ class MachineStore(
             if (next === previous) return
             if (_machines.compareAndSet(previous, next)) {
                 snapshot?.scheduleWrite(next)
+                recordLabels(next)
                 return
+            }
+        }
+    }
+
+    /**
+     * Writes the settled list's names into the cache (web: the write-back
+     * effect on every render). Fire-and-forget — the list itself never waits on
+     * the cache — but every write re-reads the stored map, so a burst of
+     * updates collapses to the last name per machine.
+     */
+    private fun recordLabels(machines: List<Machine>) {
+        val store = labelStore ?: return
+        scope.launch {
+            try {
+                store.record(machines)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Exception) {
+                // The cache is a convenience: a failed write must not break the list.
             }
         }
     }

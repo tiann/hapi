@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6j voice batch: the two lines the Advanced page gained under P6g's
+  diagnostics card — the last voice session's context notice (web
+  `settings.voice.contextNotice`, stored by `storeVoiceContextNotice`) and the
+  read-only fixtures block (web `settings.voice.fixtures.title` /
+  `settings.voice.fixtures.hint`, `VoiceAdvancedControls.tsx`'s fold row and
+  `<pre>`). The sentences are the web's own; a separate file keeps the four
+  tables in step without touching strings.xml.
+-->
+<resources>
+    <!-- Row: what the last prepared voice session said of its context (streamed history, or shortened to the wire) -->
+    <string name="settings_voice_context_notice">Last voice session</string>
+    <!-- Title of the fold that shows the platform fixtures shipped with the app -->
+    <string name="settings_voice_fixtures_title">Platform rules (read-only)</string>
+    <!-- Under the title, once open: where the fixtures come from and that they are not editable here -->
+    <string name="settings_voice_fixtures_hint">Shipped with the app: tools, routing, TTS rules. Updated when you upgrade HAPI — not editable here.</string>
+</resources>

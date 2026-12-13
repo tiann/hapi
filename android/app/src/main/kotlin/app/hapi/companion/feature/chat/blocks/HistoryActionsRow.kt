@@ -1,34 +1,32 @@
 package app.hapi.companion.feature.chat.blocks
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
 import app.hapi.companion.feature.chat.ChatHistoryGate
+import app.hapi.companion.feature.chat.MessageActionButton
 import app.hapi.companion.feature.chat.HistoryActionKind
 import app.hapi.companion.feature.chat.LocalChatInteractions
-import app.hapi.companion.feature.chat.ResponseActionGlyph
 import app.hapi.companion.feature.chat.messageHistoryActions
+import app.hapi.companion.ui.components.HapiIcons
 import app.hapi.companion.ui.theme.hapi
 
 /**
- * The fork / rewind action row under a message bubble — the Android analogue
- * of the web `MessageActions` history cluster. Renders nothing unless the
- * session's [ChatHistoryGate] offers an action for this row (gating mirrors
- * `UserMessage.tsx` / `AssistantMessage.tsx` via [messageHistoryActions];
- * the whole cluster hides while locked, matching web `actionsLocked`).
- *
- * Glyphs match the response row's copy / share / details ([ResponseActionGlyph],
- * Material Symbols Rounded): 16dp artwork in a 28dp circle tinted
- * `hapi.textSecondary`, with the accessible name on the icon.
+ * The fork / rewind buttons in the row under a message — the Android analogue
+ * of the web `MessageActions` history cluster, drawn the way the web draws it
+ * (the rewind, then the fork; 14px glyphs in 20px buttons). Renders nothing
+ * unless the session's [ChatHistoryGate] offers an action for this row
+ * (gating mirrors `UserMessage.tsx` / `AssistantMessage.tsx` via
+ * [messageHistoryActions]).
  */
 @Composable
 fun HistoryActionsRow(
@@ -46,46 +44,45 @@ fun HistoryActionsRow(
         gate = interactions.historyGate,
     )
     if (actions.isEmpty) return
+    val hint = MaterialTheme.hapi.hint
+    val forkLabel = stringResource(R.string.chat_history_fork)
+    val rewindLabel = stringResource(R.string.chat_history_rewind)
     Row(
-        modifier = modifier.padding(top = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = modifier.testTag("chat-history-actions"),
     ) {
-        val forkLabel = stringResource(R.string.chat_history_fork)
-        when (actions.fork) {
-            HistoryActionKind.ForkCurrent -> HistoryActionGlyph(
-                icon = R.drawable.ic_sym_alt_route,
-                label = forkLabel,
-                tag = "chat-message-fork-current",
-                onClick = interactions.requestForkCurrent,
-            )
-            // historical fork: hasNativePoint guarantees localId
-            HistoryActionKind.ForkAtMessage -> HistoryActionGlyph(
-                icon = R.drawable.ic_sym_alt_route,
-                label = forkLabel,
-                tag = "chat-message-fork-at",
-                onClick = { localId?.let(interactions.requestForkAtMessage) },
-            )
-            null -> Unit
-        }
         if (actions.rewind) {
-            HistoryActionGlyph(
-                icon = R.drawable.ic_sym_settings_backup_restore,
-                label = stringResource(R.string.chat_history_rewind),
-                tag = "chat-message-rewind",
-                onClick = { localId?.let(interactions.requestRewind) },
-            )
+            MessageActionButton(
+                onClick = { localId?.let { interactions.requestRewind(it) } },
+                tag = "chat-history-rewind",
+                description = rewindLabel,
+            ) {
+                // web `RewindIcon`, 14px.
+                Icon(HapiIcons.Rewind, contentDescription = null, tint = hint, modifier = Modifier.size(14.dp))
+            }
         }
-    }
-}
-
-@Composable
-private fun HistoryActionGlyph(icon: Int, label: String, tag: String, onClick: () -> Unit) {
-    ResponseActionGlyph(onClick = onClick, tag = tag) {
-        Icon(
-            painterResource(icon),
-            contentDescription = label,
-            tint = MaterialTheme.hapi.textSecondary,
-            modifier = Modifier.size(16.dp),
-        )
+        actions.fork?.let { fork ->
+            MessageActionButton(
+                onClick = {
+                    when (fork) {
+                        HistoryActionKind.ForkCurrent -> interactions.requestForkCurrent()
+                        // historical fork: user rows anchor at their own
+                        // localId (hasNativePoint guarantees it); an
+                        // assistant row anchors at the next user localId the
+                        // gate mapped for its block key.
+                        HistoryActionKind.ForkAtMessage -> {
+                            val anchor = localId ?: interactions.historyGate.assistantForkAnchors[blockKey]
+                            anchor?.let { interactions.requestForkAtMessage(it) }
+                        }
+                    }
+                },
+                tag = "chat-history-fork",
+                description = forkLabel,
+            ) {
+                // web `ForkIcon`, 14px.
+                Icon(HapiIcons.Fork, contentDescription = null, tint = hint, modifier = Modifier.size(14.dp))
+            }
+        }
     }
 }

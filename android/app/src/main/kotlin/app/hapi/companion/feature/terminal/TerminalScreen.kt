@@ -1,6 +1,9 @@
 package app.hapi.companion.feature.terminal
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,7 +35,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import app.hapi.companion.ui.components.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -43,18 +46,36 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -64,29 +85,25 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.R
+import app.hapi.companion.ui.components.HapiAlertDialog
+import app.hapi.companion.ui.components.HapiDialogConfirmButton
+import app.hapi.companion.ui.components.HapiDialogDismissButton
 import app.hapi.companion.ui.theme.ReadingColumn
-import app.hapi.companion.ui.theme.hapi
 
 /** Font ladder mirrored from the web `useTerminalFontSize` (sp instead of px). */
 private val TERMINAL_FONT_SIZES = intArrayOf(9, 11, 13, 15, 17)
 
-/**
- * Connected-dot color, shared with the chat-embedded agent PTY panel: the
- * web indicator's emerald, as the presence green `SessionListScreen` uses for
- * live sessions. Connecting is `hapi.warning`, idle/error the theme hint.
- */
-internal val TerminalConnectedColor = Color(0xFF34C759)
+/** Connection dot colors mirror the web indicator (emerald / amber / hint). */
+private val TerminalConnectedColor = Color(0xFF10B981)
+private val TerminalConnectingColor = Color(0xFBBF24)
 
 /**
  * Interactive remote terminal: monospace grid rendering of the
  * emulator snapshot, connection status chrome, and the web compact-control
- * input area (command box; Direct mode's typing target + quick-key pages
- * with sticky Ctrl/Alt — the typing target is the IME/hardware-key input
- * surface the grid itself cannot be).
+ * input area (command box + direct quick-key pages with sticky Ctrl/Alt).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -94,8 +111,17 @@ internal fun TerminalScreen(
     viewModel: TerminalViewModel,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    onAppendToComposer: ((String) -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsState()
+    // Web `onExit`: once the view model's 700 ms look at the exited marker has
+    // passed (and nothing revived the terminal meanwhile) the route goes back.
+    LaunchedEffect(state.exitReturnDue) {
+        if (state.exitReturnDue) onBack()
+    }
+    // The grid's selection (P6v), held here because two of the screen's own strips read it: the grid
+    // paints and copies it, and "Selection to agent" quotes it into the composer.
+    val selection = remember { TerminalSelectionState() }
     Scaffold(
         modifier = modifier.fillMaxSize(),
         topBar = {
@@ -109,14 +135,17 @@ internal fun TerminalScreen(
         },
         bottomBar = {
             ReadingColumn {
-                TerminalInputArea(
-                    state = state,
-                    onWrite = viewModel::write,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .imePadding(),
-                )
+                Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
+                    if (onAppendToComposer != null) {
+                        TerminalDraftActions(
+                            snapshot = state.snapshot,
+                            supported = state.session.supported,
+                            selection = selection.text(),
+                            onAppendToComposer = onAppendToComposer,
+                        )
+                    }
+                    TerminalInputArea(state = state, onWrite = viewModel::write, modifier = Modifier.fillMaxWidth())
+                }
             }
         },
     ) { padding ->
@@ -130,6 +159,11 @@ internal fun TerminalScreen(
                 TerminalGrid(
                     state = state,
                     onGridMeasured = viewModel::onGridMeasured,
+                    linksEnabled = true,
+                    // What the web gets by dragging across the xterm canvas: a cross-row selection on
+                    // the grid, beside the strips that copy what is on screen or the whole buffer.
+                    copyActions = true,
+                    selection = selection,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
@@ -188,28 +222,49 @@ private fun TerminalTopBar(
     )
 }
 
+/**
+ * The connection dot in the top bar — web `ConnectionIndicator` of
+ * `terminal.tsx`: a 10px circle carrying `role="status"` and its label.
+ *
+ * The role is why the label is not merely painted: the state changes on its own
+ * (the socket connects, drops, is retried), so a reader who is not looking at
+ * the dot has to hear it. Compose has no status role, so the twinned pair is
+ * what the web's `role="status" aria-label=…` means here — the node's own
+ * content description plus a *polite* live region: the change is announced when
+ * the reader is between sentences, and only the label that is current is. One
+ * node, one sentence: no second copy of the state is put beside it (a state
+ * description with the same words would be read twice, and one with different
+ * words would say two things at once).
+ */
 @Composable
-private fun StatusDot(status: TerminalStatus) {
+internal fun StatusDot(status: TerminalStatus, modifier: Modifier = Modifier) {
     val (color, labelRes) = when (status) {
         TerminalStatus.Connected -> TerminalConnectedColor to R.string.terminal_status_connected
-        TerminalStatus.Connecting -> MaterialTheme.hapi.warning to R.string.terminal_status_connecting
+        TerminalStatus.Connecting -> TerminalConnectingColor to R.string.terminal_status_connecting
         TerminalStatus.Idle, is TerminalStatus.Error ->
-            MaterialTheme.hapi.textSecondary to R.string.terminal_status_offline
+            MaterialTheme.colorScheme.onSurfaceVariant to R.string.terminal_status_offline
     }
     val label = stringResource(labelRes)
     Box(
-        modifier = Modifier
+        modifier = modifier
             .padding(end = 12.dp)
             .size(10.dp)
             .background(color, CircleShape)
-            .semantics { contentDescription = label },
+            .semantics {
+                contentDescription = label
+                liveRegion = LiveRegionMode.Polite
+            }
+            .testTag(TERMINAL_STATUS_DOT_TAG),
     )
 }
+
+/** The dot's tag: a reader's test, and the one node a state change is announced from. */
+const val TERMINAL_STATUS_DOT_TAG: String = "terminal-status-dot"
 
 // ------------------------------------------------------------------ banners --
 
 @Composable
-private fun TerminalBanners(state: TerminalUiState, onRetry: () -> Unit) {
+internal fun TerminalBanners(state: TerminalUiState, onRetry: () -> Unit) {
     if (state.session.loaded && !state.session.active) {
         InfoBanner(text = stringResource(R.string.terminal_inactive))
     }
@@ -219,13 +274,22 @@ private fun TerminalBanners(state: TerminalUiState, onRetry: () -> Unit) {
     val status = state.status
     if (status is TerminalStatus.Error && state.session.supported) {
         ErrorBanner(
-            text = status.message,
+            text = terminalErrorText(status.message, stringResource(R.string.terminal_startup_timeout)),
             retryLabel = if (state.session.active) stringResource(R.string.terminal_retry) else null,
             onRetry = onRetry,
         )
     }
     state.exitInfo?.let { exit -> InfoBanner(text = exitBannerText(exit)) }
 }
+
+/**
+ * The view model keeps the web's English sentences (they are the wire's own
+ * words, and the tests assert them); the one sentence the app itself reports —
+ * a `terminal:create` the hub never answered — is the app's to translate, so the
+ * banner says [startupTimeout] in the reader's language instead.
+ */
+internal fun terminalErrorText(message: String, startupTimeout: String): String =
+    if (message == TERMINAL_STARTUP_TIMEOUT_MESSAGE) startupTimeout else message
 
 @Composable
 private fun exitBannerText(exit: TerminalExitInfo): String = when {
@@ -292,12 +356,37 @@ private fun UnsupportedBody(modifier: Modifier = Modifier) {
  * monospace cell grid + auto-scroll with follow-pause (scrolling up
  * stops following; back at the bottom resumes). Pure function of the snapshot,
  * so the agent panel feeds it a synthesized [TerminalUiState].
+ *
+ * [linksEnabled] is the main terminal's: its lines are a shell's own output, so
+ * an address in them opens (web `WebLinksAddon` on `TerminalView`). The agent
+ * terminal panel draws model-run output and keeps plain text.
+ *
+ * What the web gets by dragging across the xterm canvas (P6v) is a selection over
+ * the whole grid: a long press on a cell puts an anchor down, the drag extends it
+ * across rows — folded (wrapped) rows included — and the strip above the grid
+ * [terminalCopyText]s either what is on screen or the whole buffer while
+ * [TerminalSelectionActions] copies or clears the selected span. The frame is
+ * frozen for as long as the selection is held, so output arriving mid-drag cannot
+ * move either end, and the gesture only claims the pointer *after* the long press
+ * fired: a drag that starts as a scroll stays a scroll, and a tap on an address
+ * still opens it.
+ *
+ * [selection] is the screen's own state, so the draft actions under the grid can
+ * quote the selection; a caller that only reads the output (the agent panel)
+ * leaves it out and gets a private one.
  */
 @Composable
 internal fun TerminalGrid(
     state: TerminalUiState,
     onGridMeasured: (cols: Int, rows: Int) -> Unit,
+    linksEnabled: Boolean = false,
     modifier: Modifier = Modifier,
+    /** Show the [TerminalCopyActions] row (the terminal screen and the agent panel both do). */
+    copyActions: Boolean = false,
+    /** Long press a cell to select, drag to extend, copy or quote the span. */
+    selectionEnabled: Boolean = true,
+    /** The screen's selection, quoted by its draft actions; null ⇒ the grid keeps its own. */
+    selection: TerminalSelectionState? = null,
 ) {
     val fontSizeSp = state.fontSizeSp
     val textMeasurer = rememberTextMeasurer()
@@ -308,6 +397,14 @@ internal fun TerminalGrid(
         textMeasurer.measure(AnnotatedString("M"), style).size
     }
     val snapshot = state.snapshot
+    val selectionState = selection ?: remember { TerminalSelectionState() }
+    // The clipboard and the long-press haptic the grid's copy reads: the same pair the copy row uses.
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
+    // A held selection shows the frame it was taken from: the highlight, the copied text and what the
+    // reader sees are one thing, and the terminal's output resumes when the selection lets it go.
+    val displayed = selectionState.frame ?: snapshot
     val listState = rememberLazyListState()
     val atBottom by remember {
         derivedStateOf {
@@ -315,56 +412,178 @@ internal fun TerminalGrid(
             (info.visibleItemsInfo.lastOrNull()?.index ?: -1) >= info.totalItemsCount - 2
         }
     }
-    LaunchedEffect(snapshot) {
-        if (snapshot.lines.isNotEmpty() && atBottom) {
-            listState.scrollToItem(snapshot.lines.lastIndex)
+    LaunchedEffect(displayed) {
+        if (selectionState.frame == null && displayed.lines.isNotEmpty() && atBottom) {
+            listState.scrollToItem(displayed.lines.lastIndex)
         }
     }
     // 8dp horizontal line padding (TerminalLineText) is subtracted from the
     // measured width before the char-count floor division.
     val horizontalChromePx = with(LocalDensity.current) { 8.dp.toPx() }
-
-    fun reportGrid(sizePx: IntSize) {
-        if (sizePx.width <= 0 || sizePx.height <= 0) return
-        if (cellSize.width <= 0 || cellSize.height <= 0) return
-        val cols = ((sizePx.width - horizontalChromePx) / cellSize.width)
-            .toInt().coerceAtLeast(1)
-        val rows = (sizePx.height / cellSize.height).toInt().coerceAtLeast(1)
-        if (cols > 0 && rows > 0) onGridMeasured(cols, rows)
+    // The line text's own 4dp inset: the hit test counts cells from where the glyphs start.
+    val lineInsetPx = with(LocalDensity.current) { 4.dp.toPx() }
+    // Read when a copy button is tapped, not when it is composed: the window the reader sees is the
+    // one to copy, whatever the last layout pass was. A grid that has not laid out yet has no window
+    // to report, and then the whole buffer is what "visible" means.
+    val visibleRange = {
+        val visible = listState.layoutInfo.visibleItemsInfo
+        val first = visible.firstOrNull()?.index ?: 0
+        val last = visible.lastOrNull()?.index ?: displayed.lines.lastIndex.coerceAtLeast(0)
+        first..last
     }
-
-    // A font-size step keeps the box size unchanged, so onSizeChanged alone
-    // never fires — re-derive cols/rows from the last measured size whenever
-    // the cell metrics change (that re-derive is the user-facing resize path).
-    var lastSizePx by remember { mutableStateOf<IntSize?>(null) }
-    // Default cell colors follow the active theme (web: xterm's
-    // background/foreground are the app's `--app-bg`/`--app-fg`), on the same
-    // semantic pair main's terminal-look panels use (`TerminalText`); the
-    // grid paints the background so light themes never put near-white text on
-    // a light surface.
-    val defaultForeground = MaterialTheme.hapi.inlineCodeForeground
-    val defaultBackground = MaterialTheme.hapi.codeBackground
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(defaultBackground)
-            .onSizeChanged { size ->
-                lastSizePx = size
-                reportGrid(size)
-            },
-    ) {
-        LaunchedEffect(cellSize) { lastSizePx?.let(::reportGrid) }
-        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-            items(count = snapshot.lines.size, key = { index -> index }) { index ->
-                TerminalLineText(
-                    line = snapshot.lines[index],
-                    fontSizeSp = fontSizeSp,
-                    cursorVisible = snapshot.cursorVisible,
-                    defaultForeground = defaultForeground,
-                    defaultBackground = defaultBackground,
-                )
+    // The painted highlight, one span per line it covers (an empty row needs no paint).
+    val highlight = remember(selectionState.selection, displayed) {
+        selectionState.selection
+            ?.let { selected -> terminalSelectionSpans(selected, displayed.lines).filter { it.to > it.from } }
+            ?.associateBy { it.line }
+            .orEmpty()
+    }
+    /**
+     * The cell under a pointer. The rows are read from the list's own layout at the moment of the
+     * gesture — what the reader can see is what can be hit.
+     */
+    fun cellAt(position: Offset): TerminalCellPosition? {
+        if (cellSize.width <= 0 || cellSize.height <= 0) return null
+        val rows = listState.layoutInfo.visibleItemsInfo.map { info ->
+            // A list item's `size` is its main-axis extent, which for these rows is the height.
+            TerminalRowWindow(info.index, info.offset.toFloat(), info.size.toFloat())
+        }
+        return terminalCellAt(
+            lines = displayed.lines,
+            rows = rows,
+            point = position,
+            cellWidth = cellSize.width.toFloat(),
+            horizontalPadding = lineInsetPx,
+        )
+    }
+    Column(modifier = modifier.fillMaxSize()) {
+        if (copyActions) {
+            TerminalCopyActions(
+                snapshot = displayed,
+                visibleRange = visibleRange,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (selectionState.selection != null) {
+            TerminalSelectionActions(
+                label = stringResource(R.string.terminal_selection_active),
+                onCopy = {
+                    // Sync clipboard API is the deliberate choice (PathRow / FileActionsMenu precedent).
+                    selectionState.text()?.let { text ->
+                        clipboard.setText(AnnotatedString(text))
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+                },
+                onClear = { selectionState.clear() },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .testTag("terminal-grid")
+                .onSizeChanged { size ->
+                    if (cellSize.width <= 0 || cellSize.height <= 0) return@onSizeChanged
+                    val cols = ((size.width - horizontalChromePx) / cellSize.width)
+                        .toInt().coerceAtLeast(1)
+                    val rows = (size.height / cellSize.height).toInt().coerceAtLeast(1)
+                    if (cols > 0 && rows > 0) onGridMeasured(cols, rows)
+                }
+                .terminalSelectionGestures(
+                    enabled = selectionEnabled,
+                    onStart = { position ->
+                        cellAt(position)?.let { cell -> selectionState.begin(displayed, cell) }
+                    },
+                    onMove = { position -> cellAt(position)?.let { cell -> selectionState.extend(cell) } },
+                    onFinish = { selectionState.finish() },
+                ),
+        ) {
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                items(count = displayed.lines.size, key = { index -> index }) { index ->
+                    TerminalLineText(
+                        line = displayed.lines[index],
+                        fontSizeSp = fontSizeSp,
+                        cursorVisible = displayed.cursorVisible,
+                        linksEnabled = linksEnabled,
+                        // The cells this row contributes to the selection, painted over its styles.
+                        selection = highlight[index]?.let { span -> span.from until span.to },
+                    )
+                }
             }
         }
+    }
+}
+
+/**
+ * One drag over the grid, as the reader means it (P6v): the pointer is claimed **after** the long
+ * press has fired. Before that the events go where they went — a drag scrolls the grid, a tap opens
+ * the address under it — and only then does the gesture consume what follows, so scrolling and
+ * selecting are two answers to one pointer and never both.
+ */
+@Composable
+private fun Modifier.terminalSelectionGestures(
+    enabled: Boolean,
+    onStart: (Offset) -> Unit,
+    onMove: (Offset) -> Unit,
+    onFinish: () -> Unit,
+): Modifier {
+    val start by rememberUpdatedState(onStart)
+    val move by rememberUpdatedState(onMove)
+    val finish by rememberUpdatedState(onFinish)
+    if (!enabled) return this
+    return pointerInput(enabled) {
+        awaitEachGesture {
+            // The down is not consumed: the scroll and the links still see it.
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            // A pointer that moves (or is consumed) before the press is held is a scroll, not a
+            // selection — this returns null and the grid keeps its own gesture.
+            val longPress = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+            start(longPress.position)
+            while (true) {
+                // Initial pass: consuming here means the scrollable and the line's links never see
+                // the move that extends the selection.
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.firstOrNull { it.id == longPress.id } ?: break
+                if (change.changedToUpIgnoreConsumed()) {
+                    change.consume()
+                    finish()
+                    break
+                }
+                if (change.positionChanged()) {
+                    change.consume()
+                    move(change.position)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The selected span's own row (P6v): it says a selection is holding the frame, and offers the two
+ * things a selection is for — copy it, or let the grid follow the terminal again.
+ */
+@Composable
+private fun TerminalSelectionActions(
+    label: String,
+    onCopy: () -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .padding(horizontal = 8.dp)
+            .semantics { contentDescription = label },
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        TextButton(
+            onClick = onCopy,
+            modifier = Modifier.weight(1f).testTag("terminal-copy-selection"),
+        ) { Text(stringResource(R.string.terminal_copy_selection)) }
+        TextButton(
+            onClick = onClear,
+            modifier = Modifier.weight(1f).testTag("terminal-selection-clear"),
+        ) { Text(stringResource(R.string.terminal_clear_selection)) }
     }
 }
 
@@ -373,11 +592,24 @@ private fun TerminalLineText(
     line: TerminalSnapshotLine,
     fontSizeSp: Int,
     cursorVisible: Boolean,
-    defaultForeground: Color,
-    defaultBackground: Color,
+    linksEnabled: Boolean,
+    selection: IntRange?,
 ) {
-    val text = remember(line, cursorVisible, defaultForeground, defaultBackground) {
-        buildLineAnnotatedString(line, cursorVisible, defaultForeground, defaultBackground)
+    // Web `WebLinksAddon`: an address printed by the shell opens where it points.
+    // The handler is read per composition (a share/test surface may swap it).
+    val uriHandler = LocalUriHandler.current
+    val text = remember(line, cursorVisible, uriHandler, linksEnabled, selection) {
+        buildLineAnnotatedString(
+            line = line,
+            cursorVisible = cursorVisible,
+            links = if (linksEnabled) terminalLineLinks(line) else emptyList(),
+            onOpenUrl = if (linksEnabled) {
+                { url -> runCatching { uriHandler.openUri(url) } }
+            } else {
+                null
+            },
+            selection = selection,
+        )
     }
     Text(
         text = text,
@@ -390,45 +622,126 @@ private fun TerminalLineText(
     )
 }
 
+/** One clickable http(s) address in a line, as offsets into the line's text. */
+internal data class TerminalLineLink(val start: Int, val end: Int, val url: String)
+
 /**
- * Maps emulator runs to styled spans. The two defaults come from the active
- * theme, indexed + RGB colors are absolute (VGA/xterm palette, the same table
- * the web terminal uses), `inverse` swaps fg/bg, and the cursor renders as the
- * cell's colors swapped (xterm's block cursor).
+ * Web `@xterm/addon-web-links` default `urlRegex`, kept verbatim: `http`/`https`
+ * (either case), `://`, then anything but whitespace/quotes/brackets/backslash,
+ * ending on a character that is not sentence punctuation — so `see (https://x/y).`
+ * links the address without the `)` or `.`.
  */
-private fun buildLineAnnotatedString(
+private val TERMINAL_URL_PATTERN = Regex(
+    """(https?|HTTPS?):[/]{2}[^\s"'!*(){}|\\^<>`]*[^\s"':,.!?{}|\\^~\[\]`()<>]""",
+)
+
+/**
+ * Every http(s) address on [line], in line-text coordinates — the same ranges
+ * `AnnotatedString` uses, so a link may span the style runs it was split into
+ * (an address with a bold or coloured segment is one link, not three).
+ *
+ * Detection is per rendered line: the web joins wrapped lines before matching,
+ * which a grid of independent rows cannot. A wrapped address therefore links its
+ * first line, where the reader can see and tap it.
+ */
+internal fun terminalLineLinks(line: TerminalSnapshotLine): List<TerminalLineLink> {
+    val text = buildString { line.runs.forEach { append(it.text) } }
+    return TERMINAL_URL_PATTERN.findAll(text)
+        .filter { hasTerminalUrlHost(it.value) }
+        .map { TerminalLineLink(it.range.first, it.range.last + 1, it.value) }
+        .toList()
+}
+
+/**
+ * Web `LinkComputer.isLikelyUrl`: `http:///path` parses to no host and the addon
+ * skips it, so neither does the app. The authority is what sits between `://`
+ * and the path/query/fragment, without any `user@` prefix.
+ */
+private fun hasTerminalUrlHost(url: String): Boolean {
+    val authority = url.substringAfter("://", "")
+        .substringBefore('/')
+        .substringBefore('?')
+        .substringBefore('#')
+    return authority.substringAfterLast('@').isNotEmpty()
+}
+
+/**
+ * Maps emulator runs to styled spans. Defaults follow Material (onSurface /
+ * transparent), indexed + RGB colors are absolute (VGA/xterm palette),
+ * `inverse` swaps fg/bg, and the cursor renders as a swapped block.
+ *
+ * [onOpenUrl] makes every [terminalLineLinks] address a tappable link over its
+ * whole range; every other character stays the plain text the screen copies.
+ *
+ * [selection] is the cells of this row a grid selection covers (P6v): they are
+ * painted over whatever colours the run resolved to, so the span reads as chosen
+ * without losing the VT colours underneath it.
+ */
+internal fun buildLineAnnotatedString(
     line: TerminalSnapshotLine,
     cursorVisible: Boolean,
-    defaultForeground: Color,
-    defaultBackground: Color,
+    links: List<TerminalLineLink> = terminalLineLinks(line),
+    onOpenUrl: ((String) -> Unit)? = null,
+    selection: IntRange? = null,
 ): AnnotatedString = buildAnnotatedString {
     for (run in line.runs) {
-        pushStyle(runSpanStyle(run, cursorVisible, defaultForeground, defaultBackground))
+        pushStyle(runSpanStyle(run, cursorVisible))
         append(run.text)
         pop()
     }
+    for (link in links) {
+        addLink(
+            LinkAnnotation.Clickable(
+                tag = "terminal-url:${link.url}",
+                styles = TerminalUrlLinkStyles,
+                linkInteractionListener = onOpenUrl?.let { open -> LinkInteractionListener { open(link.url) } },
+            ),
+            link.start,
+            link.end,
+        )
+    }
+    selection?.let { cells ->
+        val from = terminalLineCharOffset(line, cells.first).coerceIn(0, length)
+        val to = terminalLineCharOffset(line, cells.last + 1).coerceIn(from, length)
+        if (to > from) addStyle(SpanStyle(background = TerminalSelectionBackground), from, to)
+    }
 }
 
-private fun runSpanStyle(
-    run: TerminalRun,
-    cursorVisible: Boolean,
-    defaultForeground: Color,
-    defaultBackground: Color,
-): SpanStyle {
+/**
+ * The selected cells' wash. Terminal colours are theme-independent (see
+ * [TerminalDefaultForeground]), and a translucent blue reads as a selection over
+ * both the dark default background and a painted VT background.
+ */
+private val TerminalSelectionBackground = Color(0x663B82F6)
+
+/**
+ * The web underlines a link under the pointer; with no pointer the underline is
+ * the only affordance a tap needs — and it leaves the VT foreground colour, which
+ * is itself information, untouched.
+ */
+private val TerminalUrlLinkStyles = TextLinkStyles(
+    style = SpanStyle(textDecoration = TextDecoration.Underline),
+    hoveredStyle = SpanStyle(textDecoration = TextDecoration.Underline),
+    pressedStyle = SpanStyle(textDecoration = TextDecoration.Underline),
+)
+
+private fun runSpanStyle(run: TerminalRun, cursorVisible: Boolean): SpanStyle {
     val style = run.style
-    var fgCompose = composeColor(style.foreground, defaultForeground, bold = style.bold)
-    var bgCompose = composeColor(style.background, defaultBackground, bold = style.bold)
+    var foreground = style.foreground
+    var background = style.background
     if (style.inverse) {
-        val swap = fgCompose
-        fgCompose = bgCompose
-        bgCompose = swap
+        val swap = foreground
+        foreground = if (background is TerminalColor.Default) TerminalColor.Indexed(0) else background
+        background = if (swap is TerminalColor.Default) TerminalColor.Indexed(7) else swap
     }
     // Cursor swap happens in Compose-color space: the cursor paints over
     // whatever resolved colors this run ended up with.
+    var fgCompose = composeColor(foreground, defaultForeground = true, bold = style.bold)
+    var bgCompose = composeColor(background, defaultForeground = false, bold = style.bold)
     if (run.isCursor && cursorVisible) {
         val swap = fgCompose
-        fgCompose = bgCompose
-        bgCompose = swap
+        fgCompose = TerminalCursorForeground
+        bgCompose = if (swap == TerminalDefaultForeground) TerminalCursorBackground else swap
     }
     return SpanStyle(
         color = fgCompose,
@@ -446,15 +759,17 @@ private fun runSpanStyle(
 }
 
 /**
- * Resolves one cell color: [Default] is the theme color of its own slot
- * ([slotColor]), indexed/RGB values are the absolute VT palette.
+ * Terminal colors are theme-independent (VT palettes must render the same on
+ * light and dark apps); only the two defaults would need Material — they map
+ * to near-black / white, which reads correctly on both themes.
  */
-private fun composeColor(
-    color: TerminalColor,
-    slotColor: Color,
-    bold: Boolean,
-): Color = when (color) {
-    is TerminalColor.Default -> slotColor
+private val TerminalDefaultForeground = Color(0xFFD8DEE9)
+private val TerminalDefaultBackground = Color.Transparent
+private val TerminalCursorForeground = Color(0xFF12161C)
+private val TerminalCursorBackground = Color(0xFFD8DEE9)
+
+private fun composeColor(color: TerminalColor, defaultForeground: Boolean, bold: Boolean): Color = when (color) {
+    is TerminalColor.Default -> if (defaultForeground) TerminalDefaultForeground else TerminalDefaultBackground
     // Palette/RGB values are alpha-less 0xRRGGBB; Compose's Color(Int) reads ARGB.
     is TerminalColor.Indexed -> argb(TerminalPalette.resolveIndexed(color.index, bold))
     is TerminalColor.Rgb -> argb(color.rgb)
@@ -468,40 +783,54 @@ private const val INPUT_MODE_COMMAND = "command"
 private const val INPUT_MODE_DIRECT = "direct"
 
 @Composable
-private fun TerminalInputArea(
+internal fun TerminalInputArea(
     state: TerminalUiState,
     onWrite: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val inputEnabled = state.session.active && state.status == TerminalStatus.Connected
+    val inputEnabled = state.session.active && state.session.supported && state.status == TerminalStatus.Connected
     var inputMode by rememberSaveable { mutableStateOf(INPUT_MODE_COMMAND) }
     var directPage by rememberSaveable { mutableStateOf(DIRECT_KEY_PAGE_IDS.first()) }
     var commandDraft by rememberSaveable { mutableStateOf("") }
-    // Sticky Ctrl/Alt (screen-local; a rotation clears them, like the web
-    // route resetting modifiers when its inputs re-mount).
-    var ctrlActive by remember { mutableStateOf(false) }
-    var altActive by remember { mutableStateOf(false) }
+    // Web `pasteDialogOpen`: the clipboard could not be read, so the text comes
+    // from the user instead.
+    var manualPasteOpen by rememberSaveable { mutableStateOf(false) }
+    // Sticky Ctrl/Alt (screen-local; a disconnect, rotation, or mode switch clears them).
+    var ctrlActive by remember(inputEnabled, inputMode) { mutableStateOf(false) }
+    var altActive by remember(inputEnabled, inputMode) { mutableStateOf(false) }
+
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
 
     fun resetModifiers() {
         ctrlActive = false
         altActive = false
     }
 
-    // Direct mode's retained typing buffer (see TerminalTypeField).
-    val typeState = rememberTerminalTypeFieldState()
+    /** Web `writePlainInput`: paste raw text and clear the modifiers instead of applying them. */
+    fun pastePlain(text: String) {
+        if (!inputEnabled || text.isEmpty()) return
+        onWrite(text)
+        resetModifiers()
+    }
 
-    /**
-     * Quick-key dispatch: apply sticky modifiers, send, consume them. [typed]
-     * marks bytes that came out of the typing field, whose own edit already
-     * updated the retained buffer.
-     */
-    fun dispatch(sequence: String, typed: Boolean = false) {
+    /** Web `handlePasteAction`: send what the clipboard holds, ignore an empty one, ask when the read failed. */
+    fun pasteFromClipboard() {
+        if (!inputEnabled) return
+        val read = runCatching { clipboard.getText()?.text }
+        when (terminalPastePlan(read.getOrNull(), read.isFailure)) {
+            TerminalPastePlan.SEND -> pastePlain(read.getOrNull().orEmpty())
+            TerminalPastePlan.IGNORE -> Unit
+            TerminalPastePlan.ASK -> manualPasteOpen = true
+        }
+    }
+
+    /** Quick-key dispatch: apply sticky modifiers, send, consume them. */
+    fun dispatch(sequence: String) {
         if (!inputEnabled) return
         val modifierState = ModifierState(ctrl = ctrlActive, alt = altActive)
-        val modified = applyModifierState(sequence, modifierState)
-        onWrite(modified)
+        onWrite(applyModifierState(sequence, modifierState))
         if (shouldResetModifiers(sequence, modifierState)) resetModifiers()
-        typeState.syncAfterDispatch(modified, typed = typed)
     }
 
     fun submitCommand() {
@@ -581,18 +910,12 @@ private fun TerminalInputArea(
                 onToggleModifier = {},
             )
         } else {
-            val clipboard = LocalClipboardManager.current
             val pasteLabel = stringResource(R.string.terminal_paste)
-            // The IME/hardware-key target of Direct mode: everything typed
-            // here goes straight to the PTY (the terminal echoes); the field
-            // keeps the typed line so the soft keyboard's Backspace has
-            // something to delete (see TerminalTypeField).
-            TerminalTypeField(
-                state = typeState,
-                dispatch = { dispatch(it, typed = true) },
+            TerminalDirectInput(
                 enabled = inputEnabled,
-                label = stringResource(R.string.terminal_direct_type_input),
-                placeholder = stringResource(R.string.terminal_direct_type_placeholder),
+                onData = ::dispatch,
+                onPaste = ::pasteFromClipboard,
+                modifier = Modifier.fillMaxWidth(),
             )
             SegmentedRow(
                 options = DIRECT_KEY_PAGE_IDS.map { page -> page to stringResource(directPageLabel(page)) },
@@ -621,11 +944,7 @@ private fun TerminalInputArea(
                 leading = if (directPage == "control") {
                     {
                         OutlinedButton(
-                            onClick = {
-                                val text = clipboard.getText()?.text
-                                // Raw paste, no bracketed-paste wrapping (web parity).
-                                if (!text.isNullOrEmpty()) dispatch(text)
-                            },
+                            onClick = ::pasteFromClipboard,
                             enabled = inputEnabled,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -639,6 +958,59 @@ private fun TerminalInputArea(
             )
         }
     }
+    if (manualPasteOpen) {
+        TerminalManualPasteDialog(
+            onDismiss = { manualPasteOpen = false },
+            onPaste = { text ->
+                manualPasteOpen = false
+                pastePlain(text)
+            },
+        )
+    }
+}
+
+/**
+ * Web `terminal.paste.fallback*`: the clipboard read failed, so the user supplies
+ * the text. What is typed is sent verbatim — no trailing carriage return, no
+ * sticky modifiers (web `handleManualPasteSubmit` → `writePlainInput`), and a
+ * blank draft cannot be sent.
+ */
+@Composable
+internal fun TerminalManualPasteDialog(onDismiss: () -> Unit, onPaste: (String) -> Unit) {
+    var text by rememberSaveable { mutableStateOf("") }
+    HapiAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.terminal_paste_fallback_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    stringResource(R.string.terminal_paste_fallback_description),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    placeholder = { Text(stringResource(R.string.terminal_paste_placeholder)) },
+                    textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 96.dp, max = 240.dp)
+                        .testTag("terminal-paste-input"),
+                )
+            }
+        },
+        confirmButton = {
+            HapiDialogConfirmButton(
+                label = stringResource(R.string.terminal_paste),
+                modifier = Modifier.testTag("terminal-paste-confirm"),
+                enabled = text.trim().isNotEmpty(),
+                onClick = { onPaste(text) },
+            )
+        },
+        dismissButton = {
+            HapiDialogDismissButton(label = stringResource(R.string.home_cancel), onClick = onDismiss)
+        },
+    )
 }
 
 @Composable
@@ -666,10 +1038,17 @@ private fun SegmentedRow(
     ) {
         options.forEach { (value, label) ->
             val active = value == selected
+            // Web `terminal.tsx` (`inputMode`, `directKeyPage`): the two branches of one segmented control are
+            // `aria-pressed` buttons of a `role="group"`. Here each is a tab of that group, so a reader is told
+            // both what it is and which one is showing — the filled look says neither on its own.
+            val tabSemantics = Modifier.semantics {
+                role = Role.Tab
+                this.selected = active
+            }
             if (active) {
                 Button(
                     onClick = { onSelect(value) },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).then(tabSemantics),
                     contentPadding = PaddingValues(horizontal = 4.dp),
                 ) {
                     Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -677,7 +1056,7 @@ private fun SegmentedRow(
             } else {
                 OutlinedButton(
                     onClick = { onSelect(value) },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).then(tabSemantics),
                     contentPadding = PaddingValues(horizontal = 4.dp),
                 ) {
                     Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)

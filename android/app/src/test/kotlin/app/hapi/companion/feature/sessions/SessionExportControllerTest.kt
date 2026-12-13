@@ -1,34 +1,15 @@
 package app.hapi.companion.feature.sessions
 
 import app.hapi.data.api.ApiError
-import app.hapi.data.api.SessionExportResponseTooLargeException
 import app.hapi.protocol.chat.SessionExportFormat
-import app.hapi.protocol.wire.SESSION_EXPORT_MOBILE_MAX_BYTES
 import app.hapi.protocol.wire.SessionExportResponse
-import java.io.File
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
-import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * [SessionExportController] — the dialog's state machine against the web
@@ -38,19 +19,6 @@ import kotlinx.coroutines.withTimeoutOrNull
  * real builder (its byte-parity has its own fixture tests).
  */
 class SessionExportControllerTest {
-
-    private val cacheDirs = mutableListOf<File>()
-
-    private fun tempCacheDir(): File =
-        File(System.getProperty("java.io.tmpdir"), "hapi-export-ctrl-${System.nanoTime()}").also {
-            cacheDirs += it
-        }
-
-    @AfterTest
-    fun tearDown() {
-        cacheDirs.forEach { it.deleteRecursively() }
-        cacheDirs.clear()
-    }
 
     private class FakeFetcher(
         private val respond: suspend (force: Boolean) -> SessionExportResponse,
@@ -94,41 +62,12 @@ class SessionExportControllerTest {
         """.trimIndent(),
     )
 
-    /** A big export payload the streaming fake serves chunk by chunk. */
-    private fun streamedBody(messages: Int, marker: String): String {
-        val messageJson = (0 until messages).joinToString(",") { seq ->
-            """{"id":"m$seq","createdAt":1700000000000,"content":{""" +
-                """"role":"user","content":{"type":"text","text":"$marker $seq"}}}"""
-        }
-        return """
-            {
-              "schemaVersion": 2,
-              "exportedAt": 1700000000123,
-              "session": {
-                "id": "abcdefgh1234", "namespace": "test", "seq": 1,
-                "createdAt": 1700000000000, "updatedAt": 1700000000000, "active": false,
-                "metadataVersion": 1, "agentStateVersion": 1,
-                "thinking": false, "thinkingAt": 0,
-                "metadata": { "path": "/home/u/proj", "host": "mac", "name": "Fixture Stream" }
-              },
-              "messages": [$messageJson],
-              "scratchlist": []
-            }
-        """.trimIndent()
-    }
-
     private fun controller(
         fetcher: SessionExportFetcher,
         store: SessionExportFormatStore,
         scope: CoroutineScope,
         artifactDispatcher: CoroutineDispatcher,
-        // Eager by default so the pre-existing synchronous assertions keep
-        // their step-by-step semantics; the streamed-response test injects
-        // the real single threads it asserts about.
-        fetchDispatcher: CoroutineDispatcher = artifactDispatcher,
-        cacheDir: File = tempCacheDir(),
-        maxBytes: Long = SESSION_EXPORT_MOBILE_MAX_BYTES,
-    ) = SessionExportController("sess-1", fetcher, store, scope, cacheDir, artifactDispatcher, fetchDispatcher, maxBytes)
+    ) = SessionExportController("sess-1", fetcher, store, scope, artifactDispatcher)
 
     /** Unconfined scope + artifact dispatcher: every step runs to completion synchronously. */
     private fun eagerDispatcher() = UnconfinedTestDispatcher()
@@ -229,156 +168,5 @@ class SessionExportControllerTest {
         }
         controller.reset()
         assertIs<SessionExportUiState.Idle>(controller.state.value)
-    }
-
-    /**
-     * Review r4367883580: only artifact formatting ran off main — the fetch
-     * (blocking body read + JSON decode happen inside the seam, like
-     * `HapiApi`'s `body.string()` → `decodeFromString`) ran on the
-     * controller's scope, i.e. the UI dispatcher. A large body streamed in
-     * slow chunks must neither block the main dispatcher nor lose bytes on
-     * the way through the decode.
-     */
-    @Test
-    fun `streamed large export body decodes without blocking the main dispatcher`() {
-        // Real single threads stand in for Main (the controller scope's
-        // dispatcher in production) and the fetch pool: blocking reads parked
-        // on the main one starve the probe queued behind them.
-        val main = Executors.newSingleThreadExecutor { runnable ->
-            Thread(runnable, "export-main-under-test").apply { isDaemon = true }
-        }.asCoroutineDispatcher()
-        val fetch = Executors.newSingleThreadExecutor { runnable ->
-            Thread(runnable, "export-fetch-under-test").apply { isDaemon = true }
-        }.asCoroutineDispatcher()
-        val firstChunk = CountDownLatch(1)
-        val fetchThreads = mutableSetOf<String>()
-
-        val body = streamedBody(messages = 3_000, marker = "streamed-chunk-marker-xyz")
-        val fetcher = SessionExportFetcher { _, _ ->
-            // The fake server: the body arrives like a slow socket — many
-            // small chunk reads with blocking pauses, decoded only after the
-            // last one (the real seam decodes inside fetch too).
-            fetchThreads += Thread.currentThread().name
-            val text = buildString {
-                var cursor = 0
-                while (cursor < body.length) {
-                    val end = minOf(cursor + 512, body.length)
-                    append(body, cursor, end)
-                    cursor = end
-                    Thread.sleep(2)
-                    firstChunk.countDown()
-                }
-            }
-            SessionExportResponse.parse(text)
-        }
-
-        val scope = CoroutineScope(SupervisorJob() + main)
-        try {
-            val controller = SessionExportController(
-                sessionId = "sess-1",
-                fetcher = fetcher,
-                formatStore = FakeStore(),
-                scope = scope,
-                cacheDir = tempCacheDir(),
-                artifactDispatcher = fetch,
-                fetchDispatcher = fetch,
-            )
-
-            controller.requestExport(SessionExportOutlet.SAVE)
-            assertTrue(firstChunk.await(5, TimeUnit.SECONDS), "streamed body never started")
-
-            // While the body is still streaming, Main must stay responsive:
-            // this probe is queued behind the export on Main's only thread.
-            val mainProbe = CompletableDeferred<Unit>()
-            scope.launch { mainProbe.complete(Unit) }
-            assertNotNull(
-                runBlocking { withTimeoutOrNull(500) { mainProbe.await() } },
-                "main dispatcher was blocked while the export body streamed",
-            )
-
-            // …and the streamed body decodes and stages into the exact artifact file.
-            val ready = runBlocking {
-                withTimeout(30_000) {
-                    while (controller.state.value !is SessionExportUiState.Ready) delay(10)
-                    controller.state.value as SessionExportUiState.Ready
-                }
-            }
-            assertEquals(3_000, ready.artifact.messageCount)
-            assertTrue(File(ready.artifact.path).readText().contains("streamed-chunk-marker-xyz"))
-            assertTrue(ready.artifact.byteCount > 0)
-            assertTrue(
-                "export-main-under-test" !in fetchThreads,
-                "fetch ran on the main dispatcher: $fetchThreads",
-            )
-        } finally {
-            scope.cancel()
-            main.close()
-            fetch.close()
-        }
-    }
-
-    @Test
-    fun `oversized HTTP response surfaces cleanly as TooLarge without message count`() = runTest {
-        val store = FakeStore()
-        val fetcher = FakeFetcher { _ ->
-            throw SessionExportResponseTooLargeException(
-                observedBytes = 20L * 1024 * 1024,
-                maxBytes = SESSION_EXPORT_MOBILE_MAX_BYTES,
-                exactBytes = false,
-            )
-        }
-        val controller = controller(fetcher, store, CoroutineScope(eagerDispatcher()), eagerDispatcher())
-
-        controller.requestExport(SessionExportOutlet.SAVE)
-
-        val tooLarge = assertIs<SessionExportUiState.TooLarge>(controller.state.value)
-        assertNull(tooLarge.count)
-        assertNull(tooLarge.estimatedBytes)
-        assertEquals(SESSION_EXPORT_MOBILE_MAX_BYTES, tooLarge.maxBytes)
-    }
-
-    @Test
-    fun `warning whose estimated size already exceeds mobile cap lands directly in TooLarge`() = runTest {
-        val store = FakeStore()
-        val hugeEstimate = SESSION_EXPORT_MOBILE_MAX_BYTES + 1024
-        val fetcher = FakeFetcher { _ ->
-            SessionExportResponse.parse(
-                """{"type":"warning","count":35000,"limit":20000,"estimatedBytes":$hugeEstimate}""",
-            )
-        }
-        val controller = controller(fetcher, store, CoroutineScope(eagerDispatcher()), eagerDispatcher())
-
-        controller.requestExport(SessionExportOutlet.SAVE)
-
-        val tooLarge = assertIs<SessionExportUiState.TooLarge>(controller.state.value)
-        assertEquals(35_000, tooLarge.count)
-        assertEquals(hugeEstimate, tooLarge.estimatedBytes)
-        assertEquals(SESSION_EXPORT_MOBILE_MAX_BYTES, tooLarge.maxBytes)
-    }
-
-    @Test
-    fun `streamed output exceeding maxBytes deletes partial file and reports TooLarge`() = runTest {
-        val cacheDir = tempCacheDir()
-        val store = FakeStore()
-        val fetcher = FakeFetcher { _ -> fullResponse() }
-        val controller = controller(
-            fetcher = fetcher,
-            store = store,
-            scope = CoroutineScope(eagerDispatcher()),
-            artifactDispatcher = eagerDispatcher(),
-            cacheDir = cacheDir,
-            maxBytes = 32,
-        )
-
-        controller.requestExport(SessionExportOutlet.SAVE)
-
-        val tooLarge = assertIs<SessionExportUiState.TooLarge>(controller.state.value)
-        assertEquals(1, tooLarge.count)
-        assertEquals(32L, tooLarge.maxBytes)
-        assertTrue((tooLarge.estimatedBytes ?: 0L) > 32L)
-        assertTrue(
-            File(cacheDir, "text-exports").listFiles().orEmpty().isEmpty(),
-            "partial staged file was left behind after cap exceeded",
-        )
     }
 }

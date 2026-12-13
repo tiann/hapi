@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    P6s — сгенерированные медиа: тексты для таймаута / 503 / 504 / сети и повторная попытка (C).
+-->
+<resources>
+    <string name="media_error_timeout">Время ожидания истекло.</string>
+    <string name="media_error_unavailable">Сервер временно недоступен (503).</string>
+    <string name="media_error_gateway_timeout">Сервер слишком долго не отвечает (504).</string>
+    <string name="media_error_network">Проверьте подключение и повторите попытку.</string>
+    <string name="media_retry">Повторить</string>
+</resources>

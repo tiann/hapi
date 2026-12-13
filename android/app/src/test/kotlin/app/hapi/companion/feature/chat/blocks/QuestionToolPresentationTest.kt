@@ -3,8 +3,11 @@ package app.hapi.companion.feature.chat.blocks
 import app.hapi.protocol.chat.ChatToolCall
 import app.hapi.protocol.chat.ToolPermission
 import app.hapi.protocol.wire.HapiJson
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -50,7 +53,7 @@ class QuestionToolPresentationTest {
                 answers = answers?.let(::json), presence = emptySet()))
 
     @Test fun askFlatNestedAndAliasesShowChoicesAndCustomAnswersWithoutChangingWireData() {
-        for (name in listOf("AskUserQuestion", "ask_user_question", "functions.AskUserQuestion")) {
+        for (name in listOf("AskUserQuestion", "ask_user_question", "functions.AskUserQuestion", "mcp__hapi__ask_user_question")) {
             for (answers in listOf("""{"0":[" SQLite ","Postgres","Redis"],"1":["Keep it simple"]}""",
                 """{"0":{"answers":[" SQLite ","Postgres","Redis"]},"1":{"answers":["Keep it simple"]}}""")) {
                 val call = tool(name, askInput, answers)
@@ -153,7 +156,66 @@ class QuestionToolPresentationTest {
         }
         assertFalse(isQuestionDetailsTool("request_user_input_async"))
         assertFalse(isQuestionDetailsTool("mcp__server__request_user_input"))
+        assertFalse(isQuestionDetailsTool("mcp__server__ask_user_question"))
         val duplicate = """{"questions":[{"id":"same","question":"First"},{"id":"same","question":"Second"}]}"""
         assertEquals(2, questionToolDetails(tool("request_user_input", duplicate)).questions.size)
+    }
+
+    // ---------------------------------------------- native DSH answers --
+
+    private val dshInput = """{"hapiDshQuestionVersion":1,"questions":[
+        {"question":"First?","options":[{"label":" Blue "},{"label":"Production"}]},
+        {"question":"Second?","multi_select":true,"options":[{"label":" One "},{"label":"Two"}]}]}"""
+
+    /** The full answers record: the flat map plus the reserved key's single JSON string. */
+    private fun dshAnswersRecord(encoded: String, second: List<String> = listOf("One", "Two")) = buildJsonObject {
+        put("0", JsonArray(listOf(JsonPrimitive("Production"))))
+        put("1", JsonArray(second.map(::JsonPrimitive)))
+        put("__hapi_dsh_ask_user_v1", JsonArray(listOf(JsonPrimitive(encoded))))
+    }.toString()
+
+    /** Web `AskUserQuestionView`: the versioned batch wins over the flat map — exact labels, custom apart, skips said. */
+    @Test fun nativeStructuredAnswersMarkExactLabelsCustomAnswersAndSkips() {
+        val encoded = """{"0":{"selected":[],"custom":"Production"},"1":{"selected":[" One ","Two"]}}"""
+        val details = questionToolDetails(tool("ask_user_question", dshInput, dshAnswersRecord(encoded)))
+        assertTrue(details.hasAnswers)
+        assertFalse(details.showResult)
+        val first = details.questions[0]
+        // The custom answer is NOT the option "Production": the structured
+        // batch says selected: [] and keeps the text apart.
+        assertEquals(listOf(false, false), first.options.map { it.selected })
+        assertEquals(listOf("Production"), first.otherAnswers)
+        assertFalse(first.skipped)
+        val second = details.questions[1]
+        assertEquals(listOf(true, true), second.options.map { it.selected })
+        assertEquals(emptyList(), second.otherAnswers)
+        assertFalse(second.skipped)
+
+        val skipped = questionToolDetails(
+            tool(
+                "ask_user_question", dshInput,
+                dshAnswersRecord("""{"0":{"selected":[],"custom":"Production"},"1":{"selected":[]}}""", second = emptyList()),
+            )
+        )
+        assertTrue(skipped.questions[1].skipped)
+        assertTrue(skipped.questions[1].hasAnswers, "an explicit skip is an answer")
+        assertFalse(skipped.questions[0].skipped)
+        assertEquals("Production", questionAnswerSummary(skipped.questions[0], "Other", "(empty)"))
+        assertNull(questionAnswerSummary(skipped.questions[1], "Other", "(empty)"))
+    }
+
+    /** Without the batch (older clients, or a broken JSON string) the flat map shows the answers as it always has. */
+    @Test fun nativeAnswersFallBackToTheFlatMapWithoutTheBatch() {
+        for (answers in listOf(
+            """{"0":["Production"],"1":["One","Two"]}""",
+            """{"0":["Production"],"1":["One","Two"],"__hapi_dsh_ask_user_v1":["not JSON"]}""",
+        )) {
+            val details = questionToolDetails(tool("ask_user_question", dshInput, answers))
+            assertTrue(details.hasAnswers)
+            assertEquals(listOf(false, true), details.questions[0].options.map { it.selected })
+            assertEquals(emptyList(), details.questions[0].otherAnswers)
+            assertEquals(listOf(true, true), details.questions[1].options.map { it.selected })
+            assertFalse(details.questions[1].skipped)
+        }
     }
 }

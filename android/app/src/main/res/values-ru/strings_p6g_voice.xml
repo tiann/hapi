@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Пакет P6g для голосовых настроек: карточка диагностики промпта на странице
+  «Дополнительно» — только чтение. Веб показывает ту же панель
+  (`VoiceDiagnosticsControls`), но этих фраз у него нет, поэтому отдельный файл
+  держит четыре таблицы в согласии и не трогает strings.xml.
+-->
+<resources>
+    <!-- Заголовок карточки внизу страницы расширенных голосовых настроек -->
+    <string name="settings_voice_diagnostics_title">Диагностика промпта</string>
+    <!-- Под заголовком: что показывают четыре строки и что ни одна из них не пишет -->
+    <string name="settings_voice_diagnostics_hint">Только для чтения: собранный промпт, который получает этот бэкенд, — его бюджет (байты в канале ElevenLabs, символы в локальном хранилище), его размер и был ли он обрезан под бюджет.</string>
+    <!-- Строка: бэкенд, на котором пойдёт сессия (ElevenLabs, Gemini Live, Qwen Realtime) -->
+    <string name="settings_voice_diagnostics_provider">Провайдер</string>
+    <!-- Значение строки, пока хаб не предлагает ни одного бэкенда -->
+    <string name="settings_voice_diagnostics_none">Не выбран</string>
+    <!-- Строка: язык расшифровки, для которого собирается промпт (автоопределение, если не задан) -->
+    <string name="settings_voice_diagnostics_language">Язык</string>
+    <!-- Строка: до какого размера может расти собранный промпт и в чём считается лимит -->
+    <string name="settings_voice_diagnostics_budget">Бюджет промпта</string>
+    <!-- Бюджет на ElevenLabs: лимит канала WebRTC в байтах UTF-8 -->
+    <string name="settings_voice_diagnostics_budget_wire">%1$d Б</string>
+    <!-- Бюджет на остальных бэкендах: лимит локального хранилища в символах -->
+    <string name="settings_voice_diagnostics_budget_storage">%1$d символов</string>
+    <!-- Строка: размер промпта в том виде, в каком его собирает сессия -->
+    <string name="settings_voice_diagnostics_composed">Собранный промпт</string>
+    <!-- Размер в байтах UTF-8, как его считает веб -->
+    <string name="settings_voice_diagnostics_composed_bytes">%1$d Б</string>
+    <!-- Строка: пришлось ли лимиту выше обрезать промпт -->
+    <string name="settings_voice_diagnostics_trimming">Обрезка</string>
+    <!-- Значение: лимит бэкенда обрезал промпт -->
+    <string name="settings_voice_diagnostics_trimmed">Обрезан под лимит</string>
+    <!-- Значение: промпт укладывается в лимит целиком -->
+    <string name="settings_voice_diagnostics_intact">Не обрезан</string>
+</resources>

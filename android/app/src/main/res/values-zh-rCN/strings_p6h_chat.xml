@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_config_collaboration_mode">协作模式</string>
+    <string name="chat_config_copilot_agent_mode">代理模式</string>
+    <string name="chat_status_more_questions">另有 %1$d 个问题</string>
+    <string name="chat_context_cache">缓存：%1$s</string>
+    <string name="chat_context_used">使用：%1$s（%2$d%%）</string>
+    <string name="chat_context_used_tokens">使用：%1$s</string>
+    <string name="chat_context_remaining">剩余：%1$s（%2$d%%）</string>
+</resources>

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6s 聊天批次：在会话顶部继续下拉，以及停止后在输入框上方留下的那一行——它把被
+  中断的提示词放回输入框。单独一份文件，四份表在这里保持一致，不动 strings.xml。
+-->
+<resources>
+    <!-- 顶部下拉，未到触发点（P6s） -->
+    <string name="chat_pull_to_load_keep_pulling">继续下拉</string>
+    <!-- 顶部下拉，已到触发点：松手即加载 -->
+    <string name="chat_pull_to_load_release">松手加载</string>
+    <!-- 停止时的提示词回到了空的输入框 -->
+    <string name="chat_interrupted_prompt_restored">已中断 — 这条提示词已回填到输入框。</string>
+    <!-- 输入框里已有草稿，被中断的提示词没有回填 -->
+    <string name="chat_interrupted_prompt_kept">已中断 — 输入框里已有草稿，这条提示词未回填。</string>
+    <!-- 中断说明那一行的按钮 -->
+    <string name="chat_interrupted_prompt_dismiss">知道了</string>
+</resources>

@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6t models: what the model page says of a machine's reach to a gateway, of the
+  machine's own groups, and of the calls the hub's entry turned away — the
+  native twin of `web/src/components/settings/ModelCatalogList.tsx`
+  (`chipForMachine`, `GroupBadges`, `shownCount`), `ModelCatalogMachines.tsx`'s
+  machine headings, and `ModelCatalogCalls.tsx`'s blocked line.
+
+  The four locale files (`values`, `values-zh-rCN`, `values-ja`, `values-ru`)
+  carry the same names; the sentences are the web's own tables, so the two
+  clients say one thing.
+-->
+<resources>
+    <!-- One machine's chip under a model row (web `modelCatalog.chip.*`). -->
+    <string name="settings_models_chip_ok">%1$s ✓</string>
+    <string name="settings_models_chip_bad">%1$s ✗ %2$s</string>
+    <string name="settings_models_chip_muted">%1$s · %2$s</string>
+    <string name="settings_models_chip_reason_bad_key">キーが違う</string>
+    <string name="settings_models_chip_reason_unreachable">接続できない</string>
+    <string name="settings_models_chip_reason_no_key">キーがない</string>
+    <string name="settings_models_chip_reason_machine_offline">マシンがオフライン</string>
+    <string name="settings_models_chip_reason_machine_old_runner">hapi の更新が必要</string>
+    <string name="settings_models_chip_reason_unavailable">使えない</string>
+    <string name="settings_models_chip_not_checked">未確認</string>
+    <string name="settings_models_chip_unsupported">使えない</string>
+    <string name="settings_models_chip_own_setup">独自の設定を使う</string>
+    <string name="settings_models_chip_old_runner">hapi の更新が必要</string>
+    <string name="settings_models_chip_offline">オフライン</string>
+
+    <string name="settings_models_fold_collapse">このゲートウェイを折りたたむ</string>
+    <string name="settings_models_fold_expand">このゲートウェイを展開する</string>
+
+    <!-- How many of a gateway's models are ticked of how many there are (web `modelCatalog.shownCount`). -->
+    <string name="settings_models_shown_count">%2$d 件中 %1$d 件を選択</string>
+    <!-- One heading per machine: how many groups it has (web `modelCatalog.group.count.*`). -->
+    <plurals name="settings_models_group_count"><item quantity="one">%1$d グループ</item><item quantity="other">%1$d グループ</item></plurals>
+    <string name="settings_models_group_unassigned">どのマシンのグループでもない</string>
+    <!-- What a group is for on its machine (web `modelCatalog.group.*`). -->
+    <string name="settings_models_group_cc_only">Claude Code 専用</string>
+    <string name="settings_models_group_dsh_only">DSH 専用</string>
+    <string name="settings_models_group_both">Claude Code と DSH</string>
+    <string name="settings_models_group_dsh_default">DSH の既定ルート</string>
+    <string name="settings_models_group_dsh_routes">DSH ルート %1$s</string>
+    <string name="settings_models_group_also_on">%1$s のグループでもある</string>
+
+    <!-- What the recent-calls section is about (web `modelCatalog.calls.description`). -->
+    <string name="settings_models_calls_description">ゲートウェイのキーが別のマシンにあるため、この hub を通った呼び出しです。このマシンが求めたものと、このマシンが他のマシンのために行ったものです。キーも、やり取りされた内容も記録しません。</string>
+</resources>

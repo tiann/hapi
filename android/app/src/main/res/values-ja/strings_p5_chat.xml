@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P5 chat / session parity batch: the conversation's own sentences that the
+  web client writes (web/src/lib/locales/<locale>.ts), each under the web's
+  key in its comment. A file of its own so the four tables stay in step here
+  without touching strings.xml (RussianLocaleResourcesTest compares that one).
+-->
+<resources>
+    <!-- runner.skew.banner.restartNeedsNewerBinary -->
+    <string name="runner_skew_restart_needs_newer_binary">再起動が有効なのは、そのホストに新しい HAPI CLI がインストールされた後のみです。パッケージのダウンロードは行いません。</string>
+    <!-- runner.skew.banner.restartNeedsSupervisor -->
+    <string name="runner_skew_restart_needs_supervisor">再起動が機能するのは、runner が監視されている場合（HAPI_RUNNER_SUPERVISED=1 / systemd）のみです。監視なしで停止すると、ホストがオフラインのままになります。</string>
+    <!-- dialog.uri.description -->
+    <string name="chat_link_open_description">このリンクはカスタム URI スキームを使用しています。開く前に、信頼できるリンクであることを確認してください。</string>
+    <!-- dialog.uri.alwaysAllow -->
+    <string name="chat_link_always_allow">%1$s: を常に許可</string>
+    <!-- router.tsx SessionPage: the label of a session the hub has no record of -->
+    <string name="chat_session_not_found_returning">セッションが見つかりません。セッション一覧に戻っています…</string>
+    <!-- session.modelError.banner.title -->
+    <string name="model_error_banner_title">モデルエラー — %1$s</string>
+    <!-- session.modelError.banner.subtitle.transient -->
+    <string name="model_error_banner_subtitle_transient">一時的</string>
+    <!-- session.modelError.banner.subtitle.nonTransient -->
+    <string name="model_error_banner_subtitle_non_transient">永続的</string>
+    <!-- session.modelError.banner.claimedDone -->
+    <string name="model_error_banner_claimed_done">このエラーの前に、エージェントは完了したと報告していました。作業は未完了の可能性が高いです。</string>
+    <!-- session.modelError.banner.midExecution -->
+    <string name="model_error_banner_mid_execution">直前のエージェントのターンが実行中に失敗しました。</string>
+    <!-- session.modelError.banner.recoveredTitle -->
+    <string name="model_error_banner_recovered_title">復旧しました — %1$s の後に続行</string>
+    <!-- session.modelError.banner.recoveredBody -->
+    <string name="model_error_banner_recovered_body">HAPI が障害を橋渡しし、最後のメッセージを再送信しました。この通知が不要になったら閉じてください。</string>
+    <!-- session.modelError.banner.bridgeFailedTitle -->
+    <string name="model_error_banner_bridge_failed_title">橋渡しに失敗しました — %1$s</string>
+    <!-- session.modelError.banner.bridgeFailedBody -->
+    <string name="model_error_banner_bridge_failed_body">自動または手動の橋渡し再試行に失敗しました。セッションを確認するか、この通知を閉じてください。</string>
+    <!-- session.modelError.banner.bridgeRetry -->
+    <string name="model_error_banner_bridge_retry">橋渡しして再試行</string>
+    <!-- session.modelError.banner.bridging -->
+    <string name="model_error_banner_bridging">橋渡し中…</string>
+    <!-- session.modelError.banner.bridgeFailed -->
+    <string name="model_error_banner_bridge_failed">橋渡しに失敗しました — 再試行するか、閉じてください。</string>
+    <!-- session.modelError.banner.viewRaw -->
+    <string name="model_error_banner_view_raw">生のエラーを表示</string>
+    <!-- composer.modelPicker.showMore -->
+    <string name="chat_config_show_more_models">他のモデルを表示…</string>
+    <!-- tool.goal.empty -->
+    <string name="tool_goal_empty">ゴールは未設定です</string>
+    <!-- tool.goal.tokens -->
+    <string name="tool_goal_tokens">%1$s トークン</string>
+    <!-- tool.goal.budget -->
+    <string name="tool_goal_budget">予算：%1$s トークン</string>
+    <!-- tool.goal.unlimited -->
+    <string name="tool_goal_unlimited">制限なし</string>
+    <!-- tool.goal.budgetUsed -->
+    <string name="tool_goal_budget_used">トークン予算の使用量</string>
+    <!-- tool.goal.thread -->
+    <string name="tool_goal_thread">スレッド</string>
+    <!-- tool.goal.created -->
+    <string name="tool_goal_created">作成</string>
+    <!-- tool.goal.updated -->
+    <string name="tool_goal_updated">更新</string>
+    <!-- tool.goal.raw -->
+    <string name="tool_goal_raw">生の JSON</string>
+    <!-- tool.goal.requested -->
+    <string name="tool_goal_requested">リクエストされたゴール</string>
+    <!-- tool.goal.requestedStatus -->
+    <string name="tool_goal_requested_status">リクエストされたステータス</string>
+    <!-- session.status.goal.budgetLimited -->
+    <string name="session_status_goal_budget_limited_camel">上限到達</string>
+    <!-- session.status.goal.usageLimited -->
+    <string name="session_status_goal_usage_limited_camel">使用量制限中</string>
+</resources>

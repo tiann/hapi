@@ -1,7 +1,6 @@
 package app.hapi.companion.feature.scratchlist
 
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -26,10 +25,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -38,12 +37,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import app.hapi.companion.feature.chat.showNotice
+import app.hapi.companion.ui.components.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.OutlinedTextField
@@ -68,14 +65,18 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import app.hapi.companion.R
-import app.hapi.companion.feature.sessions.localizedRelativeAge
+import app.hapi.companion.feature.sessions.relativeTimeLabel
+import app.hapi.companion.ui.components.HapiNoteGlyph
+import app.hapi.companion.ui.components.HapiPaperclipGlyph
 import app.hapi.companion.ui.components.ZoomableImage
 import app.hapi.companion.ui.components.ZoomableImageContent
+import app.hapi.companion.ui.components.LocalHapiToasts
 import app.hapi.companion.ui.components.ZoomableImageViewerDialog
 import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.companion.ui.theme.hapi
@@ -86,6 +87,13 @@ import app.hapi.protocol.wire.ScratchlistEntry
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
+import app.hapi.companion.ui.components.HapiAlertDialog
+import app.hapi.companion.ui.components.HapiButtonVariant
+import app.hapi.companion.ui.components.HapiDialogConfirmButton
+import app.hapi.companion.ui.components.HapiDialogDismissButton
+
+import app.hapi.companion.ui.components.HapiAlertDialog
+
 
 /**
  * Hub-scoped media plumbing for scratchlist attachments: the authed Coil
@@ -101,6 +109,9 @@ private fun isImageMime(mimeType: String): Boolean = mimeType.startsWith("image/
 
 /** Web `COPIED_FEEDBACK_MS`: how long the copied checkmark stays up. */
 private const val COPIED_FEEDBACK_MS: Long = 1_500
+
+/** A fresh token for each successful copy, even when the same entry is copied twice. */
+private class CopyFeedback(val entryId: String)
 
 /**
  * Per-session scratchlist workbench (B-M4d): notes/drafts parked until the
@@ -130,25 +141,26 @@ fun ScratchlistScreen(
     val state by viewModel.uiState.collectAsState()
     val editorState by viewModel.editor.collectAsState()
     val busyPromoteEntryId by viewModel.busyPromoteEntryId.collectAsState()
-    val snackbarHostState = remember { SnackbarHostState() }
+    // Said into the app's toasts, wherever the user has gone by then.
+    val toasts = LocalHapiToasts.current
     var viewerAttachment by remember { mutableStateOf<ScratchlistAttachment?>(null) }
 
     // Web `useCopiedFeedback`: single per-list copied entry, latest wins,
     // auto-cleared after 1500 ms.
-    var copiedEntryId by remember { mutableStateOf<String?>(null) }
-    var copyGeneration by remember { mutableIntStateOf(0) }
-    LaunchedEffect(copyGeneration) {
-        if (copiedEntryId != null) {
+    var copyFeedback by remember { mutableStateOf<CopyFeedback?>(null) }
+    val feedback = copyFeedback
+    LaunchedEffect(feedback) {
+        if (feedback != null) {
             delay(COPIED_FEEDBACK_MS)
-            copiedEntryId = null
+            if (copyFeedback === feedback) copyFeedback = null
         }
     }
 
-    // Web `shouldConfirmDelete`: long texts confirm before delete, short ones go.
+    // Shortening an unsaved draft must not bypass confirmation for a long saved note.
     var confirmDeleteEntryId by remember { mutableStateOf<String?>(null) }
-    val requestDelete: (String, String?) -> Unit = { entryId, text ->
+    val requestDelete: (String, String?) -> Unit = { entryId, draftText ->
         val savedText = state.entries.firstOrNull { it.entryId == entryId }?.text
-        if (ScratchlistEntryOps.shouldConfirmDelete(savedText) || ScratchlistEntryOps.shouldConfirmDelete(text)) {
+        if (ScratchlistEntryOps.shouldConfirmDelete(savedText) || ScratchlistEntryOps.shouldConfirmDelete(draftText)) {
             confirmDeleteEntryId = entryId
         } else {
             viewModel.deleteEntry(entryId)
@@ -165,7 +177,7 @@ fun ScratchlistScreen(
         viewModel.events.collect { event ->
             when (event) {
                 is ScratchlistEvent.Notice ->
-                    snackbarHostState.showSnackbar(scratchlistNoticeText(context, event.notice))
+                    toasts.showNotice(scratchlistNoticeText(context, event.notice))
             }
         }
     }
@@ -196,7 +208,6 @@ fun ScratchlistScreen(
                 },
             )
         },
-        snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
             FloatingActionButton(onClick = { viewModel.openEditor(null) }) {
                 Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.scratchlist_new_note))
@@ -226,7 +237,7 @@ fun ScratchlistScreen(
                             media = media,
                             canMoveUp = index > 0,
                             canMoveDown = index < state.entries.lastIndex,
-                            copied = copiedEntryId == entry.entryId,
+                            copied = feedback?.entryId == entry.entryId,
                             busy = busyPromoteEntryId == entry.entryId,
                             onOpen = { viewModel.openEditor(entry) },
                             onSendToComposer = onSendToComposer?.let { send -> { send(entry) } },
@@ -243,12 +254,9 @@ fun ScratchlistScreen(
                                     context.getSystemService(ClipboardManager::class.java)
                                         .setPrimaryClip(ClipData.newPlainText("HAPI", entry.text))
                                 }.isSuccess
-                                if (copied) {
-                                    copiedEntryId = entry.entryId
-                                    copyGeneration++
-                                }
+                                if (copied) copyFeedback = CopyFeedback(entry.entryId)
                             },
-                            onDelete = { requestDelete(entry.entryId, entry.text) },
+                            onDelete = { requestDelete(entry.entryId, null) },
                         )
                     }
                 }
@@ -279,28 +287,27 @@ fun ScratchlistScreen(
     }
 
     confirmDeleteEntryId?.let { entryId ->
-        AlertDialog(
+        HapiAlertDialog(
             onDismissRequest = { confirmDeleteEntryId = null },
             title = { Text(stringResource(R.string.scratchlist_delete)) },
             text = { Text(stringResource(R.string.scratchlist_confirm_delete)) },
             confirmButton = {
-                TextButton(
-                    modifier = Modifier.testTag("scratchlist-confirm-delete"),
+                HapiDialogConfirmButton(
+                    stringResource(R.string.scratchlist_delete),
                     onClick = {
                         confirmDeleteEntryId = null
                         viewModel.deleteEntry(entryId)
                     },
-                ) {
-                    Text(stringResource(R.string.scratchlist_delete), color = MaterialTheme.colorScheme.error)
-                }
+                    modifier = Modifier.testTag("scratchlist-confirm-delete"),
+                    variant = HapiButtonVariant.Destructive,
+                )
             },
             dismissButton = {
-                TextButton(
-                    modifier = Modifier.testTag("scratchlist-cancel-delete"),
+                HapiDialogDismissButton(
+                    stringResource(R.string.scratchlist_cancel),
                     onClick = { confirmDeleteEntryId = null },
-                ) {
-                    Text(stringResource(R.string.scratchlist_cancel))
-                }
+                    modifier = Modifier.testTag("scratchlist-cancel-delete"),
+                )
             },
         )
     }
@@ -331,9 +338,6 @@ private fun ScratchlistEntryCard(
         shape = RoundedCornerShape(14.dp),
         tonalElevation = 1.dp,
         onClick = onOpen,
-        // The busy card is frozen like its actions: opening the editor would
-        // allow edits that the in-flight send's accepted-delete would drop.
-        enabled = !busy,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
@@ -399,7 +403,7 @@ private fun ScratchlistEntryCard(
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = localizedRelativeAge(entry.updatedAt),
+                    text = relativeTimeLabel(System.currentTimeMillis(), entry.updatedAt),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.hapi.hint,
                 )
@@ -495,12 +499,21 @@ private fun AttachmentThumb(
                 onClick = onOpen,
             ) {
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(4.dp)) {
-                    Text(
-                        text = "📎 ${attachment.filename}",
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = HapiPaperclipGlyph,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = attachment.filename,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -516,7 +529,11 @@ private fun AttachmentThumb(
                     .size(20.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text(text = "✕", fontSize = 11.sp)
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = null,
+                        modifier = Modifier.size(12.dp),
+                    )
                 }
             }
         }
@@ -526,8 +543,13 @@ private fun AttachmentThumb(
 // ----------------------------------------------------------------- editor --
 
 /**
- * Edit sheet: text field + attachment strip (photo picker, remove, spinner
- * while a file imports/uploads) + Delete for existing entries + Save.
+ * Edit sheet: text field + attachment strip (any-type file picker, remove,
+ * spinner while a file imports/uploads) + Delete for existing entries + Save.
+ *
+ * P7c: a centred dialog (was a bottom sheet). It is a form, not a menu — the
+ * one sheet whose content is an editor — and a dialog is where the rest of the
+ * app's forms live; the sheet's chrome (16dp top radius, a scrim that stopped
+ * at the status bar) is retired with it.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -542,11 +564,18 @@ private fun ScratchlistEditorSheet(
     onRemoveAttachment: (ScratchlistAttachment) -> Unit,
     onOpenAttachment: (ScratchlistAttachment) -> Unit,
 ) {
-    val pickImage = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia(),
+    // Web `scratchlistAttachmentAdapter` accept: '*' — the picker filters no
+    // type (pdf/text/svg reachable, not just photos). Guardrails stay on the
+    // hub side (mime whitelist / sizes / count), mirrored client-side by
+    // ScratchlistAttachmentGuard; web has no extra client pre-checks either.
+    val pickAttachment = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
     ) { uri -> uri?.let(onAddAttachment) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    HapiAlertDialog(
+        onDismissRequest = onDismiss,
+        showCloseButton = false,
+        content = {
         Column(modifier = Modifier.padding(horizontal = 16.dp)) {
             Text(
                 text = stringResource(
@@ -593,15 +622,11 @@ private fun ScratchlistEditorSheet(
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         shape = RoundedCornerShape(10.dp),
-                        onClick = {
-                            pickImage.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
+                        onClick = { pickAttachment.launch(arrayOf("*/*")) },
                         modifier = Modifier.size(72.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.scratchlist_add_photo))
+                            Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.scratchlist_add_attachment))
                         }
                     }
                 }
@@ -622,7 +647,8 @@ private fun ScratchlistEditorSheet(
             }
             Spacer(modifier = Modifier.height(24.dp))
         }
-    }
+        },
+    )
 }
 
 // ----------------------------------------------------------------- viewer --
@@ -688,7 +714,12 @@ private fun EmptyScratchlist() {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(text = "🗒", fontSize = 34.sp)
+        Icon(
+            imageVector = HapiNoteGlyph,
+            contentDescription = null,
+            tint = MaterialTheme.hapi.hint,
+            modifier = Modifier.size(34.dp),
+        )
         Spacer(modifier = Modifier.height(8.dp))
         Text(text = stringResource(R.string.scratchlist_empty_title), style = MaterialTheme.typography.titleMedium)
         Spacer(modifier = Modifier.height(8.dp))

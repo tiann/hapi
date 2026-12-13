@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P5 voice parity batch: the Voice & personality page's persona and sounds
+  controls (identity and character layers, the speaking style presets with
+  their hints, the Gemini affective-dialog switch, the Qwen and
+  select-a-backend notes). Every sentence is the web's own
+  (web/src/lib/locales/<locale>.ts) under the web's key in the comment. A
+  file of its own so the four tables stay in step here without touching
+  strings.xml (RussianLocaleResourcesTest compares that one).
+-->
+<resources>
+    <!-- settings.voice.advanced.hint -->
+    <string name="settings_voice_advanced_hint">アイデンティティ、キャラクター、固定ルール、スライダー。デフォルトのままで問題ありません。調整したい場合のみ開いてください。</string>
+    <!-- settings.voice.advanced.customizedBadge -->
+    <string name="settings_voice_customized_badge">カスタマイズ済み</string>
+    <!-- settings.voice.identity.hint -->
+    <string name="settings_voice_identity_layer_hint">音声アシスタントが誰であるかを定義します。HAPI はアプリ名です。ペルソナの名前やブランドはここで変更できます（例：overseer）。プロバイダーのガードレールは常に別途適用されます。</string>
+    <!-- settings.voice.identity.reset -->
+    <string name="settings_voice_identity_reset">アイデンティティをリセット</string>
+    <!-- settings.voice.identity.default -->
+    <string name="settings_voice_identity_default">同梱のデフォルトのアイデンティティ</string>
+    <!-- settings.voice.identity.customized -->
+    <string name="settings_voice_identity_customized">カスタムのアイデンティティ</string>
+    <!-- settings.voice.character.promptHint -->
+    <string name="settings_voice_character_layer_hint">トーンとスタイル。キャラクターが空の場合は、プリセットの話し方のテキストがここに統合されます。すべての音声バックエンドで、実行時にプラットフォームルールと合成されます。</string>
+    <!-- settings.voice.character.reset -->
+    <string name="settings_voice_character_reset">キャラクターをリセット</string>
+    <!-- settings.voice.character.appendPreset -->
+    <string name="settings_voice_character_append_preset">プリセットの話し方のテキストを追加</string>
+    <!-- settings.voice.layers.resetAll -->
+    <string name="settings_voice_layers_reset_all">アイデンティティとキャラクターをリセット</string>
+    <!-- settings.voice.layers.composedNote -->
+    <string name="settings_voice_layers_composed_note">実行時のプロンプト = プラットフォームルール + アイデンティティ + キャラクター（すべてのバックエンド）。</string>
+    <!-- settings.voice.character.presetSlidersHint -->
+    <string name="settings_voice_preset_sliders_hint">プリセットは、ElevenLabs の TTS スライダーと、任意の話し方の文言（キャラクターレイヤー）を調整します。</string>
+    <!-- settings.voice.character.preset.balancedHint -->
+    <string name="settings_voice_preset_balanced_hint">温かく集中した話し方 — 日常のタスク作業に最適です。</string>
+    <!-- settings.voice.character.preset.warmHint -->
+    <string name="settings_voice_preset_warm_hint">抑揚の豊かな話し方。利用可能な場合は ElevenLabs のオーディオタグを使用します。</string>
+    <!-- settings.voice.character.preset.calmHint -->
+    <string name="settings_voice_preset_calm_hint">長時間や夜遅くのセッション向けの、ゆっくりと落ち着いたトーン。</string>
+    <!-- settings.voice.character.preset.directHint -->
+    <string name="settings_voice_preset_direct_hint">簡潔で効率的 — つなぎの言葉を最小限に。</string>
+    <!-- settings.voice.character.preset.customHint -->
+    <string name="settings_voice_preset_custom_hint">スライダーと上のシステムプロンプトを自分で制御します。</string>
+    <!-- settings.voice.tuning.gemini -->
+    <string name="settings_voice_tuning_gemini">Gemini Live</string>
+    <!-- settings.voice.tuning.affectiveDialog -->
+    <string name="settings_voice_tuning_affective_dialog">感情対話</string>
+    <!-- settings.voice.tuning.affectiveDialogHint -->
+    <string name="settings_voice_tuning_affective_dialog_hint">あなたのトーンに合わせて話し方を調整します（Gemini v1alpha）。</string>
+    <!-- settings.voice.tuning.qwenHint -->
+    <string name="settings_voice_tuning_qwen_hint">Qwen にはここで使える TTS スライダーはありません。上の音声システムプロンプトを編集してください。感情はあなたの話し方に合わせて調整されます。</string>
+    <!-- settings.voice.tuning.selectBackend -->
+    <string name="settings_voice_tuning_select_backend">音声バックエンドを選択すると、バックエンドごとのスライダーが表示されます。</string>
+</resources>

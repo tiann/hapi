@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6f terminal batch: the one sentence the app itself reports about a terminal
+  that never came up. The web hook carries the same state as an English literal
+  (useTerminalSocket.ts:167) with no locale table of its own, so the reader-facing
+  wording lives here, in all four languages, without touching strings.xml.
+-->
+<resources>
+    <!-- Error banner after 15 s on "Connecting…": terminal:create was never answered -->
+    <string name="terminal_startup_timeout">Terminal startup timed out.</string>
+</resources>

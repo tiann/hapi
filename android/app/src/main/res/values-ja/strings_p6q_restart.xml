@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6q restart（日本語）：1 セッションの再起動の確認と結果、および一括再起動に
+  足りなかった語 — hub が返す 7 つのスキップ理由、10 の失敗コード、code / status
+  で返る拒否。文言は web の日本語表（`web/src/lib/locales/ja.ts`）から。
+  `restart_error_watch` と `restart_error_cancel` はアプリ自身の文です。
+-->
+<resources>
+    <string name="restart_one_menu">セッションを再起動</string>
+    <string name="restart_one_title">このセッションを再起動しますか？</string>
+    <string name="restart_one_description">「%1$s」のプロセスを終了し、そのマシンの runner が今起動するビルドでセッションを開き直します。実行中のターンも一緒に切れます。</string>
+    <string name="restart_one_confirm">再起動</string>
+    <string name="restart_one_confirming">再起動中…</string>
+    <string name="restart_one_busy">この namespace ではすでに再起動の実行が進行中です。終わるのを待つか、設定ページから停止してください。</string>
+
+    <string name="restart_all_skip_restart_too_soon">直前に再起動されたばかりなので、今回は見送ります</string>
+    <string name="restart_all_skip_run_cancelled">この実行は中止され、まだ順番が来ていません</string>
+    <string name="restart_all_skip_run_timed_out">この実行は時間切れになり、まだ順番が来ていません</string>
+    <string name="restart_all_skip_busy">まだ片付いていない処理があります</string>
+    <string name="restart_all_skip_no_machine">どのマシンにも属していません</string>
+    <string name="restart_all_skip_end_in_flight">プロセスの終了処理中です</string>
+    <string name="restart_all_skip_session_not_found">すでに存在しません</string>
+
+    <string name="restart_all_failed_restart_too_soon">再起動したばかりです。少し待ってからお試しください</string>
+    <string name="restart_all_failed_restart_disabled">この hub ではセッションの再起動が無効です</string>
+    <string name="restart_all_failed_restart_in_flight_failed">すでに進行中だった再起動が完了しませんでした</string>
+    <string name="restart_all_failed_restart_failed">再起動が完了しませんでした</string>
+    <string name="restart_all_failed_mark_not_written">このセッションにプロセスが必要なことを hub が記録できませんでした</string>
+    <string name="restart_all_failed_process_end_refused">このプロセスは hub が終了しません（ターミナルのもの、または複数セッションの共有）</string>
+    <string name="restart_all_failed_socket_left">プロセスは消えましたが接続が残っています</string>
+    <string name="restart_all_failed_process_not_ended">プロセスの終了をマシンが確認できませんでした</string>
+    <string name="restart_all_failed_session_not_resumed">インストール済みビルドのプロセスとしてセッションが戻りませんでした</string>
+    <string name="restart_all_failed_invalid_permission_mode">このセッションの flavor にはその権限モードがありません</string>
+
+    <string name="restart_error_namespace_forbidden">すべてのセッションの再起動は hub の所有者だけが使えます。</string>
+    <string name="restart_error_restart_disabled">この hub ではセッションの再起動が無効です（HAPI_SESSION_RESTART=off）。</string>
+    <string name="restart_error_run_in_progress">ここではすでに再起動の実行が進行中です。少ししてから開き直してください。</string>
+    <string name="restart_error_run_not_found">その実行は残っていません。hub が保持をやめたか、hub が再起動しました。</string>
+    <string name="restart_error_run_not_running">その実行はすでに終わっており、止めるものはありません。</string>
+    <string name="restart_error_body_too_large">マシンまたはセッションの一覧が長すぎます。</string>
+    <string name="restart_error_invalid_permission_mode">このセッションの flavor にはその権限モードがありません。</string>
+    <string name="restart_error_restart_too_soon">同じセッションの再起動は 30 秒に 1 回までです。少し待ってからお試しください。</string>
+    <string name="restart_error_session_not_found">そのセッションはもうありません。</string>
+    <string name="restart_error_unauthorized">サインアウトしています。もう一度サインインしてください。</string>
+    <string name="restart_error_bad_request">hub がリクエストを受け付けませんでした。</string>
+    <string name="restart_error_server">hub から応答がありません。セッションはそのままです。</string>
+    <string name="restart_error_watch">この実行を見失いました。hub 側では続いています。</string>
+    <string name="restart_error_cancel">この実行を止められませんでした。</string>
+    <string name="restart_all_keep_watching">見守り続ける</string>
+</resources>

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6k session-list batch: the row's reopen wait (web `SessionList.tsx`
+  `restoring` / `session.restoring`) and the Cursor automatic-retry setting's
+  own sentences (web `routes/settings/chat.tsx`: the section's title, the
+  switch's description and the dedicated sentence a failed write says instead
+  of the hub's raw error). The web carries all four under its own keys; the
+  app says them in its four languages, so they live in a table of their own
+  instead of `strings.xml`.
+-->
+<resources>
+    <!-- web `session.restoring` — the row's spinner while the hub answers a reopen -->
+    <string name="sessions_reopen_restoring">Restoring session…</string>
+    <!-- web `settings.chat.modelErrors` — the section the Cursor switch sits under -->
+    <string name="settings_section_model_errors">Model errors</string>
+    <!-- web `settings.chat.autoBridgeTransientModelErrors.description` -->
+    <string name="settings_cursor_retry_desc">When enabled, Cursor sessions in the default namespace re-send your last message once after a recoverable model error. Owner hub setting (default off); other namespaces stay off.</string>
+    <!-- web `settings.chat.autoBridgeTransientModelErrors.syncFailed` -->
+    <string name="settings_cursor_retry_sync_failed">Could not update every active Cursor session. Setting was left unchanged.</string>
+</resources>

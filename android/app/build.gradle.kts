@@ -20,6 +20,8 @@ plugins {
 // without it — Firebase then never initializes and PushBinding reports push as
 // unavailable, so every push code path no-ops cleanly.
 val officialBuild = providers.gradleProperty("hapiOfficialBuild").map(String::toBooleanStrict).orElse(false).get()
+val localCandidate = providers.gradleProperty("hapiLocalCandidate").map(String::toBooleanStrict).orElse(false).get()
+require(!localCandidate || !officialBuild) { "A local candidate cannot be an official build" }
 val googleServicesFile = file("google-services.json")
 if (officialBuild) {
     require(googleServicesFile.isFile) { "Official builds require app/google-services.json" }
@@ -35,7 +37,7 @@ if (officialBuild) {
         android?.get("package_name") == "run.hapi.companion"
     } == true) { "Official Firebase configuration must include run.hapi.companion" }
 }
-if (googleServicesFile.exists()) {
+if (!localCandidate && googleServicesFile.exists()) {
     apply(plugin = "com.google.gms.google-services")
 }
 
@@ -52,7 +54,7 @@ if (googleServicesFile.exists()) {
 // All unset → release builds unsigned; the repo needs no secrets to build.
 val localProperties = Properties().apply {
     val file = rootProject.file("local.properties")
-    if (file.exists()) file.inputStream().use { load(it) }
+    if (!localCandidate && file.exists()) file.inputStream().use { load(it) }
 }
 
 fun signingSecret(property: String, env: String): String? =
@@ -60,7 +62,7 @@ fun signingSecret(property: String, env: String): String? =
         ?: System.getenv(env)?.takeIf { it.isNotBlank() }
         ?: localProperties.getProperty(property)?.takeIf { it.isNotBlank() }
 
-val uploadKeystorePath = signingSecret("hapiUploadKeystore", "HAPI_UPLOAD_KEYSTORE")
+val uploadKeystorePath = if (localCandidate) null else signingSecret("hapiUploadKeystore", "HAPI_UPLOAD_KEYSTORE")
     ?.replaceFirst(Regex("^~"), System.getProperty("user.home"))
 
 if (officialBuild) {
@@ -70,10 +72,9 @@ if (officialBuild) {
     }
 }
 
-// versionCode = number of commits reachable from HEAD. Official builds run
-// from main only, so it increases monotonically with no manual bookkeeping.
-// A shallow clone undercounts, so official builds require full history;
-// local builds without git (e.g. a source tarball) fall back to 1.
+// Local builds without a version override use commits reachable from HEAD.
+// Keep the full-history guard on the official path so a fallback cannot use
+// an undercounted shallow checkout. Release automation passes an explicit code.
 fun git(vararg args: String): String? = runCatching {
     val exec = providers.exec {
         commandLine("git", *args)
@@ -91,17 +92,43 @@ if (officialBuild) {
     }
 }
 
+val hapiVersionCode = providers.gradleProperty("hapiVersionCode").orNull
+val berryVersionCode = providers.gradleProperty("berryVersionCode").orNull
+if (officialBuild) require(hapiVersionCode != null) { "Official builds require -PhapiVersionCode" }
+require(hapiVersionCode == null || berryVersionCode == null || hapiVersionCode == berryVersionCode) {
+    "hapiVersionCode and berryVersionCode disagree; pass a single explicit version code"
+}
+val chosenVersionCode = (hapiVersionCode ?: berryVersionCode)?.let { raw ->
+    val code = raw.toIntOrNull()
+    require(code != null && code in 1..2_100_000_000) { "Android versionCode must be an integer between 1 and 2100000000" }
+    code
+} ?: gitCommitCount ?: 1
+
 android {
     namespace = "app.hapi.companion"
     compileSdk = 36
 
     defaultConfig {
         applicationId = "run.hapi.companion"
+        manifestPlaceholders["hapiAppLabel"] = "@string/app_name"
+        manifestPlaceholders["hapiPairingScheme"] = "hapicompanion"
         minSdk = 26
         targetSdk = 36
-        versionCode = gitCommitCount ?: 1
-        // Tracks the hapi CLI/hub release train.
-        versionName = providers.gradleProperty("hapiVersionName").orElse("0.37.3").get()
+        // Berry releases carry an epoch-second code, independent of the
+        // upstream commit count: the standalone repository only has Android
+        // history, so a commit count would go backwards on the first import.
+        versionCode = chosenVersionCode
+        // Berry version = <our semver>-<upstream release it tracks>. CI's official
+        // name arrives as hapiVersionName; preview builds pass berryVersionName.
+        // Both set at once must agree, so no silent variant name can ship.
+        versionName = providers.gradleProperty("berryVersionName")
+            .orElse(providers.gradleProperty("hapiVersionName").orElse("0.0.1-v29.270-stack"))
+            .get()
+        val hapiVersionName = providers.gradleProperty("hapiVersionName").orNull
+        val berryVersionName = providers.gradleProperty("berryVersionName").orNull
+        if (hapiVersionName != null && berryVersionName != null && hapiVersionName != berryVersionName) {
+            throw GradleException("hapiVersionName and berryVersionName disagree; pass a single explicit version name")
+        }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -118,6 +145,22 @@ android {
     }
 
     buildTypes {
+        // Release-type connected tests run in the app's own process, but the
+        // androidTest APK keeps unminified references to runtime classes such
+        // as kotlin.LazyKt. R8 renames or removes those facades in the main
+        // APK, so a release-type instrumented run crashes at startup with
+        // NoClassDefFoundError. Official connected tests therefore use the
+        // debug app (the workflow's own choice); profile keeps the previous
+        // explicit opt-in, and any release-type test run is refused here
+        // rather than crashing on the device.
+        // The guard lives at configuration time, so it must read the property
+        // directly (testBuildType is not yet assigned here).
+        if (providers.gradleProperty("hapiTestBuildType").orElse("debug").get() == "release") {
+            throw GradleException(
+                "Connected tests against the minified release build are not supported; " +
+                    "use the default debug test build or -PhapiTestBuildType=profile",
+            )
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -137,6 +180,14 @@ android {
             signingConfig = signingConfigs.getByName("debug")
             matchingFallbacks += "release"
         }
+        if (localCandidate) create("candidate") {
+            initWith(getByName("profile"))
+            applicationIdSuffix = ".candidate"
+            if ("release" !in matchingFallbacks) matchingFallbacks += "release"
+            // Coexist with the installed app without intercepting its pairing links.
+            manifestPlaceholders["hapiAppLabel"] = "HAPI Chat Preview"
+            manifestPlaceholders["hapiPairingScheme"] = "hapicompanion-candidate"
+        }
     }
 
     testBuildType = providers.gradleProperty("hapiTestBuildType").orElse("debug").get()
@@ -155,12 +206,43 @@ android {
     testOptions {
         // Robolectric specimens resolve fonts, drawables and strings.
         unitTests.isIncludeAndroidResources = true
+        // No `unitTests.isReturnDefaultValues`: it used to be on, to keep a JVM test
+        // that reached `SystemClock.elapsedRealtime()` through the *production clock
+        // default* from dying with "not mocked" — and what it did instead was answer
+        // `0`, i.e. a monotonic clock standing still, so `HubGraph`'s forgotten
+        // `HubClock()` and every "idle for 45 s" rule were green without measuring
+        // anything.
+        //
+        // Both halves of that trap are gone: the clocks are required parameters now
+        // (HubClock, SseEngine, UsageQuotaStore, HubGraph), and a JVM test that is not
+        // about time passes `JvmClock.monotonicMs` (a real `System.nanoTime()` reading,
+        // `src/test/.../testing/JvmClock.kt`) instead of the Android-backed
+        // `MonotonicClock`. Robolectric specimens implement `SystemClock` themselves, so
+        // they never needed the switch either. A framework call a test should not be
+        // making must now fail loudly rather than read zero.
         unitTests.all { test ->
+            // Gradle gives a test JVM 512 MB unless told otherwise. The suite
+            // now draws real bitmaps for the share-card tests, and the last
+            // tests were dying of a gigabyte on CI (2026-12-11). Two gigabytes
+            // leaves room for the bitmap work plus the live fixture heap.
+            test.maxHeapSize = "2g"
             // Chat pipeline smoke tests replay golden fixtures from the repo
             // root (same wiring as :core:protocol / :core:data).
             test.systemProperty(
                 "hapi.fixtures.dir",
                 rootDir.parentFile.resolve("shared/fixtures").absolutePath,
+            )
+            // The theme parity suite reads the design tokens generated from
+            // the web client (HapiTokensParityTest).
+            test.systemProperty(
+                "hapi.tokens.file",
+                rootDir.parentFile.resolve("shared/tokens/hapi-tokens.json").absolutePath,
+            )
+            // The icon parity suite reads the icons generated from the web
+            // client's JSX (HapiIconsParityTest).
+            test.systemProperty(
+                "hapi.icons.file",
+                rootDir.parentFile.resolve("shared/icons/hapi-icons.json").absolutePath,
             )
         }
     }
@@ -178,6 +260,7 @@ dependencies {
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.recyclerview)
     // Per-app locales (B-M5a): AppCompatActivity + setApplicationLocales
     // (autoStoreLocales service is declared in the manifest).
     implementation(libs.androidx.appcompat)
@@ -197,9 +280,12 @@ dependencies {
 
     // Generated images (chat, B-M2d2): loader wired in HubGraph over the
     // authed + disk-cached hub image client. coil-svg adds the SVG decoder
-    // registered on that loader (and the files viewer's local one).
+    // registered on that loader (and the files viewer's local one); coil-gif
+    // adds the animated decoders (GIF, animated WebP) both loaders register —
+    // `AnimatedImageDecoder` needs API 28, `GifDecoder` covers 26–27.
     implementation(libs.coil.compose)
     implementation(libs.coil.svg)
+    implementation(libs.coil.gif)
     // Generated media (chat, C): raw byte download of non-image generated
     // media (video/audio/file) through the same authed hub client Coil uses.
     implementation(libs.okhttp)
@@ -231,13 +317,10 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     add("profileImplementation", libs.androidx.compose.ui.test.manifest)
+    if (localCandidate) add("candidateImplementation", libs.androidx.compose.ui.test.manifest)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.test.runner)
-    // Terminal device test drives the real socket.io client against a local
-    // loopback MockWebServer (127.0.0.1 ws://, cleartext allowed only in the
-    // debug network security config).
-    androidTestImplementation(libs.okhttp.mockwebserver)
 
     // JVM unit tests (ViewModel combine logic with fake stores).
     testImplementation(libs.junit)

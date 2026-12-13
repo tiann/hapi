@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6y: the wide workspace's session rail folds away and comes back on the chat
+  page (web `router.tsx` keeps the sidebar's visibility as the URL's
+  `sidebar=hidden` search, so a deep link lands with the same layout). A file of
+  its own so the four tables stay in step here without touching strings.xml.
+-->
+<resources>
+    <!-- The rail's fold control, drawn over the page the rail gave its width to. -->
+    <string name="wide_sidebar_hide">Hide the session list</string>
+    <string name="wide_sidebar_show">Show the session list</string>
+</resources>

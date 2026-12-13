@@ -40,9 +40,6 @@ object SummaryPatching {
     private val INPUT_REQUEST_TOOLS = setOf(
         "AskUserQuestion",
         "ask_user_question",
-        "CursorAskQuestion",
-        "cursor_ask_question",
-        "CursorCreatePlan",
         "ExitPlanMode",
         "exit_plan_mode",
         "request_user_input",
@@ -127,6 +124,9 @@ object SummaryPatching {
                 "copilot" -> metadata.copilotSessionId
                 "pi" -> metadata.piSessionId
                 "dsh" -> metadata.dshSessionId
+                "hermes" -> metadata.hermesSessionId
+                "berry" -> metadata.berrySessionId
+                "zcode" -> metadata.zcodeSessionId
                 else -> null
             }
             return flavorSessionId?.trim()?.takeIf { it.isNotEmpty() }
@@ -148,23 +148,30 @@ object SummaryPatching {
         if (metadata == null) return null
         return SessionSummaryMetadata(
             name = metadata.name,
+            titleLocked = metadata.titleLocked,
             path = metadata.path,
             machineId = metadata.machineId,
             summary = metadata.summary?.let { SummaryText(it.text) },
+            promptTitle = metadata.promptTitle,
             flavor = metadata.flavor,
             worktree = metadata.worktree,
             agentSessionId = summaryAgentSessionId(metadata),
             lifecycleState = metadata.lifecycleState,
             hapiMcpUrl = metadata.hapiMcpUrl,
+            codexImportedAt = metadata.codexImportedAt,
             lastModelError = metadata.lastModelError,
+            externalRefs = metadata.externalRefs,
+            supersededBySessionId = metadata.supersededBySessionId,
+            conversationHistory = metadata.capabilities?.conversationHistory,
         )
     }
 
     /**
      * `toSessionSummary`: project a full [Session] (SSE full-session payload)
-     * into a list row. `futureScheduledMessageCount`/`nextScheduledAt` are
-     * hub-computed from the message table and NOT derivable from a `Session` —
-     * they project to 0/null; the caller preserves the previous row's values
+     * into a list row. `futureScheduledMessageCount`/`nextScheduledAt` and
+     * `activeTaskCount`/`nextTaskRunAt` are hub-computed from the message and
+     * task tables and NOT derivable from a `Session` — they project to
+     * 0/null; the caller preserves the previous row's values
      * (`upsertSessionSummary` in the web reference does exactly that).
      */
     fun toSessionSummary(session: Session): SessionSummary = SessionSummary(
@@ -189,8 +196,11 @@ object SummaryPatching {
         pendingRequestKinds = computePendingRequestKinds(session.agentState),
         pendingRequests = computePendingRequests(session.agentState, session.updatedAt),
         backgroundTaskCount = session.backgroundTaskCount ?: 0,
+        derivedToolWork = session.derivedToolWork == true,
         futureScheduledMessageCount = 0,
         nextScheduledAt = null,
+        activeTaskCount = 0,
+        nextTaskRunAt = null,
         model = session.model,
         modelReasoningEffort = session.modelReasoningEffort,
         effort = session.effort,
@@ -215,7 +225,10 @@ object SummaryPatching {
      *   recompute the derived fields. `pendingRequests`' fallback `since` is
      *   the summary's post-patch `updatedAt`, matching the reference.
      * - `attachedJob` gates strictly (`>`) on `attachedJobUpdatedAt`, like
-     *   the reference: a lagged heartbeat must not resurrect a clear.
+     *   the reference: a lagged heartbeat must not resurrect a clear. When it
+     *   does replace the projection, the `?jobStates=true` verdict that
+     *   described the *old* projection is dropped with it; a patch that leaves
+     *   the projection alone leaves the verdict alone (the copy carries it).
      * - `teamState` is a summary no-op (not rendered on the list).
      * - `activeTurnStartedAt` / `scratchlistUpdatedAt` / `serviceTier` /
      *   `permissionMode` / `collaborationMode` / `copilotAgentMode` have no
@@ -231,6 +244,7 @@ object SummaryPatching {
             updatedAt = patch.updatedAt?.let { max(current.updatedAt, it) } ?: current.updatedAt,
             lastUserMessageAt = patch.lastUserMessageAt?.let { max(current.lastUserMessageAt ?: 0, it) } ?: current.lastUserMessageAt,
             backgroundTaskCount = patch.backgroundTaskCount ?: current.backgroundTaskCount,
+            derivedToolWork = patch.derivedToolWork ?: current.derivedToolWork,
             model = when (val model = patch.model) {
                 is OptionalField.Present -> model.value
                 OptionalField.Absent -> current.model
@@ -277,7 +291,20 @@ object SummaryPatching {
         }
         patch.attachedJob?.let { job ->
             if (job.version > current.attachedJobUpdatedAt) {
-                next = next.copy(attachedJob = job.value, attachedJobUpdatedAt = job.version)
+                next = next.copy(
+                    attachedJob = job.value,
+                    attachedJobUpdatedAt = job.version,
+                    // The opt-in verdict (`?jobStates=true`) described the projection this
+                    // patch just replaced. Drop it rather than answer "not busy" about a job
+                    // that just started (or name a `clear-stale` for one that just came
+                    // alive): the row falls back to the shared protocol predicate
+                    // (`SessionJobVerdict`) until the next list read answers again. The web
+                    // list lost the verdict on every rebuild path by keeping a second carry
+                    // list; here the drop sits on the one branch that replaces the projection
+                    // (2026-12-11 audit, A).
+                    attachedJobState = null,
+                    attachedJobLiveUntil = null,
+                )
             }
         }
         return next
@@ -300,10 +327,10 @@ object SummaryPatching {
             && current.path == next.path
             && current.machineId == next.machineId
             && current.summary?.text == next.summary?.text
-            && current.lastModelError == next.lastModelError
             && current.flavor == next.flavor
             && current.agentSessionId == next.agentSessionId
             && current.lifecycleState == next.lifecycleState
+            && current.conversationHistory == next.conversationHistory
             && current.worktree?.basePath == next.worktree?.basePath
             && current.worktree?.branch == next.worktree?.branch
             && current.worktree?.name == next.worktree?.name
@@ -333,6 +360,7 @@ object SummaryPatching {
             && current.updatedAt == next.updatedAt
             && current.lastUserMessageAt == next.lastUserMessageAt
             && current.backgroundTaskCount == next.backgroundTaskCount
+            && current.derivedToolWork == next.derivedToolWork
             && current.model == next.model
             && current.modelReasoningEffort == next.modelReasoningEffort
             && current.effort == next.effort
@@ -355,6 +383,11 @@ object SummaryPatching {
             // Heartbeats move only `heartbeatAt`, which drives the stale state.
             && current.attachedJob == next.attachedJob
             && current.attachedJobUpdatedAt == next.attachedJobUpdatedAt
+            // A verdict change alone is a render-relevant change: the row's job line and its
+            // "clearable" answer move with it, with no other field moving (iOS
+            // `aVerdictChangeIsRenderRelevant`).
+            && current.attachedJobState == next.attachedJobState
+            && current.attachedJobLiveUntil == next.attachedJobLiveUntil
     }
 
     /**

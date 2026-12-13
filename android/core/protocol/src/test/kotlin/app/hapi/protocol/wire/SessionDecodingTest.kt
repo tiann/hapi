@@ -7,10 +7,6 @@ import kotlin.test.assertNull
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.test.assertFalse
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Full-payload decoding for [Session], [SessionSummary] and [MessagesResponse]
@@ -160,71 +156,6 @@ class SessionDecodingTest {
         assertEquals(true, metadata.conversationHistoryDiverged)
     }
 
-    /**
-     * `metadata.claudeRewind` — the CLI's durable re-arm record for a Claude
-     * native rewind. The client branches on presence only (web
-     * `isConversationHistoryBlocked`: `Boolean(metadata.claudeRewind)`), so the
-     * value is kept as an opaque element; it must be absent (not an error, not
-     * a stale value) once the rewind has settled and the CLI clears it.
-     */
-    @Test
-    fun `decodes a pending Claude rewind intent and leaves it absent once settled`() {
-        val pending = HapiJson.decodeFromString(
-            Session.serializer(),
-            """
-            {
-              "id": "sess-3",
-              "namespace": "default",
-              "seq": 7,
-              "createdAt": 1,
-              "updatedAt": 2,
-              "active": true,
-              "metadata": {
-                "path": "/data/github/hapi",
-                "host": "devbox",
-                "claudeRewind": {
-                  "targetLocalId": "msg-local-1",
-                  "truncateFromLocalId": "msg-local-2",
-                  "keepBoundary": "msg-local-1",
-                  "droppedPrompts": ["prompt 2", "prompt 3"],
-                  "hubCutApplied": true,
-                  "discardedThroughSeq": 6
-                }
-              },
-              "metadataVersion": 4,
-              "agentStateVersion": 1,
-              "thinking": false,
-              "thinkingAt": 5
-            }
-            """
-        )
-        val intent = assertNotNull(assertNotNull(pending.metadata).claudeRewind, "a pending intent must decode")
-        assertTrue(intent is JsonObject, "the intent is an object; presence is what gates")
-        val fields = intent.jsonObject
-        assertEquals("msg-local-2", fields["truncateFromLocalId"]?.jsonPrimitive?.content)
-        assertEquals(true, fields["hubCutApplied"]?.jsonPrimitive?.booleanOrNull)
-
-        val settled = HapiJson.decodeFromString(
-            Session.serializer(),
-            """
-            {
-              "id": "sess-3",
-              "namespace": "default",
-              "seq": 9,
-              "createdAt": 1,
-              "updatedAt": 2,
-              "active": true,
-              "metadata": {"path": "/data/github/hapi", "host": "devbox"},
-              "metadataVersion": 6,
-              "agentStateVersion": 1,
-              "thinking": false,
-              "thinkingAt": 5
-            }
-            """
-        )
-        assertNull(assertNotNull(settled.metadata).claudeRewind)
-    }
-
     @Test
     fun `decodes a sessions list response`() {
         val response = HapiJson.decodeFromString(
@@ -351,45 +282,6 @@ class SessionDecodingTest {
         assertTrue(response.page.hasMore)
     }
 
-    @Test
-    fun `decodes hub-owned translateInput, absent means off`() {
-        val on = HapiJson.decodeFromString(
-            SessionMetadata.serializer(),
-            """{"path":"/repo","host":"devbox","translateInput":true}""",
-        )
-        assertEquals(true, on.translateInput)
-        val absent = HapiJson.decodeFromString(SessionMetadata.serializer(), """{"path":"/repo","host":"devbox"}""")
-        assertNull(absent.translateInput)
-    }
-
-    @Test
-    fun `features inputTranslation is optional and defaults to unavailable`() {
-        val available = HapiJson.decodeFromString(
-            FeaturesResponse.serializer(),
-            """
-            {
-              "githubPrAwareness": {"enabled": true, "source": "default"},
-              "prChipDisplay": {"mode": "compact"},
-              "inputTranslation": {"available": true}
-            }
-            """,
-        )
-        assertTrue(available.inputTranslationAvailable)
-        val older = HapiJson.decodeFromString(
-            FeaturesResponse.serializer(),
-            """{"githubPrAwareness": {"enabled": false, "source": "default"}}""",
-        )
-        assertFalse(older.inputTranslationAvailable)
-    }
-
-    @Test
-    fun `translate toggle request encodes only the flag`() {
-        assertEquals(
-            """{"translateInput":false}""",
-            HapiJson.encodeToString(SetSessionTranslateInputRequest.serializer(), SetSessionTranslateInputRequest(false)),
-        )
-    }
-
     // --------------------------- slice C: cursor migration + chat store --
 
     @Test
@@ -455,5 +347,99 @@ class SessionDecodingTest {
         )
         assertTrue(minimal.onDisk)
         assertNull(minimal.store)
+    }
+
+    @Test
+    fun `decodes hub-owned translateInput, absent means off`() {
+        val on = HapiJson.decodeFromString(
+            SessionMetadata.serializer(),
+            """{"path":"/repo","host":"devbox","translateInput":true}""",
+        )
+        assertEquals(true, on.translateInput)
+        val absent = HapiJson.decodeFromString(SessionMetadata.serializer(), """{"path":"/repo","host":"devbox"}""")
+        assertNull(absent.translateInput)
+    }
+
+    @Test
+    fun `features inputTranslation is optional and defaults to unavailable`() {
+        val available = HapiJson.decodeFromString(
+            FeaturesResponse.serializer(),
+            """
+            {
+              "githubPrAwareness": {"enabled": true, "source": "default"},
+              "prChipDisplay": {"mode": "compact"},
+              "inputTranslation": {"available": true}
+            }
+            """,
+        )
+        assertTrue(available.inputTranslationAvailable)
+        val older = HapiJson.decodeFromString(
+            FeaturesResponse.serializer(),
+            """{"githubPrAwareness": {"enabled": false, "source": "default"}}""",
+        )
+        assertFalse(older.inputTranslationAvailable)
+    }
+
+    @Test
+    fun `translate toggle request encodes only the flag`() {
+        assertEquals(
+            """{"translateInput":false}""",
+            HapiJson.encodeToString(SetSessionTranslateInputRequest.serializer(), SetSessionTranslateInputRequest(false)),
+        )
+    }
+
+    @Test
+    fun `decodes agent-offered permission options on pending and completed requests`() {
+        val state = HapiJson.decodeFromString(
+            AgentState.serializer(),
+            """
+            {
+              "requests": {
+                "edit-approval-4": {
+                  "tool": "Approve edit: /repo/src/config.ts",
+                  "arguments": {"path": "/repo/src/config.ts"},
+                  "options": [
+                    {"optionId": "allow_once", "name": "Allow edit", "kind": "allow_once", "extraFutureField": 1},
+                    {"optionId": "deny", "kind": "reject_once"}
+                  ]
+                },
+                "legacy-req": {
+                  "tool": "Bash",
+                  "arguments": {"command": "ls"}
+                }
+              },
+              "completedRequests": {
+                "done-1": {
+                  "tool": "Deploy script",
+                  "arguments": {},
+                  "status": "approved",
+                  "options": [
+                    {"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
+                    {"optionId": "allow_session", "name": "Allow for session", "kind": "allow_always"}
+                  ]
+                }
+              }
+            }
+            """,
+        )
+
+        val pending = assertNotNull(state.requests?.get("edit-approval-4"))
+        assertEquals(
+            listOf(
+                AgentStatePermissionOption(optionId = "allow_once", name = "Allow edit", kind = "allow_once"),
+                AgentStatePermissionOption(optionId = "deny", name = null, kind = "reject_once"),
+            ),
+            pending.options,
+        )
+        assertNull(state.requests?.get("legacy-req")?.options)
+
+        val completed = assertNotNull(state.completedRequests?.get("done-1"))
+        assertEquals(
+            listOf(
+                AgentStatePermissionOption(optionId = "allow_once", name = "Allow once", kind = "allow_once"),
+                AgentStatePermissionOption(optionId = "allow_session", name = "Allow for session", kind = "allow_always"),
+            ),
+            completed.options,
+        )
     }
 }

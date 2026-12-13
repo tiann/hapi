@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6i composer parity batch: the expand/collapse button of the composer
+  toolbar and its full-screen editor, and the two first-sighting badges
+  (FUE, web `useFue` / `Fue.tsx`) of the session list — its sort & filter
+  button and the search's scope endcap. Sentences the web client writes
+  carry its key in a comment (web/src/lib/locales/<locale>.ts); the rest are
+  the app's own, translated in all four. A file of its own so the four tables
+  stay in step here without touching strings.xml.
+-->
+<resources>
+    <!-- composer.expand -->
+    <string name="chat_composer_expand">Развернуть редактор сообщений</string>
+    <!-- composer.collapse -->
+    <string name="chat_composer_collapse">Свернуть редактор сообщений</string>
+    <!-- settings.chat.composerToolbar.item.expand -->
+    <string name="settings_chat_toolbar_item_expand">Развернуть редактор сообщений</string>
+    <!-- sessions.view.fueTitle -->
+    <string name="sessions_view_fue_title">Новое: сортировка и фильтр</string>
+    <!-- sessions.view.fueBody -->
+    <string name="sessions_view_fue_body">Здесь можно изменить порядок сортировки, отфильтровать по статусу или показывать активные/непрочитанные сессии в начале списка. Выбор сохраняется.</string>
+    <!-- sessions.search.scope.fueTitle -->
+    <string name="sessions_search_scope_fue_title">Новое: поиск по тексту сообщений</string>
+    <!-- sessions.search.scope.fueBody -->
+    <string name="sessions_search_scope_fue_body">Этот значок переключает область поиска: сведения о сессиях или все сообщения в каждой сессии. Нажмите ещё раз, чтобы переключиться обратно.</string>
+    <!-- fue.newFeatureDot -->
+    <string name="fue_new_feature_dot">Доступна новая функция</string>
+    <!-- fue.gotIt -->
+    <string name="fue_got_it">Понятно</string>
+    <!-- fue.closeAriaLabel -->
+    <string name="fue_close_aria_label">Закрыть пояснение</string>
+</resources>

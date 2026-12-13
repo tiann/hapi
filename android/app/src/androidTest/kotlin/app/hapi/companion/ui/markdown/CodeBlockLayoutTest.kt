@@ -53,9 +53,9 @@ class CodeBlockLayoutTest {
         button.assertIsDisplayed()
         val bounds = button.getUnclippedBoundsInRoot()
         val block = compose.onNodeWithTag("code-block").getUnclippedBoundsInRoot()
-        assertEquals("Action stays at the trailing edge", block.right.value - 4, bounds.right.value, 1f)
-        button.assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
-        compose.onNodeWithContentDescription(label, useUnmergedTree = true)
-            .assertWidthIsEqualTo(16.dp).assertHeightIsEqualTo(16.dp)
+        // The web's header: `pr-[10px]`, then a 22px button (`rounded-md p-1`)
+        // around a 14px glyph — as wide and tall as it looks.
+        assertEquals("Action stays at the trailing edge", block.right.value - 10, bounds.right.value, 1f)
+        button.assertWidthIsEqualTo(22.dp).assertHeightIsEqualTo(22.dp)
     }
 }

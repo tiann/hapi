@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6r share card: the preview's two code actions and its picture hint. A table
+  of its own so the four locales stay in step here without touching
+  strings.xml (RussianLocaleResourcesTest compares that one).
+-->
+<resources>
+    <!-- Preview of the shared card (web `ShareTurnDialog` preview pane). -->
+    <string name="chat_share_turn_preview">Shared turn card</string>
+    <!-- Web `data-hapi-code-copy` on a code block's header. -->
+    <string name="chat_share_turn_copy_code">Copy code</string>
+    <!-- Web `data-hapi-code-wrap-toggle` (pressed = wrapped). -->
+    <string name="chat_share_turn_wrap_off">No wrap</string>
+    <string name="chat_share_turn_wrap_on">Wrap</string>
+</resources>

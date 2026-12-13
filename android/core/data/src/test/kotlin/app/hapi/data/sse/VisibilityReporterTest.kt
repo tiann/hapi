@@ -163,7 +163,7 @@ class VisibilityReporterTest {
         )
         val transport = FakeSseTransport()
         val engine = SseEngine(
-            baseUrl = "https://hub.example.com",
+            baseUrl = "https://hub.test",
             transport = transport,
             tokenProvider = { "jwt-1" },
             scope = backgroundScope,

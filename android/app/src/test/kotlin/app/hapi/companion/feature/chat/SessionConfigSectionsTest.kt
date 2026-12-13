@@ -1,10 +1,9 @@
 package app.hapi.companion.feature.chat
 
 import app.hapi.companion.feature.newsession.CursorModels
-import app.hapi.protocol.catalog.CatalogOption
 import app.hapi.protocol.wire.CodexModelSummary
-import app.hapi.protocol.wire.CursorModelSummary
 import app.hapi.protocol.wire.GrokReasoningEffortOption
+import app.hapi.protocol.wire.OpencodeModelSummary
 import app.hapi.protocol.wire.OpencodeReasoningEffortOption
 import app.hapi.protocol.wire.PiModelSummary
 import app.hapi.protocol.wire.PiSelectedModelRef
@@ -27,14 +26,12 @@ class SessionConfigSectionsTest {
         default: Boolean = false,
         efforts: List<String>? = null,
         tiers: List<String>? = null,
-        defaultTier: String? = null,
     ) = CodexModelSummary(
         id = id,
         displayName = id.replaceFirstChar { it.uppercaseChar() },
         isDefault = default,
         supportedReasoningEfforts = efforts,
         serviceTiers = tiers,
-        defaultServiceTier = defaultTier,
     )
 
     // ------------------------------------------------------- fast mode gate --
@@ -69,40 +66,6 @@ class SessionConfigSectionsTest {
         assertEquals("standard", SessionConfigSections.displayedServiceTier(null))
         assertEquals("fast", SessionConfigSections.displayedServiceTier("priority"))
         assertEquals("standard", SessionConfigSections.displayedServiceTier("standard"))
-    }
-
-    @Test
-    fun `effective tier falls back to the active model default without an override`() {
-        // Priority account: defaultServiceTier=priority with no persisted
-        // override — the sheet must resolve Fast (selected/enabled), not
-        // render Standard with Fast disabled.
-        val models = listOf(codexModel("gpt-5.3", default = true, tiers = listOf("standard", "fast"), defaultTier = "priority"))
-        assertEquals("priority", SessionConfigSections.effectiveServiceTier(null, "gpt-5.3", models))
-        assertEquals(
-            "fast",
-            SessionConfigSections.displayedServiceTier(SessionConfigSections.effectiveServiceTier(null, "gpt-5.3", models)),
-        )
-        // Blank/auto session model resolves the default row (web findActiveModel).
-        assertEquals("priority", SessionConfigSections.effectiveServiceTier(null, null, models))
-        // Unloaded catalog (null) has nothing to resolve — stays null.
-        assertNull(SessionConfigSections.effectiveServiceTier(null, "gpt-5.3", null))
-        // A model without a catalog row does not leak another row's default.
-        assertNull(SessionConfigSections.effectiveServiceTier(null, "other", models))
-    }
-
-    @Test
-    fun `explicit tier overrides win over the catalog default`() {
-        val models = listOf(codexModel("gpt-5.3", default = true, defaultTier = "priority"))
-        // Explicit fast/priority overrides pass through verbatim.
-        assertEquals("fast", SessionConfigSections.effectiveServiceTier("fast", "gpt-5.3", models))
-        assertEquals("priority", SessionConfigSections.effectiveServiceTier("priority", null, models))
-        // An explicit standard override survives a priority-default model —
-        // Fast-off must stay distinguishable from an untouched session.
-        assertEquals("standard", SessionConfigSections.effectiveServiceTier("standard", "gpt-5.3", models))
-        assertEquals(
-            "standard",
-            SessionConfigSections.displayedServiceTier(SessionConfigSections.effectiveServiceTier("standard", "gpt-5.3", models)),
-        )
     }
 
     // -------------------------------------------------- codex reasoning effort --
@@ -150,6 +113,59 @@ class SessionConfigSectionsTest {
     }
 
     // ------------------------------------------------- opencode / grok rows --
+
+    @Test
+    fun `dsh rows are the fixed preset set with the current injected`() {
+        // off/low/high/max presets, Default first (web DSH_REASONING_EFFORT_PRESETS).
+        val rows = SessionConfigSections.dshReasoningEffortOptions("high")
+        assertEquals(
+            listOf(null to "Default", "off" to "Off", "low" to "Low", "high" to "High", "max" to "Max"),
+            rows.map { it.value to it.label },
+        )
+        // '' (Provider default) and blank normalize onto the Default row.
+        assertEquals(
+            rows.map { it.value },
+            SessionConfigSections.dshReasoningEffortOptions("").map { it.value },
+        )
+        assertEquals(
+            rows.map { it.value },
+            SessionConfigSections.dshReasoningEffortOptions(null).map { it.value },
+        )
+        // An out-of-list current stays visible, injected after Default.
+        val injected = SessionConfigSections.dshReasoningEffortOptions("medium")
+        assertEquals(listOf(null, "medium", "off", "low", "high", "max"), injected.map { it.value })
+        assertEquals("Medium", injected[1].label)
+    }
+
+    @Test
+    fun `hermes rows are the fuller fixed preset set with natural labels`() {
+        // none…ultra presets, Default first (web HERMES_REASONING_EFFORT_PRESETS);
+        // dsh's `off` level corresponds to hermes's `none`, labeled "Off".
+        val rows = SessionConfigSections.hermesReasoningEffortOptions("high")
+        assertEquals(
+            listOf(
+                null to "Default", "none" to "Off", "minimal" to "Minimal", "low" to "Low",
+                "medium" to "Medium", "high" to "High", "xhigh" to "XHigh", "max" to "Max", "ultra" to "Ultra",
+            ),
+            rows.map { it.value to it.label },
+        )
+        // 'default' (Provider default) and blank normalize onto the Default row.
+        assertEquals(
+            rows.map { it.value },
+            SessionConfigSections.hermesReasoningEffortOptions("default").map { it.value },
+        )
+        assertEquals(
+            rows.map { it.value },
+            SessionConfigSections.hermesReasoningEffortOptions(null).map { it.value },
+        )
+        // An out-of-list current stays visible, injected after Default.
+        val injected = SessionConfigSections.hermesReasoningEffortOptions("extreme")
+        assertEquals(
+            listOf(null, "extreme", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"),
+            injected.map { it.value },
+        )
+        assertEquals("Extreme", injected[1].label)
+    }
 
     @Test
     fun `opencode rows hide on empty rpc list and prefer provider names`() {
@@ -219,19 +235,62 @@ class SessionConfigSectionsTest {
         )
     }
 
+    // ------------------------------------------------------- pi model rows --
+
+    @Test
+    fun `pi model rows group by provider, marking the provider-qualified row and carrying the provider to post`() {
+        val models = listOf(
+            PiModelSummary(provider = "pi", modelId = "0.5-pro", name = "Pi Pro"),
+            // The same id under another provider: a bare-id match would send the wrong provider.
+            PiModelSummary(provider = "other", modelId = "0.5-pro", name = "Other Pro"),
+            PiModelSummary(provider = "pi", modelId = "0.5-flash"),
+        )
+        val selected = SessionConfigSections.piSelectedModel(models, "0.5-pro", PiSelectedModelRef("other", "0.5-pro"))
+        val rows = SessionConfigSections.piModelOptions(models, selected)!!
+
+        // Each provider once, its own models under it, in the catalog's order;
+        // the provider's name is the heading and its id rides along for the post.
+        assertEquals(listOf("Pi", "Pi", "Other"), rows.map { it.group })
+        assertEquals(listOf("0.5-pro", "0.5-flash", "0.5-pro"), rows.map { it.value })
+        assertEquals(listOf("Pi Pro", "0.5-flash", "Other Pro"), rows.map { it.label })
+        assertEquals(listOf("pi", "pi", "other"), rows.map { it.sourceId })
+        // Exactly the row the ref names is marked — not the same-id row of the other provider.
+        assertEquals(listOf(false, false, true), rows.map { it.isCurrent })
+    }
+
+    @Test
+    fun `pi model rows mark nothing when the catalog does not know the session's model`() {
+        val models = listOf(PiModelSummary(provider = "pi", modelId = "0.5-pro", name = "Pi Pro"))
+        val rows = SessionConfigSections.piModelOptions(models, null)!!
+        assertEquals(listOf(false), rows.map { it.isCurrent })
+        // The sheet then compares the bare id itself (web `model === piModel.modelId`).
+        assertEquals("0.5-pro", rows.single().value)
+    }
+
+    @Test
+    fun `pi model rows hide for an empty or failed catalog, and an unnamed provider reads as Other`() {
+        assertNull(SessionConfigSections.piModelOptions(null, null))
+        assertNull(SessionConfigSections.piModelOptions(emptyList(), null))
+        assertEquals("Other", SessionConfigSections.piProviderLabel(null))
+        assertEquals("Other", SessionConfigSections.piProviderLabel("  "))
+        assertEquals("Other", SessionConfigSections.piProviderLabel("unknown"))
+        // Capitalised first letter only; the rest as the catalog spells it.
+        assertEquals("OpenRouter", SessionConfigSections.piProviderLabel("openRouter"))
+    }
+
     // -------------------------------------------------------- cursor variant --
 
     private fun sessionPicker(
         sessionModel: String?,
         currentModelId: String?,
-        sessionModels: List<CursorModelSummary> = listOf(
-            CursorModelSummary("composer-2.5[fast=true]"),
-            CursorModelSummary("composer-2.5[]"),
+        sessionModels: List<OpencodeModelSummary> = listOf(
+            OpencodeModelSummary("composer-2.5[fast=true]"),
+            OpencodeModelSummary("composer-2.5[]"),
         ),
-        machineSkus: List<CursorModelSummary> = listOf(
-            CursorModelSummary("composer-2.5"),
-            CursorModelSummary("composer-2.5-high"),
-            CursorModelSummary("composer-2.5-high-fast"),
+        machineSkus: List<OpencodeModelSummary> = listOf(
+            OpencodeModelSummary("composer-2.5"),
+            OpencodeModelSummary("composer-2.5-high"),
+            OpencodeModelSummary("composer-2.5-high-fast"),
         ),
     ) = CursorModels.buildSessionPickerState(
         sessionModels = sessionModels,
@@ -280,7 +339,7 @@ class SessionConfigSectionsTest {
                 sessionPicker(
                     sessionModel = "solo-1[]",
                     currentModelId = null,
-                    sessionModels = listOf(CursorModelSummary("solo-1[]")),
+                    sessionModels = listOf(OpencodeModelSummary("solo-1[]")),
                     machineSkus = emptyList(),
                 ),
             ),
@@ -298,22 +357,5 @@ class SessionConfigSectionsTest {
         // Unknown, non-wire value → unselected.
         assertNull(SessionConfigSections.cursorVariantSelected("gpt-9", options))
         assertNull(SessionConfigSections.cursorVariantSelected(null, options))
-    }
-
-    @Test
-    fun `cursor variant highlight maps ACP wires onto cursor-prefixed CLI skus`() {
-        val options = listOf(
-            CatalogOption("cursor-grok-4.6", "Grok 4.6"),
-            CatalogOption("cursor-grok-4.6-high", "Grok 4.6 High"),
-            CatalogOption("cursor-grok-4.6-high-fast", "Grok 4.6 High Fast"),
-        )
-        assertEquals(
-            "cursor-grok-4.6-high",
-            SessionConfigSections.cursorVariantSelected("grok-4.6[reasoning=high]", options),
-        )
-        assertEquals(
-            "cursor-grok-4.6-high-fast",
-            SessionConfigSections.cursorVariantSelected("grok-4.6[fast=true]", options),
-        )
     }
 }

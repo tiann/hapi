@@ -17,20 +17,56 @@ data class RemoteDirectoryBreadcrumb(
     val path: String,
 )
 
+/**
+ * What the directory browser page shows — the web's `/browse` (`WorkspaceBrowser`): the machines and the one being
+ * browsed, that machine's workspace roots and the one selected, the folder that is open and the way back to the root,
+ * its listing, and whether hidden folders are listed.
+ */
 data class RemoteDirectoryBrowserState(
     val open: Boolean = false,
+    /** The machines (web `machines`), as the machine store has them. */
+    val machines: List<Machine> = emptyList(),
+    val machinesLoading: Boolean = false,
+    /** The machine being browsed (web `machineId`); null when there is none. */
+    val machineId: String? = null,
+    /** The folder that is open (web `currentPath`); empty until one was listed. */
     val path: String = "",
+    /** Web `workspaceRoots`: what the machine reports and nothing else — one that reports none is not browsable. */
     val roots: List<String> = emptyList(),
+    /** The root the open folder is under (web `selectedRoot`). */
+    val selectedRoot: String? = null,
     val breadcrumbs: List<RemoteDirectoryBreadcrumb> = emptyList(),
     val entries: List<MachineDirectoryEntry> = emptyList(),
     val loading: Boolean = false,
     val error: String? = null,
     val includeHidden: Boolean = false,
-    val canGoUp: Boolean = false,
-)
+) {
+    val machine: Machine?
+        get() = machineId?.let { id -> machines.firstOrNull { it.id == id } }
 
-/** Pure remote-path operations shared by directory-browser consumers. */
+    /** Web `workspaceRoots.length === 0` on a machine that is there: browsing is off for it. */
+    val hasRoots: Boolean
+        get() = roots.isNotEmpty()
+
+    /** Web `atRoot`: the open folder is the selected root, so there is nowhere to go up to. */
+    val atRoot: Boolean
+        get() = selectedRoot != null && RemoteDirectoryPath.sameFolder(path, selectedRoot)
+
+    /** Web `handleGoUp`: one step up, and never out of the selected root. */
+    val canGoUp: Boolean
+        get() {
+            if (atRoot || selectedRoot == null) return false
+            val parent = RemoteDirectoryPath.parent(path) ?: return false
+            return RemoteDirectoryPath.isWithinRoot(parent, selectedRoot!!)
+        }
+}
+
+/** Remote-path operations of the browser. */
 object RemoteDirectoryPath {
+    /**
+     * Where a machine may be browsed from: its workspace roots; with none, its home directory (the app's own
+     * fallback, which the web's `/browse` page does not have — [workspaceRoots] is what that page lists).
+     */
     fun browseRoots(machine: Machine): List<String> {
         val workspaceRoots = machine.metadata?.workspaceRoots
             ?.filter { it.isNotBlank() }
@@ -38,6 +74,46 @@ object RemoteDirectoryPath {
             .orEmpty()
         if (workspaceRoots.isNotEmpty()) return workspaceRoots
         return listOfNotNull(machine.metadata?.homeDir?.takeIf { it.isNotBlank() })
+    }
+
+    /** Web `machine.metadata?.workspaceRoots`, blank ones dropped. */
+    fun workspaceRoots(machine: Machine?): List<String> =
+        machine?.metadata?.workspaceRoots
+            ?.filter { it.isNotBlank() }
+            ?.distinct()
+            .orEmpty()
+
+    /**
+     * Web `getMachineTitle`: the name it was given, its host, or the start of its id.
+     */
+    fun machineTitle(machine: Machine): String =
+        machine.metadata?.displayName?.takeIf { it.isNotBlank() }
+            ?: machine.metadata?.host?.takeIf { it.isNotBlank() }
+            ?: machine.id.take(8)
+
+    /** Web `getMachineRootsSummary`: nothing, the one root, or the first with how many more there are. */
+    fun machineRootsSummary(machine: Machine): String {
+        val roots = workspaceRoots(machine)
+        if (roots.isEmpty()) return ""
+        if (roots.size == 1) return roots[0]
+        return "${roots[0]} (+${roots.size - 1})"
+    }
+
+    /** Web `buildBreadcrumbs`'s first crumb: the root's last name — `/` and `C:/` are their own. */
+    fun rootLabel(root: String): String {
+        val slashed = root.trim().replace('\\', '/')
+        if (slashed == "/") return "/"
+        if (Regex("^[A-Za-z]:/$").matches(slashed)) return slashed.dropLast(1)
+        return slashed.trimEnd('/').substringAfterLast('/').ifEmpty { slashed }
+    }
+
+    /** Web `normalizePathForComparison`, then equal. */
+    fun sameFolder(a: String, b: String): Boolean = normalize(a) == normalize(b)
+
+    private fun normalize(value: String): String {
+        val slashed = value.trim().replace('\\', '/')
+        if (slashed == "/" || Regex("^[A-Za-z]:/$").matches(slashed)) return slashed
+        return slashed.trimEnd('/')
     }
 
     fun join(parent: String, child: String): String {
@@ -82,11 +158,27 @@ object RemoteDirectoryPath {
 }
 
 /**
- * Reusable runner-backed directory navigation state machine.
- *
- * Consumers provide the machine list-directory request and decide what to do
- * with the selected path. Navigation is lexically confined to [roots]; the
- * runner performs the canonical symlink-aware boundary check.
+ * The machine the browse page opens on (web `WorkspaceBrowser`'s machine effect): the one it was handed, then the one
+ * the new-session form used last (web reads `hapi:lastMachineId` from localStorage, the app its
+ * [app.hapi.companion.feature.newsession.NewSessionPrefs.lastMachineId]), then the first machine that can be browsed
+ * at all — one that reports no workspace root has nothing to list, so it is not a place to open on while another
+ * machine is — and the first machine of any kind only when none can be browsed.
+ */
+internal fun openingMachine(
+    machines: List<Machine>,
+    initialMachineId: String?,
+    rememberedMachineId: String?,
+): Machine? =
+    machines.firstOrNull { it.id == initialMachineId }
+        ?: machines.firstOrNull { it.id == rememberedMachineId }
+        ?: machines.firstOrNull { RemoteDirectoryPath.browseRoots(it).isNotEmpty() }
+        ?: machines.firstOrNull()
+
+/**
+ * The directory browser page's state, as the web's `WorkspaceBrowser` keeps it: the machine and the root chosen, the
+ * folder open and how the listing went. Consumers provide the machine list-directory request and decide what the
+ * chosen folder is used for. Navigation is lexically confined to the roots; the runner performs the canonical
+ * symlink-aware boundary check.
  */
 class RemoteDirectoryBrowserController(
     private val scope: CoroutineScope,
@@ -96,35 +188,74 @@ class RemoteDirectoryBrowserController(
         includeHidden: Boolean,
     ) -> MachineListDirectoryResponse,
     private val fallbackError: String,
+    /**
+     * Show-hidden seed, read at every [open] — the persisted preference
+     * (web reads `hapi:workspaceBrowserShowHidden` at mount). Default: off.
+     */
+    private val includeHiddenProvider: () -> Boolean = { false },
+    /** Show-hidden toggle notification (persist the new choice; web writes localStorage here). */
+    private val onIncludeHiddenChange: (Boolean) -> Unit = {},
 ) {
     private val mutableState = MutableStateFlow(RemoteDirectoryBrowserState())
     val state: StateFlow<RemoteDirectoryBrowserState> = mutableState.asStateFlow()
 
-    private var machineId: String? = null
     private var loadJob: Job? = null
     private var requestVersion = 0L
 
-    fun open(machineId: String, roots: List<String>, initialPath: String? = null) {
+    /**
+     * Opens the page on [machines] (the web mounts `WorkspaceBrowser` with an `initialMachineId`): that machine when it
+     * is among them, else the one the new-session form used last ([rememberedMachineId]), else the first browsable
+     * one; its first root is listed.
+     */
+    fun open(
+        machines: List<Machine>,
+        initialMachineId: String? = null,
+        machinesLoading: Boolean = false,
+        rememberedMachineId: String? = null,
+    ) {
         close()
-        val usableRoots = roots.filter { it.isNotBlank() }.distinct()
-        val path = initialPath
-            ?.takeIf { candidate -> usableRoots.any { RemoteDirectoryPath.isWithinRoot(candidate, it) } }
-            ?: usableRoots.firstOrNull()
-            ?: return
-        this.machineId = machineId
         mutableState.value = RemoteDirectoryBrowserState(
             open = true,
-            path = path,
-            roots = usableRoots,
+            machines = machines,
+            machinesLoading = machinesLoading,
+            machineId = firstMachine(machines, initialMachineId, rememberedMachineId)?.id,
+            includeHidden = includeHiddenProvider(),
         )
-        load(path)
+        correctRoot()
     }
 
     fun close() {
         loadJob?.cancel()
         requestVersion += 1
-        machineId = null
         mutableState.value = RemoteDirectoryBrowserState()
+    }
+
+    /** The machine store's list changed while the page is open (the web's `useMachines` hands it new props). */
+    fun setMachines(machines: List<Machine>, loading: Boolean = false) {
+        val current = mutableState.value
+        if (!current.open) return
+        if (current.machineId != null && machines.none { it.id == current.machineId }) {
+            // The machine being browsed is gone: the first one left, as the web falls back — and that one's first root.
+            switchTo(firstMachine(machines, null))
+        }
+        mutableState.update { it.copy(machines = machines, machinesLoading = loading) }
+        correctRoot()
+    }
+
+    /** Web `setMachineId`: another machine — its first root, a clean slate. */
+    fun selectMachine(machineId: String) {
+        val current = mutableState.value
+        if (!current.open || machineId == current.machineId) return
+        switchTo(current.machines.firstOrNull { it.id == machineId })
+    }
+
+    /** Web `setSelectedRoot`: the selected root's own listing follows. */
+    fun selectRoot(root: String) {
+        val current = mutableState.value
+        if (!current.open || root !in current.roots) return
+        mutableState.update { it.copy(selectedRoot = root) }
+        // The chosen root stays (it is one of them); what follows is the listing of it.
+        correctRoot()
     }
 
     fun navigate(path: String) {
@@ -139,61 +270,99 @@ class RemoteDirectoryBrowserController(
 
     fun navigateUp() {
         val current = mutableState.value
-        val parent = RemoteDirectoryPath.parent(current.path) ?: return
-        if (current.roots.any { RemoteDirectoryPath.isWithinRoot(parent, it) }) navigate(parent)
+        if (!current.canGoUp) return
+        load(RemoteDirectoryPath.parent(current.path) ?: return)
     }
 
-    fun refresh() = load(mutableState.value.path)
+    fun refresh() {
+        val path = mutableState.value.path
+        if (path.isNotBlank()) load(path)
+    }
 
     fun setIncludeHidden(includeHidden: Boolean) {
         if (!mutableState.value.open) return
         mutableState.update { it.copy(includeHidden = includeHidden) }
-        load(mutableState.value.path)
+        onIncludeHiddenChange(includeHidden)
+        refresh()
     }
 
-    private fun load(path: String) {
-        val targetMachineId = machineId ?: return
+    private fun firstMachine(
+        machines: List<Machine>,
+        initialMachineId: String?,
+        rememberedMachineId: String? = null,
+    ): Machine? = openingMachine(machines, initialMachineId, rememberedMachineId)
+
+    private fun switchTo(machine: Machine?) {
+        loadJob?.cancel()
+        requestVersion += 1
+        mutableState.update {
+            it.copy(
+                machineId = machine?.id,
+                roots = RemoteDirectoryPath.workspaceRoots(machine),
+                selectedRoot = null,
+                path = "",
+                breadcrumbs = emptyList(),
+                entries = emptyList(),
+                loading = false,
+                error = null,
+            )
+        }
+        correctRoot()
+    }
+
+    /**
+     * The web's effect on the machine's roots: the selected root is one of them or the first of them — none when there
+     * are none —, and the selected root is listed whenever the open folder is not under it.
+     */
+    private fun correctRoot() {
         val current = mutableState.value
+        val roots = RemoteDirectoryPath.workspaceRoots(current.machine)
+        val selected = current.selectedRoot?.takeIf { roots.contains(it) } ?: roots.firstOrNull()
+        if (roots != current.roots || selected != current.selectedRoot) {
+            mutableState.update { it.copy(roots = roots, selectedRoot = selected) }
+        }
+        val root = selected ?: return
+        if (current.machineId == null) return
+        if (current.path.isNotBlank() && RemoteDirectoryPath.isWithinRoot(current.path, root)) return
+        load(root)
+    }
+
+    /**
+     * Lists [path] (web `loadDirectory`). The folder that is open, its crumbs and its listing change together when the
+     * answer comes: until then the page keeps showing what it had, and a failed listing leaves it there with the error
+     * said under the bar.
+     */
+    private fun load(path: String) {
+        val current = mutableState.value
+        val targetMachineId = current.machineId ?: return
         if (!current.open || current.roots.none { RemoteDirectoryPath.isWithinRoot(path, it) }) return
         loadJob?.cancel()
         val currentRequest = ++requestVersion
         val includeHidden = current.includeHidden
-        mutableState.update {
-            it.copy(
-                path = path,
-                entries = emptyList(),
-                loading = true,
-                error = null,
-                breadcrumbs = breadcrumbs(path, it.roots),
-                canGoUp = RemoteDirectoryPath.parent(path)
-                    ?.let { parent -> it.roots.any { root -> RemoteDirectoryPath.isWithinRoot(parent, root) } }
-                    == true,
-            )
-        }
+        mutableState.update { it.copy(loading = true, error = null) }
         loadJob = scope.launch {
             val response = try {
                 listDirectory(targetMachineId, path, includeHidden)
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: Exception) {
-                if (isCurrent(currentRequest, targetMachineId, path, includeHidden)) {
-                    mutableState.update {
-                        it.copy(loading = false, error = error.message ?: fallbackError)
-                    }
-                }
+                if (requestVersion != currentRequest) return@launch
+                mutableState.update { it.copy(loading = false, error = error.message ?: fallbackError) }
                 return@launch
             }
-            if (!isCurrent(currentRequest, targetMachineId, path, includeHidden)) return@launch
+            if (requestVersion != currentRequest) return@launch
             if (!response.success) {
-                mutableState.update {
-                    it.copy(loading = false, error = response.error ?: fallbackError)
-                }
+                mutableState.update { it.copy(loading = false, error = response.error ?: fallbackError) }
                 return@launch
             }
+            val roots = mutableState.value.roots
             mutableState.update {
                 it.copy(
                     loading = false,
                     error = null,
+                    path = path,
+                    selectedRoot = roots.filter { root -> RemoteDirectoryPath.isWithinRoot(path, root) }.maxByOrNull { root -> root.length },
+                    breadcrumbs = breadcrumbs(path, roots),
                     entries = response.entries.orEmpty()
                         .filter { entry -> entry.type == "directory" }
                         .sortedBy { entry -> entry.name.lowercase() },
@@ -202,22 +371,10 @@ class RemoteDirectoryBrowserController(
         }
     }
 
-    private fun isCurrent(
-        version: Long,
-        targetMachineId: String,
-        path: String,
-        includeHidden: Boolean,
-    ): Boolean =
-        requestVersion == version &&
-            machineId == targetMachineId &&
-            mutableState.value.open &&
-            mutableState.value.path == path &&
-            mutableState.value.includeHidden == includeHidden
-
     private fun breadcrumbs(path: String, roots: List<String>): List<RemoteDirectoryBreadcrumb> {
         val root = roots.filter { RemoteDirectoryPath.isWithinRoot(path, it) }.maxByOrNull { it.length }
-            ?: return listOf(RemoteDirectoryBreadcrumb(path, path))
-        val result = mutableListOf(RemoteDirectoryBreadcrumb(root, root))
+            ?: return listOf(RemoteDirectoryBreadcrumb(RemoteDirectoryPath.rootLabel(path), path))
+        val result = mutableListOf(RemoteDirectoryBreadcrumb(RemoteDirectoryPath.rootLabel(root), root))
         val relative = path.drop(root.length).trim('/', '\\')
         var cursor = root
         for (segment in relative.split('/', '\\').filter { it.isNotEmpty() }) {

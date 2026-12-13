@@ -31,18 +31,11 @@ internal val Context.filesDirExpandDataStore: DataStore<Preferences> by preferen
  * expand/collapse). Web keys by session only because a browser tab talks to
  * one hub; Android pairs several hubs, so entries are scoped `hub:session`
  * like the drafts store. Divergence: DataStore is durable where web's
- * sessionStorage dies with the tab — a longer-lived expand memory bounded to
- * [maxEntries] most-recently-updated sessions (LRU eviction on write) so the
- * preferences file cannot grow unboundedly across historical sessions. Corrupt
- * values degrade to the default root-only set.
+ * sessionStorage dies with the tab — a longer-lived expand memory, not a
+ * behavior web users rely on losing. Corrupt values degrade to the default
+ * root-only set.
  */
-class DirectoryExpandPrefs(
-    private val dataStore: DataStore<Preferences>,
-    private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
-) {
-    init {
-        require(maxEntries >= 1) { "maxEntries must be >= 1, got $maxEntries" }
-    }
+class DirectoryExpandPrefs(private val dataStore: DataStore<Preferences>) {
 
     fun expandedPaths(hubUrl: String, sessionId: String): Flow<Set<String>> = dataStore.data
         .catch { error -> if (error is IOException) emit(emptyPreferences()) else throw error }
@@ -50,92 +43,32 @@ class DirectoryExpandPrefs(
         .distinctUntilChanged()
 
     suspend fun setExpandedPaths(hubUrl: String, sessionId: String, paths: Set<String>) {
-        val entryKeyName = keyName(hubUrl, sessionId)
-        val entryKey = stringPreferencesKey(entryKeyName)
-        dataStore.edit { prefs ->
-            val existingKeys = prefs.asMap().keys
-                .map { it.name }
-                .filterTo(LinkedHashSet()) { it.startsWith(ENTRY_KEY_PREFIX) }
-
-            val tracked = decodeOrder(prefs[ORDER_KEY])
-                .filter { it in existingKeys }
-                .distinct()
-            val trackedSet = tracked.toHashSet()
-            // Legacy/untracked entries (e.g. if ORDER_KEY was absent or corrupt)
-            // sort deterministically ahead of tracked ones so they evict first.
-            val untracked = existingKeys.filter { it !in trackedSet }.sorted()
-
-            val order = ArrayDeque<String>(untracked.size + tracked.size + 1)
-            for (name in untracked) order.addLast(name)
-            for (name in tracked) order.addLast(name)
-            order.remove(entryKeyName)
-
-            if (paths.isEmpty()) {
-                // Missing keys already decode to emptySet(); drop the slot cleanly.
-                prefs.remove(entryKey)
-            } else {
-                prefs[entryKey] = encode(paths)
-                order.addLast(entryKeyName)
-            }
-
-            while (order.size > maxEntries) {
-                val evicted = order.removeFirst()
-                prefs.remove(stringPreferencesKey(evicted))
-            }
-
-            if (order.isEmpty()) {
-                prefs.remove(ORDER_KEY)
-            } else {
-                prefs[ORDER_KEY] = encodeOrder(order)
-            }
-        }
+        dataStore.edit { prefs -> prefs[key(hubUrl, sessionId)] = encode(paths) }
     }
 
-    private fun keyName(hubUrl: String, sessionId: String): String =
-        "$ENTRY_KEY_PREFIX$hubUrl:$sessionId"
-
     private fun key(hubUrl: String, sessionId: String): Preferences.Key<String> =
-        stringPreferencesKey(keyName(hubUrl, sessionId))
+        stringPreferencesKey("expanded:$hubUrl:$sessionId")
 
     companion object {
-        /** Upper bound on persisted `hub:session` expand entries kept in DataStore. */
-        const val DEFAULT_MAX_ENTRIES: Int = 200
-
-        private const val ENTRY_KEY_PREFIX = "expanded:"
-        private val ORDER_KEY = stringPreferencesKey("expanded_order")
-
         fun encode(paths: Set<String>): String =
             JsonArray(paths.map { JsonPrimitive(it) }).toString()
 
-        /** Non-array or non-string payloads degrade to the default (web `readExpanded`). */
+        /** The web's default: only the root open (`readExpanded` returns `new Set([''])`) — never written, or not a list of strings. */
+        val DEFAULT: Set<String> = setOf("")
+
+        /** Never written, or a payload that is not a list of strings: the default (web `readExpanded`). An empty list is kept: the root was folded on purpose. */
         fun decode(raw: String?): Set<String> {
-            if (raw == null) return emptySet()
+            if (raw == null) return DEFAULT
             val array = try {
                 Json.parseToJsonElement(raw)
             } catch (_: Exception) {
-                return emptySet()
+                return DEFAULT
             }
-            if (array !is JsonArray) return emptySet()
+            if (array !is JsonArray) return DEFAULT
             val paths = array.mapNotNull { element ->
                 (element as? JsonPrimitive)?.takeIf { it.isString }?.content
             }
             return paths.toSet()
-        }
-
-        private fun encodeOrder(order: Collection<String>): String =
-            JsonArray(order.map { JsonPrimitive(it) }).toString()
-
-        private fun decodeOrder(raw: String?): List<String> {
-            if (raw == null) return emptyList()
-            val array = try {
-                Json.parseToJsonElement(raw)
-            } catch (_: Exception) {
-                return emptyList()
-            }
-            if (array !is JsonArray) return emptyList()
-            return array.mapNotNull { element ->
-                (element as? JsonPrimitive)?.takeIf { it.isString }?.content
-            }
         }
     }
 }

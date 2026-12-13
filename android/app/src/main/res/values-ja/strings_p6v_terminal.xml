@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6v ターミナル分: グリッド自身の選択が示すもの・できること、そして「agent へ送る」
+  下書きブロックの先頭に置く二つの見出し。Web 側ではこの見出しは英語の定数
+  （web/src/lib/terminal-composer.ts:89）。下書きはチャットの入力欄で読まれるため、
+  読む人の言語で書き、四つの表をここで揃える（strings.xml は触らない）。
+-->
+<resources>
+    <!-- バッファ全体の引用が入力欄で開く見出し -->
+    <string name="terminal_draft_output_label">ターミナル出力</string>
+    <!-- 選択範囲の引用が入力欄で開く見出し -->
+    <string name="terminal_draft_selection_label">ターミナルの選択範囲</string>
+    <!-- 選択範囲の帯にあるコピー操作 -->
+    <string name="terminal_copy_selection">選択範囲をコピー</string>
+    <!-- 選択範囲の帯にある解除: グリッドが再び出力に追従する -->
+    <string name="terminal_clear_selection">選択を解除</string>
+    <!-- 選択範囲の帯の読み上げ名 -->
+    <string name="terminal_selection_active">ターミナルでテキストを選択中</string>
+</resources>

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6h accessibility batch: what a reader hears of the wide workspace's panes
+  and of the handle between them, of a shared turn's copy/save buttons, and of
+  the share picker's "more sessions" hint. A file of its own so the four tables
+  stay in step here without touching strings.xml (RussianLocaleResourcesTest
+  compares that one).
+-->
+<resources>
+    <!-- Wide workspace (web `useSidebarResize` separator + `a11y.nav.sessions`). -->
+    <string name="wide_sidebar_resize_label">调整会话列表宽度</string>
+    <string name="wide_files_resize_label">调整文件面板宽度</string>
+    <string name="wide_pane_width_dp">宽度：%1$d dp</string>
+    <string name="wide_pane_widen">加宽</string>
+    <string name="wide_pane_narrow">收窄</string>
+
+    <!-- Share turn card (web `shareTurn.copy` / `shareTurn.copied` / `shareTurn.download` / `shareTurn.saving`). -->
+    <string name="chat_share_turn_copy">复制图片</string>
+    <string name="chat_share_turn_copied">已复制</string>
+    <string name="chat_share_turn_save">保存 PNG</string>
+    <string name="chat_share_turn_saving">保存中…</string>
+
+    <!-- Share picker tail (web `share.searchForMore`). -->
+    <string name="share_search_for_more">还有 %1$d 个活跃会话 — 搜索以查找。</string>
+</resources>

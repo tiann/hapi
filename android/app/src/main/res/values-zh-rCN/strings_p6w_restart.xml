@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6w 重启批次（中文）：hub 丢掉但还记得结局的一批，会以 `410 run_expired` 连批次本身一起
+  回来；页面拿它结算，不再追问一个不会变的答案。句子取自 web 的中文词表
+  （`web/src/lib/locales/zh-CN.ts`）。
+-->
+<resources>
+    <string name="restart_error_run_expired">这一批早就结束了，hub 不再留着它；现在只剩它当时的结果。</string>
+</resources>

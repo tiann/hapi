@@ -69,6 +69,33 @@ object PermissionModes {
         PermissionMode.SafeYolo, PermissionMode.Yolo,
     )
 
+    /** `DSH_PERMISSION_MODES` (one-shot ACP permission bridge, same as Kimi). */
+    val DSH = listOf(
+        PermissionMode.Default, PermissionMode.ReadOnly,
+        PermissionMode.SafeYolo, PermissionMode.Yolo,
+    )
+
+    /**
+     * `HERMES_PERMISSION_MODES` — Hermes has no read-only equivalent (its ACP
+     * mode axis is edit-approval only), so the conservative mode is not
+     * offered.
+     */
+    val HERMES = listOf(
+        PermissionMode.Default, PermissionMode.SafeYolo, PermissionMode.Yolo,
+    )
+
+    /**
+     * `BERRY_PERMISSION_MODES` — Berry has NO agent-side mode RPC (no
+     * `session/set_mode`); the HAPI permission bridge is the only
+     * enforcement, deciding every `session/request_permission` by the live
+     * mode. All four modes are offered because the bridge — not the agent —
+     * realizes read-only.
+     */
+    val BERRY = listOf(
+        PermissionMode.Default, PermissionMode.ReadOnly,
+        PermissionMode.SafeYolo, PermissionMode.Yolo,
+    )
+
     /** `GROK_PERMISSION_MODES`. */
     val GROK = listOf(
         PermissionMode.Default, PermissionMode.Auto,
@@ -77,6 +104,17 @@ object PermissionModes {
 
     /** `OPENCODE_PERMISSION_MODES`. */
     val OPENCODE = listOf(PermissionMode.Default, PermissionMode.Plan, PermissionMode.Yolo)
+
+    /**
+     * `ZCODE_PERMISSION_MODES` — ZCode maps HAPI modes onto the bridge's
+     * ZCODE_ACP_MODE axis (set at spawn, re-asserted via backend.setMode at
+     * runtime/respawn/foreign-change): default→build, read-only→plan,
+     * safe-yolo→guarded, yolo→yolo.
+     */
+    val ZCODE = listOf(
+        PermissionMode.Default, PermissionMode.ReadOnly,
+        PermissionMode.SafeYolo, PermissionMode.Yolo,
+    )
 
     /** `CURSOR_PERMISSION_MODES`. */
     val CURSOR = listOf(
@@ -96,10 +134,13 @@ object PermissionModes {
         "copilot" -> GEMINI
         "grok" -> GROK
         "opencode" -> OPENCODE
-        "dsh" -> emptyList()
+        "dsh" -> DSH
+        "hermes" -> HERMES
+        "berry" -> BERRY
         "agy" -> AGY
         "cursor" -> CURSOR
         "pi" -> emptyList()
+        "zcode" -> ZCODE
         else -> CLAUDE
     }
 

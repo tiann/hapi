@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6r settings/list batch (English): the four composer toolbar actions the
+  editor gained (model / fast / effort / voice microphone), the in-chat model
+  catalog that a model row's "Show more models…" opens, the wait the batch
+  restart's retry button counts out, and the session list's "Open timing"
+  entry. Sentences that exist on the web carry its key in a comment
+  (web/src/lib/locales/<locale>.ts); the rest are the app's own, translated in
+  all four. A file of its own so the four tables stay in step here without
+  touching strings.xml.
+-->
+<resources>
+    <!-- settings.chat.composerToolbar.item.model — the toolbar item's name in Settings -->
+    <string name="settings_chat_toolbar_item_model">Model</string>
+    <!-- settings.chat.composerToolbar.item.fast -->
+    <string name="settings_chat_toolbar_item_fast">Fast mode</string>
+    <!-- settings.chat.composerToolbar.item.effort -->
+    <string name="settings_chat_toolbar_item_effort">Effort</string>
+    <!-- settings.chat.composerToolbar.item.voiceMic -->
+    <string name="settings_chat_toolbar_item_voice_mic">Voice microphone</string>
+
+    <!-- voice.mute — the voice microphone while a voice session is connected -->
+    <string name="chat_composer_voice_mute">Mute</string>
+    <!-- voice.unmute -->
+    <string name="chat_composer_voice_unmute">Unmute</string>
+
+    <!-- modelCatalog.dialogTitle — the tick list a model row's last row opens -->
+    <string name="chat_catalog_title">More models</string>
+    <!-- modelCatalog.dialogDescription -->
+    <string name="chat_catalog_description">Tick the models to offer in the model list, then pick one from the list.</string>
+    <!-- modelCatalog.loading -->
+    <string name="chat_catalog_loading">Reading the machines…</string>
+    <!-- modelCatalog.noModels -->
+    <string name="chat_catalog_empty">No models yet.</string>
+    <!-- modelCatalog.saveError -->
+    <string name="chat_catalog_save_failed">The change could not be saved</string>
+    <!-- modelCatalog.searchPlaceholder -->
+    <string name="chat_catalog_search">Search or type a model name…</string>
+    <!-- modelCatalog.shownCount -->
+    <string name="chat_catalog_shown_count">%1$d of %2$d ticked</string>
+    <!-- modelCatalog.noSearchResults -->
+    <string name="chat_catalog_no_match">No model matches.</string>
+    <!-- The app's own: only the hub's owner writes the catalog. -->
+    <string name="chat_catalog_read_only">Only the hub\'s owner can change this list.</string>
+
+    <!-- session.action.openTrace — the list row menu's entry (the chat header has the same dialog) -->
+    <string name="sessions_action_open_trace">Open timing</string>
+
+    <!-- The retry button of a run whose sessions are still inside the hub's 30 s window. -->
+    <string name="restart_all_retry_in">Again in %1$d min</string>
+    <!-- Said under that button: the window has to run out, and nothing failed. -->
+    <string name="restart_all_retry_window">The hub restarts one session at most every 30 s, and this run\'s sessions are still inside that window. Wait for it to run out — nothing failed.</string>
+</resources>

@@ -584,6 +584,62 @@ class MarkdownMathTest {
 
     // ── Dollar math (remark-math `singleDollarTextMath: false`) ──────────────
 
+    // P6z: single `$…$` is inline math again, under the currency guards of
+    // `MarkdownMath.findSingleDollarClose` — the shapes prose actually uses
+    // (an amount followed by a gap and another amount) still never pair.
+
+    @Test
+    fun `renders single-dollar inline math`() {
+        val document = parse("The identity \$x^2 + y^2 = z^2\$ holds.")
+
+        assertEquals(listOf("x^2 + y^2 = z^2"), document.collect<MathInlineNode>().map { it.latex })
+        assertEquals(0, document.collect<MathBlockNode>().size)
+        assertNoPlaceholderTokens(document)
+        // The prose around it is untouched, and the formula is not text.
+        assertTrue(document.allText().contains("The identity "))
+        assertTrue(document.allText().contains(" holds."))
+    }
+
+    @Test
+    fun `renders a single-dollar formula inside emphasis and after a soft break`() {
+        val document = parse("**\$a\$ and \$b\$** then\n\$c\$ too")
+        val emphasis = document.collect<StrongEmphasis>().single()
+
+        assertEquals(listOf("a", "b"), emphasis.collect<MathInlineNode>().map { it.latex })
+        assertEquals(listOf("a", "b", "c"), document.collect<MathInlineNode>().map { it.latex })
+        assertNoPlaceholderTokens(document)
+    }
+
+    @Test
+    fun `a single-dollar opener followed by space, or a closer after one, stays text`() {
+        for (source in listOf("cost \$ 5 and \$ 9", "a \$x \$ b", "totals \$5 and \$10 today")) {
+            val document = parse(source)
+            assertEquals(
+                0,
+                document.collect<MathInlineNode>().size + document.collect<MathBlockNode>().size,
+                source,
+            )
+        }
+    }
+
+    @Test
+    fun `a single-dollar closer followed by a digit does not split two amounts`() {
+        val document = parse("range \$5-\$10 per seat")
+
+        assertEquals(0, document.collect<MathInlineNode>().size + document.collect<MathBlockNode>().size)
+        assertTrue(document.allText().contains("\$5-\$10"))
+    }
+
+    @Test
+    fun `single-dollar math never opens inside code, nor through an escaped dollar`() {
+        val code = parse("use `\$x\$` here")
+        assertEquals(0, code.collect<MathInlineNode>().size)
+
+        val escaped = parse("a " + "\\\$" + "x" + "\\\$" + " b")
+        assertEquals(0, escaped.collect<MathInlineNode>().size)
+        assertNoPlaceholderTokens(escaped)
+    }
+
     @Test
     fun `does not render single-dollar currency amounts as math`() {
         val document = parse("The plan is \$200/mo and the bill is \$80 — total \$400 saved.")

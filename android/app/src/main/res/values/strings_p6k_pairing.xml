@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6k companion-pairing batch: the General page's pairing card (web
+  `components/settings/CompanionPairing.tsx` + `routes/settings/general.tsx`'s
+  last section, keys `settings.companion.*`). The sentences are the web's own;
+  a separate table keeps the four locales in step without touching strings.xml.
+-->
+<resources>
+    <!-- Section title: the QR that binds a phone or watch to this hub -->
+    <string name="settings_companion_title">Companion app</string>
+    <!-- Body: what scanning does, and that the code is the token -->
+    <string name="settings_companion_description">Scan with the HAPI companion app on Android (phone or Wear OS) to bind this hub. The pairing code is sensitive — keep it private.</string>
+    <!-- Reveal gate: the link (and its token) stays hidden until this is tapped -->
+    <string name="settings_companion_reveal">Show pairing QR</string>
+    <!-- The code as a QR: the screen reader's name for the image -->
+    <string name="settings_companion_qr_content_description">Companion pairing QR code</string>
+    <string name="settings_companion_copy">Copy link</string>
+    <string name="settings_companion_copied">Copied!</string>
+    <string name="settings_companion_hide">Hide</string>
+    <!-- Pairs by passkey or another token-less sign-in: nothing to encode, so say so -->
+    <string name="settings_companion_no_token">Pairing needs the original access token (CLI_API_TOKEN). This sign-in did not store one — paste the token into the companion app by hand instead.</string>
+</resources>

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6l files batch: the composer toolbar's terminal item (web
+  `useComposerToolbarLayout.ts:3-38` has carried the `terminal` id all along;
+  the button is `ComposerButtons.tsx:1016-1030`) and the files page's column of
+  the wide workspace — its 40dp head's close button (web `button.close`) is the
+  app's own `dialog_close`, so only what is new lives here: the missing-workspace
+  sentence a files route without a path shows (web `SessionChat.tsx:2679` hides
+  the entry instead). Sentences the web client writes carry its key in a
+  comment; the app's own are translated in all four. A file of its own so the
+  four tables stay in step here without touching strings.xml.
+-->
+<resources>
+    <!-- settings.chat.composerToolbar.item.terminal — the toolbar item's name in Settings -->
+    <string name="settings_chat_toolbar_item_terminal">ターミナル</string>
+    <!-- composer.terminal — the button's own name (the app's `chat_open_terminal` already says it) -->
+    <!-- The files route of a session with no `metadata.path`: nothing to browse. -->
+    <string name="files_missing_workspace">このセッションには閲覧できるワークスペースのパスがありません。</string>
+</resources>

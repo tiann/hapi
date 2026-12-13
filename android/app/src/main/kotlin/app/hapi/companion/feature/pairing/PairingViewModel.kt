@@ -76,14 +76,6 @@ data class BindPrefill(
  * handle, the same probe, then verify — storing the returned passkey session
  * (no access token) as the hub's credential.
  *
- * Every Hub call of this model — the probe, the token exchange, the passkey
- * verify — is made on [ioDispatcher]. A call reads its response body where it
- * resumes, and the model's own work runs on the main thread: a body that
- * arrives in a later read than its headers is a socket read there, which the
- * platform refuses (`NetworkOnMainThreadException`; the probe's mapping shows
- * it as "not like a HAPI hub"). The passkey ceremony is not a Hub call and
- * stays on the calling thread, since it wraps the hosting Activity.
- *
  * Shared by the landing / QR-scan / manual-entry destinations (scoped to the
  * pairing nav graph), so an attempt started from a scan result reports into
  * the same state the other screens render.
@@ -92,6 +84,7 @@ class PairingViewModel(
     private val clientFactory: PairingClientFactory,
     private val credentialStore: CredentialStore,
     private val registry: HubRegistry,
+    private val onRepaired: (String) -> Unit = {},
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val nowMs: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
@@ -229,6 +222,7 @@ class PairingViewModel(
             )
         }
         registry.addHub(hubUrl, makeActive = true)
+        onRepaired(hubUrl)
         mutablePrefill.value = null
         return PairingUiState.Success(hubUrl)
     }
@@ -247,6 +241,13 @@ class PairingViewModel(
 
     /**
      * `GET /health` reachability + protocol check; null when the hub is usable.
+     *
+     * Each call reads its response body where it resumes, and this model runs on
+     * the main thread: when the body arrives in a later read than the headers
+     * (the hub's headers and body are separate writes), that read is network on
+     * the main thread, which Android throws `NetworkOnMainThreadException` for —
+     * shown as "not like a HAPI hub" below. So every pairing call goes to
+     * [ioDispatcher]; only storing the credential did before.
      */
     private suspend fun probeHub(client: PairingClient, hubUrl: String): PairingUiState.Error? {
         val health = try {
@@ -299,6 +300,7 @@ class PairingViewModel(
             )
         }
         registry.addHub(hubUrl, makeActive = true)
+        onRepaired(hubUrl)
         mutablePrefill.value = null
         return PairingUiState.Success(hubUrl)
     }

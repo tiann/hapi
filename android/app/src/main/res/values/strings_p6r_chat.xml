@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6r chat batch: what a subagent's card says about the calls it made (web
+  `renderTaskSummary`'s "(+N more)", `trace.tsx`'s "Trace" line and its
+  `callsSuffix` word), and the row a details page shows while the rest of a
+  truncated message is being read (web `misc.loading` under
+  `loadingFullContent`). Sentences the web client writes carry its key in a
+  comment; a file of its own so the four tables stay in step here without
+  touching strings.xml.
+-->
+<resources>
+    <!-- web `renderTaskSummary`: "(+{remaining} more)" -->
+    <string name="chat_task_more_tools">(+%1$d more)</string>
+    <!-- misc.loading -->
+    <string name="chat_tool_loading_full_text">Loading…</string>
+    <!-- tool.trace -->
+    <string name="chat_tool_trace">Trace</string>
+    <!-- tool.trace.callsSuffix -->
+    <string name="chat_tool_trace_calls">calls</string>
+</resources>

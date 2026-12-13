@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package app.hapi.companion.feature.terminal
 
 import app.hapi.data.sse.SseSubscriptionKey
@@ -10,7 +12,6 @@ import app.hapi.protocol.wire.SyncEvent
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
@@ -27,7 +28,8 @@ import kotlinx.coroutines.test.runTest
  * TerminalViewModel state machine against a scripted gateway + detail store:
  * create flow, output/snapshot, write/resize gating, exit handling, inactive
  * disconnect, retry (same terminalId), reconnect clear-then-replay, font
- * ladder persistence, terminal id parking across visits.
+ * ladder persistence, and the 15 s `terminal:ready` deadline (web
+ * `TERMINAL_READY_TIMEOUT_MS`) with everything that cancels it.
  */
 class TerminalViewModelTest {
 
@@ -89,52 +91,27 @@ class TerminalViewModelTest {
     }
 
     @Test
-    fun resizeIsForwardedOnlyOnceConnectedAndDeduplicated() = runTest(dispatcher) {
+    fun resizeDedupesAndForwardsOnlyWhenConnected() = runTest(dispatcher) {
         val store = FakeSessionStore().apply { setDetail(activeSession()) }
         val vm = newViewModel(store)
         vm.onGridMeasured(80, 24)
         advance()
-        // No change between create and ready: nothing to sync.
-        gateway.listener.onEvent(TerminalGatewayEvent.Ready(vm.terminalId))
+        // A size change between create and terminal:ready resizes the local
+        // emulator only — the resize emit is gated on Connected (the narrow
+        // window the create request itself still covers).
+        vm.onGridMeasured(100, 30)
         advance()
         assertEquals(emptyList(), gateway.resizes)
 
-        vm.onGridMeasured(100, 30) // connected: forwarded
-        vm.onGridMeasured(100, 30) // dedupe: same size again
-        advance()
-        assertEquals(listOf("${vm.terminalId}:100:30"), gateway.resizes)
-        vm.onGridMeasured(120, 40)
-        advance()
-        assertEquals(listOf("${vm.terminalId}:100:30", "${vm.terminalId}:120:40"), gateway.resizes)
-        assertEquals(120, vm.uiState.value.snapshot.cols)
-    }
-
-    @Test
-    fun geometryChangedWhileConnectingIsSyncedOnReady() = runTest(dispatcher) {
-        // Regression: a size change between terminal:create and terminal:ready
-        // resized only the local emulator; Ready did not forward it and the same
-        // measurement was deduplicated afterwards, so the PTY kept the create
-        // geometry until the next size change (web: the hook's lastSize is
-        // re-sent by the next fit; here Ready carries it).
-        val store = FakeSessionStore().apply { setDetail(activeSession()) }
-        val vm = newViewModel(store)
-        vm.onGridMeasured(80, 24)
-        advance()
-        assertEquals(listOf("${vm.terminalId}:80:24"), gateway.creates)
-        vm.onGridMeasured(100, 30)
-        advance()
-        assertEquals(emptyList(), gateway.resizes) // gated on Connected until Ready
-
         gateway.listener.onEvent(TerminalGatewayEvent.Ready(vm.terminalId))
         advance()
-        assertEquals(listOf("${vm.terminalId}:100:30"), gateway.resizes)
-        // The same measurement again is still deduplicated; a new one forwards.
-        vm.onGridMeasured(100, 30)
+        vm.onGridMeasured(100, 30) // dedupe: same size again
         advance()
-        assertEquals(1, gateway.resizes.size)
-        vm.onGridMeasured(90, 30)
+        assertEquals(emptyList(), gateway.resizes)
+        vm.onGridMeasured(120, 40)
         advance()
-        assertEquals(listOf("${vm.terminalId}:100:30", "${vm.terminalId}:90:30"), gateway.resizes)
+        assertEquals(listOf("${vm.terminalId}:120:40"), gateway.resizes)
+        assertEquals(120, vm.uiState.value.snapshot.cols)
     }
 
     // ------------------------------------------------------------- exit path --
@@ -159,6 +136,61 @@ class TerminalViewModelTest {
         advance()
         assertEquals(TerminalExitInfo(code = 1, signal = "SIGHUP"), vm.uiState.value.exitInfo)
         assertTrue(snapshotText(vm).contains("[process exited with code 1]"))
+    }
+
+    @Test
+    fun exitReturnsToTheChatAfterTheWebDelay() = runTest(dispatcher) {
+        val store = FakeSessionStore().apply { setDetail(activeSession()) }
+        val vm = connectedViewModel(store)
+        gateway.listener.onEvent(TerminalGatewayEvent.Exit(vm.terminalId, code = 0, signal = null))
+        // Only the reader runs: the exited banner and the marker are on screen,
+        // the route's return is still pending (web EXIT_NAVIGATION_DELAY_MS).
+        dispatcher.scheduler.runCurrent()
+        assertFalse(vm.uiState.value.exitReturnDue)
+        assertTrue(snapshotText(vm).contains("[process exited with code 0]"))
+
+        // A millisecond short of the web delay the marker is still the screen.
+        dispatcher.scheduler.advanceTimeBy(TERMINAL_EXIT_RETURN_DELAY_MS - 1)
+        dispatcher.scheduler.runCurrent()
+        assertFalse(vm.uiState.value.exitReturnDue)
+
+        dispatcher.scheduler.advanceTimeBy(1)
+        dispatcher.scheduler.runCurrent()
+        assertTrue(vm.uiState.value.exitReturnDue)
+    }
+
+    @Test
+    fun retryInsideTheExitWindowKeepsTheScreen() = runTest(dispatcher) {
+        val store = FakeSessionStore().apply { setDetail(activeSession()) }
+        val vm = connectedViewModel(store)
+        gateway.listener.onEvent(TerminalGatewayEvent.Exit(vm.terminalId, code = 0, signal = null))
+        dispatcher.scheduler.runCurrent()
+
+        vm.retry()
+        dispatcher.scheduler.runCurrent()
+        assertEquals(TerminalStatus.Connecting, vm.uiState.value.status)
+        assertNull(vm.uiState.value.exitInfo)
+
+        // The cancelled timer must not fire after the retry re-created the PTY
+        // (web clears `exitNavTimerRef` when the socket is connecting again).
+        dispatcher.scheduler.advanceTimeBy(TERMINAL_EXIT_RETURN_DELAY_MS + 1)
+        dispatcher.scheduler.runCurrent()
+        assertFalse(vm.uiState.value.exitReturnDue)
+    }
+
+    @Test
+    fun reconnectAfterAnExitClearsAPendingReturn() = runTest(dispatcher) {
+        val store = FakeSessionStore().apply { setDetail(activeSession()) }
+        val vm = connectedViewModel(store)
+        gateway.listener.onEvent(TerminalGatewayEvent.Exit(vm.terminalId, code = 0, signal = null))
+        dispatcher.scheduler.advanceTimeBy(TERMINAL_EXIT_RETURN_DELAY_MS + 1)
+        dispatcher.scheduler.runCurrent()
+        assertTrue(vm.uiState.value.exitReturnDue)
+
+        // A revived session re-arms the terminal and the return is withdrawn.
+        store.setDetail(activeSession(active = false))
+        advance()
+        assertFalse(vm.uiState.value.exitReturnDue)
     }
 
     @Test
@@ -270,29 +302,146 @@ class TerminalViewModelTest {
         assertTrue(status is TerminalStatus.Error && status.message == "invalid token")
     }
 
+    // ---------------------------------------------------- startup deadline --
+
     @Test
-    fun unreachableHubSurfacesErrorInsteadOfStickingOnConnecting() = runTest(dispatcher) {
-        // Regression: failures before the first successful upgrade were never
-        // reported, so opening the terminal with the hub down showed Connecting
-        // forever — no error, no Retry — while attempts continued underneath.
+    fun unansweredCreateTimesOutAfterFifteenSeconds() = runTest(dispatcher) {
         val store = FakeSessionStore().apply { setDetail(activeSession()) }
-        val vm = newViewModel(store)
-        vm.onGridMeasured(80, 24)
-        advance()
+        val vm = connectingViewModel(store)
         assertEquals(TerminalStatus.Connecting, vm.uiState.value.status)
 
-        gateway.listener.onEvent(TerminalGatewayEvent.ConnectFailed("error (failed to connect to hub)"))
-        advance()
-        val status = vm.uiState.value.status
-        assertTrue(status is TerminalStatus.Error && status.message == "Connection failed: error (failed to connect to hub)")
+        // A millisecond short of the web's deadline the screen still waits.
+        advanceBy(TERMINAL_READY_TIMEOUT_MS - 1)
+        assertEquals(TerminalStatus.Connecting, vm.uiState.value.status)
 
-        // The client's automatic retry still lands: connect → ready → connected.
+        advanceBy(1)
+        val status = vm.uiState.value.status
+        assertTrue(
+            status is TerminalStatus.Error && status.message == "Terminal startup timed out.",
+            "expected the web's timeout sentence, got $status",
+        )
+        // The created PTY is still the hub's to answer: nothing was torn down.
+        assertEquals(1, gateway.connectCalls)
+        assertEquals(1, gateway.creates.size)
+    }
+
+    @Test
+    fun readyCancelsTheStartupDeadline() = runTest(dispatcher) {
+        val store = FakeSessionStore().apply { setDetail(activeSession()) }
+        val vm = connectingViewModel(store)
+
         gateway.listener.onEvent(TerminalGatewayEvent.Ready(vm.terminalId))
         advance()
         assertEquals(TerminalStatus.Connected, vm.uiState.value.status)
-        vm.write("ls\r")
+
+        // Well past the deadline the connected terminal stays connected.
+        advanceBy(TERMINAL_READY_TIMEOUT_MS * 2)
+        assertEquals(TerminalStatus.Connected, vm.uiState.value.status)
+    }
+
+    @Test
+    fun hubRefusalCancelsTheStartupDeadline() = runTest(dispatcher) {
+        val store = FakeSessionStore().apply { setDetail(activeSession()) }
+        val vm = connectingViewModel(store)
+
+        gateway.listener.onEvent(TerminalGatewayEvent.TerminalError(vm.terminalId, "session inactive"))
         advance()
-        assertEquals(listOf("ls\r"), gateway.writes)
+        advanceBy(TERMINAL_READY_TIMEOUT_MS)
+        val status = vm.uiState.value.status
+        // The hub's own reason is what the banner keeps — not a timeout on top.
+        assertTrue(status is TerminalStatus.Error && status.message == "session inactive")
+    }
+
+    @Test
+    fun transportDropCancelsTheStartupDeadline() = runTest(dispatcher) {
+        val store = FakeSessionStore().apply { setDetail(activeSession()) }
+        val vm = connectingViewModel(store)
+
+        gateway.connected = false
+        gateway.listener.onEvent(TerminalGatewayEvent.Disconnected("ping timeout"))
+        advance()
+        advanceBy(TERMINAL_READY_TIMEOUT_MS)
+        val status = vm.uiState.value.status
+        assertTrue(status is TerminalStatus.Error && status.message == "Disconnected: ping timeout")
+    }
+
+    @Test
+    fun leavingTheScreenCancelsTheStartupDeadline() = runTest(dispatcher) {
+        val store = FakeSessionStore().apply { setDetail(activeSession()) }
+        val vm = connectingViewModel(store)
+
+        // The session ends under the waiting screen (web unmounts the terminal).
+        store.setDetail(activeSession(active = false))
+        advance()
+        assertEquals(TerminalStatus.Idle, vm.uiState.value.status)
+
+        advanceBy(TERMINAL_READY_TIMEOUT_MS)
+        assertEquals(TerminalStatus.Idle, vm.uiState.value.status)
+    }
+
+    @Test
+    fun closingTheScreenCancelsTheStartupDeadline() = runTest(dispatcher) {
+        val store = FakeSessionStore().apply { setDetail(activeSession()) }
+        val vm = connectingViewModel(store)
+
+        vm.close()
+        advanceBy(TERMINAL_READY_TIMEOUT_MS)
+        assertEquals(TerminalStatus.Idle, vm.uiState.value.status)
+        assertEquals(1, gateway.disconnectCalls)
+    }
+
+    @Test
+    fun retryRearmsTheDeadlineAndRecreatesTheTerminal() = runTest(dispatcher) {
+        val store = FakeSessionStore().apply { setDetail(activeSession()) }
+        val vm = connectingViewModel(store)
+        advanceBy(TERMINAL_READY_TIMEOUT_MS)
+        assertTrue(vm.uiState.value.status is TerminalStatus.Error)
+
+        vm.retry()
+        advance()
+        // The socket never dropped: the retry is a re-create with the same id.
+        assertEquals(1, gateway.connectCalls)
+        assertEquals(2, gateway.creates.size)
+        assertTrue(gateway.creates.all { it == "${vm.terminalId}:80:24" })
+        assertEquals(TerminalStatus.Connecting, vm.uiState.value.status)
+
+        // A fresh deadline, not the spent one: nothing fires before it.
+        advanceBy(TERMINAL_READY_TIMEOUT_MS - 1)
+        assertEquals(TerminalStatus.Connecting, vm.uiState.value.status)
+        gateway.listener.onEvent(TerminalGatewayEvent.Ready(vm.terminalId))
+        advance()
+        assertEquals(TerminalStatus.Connected, vm.uiState.value.status)
+        advanceBy(TERMINAL_READY_TIMEOUT_MS * 2)
+        assertEquals(TerminalStatus.Connected, vm.uiState.value.status)
+    }
+
+    @Test
+    fun retryThatIsNeverAnsweredTimesOutAgain() = runTest(dispatcher) {
+        val store = FakeSessionStore().apply { setDetail(activeSession()) }
+        val vm = connectingViewModel(store)
+        advanceBy(TERMINAL_READY_TIMEOUT_MS)
+        assertTrue(vm.uiState.value.status is TerminalStatus.Error)
+
+        vm.retry()
+        advance()
+        advanceBy(TERMINAL_READY_TIMEOUT_MS)
+        val status = vm.uiState.value.status
+        assertTrue(status is TerminalStatus.Error && status.message == "Terminal startup timed out.")
+        assertEquals(2, gateway.creates.size)
+    }
+
+    @Test
+    fun readyAfterTheTimeoutStillBringsTheTerminalUp() = runTest(dispatcher) {
+        val store = FakeSessionStore().apply { setDetail(activeSession()) }
+        val vm = connectingViewModel(store)
+        advanceBy(TERMINAL_READY_TIMEOUT_MS)
+        assertTrue(vm.uiState.value.status is TerminalStatus.Error)
+
+        // The hub was slow, not dead: its late ready clears the banner (web
+        // keeps listening after the timeout too).
+        gateway.listener.onEvent(TerminalGatewayEvent.Ready(vm.terminalId))
+        advance()
+        assertEquals(TerminalStatus.Connected, vm.uiState.value.status)
     }
 
     // ------------------------------------------------------------ font ladder --
@@ -330,106 +479,52 @@ class TerminalViewModelTest {
     fun storedFontSizeIsSanitizedToLadder() = runTest(dispatcher) {
         val store = FakeSessionStore().apply { setDetail(activeSession()) }
         val vm = newViewModel(store, RecordingFontPrefs(initial = 14))
+        advance()
         assertEquals(13, vm.uiState.value.fontSizeSp)
     }
 
-    // ---------------------------------------------------------- terminal id --
-
     @Test
-    fun leavingAndReenteringTheSameSessionReattachesTheParkedTerminalId() = runTest(dispatcher) {
-        // Regression: every ViewModel minted a fresh terminal id, so each visit
-        // to the terminal registered another PTY on the hub — which caps a
-        // session at 4 terminals, detached ones included, and reaps those only
-        // after 15 minutes. The fifth visit was refused ("Too many terminals
-        // open for this session") and every leave leaked a shell. The web
-        // route parks the id of an unmounted Terminal page and reattaches it
-        // on return (`detachedTerminalIds`, #2199).
+    fun firstFontStepUsesThePersistedSize() = runTest(dispatcher) {
         val store = FakeSessionStore().apply { setDetail(activeSession()) }
-        val ids = TerminalIdRegistry()
-        val first = newViewModel(store, terminalIds = ids)
-        val parkedId = first.terminalId
-        first.close()
-        val second = newViewModel(store, terminalIds = ids)
-        assertEquals(parkedId, second.terminalId)
-        second.close()
-        val third = newViewModel(store, terminalIds = ids)
-        assertEquals(parkedId, third.terminalId)
-    }
-
-    @Test
-    fun aMountedTerminalKeepsItsIdAndAParkedOneIsClaimedOnce() = runTest(dispatcher) {
-        val store = FakeSessionStore().apply { setDetail(activeSession()) }
-        val ids = TerminalIdRegistry()
-        val first = newViewModel(store, terminalIds = ids)
-        // Still on screen: nothing is parked, so a second screen for the same
-        // session gets its own id — two viewers must not drive one shell.
-        val concurrent = newViewModel(store, terminalIds = ids)
-        assertNotEquals(first.terminalId, concurrent.terminalId)
-        first.close()
-        val claimed = newViewModel(store, terminalIds = ids)
-        assertEquals(first.terminalId, claimed.terminalId)
-        val afterClaim = newViewModel(store, terminalIds = ids)
-        assertNotEquals(first.terminalId, afterClaim.terminalId)
-    }
-
-    @Test
-    fun parkedIdsArePerSession() = runTest(dispatcher) {
-        val store = FakeSessionStore().apply { setDetail(activeSession()) }
-        val ids = TerminalIdRegistry()
-        val one = newViewModel(store, terminalIds = ids)
-        one.close()
-        val other = newViewModel(store, terminalIds = ids, sessionId = "sess-2")
-        assertNotEquals(one.terminalId, other.terminalId)
-    }
-
-    @Test
-    fun closeIsIdempotentAndBlocksLateEventsFromReconnecting() = runTest(dispatcher) {
-        val store = FakeSessionStore().apply { setDetail(activeSession()) }
-        val ids = TerminalIdRegistry()
-        val vm = newViewModel(store, terminalIds = ids)
-        vm.close()
-        vm.close() // second close must not re-disconnect or re-park
-        assertEquals(1, gateway.disconnectCalls)
-        // Late buffered events after close() must not trigger a connect.
-        vm.onGridMeasured(80, 24)
-        vm.retry()
+        val prefs = RecordingFontPrefs(initial = 15)
+        val vm = newViewModel(store, prefs)
+        vm.stepFont(up = true)
         advance()
-        assertEquals(0, gateway.connectCalls)
-        assertEquals(TerminalStatus.Idle, vm.uiState.value.status)
-    }
-
-    @Test
-    fun simultaneousDetailAndMeasurementConnectOnce() = runTest(dispatcher) {
-        val store = FakeSessionStore()
-        val vm = newViewModel(store)
-        vm.onGridMeasured(80, 24)
-        store.setDetail(activeSession())
-        advance()
-        assertEquals(1, gateway.connectCalls)
-        assertEquals(1, gateway.creates.size)
+        assertEquals(17, vm.uiState.value.fontSizeSp)
+        assertEquals(17, prefs.saved)
     }
 
     // -------------------------------------------------------------- fixtures --
 
+    /**
+     * Runs what the view model has queued at this instant — never the clock: a
+     * pending 15 s ready deadline must only move in the tests that time it.
+     */
     private fun advance() {
-        dispatcher.scheduler.advanceUntilIdle()
+        dispatcher.scheduler.runCurrent()
+    }
+
+    /**
+     * Steps virtual time and settles: the deadline armed at "Connecting…" is a
+     * `delay`, so exactly [millis] of it is what the screen would have waited.
+     */
+    private fun advanceBy(millis: Long) {
+        dispatcher.scheduler.advanceTimeBy(millis)
+        dispatcher.scheduler.runCurrent()
     }
 
     private fun newViewModel(
         store: FakeSessionStore,
         fontPrefs: TerminalFontPrefs = TerminalFontPrefs.NOOP,
-        terminalIds: TerminalIdRegistry = TerminalIdRegistry(),
-        sessionId: String = SESSION_ID,
     ): TerminalViewModel {
         val scope = CoroutineScope(SupervisorJob() + dispatcher)
         return TerminalViewModel(
-            sessionId = sessionId,
+            sessionId = SESSION_ID,
             sessionStore = store,
             gatewayFactory = { listener ->
                 FakeTerminalGateway(listener).also { gateway = it }
             },
             fontPrefs = fontPrefs,
-            terminalIds = terminalIds,
             scope = scope,
         )
     }
@@ -440,6 +535,14 @@ class TerminalViewModelTest {
         vm.onGridMeasured(80, 24)
         advance()
         gateway.listener.onEvent(TerminalGatewayEvent.Ready(vm.terminalId))
+        advance()
+        return vm
+    }
+
+    /** Detail loaded, created at 80x24, waiting on `terminal:ready`. */
+    private fun connectingViewModel(store: FakeSessionStore): TerminalViewModel {
+        val vm = newViewModel(store)
+        vm.onGridMeasured(80, 24)
         advance()
         return vm
     }
@@ -520,9 +623,9 @@ private class RecordingFontPrefs(var initial: Int? = null) : TerminalFontPrefs {
     var saved: Int? = null
         private set
 
-    override fun load(): Int? = initial
+    override suspend fun load(): Int? = initial
 
-    override fun save(sizeSp: Int) {
+    override suspend fun save(sizeSp: Int) {
         saved = sizeSp
         initial = sizeSp
     }
@@ -563,10 +666,10 @@ private class FakeSessionStore : SessionDetailStore {
     override suspend fun setPinMode(sessionId: String, mode: String) = Unit
     override suspend fun archiveSession(sessionId: String) = Unit
     override suspend fun renameSession(sessionId: String, name: String) = Unit
+    override suspend fun deleteSession(sessionId: String, clearAttachedJobs: Boolean) = Unit
     override suspend fun updateSessionSummary(sessionId: String, text: String) = Unit
-    override suspend fun suggestSessionTitle(sessionId: String): String = ""
+    override suspend fun suggestSessionTitle(sessionId: String): String = "Suggested title"
     override suspend fun titleSuggestionAvailable(): Boolean = false
-    override suspend fun deleteSession(sessionId: String) = Unit
     override suspend fun reopenSession(sessionId: String): app.hapi.protocol.wire.ReopenSessionResponse =
         app.hapi.protocol.wire.ReopenSessionResponse(sessionId = sessionId, resumed = true)
 }

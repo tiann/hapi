@@ -9,6 +9,7 @@ import androidx.compose.ui.unit.dp
 import app.hapi.companion.ui.theme.ColorThemePreset
 import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.protocol.wire.HubHealthResponse
+import app.hapi.protocol.wire.HubSettings
 import app.hapi.protocol.wire.SqliteStorageUsageResponse
 import app.hapi.protocol.wire.UsageSummaryBucket
 import app.hapi.protocol.wire.UsageSummaryRange
@@ -21,6 +22,11 @@ import java.time.LocalDate
  * dashboards: stat tiles, the daily bar chart, the ranked bar list, and the
  * storage donut — light, dark, and OLED — plus the P2 settings hub (owner and
  * non-owner gating), the General subpage it drills into (stock and under a
+ * color theme preset), the Display subpage (session-list prefs, metadata
+ * switches, font tiers), the Chat subpage (Enter behavior, collapse
+ * defaults, surface-color presets), and the expressive choice dialogs the
+ * General subpage opens (theme swatches in light and dark, color-theme
+ * cards with accent strips, language cards without swatches).
  * color theme preset), and the expressive choice dialogs that subpage opens
  * (theme swatches in light and dark, color-theme cards with accent strips,
  * language cards without swatches).
@@ -124,10 +130,7 @@ private fun UsageBarListPreview() {
 private fun UsageSummaryContentPreview() {
     HapiTheme(darkTheme = false, dynamicColor = false) {
         Surface {
-            UsageSummaryContent(
-                summary = SAMPLE_USAGE_SUMMARY,
-                dailyBars = SAMPLE_DAILY_BARS,
-            )
+            UsageSummaryContent(summary = SAMPLE_USAGE_SUMMARY)
         }
     }
 }
@@ -176,9 +179,55 @@ private fun SettingsHubNonOwnerPreview() {
     }
 }
 
-@Preview(name = "Settings general", showBackground = true, heightDp = 1200)
+@Preview(name = "Settings display", showBackground = true, heightDp = 1700)
 @Composable
-private fun SettingsGeneralPreview() {
+private fun SettingsDisplayPreview() {
+    HapiTheme(darkTheme = false, dynamicColor = false) {
+        Surface {
+            SettingsDisplayContent(
+                settings = DisplaySettings(
+                    sessionPreviewLimit = 12,
+                    sessionListStatusMode = SessionListStatusMode.DETAILED,
+                    headerMetadata = SessionHeaderMetadata(createdAt = true),
+                    fontScale = AppFontScale.L,
+                ),
+                onSetSessionPreviewLimit = {},
+                onSetPinInProgressSessions = {},
+                onSetSessionListStatusMode = {},
+                onSetFontScale = {},
+                onSetHeaderMetadata = {},
+                onBack = {},
+            )
+        }
+    }
+}
+
+@Preview(name = "Settings chat", showBackground = true, heightDp = 1100)
+@Composable
+private fun SettingsChatPreview() {
+    HapiTheme(darkTheme = false, dynamicColor = false) {
+        Surface {
+            SettingsChatContent(
+                settings = ChatSettings(
+                    enterBehavior = ComposerEnterBehavior.SEND,
+                    reasoningCollapsed = false,
+                    toolGroupBackground = ChatSurfaceColor.SOFT_BLUE,
+                ),
+                onSetEnterBehavior = {},
+                onSetReasoningCollapsed = {},
+                onSetToolCardsCollapsed = {},
+                onSetToolGroupBackground = {},
+                onSetUserMessageBackground = {},
+                onSetConciseView = {},
+                onBack = {},
+            )
+        }
+    }
+}
+
+@Preview(name = "Settings general · owner", showBackground = true, heightDp = 1200)
+@Composable
+private fun SettingsGeneralOwnerPreview() {
     HapiTheme(darkTheme = false, dynamicColor = false) {
         Surface {
             SettingsGeneralContent(
@@ -188,6 +237,46 @@ private fun SettingsGeneralPreview() {
                 hubInfo = HubInfoState.Loaded(
                     HubHealthResponse(status = "ok", protocolVersion = 1),
                 ),
+                isOwner = true,
+                // Web `PushNotificationsControl` as a paired, granted install shows it.
+                notifications = PushNotificationsUiState(supported = true),
+                hubSettings = HubSettingsState.Loaded(
+                    HubSettings(
+                        sessionSummaryContract = true,
+                        sessionSummaryInChat = false,
+                        autoTitlePerTurn = false,
+                        disablePeerTools = false,
+                    ),
+                ),
+                hubSettingsSaveError = null,
+                onUpdateHubSettings = {},
+                onOpenMachines = {},
+                onSetThemeMode = {},
+                onSetDynamicColor = {},
+                onSetPreset = {},
+                onSetLanguage = {},
+                onRetryHubInfo = {},
+                onBack = {},
+            )
+        }
+    }
+}
+
+@Preview(name = "Settings general · non-owner", showBackground = true)
+@Composable
+private fun SettingsGeneralNonOwnerPreview() {
+    HapiTheme(darkTheme = false, dynamicColor = false) {
+        Surface {
+            SettingsGeneralContent(
+                theme = ThemeSettings(mode = ThemeMode.LIGHT, dynamicColor = false),
+                language = AppLanguage.SYSTEM,
+                hubUrl = "https://hub.example",
+                hubInfo = HubInfoState.Loading,
+                isOwner = false,
+                hubSettings = null,
+                hubSettingsSaveError = null,
+                onUpdateHubSettings = {},
+                onOpenMachines = {},
                 onSetThemeMode = {},
                 onSetDynamicColor = {},
                 onSetPreset = {},
@@ -215,6 +304,11 @@ private fun SettingsGeneralPresetPreview() {
                 hubInfo = HubInfoState.Loaded(
                     HubHealthResponse(status = "ok", protocolVersion = 1),
                 ),
+                isOwner = true,
+                hubSettings = null,
+                hubSettingsSaveError = null,
+                onUpdateHubSettings = {},
+                onOpenMachines = {},
                 onSetThemeMode = {},
                 onSetDynamicColor = {},
                 onSetPreset = {},

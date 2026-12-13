@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6j 音声バッチ：詳細音声ページで P6g の診断カードの下に増えた二行 — 直近の音声
+  セッションのコンテキスト通知（Web `settings.voice.contextNotice`、
+  `storeVoiceContextNotice` が書く）と、読み取り専用のプラットフォームルール折り
+  たたみ（Web `settings.voice.fixtures.title` / `fixtures.hint`、
+  `VoiceAdvancedControls.tsx` の折りたたみ行と `<pre>`）。文言は Web のものを使い、
+  単独ファイルで四言語をそろえて strings.xml には触れない。
+-->
+<resources>
+    <!-- 行：直前のセッションがコンテキストについて述べたこと（履歴の後送り、または上限での切り詰め） -->
+    <string name="settings_voice_context_notice">直近の音声セッション</string>
+    <!-- 折りたたみの見出し：アプリに同梱のプラットフォームルール -->
+    <string name="settings_voice_fixtures_title">プラットフォームルール（読み取り専用）</string>
+    <!-- 開いたときの説明：ルールの出どころと、ここでは編集できないこと -->
+    <string name="settings_voice_fixtures_hint">アプリに同梱されています：ツール、ルーティング、TTS ルール。HAPI をアップグレードすると更新されます。ここでは編集できません。</string>
+</resources>

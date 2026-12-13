@@ -1,25 +1,29 @@
 package app.hapi.companion.ui.theme
 
 import android.os.Build
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.rememberTextMeasurer
+import app.hapi.companion.HapiApp
 
 /**
  * Neutral (hue-free) surface ladders mirroring iOS `HapiTheme.light/.dark`.
- * Material's baseline schemes tint every surface lavender; HAPI keeps
- * surfaces gray and lets only the accent roles carry color. [NeutralChatSurfaces]
- * reapplies these over Material You so wallpaper hues never tint the transcript.
+ * Material You's schemes tint every surface with the wallpaper's hue, so
+ * [NeutralChatSurfaces] reapplies these over it and only the accent roles
+ * carry color. They are Material You's alone: every other theme is the web
+ * client's tokens ([HapiTokenSet]).
  */
 private fun ColorScheme.withNeutralSurfaces(dark: Boolean): ColorScheme = if (dark) {
     copy(
@@ -65,74 +69,16 @@ private fun ColorScheme.withNeutralSurfaces(dark: Boolean): ColorScheme = if (da
     )
 }
 
-// Full accent role sets for the green seed (Material theme builder). Unset
-// roles would fall back to Material's baseline purple: date-range bands
-// (secondaryContainer), tonal buttons and chips all read those containers.
-private val LightColorScheme = lightColorScheme(
-    primary = Color(0xFF3D6837),
-    onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFBEF0B1),
-    onPrimaryContainer = Color(0xFF002201),
-    inversePrimary = Color(0xFFA3D397),
-    secondary = Color(0xFF54634D),
-    onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFD7E8CD),
-    onSecondaryContainer = Color(0xFF121F0E),
-    tertiary = Color(0xFF386569),
-    onTertiary = Color(0xFFFFFFFF),
-    tertiaryContainer = Color(0xFFBCEBEE),
-    onTertiaryContainer = Color(0xFF002022),
-).withNeutralSurfaces(dark = false)
-
-private val DarkColorScheme = darkColorScheme(
-    primary = Color(0xFFA3D397),
-    // Ink on the light-green accent.
-    onPrimary = Color(0xFF0F1115),
-    primaryContainer = Color(0xFF25501F),
-    onPrimaryContainer = Color(0xFFBEF0B1),
-    inversePrimary = Color(0xFF3D6837),
-    secondary = Color(0xFFBCCBB2),
-    onSecondary = Color(0xFF263422),
-    secondaryContainer = Color(0xFF3C4B37),
-    onSecondaryContainer = Color(0xFFD7E8CD),
-    tertiary = Color(0xFFA0CFD2),
-    onTertiary = Color(0xFF00373A),
-    tertiaryContainer = Color(0xFF1F4D51),
-    onTertiaryContainer = Color(0xFFBCEBEE),
-).withNeutralSurfaces(dark = true)
-
-/**
- * Pure-black scheme for OLED panels (mirrors the web `[data-theme="oled"]`
- * token set): the canvas is #000000 and containers stay near-black so
- * elevation comes from hairlines, not gray fills. Never combined with
- * dynamic color -- Material You surfaces would defeat the point.
- */
-private val OledColorScheme = darkColorScheme(
-    primary = Color(0xFF4EA1FF),
-    onPrimary = Color(0xFF000000),
-    secondary = Color(0xFFBCCBB2),
-    tertiary = Color(0xFFA0CFD2),
-    background = Color(0xFF000000),
-    onBackground = Color(0xFFF5F5F7),
-    surface = Color(0xFF000000),
-    onSurface = Color(0xFFF5F5F7),
-    surfaceVariant = Color(0xFF131316),
-    onSurfaceVariant = Color(0xFFC4CBD6),
-    surfaceContainerLowest = Color(0xFF000000),
-    surfaceContainerLow = Color(0xFF0A0A0C),
-    surfaceContainer = Color(0xFF0E0E10),
-    surfaceContainerHigh = Color(0xFF131316),
-    surfaceContainerHighest = Color(0xFF161618),
-    outline = Color(0xFF3A3A40),
-    outlineVariant = Color(0xFF26262A),
-)
-
 /**
  * Material3 theme for the HAPI companion app.
  *
- * Dynamic color (Material You) on Android 12+, static fallback schemes below.
- * Also provides [LocalHapiExtendedColors] (markdown/code/diff semantic tokens,
- * see [HapiExtendedColors]) mirroring the web light/dark/OLED token sets.
+ * The built-in light/dark/OLED themes are the web client's: their Material
+ * roles come from the generated token sets ([HapiTokensLight] and siblings,
+ * through [HapiTokenSet.toColorScheme]). Dynamic color (Material You) is an
+ * opt-in on Android 12+ instead. Also provides the theme's tokens twice:
+ * [LocalHapiTokens], named after the web stylesheet, and
+ * [LocalHapiExtendedColors] (markdown/code/diff reading colors, see
+ * [HapiExtendedColors]).
  *
  * [oled] selects the pure-black variant (implies dark, disables dynamic
  * color); the settings screen wires it up later -- callers default to the
@@ -195,7 +141,7 @@ internal fun resolveThemeSchemeSource(
 @Composable
 fun HapiTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = true,
+    dynamicColor: Boolean = false,
     oled: Boolean = false,
     preset: ColorThemePreset = ColorThemePreset.DEFAULT,
     typography: Typography = HapiTypography.scale,
@@ -209,9 +155,22 @@ fun HapiTheme(
         supportsDynamic = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
     )
     val presetPalette = (schemeSource as? ThemeSchemeSource.Preset)?.palette
-    val colorScheme = when (val source = schemeSource) {
+    val appearance = ThemeColorAppearance.resolve(dark = darkTheme, oled = oled)
+    val builtInTokens = appearance.tokens
+    // Reuse the app's ThemePrefs at the root, before MainActivity provides LocalAppGraph.
+    // Previews and standalone hosts without HapiApp keep the existing theme defaults.
+    val themePrefs = (LocalContext.current.applicationContext as? HapiApp)?.appGraph?.themePrefs
+    val colorGroups = themePrefs?.themeColors?.collectAsState(initial = emptyMap())?.value
+    val overrides = colorGroups?.get(appearance).orEmpty()
+    val themeColors = remember(appearance, overrides, presetPalette) {
+        ThemeColors(appearance, overrides, presetPalette)
+    }
+    val baseTokens = presetPalette?.let { builtInTokens.withPreset(it, dark = darkTheme || oled) } ?: builtInTokens
+    val tokens = themeColors.applyTo(baseTokens)
+    val baseColorScheme = when (val source = schemeSource) {
         is ThemeSchemeSource.Preset -> source.palette.colorScheme()
-        ThemeSchemeSource.Oled -> OledColorScheme
+        ThemeSchemeSource.Oled, ThemeSchemeSource.StaticDark, ThemeSchemeSource.StaticLight ->
+            builtInTokens.toColorScheme()
         is ThemeSchemeSource.Dynamic ->
             // The resolver only emits Dynamic when the passed SDK gate says
             // the device runs Android 12+, but that guard crosses a function
@@ -222,26 +181,31 @@ fun HapiTheme(
                 val context = LocalContext.current
                 if (source.dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
             } else if (source.dark) {
-                DarkColorScheme
+                HapiTokensDark.toColorScheme()
             } else {
-                LightColorScheme
+                HapiTokensLight.toColorScheme()
             }
-        ThemeSchemeSource.StaticDark -> DarkColorScheme
-        ThemeSchemeSource.StaticLight -> LightColorScheme
     }
-    val baseExtendedColors = when {
-        oled -> HapiOledExtendedColors
-        darkTheme -> HapiDarkExtendedColors
-        else -> HapiLightExtendedColors
-    }
-    val extendedColors = presetPalette?.extendedColors(baseExtendedColors) ?: baseExtendedColors
+    // Under Material You the transcript still reads from the web's tokens,
+    // the same way it keeps its neutral surfaces (see [NeutralChatSurfaces]).
+    val extendedColors = tokens.toExtendedColors()
+    // The app's `Text` measures how a paragraph of Latin letters would sit in
+    // a style; one measurer serves every text of the composition.
+    val lineBoxes = rememberTextMeasurer(cacheSize = 64)
 
+    // Disable Android 12+'s stretch ("jelly") overscroll across every list,
+    // transcript, dialog and sheet in the app; PullToRefreshBox uses nested
+    // scroll and stays unaffected.
     CompositionLocalProvider(
+        LocalOverscrollFactory provides null,
         LocalHapiExtendedColors provides extendedColors,
+        LocalHapiTokens provides tokens,
+        LocalThemeColors provides themeColors,
         LocalThemeSchemeSource provides schemeSource,
+        LocalLineBoxes provides lineBoxes,
     ) {
         MaterialTheme(
-            colorScheme = colorScheme,
+            colorScheme = themeColors.applyTo(baseColorScheme),
             typography = typography,
             content = content,
         )
@@ -252,9 +216,9 @@ internal val LocalThemeSchemeSource = staticCompositionLocalOf<ThemeSchemeSource
 
 /**
  * Keeps conversation surfaces neutral under Material You: the wallpaper still
- * drives accent roles, but the canvas, containers and on-surface text use the
- * same gray ladder as the static schemes. Presets and OLED are deliberate
- * palette choices and pass through unchanged.
+ * drives accent roles, but the canvas, containers and on-surface text use a
+ * fixed gray ladder. The built-in themes, presets and OLED already carry
+ * their own palette and pass through unchanged.
  */
 @Composable
 fun NeutralChatSurfaces(content: @Composable () -> Unit) {
@@ -263,8 +227,9 @@ fun NeutralChatSurfaces(content: @Composable () -> Unit) {
         content()
         return
     }
+    val neutralScheme = MaterialTheme.colorScheme.withNeutralSurfaces(source.dark)
     MaterialTheme(
-        colorScheme = MaterialTheme.colorScheme.withNeutralSurfaces(source.dark),
+        colorScheme = LocalThemeColors.current.applyTo(neutralScheme),
         typography = MaterialTheme.typography,
         shapes = MaterialTheme.shapes,
         content = content,

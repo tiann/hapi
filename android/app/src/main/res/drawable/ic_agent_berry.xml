@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Berry Agent mark (the web's inline BerryLogo): currentColor; tint at the call
+     site. Mono glyph ships black; the AgentFlavorIcon composable applies the tint so
+     dark mode works.
+     Same inline SVG as web/src/components/AgentFlavorIcon.tsx. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M 12 4.2 c .2 -1 1 -1.8 2 -2 l .4 1.5 c .8 -.5 1.8 -.6 2.6 -.1 c -.3 .9 -1 1.5 -1.9 1.7 c .9 .4 1.5 1.1 1.7 2 c -.9 .2 -1.8 0 -2.4 -.6 l -.6 .9 a 6.6 6.6 0 0 0 -1.8 -.4 V 4.2 z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M 12 21.4 c -3.9 0 -6.9 -2.6 -6.9 -6 s 3 -6 6.9 -6 s 6.9 2.6 6.9 6 s -3 6 -6.9 6 z" />
+</vector>

@@ -1,156 +1,108 @@
 package app.hapi.companion.feature.chat.composer
 
 import app.hapi.protocol.wire.SkillSummary
+import kotlin.math.floor
+import kotlin.math.min
 
-/** A row belongs to one active token and one catalogue load, not just a skill name. */
-class SkillSuggestion internal constructor(
-    val skill: SkillSummary,
-    internal val token: SkillSuggestions.Token,
-    internal val opening: Long,
-    internal val replacementEnd: Int = token.end,
-)
+/**
+ * Pure logic behind the composer's `$` skills autocomplete (web
+ * `useSkills` ranking): trigger detection + scoring. The UI rows render in
+ * `ChatComposer`'s autocomplete dropdown; `ChatViewModel` drives these over
+ * the `GET /skills` RPC result and the [RecentSkills] timestamps.
+ *
+ * Like the `/` trigger, the query is the whole input as a single `$`-led
+ * token (the web ranks the active word at the cursor; the single-token
+ * composer keeps the simpler whole-input rule shared with slash).
+ */
+object SkillSuggestions {
 
-internal object SkillSuggestions {
-    data class Token(
-        val start: Int,
-        val end: Int,
-        val word: String,
-        val query: String,
-        val trailingPlusBeforeReference: Boolean,
-    )
-    data class Edit(val text: String, val caret: Int)
+    /**
+     * The active skills query: non-null while the composer text is a single
+     * `$`-led token at the start of input (`$`, `$co`, `$code-review`) — any
+     * whitespace closes the menu. Returns the text after `$` (may be empty).
+     */
+    fun queryOf(text: String): String? {
+        if (!text.startsWith("$")) return null
+        val token = text.substring(1)
+        if (token.any { it.isWhitespace() }) return null
+        return token
+    }
 
-    private const val sentenceMarks = ".:"
-    private val provisionalPunctuation = (sentenceMarks + "+#").toCharArray()
-
-    private fun isNameChar(text: String, index: Int): Boolean {
-        val char = text.getOrNull(index) ?: return false
-        val codePoint = if (char.isLowSurrogate() && index > 0 && text[index - 1].isHighSurrogate()) {
-            text.codePointAt(index - 1)
-        } else {
-            text.codePointAt(index)
+    /**
+     * Case-insensitive scoring, the web's `getSkillSuggestions` ranking:
+     * an empty [query] ranks by recency desc then name; otherwise
+     * exact = 0, prefix = 1, contains = 2, and a levenshtein within
+     * `max(2, query length / 2)` scores `3 + distance` — everything else
+     * drops. Ties break recency desc, then name.
+     */
+    fun filter(
+        skills: List<SkillSummary>,
+        query: String,
+        recent: Map<String, Long> = emptyMap(),
+    ): List<SkillSummary> {
+        if (query.isEmpty()) {
+            return skills
+                .map { IScored(it, it.name.lowercase(), 0) }
+                .sortedWith(
+                    compareByDescending<IScored> { recent[it.key] ?: 0L }
+                        .thenBy { it.key },
+                )
+                .map { it.skill }
         }
-        return Character.isLetterOrDigit(codePoint) || char in "-_" || when (Character.getType(codePoint)) {
-            Character.NON_SPACING_MARK.toInt(), Character.COMBINING_SPACING_MARK.toInt() -> true
-            else -> false
-        }
-    }
-
-    private fun isNameAt(text: String, index: Int): Boolean = if (text.getOrNull(index) == '.') {
-        // Interior dots are provisional until the catalogue resolves the boundary.
-        isNameChar(text, index - 1) && isNameChar(text, index + 1)
-    } else {
-        isNameChar(text, index)
-    }
-
-    private fun isCandidateAt(text: String, index: Int): Boolean {
-        val char = text.getOrNull(index) ?: return false
-        return char in provisionalPunctuation || isNameChar(text, index)
-    }
-
-    fun token(text: String, start: Int, end: Int): Token? {
-        if (start != end || start !in 1..text.length) return null
-        var wordStart = start - 1
-        while (isCandidateAt(text, wordStart)) wordStart--
-        if (text.getOrNull(wordStart) != '$' || isNameAt(text, wordStart - 1)) return null
-        var wordEnd = start
-        // Scan the provisional span; only the catalogue decides where the name ends.
-        while (isCandidateAt(text, wordEnd)) wordEnd++
-        val word = text.substring(wordStart, wordEnd)
-        return Token(
-            wordStart, wordEnd, word, text.substring(wordStart + 1, start),
-            trailingPlusBeforeReference = word.endsWith('+') && text.getOrNull(wordEnd) == '$',
-        )
-    }
-
-    /** Exact catalogue tokens outrank partial suffixes that only match the selected skill. */
-    fun replacementEnd(token: Token, skill: SkillSummary, knownNames: Set<String>, maxNameLength: Int): Int {
-        val word = if (token.trailingPlusBeforeReference) {
-            val fullName = token.word.substring(1)
-            val fullNameKey = skillNameKey(fullName)
-            val shorterWord = token.word.dropLast(1)
-            // When both spans match, keep the separator unless the full
-            // name is selected or the caret is already after the plus.
-            val preferFullSpan = fullNameKey in knownNames &&
-                (token.query == fullName || skillNameKey(shorterWord.substring(1)) !in knownNames)
-            if (fullNameKey == skillNameKey(skill.name) || preferFullSpan) {
-                return token.end
+        val term = query.lowercase()
+        return skills
+            .mapNotNull { skill ->
+                val name = skill.name.lowercase()
+                val score = when {
+                    name == term -> 0
+                    name.startsWith(term) -> 1
+                    name.contains(term) -> 2
+                    else -> {
+                        val limit = maxEdits(term.length)
+                        val distance = levenshtein(term, name, limit)
+                        if (distance > limit) return@mapNotNull null else 3 + distance
+                    }
+                }
+                IScored(skill, skill.name.lowercase(), score)
             }
-            shorterWord
-        } else token.word
-        val queryEnd = minOf(token.query.length + 1, word.length) // Include '$'.
-        var start = queryEnd
-        // Treat a just-typed punctuation run as part of the name only when
-        // the catalogue confirms it (including partial matches).
-        while (start > 1 && word[start - 1] in provisionalPunctuation) start--
-        val boundary = word.indexOfAny(provisionalPunctuation, startIndex = start)
-        if (boundary == -1) return token.start + word.length
-        val name = skillNameKey(skill.name)
-        var partialEnd: Int? = null
-        for (end in minOf(word.length, maxNameLength + 1) downTo boundary + 1) {
-            if (end < word.length && word[end] !in provisionalPunctuation) continue
-            val candidate = skillNameKey(word.substring(1, end))
-            val insideMarkRun = word.getOrNull(end)?.let { it in sentenceMarks } == true
-            if (word[end - 1] in sentenceMarks && (end > queryEnd || insideMarkRun)) {
-                // Do not consume sentence marks beyond the caret or split a
-                // run based on a partial match. Prefer the shorter known span
-                // unless the user picked this exact name.
-                if (candidate in knownNames &&
-                    (candidate == name || !hasShorterNameBeforeMarks(word, end, knownNames))
-                ) return token.start + end
-                continue
+            .sortedWith(
+                compareBy<IScored> { it.score }
+                    .thenByDescending { recent[it.key] ?: 0L }
+                    .thenBy { it.key },
+            )
+            .map { it.skill }
+    }
+
+    /** Web threshold: `max(2, floor(len / 2))` tolerated edits. */
+    internal fun maxEdits(queryLength: Int): Int = maxOf(2, floor(queryLength / 2.0).toInt())
+
+    /**
+     * Classic DP levenshtein with a row-min early exit once every cell in a
+     * row exceeds [limit] (the distance can only grow), so long skill lists
+     * stay cheap. `limit` beyond the row budget short-circuits at `limit + 1`.
+     */
+    internal fun levenshtein(a: String, b: String, limit: Int): Int {
+        if (a == b) return 0
+        if (a.isEmpty()) return b.length
+        if (b.isEmpty()) return a.length
+        var previous = IntArray(a.length + 1) { it }
+        for (j in 1..b.length) {
+            val current = IntArray(a.length + 1)
+            current[0] = j
+            var rowMin = current[0]
+            for (i in 1..a.length) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                current[i] = min(
+                    min(previous[i] + 1, current[i - 1] + 1),
+                    previous[i - 1] + cost,
+                )
+                rowMin = min(rowMin, current[i])
             }
-            if (candidate in knownNames) return token.start + end
-            if (partialEnd == null && candidate in name) partialEnd = end
+            if (rowMin > limit) return limit + 1
+            previous = current
         }
-        return token.start + (partialEnd ?: boundary)
+        return previous[a.length]
     }
 
-    private fun hasShorterNameBeforeMarks(word: String, end: Int, knownNames: Set<String>): Boolean {
-        var shorterEnd = end
-        while (shorterEnd > 1 && word[shorterEnd - 1] in sentenceMarks) {
-            shorterEnd--
-            if (skillNameKey(word.substring(1, shorterEnd)) in knownNames) return true
-        }
-        return false
-    }
-
-    fun filter(skills: List<SkillSummary>, query: String, recent: List<String>): List<SkillSummary> {
-        val term = skillNameKey(query)
-        val recency = recent.withIndex().associate { (rank, name) -> name to rank }
-        return skills.mapNotNull { skill ->
-            val name = skillNameKey(skill.name)
-            val rank = when {
-                name == term -> 0
-                name.startsWith(term) -> 1
-                term in name -> 2
-                else -> return@mapNotNull null
-            }
-            rank to skill
-        }.sortedWith(compareBy(
-            { it.first },
-            { recency[skillNameKey(it.second.name)] ?: Int.MAX_VALUE },
-            { skillNameKey(it.second.name) },
-            { it.second.name },
-        )).map { it.second }
-    }
-
-    fun insert(text: String, suggestion: SkillSuggestion): Edit {
-        val start = suggestion.token.start
-        val end = suggestion.replacementEnd
-        val name = suggestion.skill.name
-        // Claude and Codex consume one whitespace-delimited leading token. Inline
-        // references keep their existing punctuation and spacing verbatim.
-        val next = text.getOrNull(end)
-        val leading = text.take(start).all { it.isWhitespace() || it == '\uFEFF' }
-        val addSpace = next == null || (leading && !next.isWhitespace() && next != '\uFEFF')
-        val replaced = text.replaceRange(start, end, "\$$name" + if (addSpace) " " else "")
-        val separatorLength = when {
-            addSpace -> 1
-            next == '$' -> 0 // The next reference starts here; '$' is not a separator.
-            text.startsWith("\r\n", end) -> 2
-            else -> Character.charCount(text.codePointAt(end))
-        }
-        return Edit(replaced, start + 1 + name.length + separatorLength)
-    }
+    private class IScored(val skill: SkillSummary, val key: String, val score: Int)
 }

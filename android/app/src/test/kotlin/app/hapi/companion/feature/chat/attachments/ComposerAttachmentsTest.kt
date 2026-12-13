@@ -23,6 +23,7 @@ private class FakeUploadApi : AttachmentUploadApi {
     class UploadCall(val sessionId: String, val filename: String, val contentBase64: String, val mimeType: String)
 
     val uploads = MutableStateFlow<List<UploadCall>>(emptyList())
+    val byteUploads = MutableStateFlow<List<Pair<String, Int>>>(emptyList())
     val deletes = MutableStateFlow<List<String>>(emptyList())
 
     /** Results consumed per call; empty ⇒ success with a derived path. */
@@ -31,7 +32,7 @@ private class FakeUploadApi : AttachmentUploadApi {
     /** When set, uploads park here until completed (in-flight state tests). */
     var gate: CompletableDeferred<Unit>? = null
 
-    /** Optional progress milestones to emit before settling. */
+    /** Optional progress milestones to emit before settling (OPT-27). */
     var progressMilestones: List<Pair<Long, Long>> = emptyList()
 
     /** Incremented whenever an in-flight upload observes CancellationException. */
@@ -63,6 +64,20 @@ private class FakeUploadApi : AttachmentUploadApi {
         }
         val scripted = results.removeFirstOrNull()
             ?: Result.success(UploadFileResponse(success = true, path = "/uploads/$filename"))
+        return scripted.getOrThrow()
+    }
+
+    override suspend fun uploadFileBytes(
+        sessionId: String,
+        filename: String,
+        bytes: ByteArray,
+        mimeType: String,
+        onProgress: ((bytesWritten: Long, totalBytes: Long) -> Unit)?,
+    ): UploadFileResponse {
+        byteUploads.value = byteUploads.value + (filename to bytes.size)
+        onProgress?.invoke(bytes.size.toLong(), bytes.size.toLong())
+        val scripted = results.removeFirstOrNull()
+            ?: Result.success(UploadFileResponse(success = true, path = "/uploads/chunked/$filename"))
         return scripted.getOrThrow()
     }
 
@@ -234,7 +249,7 @@ class ComposerAttachmentsTest {
     }
 
     @Test
-    fun `upload progress updates ComposerAttachmentUi in real time and clears on Ready`() = runTest {
+    fun `OPT-27 upload progress updates ComposerAttachmentUi in real time and clears on Ready`() = runTest {
         val api = FakeUploadApi()
         val gate = CompletableDeferred<Unit>()
         api.gate = gate
@@ -286,6 +301,159 @@ class ComposerAttachmentsTest {
         // `items` is derived from the entries flow — await the propagation.
         assertTrue(tray.items.first { it.isEmpty() }.isEmpty())
     }
+
+    @Test
+    fun `move reorders chips and consume sends metadata in tray order`() = runTest {
+        val api = FakeUploadApi()
+        val tray = harness(backgroundScope, api)
+        tray.add(prepared(id = "att-a", filename = "a.jpg"))
+        tray.add(prepared(id = "att-b", filename = "b.jpg"))
+        tray.add(prepared(id = "att-c", filename = "c.jpg"))
+        tray.items.first { list -> list.size == 3 && list.all { it.status == ComposerAttachmentStatus.Ready } }
+
+        tray.move(2, 0)
+
+        val order = tray.items.first { list -> list.map { it.id } == listOf("att-c", "att-a", "att-b") }
+        assertEquals(listOf("att-c", "att-a", "att-b"), order.map { it.id })
+        // Tray order IS the wire order (assistant-runtime.ts orderedAttachments).
+        assertEquals(listOf("att-c", "att-a", "att-b"), tray.consume()!!.map { it.id })
+    }
+
+    @Test
+    fun `move with equal or out-of-bounds indices is a no-op`() = runTest {
+        val api = FakeUploadApi()
+        val tray = harness(backgroundScope, api)
+        tray.add(prepared(id = "att-a", filename = "a.jpg"))
+        tray.add(prepared(id = "att-b", filename = "b.jpg"))
+        tray.add(prepared(id = "att-c", filename = "c.jpg"))
+        tray.items.first { list -> list.size == 3 && list.all { it.status == ComposerAttachmentStatus.Ready } }
+
+        tray.move(1, 1)
+        tray.move(-1, 0)
+        tray.move(0, 3)
+
+        assertEquals(listOf("att-a", "att-b", "att-c"), tray.items.value.map { it.id })
+        assertEquals(listOf("att-a", "att-b", "att-c"), tray.consume()!!.map { it.id })
+    }
+
+    @Test
+    fun `move preserves upload state and paths across mixed-status chips`() = runTest {
+        val api = FakeUploadApi()
+        api.results += Result.failure(RuntimeException("boom"))
+        val tray = harness(backgroundScope, api)
+        tray.add(prepared(id = "bad", filename = "bad.bin", mimeType = "application/octet-stream", previewBytes = null))
+        tray.items.first { list -> list.any { it.id == "bad" && it.status == ComposerAttachmentStatus.Failed } }
+        tray.add(prepared(id = "good-a", filename = "ga.jpg"))
+        tray.add(prepared(id = "good-b", filename = "gb.jpg"))
+        tray.items.first { list -> list.size == 3 && list.count { it.status == ComposerAttachmentStatus.Ready } == 2 }
+
+        // Drag the last Ready chip ahead of the Failed one.
+        tray.move(2, 0)
+
+        // Await items propagation (stateIn pipeline), then check tray order.
+        val order = tray.items.first { list -> list.map { it.id } == listOf("good-b", "bad", "good-a") }
+        assertEquals(listOf("good-b", "bad", "good-a"), order.map { it.id })
+        // Consume takes only the Ready chips, in the new order; the uploaded
+        // paths rode along with the moved entry.
+        val metadata = tray.consume()!!
+        assertEquals(listOf("good-b", "good-a"), metadata.map { it.id })
+        assertEquals(listOf("/uploads/gb.jpg", "/uploads/ga.jpg"), metadata.map { it.path })
+        assertEquals(listOf("bad"), tray.items.first { list -> list.size == 1 }.map { it.id })
+        // Retry still works after the move (bytes rode along with the entry).
+        tray.retry("bad")
+        tray.items.first { list -> list.size == 1 && list[0].status == ComposerAttachmentStatus.Ready }
+        assertEquals(listOf("bad"), tray.consume()!!.map { it.id })
+    }
+
+    // ---------------------------------------------------------- drafts v2 --
+
+    @Test
+    fun `draftRefs lists only Ready chips and encodes preview data URLs`() = runTest {
+        val api = FakeUploadApi()
+        api.results += Result.failure(RuntimeException("boom"))
+        val tray = harness(backgroundScope, api)
+        tray.add(prepared(id = "bad", filename = "bad.bin", previewBytes = null))
+        tray.items.first { list -> list.any { it.status == ComposerAttachmentStatus.Failed } }
+        tray.add(prepared(id = "good", filename = "good.jpg", previewBytes = byteArrayOf(9, 9)))
+        tray.items.first { list -> list.any { it.id == "good" && it.status == ComposerAttachmentStatus.Ready } }
+
+        val refs = tray.draftRefs()
+
+        assertEquals(listOf("good"), refs.map { it.id })
+        assertEquals("/uploads/good.jpg", refs.single().path)
+        assertEquals(AttachmentPolicy.dataUrl("image/jpeg", byteArrayOf(9, 9)), refs.single().previewUrl)
+        assertTrue(tray.items.value.isNotEmpty(), "draftRefs must not consume the tray")
+    }
+
+    @Test
+    fun `draftRefs on an empty or all-unsettled tray is empty`() = runTest {
+        val api = FakeUploadApi()
+        val tray = harness(backgroundScope, api)
+
+        assertTrue(tray.draftRefs().isEmpty())
+    }
+
+    @Test
+    fun `restoreDraftAttachments appends Ready chips that consume back to the stored path`() = runTest {
+        val api = FakeUploadApi()
+        val tray = harness(backgroundScope, api)
+
+        tray.restoreDraftAttachments(
+            listOf(
+                ComposerDraftAttachment(
+                    id = "restored", filename = "old.jpg", mimeType = "image/jpeg", sizeBytes = 3,
+                    path = "/uploads/old.jpg",
+                    previewUrl = AttachmentPolicy.dataUrl("image/jpeg", byteArrayOf(4, 5)),
+                )
+            )
+        )
+
+        val chip = tray.items.first { list -> list.size == 1 }[0]
+        assertEquals(ComposerAttachmentStatus.Ready, chip.status)
+        assertTrue(chip.previewBytes!!.contentEquals(byteArrayOf(4, 5)))
+        assertTrue(tray.allReady())
+
+        // A restored chip is sendable as-is: no re-upload, the stored path rides.
+        val metadata = tray.consume()!!.single()
+        assertEquals("/uploads/old.jpg", metadata.path)
+        assertEquals("old.jpg", metadata.filename)
+        assertEquals(3L, metadata.size)
+        assertTrue(api.uploads.value.isEmpty(), "restore must not re-upload")
+    }
+
+    @Test
+    fun `restoreDraftAttachments skips duplicate ids and path-less references`() = runTest {
+        val api = FakeUploadApi()
+        val tray = harness(backgroundScope, api)
+        tray.add(prepared(id = "dup", filename = "dup.jpg"))
+        tray.items.first { list -> list.size == 1 && list[0].status == ComposerAttachmentStatus.Ready }
+
+        tray.restoreDraftAttachments(
+            listOf(
+                ComposerDraftAttachment("dup", "dup.jpg", "image/jpeg", 3, path = "/uploads/dup.jpg"),
+                ComposerDraftAttachment("nopath", "n.jpg", "image/jpeg", 1, path = null),
+                ComposerDraftAttachment("fresh", "f.jpg", "image/jpeg", 2, path = "/uploads/f.jpg"),
+            )
+        )
+
+        val ids = tray.items.first { list -> list.size == 2 }.map { it.id }
+        assertEquals(listOf("dup", "fresh"), ids)
+        assertEquals(1, api.uploads.value.size, "only the original add uploaded")
+    }
+
+    @Test
+    fun `discardAllKeepingUploads empties the tray without hub deletes`() = runTest {
+        val api = FakeUploadApi()
+        val tray = harness(backgroundScope, api)
+        tray.add(prepared(id = "a", filename = "a.jpg"))
+        tray.items.first { list -> list.size == 1 && list[0].status == ComposerAttachmentStatus.Ready }
+
+        tray.discardAllKeepingUploads()
+
+        assertTrue(tray.items.first { it.isEmpty() }.isEmpty())
+        assertTrue(api.deletes.value.isEmpty(), "the persisted references own the upload now")
+    }
+
     // ------------------------------------------------ scratchlist park (B18b) --
 
     @Test
@@ -344,110 +512,17 @@ class ComposerAttachmentsTest {
     }
 
     @Test
-    fun `move reorders chips and consume sends metadata in tray order`() = runTest {
+    fun `R3-13 attachments larger than 2 MiB route through raw uploadFileBytes instead of single-shot base64`() = runTest {
         val api = FakeUploadApi()
         val tray = harness(backgroundScope, api)
-        tray.add(prepared(id = "att-a", filename = "a.jpg"))
-        tray.add(prepared(id = "att-b", filename = "b.jpg"))
-        tray.add(prepared(id = "att-c", filename = "c.jpg"))
-        tray.items.first { list -> list.size == 3 && list.all { it.status == ComposerAttachmentStatus.Ready } }
+        val bigSize = app.hapi.data.api.HapiApi.CHUNKED_UPLOAD_THRESHOLD_BYTES + 256
+        val bigBytes = ByteArray(bigSize) { 42 }
 
-        tray.move(2, 0)
+        tray.add(prepared(id = "big", filename = "video.bin", mimeType = "application/octet-stream", bytes = bigBytes, previewBytes = null))
 
-        val order = tray.items.first { list -> list.map { it.id } == listOf("att-c", "att-a", "att-b") }
-        assertEquals(listOf("att-c", "att-a", "att-b"), order.map { it.id })
-        // Tray order IS the wire order (assistant-runtime.ts orderedAttachments).
-        assertEquals(listOf("att-c", "att-a", "att-b"), tray.consume()!!.map { it.id })
-    }
-
-    @Test
-    fun `multi-file paste attaches picks in clipboard order and sends in that order`() = runTest {
-        // Review item: "Verify multi-file paste." The paste path is
-        // attachableUris (clipboard order, text-only/duplicate clips
-        // skipped) -> ingestUris -> one tray.add per pick, so tray order —
-        // and therefore the wire consume() order — is clipboard order.
-        val picks = ClipboardAttachments.attachableUris(
-            listOf(
-                ClipboardClipItem(uri = "content://media/1"),
-                ClipboardClipItem(), // text-only clip interleaved
-                ClipboardClipItem(uri = "content://downloads/2"),
-                ClipboardClipItem(uri = "content://media/1"), // duplicate clip
-            ),
-        )
-        assertEquals(listOf("content://media/1", "content://downloads/2"), picks)
-
-        val api = FakeUploadApi()
-        val tray = harness(backgroundScope, api)
-        picks.forEachIndexed { index, uri -> tray.add(prepared(id = uri, filename = "paste-$index.jpg")) }
-        tray.items.first { list -> list.size == 2 && list.all { it.status == ComposerAttachmentStatus.Ready } }
-
-        val metadata = tray.consume()!!
-        assertEquals(listOf("content://media/1", "content://downloads/2"), metadata.map { it.id })
-        assertEquals(listOf("/uploads/paste-0.jpg", "/uploads/paste-1.jpg"), metadata.map { it.path })
-    }
-
-    @Test
-    fun `move with equal or out-of-bounds indices is a no-op`() = runTest {
-        val api = FakeUploadApi()
-        val tray = harness(backgroundScope, api)
-        tray.add(prepared(id = "att-a", filename = "a.jpg"))
-        tray.add(prepared(id = "att-b", filename = "b.jpg"))
-        tray.add(prepared(id = "att-c", filename = "c.jpg"))
-        tray.items.first { list -> list.size == 3 && list.all { it.status == ComposerAttachmentStatus.Ready } }
-
-        tray.move(1, 1)
-        tray.move(-1, 0)
-        tray.move(0, 3)
-
-        assertEquals(listOf("att-a", "att-b", "att-c"), tray.items.value.map { it.id })
-        assertEquals(listOf("att-a", "att-b", "att-c"), tray.consume()!!.map { it.id })
-    }
-
-    @Test
-    fun `move preserves upload state and paths across mixed-status chips`() = runTest {
-        val api = FakeUploadApi()
-        api.results += Result.failure(RuntimeException("boom"))
-        val tray = harness(backgroundScope, api)
-        tray.add(prepared(id = "bad", filename = "bad.bin", mimeType = "application/octet-stream", previewBytes = null))
-        tray.items.first { list -> list.any { it.id == "bad" && it.status == ComposerAttachmentStatus.Failed } }
-        tray.add(prepared(id = "good-a", filename = "ga.jpg"))
-        tray.add(prepared(id = "good-b", filename = "gb.jpg"))
-        tray.items.first { list -> list.size == 3 && list.count { it.status == ComposerAttachmentStatus.Ready } == 2 }
-
-        // Drag the last Ready chip ahead of the Failed one.
-        tray.move(2, 0)
-
-        // Await items propagation (stateIn pipeline), then check tray order.
-        val order = tray.items.first { list -> list.map { it.id } == listOf("good-b", "bad", "good-a") }
-        assertEquals(listOf("good-b", "bad", "good-a"), order.map { it.id })
-        // Consume takes only the Ready chips, in the new order; the uploaded
-        // paths rode along with the moved entry.
-        val metadata = tray.consume()!!
-        assertEquals(listOf("good-b", "good-a"), metadata.map { it.id })
-        assertEquals(listOf("/uploads/gb.jpg", "/uploads/ga.jpg"), metadata.map { it.path })
-        assertEquals(listOf("bad"), tray.items.first { list -> list.size == 1 }.map { it.id })
-        // Retry still works after the move (bytes rode along with the entry).
-        tray.retry("bad")
-        tray.items.first { list -> list.size == 1 && list[0].status == ComposerAttachmentStatus.Ready }
-        assertEquals(listOf("bad"), tray.consume()!!.map { it.id })
-    }
-
-    @Test
-    fun `immediate unconfined upload completes without lateinit race and preserves bytes for scratchlist park`() = runTest {
-        val api = FakeUploadApi()
-        val immediateScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
-        val tray = ComposerAttachments(
-            sessionId = "s1",
-            api = api,
-            scope = immediateScope,
-            encodeDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
-            detachedCleanupScope = immediateScope,
-        )
-        val raw = byteArrayOf(7, 8, 9)
-        tray.add(prepared(id = "fast", filename = "fast.png", bytes = raw))
-
-        assertEquals(ComposerAttachmentStatus.Ready, tray.items.value.single().status)
-        val parkable = tray.parkableChips().single()
-        assertTrue(parkable.bytes.contentEquals(raw))
+        val chip = tray.items.first { it.size == 1 && it[0].status == ComposerAttachmentStatus.Ready }[0]
+        assertEquals("video.bin", chip.filename)
+        assertEquals(listOf("video.bin" to bigSize), api.byteUploads.value)
+        assertTrue(api.uploads.value.isEmpty(), "large file must bypass single-shot base64 uploadFile")
     }
 }

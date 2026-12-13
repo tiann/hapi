@@ -35,6 +35,15 @@ sealed interface GlobalConnectionNotice {
     /** Reconnecting after a failure; [failure] labels the reason when known. */
     data class Reconnecting(val failure: ConnectionFailure?) : GlobalConnectionNotice
 
+    /**
+     * The sign-in had to be refreshed and the refresh failed, while the stream
+     * the updates would come in on is still up (web
+     * `reconnecting.authRefreshFailed`: "Sign-in refresh failed. Chat updates
+     * may be delayed; retrying automatically."). [failure] carries the 401 that
+     * demanded the re-exchange.
+     */
+    data class AuthRefresh(val failure: ConnectionFailure) : GlobalConnectionNotice
+
     /** A gap-triggered full resync is in flight (web `useSyncingState`). */
     data object Syncing : GlobalConnectionNotice
 }
@@ -56,6 +65,12 @@ private data class SyncActivity(
  * [app.hapi.data.store.StoreSyncTargets]'s `onResyncEvent` hook — so no event
  * can be missed between construction and the first collector.
  *
+ * The auth-refresh half is the engine's own signal — a forced token re-exchange
+ * that came back empty (`SseEngine.authRefreshOutageNotice`, already past its
+ * 2 s grace) — and is shown only on top of a stream that is still up
+ * ([globalStreamConnected]), which is what tells it apart from the reconnecting
+ * banner's drop.
+ *
  * Timing contract (web `useSyncingState`): a syncing banner only shows if the
  * sync outlives a 300 ms debounce, auto-clears after 10 s (stuck-spinner
  * guard), and hides the moment the last resync finishes.
@@ -65,6 +80,17 @@ class ConnectionChrome(
     scope: CoroutineScope,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     networkRoute: Flow<NetworkRoute?> = flowOf(null),
+    /**
+     * Whether the global stream is up (web `streamConnected`): the auth-refresh
+     * banner speaks only while the pipe that carries the updates exists, so it
+     * never competes with the reconnecting banner for the same drop.
+     */
+    globalStreamConnected: Flow<Boolean> = flowOf(false),
+    /**
+     * The engine's sign-in-refresh failure, already past its own 2 s visible
+     * grace (`SseEngine.authRefreshOutageNotice`).
+     */
+    authRefreshNotice: Flow<ConnectionFailure?> = flowOf(null),
 ) {
     private val syncActivity = MutableStateFlow(SyncActivity())
     private var resyncDepth = 0
@@ -139,13 +165,29 @@ class ConnectionChrome(
             .map { route -> route != null && route.networkId == null }
             .distinctUntilChanged()
 
-    /** The banner state; null = no banner. */
+    /**
+     * The banner state; null = no banner.
+     *
+     * Precedence is the web's (`App.tsx:676-689`): offline first, then a full
+     * resync, then the reconnecting banner, and only then the narrower
+     * auth-refresh strip — which additionally requires the stream to still be
+     * up. A drop the reconnecting banner is already speaking for is not also
+     * spoken for by the smaller one.
+     */
     val notice: StateFlow<GlobalConnectionNotice?> =
-        combine(offlineNotice, reconnectingNotice, syncingNotice) { offline, reconnecting, syncing ->
+        combine(
+            offlineNotice,
+            reconnectingNotice,
+            syncingNotice,
+            globalStreamConnected,
+            authRefreshNotice,
+        ) { offline, reconnecting, syncing, connected, authRefresh ->
                 when {
                     offline -> GlobalConnectionNotice.Offline
                     syncing -> GlobalConnectionNotice.Syncing
-                    else -> reconnecting
+                    reconnecting != null -> reconnecting
+                    connected && authRefresh != null -> GlobalConnectionNotice.AuthRefresh(authRefresh)
+                    else -> null
                 }
             }
             .stateIn(scope, SharingStarted.Eagerly, null)

@@ -1,11 +1,13 @@
 package app.hapi.companion.feature.chat.blocks
 
+import app.hapi.companion.feature.chat.permissions.DSH_QUESTION_ANSWERS_KEY
 import app.hapi.companion.feature.chat.permissions.RequestUserInputQuestion
 import app.hapi.companion.feature.chat.permissions.isCursorAskQuestionToolName
 import app.hapi.companion.feature.chat.permissions.parseAskUserQuestions
 import app.hapi.companion.feature.chat.permissions.parseRequestUserInputQuestions
 import app.hapi.protocol.chat.ChatToolCall
 import app.hapi.protocol.chat.isAskUserQuestionToolName
+import app.hapi.protocol.chat.isDshNativeQuestion
 import app.hapi.protocol.chat.isRequestUserInputToolName
 import app.hapi.protocol.wire.HapiJson
 import app.hapi.protocol.wire.arrayOrNull
@@ -26,8 +28,10 @@ internal data class QuestionDetail(
     val options: List<QuestionOptionDetail>,
     val otherAnswers: List<String>,
     val note: String?,
+    /** A DSH native question answered with an explicit per-question skip (web `AskUserQuestionView`'s "Skip"). */
+    val skipped: Boolean = false,
 ) {
-    val hasAnswers: Boolean get() = options.any { it.selected } || otherAnswers.isNotEmpty() || note != null
+    val hasAnswers: Boolean get() = options.any { it.selected } || otherAnswers.isNotEmpty() || note != null || skipped
 }
 
 internal data class QuestionOptionDetail(
@@ -45,7 +49,9 @@ internal fun questionToolDetails(tool: ChatToolCall): QuestionToolDetails {
     val questions = when {
         isAskUserQuestionToolName(name) -> {
             val cursor = isCursorAskQuestionToolName(name)
-            val parsed = parseAskUserQuestions(tool.input, cursorDialect = cursor)
+            val dshNative = isDshNativeQuestion(tool.input)
+            val structured = if (dshNative) parseDshStructuredAnswers(answers) else null
+            val parsed = parseAskUserQuestions(tool.input, cursorDialect = cursor, dshNative = dshNative)
             if (parsed.isEmpty()) {
                 // The malformed-input answer form submits free text as "0".
                 val values = answers["0"].orEmpty().map(String::trim).filter(String::isNotEmpty)
@@ -53,16 +59,39 @@ internal fun questionToolDetails(tool: ChatToolCall): QuestionToolDetails {
                     QuestionDetail(null, "", false, emptyList(), values, null),
                 )
             } else parsed.mapIndexed { index, question ->
-                val values = answers[question.answerKey(index, useStableIds = cursor)].orEmpty()
-                    .map(String::trim).filter(String::isNotEmpty)
-                val optionValues = question.options.map { if (cursor) it.id ?: it.label else it.label }
-                QuestionDetail(
-                    header = question.header, question = question.question, multiple = question.multiSelect,
-                    options = question.options.mapIndexed { optionIndex, option ->
-                        QuestionOptionDetail(option.label, option.description, optionValues[optionIndex] in values)
-                    },
-                    otherAnswers = values.filter { it !in optionValues }, note = null,
-                )
+                if (structured != null) {
+                    // The versioned batch is authoritative: exact selected
+                    // labels, a custom answer kept apart from same-named
+                    // options, and an explicit skip (web `AskUserQuestionView`).
+                    val entry = structured[index.toString()]
+                    val selected = entry?.get("selected").arrayOrNull.orEmpty().mapNotNull { it.stringOrNull }
+                    val custom = entry?.get("custom").stringOrNull
+                    QuestionDetail(
+                        header = question.header, question = question.question, multiple = question.multiSelect,
+                        options = question.options.map { option ->
+                            QuestionOptionDetail(option.label, option.description, option.label in selected)
+                        },
+                        otherAnswers = custom?.let { listOf(it) }.orEmpty(),
+                        note = null,
+                        skipped = selected.isEmpty() && custom == null,
+                    )
+                } else {
+                    val values = answers[question.answerKey(index, useStableIds = cursor)].orEmpty()
+                        .map(String::trim).filter(String::isNotEmpty)
+                    val optionValues = question.options.map { if (cursor) it.id ?: it.label else it.label }
+                    // Web `isAnswerSelected`/`renderOtherAnswers`: the legacy
+                    // flat map is compared trimmed on both sides — a native
+                    // label kept as sent (" Blue ") still matches the trimmed
+                    // legacy answer ("Blue").
+                    val trimmedOptionValues = optionValues.map(String::trim)
+                    QuestionDetail(
+                        header = question.header, question = question.question, multiple = question.multiSelect,
+                        options = question.options.mapIndexed { optionIndex, option ->
+                            QuestionOptionDetail(option.label, option.description, trimmedOptionValues[optionIndex] in values)
+                        },
+                        otherAnswers = values.filter { it !in trimmedOptionValues }, note = null,
+                    )
+                }
             }
         }
         isRequestUserInputToolName(name) -> {
@@ -92,6 +121,18 @@ private fun questionAnswerMap(value: JsonElement?): Map<String, List<String>> {
     return obj["answers"].objOrNull?.let(::parse).orEmpty()
 }
 
+/**
+ * Web `parseDshAnswers`: the versioned native batch — the JSON string under
+ * [DSH_QUESTION_ANSWERS_KEY] decoded to its per-index entries — or null when
+ * the key is absent, its array is empty, or the JSON does not decode to an
+ * object (the legacy flat map then shows the answers, as it always has).
+ */
+private fun parseDshStructuredAnswers(answers: Map<String, List<String>>): Map<String, JsonObject>? {
+    val encoded = answers[DSH_QUESTION_ANSWERS_KEY]?.firstOrNull() ?: return null
+    val decoded = runCatching { HapiJson.parseToJsonElement(encoded) }.getOrNull()
+    return decoded.objOrNull?.mapNotNull { (key, value) -> value.objOrNull?.let { key to it } }?.toMap()
+}
+
 private fun requestQuestionDetails(
     questions: List<RequestUserInputQuestion>, answers: Map<String, List<String>>,
 ): List<QuestionDetail> = questions.map { question ->
@@ -114,7 +155,7 @@ private fun requestQuestionDetails(
         }
     }
     QuestionDetail(
-        header = null, question = question.question, multiple = question.multiple,
+        header = question.header, question = question.question, multiple = question.multiple,
         options = options.mapIndexed { index, option ->
             QuestionOptionDetail(option.label, option.description, option.label in selected, question.isOtherOption(index))
         },

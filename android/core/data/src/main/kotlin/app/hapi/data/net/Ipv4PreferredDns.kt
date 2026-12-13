@@ -10,9 +10,9 @@ import okhttp3.Dns
  *
  * OkHttp 4.12 lacks RFC 8305 Happy Eyeballs (`fastFallback`), so on dual-stack
  * mobile networks Android's RFC 6724 sorting puts AAAA records first and a
- * blackholed IPv6 or dual-stack address stalls connection setup for the full
- * 10 s connect timeout. Sorting IPv4 first avoids that serial stall while
- * preserving full IPv6 fallback when IPv4 is unavailable.
+ * blackholed IPv6 or Cloudflare dual-stack address stalls connection setup for
+ * the full 10 s connect timeout. Sorting IPv4 first avoids that serial stall
+ * while preserving full IPv6 fallback when IPv4 is unavailable.
  */
 class Ipv4PreferredDns(
     private val delegate: Dns = Dns.SYSTEM,

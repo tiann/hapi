@@ -1,0 +1,265 @@
+{
+    "cases": [
+        {
+            "description": "A running row inside the window is work in progress: the hub is busy and refuses a delete.",
+            "expected": {
+                "isLive": true,
+                "primaryState": "live",
+                "rowIsStale": false
+            },
+            "job": {
+                "heartbeatAt": 1699999940000,
+                "key": "beets",
+                "label": "beets import",
+                "startedAt": 1699999000000,
+                "status": "running",
+                "updatedAt": 1699999940000
+            },
+            "name": "running-with-a-fresh-heartbeat"
+        },
+        {
+            "description": "The window is `now - heartbeatAt > 15min`, so exactly 15 minutes is still a report. Off-by-one here is the difference between 'the session is busy' and 'erase the meter'.",
+            "expected": {
+                "isLive": true,
+                "primaryState": "live",
+                "rowIsStale": false
+            },
+            "job": {
+                "heartbeatAt": 1699999100000,
+                "key": "beets",
+                "label": "beets import",
+                "startedAt": 1699999000000,
+                "status": "running",
+                "updatedAt": 1699999100000
+            },
+            "name": "exactly-fifteen-minutes-is-still-a-report"
+        },
+        {
+            "description": "One millisecond past the window and the row is a record, not work: `stale`, removable with `clear-stale`, no longer holding the session.",
+            "expected": {
+                "isLive": false,
+                "primaryState": "stale",
+                "rowIsStale": true
+            },
+            "job": {
+                "heartbeatAt": 1699999099999,
+                "key": "beets",
+                "label": "beets import",
+                "startedAt": 1699999000000,
+                "status": "running",
+                "updatedAt": 1699999099999
+            },
+            "name": "one-millisecond-past-the-window"
+        },
+        {
+            "description": "The list projection carries the newest heartbeat across the session's running jobs. The projected primary row stopped reporting (its own progress line must say so) while a sibling still does: the session is busy and must not be erased.",
+            "expected": {
+                "isLive": true,
+                "primaryState": "live",
+                "rowIsStale": true
+            },
+            "job": {
+                "heartbeatAt": 1699999099999,
+                "key": "beets",
+                "label": "beets import",
+                "latestRunningHeartbeatAt": 1699999940000,
+                "startedAt": 1699999000000,
+                "status": "running",
+                "updatedAt": 1699999940000
+            },
+            "name": "fresh-sibling-behind-an-old-primary-row"
+        },
+        {
+            "description": "Every running job stopped reporting: the projection falls back to a stopped heartbeat and the row is a leftover.",
+            "expected": {
+                "isLive": false,
+                "primaryState": "stale",
+                "rowIsStale": true
+            },
+            "job": {
+                "heartbeatAt": 1699999099999,
+                "key": "beets",
+                "label": "beets import",
+                "latestRunningHeartbeatAt": 1699999099999,
+                "startedAt": 1699999000000,
+                "status": "running",
+                "updatedAt": 1699999099999
+            },
+            "name": "sibling-also-stopped-reporting"
+        },
+        {
+            "description": "An older hub projects no `latestRunningHeartbeatAt` at all. Absent must mean 'the row is all there is', never 'a sibling stopped' — liveness falls back to `heartbeatAt`.",
+            "expected": {
+                "isLive": true,
+                "primaryState": "live",
+                "rowIsStale": false
+            },
+            "job": {
+                "heartbeatAt": 1699999940000,
+                "key": "beets",
+                "label": "beets import",
+                "startedAt": 1699999000000,
+                "status": "running",
+                "updatedAt": 1699999940000
+            },
+            "name": "missing-latest-running-heartbeat-falls-back-to-the-row"
+        },
+        {
+            "description": "Same missing field, stopped row: the fallback must not turn a record into work.",
+            "expected": {
+                "isLive": false,
+                "primaryState": "stale",
+                "rowIsStale": true
+            },
+            "job": {
+                "heartbeatAt": 1699999099999,
+                "key": "beets",
+                "label": "beets import",
+                "startedAt": 1699999000000,
+                "status": "running",
+                "updatedAt": 1699999099999
+            },
+            "name": "missing-latest-running-heartbeat-with-a-stopped-row"
+        },
+        {
+            "description": "A finished row is a record however fresh its last report: `none`, never `live`. Only `running` can be work.",
+            "expected": {
+                "isLive": false,
+                "primaryState": "none",
+                "rowIsStale": false
+            },
+            "job": {
+                "heartbeatAt": 1699999999000,
+                "key": "beets",
+                "label": "beets import",
+                "startedAt": 1699999000000,
+                "status": "completed",
+                "updatedAt": 1699999999000
+            },
+            "name": "completed-with-a-fresh-heartbeat"
+        },
+        {
+            "description": "As with `completed`: a failed row is not work.",
+            "expected": {
+                "isLive": false,
+                "primaryState": "none",
+                "rowIsStale": false
+            },
+            "job": {
+                "heartbeatAt": 1699999999000,
+                "key": "beets",
+                "label": "beets import",
+                "startedAt": 1699999000000,
+                "status": "failed",
+                "updatedAt": 1699999999000
+            },
+            "name": "failed-with-a-fresh-heartbeat"
+        },
+        {
+            "description": "Statuses are open-ended on the wire (a newer supervisor may invent one). An unknown status must read as 'not running', not crash and not read as work.",
+            "expected": {
+                "isLive": false,
+                "primaryState": "none",
+                "rowIsStale": false
+            },
+            "job": {
+                "heartbeatAt": 1699999999000,
+                "key": "beets",
+                "label": "beets import",
+                "startedAt": 1699999000000,
+                "status": "paused",
+                "updatedAt": 1699999999000
+            },
+            "name": "an-unknown-status-is-not-running"
+        },
+        {
+            "description": "No row at all: `none`, and there is no heartbeat to age (`rowIsStale` is null, not false).",
+            "expected": {
+                "isLive": false,
+                "primaryState": "none",
+                "rowIsStale": null
+            },
+            "job": null,
+            "name": "no-running-row-at-all"
+        }
+    ],
+    "description": "Conformance fixture for the session-job liveness predicate (2026-12-11 audit, B/C). One JSON file, two hand-written implementations: TypeScript `shared/src/sessionJobs.ts` (`isAttachedJobStale` / `isAttachedJobLive` / `attachedJobPrimaryState`) and Swift `ios/Packages/HapiKit/Sources/HapiProtocol/Models/AttachedJob.swift` (`isStale` / `isLiveForSection`). Both read this file and must agree, case by case, on three derived facts: `rowIsStale` (this row's own silence — what its progress line admits), `isLive` (the session-busy verdict — the predicate the hub's `DELETE /sessions/:id` refuses on) and `primaryState` (`live|stale|none`, the word `GET /sessions/:id/jobs` sends). Change one side without the other and one of the two suites goes red. The `noSample` section carries the shape the three clients used to each assert in their own suite: a verdict is a *claim* about the hub's work, and a claim needs a sample of the hub's clock.",
+    "fixtureVersion": 1,
+    "noSample": {
+        "description": "A verdict is a *claim* about the hub's work, and a claim needs a sample of the hub's clock: with no sample the row gets no verdict at all — `null`, which is neither `live`, nor `stale`, nor `none` (`none` would say \"Stopped\", the same lie in the other direction). A device that reads a stale snapshot at launch has exactly this state: the rows survive on disk, the clock sample lives in memory. The cases with `now: null` are the rule; the cases that carry a `now` are the control that stops the rule from being satisfied by an implementation which never claims anything. One statement of the rule, three readers: `attachedJobClaim` (`shared/src/sessionJobs.ts`), iOS `SessionSummary.jobClaim(now:)`, Android `SessionSummary.jobClaim(nowMs:)`. Additive on purpose: `fixtureVersion` stays 1 because a reader that predates this section ignores the key and still agrees about every case it reads, while a bump would have turned all three ports red for a shape they had not learned yet.",
+        "cases": [
+            {
+                "claim": null,
+                "description": "The row reports: a sample would make it `live`. With none, the row makes no claim — the meter keeps the progress it was stored with and says nothing about now.",
+                "job": {
+                    "heartbeatAt": 1699999940000,
+                    "key": "beets",
+                    "label": "beets import",
+                    "startedAt": 1699999000000,
+                    "status": "running",
+                    "updatedAt": 1699999940000
+                },
+                "name": "no-sample-with-a-reporting-row-makes-no-claim",
+                "now": null
+            },
+            {
+                "claim": null,
+                "description": "The row is a leftover: a sample would make it `stale` and offer to erase it. `null` must not be collapsed into `none` — that word is \"Stopped\" and it is a verdict too.",
+                "job": {
+                    "heartbeatAt": 1699999099999,
+                    "key": "beets",
+                    "label": "beets import",
+                    "startedAt": 1699999000000,
+                    "status": "running",
+                    "updatedAt": 1699999099999
+                },
+                "name": "no-sample-does-not-count-as-none",
+                "now": null
+            },
+            {
+                "claim": null,
+                "description": "No row at all, and no clock: still no claim. A cold start must not render \"Stopped\" over a row it has no clock to judge.",
+                "job": null,
+                "name": "no-sample-and-no-row-makes-no-claim",
+                "now": null
+            },
+            {
+                "claim": "live",
+                "description": "Control: with the hub's clock, the claim is the predicate's word — the rule withholds a verdict, it does not withhold them all.",
+                "job": {
+                    "heartbeatAt": 1699999940000,
+                    "key": "beets",
+                    "label": "beets import",
+                    "startedAt": 1699999000000,
+                    "status": "running",
+                    "updatedAt": 1699999940000
+                },
+                "name": "a-sample-claims-what-the-predicate-claims",
+                "now": 1700000000000
+            },
+            {
+                "claim": "stale",
+                "description": "Control: the same clock, a row whose supervisor stopped reporting — the record `clear-stale` exists for.",
+                "job": {
+                    "heartbeatAt": 1699999099999,
+                    "key": "beets",
+                    "label": "beets import",
+                    "startedAt": 1699999000000,
+                    "status": "running",
+                    "updatedAt": 1699999099999
+                },
+                "name": "a-sample-claims-stale-for-a-silent-row",
+                "now": 1700000000000
+            },
+            {
+                "claim": "none",
+                "description": "Control: no row, and a clock — `none` is a claim the hub can make, and the only case where that word is the answer.",
+                "job": null,
+                "name": "a-sample-with-no-row-claims-none",
+                "now": 1700000000000
+            }
+        ]
+    },
+    "now": 1700000000000,
+    "staleAfterMs": 900000
+}

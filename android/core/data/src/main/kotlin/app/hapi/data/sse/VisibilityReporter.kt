@@ -13,10 +13,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 
 /**
- * `POST /api/visibility` reporting: tracks the hub-minted subscription id of
- * the live SSE pipes and reports foreground/background flips so the hub can
- * suppress redundant push notifications while the app is visibly connected and
- * start the `hold=true` teardown timer when backgrounded.
+ * `POST /api/visibility` reporting (B-M3ab / OPT-17): tracks the hub-minted
+ * subscription id of the live SSE pipes and reports foreground/background flips
+ * so the hub can suppress redundant push notifications while the app is visibly
+ * connected and start the `hold=true` teardown timer when backgrounded.
  *
  * Dual-subscription slot model: at any moment at most **two** subscriptions are
  * tracked — [Slot.Global] (`all=true`) and [Slot.Session] (the active chat's

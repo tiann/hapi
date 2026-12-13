@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6a composer parity batch: the dictation direct-send and the attachment
+  preview. Sentences the web client writes carry its key in a comment
+  (web/src/lib/locales/<locale>.ts); the rest are the app's own, translated
+  in all four. A file of its own so the four tables stay in step here
+  without touching strings.xml.
+-->
+<resources>
+    <!-- voice.connecting -->
+    <string name="chat_composer_voice_connecting">接続中…</string>
+    <!-- Web ImagePreview trigger: the chip's zoomable preview -->
+    <string name="chat_attachment_preview">%1$s をプレビュー</string>
+</resources>

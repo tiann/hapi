@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_notification_entry_title">バッジの通知設定</string>
+    <string name="settings_notification_entry_permission_required">バッジを表示するには、Android の設定で HAPI の通知を許可してください。</string>
+    <string name="settings_notification_entry_app_blocked">Android の設定で HAPI の通知がオフになっています。</string>
+    <string name="settings_notification_entry_channel_blocked">Android の設定で未読セッションの通知チャンネルがオフになっています。</string>
+    <string name="settings_notification_entry_channel_badges_disabled">未読セッションの通知チャンネルでバッジがオフになっています。</string>
+    <string name="settings_notification_entry_manual_path">Android の設定 → アプリ → HAPI → 通知 → %1$s を開いてください。</string>
+</resources>

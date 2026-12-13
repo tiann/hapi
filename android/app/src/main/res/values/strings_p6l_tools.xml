@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6l tools batch: the DSH tools' own card titles (web `knownTools.tsx`:
+  `run_code`, `workflow`, `plugin_manager`, `plugin_market`, `job_output`,
+  `job_list`, `cordis_inspect_list`, `cordis_inspect_query`, `skill`, and the
+  goal trio through `getGoalToolName`), the "File content" label a read result
+  carries (web `_results.tsx`:466), and the inspector's timing grid labels
+  (web `ToolCard.tsx`:186-188). A file of its own, as the batch's other tables
+  are, so the four language tables stay in step here without touching
+  strings.xml.
+-->
+<resources>
+    <!-- tool.semanticTitle.runCode -->
+    <string name="tool_run_code">Run code</string>
+    <!-- knownTools.tsx `workflow` -->
+    <string name="tool_workflow">Workflow</string>
+    <!-- tool.pluginManager.manage -->
+    <string name="tool_plugin_manager">Manage plugins</string>
+    <!-- tool.pluginMarket.browse -->
+    <string name="tool_plugin_market">Browse plugin market</string>
+    <!-- tool.jobOutput.read -->
+    <string name="tool_job_output">Read job output</string>
+    <!-- knownTools.tsx `job_output` (`Job: ${truncate(job_id, 48)}`) -->
+    <string name="tool_job_named">Job: %1$s</string>
+    <!-- tool.jobList.list -->
+    <string name="tool_job_list">List jobs</string>
+    <!-- tool.cordisInspect.list -->
+    <string name="tool_cordis_inspect_list">Inspect providers</string>
+    <!-- tool.cordisInspect.query -->
+    <string name="tool_cordis_inspect_query">Inspect runtime</string>
+    <!-- tool.goal.create_goal -->
+    <string name="tool_create_goal">Create goal</string>
+    <!-- tool.goal.get_goal -->
+    <string name="tool_get_goal">Get goal</string>
+    <!-- tool.goal.update_goal -->
+    <string name="tool_update_goal">Update goal</string>
+    <!-- `_results.tsx` `renderReadTextResult` title -->
+    <string name="tool_file_content">File content</string>
+    <!-- tool.startedAt -->
+    <string name="tool_started_at">Started</string>
+    <!-- tool.completedAt -->
+    <string name="tool_completed_at">Finished</string>
+    <!-- tool.duration -->
+    <string name="tool_duration">Duration</string>
+</resources>

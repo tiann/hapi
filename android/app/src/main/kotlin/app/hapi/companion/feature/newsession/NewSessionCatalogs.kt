@@ -1,14 +1,20 @@
 package app.hapi.companion.feature.newsession
 
 /**
- * A `(wire value, display label)` pair for the option pickers. [enabled] =
- * false renders the row but blocks selection (grok Auto while the machine
- * lacks Auto-permission support — web marks the `<option>` disabled).
+ * A `(wire value, display label)` pair for the option pickers. [enabled]
+ * covers per-option gating (grok's Auto mode when the machine reports the
+ * capability as false, a model the hub's catalog says this machine cannot
+ * use); every static catalog keeps the default. [group] is the gateway a
+ * catalog model lives on (its rows sit under its name) and
+ * [unavailableReason] the hub's code of why a row is not [enabled] — the page
+ * puts it in words next to the label.
  */
 data class OptionItem(
     val value: String,
     val label: String,
     val enabled: Boolean = true,
+    val group: String? = null,
+    val unavailableReason: String? = null,
 )
 
 /**
@@ -30,8 +36,9 @@ object NewSessionCatalogs {
         OptionItem("haiku", "Haiku"),
     )
 
+    /** `CLAUDE_EFFORT_OPTIONS`: its unset row reads "Default", as every effort list's does on the web. */
     val CLAUDE_EFFORTS: List<OptionItem> = listOf(
-        OptionItem("auto", "Auto"),
+        OptionItem("auto", "Default"),
         OptionItem("low", "Low"),
         OptionItem("medium", "Medium"),
         OptionItem("high", "High"),

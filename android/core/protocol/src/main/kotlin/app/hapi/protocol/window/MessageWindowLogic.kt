@@ -1,9 +1,11 @@
 package app.hapi.protocol.window
 
+import app.hapi.protocol.wire.MessageContextPage
 import app.hapi.protocol.wire.MessagesPage
 import app.hapi.protocol.wire.hasExplicitNullInvokedAt
 import app.hapi.protocol.wire.stringOrNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Pure state transitions of the message window — a function-for-function port
@@ -130,20 +132,44 @@ object MessageWindowLogic {
     }
 
     /**
-     * Web `dropSupersededReasoningSnapshots`: collapse a reasoning stream to
-     * the one snapshot that still says something. The CLI re-sends a growing
-     * buffer under a stable stream id every few hundred milliseconds and the
-     * timeline folds those rows into a single block, so spending window budget
-     * on the older ones is what pushes the surrounding conversation out of
-     * reach. Rows with no stream id are left alone.
+     * Web `getTextLiveStreamId`: the stream id of a replaceable live text
+     * snapshot (`role == "agent"`, `content.type == "codex"`,
+     * `data.type == "message"`, `data.live == true`, non-blank `data.id`), or
+     * null for anything else (including settled text messages).
      */
-    private fun dropSupersededReasoningSnapshots(messages: List<WindowMessage>): List<WindowMessage> {
+    private fun liveTextStreamId(message: WindowMessage): String? {
+        val outer = message.wire.content as? JsonObject ?: return null
+        if (outer["role"].stringOrNull != "agent") return null
+        val content = outer["content"] as? JsonObject ?: return null
+        if (content["type"].stringOrNull != "codex") return null
+        val data = content["data"] as? JsonObject ?: return null
+        if (data["type"].stringOrNull != "message") return null
+        if (data["live"] != JsonPrimitive(true)) return null
+        val id = data["id"].stringOrNull ?: return null
+        return id.takeIf { it.isNotBlank() }
+    }
+
+    private fun snapshotStreamKey(message: WindowMessage): String? {
+        reasoningStreamId(message)?.let { return "reasoning:$it" }
+        liveTextStreamId(message)?.let { return "live-text:$it" }
+        return null
+    }
+
+    /**
+     * Web `dropSupersededSnapshots`: collapse reasoning streams and live text
+     * streams to the one newest snapshot per stream id. The CLI re-sends a
+     * growing buffer under a stable stream id every few hundred milliseconds
+     * and the timeline folds those rows into a single block, so spending window
+     * budget on the older ones pushes the surrounding conversation out of
+     * reach. Rows with no matching stream id are left alone.
+     */
+    private fun dropSupersededSnapshots(messages: List<WindowMessage>): List<WindowMessage> {
         val newestByStream = LinkedHashMap<String, WindowMessage>()
         for (message in messages) {
-            val streamId = reasoningStreamId(message) ?: continue
-            val incumbent = newestByStream[streamId]
+            val streamKey = snapshotStreamKey(message) ?: continue
+            val incumbent = newestByStream[streamKey]
             if (incumbent == null) {
-                newestByStream[streamId] = message
+                newestByStream[streamKey] = message
                 continue
             }
             // Fall back to arrival order when either row predates seq
@@ -156,22 +182,22 @@ object MessageWindowLogic {
             } else {
                 true
             }
-            if (newer) newestByStream[streamId] = message
+            if (newer) newestByStream[streamKey] = message
         }
         if (newestByStream.isEmpty()) return messages
         val survivors = newestByStream.values.mapTo(HashSet()) { it.id }
-        return messages.filter { reasoningStreamId(it) == null || it.id in survivors }
+        return messages.filter { snapshotStreamKey(it) == null || it.id in survivors }
     }
 
     /**
      * Trim to [regularLimit] while never dropping queued rows: superseded
-     * reasoning snapshots are collapsed first, the regular budget shrinks by
-     * the queued count, `agent-run-*` rows trim against their own
+     * reasoning and live text snapshots are collapsed first, the regular budget
+     * shrinks by the queued count, `agent-run-*` rows trim against their own
      * [AGENT_RUN_WINDOW_SIZE] bucket, and queued rows are re-merged afterwards
      * (web `trimPreservingQueued`).
      */
     private fun trimPreservingQueued(incoming: List<WindowMessage>, regularLimit: Int, mode: TrimMode): Trim {
-        val messages = dropSupersededReasoningSnapshots(incoming)
+        val messages = dropSupersededSnapshots(incoming)
         val queued = messages.filter { it.isQueuedForInvocation }
         val queuedIds = queued.mapTo(HashSet()) { it.id }
         val nonQueued = messages.filter { it.id !in queuedIds }
@@ -218,8 +244,10 @@ object MessageWindowLogic {
      * cursors/flags on overflow (web `mergeIntoWindow`): an append-side trim
      * flips `hasMore` and recomputes the older cursor from the oldest kept
      * row; a prepend-side trim drops tail rows, so the window no longer
-     * reaches the live bottom — flag `requiresLatestReset` and pull the
-     * newest cursor back to the newest kept row.
+     * reaches the live bottom — flag `requiresLatestReset` and, for an
+     * ordinary history window, pull the newest cursor back to the newest kept
+     * row (a context window instead keeps the live head in `newestPosition`
+     * and clamps its forward cursor; see below).
      */
     fun mergeIntoWindow(
         previous: MessageWindowState,
@@ -250,6 +278,31 @@ object MessageWindowLogic {
             return next.copy(
                 hasMore = true,
                 oldestPosition = oldest ?: next.oldestPosition,
+            )
+        }
+        val forwardCursor = previous.contextNewestPosition
+        // A hit already inside the rendered window skips `loadMessageContext`,
+        // so it has no cursor yet; the web seeds one here from what is retained
+        // whenever the session is search-locked. That lock is app-layer state
+        // this port does not hold, so only the clamp half applies.
+        if (forwardCursor != null) {
+            // A context window deliberately keeps the authoritative session head
+            // in newestPosition. Replacing it with the retained boundary (as the
+            // ordinary tail case below does) would make forward reading believe
+            // it had caught up with itself. Clamp the forward cursor instead, so
+            // any caller that trims from the newest end — older pages and live
+            // SSE alike — stays consistent.
+            val contiguousNewest = derivePosition(
+                kept.filter { !it.isQueuedForInvocation && !it.isOptimistic },
+                PositionEnd.Newest,
+            )
+            val clamped =
+                if (contiguousNewest != null && contiguousNewest < forwardCursor) contiguousNewest else forwardCursor
+            val head = previous.newestPosition
+            return next.copy(
+                requiresLatestReset = true,
+                contextNewestPosition = clamped,
+                hasMoreNewer = clamped != null && head != null && clamped < head,
             )
         }
         val newest = derivePosition(kept, PositionEnd.Newest)
@@ -316,10 +369,72 @@ object MessageWindowLogic {
             newestPosition = newest,
             tailRevision = previous.tailRevision + 1,
             requiresLatestReset = false,
+            // An authoritative latest window replaces the context entirely.
+            contextNewestPosition = if (replaceServerRows) null else previous.contextNewestPosition,
+            hasMoreNewer = if (replaceServerRows) false else previous.hasMoreNewer,
             isLoadingMore = if (replaceServerRows) false else previous.isLoadingMore,
             olderGeneration = if (replaceServerRows) previous.olderGeneration + 1 else previous.olderGeneration,
             warning = null,
         )
+    }
+
+    // --------------------------------------------------------- invalidations --
+
+    /**
+     * Web `markMessageWindowForLatestReset`: the window is no longer the
+     * session's history, and the next tail sync must replace it with an
+     * authoritative latest page. The rows kept here are what the reader still
+     * knows to be true — the whole window for a fork/import/clear word, the
+     * prefix before a rewind's boundary for a cut — so the transcript is never
+     * blanked while the replacement is in flight.
+     *
+     * Both cursors and the epoch go: nothing retained may be used to *continue*
+     * reading (an After catch-up from a cursor in front of a cut would re-add
+     * the rows the cut removed). [MessageWindowState.hasMore] stays as it was,
+     * like the web's — the replacement page decides it again.
+     */
+    fun beginLatestReset(previous: MessageWindowState, messages: List<WindowMessage>): MessageWindowState =
+        previous.withMessages(messages).copy(
+            epoch = null,
+            contextNewestPosition = null,
+            hasMoreNewer = false,
+            oldestPosition = null,
+            newestPosition = null,
+            requiresLatestReset = true,
+            preferLatestOnActivation = false,
+            pendingGapRecovery = false,
+            isSyncingTail = true,
+            isLoadingMore = false,
+            warning = null,
+            loadFailed = false,
+            syncGeneration = previous.syncGeneration + 1,
+            olderGeneration = previous.olderGeneration + 1,
+        )
+
+    /**
+     * Web `rewindMessageWindow`'s local effect: the boundary row and everything
+     * after it are gone (the hub removed them; the reader asked for the cut),
+     * so only the prefix before [boundaryIndex] is left to show, and it is
+     * marked for the authoritative latest replacement.
+     *
+     * The prefix keeps its position in the transcript — the view mode, the
+     * history anchor and the row instances are untouched — so a reader who was
+     * inside the kept rows stays where they were while the hub's snapshot
+     * arrives. [boundaryIndex] is the index of the first removed row; a
+     * boundary that is not in the window is the caller's to handle (it clears).
+     */
+    fun applyRewind(previous: MessageWindowState, boundaryIndex: Int): MessageWindowState {
+        if (boundaryIndex <= 0) {
+            // Nothing before the boundary: an empty reset, not a kept prefix.
+            return beginLatestReset(previous, emptyList())
+        }
+        val keep = boundaryIndex.coerceAtMost(previous.messages.size)
+        if (keep == previous.messages.size) {
+            // The boundary is not in this window — the caller is expected to
+            // have checked; keeping every row would claim a cut that never landed.
+            return previous
+        }
+        return beginLatestReset(previous, previous.messages.subList(0, keep).toList())
     }
 
     // ------------------------------------------------------------ tail sync --
@@ -329,6 +444,12 @@ object MessageWindowLogic {
      * bumps too — an older-page response captured before this point must not
      * commit while the tail request is in flight, or a reset can mistake it
      * for concurrent SSE.
+     *
+     * [MessageWindowState.warning] is cleared — this attempt may be the one
+     * that works — but [MessageWindowState.loadFailed] is **not**: it is what
+     * keeps the failure notice (and its retrying button) up while the retry
+     * that follows a failed load is out, instead of trading it for the
+     * first-page skeleton and back.
      */
     fun beginTailSync(previous: MessageWindowState): MessageWindowState = previous.copy(
         syncGeneration = previous.syncGeneration + 1,
@@ -338,11 +459,17 @@ object MessageWindowLogic {
         warning = null,
     )
 
+    /**
+     * Web `finishTailSync`: settle the attempt [generation]. [warning] is
+     * this attempt's own verdict, so it also decides
+     * [MessageWindowState.loadFailed] — a warning failed the load, no warning
+     * retried it successfully (rows and all).
+     */
     fun finishTailSync(previous: MessageWindowState, generation: Long, warning: String?): MessageWindowState =
         if (previous.syncGeneration != generation) {
             previous
         } else {
-            previous.copy(isSyncingTail = false, warning = warning)
+            previous.copy(isSyncingTail = false, warning = warning, loadFailed = warning != null)
         }
 
     /**
@@ -391,6 +518,12 @@ object MessageWindowLogic {
             epoch = if (forceLatest) null else previous.epoch,
             oldestPosition = oldest,
             newestPosition = if (forceLatest) null else previous.newestPosition,
+            // The context window is being left behind; its forward cursor must
+            // not outlive it, or a later hit that is already inside the latest
+            // window would page from the old historical position and splice
+            // disconnected messages in ahead of the tail.
+            contextNewestPosition = null,
+            hasMoreNewer = false,
         )
     }
 
@@ -531,6 +664,213 @@ object MessageWindowLogic {
             )
         }
 
+    // ---------------------------------------------------------- newer pages --
+
+    sealed interface NewerPrecheck {
+        data class Proceed(val after: MessagePosition) : NewerPrecheck
+        data class Stop(val reason: OlderLoadOutcome.StopReason) : NewerPrecheck
+    }
+
+    /**
+     * Web `fetchNewerMessages`'s guard ladder. The `after` cursor is
+     * [MessageWindowState.contextNewestPosition] — the context window's own
+     * newest row — never [MessageWindowState.newestPosition], which is the
+     * session head tail sync owns. A window that already reaches the head is
+     * `exhausted`; a forward cursor or epoch that is gone is `unavailable`.
+     * Both directions share one page-load slot, so an older load (or a tail
+     * sync) in flight is `busy`.
+     */
+    fun newerLoadPrecheck(state: MessageWindowState): NewerPrecheck {
+        if (state.isSyncingTail || state.isLoadingMore) {
+            return NewerPrecheck.Stop(OlderLoadOutcome.StopReason.Busy)
+        }
+        if (!state.hasMoreNewer) {
+            return NewerPrecheck.Stop(OlderLoadOutcome.StopReason.Exhausted)
+        }
+        val after = state.contextNewestPosition
+        if (after == null || state.epoch == null) {
+            return NewerPrecheck.Stop(OlderLoadOutcome.StopReason.Unavailable)
+        }
+        return NewerPrecheck.Proceed(after)
+    }
+
+    /** Claim the shared page-load slot for a forward page (web `olderGeneration` bump + `isLoadingMore`). */
+    fun beginNewerLoad(previous: MessageWindowState, generation: Long): MessageWindowState =
+        previous.copy(olderGeneration = generation, isLoadingMore = true, warning = null)
+
+    /**
+     * Apply one page of the gap between a context window and the head (web
+     * `fetchNewerMessages`'s apply updater). The page is merged in and trimmed
+     * from the **old** end — the reader is moving forward, so the appended
+     * rows are the ones that must survive.
+     *
+     * [preserveMessageId] is resolved by the caller at apply time (not request
+     * time) and names the row the reader is anchored to. When that row would
+     * be trimmed away the window is kept longer instead
+     * (`trimLimit = max(HISTORY_WINDOW_SIZE, merged - anchorIndex)`): a slow
+     * page must not yank the row the reader has scrolled back to out from
+     * under them.
+     *
+     * The forward cursor advances from the page's own boundary
+     * (`nextAfter`) rather than from the merged window: an SSE row appended at
+     * the live head would otherwise look like the gap had been walked.
+     * `hasMoreNewer` is the page's own word, and a page that says there is
+     * more is never "caught up".
+     */
+    fun applyNewerResponse(
+        previous: MessageWindowState,
+        retained: List<WindowMessage>,
+        page: MessagesPage,
+        historyVersion: Long,
+        preserveMessageId: String?,
+    ): MessageWindowState {
+        val merged = MessageMerge.mergeMessages(previous.messages, retained)
+        val anchorIndex = if (preserveMessageId == null) {
+            -1
+        } else {
+            merged.indexOfFirst { it.id == preserveMessageId || it.localId == preserveMessageId }
+        }
+        val trimLimit = if (anchorIndex >= 0) maxOf(HISTORY_WINDOW_SIZE, merged.size - anchorIndex) else HISTORY_WINDOW_SIZE
+        val kept = trimPreservingQueued(merged, trimLimit, TrimMode.Append).kept
+        val oldest = derivePosition(kept, PositionEnd.Oldest)
+        val nextAfter = pagePosition(page.nextAfterAt, page.nextAfterSeq)
+        val contextNewest = nextAfter
+            ?: derivePosition(retained, PositionEnd.Newest)
+            ?: previous.contextNewestPosition
+        // The session can grow after the context was loaded, so trust the head
+        // this response reports over the one recorded back then — but keep the
+        // freshest of the two so later comparisons do not regress.
+        val responseHead = pagePosition(page.snapshotHeadAt, page.snapshotHeadSeq)
+        val head = maxPosition(responseHead, previous.newestPosition)
+        val caughtUp = !page.hasMore
+        val next = previous.withMessages(kept).copy(
+            isLoadingMore = false,
+            // Trimming the old end means older paging is live again even if the
+            // context page had already reached the start.
+            hasMore = previous.hasMore || kept.size < merged.size,
+            oldestPosition = oldest ?: previous.oldestPosition,
+            contextNewestPosition = contextNewest ?: previous.contextNewestPosition,
+            newestPosition = head ?: previous.newestPosition,
+            hasMoreNewer = !caughtUp,
+            historyVersion = historyVersion,
+            warning = null,
+        )
+        return if (caughtUp) enterTailAfterCaughtUp(next) else next
+    }
+
+    /**
+     * The forward walk reached the head: the window is a tail window again.
+     * The rows now run all the way to [MessageWindowState.newestPosition], so
+     * the reset the context load demanded is owed by nothing — the next tail
+     * sync may catch the cursor up instead of replacing the window. The
+     * context footprint (`contextNewestPosition`, `hasMoreNewer`) goes with
+     * it, and the rows trim the way tail mode always does.
+     */
+    fun enterTailAfterCaughtUp(previous: MessageWindowState): MessageWindowState {
+        if (previous.viewMode == MessageViewMode.Tail &&
+            !previous.hasMoreNewer &&
+            previous.contextNewestPosition == null &&
+            !previous.requiresLatestReset
+        ) {
+            return previous
+        }
+        val trim = trimPreservingQueued(previous.messages, VISIBLE_WINDOW_SIZE, TrimMode.Append)
+        return previous.withMessages(trim.kept).copy(
+            viewMode = MessageViewMode.Tail,
+            hasMore = previous.hasMore || trim.dropped.isNotEmpty(),
+            oldestPosition = if (trim.dropped.isNotEmpty()) {
+                derivePosition(trim.kept, PositionEnd.Oldest) ?: previous.oldestPosition
+            } else {
+                previous.oldestPosition
+            },
+            contextNewestPosition = null,
+            hasMoreNewer = false,
+            requiresLatestReset = false,
+        )
+    }
+
+    // -------------------------------------------------------- context loads --
+
+    /**
+     * The web's literal warning when a searched message no longer resolves
+     * (`loadMessageContext`, message-window-store.ts): the store keeps the
+     * English literal for parity; the app layer localizes it.
+     */
+    const val CONTEXT_TARGET_UNAVAILABLE_WARNING = "The searched message is no longer available"
+
+    /**
+     * A `200 null` context response, or one whose target row is missing from
+     * the retained set (web `loadMessageContext`'s two unavailable paths).
+     * The cached window may predate appends or a rewind, so force the next
+     * tail sync to replace it instead of leaving a stale suffix rendered
+     * behind the dismissed jump — but only when there are rows to replace.
+     * [warning] is null for the bare-null response and
+     * [CONTEXT_TARGET_UNAVAILABLE_WARNING] for the missing target.
+     */
+    fun finishContextLoadUnavailable(
+        previous: MessageWindowState,
+        generation: Long,
+        warning: String?,
+    ): MessageWindowState =
+        if (previous.olderGeneration != generation) {
+            previous
+        } else {
+            previous.copy(
+                requiresLatestReset = previous.messages.isNotEmpty() || previous.requiresLatestReset,
+                isLoadingMore = false,
+                warning = warning,
+            )
+        }
+
+    /**
+     * Replace the server portion of the window with a bounded context around
+     * a search hit (web `loadMessageContext`'s apply updater). [retained] is
+     * the response's rows already filtered by [shouldRetainWindowMessage] and
+     * verified to contain the target row.
+     *
+     * Merge order: local optimistic/queued rows survive, then the retained
+     * context, then rows whose **identity** changed since [requestBaseline]
+     * (concurrent SSE) — merged after the retained block — and the result is
+     * trimmed to [OLDER_LOAD_WINDOW_SIZE] from the newest end.
+     *
+     * Cursor split: `oldestPosition` takes the page's `nextBefore` (older
+     * paging), `newestPosition` stays on the page's snapshot head (tail sync),
+     * and [contextNewestPosition] derives from the contiguous context rows
+     * only — queued/optimistic rows and rows that arrived while the request
+     * was in flight must not advance the forward cursor, or the history in
+     * between would be stranded past it.
+     */
+    fun applyMessageContextResponse(
+        previous: MessageWindowState,
+        retained: List<WindowMessage>,
+        page: MessageContextPage,
+        requestBaseline: Map<String, WindowMessage>,
+    ): MessageWindowState {
+        val preservedLocalMessages = previous.messages.filter { it.isOptimistic || it.isQueuedForInvocation }
+        val concurrentMessages = previous.messages.filter { requestBaseline[it.id] !== it }
+        val merged = MessageMerge.mergeMessages(
+            MessageMerge.mergeMessages(preservedLocalMessages, retained),
+            concurrentMessages,
+        )
+        val kept = trimPreservingQueued(merged, OLDER_LOAD_WINDOW_SIZE, TrimMode.Prepend).kept
+        val contiguous = retained.filter { !it.isQueuedForInvocation && !it.isOptimistic }
+        val contextNewest = derivePosition(contiguous, PositionEnd.Newest)
+        val snapshotHead = pagePosition(page.snapshotHeadAt, page.snapshotHeadSeq)
+        return previous.withMessages(kept).copy(
+            hasMore = page.hasMore,
+            epoch = page.epoch,
+            viewMode = MessageViewMode.History,
+            oldestPosition = pagePosition(page.nextBeforeAt, page.nextBeforeSeq),
+            newestPosition = snapshotHead,
+            contextNewestPosition = contextNewest,
+            hasMoreNewer = contextNewest != null && snapshotHead != null && contextNewest < snapshotHead,
+            requiresLatestReset = true,
+            isLoadingMore = false,
+            historyVersion = previous.historyVersion + 1,
+            warning = null,
+        )
+    }
+
     // ------------------------------------------------------------ live rows --
 
     /**
@@ -565,11 +905,24 @@ object MessageWindowLogic {
             advanceTailRevision = true,
         )
 
+    /**
+     * A client word for its own send (web `updateMessageStatus`): the answer
+     * of a POST, a watchdog failure, or a heal that learns the request
+     * reached the hub after all.
+     *
+     * The authoritative delivery word sits on the wire row; older windows
+     * also represent it as an Indeterminate status. Neither representation
+     * may be replaced by a successful POST, and an invocation is terminal.
+     * Failure remains the local display priority, without erasing the wire
+     * verdict.
+     */
     fun updateStatus(previous: MessageWindowState, localId: String, status: MessageStatus): MessageWindowState {
         if (localId.isEmpty()) return previous
         var changed = false
         val messages = previous.messages.map { message ->
             if (message.localId != localId || message.status == status) {
+                message
+            } else if (status != MessageStatus.Failed && (message.deliveryUnconfirmed || message.invokedAtOrNull != null)) {
                 message
             } else {
                 changed = true
@@ -579,32 +932,103 @@ object MessageWindowLogic {
         return if (changed) previous.withMessages(messages) else previous
     }
 
-    /** Mark a row's native delivery outcome as unknown without invoking it. */
-    fun markIndeterminate(previous: MessageWindowState, localIds: List<String>): MessageWindowState {
+    /** Mark a row's native delivery outcome as unknown without invoking it (web `markMessagesIndeterminate`). */
+    fun markIndeterminate(
+        previous: MessageWindowState,
+        localIds: List<String>,
+        onlyIf: Map<String, WindowMessage>? = null,
+    ): MessageWindowState = markUnconfirmedDelivery(previous, localIds, dispatching = false, onlyIf = onlyIf)
+
+    /**
+     * Mark rows as "delivery pending" (web `markMessagesDispatching`): a live
+     * dispatch is under way (SSE `messages-indeterminate {dispatching:true}`,
+     * a `steered` answer, or the hub's `delivery_state = 'dispatching'`). The
+     * row stays uninvoked and offers no manual retry — it is on its way, not
+     * lost. Rows already invoked never flip back, and a row already in the
+     * requested state is left as it is (reference-stable no-op).
+     */
+    fun markDispatching(
+        previous: MessageWindowState,
+        localIds: List<String>,
+        onlyIf: Map<String, WindowMessage>? = null,
+    ): MessageWindowState = markUnconfirmedDelivery(previous, localIds, dispatching = true, onlyIf = onlyIf)
+
+    /** Try a local Steer receipt's hold on a row still awaiting ordinary delivery. */
+    fun holdSteeredDelivery(previous: MessageWindowState, localId: String): MessageWindowState {
+        val current = previous.messages.firstOrNull { it.localId == localId } ?: return previous
+        if (!current.isQueuedForInvocation || current.deliveryUnconfirmed) return previous
+        return markUnconfirmedDelivery(
+            previous, listOf(localId), dispatching = true, onlyIf = mapOf(localId to current), steerReceiptHold = true,
+        )
+    }
+
+    /**
+     * Web `markUnconfirmedDelivery`: put the row into the `indeterminate`
+     * delivery state, with [dispatching] saying whether a live dispatch is
+     * still unconfirmed (`deliveryPending`). Already-invoked rows are left
+     * alone — a late non-terminal snapshot never overrides a newer consume.
+     *
+     * [onlyIf] (null on the SSE path) carries the row instances a
+     * queued-state verdict was computed against: the web's marks are
+     * synchronous, so its `unchanged` check and the write are one step; here
+     * each mark is a suspend update and SSE can land between the check and
+     * the write, so a verdict applies only to rows that are still the very
+     * instances it read. A non-terminal verdict then can never overwrite a
+     * newer SSE word, however the interleaving falls.
+     */
+    private fun markUnconfirmedDelivery(
+        previous: MessageWindowState,
+        localIds: List<String>,
+        dispatching: Boolean,
+        onlyIf: Map<String, WindowMessage>? = null,
+        steerReceiptHold: Boolean = false,
+    ): MessageWindowState {
         if (localIds.isEmpty()) return previous
         val ids = localIds.toSet()
         var changed = false
         val messages = previous.messages.map { message ->
-            if (message.localId == null || message.localId !in ids || message.status == MessageStatus.Indeterminate) {
+            if (message.localId == null
+                || message.localId !in ids
+                || message.invokedAtOrNull != null
+                || (onlyIf != null && message !== onlyIf[message.localId])
+                || (message.deliveryUnconfirmed && message.deliveryPending == dispatching &&
+                    message.steerReceiptHold == steerReceiptHold)
+            ) {
                 message
             } else {
                 changed = true
-                message.copy(status = MessageStatus.Indeterminate)
+                message.copy(
+                    status = if (message.status == MessageStatus.Failed) MessageStatus.Failed else MessageStatus.Indeterminate,
+                    wire = message.wire.copy(deliveryState = "indeterminate", deliveryPending = if (dispatching) true else null),
+                    steerReceiptHold = steerReceiptHold,
+                )
             }
         }
         return if (changed) previous.withMessages(messages) else previous
     }
 
-    fun markRequeued(previous: MessageWindowState, localIds: List<String>): MessageWindowState {
+    fun markRequeued(
+        previous: MessageWindowState,
+        localIds: List<String>,
+        onlyIf: Map<String, WindowMessage>? = null,
+    ): MessageWindowState {
         if (localIds.isEmpty()) return previous
         val ids = localIds.toSet()
         var changed = false
         val messages = previous.messages.map { message ->
-            if (message.localId == null || message.localId !in ids || message.status != MessageStatus.Indeterminate) {
+            if (message.localId == null
+                || message.localId !in ids
+                || !message.deliveryUnconfirmed
+                || (onlyIf != null && message !== onlyIf[message.localId])
+            ) {
                 message
             } else {
                 changed = true
-                message.copy(status = MessageStatus.Queued)
+                message.copy(
+                    status = if (message.status == MessageStatus.Indeterminate) MessageStatus.Queued else message.status,
+                    wire = message.wire.copy(deliveryState = null, deliveryPending = null),
+                    steerReceiptHold = false,
+                )
             }
         }
         return if (changed) previous.withMessages(messages) else previous
@@ -621,9 +1045,15 @@ object MessageWindowLogic {
      * SSE `messages-consumed` (web `markMessagesConsumed`): stamp `invokedAt`
      * and flip status to `sent` on matching rows (skip `failed`), then
      * re-sort — the row moves from its enqueue position to its invocation
-     * position. Never advances the newest cursor.
+     * position. Never advances the newest cursor. [steered] additionally
+     * stamps the live-only marker (badge stays until the row leaves).
      */
-    fun markConsumed(previous: MessageWindowState, localIds: List<String>, invokedAt: Long): MessageWindowState {
+    fun markConsumed(
+        previous: MessageWindowState,
+        localIds: List<String>,
+        invokedAt: Long,
+        steered: Boolean = false,
+    ): MessageWindowState {
         if (localIds.isEmpty()) return previous
         val idSet = localIds.toSet()
         var changed = false
@@ -634,11 +1064,20 @@ object MessageWindowLogic {
             }
             val needsStatus = message.status != MessageStatus.Sent
             val needsInvokedAt = message.wire.hasExplicitNullInvokedAt
-            if (!needsStatus && !needsInvokedAt) return@map message
+            val needsSteered = steered && !message.steered
+            val needsClearDelivery = message.deliveryUnconfirmed || message.steerReceiptHold
+            if (!needsStatus && !needsInvokedAt && !needsSteered && !needsClearDelivery) return@map message
             changed = true
             var next = message
             if (needsStatus) next = next.copy(status = MessageStatus.Sent)
             if (needsInvokedAt) next = next.withInvokedAt(invokedAt)
+            if (needsSteered) next = next.copy(steered = true)
+            // Web `markMessagesConsumed` strips the client hold (deliveryState,
+            // deliveryPending): a consume outranks every unsettled-delivery word.
+            if (needsClearDelivery) next = next.copy(
+                wire = next.wire.copy(deliveryState = null, deliveryPending = null),
+                steerReceiptHold = false,
+            )
             next
         }
         if (!changed) return previous
@@ -676,6 +1115,7 @@ object MessageWindowLogic {
         previous: MessageWindowState,
         candidateLocalIds: List<String>,
         queuedLocalIds: List<String>,
+        onlyIf: Map<String, WindowMessage>? = null,
     ): MessageWindowState {
         if (candidateLocalIds.isEmpty()) return previous
         val candidates = candidateLocalIds.toSet()
@@ -683,12 +1123,30 @@ object MessageWindowLogic {
         val messages = previous.messages.filter { message ->
             val localId = message.localId
             if (localId == null || localId !in candidates) return@filter true
+            // A row the verdict no longer recognizes as held is dropped — but
+            // only the row the verdict read: one an SSE word replaced in the
+            // meantime is the newer truth, and stays (see [markUnconfirmedDelivery]'s onlyIf).
+            if (onlyIf != null && message !== onlyIf[localId]) return@filter true
             localId in queued || !isQueuedReconcileCandidate(message)
         }
         return if (messages.size == previous.messages.size) previous else previous.withMessages(messages)
     }
 
     // ---------------------------------------------------------- persistence --
+
+    /**
+     * A live context/history window ([applyMessageContextResponse] left its
+     * forward cursor set): its rows deliberately stop short of the head
+     * recorded in `newestPosition`. [PersistedMessageWindow] can carry
+     * neither that forward cursor nor the reset flag, so [toPersisted]
+     * degrades the persisted head for such a window — hydration then demands
+     * an authoritative latest page (which also replaces the stale context
+     * rows) instead of a cursor catch-up that would strand the skipped
+     * interval. The rows themselves stay durable throughout: local sends,
+     * queued state and removals must survive a kill mid-context.
+     */
+    fun isContextHistoryWindow(state: MessageWindowState): Boolean =
+        state.contextNewestPosition != null
 
     /** Web `shouldPersistState`. */
     fun shouldPersist(state: MessageWindowState): Boolean =
@@ -698,15 +1156,35 @@ object MessageWindowLogic {
             || state.oldestPosition != null
             || state.newestPosition != null
 
-    fun toPersisted(state: MessageWindowState): PersistedMessageWindow = PersistedMessageWindow(
-        messages = state.messages,
-        hasMore = state.hasMore,
-        oldestPositionAt = state.oldestPosition?.at,
-        oldestPositionSeq = state.oldestPosition?.seq,
-        newestPositionAt = state.newestPosition?.at,
-        newestPositionSeq = state.newestPosition?.seq,
-        epoch = state.epoch,
-    )
+    /** Tail cap for persisted cold-start snapshots — paints the first screen instantly while cutting write amplification. */
+    const val PERSISTED_TAIL_LIMIT = 80
+
+    fun toPersisted(state: MessageWindowState): PersistedMessageWindow {
+        val durable = state.messages.filterNot { it.id.startsWith("live-stream:") }
+        val trimmed = durable.size > PERSISTED_TAIL_LIMIT
+        val persistedMessages = if (trimmed) durable.takeLast(PERSISTED_TAIL_LIMIT) else durable
+        val oldest = if (trimmed) {
+            derivePosition(persistedMessages, PositionEnd.Oldest) ?: state.oldestPosition
+        } else {
+            state.oldestPosition
+        }
+        // A context window's rows stop short of the head it records in
+        // newestPosition; persisting that head would rehydrate as an ordinary
+        // tail window whose After catch-up starts past the skipped interval,
+        // stranding the rows in between. Degrade the head to null so
+        // hydration demands the authoritative latest page instead — while the
+        // rows themselves (local sends, queued state, removals) persist.
+        val newest = if (isContextHistoryWindow(state)) null else state.newestPosition
+        return PersistedMessageWindow(
+            messages = persistedMessages,
+            hasMore = state.hasMore || trimmed,
+            oldestPositionAt = oldest?.at,
+            oldestPositionSeq = oldest?.seq,
+            newestPositionAt = newest?.at,
+            newestPositionSeq = newest?.seq,
+            epoch = state.epoch,
+        )
+    }
 
     /**
      * Rebuild a state from a persisted snapshot (web `hydrateState`):

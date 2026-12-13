@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    P6s — generated media: the failure buckets the card words itself (timeout /
+     503 / 504 / network) and the retry that re-attempts the load (C).
+-->
+<resources>
+    <string name="media_error_timeout">The request timed out.</string>
+    <string name="media_error_unavailable">The server is busy right now (503).</string>
+    <string name="media_error_gateway_timeout">The server took too long to respond (504).</string>
+    <string name="media_error_network">Check your connection and try again.</string>
+    <string name="media_retry">Retry</string>
+</resources>

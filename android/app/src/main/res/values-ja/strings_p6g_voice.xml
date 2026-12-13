@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6g 音声バッチ：詳細音声ページ下部の読み取り専用プロンプト診断カード —
+  Web の `VoiceDiagnosticsControls`（`web/src/routes/settings/voice-advanced.tsx`、
+  `settings.voice.wireBudget.*`）。使うバックエンドと言語、プロンプト予算、合成
+  サイズ、予算で切り詰めたかどうか。Web にパネルはあるがこの文言はないため、
+  単独のファイルで四言語をそろえ、strings.xml には触れない。
+-->
+<resources>
+    <!-- 詳細音声ページ下部の読み取り専用カードの見出し -->
+    <string name="settings_voice_diagnostics_title">プロンプト診断</string>
+    <!-- 見出しの下：四行が何を報告するか、書き込む行が無いこと -->
+    <string name="settings_voice_diagnostics_hint">読み取り専用：このバックエンドが受け取る合成プロンプト — 予算（ElevenLabs の回線ではバイト、ローカル保存では文字）、サイズ、予算内に収めるため切り詰めたかどうか。</string>
+    <!-- 行：セッションが使うバックエンド（ElevenLabs、Gemini Live、Qwen Realtime） -->
+    <string name="settings_voice_diagnostics_provider">プロバイダー</string>
+    <!-- 行の値：Hub がバックエンドを一つも出していないとき -->
+    <string name="settings_voice_diagnostics_none">未選択</string>
+    <!-- 行：合成プロンプトの言語（未設定なら自動判別） -->
+    <string name="settings_voice_diagnostics_language">言語</string>
+    <!-- 行：合成プロンプトの上限と、その数え方 -->
+    <string name="settings_voice_diagnostics_budget">プロンプト予算</string>
+    <!-- ElevenLabs の予算値：WebRTC 回線の上限（UTF-8 バイト） -->
+    <string name="settings_voice_diagnostics_budget_wire">%1$d バイト</string>
+    <!-- ほかのバックエンドの予算値：ローカル保存の上限（文字） -->
+    <string name="settings_voice_diagnostics_budget_storage">%1$d 文字</string>
+    <!-- 行：セッションが合成するプロンプトのサイズ -->
+    <string name="settings_voice_diagnostics_composed">合成プロンプト</string>
+    <!-- 合成サイズ（Web と同じく UTF-8 バイト） -->
+    <string name="settings_voice_diagnostics_composed_bytes">%1$d バイト</string>
+    <!-- 行：上の上限がプロンプトを切り詰めたか -->
+    <string name="settings_voice_diagnostics_trimming">切り詰め</string>
+    <!-- 値：バックエンドの上限で切り詰められた -->
+    <string name="settings_voice_diagnostics_trimmed">予算に合わせて切り詰め</string>
+    <!-- 値：プロンプトは上限にそのまま収まっている -->
+    <string name="settings_voice_diagnostics_intact">切り詰めなし</string>
+</resources>

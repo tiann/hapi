@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6a model picker batch: the sentences of a long model list — its filter, and
+  a gateway's heading — that the web client writes
+  (web/src/lib/locales/<locale>.ts), each under the web's key in its comment. A
+  file of its own so the four tables stay in step here without touching
+  strings.xml (RussianLocaleResourcesTest compares that one).
+-->
+<resources>
+    <!-- composer.modelPicker.filterPlaceholder -->
+    <string name="chat_config_model_filter_placeholder">筛选模型或渠道…</string>
+    <!-- composer.modelPicker.filterEmpty -->
+    <string name="chat_config_model_filter_empty">没有匹配的模型或渠道</string>
+    <!-- composer.modelPicker.groupUnreachable -->
+    <string name="chat_config_gateway_unreachable">连不上 · %1$d 个</string>
+    <!-- composer.modelPicker.groupUnreachableReason -->
+    <string name="chat_config_gateway_unreachable_reason">%1$s · %2$d 个</string>
+    <!-- composer.modelPicker.gatewayModels -->
+    <plurals name="chat_config_gateway_models">
+        <item quantity="other">%1$d 个模型</item>
+    </plurals>
+</resources>

@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6q restart: one session at a time, and the words a refused restart or a run
+  speaks in (web `dialog.sessionRestart.*`, `session.action.restart`,
+  `settings.machines.restartAll.*` inside `web/src/lib/locales/*`).
+
+  Two halves. The single-session dialog is the web's own; the rest is what the
+  batch dialog was missing — the seven gates a plan or a run names that p6p had
+  no words for (`restart_too_soon`, `run_cancelled`, `run_timed_out`, `busy`,
+  `no_machine`, `end_in_flight`, `session_not_found`), the ten codes a row can
+  fail with, and the refusals the endpoints answer by `code` or by status. A
+  separate table keeps the four locales in step and leaves `strings_p6p_restart`
+  (the batch's own 45) as it was.
+-->
+<resources>
+    <string name="restart_one_menu">Restart session</string>
+    <string name="restart_one_title">Restart this session?</string>
+    <string name="restart_one_description">The process of \"%1$s\" is ended and the session opened again on the build its machine\'s runner starts now. A turn under way goes with it.</string>
+    <string name="restart_one_confirm">Restart</string>
+    <string name="restart_one_confirming">Restarting…</string>
+    <string name="restart_one_busy">A run of restarting sessions is under way in this namespace. Wait for it to finish, or stop it from the settings page.</string>
+
+    <string name="restart_all_skip_restart_too_soon">it was restarted a moment ago; this one is left for later</string>
+    <string name="restart_all_skip_run_cancelled">The run was cancelled before this one started</string>
+    <string name="restart_all_skip_run_timed_out">The run ran out of time before this one started</string>
+    <string name="restart_all_skip_busy">Something of its own is under way</string>
+    <string name="restart_all_skip_no_machine">It is not attached to any machine</string>
+    <string name="restart_all_skip_end_in_flight">Its process is already being ended</string>
+    <string name="restart_all_skip_session_not_found">It is gone</string>
+
+    <string name="restart_all_failed_restart_too_soon">It was restarted too recently; try again in a moment</string>
+    <string name="restart_all_failed_restart_disabled">Restarting sessions is switched off on this hub</string>
+    <string name="restart_all_failed_restart_in_flight_failed">A restart already on its way did not come off</string>
+    <string name="restart_all_failed_restart_failed">The restart did not come off</string>
+    <string name="restart_all_failed_mark_not_written">The hub could not record that it owed this session a process</string>
+    <string name="restart_all_failed_process_end_refused">The hub does not end this process (a terminal\'s, or one several sessions share)</string>
+    <string name="restart_all_failed_socket_left">Its process is gone and its connection is still here</string>
+    <string name="restart_all_failed_process_not_ended">The machine did not confirm the end of the process</string>
+    <string name="restart_all_failed_session_not_resumed">The session did not come back in a process of the installed build</string>
+    <string name="restart_all_failed_invalid_permission_mode">That permission mode is not one this session\'s flavor has</string>
+
+    <string name="restart_error_namespace_forbidden">Restarting every session is only available to the hub owner.</string>
+    <string name="restart_error_restart_disabled">Restarting sessions is switched off on this hub (HAPI_SESSION_RESTART=off).</string>
+    <string name="restart_error_run_in_progress">A run of restarting sessions is already under way here; open it again in a moment.</string>
+    <string name="restart_error_run_not_found">That run is gone: the hub no longer keeps it, or the hub was restarted.</string>
+    <string name="restart_error_run_not_running">That run had already finished, so there was nothing to stop.</string>
+    <string name="restart_error_body_too_large">The list of machines or sessions is too long.</string>
+    <string name="restart_error_invalid_permission_mode">That permission mode is not one this session\'s flavor has.</string>
+    <string name="restart_error_restart_too_soon">A session is restarted at most every 30 seconds; try again in a moment.</string>
+    <string name="restart_error_session_not_found">That session is gone.</string>
+    <string name="restart_error_unauthorized">You are signed out; sign in again.</string>
+    <string name="restart_error_bad_request">The hub did not accept the request.</string>
+    <string name="restart_error_server">The hub did not answer; the session is as it was.</string>
+    <string name="restart_error_watch">Lost track of this run; it goes on in the hub.</string>
+    <string name="restart_error_cancel">The run could not be stopped.</string>
+    <string name="restart_all_keep_watching">Keep watching</string>
+</resources>

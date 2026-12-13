@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P6y 模型页:hub 拒绝一次改动时说的话。见 `values/strings_p6y_models.xml`。 -->
+<resources>
+    <!-- 改名得到 409 `name-taken`:这个名字已是另一个网关的(web `modelCatalog.error.nameTaken`)。 -->
+    <string name="settings_models_error_name_taken">已经有别的网关叫这个名字了。</string>
+</resources>

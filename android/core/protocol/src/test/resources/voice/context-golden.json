@@ -1,0 +1,502 @@
+{
+  "agentLabels": {
+    "claude": "Claude",
+    "codex": "Codex",
+    "unknown": "coding agent",
+    "missing": "coding agent"
+  },
+  "messages": [
+    {
+      "id": "user text array",
+      "note": "a user turn: the array of text parts the CLI stores",
+      "message": {
+        "id": "m-user-text",
+        "seq": 1,
+        "content": {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Fix the failing tests"
+            }
+          ]
+        }
+      },
+      "expected": "User sent message: \n<text>Fix the failing tests</text>"
+    },
+    {
+      "id": "agent text array",
+      "note": "an agent turn is prefixed with the session agent label",
+      "message": {
+        "id": "m-agent-text",
+        "seq": 2,
+        "content": {
+          "role": "agent",
+          "content": [
+            {
+              "type": "text",
+              "text": "Running the suite now."
+            }
+          ]
+        }
+      },
+      "expected": "Claude: \n<text>Running the suite now.</text>"
+    },
+    {
+      "id": "assistant role alias",
+      "note": "`assistant` normalizes to the same role as `agent`",
+      "message": {
+        "id": "m-assistant",
+        "seq": 3,
+        "content": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "All green."
+            }
+          ]
+        }
+      },
+      "expected": "Claude: \n<text>All green.</text>"
+    },
+    {
+      "id": "plain string content",
+      "note": "content that is just a string",
+      "message": {
+        "id": "m-string",
+        "seq": 4,
+        "content": {
+          "role": "agent",
+          "content": "Plain string content"
+        }
+      },
+      "expected": "Claude: \n<text>Plain string content</text>"
+    },
+    {
+      "id": "unwrapped text object",
+      "note": "content that is a single text block, not an array",
+      "message": {
+        "id": "m-text-object",
+        "seq": 5,
+        "content": {
+          "role": "user",
+          "content": {
+            "type": "text",
+            "text": "One block only"
+          }
+        }
+      },
+      "expected": "User sent message: \n<text>One block only</text>"
+    },
+    {
+      "id": "tool use only",
+      "note": "LIMITED_TOOL_CALLS: the tool name, never its arguments",
+      "message": {
+        "id": "m-tool",
+        "seq": 6,
+        "content": {
+          "role": "agent",
+          "content": [
+            {
+              "type": "tool_use",
+              "name": "Bash",
+              "input": {
+                "command": "bun test"
+              }
+            }
+          ]
+        }
+      },
+      "expected": "Claude is using Bash"
+    },
+    {
+      "id": "tool use unnamed",
+      "note": "a tool call without a name still reads",
+      "message": {
+        "id": "m-tool-unnamed",
+        "seq": 7,
+        "content": {
+          "role": "agent",
+          "content": [
+            {
+              "type": "tool_use",
+              "input": {}
+            }
+          ]
+        }
+      },
+      "expected": "Claude is using unknown"
+    },
+    {
+      "id": "text and tool use",
+      "note": "both parts, in order, joined by a blank line",
+      "message": {
+        "id": "m-mixed",
+        "seq": 8,
+        "content": {
+          "role": "agent",
+          "content": [
+            {
+              "type": "text",
+              "text": "Let me check."
+            },
+            {
+              "type": "tool_use",
+              "name": "Read",
+              "input": {
+                "path": "/repo/x"
+              }
+            }
+          ]
+        }
+      },
+      "expected": "Claude: \n<text>Let me check.</text>\n\nClaude is using Read"
+    },
+    {
+      "id": "codex message payload",
+      "note": "codex/stream-json agent message",
+      "message": {
+        "id": "m-codex-message",
+        "seq": 9,
+        "content": {
+          "type": "codex",
+          "data": {
+            "type": "message",
+            "message": "Codex says hello"
+          }
+        }
+      },
+      "expected": "Claude: \n<text>Codex says hello</text>"
+    },
+    {
+      "id": "codex ready payload",
+      "note": "codex runtime events are not speakable",
+      "message": {
+        "id": "m-codex-ready",
+        "seq": 10,
+        "content": {
+          "type": "codex",
+          "data": {
+            "type": "ready"
+          }
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "codex tool call payload",
+      "note": "codex tool-call events are not speakable",
+      "message": {
+        "id": "m-codex-tool",
+        "seq": 11,
+        "content": {
+          "type": "codex",
+          "data": {
+            "type": "tool-call"
+          }
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "output wrapper assistant",
+      "note": "{ type: output, data: { type: assistant, message: { content } } }",
+      "message": {
+        "id": "m-output-assistant",
+        "seq": 12,
+        "content": {
+          "type": "output",
+          "data": {
+            "type": "assistant",
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Wrapped assistant text"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "expected": "Claude: \n<text>Wrapped assistant text</text>"
+    },
+    {
+      "id": "output wrapper user",
+      "note": "the output wrapper also carries user turns",
+      "message": {
+        "id": "m-output-user",
+        "seq": 13,
+        "content": {
+          "type": "output",
+          "data": {
+            "type": "user",
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Wrapped user text"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "expected": "User sent message: \n<text>Wrapped user text</text>"
+    },
+    {
+      "id": "nested data message envelope",
+      "note": "the role envelope hides under `data.message`",
+      "message": {
+        "id": "m-nested",
+        "seq": 14,
+        "content": {
+          "data": {
+            "message": {
+              "role": "agent",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Nested envelope"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "expected": "Claude: \n<text>Nested envelope</text>"
+    },
+    {
+      "id": "empty text",
+      "note": "nothing to say",
+      "message": {
+        "id": "m-empty",
+        "seq": 15,
+        "content": {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": ""
+            }
+          ]
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "non message content",
+      "note": "an object with no speakable shape",
+      "message": {
+        "id": "m-object",
+        "seq": 16,
+        "content": {
+          "role": "user",
+          "content": {
+            "type": "image",
+            "source": "x"
+          }
+        }
+      },
+      "expected": null
+    },
+    {
+      "id": "no role envelope",
+      "note": "a bare content array has no role: text parts of more than one item read as the user",
+      "message": {
+        "id": "m-no-role",
+        "seq": 17,
+        "content": [
+          {
+            "type": "text",
+            "text": "First"
+          },
+          {
+            "type": "text",
+            "text": "Second"
+          }
+        ]
+      },
+      "expected": "Claude: \n<text>First</text>\n\nClaude: \n<text>Second</text>"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "full session with title and path",
+      "session": {
+        "id": "sess_voice_1",
+        "projectPath": "/repo",
+        "title": "Ship P6d voice context"
+      },
+      "agentLabel": "coding agent",
+      "messages": [
+        {
+          "id": "m1",
+          "seq": 1,
+          "content": {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Fix the failing tests"
+              }
+            ]
+          }
+        },
+        {
+          "id": "m2",
+          "seq": 2,
+          "content": {
+            "role": "agent",
+            "content": [
+              {
+                "type": "text",
+                "text": "Running the suite now."
+              }
+            ]
+          }
+        },
+        {
+          "id": "m3",
+          "seq": 3,
+          "content": {
+            "role": "agent",
+            "content": [
+              {
+                "type": "tool_use",
+                "name": "Bash",
+                "input": {
+                  "command": "bun test"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "sessionFull": "# Session ID: sess_voice_1\n\n# Project path: /repo\n\n# Session summary:\nShip P6d voice context\n\n## Session Summary\n\nShip P6d voice context\n\n\n\n## Our interaction history so far\n\n\n\nHistory of messages in session: sess_voice_1\n\nUser sent message: \n<text>Fix the failing tests</text>\n\ncoding agent: \n<text>Running the suite now.</text>\n\ncoding agent is using Bash",
+        "history": "History of messages in session: sess_voice_1\n\nUser sent message: \n<text>Fix the failing tests</text>\n\ncoding agent: \n<text>Running the suite now.</text>\n\ncoding agent is using Bash",
+        "newMessages": "New messages in session: sess_voice_1\n\nUser sent message: \n<text>Fix the failing tests</text>\n\ncoding agent: \n<text>Running the suite now.</text>\n\ncoding agent is using Bash",
+        "lastAssistantSpeakable": "Running the suite now.",
+        "plan": {
+          "bootstrap": "THIS IS AN ACTIVE SESSION.\n\n# Session ID: sess_voice_1\n\n# Project path: /repo\n\n# Session summary:\nShip P6d voice context\n\n## Recent messages\n\ncoding agent: \n<text>Running the suite now.</text>\n\ncoding agent is using Bash",
+          "streamChunks": [
+            "[Session history]\nUser sent message: \n<text>Fix the failing tests</text>"
+          ],
+          "truncated": false,
+          "totalMessages": 3,
+          "messagesInBootstrap": 2,
+          "messagesStreamed": 1,
+          "notice": "Streaming 1 context update(s) after connect (1 older messages)."
+        }
+      }
+    },
+    {
+      "id": "session without a title signal",
+      "session": {
+        "id": "sess_voice_1",
+        "projectPath": "/repo",
+        "title": null
+      },
+      "agentLabel": "coding agent",
+      "messages": [
+        {
+          "id": "m1",
+          "seq": 1,
+          "content": {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Hello"
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "sessionFull": "# Session ID: sess_voice_1\n\n# Project path: /repo\n\n## Our interaction history so far\n\n\n\nHistory of messages in session: sess_voice_1\n\nUser sent message: \n<text>Hello</text>",
+        "history": "History of messages in session: sess_voice_1\n\nUser sent message: \n<text>Hello</text>",
+        "newMessages": "New messages in session: sess_voice_1\n\nUser sent message: \n<text>Hello</text>",
+        "lastAssistantSpeakable": null,
+        "plan": {
+          "bootstrap": "THIS IS AN ACTIVE SESSION.\n\n# Session ID: sess_voice_1\n\n# Project path: /repo\n\n## Recent messages\n\nUser sent message: \n<text>Hello</text>",
+          "streamChunks": [],
+          "truncated": false,
+          "totalMessages": 1,
+          "messagesInBootstrap": 1,
+          "messagesStreamed": 0,
+          "notice": null
+        }
+      }
+    },
+    {
+      "id": "session without messages",
+      "session": {
+        "id": "sess_voice_1",
+        "projectPath": "/repo",
+        "title": "Empty so far"
+      },
+      "agentLabel": "coding agent",
+      "messages": [],
+      "expected": {
+        "sessionFull": "# Session ID: sess_voice_1\n\n# Project path: /repo\n\n# Session summary:\nEmpty so far\n\n## Session Summary\n\nEmpty so far\n\n\n\n## Our interaction history so far\n\n\n\nHistory of messages in session: sess_voice_1\n\n",
+        "history": "History of messages in session: sess_voice_1\n\n",
+        "newMessages": null,
+        "lastAssistantSpeakable": null,
+        "plan": {
+          "bootstrap": "THIS IS AN ACTIVE SESSION.\n\n# Session ID: sess_voice_1\n\n# Project path: /repo\n\n# Session summary:\nEmpty so far",
+          "streamChunks": [],
+          "truncated": false,
+          "totalMessages": 0,
+          "messagesInBootstrap": 0,
+          "messagesStreamed": 0,
+          "notice": null
+        }
+      }
+    }
+  ],
+  "permissions": [
+    {
+      "id": "with arguments",
+      "sessionId": "sess_voice_1",
+      "requestId": "req_allow_bash",
+      "toolName": "Bash",
+      "arguments": {
+        "command": "rm -rf build",
+        "cwd": "/repo"
+      },
+      "agentLabel": "Claude",
+      "expected": "Claude is requesting permission to use Bash (session sess_voice_1):\n<request_id>req_allow_bash</request_id>\n<tool_name>Bash</tool_name>\n<tool_args>{\"command\":\"rm -rf build\",\"cwd\":\"/repo\"}</tool_args>"
+    },
+    {
+      "id": "without arguments",
+      "sessionId": "sess_voice_1",
+      "requestId": "req_unknown_tool",
+      "toolName": "unknown",
+      "agentLabel": "coding agent",
+      "expected": "coding agent is requesting permission to use unknown (session sess_voice_1):\n<request_id>req_unknown_tool</request_id>\n<tool_name>unknown</tool_name>\n<tool_args>undefined</tool_args>"
+    }
+  ],
+  "ready": [
+    {
+      "id": "with the agent last words",
+      "sessionId": "sess_voice_1",
+      "lastAssistantText": "All tests pass.",
+      "expected": "The coding agent finished working in session: sess_voice_1. Summarize this for the human immediately:\n<text>All tests pass.</text>"
+    },
+    {
+      "id": "with untrimmed last words",
+      "sessionId": "sess_voice_1",
+      "lastAssistantText": "  Padded.  ",
+      "expected": "The coding agent finished working in session: sess_voice_1. Summarize this for the human immediately:\n<text>Padded.</text>"
+    },
+    {
+      "id": "without last words",
+      "sessionId": "sess_voice_1",
+      "lastAssistantText": null,
+      "expected": "The coding agent finished working in session: sess_voice_1. Use the latest agent message already present in context and summarize it for the human immediately."
+    }
+  ]
+}

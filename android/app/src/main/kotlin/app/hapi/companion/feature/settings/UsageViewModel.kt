@@ -1,16 +1,21 @@
 package app.hapi.companion.feature.settings
 
 import app.hapi.data.api.ApiError
-import app.hapi.protocol.wire.UsageQuotasResponse
+import app.hapi.data.store.QuotaAutoRefreshState
+import app.hapi.data.store.UsageQuotaSnapshotState
+import app.hapi.data.store.UsageQuotaStore
 import app.hapi.protocol.wire.UsageSummaryResponse
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 /** Wire values of the `range` query param (web `UsageRange`). */
@@ -25,11 +30,8 @@ fun interface UsageGateway {
     suspend fun summary(range: String, timeZone: String): UsageSummaryResponse
 }
 
-data class QuotaUiState(
-    val snapshot: UsageQuotasResponse? = null,
-    val loading: Boolean = true,
-    val failure: Exception? = null,
-)
+typealias QuotaUiState = UsageQuotaSnapshotState
+typealias QuotaAutoRefreshUiState = QuotaAutoRefreshState
 
 sealed interface UsageUiState {
     data object Loading : UsageUiState
@@ -54,11 +56,13 @@ sealed interface UsageUiState {
  */
 class UsageViewModel(
     private val gateway: UsageGateway,
-    private val loadQuotas: suspend (refresh: Boolean) -> UsageQuotasResponse,
+    private val quotaStore: UsageQuotaStore,
     private val scope: CoroutineScope,
     private val zone: ZoneId = ZoneId.systemDefault(),
     /** Injectable for deterministic calendar-fill tests. */
     private val today: () -> LocalDate = { LocalDate.now(zone) },
+    private val foreground: StateFlow<Boolean> = MutableStateFlow(true),
+    private val networkAvailable: Flow<Boolean> = flowOf(true),
 ) {
 
     private val mutableRange = MutableStateFlow(UsageRange.SEVEN_DAYS)
@@ -71,36 +75,41 @@ class UsageViewModel(
 
     private var loadJob: Job? = null
 
-    private val mutableQuotas = MutableStateFlow(QuotaUiState())
-    val quotas = mutableQuotas.asStateFlow()
-    private var quotaJob: Job? = null
+    val quotas: StateFlow<QuotaUiState> = quotaStore.quotas
+    val quotaAutoRefresh: StateFlow<QuotaAutoRefreshUiState> = quotaStore.autoRefresh
+    private var pageJob: Job? = null
 
+    /** Page mount, not app focus. Returning from the background alone does not refetch. */
     fun start() {
+        if (pageJob?.isActive == true) return
         if (loadJob == null) load(mutableRange.value)
-        if (quotaJob == null) fetchQuotas(refresh = false)
-    }
-
-    fun refreshQuotas() = fetchQuotas(refresh = true)
-
-    private fun fetchQuotas(refresh: Boolean) {
-        if (quotaJob?.isActive == true) return
-        val previous = mutableQuotas.value.snapshot
-        mutableQuotas.value = QuotaUiState(snapshot = previous)
-        quotaJob = scope.launch {
-            mutableQuotas.value = try {
-                QuotaUiState(snapshot = loadQuotas(refresh), loading = false)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val status = (e as? ApiError)?.status
-                QuotaUiState(
-                    snapshot = previous.takeUnless { status == 401 || status == 403 || status == 404 },
-                    loading = false,
-                    failure = e,
-                )
+        pageJob = scope.launch {
+            var entered = false
+            var reconnectPending = false
+            combine(foreground, networkAvailable, ::Pair).collect { (inForeground, online) ->
+                if (!online) reconnectPending = true
+                if (inForeground && online && (!entered || reconnectPending)) {
+                    entered = true
+                    reconnectPending = false
+                    quotaStore.revalidate(this)
+                }
             }
         }
     }
+
+    fun stop() {
+        pageJob?.cancel()
+        pageJob = null
+    }
+
+    fun refreshQuotas() = quotaStore.refreshQuotas()
+
+    fun retryQuotaAutoRefresh() {
+        val observer = pageJob?.takeIf { it.isActive } ?: return
+        quotaStore.retryAutoRefresh(CoroutineScope(scope.coroutineContext + observer))
+    }
+
+    fun setQuotaAutoRefresh(enabled: Boolean) = quotaStore.setAutoRefresh(enabled)
 
     fun setRange(range: UsageRange) {
         if (mutableRange.value == range) return

@@ -8,6 +8,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -28,6 +29,8 @@ private class FakeDictationApi : DictationApi {
 
     var transcribeResult: TranscriptionResponse = TranscriptionResponse(text = "hello world")
     var transcribeFailure: Exception? = null
+    /** While set, `transcribe` waits on it — a take parked in Transcribing. */
+    var transcribeGate: CompletableDeferred<Unit>? = null
     val transcribeCalls = mutableListOf<TranscribeCall>()
 
     class TranscribeCall(
@@ -52,6 +55,7 @@ private class FakeDictationApi : DictationApi {
         language: String?,
     ): TranscriptionResponse {
         transcribeCalls += TranscribeCall(audio, filename, mimeType, provider, language)
+        transcribeGate?.await()
         transcribeFailure?.let { throw it }
         return transcribeResult
     }
@@ -62,6 +66,7 @@ private class FakeRecorder : DictationRecorder {
     override val mimeType = "audio/mp4"
 
     var startFailure: Exception? = null
+    var stopFailure: Exception? = null
     var stopResult: ByteArray? = byteArrayOf(1, 2, 3)
     var startCalls = 0
     var stopCalls = 0
@@ -74,6 +79,7 @@ private class FakeRecorder : DictationRecorder {
 
     override fun stop(): ByteArray? {
         stopCalls += 1
+        stopFailure?.let { throw it }
         return stopResult
     }
 
@@ -82,7 +88,50 @@ private class FakeRecorder : DictationRecorder {
     }
 }
 
-private class Harness(testScope: kotlinx.coroutines.test.TestScope) {
+private class FakeRealtimeEngine(override val supportedProviders: Set<String> = setOf("deepgram")) : RealtimeDictationEngine {
+    val starts = mutableListOf<String>()
+    val sessions = mutableListOf<FakeRealtimeSession>()
+    var startFailure: Exception? = null
+
+    override suspend fun start(
+        provider: String,
+        language: String?,
+        callbacks: RealtimeTranscriptionCallbacks,
+    ): RealtimeTranscriptionSession {
+        starts += provider
+        startFailure?.let { throw it }
+        val session = FakeRealtimeSession(callbacks)
+        sessions += session
+        callbacks.onConnected() // the real engine fires this from within start
+        return session
+    }
+}
+
+private class FakeRealtimeSession(private val callbacks: RealtimeTranscriptionCallbacks) : RealtimeTranscriptionSession {
+    var stopCalls = 0
+    var cancelCalls = 0
+    var pendingFinal: String? = null
+    var stopFailure: Exception? = null
+
+    override suspend fun stop() {
+        stopCalls += 1
+        stopFailure?.let { throw it }
+        pendingFinal?.let { callbacks.onFinal(it) }
+    }
+
+    override fun cancel() {
+        cancelCalls += 1
+    }
+
+    fun partial(text: String) = callbacks.onPartial(text)
+
+    fun fail(error: Throwable) = callbacks.onError(error)
+}
+
+private class Harness(
+    testScope: kotlinx.coroutines.test.TestScope,
+    engine: RealtimeDictationEngine? = null,
+) {
     val api = FakeDictationApi()
     val recorder = FakeRecorder()
     val events = mutableListOf<DictationEvent>()
@@ -91,6 +140,9 @@ private class Harness(testScope: kotlinx.coroutines.test.TestScope) {
     var preferredProvider: String? = null
     var language: String? = null
 
+    /** Settings-backed transcription mode (`hapi-transcription-mode` twin). */
+    var preferredMode: String? = null
+
     val controller = DictationController(
         api = api,
         recorder = recorder,
@@ -98,6 +150,8 @@ private class Harness(testScope: kotlinx.coroutines.test.TestScope) {
         now = { 42_000L },
         preferredProviderId = { preferredProvider },
         languageCode = { language },
+        preferredMode = { preferredMode },
+        realtimeEngine = engine,
     )
 
     init {
@@ -113,6 +167,15 @@ private class Harness(testScope: kotlinx.coroutines.test.TestScope) {
         controller.toggle()
         controller.state.first { it is DictationState.Idle }
         return api.transcribeCalls.last()
+    }
+
+    /** Records one take ended by a stop-and-send carrying [initialText], and waits it out. */
+    suspend fun recordAndSend(initialText: String) {
+        controller.toggle()
+        controller.state.first { it is DictationState.Recording }
+        controller.stopAndSend(initialText)
+        controller.state.first { it is DictationState.Idle }
+        yield() // the events collector receives the emission
     }
 }
 
@@ -136,7 +199,7 @@ class DictationControllerTest {
         harness.controller.state.first { it is DictationState.Recording }
         harness.controller.refreshAvailability()
         assertTrue(harness.controller.isAvailable.value)
-        assertEquals(1, harness.api.providersCalls)
+        assertEquals(2, harness.api.providersCalls)
         harness.controller.cancel()
     }
 
@@ -386,6 +449,230 @@ class DictationControllerTest {
     }
 }
 
+/**
+ * Web `stopAndSend` (`useDictation.ts` → `sendOnFinishRef`): the take ends
+ * with the composer's text owed to its transcript, and the message — not a
+ * transcript for the composer — comes back; a failed take hands the text back.
+ */
+class DictationStopAndSendTest {
+
+    @Test
+    fun `stopAndSend joins the draft and the transcript as one message`() = runTest {
+        val harness = Harness(this)
+
+        harness.recordAndSend(initialText = "Fix the flaky test")
+
+        assertEquals(1, harness.recorder.stopCalls)
+        assertEquals(listOf<DictationEvent>(DictationEvent.SendTranscript("Fix the flaky test hello world")), harness.events)
+        assertIs<DictationState.Idle>(harness.controller.state.value)
+    }
+
+    @Test
+    fun `an empty draft sends the transcript alone`() = runTest {
+        val harness = Harness(this)
+
+        harness.recordAndSend(initialText = "")
+
+        assertEquals(listOf<DictationEvent>(DictationEvent.SendTranscript("hello world")), harness.events)
+    }
+
+    @Test
+    fun `a blank message under stopAndSend sends nothing`() = runTest {
+        val harness = Harness(this)
+        harness.api.transcribeResult = TranscriptionResponse(text = "   ")
+
+        harness.recordAndSend(initialText = "")
+
+        assertTrue(harness.events.isEmpty())
+        assertIs<DictationState.Idle>(harness.controller.state.value)
+    }
+
+    @Test
+    fun `a take that follows a stopAndSend appends to the composer again`() = runTest {
+        val harness = Harness(this)
+
+        harness.recordAndSend(initialText = "draft")
+        harness.recordAndStop()
+
+        assertEquals(
+            listOf<DictationEvent>(
+                DictationEvent.SendTranscript("draft hello world"),
+                DictationEvent.Transcribed("hello world"),
+            ),
+            harness.events,
+        )
+    }
+
+    @Test
+    fun `recorder failure under stopAndSend hands the draft back`() = runTest {
+        val harness = Harness(this)
+        harness.recorder.stopFailure = RuntimeException("stop broke")
+
+        harness.recordAndSend(initialText = "draft")
+
+        assertEquals(
+            listOf<DictationEvent>(DictationEvent.Error(DictationErrorKind.RecordingFailed, "stop broke", unsentText = "draft")),
+            harness.events,
+        )
+        assertTrue(harness.api.transcribeCalls.isEmpty())
+    }
+
+    @Test
+    fun `an empty take under stopAndSend hands the draft back`() = runTest {
+        val harness = Harness(this)
+        harness.recorder.stopResult = null
+
+        harness.recordAndSend(initialText = "draft")
+
+        assertEquals(
+            listOf<DictationEvent>(DictationEvent.Error(DictationErrorKind.NoAudio, unsentText = "draft")),
+            harness.events,
+        )
+    }
+
+    @Test
+    fun `transcription failure under stopAndSend hands the draft back`() = runTest {
+        val harness = Harness(this)
+        harness.api.transcribeFailure = RuntimeException("upload exploded")
+
+        harness.recordAndSend(initialText = "draft")
+
+        assertEquals(
+            listOf<DictationEvent>(DictationEvent.Error(DictationErrorKind.TranscriptionFailed, "upload exploded", unsentText = "draft")),
+            harness.events,
+        )
+    }
+
+    @Test
+    fun `stopAndSend is ignored while idle`() = runTest {
+        val harness = Harness(this)
+
+        harness.controller.stopAndSend("draft")
+
+        assertIs<DictationState.Idle>(harness.controller.state.value)
+        assertEquals(0, harness.recorder.startCalls)
+        assertEquals(0, harness.recorder.stopCalls)
+        assertTrue(harness.events.isEmpty())
+    }
+
+    @Test
+    fun `stopAndSend waits while a take is already transcribing`() = runTest {
+        val harness = Harness(this)
+        harness.api.transcribeGate = CompletableDeferred()
+
+        harness.controller.toggle()
+        harness.controller.state.first { it is DictationState.Recording }
+        harness.controller.toggle()
+        harness.controller.state.first { it is DictationState.Transcribing }
+
+        // Web `stop`: `if (transcribingRef.current) return` — the take in flight owes no send.
+        harness.controller.stopAndSend("late")
+        assertIs<DictationState.Transcribing>(harness.controller.state.value)
+
+        harness.api.transcribeGate!!.complete(Unit)
+        harness.controller.state.first { it is DictationState.Idle }
+        yield()
+
+        assertEquals(listOf<DictationEvent>(DictationEvent.Transcribed("hello world")), harness.events)
+    }
+
+    @Test
+    fun `a realtime stopAndSend joins the draft with the final transcript`() = runTest {
+        val engine = FakeRealtimeEngine()
+        val harness = Harness(this, engine)
+        harness.api.providersResult = TranscriptionProvidersResponse(
+            providers = listOf(
+                TranscriptionProviderInfo(id = "deepgram", label = "Deepgram", modes = listOf("realtime")),
+            ),
+        )
+
+        harness.controller.toggle()
+        harness.controller.state.first { it is DictationState.Recording }
+        engine.sessions.single().pendingFinal = "hello there"
+        harness.controller.stopAndSend(initialText = "draft")
+        harness.controller.state.first { it is DictationState.Idle }
+        yield()
+
+        assertEquals(1, engine.sessions.single().stopCalls)
+        assertTrue(harness.api.transcribeCalls.isEmpty())
+        assertEquals(listOf<DictationEvent>(DictationEvent.SendTranscript("draft hello there")), harness.events)
+    }
+
+    @Test
+    fun `a realtime stopAndSend failure hands the draft back`() = runTest {
+        val engine = FakeRealtimeEngine()
+        val harness = Harness(this, engine)
+        harness.api.providersResult = TranscriptionProvidersResponse(
+            providers = listOf(
+                TranscriptionProviderInfo(id = "deepgram", label = "Deepgram", modes = listOf("realtime")),
+            ),
+        )
+
+        harness.controller.toggle()
+        harness.controller.state.first { it is DictationState.Recording }
+        engine.sessions.single().stopFailure = RuntimeException("flush broke")
+        harness.controller.stopAndSend(initialText = "draft")
+        harness.controller.state.first { it is DictationState.Idle }
+        yield()
+
+        assertEquals(
+            listOf<DictationEvent>(DictationEvent.Error(DictationErrorKind.TranscriptionFailed, "flush broke", unsentText = "draft")),
+            harness.events,
+        )
+    }
+
+    @Test
+    fun `cancel during a realtime stopAndSend drops the send with the take`() = runTest {
+        val engine = FakeRealtimeEngine()
+        val harness = Harness(this, engine)
+        harness.api.providersResult = TranscriptionProvidersResponse(
+            providers = listOf(
+                TranscriptionProviderInfo(id = "deepgram", label = "Deepgram", modes = listOf("realtime")),
+            ),
+        )
+
+        harness.controller.toggle()
+        harness.controller.state.first { it is DictationState.Recording }
+        harness.controller.stopAndSend(initialText = "draft")
+        assertIs<DictationState.Transcribing>(harness.controller.state.value)
+        harness.controller.cancel()
+
+        assertIs<DictationState.Idle>(harness.controller.state.value)
+        assertEquals(1, engine.sessions.single().cancelCalls)
+        yield()
+        assertTrue(harness.events.isEmpty())
+    }
+
+    // ------------------------------------------------- the screen's side --
+
+    @Test
+    fun `a failed stop-and-send puts its text back only into a composer that stayed empty`() {
+        assertEquals("draft words", restoreUnsentDictationText(currentText = "", unsentText = "draft words"))
+        assertEquals("draft words", restoreUnsentDictationText(currentText = "  \n", unsentText = "draft words"))
+        // What the user typed since is theirs (web `if (!config.getCurrentText().trim())`).
+        assertNull(restoreUnsentDictationText(currentText = "typed since", unsentText = "draft words"))
+        // Nothing to put back.
+        assertNull(restoreUnsentDictationText(currentText = "", unsentText = ""))
+        assertNull(restoreUnsentDictationText(currentText = "", unsentText = "   "))
+        assertNull(restoreUnsentDictationText(currentText = "", unsentText = null))
+    }
+
+    @Test
+    fun `an ordinary take carries no unsent text`() = runTest {
+        val harness = Harness(this)
+        harness.api.transcribeFailure = RuntimeException("upload exploded")
+
+        harness.controller.toggle()
+        harness.controller.state.first { it is DictationState.Recording }
+        harness.controller.toggle()
+        harness.controller.state.first { it is DictationState.Idle }
+
+        val error = harness.events.single() as DictationEvent.Error
+        assertNull(error.unsentText)
+        assertEquals(DictationErrorKind.TranscriptionFailed, error.kind)
+    }
+}
+
 class ResolveStandardProviderTest {
 
     private val catalog = listOf(
@@ -416,6 +703,208 @@ class ResolveStandardProviderTest {
         val realtimeOnly = catalog.filter { !it.modes.contains("standard") }
         assertNull(resolveStandardProvider("openai", realtimeOnly))
         assertNull(resolveStandardProvider(null, emptyList()))
+    }
+
+    // ------------------------------------------------ realtime (slice C-③) --
+
+    @Test
+    fun `stored realtime mode and provider stream partials into the final transcript`() = runTest {
+        val engine = FakeRealtimeEngine()
+        val harness = Harness(this, engine)
+        harness.api.providersResult = TranscriptionProvidersResponse(
+            providers = listOf(
+                TranscriptionProviderInfo(id = "groq", label = "Groq", modes = listOf("standard")),
+                TranscriptionProviderInfo(id = "deepgram", label = "Deepgram", modes = listOf("realtime", "standard")),
+            ),
+        )
+        // The stored preference (web `hapi-transcription-mode` + provider id)
+        // asks for deepgram in realtime mode.
+        harness.preferredProvider = "deepgram"
+        harness.preferredMode = "realtime"
+        harness.language = "de-DE"
+
+        harness.controller.toggle()
+        val recording = harness.controller.state.first { it is DictationState.Recording } as DictationState.Recording
+        assertEquals(listOf("deepgram"), engine.starts)
+        assertEquals(0, harness.recorder.startCalls)
+        assertEquals("", recording.partial)
+
+        engine.sessions.single().partial("hel")
+        assertEquals("hel", (harness.controller.state.value as DictationState.Recording).partial)
+        engine.sessions.single().partial("hello")
+
+        engine.sessions.single().pendingFinal = "hello there"
+        harness.controller.toggle()
+        harness.controller.state.first { it is DictationState.Idle }
+
+        assertEquals(1, engine.sessions.single().stopCalls)
+        assertEquals(0, harness.api.transcribeCalls.size)
+        assertEquals(listOf<DictationEvent>(DictationEvent.Transcribed("hello there")), harness.events)
+    }
+
+    @Test
+    fun `a realtime-first provider streams without a stored mode`() = runTest {
+        val engine = FakeRealtimeEngine()
+        val harness = Harness(this, engine)
+        harness.api.providersResult = TranscriptionProvidersResponse(
+            providers = listOf(
+                TranscriptionProviderInfo(id = "deepgram", label = "Deepgram", modes = listOf("realtime")),
+            ),
+        )
+        // Web resolveMode default = the provider's own first mode.
+        harness.controller.toggle()
+        harness.controller.state.first { it is DictationState.Recording }
+
+        assertEquals(listOf("deepgram"), engine.starts)
+        assertEquals(0, harness.recorder.startCalls)
+        harness.controller.cancel()
+    }
+
+    @Test
+    fun `stored standard mode keeps the upload path even with a realtime engine`() = runTest {
+        val engine = FakeRealtimeEngine()
+        val harness = Harness(this, engine)
+        harness.api.providersResult = TranscriptionProvidersResponse(
+            providers = listOf(
+                TranscriptionProviderInfo(id = "deepgram", label = "Deepgram", modes = listOf("realtime", "standard")),
+            ),
+        )
+        harness.preferredMode = "standard"
+
+        val call = harness.recordAndStop()
+
+        assertTrue(engine.starts.isEmpty())
+        assertEquals("deepgram", call.provider)
+    }
+
+    @Test
+    fun `stored mode invalid for the provider falls back to the provider own order`() = runTest {
+        val engine = FakeRealtimeEngine()
+        val harness = Harness(this, engine)
+        harness.api.providersResult = TranscriptionProvidersResponse(
+            providers = listOf(
+                TranscriptionProviderInfo(id = "deepgram", label = "Deepgram", modes = listOf("realtime", "standard")),
+                TranscriptionProviderInfo(id = "groq", label = "Groq", modes = listOf("standard")),
+            ),
+        )
+        // Stored mode "realtime" names a mode the chosen provider (groq)
+        // lacks → the provider's own first mode ("standard") wins, like the
+        // web's resolveMode.
+        harness.preferredProvider = "groq"
+        harness.preferredMode = "realtime"
+
+        val call = harness.recordAndStop()
+
+        assertTrue(engine.starts.isEmpty())
+        assertEquals("groq", call.provider)
+    }
+
+    @Test
+    fun `unsupported realtime provider falls back to standard upload`() = runTest {
+        val engine = FakeRealtimeEngine() // supports deepgram only
+        val harness = Harness(this, engine)
+        harness.api.providersResult = TranscriptionProvidersResponse(
+            providers = listOf(
+                TranscriptionProviderInfo(id = "openai", label = "OpenAI", modes = listOf("standard", "realtime")),
+                TranscriptionProviderInfo(id = "groq", label = "Groq", modes = listOf("standard")),
+            ),
+        )
+
+        harness.controller.toggle()
+        harness.controller.state.first { it is DictationState.Recording }
+        harness.controller.toggle()
+        harness.controller.state.first { it is DictationState.Idle }
+
+        assertTrue(engine.starts.isEmpty())
+        // openai carries realtime mode but the engine only supports deepgram,
+        // so discovery falls through to the first standard-capable provider.
+        assertEquals("openai", harness.api.transcribeCalls.single().provider)
+    }
+
+    @Test
+    fun `realtime connect failure surfaces as a start error`() = runTest {
+        val engine = FakeRealtimeEngine()
+        engine.startFailure = RuntimeException("no route to hub")
+        val harness = Harness(this, engine)
+        harness.api.providersResult = TranscriptionProvidersResponse(
+            providers = listOf(
+                TranscriptionProviderInfo(id = "deepgram", label = "Deepgram", modes = listOf("realtime")),
+            ),
+        )
+
+        harness.controller.toggle()
+        harness.controller.state.first { it is DictationState.Idle }
+
+        assertEquals(
+            listOf<DictationEvent>(DictationEvent.Error(DictationErrorKind.StartFailed, "no route to hub")),
+            harness.events,
+        )
+        assertEquals(0, harness.recorder.startCalls)
+    }
+
+    @Test
+    fun `realtime engine error mid take emits a transcription error`() = runTest {
+        val engine = FakeRealtimeEngine()
+        val harness = Harness(this, engine)
+        harness.api.providersResult = TranscriptionProvidersResponse(
+            providers = listOf(
+                TranscriptionProviderInfo(id = "deepgram", label = "Deepgram", modes = listOf("realtime")),
+            ),
+        )
+
+        harness.controller.toggle()
+        harness.controller.state.first { it is DictationState.Recording }
+        engine.sessions.single().fail(RuntimeException("socket died"))
+        yield() // let the events collector receive the synchronous emission
+
+        assertIs<DictationState.Idle>(harness.controller.state.value)
+        assertEquals(
+            listOf<DictationEvent>(DictationEvent.Error(DictationErrorKind.TranscriptionFailed, "socket died")),
+            harness.events,
+        )
+    }
+
+    @Test
+    fun `realtime stop failure emits a transcription error and returns to idle`() = runTest {
+        val engine = FakeRealtimeEngine()
+        val harness = Harness(this, engine)
+        harness.api.providersResult = TranscriptionProvidersResponse(
+            providers = listOf(
+                TranscriptionProviderInfo(id = "deepgram", label = "Deepgram", modes = listOf("realtime")),
+            ),
+        )
+
+        harness.controller.toggle()
+        harness.controller.state.first { it is DictationState.Recording }
+        engine.sessions.single().stopFailure = RuntimeException("flush broke")
+        harness.controller.toggle()
+        harness.controller.state.first { it is DictationState.Idle }
+
+        assertEquals(
+            listOf<DictationEvent>(DictationEvent.Error(DictationErrorKind.TranscriptionFailed, "flush broke")),
+            harness.events,
+        )
+    }
+
+    @Test
+    fun `cancel on a realtime take abandons the session without a transcript`() = runTest {
+        val engine = FakeRealtimeEngine()
+        val harness = Harness(this, engine)
+        harness.api.providersResult = TranscriptionProvidersResponse(
+            providers = listOf(
+                TranscriptionProviderInfo(id = "deepgram", label = "Deepgram", modes = listOf("realtime")),
+            ),
+        )
+
+        harness.controller.toggle()
+        harness.controller.state.first { it is DictationState.Recording }
+        harness.controller.cancel()
+
+        assertIs<DictationState.Idle>(harness.controller.state.value)
+        assertEquals(1, engine.sessions.single().cancelCalls)
+        assertEquals(0, engine.sessions.single().stopCalls)
+        assertEquals(0, harness.recorder.cancelCalls)
+        assertTrue(harness.events.isEmpty())
     }
 }
 

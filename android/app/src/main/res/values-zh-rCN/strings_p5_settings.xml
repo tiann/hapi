@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P5 settings parity batch (General notifications, the chat tool-card
+  preview and custom surface color, the Voice credentials panel): the web's
+  own sentences (web/src/lib/locales/<locale>.ts) under the web's key in the
+  comment, and the app's own where Android differs (the web's lines name
+  browsers and Home Screen apps). A file of its own so the four tables stay
+  in step here without touching strings.xml (RussianLocaleResourcesTest
+  compares that one).
+-->
+<resources>
+    <!-- settings.notifications.title -->
+    <string name="settings_section_notifications">通知</string>
+    <!-- settings.notifications.push -->
+    <string name="settings_notifications_push">在此设备上接收推送通知</string>
+    <!-- settings.notifications.description（省去 Web 的主屏幕一句：Android 无需安装 PWA） -->
+    <string name="settings_notifications_description">Agent 需要输入或完成一轮任务时通知我。</string>
+    <!-- app：Web 的 unsupported 讲的是浏览器与 HTTPS；这里指构建的推送配置 -->
+    <string name="settings_notifications_unsupported">此版本无法使用推送通知（未配置推送服务）。</string>
+    <!-- settings.notifications.denied，仅设备（这里没有浏览器） -->
+    <string name="settings_notifications_denied">通知已被阻止，请在设备设置中允许通知。</string>
+    <!-- settings.notifications.failed -->
+    <string name="settings_notifications_failed">无法更新通知设置，请检查网络连接后重试。</string>
+    <!-- app -->
+    <string name="settings_notifications_open_settings">打开系统通知设置</string>
+    <!-- app -->
+    <string name="settings_notifications_manual_path">请手动打开 Android 设置 → 应用 → HAPI → 通知。</string>
+    <!-- app：NotificationChannels 五个通道的入口 -->
+    <string name="settings_notifications_channels">通知通道</string>
+    <!-- app -->
+    <string name="settings_notifications_channels_blocked">已阻止 %1$d 个</string>
+    <!-- app -->
+    <string name="settings_notifications_channel_blocked">已阻止</string>
+    <!-- settings.chat.toolCardDisplay.preview -->
+    <string name="settings_chat_tool_card_display_preview">示例</string>
+    <!-- settings.chat.toolCardDisplay.preview.grouped -->
+    <string name="settings_chat_tool_card_display_preview_grouped">将连续工具调用合并为一张卡片</string>
+    <!-- settings.chat.toolCardDisplay.preview.compact -->
+    <string name="settings_chat_tool_card_display_preview_compact">各工具调用分开显示，终端卡片仅显示命令</string>
+    <!-- settings.chat.toolCardDisplay.preview.detailed -->
+    <string name="settings_chat_tool_card_display_preview_detailed">各工具调用分开显示，终端卡片同时显示输出预览</string>
+    <!-- settings.chat.surfaceColor.custom -->
+    <string name="settings_chat_surface_custom">自定义颜色</string>
+    <!-- settings.voice.credentials.hint，Web 说 browser，这里是应用 -->
+    <string name="settings_voice_credentials_hint">可选择 OpenAI、ElevenLabs 或 Groq。密钥保存在 Hub 上，应用不会长期保存提供商密钥。</string>
+    <!-- settings.voice.credentials.assistantHint -->
+    <string name="settings_voice_credentials_assistant_hint">添加 ElevenLabs、Gemini Live 或 Qwen Realtime 密钥。密钥保存在 Hub 上。</string>
+    <!-- settings.voice.credentials.provider -->
+    <string name="settings_voice_credentials_provider">提供商</string>
+    <!-- settings.voice.credentials.openaiCompatible -->
+    <string name="settings_voice_credentials_openai_compatible">OpenAI 兼容 / 本地</string>
+    <!-- settings.voice.credentials.geminiLive -->
+    <string name="settings_voice_credentials_gemini_live">Gemini Live</string>
+    <!-- settings.voice.credentials.qwenRealtime -->
+    <string name="settings_voice_credentials_qwen_realtime">Qwen Realtime</string>
+    <!-- credential placeholder -->
+    <string name="settings_voice_credentials_credential_placeholder">粘贴 API 密钥</string>
+    <!-- credential replacement -->
+    <string name="settings_voice_credentials_credential_replace">粘贴新密钥以替换</string>
+    <!-- settings.voice.credentials.save -->
+    <string name="settings_voice_credentials_save">保存到 Hub</string>
+    <!-- settings.voice.credentials.saved -->
+    <string name="settings_voice_credentials_saved">已保存。提供商列表已更新。</string>
+    <!-- settings.voice.credentials.cleared -->
+    <string name="settings_voice_credentials_cleared">已从 Hub 设置中清除。</string>
+    <!-- settings.voice.credentials.saveFailed -->
+    <string name="settings_voice_credentials_save_failed">无法保存凭据。</string>
+    <!-- settings.voice.credentials.configuredAs -->
+    <string name="settings_voice_credentials_configured_as">已通过 %1$s 配置：%2$s</string>
+    <!-- settings.voice.credentials.source.env -->
+    <string name="settings_voice_credentials_source_env">环境变量</string>
+    <!-- settings.voice.credentials.source.settings -->
+    <string name="settings_voice_credentials_source_settings">设置</string>
+    <!-- settings.voice.credentials.envLocked -->
+    <string name="settings_voice_credentials_env_locked">该密钥来自 Hub 环境变量，无法在此修改。</string>
+    <!-- settings.voice.credentials.maxDuration.hint -->
+    <string name="settings_voice_credentials_max_duration_hint">限制单次 ElevenLabs 语音对话的最长时长。若不设置，ElevenLabs 会对新建的智能体应用 600 秒的默认值；Hub 默认值为 1800 秒。范围：%1$s-%2$s。</string>
+    <!-- settings.voice.credentials.maxDuration.invalid -->
+    <string name="settings_voice_credentials_max_duration_invalid">请输入 %1$s 到 %2$s 之间的整数秒数。</string>
+    <!-- settings.voice.credentials.maxDuration.save -->
+    <string name="settings_voice_credentials_max_duration_save">保存时长</string>
+    <!-- settings.voice.credentials.maxDuration.reset -->
+    <string name="settings_voice_credentials_max_duration_reset">恢复默认值</string>
+    <!-- settings.voice.credentials.maxDuration.saved -->
+    <string name="settings_voice_credentials_max_duration_saved">已保存，适用于新建及现有的 Hub 托管智能体。</string>
+</resources>

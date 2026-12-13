@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P6l 首次提示：web `useFue` 的四处新功能（@ 提及、暂存清单、终端发送、标题锁定）。 -->
+<resources>
+    <string name="composer_rich_mentions_fue_title">新功能：@ 提及其他会话</string>
+    <string name="composer_rich_mentions_fue_body">输入 @ 可提及另一个会话，会变成芯片（点按可查看与侧边栏一致的详情）。发送后消息会包含该会话的完整 ID，供智能体使用 inspect_peer 或 ping_peer。</string>
+
+    <string name="composer_scratchlist_fue_title">新功能：暂存清单</string>
+    <string name="composer_scratchlist_fue_body">在此暂存笔记和草稿，不会被发送。暂存模式下发送按钮会显示琥珀色。再次点击图标可退出。</string>
+
+    <string name="composer_terminal_fue_title">把终端发给 Agent</string>
+    <string name="composer_terminal_fue_body">打开会话终端后点「发送给 Agent」，即可把完整滚动缓冲放进输入框；若先选中文字，按钮会变成「选区发送给 Agent」。可先补一句说明再发送。</string>
+
+    <string name="sessions_rename_title_lock_fue_title">新功能：锁定此标题</string>
+    <string name="sessions_rename_title_lock_fue_body">锁定标题后，智能体活动将无法自动重命名它。再次点击挂锁图标即可解锁。</string>
+</resources>

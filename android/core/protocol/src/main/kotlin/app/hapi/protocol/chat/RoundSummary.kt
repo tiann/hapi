@@ -19,6 +19,19 @@ data class RoundModelUsage(
 )
 
 /**
+ * `agy` (Antigravity) reports its own counters, cache reads apart from the
+ * input (web `AgyUsage`): every counter is optional and a provider may send
+ * only some of them.
+ */
+data class AgyUsage(
+    val inputTokens: Double? = null,
+    val outputTokens: Double? = null,
+    val thinkingTokens: Double? = null,
+    val totalTokens: Double? = null,
+    val cacheReadTokens: Double? = null,
+)
+
+/**
  * Usage/cost/latency summary of one agent round, attached to the first
  * block of the trailing summary-target group.
  *
@@ -26,7 +39,7 @@ data class RoundModelUsage(
  * order when rendered).
  */
 data class RoundSummary(
-    /** Currently only `"codex"` — summaries synthesized from native turns. */
+    /** `"codex"` / `"agy"` — summaries synthesized from native turns. */
     val provider: String? = null,
     val turnId: String? = null,
     val usage: UsageData? = null,
@@ -34,6 +47,15 @@ data class RoundSummary(
     val totalCostUsd: Double? = null,
     val numTurns: Double? = null,
     val durationMs: Double? = null,
+    /**
+     * Wall clock of the generation phase, with [generationOutputTokens] the
+     * pair a footer reads tokens per second from (web `generationMs`). Both
+     * must be present and positive for the rate to be said.
+     */
+    val generationMs: Double? = null,
+    val generationOutputTokens: Double? = null,
+    /** `agy`'s own counters, rendered in place of [usage] (web `agyUsage`). */
+    val agyUsage: AgyUsage? = null,
 )
 
 /** Finite number >= 0, else null. */
@@ -67,6 +89,31 @@ private fun normalizeResultUsage(value: JsonElement?): UsageData? {
 }
 
 /**
+ * `agy`'s own counters (web `normalizeAgyRoundSummary`): only the numbers
+ * it actually sent survive; a provider that sent none returns null.
+ */
+private fun normalizeAgyUsage(value: JsonElement?): AgyUsage? {
+    val obj = asObject(value) ?: return null
+    fun counter(vararg keys: String): Double? {
+        for (key in keys) {
+            nonNegativeSafeInteger(obj[key])?.let { return it }
+        }
+        return null
+    }
+    val usage = AgyUsage(
+        inputTokens = counter("input_tokens", "inputTokens"),
+        outputTokens = counter("output_tokens", "outputTokens"),
+        thinkingTokens = counter("thinking_tokens", "thinkingTokens"),
+        totalTokens = counter("total_tokens", "totalTokens"),
+        cacheReadTokens = counter("cache_read_tokens", "cacheReadTokens"),
+    )
+    return usage.takeIf {
+        it.inputTokens != null || it.outputTokens != null || it.thinkingTokens != null ||
+            it.totalTokens != null || it.cacheReadTokens != null
+    }
+}
+
+/**
  * Decode a wire `resultSummary` object. Invalid or absent counters become
  * null; a summary with no usable signal at all returns null so the caller
  * falls back to the plain turn-duration event.
@@ -96,22 +143,38 @@ internal fun normalizeRoundSummary(value: JsonElement?): RoundSummary? {
     }
 
     val usage = normalizeResultUsage(obj["usage"])
-    // The three scalars accept both the wire casing (snake) and the casing
+    val agyUsage = normalizeAgyUsage(obj["agy_usage"].orNull() ?: obj["agyUsage"])
+    // The scalars accept both the wire casing (snake) and the casing
     // used inside synthesized turn-summary event payloads (camel), so a
     // summary survives its round trip through the event stream.
     val totalCostUsd = nonNegativeNumber(obj["total_cost_usd"].orNull() ?: obj["totalCostUsd"])
     val numTurns = nonNegativeSafeInteger(obj["num_turns"].orNull() ?: obj["numTurns"])
     val durationMs = nonNegativeNumber(obj["duration_ms"].orNull() ?: obj["durationMs"])
-    if (usage == null && modelUsage.isEmpty() && totalCostUsd == null && numTurns == null && durationMs == null) {
+    // Web `normalizeAgent.ts`: the generation pair rides only when both halves
+    // are positive — a rate needs a numerator and a window.
+    val generationMs = nonNegativeSafeInteger(obj["generation_ms"].orNull() ?: obj["generationMs"])
+    val generationOutputTokens =
+        nonNegativeSafeInteger(obj["generation_output_tokens"].orNull() ?: obj["generationOutputTokens"])
+    val generation = generationMs != null && generationMs > 0 &&
+        generationOutputTokens != null && generationOutputTokens > 0
+    if (usage == null && agyUsage == null && modelUsage.isEmpty() && totalCostUsd == null && numTurns == null &&
+        durationMs == null && !generation
+    ) {
         return null
     }
 
     return RoundSummary(
+        // Which agent synthesized the round (`codex` / `agy`): the label
+        // builder reads its own counters off an `agy` summary.
+        provider = asString(obj["provider"]),
         usage = usage,
         modelUsage = modelUsage,
         totalCostUsd = if (totalCostUsd != null && totalCostUsd > 0) totalCostUsd else null,
         numTurns = if (numTurns != null && numTurns > 0) numTurns else null,
         durationMs = durationMs,
+        generationMs = if (generation) generationMs else null,
+        generationOutputTokens = if (generation) generationOutputTokens else null,
+        agyUsage = agyUsage,
     )
 }
 
@@ -155,6 +218,22 @@ internal fun roundSummaryToJson(summary: RoundSummary): JsonObject = buildJsonOb
     summary.totalCostUsd?.let { put("totalCostUsd", jsNumber(it)) }
     summary.numTurns?.let { put("numTurns", jsNumber(it)) }
     summary.durationMs?.let { put("durationMs", jsNumber(it)) }
+    // The generation pair rides in the camel casing its turn-duration event
+    // carries (web `reducerTimeline.ts` spreads it as `generationMs`).
+    summary.generationMs?.let { put("generationMs", jsNumber(it)) }
+    summary.generationOutputTokens?.let { put("generationOutputTokens", jsNumber(it)) }
+    summary.agyUsage?.let { agy ->
+        put(
+            "agyUsage",
+            buildJsonObject {
+                agy.inputTokens?.let { put("input_tokens", jsNumber(it)) }
+                agy.outputTokens?.let { put("output_tokens", jsNumber(it)) }
+                agy.thinkingTokens?.let { put("thinking_tokens", jsNumber(it)) }
+                agy.cacheReadTokens?.let { put("cache_read_tokens", jsNumber(it)) }
+                agy.totalTokens?.let { put("total_tokens", jsNumber(it)) }
+            }
+        )
+    }
 }
 
 /**

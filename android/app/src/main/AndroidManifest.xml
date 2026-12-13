@@ -26,6 +26,12 @@
         android:name="android.hardware.camera.any"
         android:required="false" />
 
+    <!-- Click-to-update (Settings → About → App updates): the APK downloaded
+         from the fork's public release feed is handed to the system installer.
+         Without this declaration `canRequestPackageInstalls()` is always false
+         and the install step could never open. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- Voice dictation (B-M3ce): press-to-talk transcription in the chat
          composer. Requested at first mic use; typing works without it,
          hence required="false". -->
@@ -42,7 +48,7 @@
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
-        android:label="@string/app_name"
+        android:label="${hapiAppLabel}"
         android:localeConfig="@xml/locales_config"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
@@ -74,7 +80,24 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:host="bind"
-                    android:scheme="hapicompanion" />
+                    android:scheme="${hapiPairingScheme}" />
+            </intent-filter>
+            <!-- System share target: ACTION_SEND (text and single
+                 files) + ACTION_SEND_MULTIPLE. The web PWA share_target's
+                 accept list ends in a wildcard MIME entry, so the filters
+                 match any type and reject in the picker rather than hiding
+                 from the sheet. MainActivity is singleTask/single-instance
+                 by design: a share while the app is open reuses the live
+                 task instead of stacking a second home. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
 
@@ -88,6 +111,19 @@
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/attachment_file_paths" />
+        </provider>
+
+        <!-- Click-to-update APKs (About → App updates): cache/updates/ only, so
+             the installer can read the downloaded package and nothing else in
+             the cache is reachable through this authority. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.updates"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/update_file_paths" />
         </provider>
 
         <!-- zxing-android-embedded pins its stock CaptureActivity to

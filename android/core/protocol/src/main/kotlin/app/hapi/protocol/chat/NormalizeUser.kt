@@ -1,5 +1,6 @@
 package app.hapi.protocol.chat
 
+import app.hapi.protocol.wire.boolOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
@@ -24,6 +25,9 @@ private fun parseAttachments(raw: JsonElement?): List<ChatAttachment>? {
                 size = size,
                 path = path,
                 previewUrl = asString(record["previewUrl"]),
+                // The hub left a large inline preview out and marked it
+                // (`stripLargeInlineImagePreviews`): the bubble fetches it lazily.
+                hasPreview = record["hasPreview"].boolOrNull == true,
             )
         )
     }

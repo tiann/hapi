@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6r 设置/列表批次（中文）：工具栏编辑器补齐的四个动作（模型 / 快速模式 /
+  推理强度 / 语音麦克风）、会话里“更多模型”的勾选弹窗、批量重启重试按钮要
+  等的那个窗口，以及会话列表的“本次打开耗时”。句子取自 web 的中文词表
+  （`web/src/lib/locales/zh-CN.ts`）；`chat_catalog_read_only` 是 app 自己的话。
+-->
+<resources>
+    <string name="settings_chat_toolbar_item_model">模型</string>
+    <string name="settings_chat_toolbar_item_fast">快速模式</string>
+    <string name="settings_chat_toolbar_item_effort">推理强度</string>
+    <string name="settings_chat_toolbar_item_voice_mic">语音麦克风</string>
+
+    <string name="chat_composer_voice_mute">静音</string>
+    <string name="chat_composer_voice_unmute">取消静音</string>
+
+    <string name="chat_catalog_title">更多模型</string>
+    <string name="chat_catalog_description">勾选要出现在模型列表里的模型，然后回列表里选它。</string>
+    <string name="chat_catalog_loading">正在读取各台机器…</string>
+    <string name="chat_catalog_empty">还没有模型。</string>
+    <string name="chat_catalog_save_failed">没有保存成功</string>
+    <string name="chat_catalog_search">搜索或手打模型名…</string>
+    <string name="chat_catalog_shown_count">已勾选 %1$d / %2$d</string>
+    <string name="chat_catalog_no_match">没有匹配的模型。</string>
+    <string name="chat_catalog_read_only">只有 hub 的所有者能改这份列表。</string>
+
+    <string name="sessions_action_open_trace">本次打开耗时</string>
+
+    <string name="restart_all_retry_in">%1$d 分钟后再试</string>
+    <string name="restart_all_retry_window">hub 每个会话 30 秒内只重启一次，这一批的会话还在这个窗口里。等这段时间跑满再试——不是失败。</string>
+</resources>

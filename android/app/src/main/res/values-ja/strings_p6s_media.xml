@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    P6s — 生成メディア：タイムアウト / 503 / 504 / ネットワーク別の文言と再試行（C）。
+-->
+<resources>
+    <string name="media_error_timeout">リクエストがタイムアウトしました。</string>
+    <string name="media_error_unavailable">サーバーが一時的に利用できません（503）。</string>
+    <string name="media_error_gateway_timeout">サーバーの応答がタイムアウトしました（504）。</string>
+    <string name="media_error_network">接続を確認して、もう一度お試しください。</string>
+    <string name="media_retry">再試行</string>
+</resources>

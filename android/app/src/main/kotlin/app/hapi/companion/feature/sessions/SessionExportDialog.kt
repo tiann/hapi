@@ -1,6 +1,7 @@
 package app.hapi.companion.feature.sessions
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
@@ -18,21 +19,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import app.hapi.companion.ui.components.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -42,27 +38,27 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import app.hapi.companion.R
 import app.hapi.companion.ui.theme.HapiTheme
+import app.hapi.protocol.chat.SessionExportArtifact
 import app.hapi.protocol.chat.SessionExportFormat
 import app.hapi.protocol.chat.formatExportSize
 import java.io.File
 import java.text.NumberFormat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import app.hapi.companion.ui.components.HapiAlertDialog
+import app.hapi.companion.ui.components.HapiButtonVariant
+import app.hapi.companion.ui.components.HapiDialogConfirmButton
+import app.hapi.companion.ui.components.HapiDialogDismissButton
+import app.hapi.companion.ui.components.HapiButton
+
 
 /**
  * Export dialog — the Android twin of `SessionExportDialog.tsx`, with the
  * web's single download button split into the platform's two outlets:
  * SAVE (system file picker via SAF) and SHARE (`ACTION_SEND` of a
  * FileProvider cache file, the `FullTextAction` precedent).
- *
- * The SAVE outlet stages the artifact bytes and arms a
- * [SessionExportPendingSave] *before* launching the picker; the armed record
- * lives in `rememberSaveable`, so the picker result — which may arrive after
- * the system picker rotated or killed the activity behind it — lands on a
- * still-armed operation and writes the real document.
  */
 
 /**
@@ -89,13 +85,13 @@ fun SessionExportDialog(
     sessionId: String,
     support: SessionExportSupport,
     onDismiss: () -> Unit,
-    /** Snackbar feedback after a successful SAF save ("Saved {filename}"). */
+    /** Feedback after a successful SAF save: the caller toasts it (web `session.export.toast.success.*`). */
     onSaved: (filename: String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val controller = remember(sessionId, support, context) {
-        SessionExportController(sessionId, support.fetcher, support.formatStore, scope, context.cacheDir)
+    val controller = remember(sessionId, support) {
+        SessionExportController(sessionId, support.fetcher, support.formatStore, scope)
     }
     val state by controller.state.collectAsState()
     val format by controller.format.collectAsState()
@@ -103,11 +99,20 @@ fun SessionExportDialog(
     val ready = state is SessionExportUiState.Ready
     val warned = state is SessionExportUiState.Warned
 
-    fun shareArtifact(artifact: SessionExportStagedArtifact) {
+    fun shareArtifact(artifact: SessionExportArtifact) {
         scope.launch {
-            val file = File(artifact.path)
             try {
                 val uri = withContext(Dispatchers.IO) {
+                    // FullTextAction precedent: cache/text-exports with a 24h sweep.
+                    val directory = File(context.cacheDir, "text-exports").apply { mkdirs() }
+                    directory.listFiles()
+                        ?.filter { System.currentTimeMillis() - it.lastModified() > 86_400_000 }
+                        ?.forEach { it.delete() }
+                    val file = File.createTempFile(
+                        "hapi-export-",
+                        ".${artifact.format.extension}",
+                        directory,
+                    ).apply { writeText(artifact.text, Charsets.UTF_8) }
                     FileProvider.getUriForFile(context, context.packageName + ".attachments", file)
                 }
                 val send = Intent(Intent.ACTION_SEND).apply {
@@ -120,87 +125,59 @@ fun SessionExportDialog(
                 controller.reset()
                 onDismiss()
             } catch (cancel: CancellationException) {
-                withContext(NonCancellable + Dispatchers.IO) { file.delete() }
                 throw cancel
             } catch (_: Exception) {
-                withContext(NonCancellable + Dispatchers.IO) { file.delete() }
                 controller.writeFailed()
             }
         }
     }
 
-    // The armed save survives the picker rotating/killing us — the staged
-    // bytes live in a cache file and this small record is saved with the
-    // instance state (CameraCaptureSaver precedent).
-    var pendingSave by rememberSaveable(stateSaver = SessionExportPendingSaveSaver) {
-        mutableStateOf<SessionExportPendingSave?>(null)
-    }
-
     val saveLauncher = rememberLauncherForActivityResult(CreateSessionExportDocument()) { uri ->
-        val pending = pendingSave
-        pendingSave = null
-        if (uri == null || pending == null) {
-            // Picker cancelled (or nothing restorable was armed): never write
-            // an empty document — release the staged bytes, back to Idle.
-            if (pending != null) scope.launch { pending.discard() }
+        val artifact = (controller.state.value as? SessionExportUiState.Ready)?.artifact
+        if (uri == null || artifact == null) {
+            // Picker cancelled (or state lost): back to Idle so Save/Share work again.
             controller.reset()
             return@rememberLauncherForActivityResult
         }
         scope.launch {
-            when (
-                pending.complete(
-                    uri.toString(),
-                    sink = { target -> context.contentResolver.openOutputStream(Uri.parse(target)) },
-                )
-            ) {
-                is SessionExportSaveOutcome.Saved -> {
-                    controller.reset()
-                    onSaved(pending.filename)
-                    onDismiss()
+            val written = withContext(Dispatchers.IO) {
+                try {
+                    context.contentResolver.openOutputStream(uri)?.use { stream ->
+                        stream.write(artifact.text.toByteArray(Charsets.UTF_8))
+                    } != null
+                } catch (_: Exception) {
+                    false
                 }
-                is SessionExportSaveOutcome.Failed -> controller.writeFailed()
+            }
+            if (written) {
+                controller.reset()
+                onSaved(artifact.filename)
+                onDismiss()
+            } else {
+                controller.writeFailed()
             }
         }
     }
 
     // The web downloads as soon as the payload builds; Android hands the
     // ready artifact straight to the chosen system flow.
-    //
-    // Key the effect on the Ready state *value* and read that captured value
-    // inside it — never the live `state`. The effect created while the key was
-    // Exporting can start only after Ready has landed; reading the live state
-    // it would arm and launch once, and the Ready-keyed effect would then arm
-    // and launch a second time (the first staged file orphaned, or two
-    // pickers). Seen as duplicated launches / an extra staged file whenever
-    // the artifact build finished within the frame that composed Exporting.
-    val readyState = state as? SessionExportUiState.Ready
-    LaunchedEffect(readyState) {
-        val current = readyState ?: return@LaunchedEffect
+    LaunchedEffect(state) {
+        val current = state as? SessionExportUiState.Ready ?: return@LaunchedEffect
         when (current.outlet) {
-            SessionExportOutlet.SAVE -> {
-                // Stage before the picker takes over: the picker result must
-                // land on a still-armed operation even across recreation.
-                // A failed staging (cache file creation/write, e.g. storage
-                // full) or a refused picker launch surfaces the write error
-                // like the Share outlet does, instead of escaping this
-                // effect and crashing the app.
-                try {
-                    SessionExportPendingSave.armStagedAndLaunch(current.artifact) { armed ->
-                        pendingSave = armed
-                        saveLauncher.launch(current.artifact.format.mimeType to armed.filename)
-                    }
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (_: Exception) {
-                    pendingSave = null
-                    controller.writeFailed()
-                }
+            SessionExportOutlet.SAVE -> try {
+                saveLauncher.launch(current.artifact.format.mimeType to current.artifact.filename)
+            } catch (_: ActivityNotFoundException) {
+                controller.writeFailed()
+            } catch (_: SecurityException) {
+                // A profile or policy can refuse the system picker; the dialog
+                // stays up and can retry or share instead.
+                controller.writeFailed()
             }
             SessionExportOutlet.SHARE -> shareArtifact(current.artifact)
         }
     }
 
-    AlertDialog(
+    HapiAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.session_export_title)) },
         text = {
@@ -265,41 +242,35 @@ fun SessionExportDialog(
                 }
             }
         },
+        // The web's footer: Cancel (secondary), then Save (filled); sharing to another app is the app's own, outlined.
         confirmButton = {
-            TextButton(
-                enabled = !exporting && !ready,
+            HapiDialogConfirmButton(
+                stringResource(
+                    when {
+                        exporting -> R.string.session_export_progress
+                        warned -> R.string.session_export_save_anyway
+                        else -> R.string.session_export_save
+                    },
+                ),
                 onClick = { controller.requestExport(SessionExportOutlet.SAVE) },
-            ) {
-                Text(
-                    stringResource(
-                        when {
-                            exporting -> R.string.session_export_progress
-                            warned -> R.string.session_export_save_anyway
-                            else -> R.string.session_export_save
-                        },
-                    ),
-                )
-            }
+                enabled = !exporting && !ready,
+            )
         },
         dismissButton = {
-            Row {
-                TextButton(
-                    enabled = !exporting && !ready,
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                HapiDialogDismissButton(stringResource(R.string.sessions_cancel), onClick = onDismiss)
+                HapiButton(
+                    label = stringResource(
+                        if (warned) {
+                            R.string.session_export_share_anyway
+                        } else {
+                            R.string.session_export_share
+                        },
+                    ),
                     onClick = { controller.requestExport(SessionExportOutlet.SHARE) },
-                ) {
-                    Text(
-                        stringResource(
-                            if (warned) {
-                                R.string.session_export_share_anyway
-                            } else {
-                                R.string.session_export_share
-                            },
-                        ),
-                    )
-                }
-                TextButton(onClick = onDismiss) {
-                    Text(stringResource(R.string.sessions_cancel))
-                }
+                    enabled = !exporting && !ready,
+                    variant = HapiButtonVariant.Outline,
+                )
             }
         },
     )
@@ -308,19 +279,12 @@ fun SessionExportDialog(
 /** Maps the terminal states to their message; null when there is no error box. */
 @Composable
 private fun sessionExportErrorText(state: SessionExportUiState): String? = when (state) {
-    is SessionExportUiState.TooLarge -> if (state.count != null && state.estimatedBytes != null) {
-        stringResource(
-            R.string.session_export_error_too_large,
-            grouped(state.count),
-            formatExportSize(state.estimatedBytes),
-            formatExportSize(state.maxBytes),
-        )
-    } else {
-        stringResource(
-            R.string.session_export_error_too_large_device,
-            formatExportSize(state.maxBytes),
-        )
-    }
+    is SessionExportUiState.TooLarge -> stringResource(
+        R.string.session_export_error_too_large,
+        grouped(state.count),
+        formatExportSize(state.estimatedBytes),
+        formatExportSize(state.maxBytes),
+    )
     is SessionExportUiState.Failed -> when (val failure = state.failure) {
         is SessionExportFailure.Write -> stringResource(R.string.session_export_error_write)
         is SessionExportFailure.Transport ->

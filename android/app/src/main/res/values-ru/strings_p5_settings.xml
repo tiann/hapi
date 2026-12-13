@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P5 settings parity batch (General notifications, the chat tool-card
+  preview and custom surface color, the Voice credentials panel): the web's
+  own sentences (web/src/lib/locales/<locale>.ts) under the web's key in the
+  comment, and the app's own where Android differs (the web's lines name
+  browsers and Home Screen apps). A file of its own so the four tables stay
+  in step here without touching strings.xml (RussianLocaleResourcesTest
+  compares that one).
+-->
+<resources>
+    <!-- settings.notifications.title -->
+    <string name="settings_section_notifications">Уведомления</string>
+    <!-- settings.notifications.push -->
+    <string name="settings_notifications_push">Push-уведомления на этом устройстве</string>
+    <!-- settings.notifications.description (без фразы веба про экран «Домой»: на Android PWA ставить не нужно) -->
+    <string name="settings_notifications_description">Уведомлять, когда агент ожидает ввода или завершает работу.</string>
+    <!-- app: в вебе `unsupported` про браузер и HTTPS; здесь — конфигурация пуша сборки -->
+    <string name="settings_notifications_unsupported">Push-уведомления недоступны в этой сборке (пуш не настроен).</string>
+    <!-- settings.notifications.denied, только устройство (браузера здесь нет) -->
+    <string name="settings_notifications_denied">Уведомления заблокированы. Разрешите их в настройках устройства.</string>
+    <!-- settings.notifications.failed -->
+    <string name="settings_notifications_failed">Не удалось изменить настройки уведомлений. Проверьте подключение и повторите попытку.</string>
+    <!-- app -->
+    <string name="settings_notifications_open_settings">Открыть настройки уведомлений в системе</string>
+    <!-- app -->
+    <string name="settings_notifications_manual_path">Откройте вручную: Настройки Android → Приложения → HAPI → Уведомления.</string>
+    <!-- app: вход к пяти каналам NotificationChannels -->
+    <string name="settings_notifications_channels">Каналы уведомлений</string>
+    <!-- app -->
+    <string name="settings_notifications_channels_blocked">Заблокировано: %1$d</string>
+    <!-- app -->
+    <string name="settings_notifications_channel_blocked">Заблокирован</string>
+    <!-- settings.chat.toolCardDisplay.preview -->
+    <string name="settings_chat_tool_card_display_preview">Предпросмотр</string>
+    <!-- settings.chat.toolCardDisplay.preview.grouped -->
+    <string name="settings_chat_tool_card_display_preview_grouped">Объединяет последовательные вызовы инструментов в одну карточку</string>
+    <!-- settings.chat.toolCardDisplay.preview.compact -->
+    <string name="settings_chat_tool_card_display_preview_compact">Показывает каждый инструмент отдельно, а в карточках терминала — только команды</string>
+    <!-- settings.chat.toolCardDisplay.preview.detailed -->
+    <string name="settings_chat_tool_card_display_preview_detailed">Показывает каждый инструмент отдельно, а в карточках терминала — ещё и предпросмотр вывода</string>
+    <!-- settings.chat.surfaceColor.custom -->
+    <string name="settings_chat_surface_custom">Свой цвет</string>
+    <!-- settings.voice.credentials.hint, в вебе — браузер, здесь приложение -->
+    <string name="settings_voice_credentials_hint">Выберите OpenAI, ElevenLabs или Groq. Ключи хранятся на хабе; приложение никогда не хранит долгоживущие секреты провайдера.</string>
+    <!-- settings.voice.credentials.assistantHint -->
+    <string name="settings_voice_credentials_assistant_hint">Добавьте ключ ElevenLabs, Gemini Live или Qwen Realtime. Ключи хранятся на хабе.</string>
+    <!-- settings.voice.credentials.provider -->
+    <string name="settings_voice_credentials_provider">Провайдер</string>
+    <!-- settings.voice.credentials.openaiCompatible -->
+    <string name="settings_voice_credentials_openai_compatible">OpenAI-совместимый / локальный</string>
+    <!-- settings.voice.credentials.geminiLive -->
+    <string name="settings_voice_credentials_gemini_live">Gemini Live</string>
+    <!-- settings.voice.credentials.qwenRealtime -->
+    <string name="settings_voice_credentials_qwen_realtime">Qwen Realtime</string>
+    <!-- credential placeholder -->
+    <string name="settings_voice_credentials_credential_placeholder">Вставьте API-ключ</string>
+    <!-- credential replacement -->
+    <string name="settings_voice_credentials_credential_replace">Вставьте новый ключ для замены</string>
+    <!-- settings.voice.credentials.save -->
+    <string name="settings_voice_credentials_save">Сохранить на хабе</string>
+    <!-- settings.voice.credentials.saved -->
+    <string name="settings_voice_credentials_saved">Сохранено. Список провайдеров обновлён.</string>
+    <!-- settings.voice.credentials.cleared -->
+    <string name="settings_voice_credentials_cleared">Удалено из настроек хаба.</string>
+    <!-- settings.voice.credentials.saveFailed -->
+    <string name="settings_voice_credentials_save_failed">Не удалось сохранить учётные данные.</string>
+    <!-- settings.voice.credentials.configuredAs -->
+    <string name="settings_voice_credentials_configured_as">Настроено через %1$s: %2$s</string>
+    <!-- settings.voice.credentials.source.env -->
+    <string name="settings_voice_credentials_source_env">окружение</string>
+    <!-- settings.voice.credentials.source.settings -->
+    <string name="settings_voice_credentials_source_settings">Настройки</string>
+    <!-- settings.voice.credentials.envLocked -->
+    <string name="settings_voice_credentials_env_locked">Этот ключ задан окружением хаба и не может быть изменён здесь.</string>
+    <!-- settings.voice.credentials.maxDuration.hint -->
+    <string name="settings_voice_credentials_max_duration_hint">Ограничивает длительность одного голосового разговора ElevenLabs. Если не задано, ElevenLabs применяет к новым агентам значение по умолчанию 600 с; по умолчанию в хабе — 1800 с. Диапазон: %1$s-%2$s.</string>
+    <!-- settings.voice.credentials.maxDuration.invalid -->
+    <string name="settings_voice_credentials_max_duration_invalid">Введите целое число секунд от %1$s до %2$s.</string>
+    <!-- settings.voice.credentials.maxDuration.save -->
+    <string name="settings_voice_credentials_max_duration_save">Сохранить длительность</string>
+    <!-- settings.voice.credentials.maxDuration.reset -->
+    <string name="settings_voice_credentials_max_duration_reset">Сбросить по умолчанию</string>
+    <!-- settings.voice.credentials.maxDuration.saved -->
+    <string name="settings_voice_credentials_max_duration_saved">Сохранено. Применяется к новым и существующим агентам хаба.</string>
+</resources>

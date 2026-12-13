@@ -13,14 +13,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
+import app.hapi.companion.ui.components.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -32,7 +35,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,8 +43,9 @@ import app.hapi.companion.R
 import app.hapi.companion.feature.sessions.SessionListSearch
 import app.hapi.companion.ui.theme.hapi
 import app.hapi.protocol.chat.ConversationOutlineItem
-import app.hapi.protocol.chat.EMPTY_OUTLINE_LABEL
 import app.hapi.protocol.chat.formatOutlineTimestamp
+import app.hapi.companion.ui.components.HapiAlertDialog
+
 
 /**
  * Entries whose label matches [query] (trimmed first). An empty or blank
@@ -59,19 +62,17 @@ internal fun filterOutlineItems(
 }
 
 /**
- * The label the sheet shows for an entry: a message that carries nothing but
- * whitespace is marked with [EMPTY_OUTLINE_LABEL] by the model and reads
- * [emptyLabel] — the UI language's wording — in its row and in the search.
- */
-internal fun outlineEntryLabel(item: ConversationOutlineItem, emptyLabel: String): String =
-    if (item.label == EMPTY_OUTLINE_LABEL) emptyLabel else item.label
-
-/**
  * Jump-to-message outline of the conversation: one row per user message in
  * the loaded window, newest last. The search field filters labels; the
  * "load earlier" row extends the window so older messages join the outline;
  * picking a row hands the entry to [onSelect], which scrolls the transcript
  * to that message.
+ *
+ * P7c: a centred dialog (was a bottom sheet). Its rows are what the operator
+ * picks from, and the dialog's own body keeps the panel at most three
+ * quarters of the window, scrolled inside — the sheet's 60% list was the
+ * same size with a different frame. The panel draws its own title row and
+ * close button, so the dialog's corner ✕ stays off.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -85,45 +86,46 @@ internal fun OutlinePanel(
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val trimmedQuery = searchQuery.trim()
+    val filtered = remember(items, trimmedQuery) { filterOutlineItems(items, trimmedQuery) }
     val languageTag = LocalConfiguration.current.locales[0].toLanguageTag()
-    val emptyLabel = stringResource(R.string.outline_empty_message)
-    val labeledItems = remember(items, emptyLabel) { items.map { it.copy(label = outlineEntryLabel(it, emptyLabel)) } }
-    val filtered = remember(labeledItems, trimmedQuery) { filterOutlineItems(labeledItems, trimmedQuery) }
     // Frozen when the sheet opens: the timestamp only needs a same-day
     // reference point, not a ticking clock.
     val nowMs = remember { System.currentTimeMillis() }
     val maxListHeight = LocalConfiguration.current.screenHeightDp.dp * 0.6f
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.outline_title),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(onClick = onDismiss) {
-                    Icon(
-                        painterResource(R.drawable.ic_sym_close),
-                        contentDescription = stringResource(R.string.outline_close),
+    HapiAlertDialog(
+        onDismissRequest = onDismiss,
+        showCloseButton = false,
+        content = {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("outline-dialog")) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.outline_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
                     )
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = stringResource(R.string.outline_close),
+                        )
+                    }
                 }
-            }
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                placeholder = { Text(stringResource(R.string.outline_search_hint)) },
-                leadingIcon = {
-                    Icon(
-                        painterResource(R.drawable.ic_sym_search),
-                        contentDescription = stringResource(R.string.outline_search_label),
-                    )
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = { Text(stringResource(R.string.outline_search_hint)) },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = stringResource(R.string.outline_search_label),
+                        )
                 },
             )
             if (trimmedQuery.isNotEmpty()) {
@@ -131,7 +133,7 @@ internal fun OutlinePanel(
                     text = stringResource(
                         R.string.outline_search_results,
                         filtered.size,
-                        labeledItems.size,
+                        items.size,
                     ),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.hapi.hint,
@@ -143,24 +145,27 @@ internal fun OutlinePanel(
             ) {
                 if (hasMore) {
                     item(key = "outline-load-earlier") {
-                        // Same shape as the transcript's own history control:
-                        // a spinner while a page is in flight, otherwise text.
                         TextButton(
                             onClick = onLoadMore,
                             enabled = !loadingMore,
-                            modifier = Modifier.fillMaxWidth().testTag("outline-load-earlier"),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
                             if (loadingMore) {
-                                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp)
+                                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(
+                                    Icons.Default.KeyboardArrowUp,
+                                    contentDescription = null,
+                                )
                             }
                             Text(
                                 stringResource(R.string.outline_load_older),
-                                modifier = Modifier.padding(start = if (loadingMore) 8.dp else 0.dp),
+                                modifier = Modifier.padding(start = 8.dp),
                             )
                         }
                     }
                 }
-                if (labeledItems.isEmpty()) {
+                if (items.isEmpty()) {
                     item(key = "outline-empty") { OutlineEmptyLabel(R.string.outline_empty) }
                 } else if (filtered.isEmpty()) {
                     item(key = "outline-no-results") {
@@ -178,7 +183,8 @@ internal fun OutlinePanel(
                 }
             }
         }
-    }
+        },
+    )
 }
 
 @Composable

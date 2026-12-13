@@ -4,6 +4,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -73,10 +74,8 @@ class SummaryPatchingTest {
         val permissionOnly = AgentState(requests = mapOf("a" to request("Bash"), "b" to request("Edit")))
         assertEquals(listOf("permission"), SummaryPatching.computePendingRequestKinds(permissionOnly))
 
-        for (tool in listOf("AskUserQuestion", "CursorAskQuestion", "cursor_ask_question", "CursorCreatePlan")) {
-            val inputOnly = AgentState(requests = mapOf("a" to request(tool)))
-            assertEquals(listOf("input"), SummaryPatching.computePendingRequestKinds(inputOnly), tool)
-        }
+        val inputOnly = AgentState(requests = mapOf("a" to request("AskUserQuestion")))
+        assertEquals(listOf("input"), SummaryPatching.computePendingRequestKinds(inputOnly))
 
         // Input encountered first — canonical order is still permission,input.
         val both = AgentState(
@@ -188,22 +187,28 @@ class SummaryPatchingTest {
         assertEquals(2, summary.backgroundTaskCount)
         assertEquals(0, summary.futureScheduledMessageCount)
         assertNull(summary.nextScheduledAt)
+        assertNull(summary.metadata?.titleLocked, "no padlock on the metadata, none on the row")
     }
 
     @Test
-    fun `lastModelError decodes from hub metadata and reaches the list summary`() {
-        val metadata = HapiJson.decodeFromString(
-            SessionMetadata.serializer(),
-            """{"path":"/p","host":"h","lastModelError":{"eventId":"e1","kind":"timeout","transient":true,""" +
-                """"rawSnippet":"deadline","atTs":1,"priorAssistantClaimsDone":false,"lastUserMessage":"hi"}}"""
-        )
-        val error = metadata.lastModelError!!
-        assertTrue(error.canBridge)
-        assertFalse(error.copy(bridgeable = false).canBridge)
-        assertTrue(error.copy(bridgedForEventId = "e1").recovered)
-        val summary = SummaryPatching.toSessionSummaryMetadata(metadata)
-        assertEquals(error, summary?.lastModelError)
-        assertFalse(SummaryPatching.sameSessionSummaryMetadata(summary, summary?.copy(lastModelError = null)))
+    fun `the title padlock rides the metadata onto list rows and follows the hub's patches`() {
+        // `toSessionSummaryMetadata`: the rename dialog reads `metadata.titleLocked` off the row.
+        val locked = makeSession(metadata = SessionMetadata(path = "/repo", host = "host", name = "Pinned", titleLocked = true))
+        assertEquals(true, SummaryPatching.toSessionSummary(locked).metadata?.titleLocked)
+
+        // Over SSE, the hub's answer to `PATCH {titleLocked:false}` lands as a metadata patch.
+        val row = SummaryPatching.toSessionSummary(locked)
+        val unlocked = SessionPatches.parse(kotlinx.serialization.json.Json.parseToJsonElement("""{"metadata":{"version":4,"value":{"path":"/repo","host":"host","name":"Pinned","titleLocked":false}}}"""))
+        assertNotNull(unlocked)
+        assertEquals(false, SummaryPatching.applySessionSummaryPatch(row, unlocked).metadata?.titleLocked)
+
+        // And to `PATCH {name:null}`: no name, no lock — the title cascade falls back to the auto title.
+        val cleared = SessionPatches.parse(kotlinx.serialization.json.Json.parseToJsonElement("""{"metadata":{"version":5,"value":{"path":"/repo","host":"host","summary":{"text":"Auto title","updatedAt":1}}}}"""))
+        assertNotNull(cleared)
+        val afterClear = SummaryPatching.applySessionSummaryPatch(row, cleared).metadata
+        assertNull(afterClear?.name)
+        assertNull(afterClear?.titleLocked)
+        assertEquals("Auto title", afterClear?.summary?.text)
     }
 
     @Test
@@ -238,6 +243,63 @@ class SummaryPatchingTest {
             SessionMetadata(path = "/p", host = "h", flavor = null, dshSessionId = "dsh-legacy")
         )
         assertEquals("dsh-legacy", dshLegacy?.agentSessionId)
+    }
+
+    @Test
+    fun `agentSessionId resolves dsh hermes and berry via their own flavor fields`() {
+        // `AGENT_SESSION_ID_FIELD_BY_FLAVOR` (shared/src/sessionSummary.ts):
+        // known flavor → only that flavor's id counts (trimmed), stale
+        // cross-flavor ids are ignored.
+        val dsh = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(
+                path = "/p", host = "h", flavor = "dsh",
+                dshSessionId = " dsh-1 ", claudeSessionId = "cl-stale",
+            )
+        )
+        assertEquals("dsh-1", dsh?.agentSessionId)
+
+        val hermes = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(
+                path = "/p", host = "h", flavor = "hermes",
+                hermesSessionId = "hermes-1", codexSessionId = "cx-stale",
+            )
+        )
+        assertEquals("hermes-1", hermes?.agentSessionId)
+
+        val berry = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(path = "/p", host = "h", flavor = "berry", berrySessionId = "berry-1")
+        )
+        assertEquals("berry-1", berry?.agentSessionId)
+
+        // zcode: the bridge's lazy session id is the resume handle; stale
+        // cross-flavor ids are ignored for the known flavor.
+        val zcode = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(
+                path = "/p", host = "h", flavor = "zcode",
+                zcodeSessionId = "zcode-1", codexSessionId = "cx-stale",
+            )
+        )
+        assertEquals("zcode-1", zcode?.agentSessionId)
+
+        // The legacy fallback chain (missing/unknown flavor) never reads the
+        // hermes/berry/zcode fields. dsh is an upstream-known flavor now, so
+        // its id DOES participate in the legacy fallback chain.
+        val unknown = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(
+                path = "/p", host = "h", flavor = "newagent",
+                hermesSessionId = "hermes-1", berrySessionId = "berry-1",
+                zcodeSessionId = "zcode-1",
+            )
+        )
+        assertNull(unknown?.agentSessionId)
+
+        val unknownDsh = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(
+                path = "/p", host = "h", flavor = "newagent",
+                dshSessionId = "dsh-1",
+            )
+        )
+        assertEquals("dsh-1", unknownDsh?.agentSessionId)
     }
 
     // ------------------------------------------------- patch application --

@@ -40,15 +40,15 @@ class PermissionActionWorker(
             is PushActionOutcome.Success -> {
                 result(tag, sessionId, channelId, title, context.getString(
                     if (approve) R.string.notif_allowed else R.string.notif_denied
-                ), autoExpire = true)
+                ), autoExpire = true, hubUrl = outcome.hubUrl)
                 Result.success()
             }
             is PushActionOutcome.AlreadyHandled -> {
-                result(tag, sessionId, channelId, title, context.getString(R.string.notif_already_handled), autoExpire = true)
+                result(tag, sessionId, channelId, title, context.getString(R.string.notif_already_handled), autoExpire = true, hubUrl = outcome.hubUrl)
                 Result.success()
             }
             is PushActionOutcome.SessionInactive -> {
-                result(tag, sessionId, channelId, title, context.getString(R.string.notif_session_inactive), autoExpire = false)
+                result(tag, sessionId, channelId, title, context.getString(R.string.notif_session_inactive), autoExpire = false, hubUrl = outcome.hubUrl)
                 Result.failure()
             }
             PushActionOutcome.SessionNotFound -> {
@@ -56,7 +56,7 @@ class PermissionActionWorker(
                 Result.failure()
             }
             is PushActionOutcome.Failed -> {
-                result(tag, sessionId, channelId, title, context.getString(R.string.notif_action_failed), autoExpire = false)
+                result(tag, sessionId, channelId, title, context.getString(R.string.notif_action_failed), autoExpire = false, hubUrl = outcome.hubUrl)
                 Result.failure()
             }
             PushActionOutcome.Transient -> {
@@ -77,10 +77,11 @@ class PermissionActionWorker(
         title: String,
         text: String,
         autoExpire: Boolean,
+        hubUrl: String? = null,
     ) {
         PushNotifications.showActionResult(
             applicationContext.localizedForAppLanguage(appGraph.appLanguage.value),
-            tag, sessionId, channelId, title, text, autoExpire,
+            tag, sessionId, channelId, title, text, autoExpire, hubUrl,
         )
     }
 

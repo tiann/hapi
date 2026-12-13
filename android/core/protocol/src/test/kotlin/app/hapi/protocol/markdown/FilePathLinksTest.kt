@@ -133,6 +133,7 @@ class FilePathLinksTest {
         assertEquals("src/a.ts", MarkdownTransforms.rewriteExplicitLinkTarget("src/a.ts:12"))
         assertEquals("./readme.md", MarkdownTransforms.rewriteExplicitLinkTarget("./readme.md"))
         assertEquals("sub/dir/img.png", MarkdownTransforms.rewriteExplicitLinkTarget("sub/dir/img.png?x=1"))
+        assertEquals("../up.ts", MarkdownTransforms.rewriteExplicitLinkTarget("../up.ts"))
     }
 
     @Test
@@ -140,7 +141,6 @@ class FilePathLinksTest {
         assertNull(MarkdownTransforms.rewriteExplicitLinkTarget("/abs/a.ts"))
         assertNull(MarkdownTransforms.rewriteExplicitLinkTarget("https://x.com/a.ts"))
         assertNull(MarkdownTransforms.rewriteExplicitLinkTarget("mailto:a@b.c"))
-        assertNull(MarkdownTransforms.rewriteExplicitLinkTarget("../up.ts"))
         assertNull(MarkdownTransforms.rewriteExplicitLinkTarget("/settings"))
         assertNull(MarkdownTransforms.rewriteExplicitLinkTarget("#section"))
     }

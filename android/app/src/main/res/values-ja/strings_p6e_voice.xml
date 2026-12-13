@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6e 音声バッチ：音声設定が読む人に負う二つの説明 — このビルドで動かない
+  リアルタイムモードと、WebRTC 依存の判断が必要な ElevenLabs アシスタント
+  バックエンド。Web に該当する文はなく、アプリ自身の文言を四言語そろえる。
+-->
+<resources>
+    <!-- 文字起こしモードの下：Hub がリアルタイムを提示してもアダプタが無い場合の説明 -->
+    <string name="settings_voice_transcription_standard_fallback">%1$s のリアルタイム文字起こしは本アプリがまだ同梱していない WebRTC クライアントを必要とするため、「標準」モードのみになります。話している間の途中表示はなく、停止後に結果が入ります。</string>
+    <!-- ElevenLabs の音色リストを出していた場所に置く読み取り専用の説明 -->
+    <string name="settings_voice_elevenlabs_convai_unavailable">ElevenLabs の音声会話は本アプリがまだ同梱していない WebRTC 依存が必要なため、この端末では Gemini Live か Qwen Realtime をご利用ください。ElevenLabs は Web 版でお使いください。</string>
+</resources>

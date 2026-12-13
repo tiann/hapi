@@ -3,6 +3,7 @@ package app.hapi.companion.feature.chat
 import app.hapi.companion.feature.newsession.CursorModels
 import app.hapi.companion.feature.newsession.FlavorModelOptions
 import app.hapi.protocol.catalog.CatalogOption
+import app.hapi.protocol.catalog.ModelCatalog
 import app.hapi.protocol.wire.CodexModelSummary
 import app.hapi.protocol.wire.GrokReasoningEffortOption
 import app.hapi.protocol.wire.OpencodeReasoningEffortOption
@@ -10,10 +11,10 @@ import app.hapi.protocol.wire.PiModelSummary
 import app.hapi.protocol.wire.PiSelectedModelRef
 
 /**
- * Pure per-flavor section logic for the session config sheet (slice C) —
+ * Pure per-flavor section logic for the session config sheet —
  * ports of `web/src/components/AssistantChat/codexFastMode.ts`,
  * `codexReasoningEffortOptions.ts`, the Pi/grok option branches of
- * `HappyComposer.tsx` + `SessionChat.tsx`, and the cursor variant helpers of
+ * `HappyComposer.tsx` + `SessionChat.tsx`, and the cursor variant rows of
  * `cursorModelOptions.ts` / `sessionChatCursorModel.ts`. No state, no
  * Android imports — the flavor→section decision table is unit-testable
  * from JVM.
@@ -25,10 +26,16 @@ import app.hapi.protocol.wire.PiSelectedModelRef
  *   advertises a fast tier;
  * - opencode: reasoning effort only while the dynamic RPC list is non-empty;
  * - grok: effort only while the dynamic RPC list is non-empty;
- * - pi: thinking levels only while the selected model is resolved and
- *   `reasoning != false`;
- * - cursor: full two-level model/variant picker ([CursorModelCatalog.groups])
- *   with ACP-wire → CLI-sku selection highlighting via [cursorVariantSelected].
+ * - dsh: reasoning effort always (fixed off/low/high/max presets — the
+ *   agent's `reasoning_effort` config option advertises a fixed value set,
+ *   '' meaning "Provider default");
+ * - hermes: reasoning effort always (the same option with the fuller fixed
+ *   none…ultra preset set, 'default' meaning "Provider default");
+ * - pi: model rows from the session's own catalog (one heading per
+ *   provider, which the pick is sent with) plus thinking levels only while
+ *   the selected model is resolved and `reasoning != false`;
+ * - cursor: variant rows (exact wire ids) while the current base has >1
+ *   variants.
  */
 object SessionConfigSections {
 
@@ -72,24 +79,37 @@ object SessionConfigSections {
      */
     fun displayedServiceTier(serviceTier: String?): String = if (isFastServiceTier(serviceTier)) "fast" else "standard"
 
-    /**
-     * `getEffectiveCodexServiceTier` — the tier the sheet should show: an
-     * explicit session override wins (a persisted `standard` stays standard
-     * even on a priority-default model), else the active catalog model's
-     * `defaultServiceTier` (priority accounts: Fast is selected/enabled with
-     * no override — feeding only the persisted value would render Standard
-     * and show Fast disabled).
-     */
-    fun effectiveServiceTier(
-        serviceTier: String?,
-        sessionModel: String?,
-        models: List<CodexModelSummary>?,
-    ): String? = serviceTier ?: models?.let { activeCodexModel(sessionModel, it)?.defaultServiceTier }
-
     // --------------------------------------------------- reasoning effort --
 
     private val CODEX_EFFORT_PRESETS = listOf("low", "medium", "high", "xhigh")
     private val CODEX_EFFORT_LABELS = mapOf(
+        "low" to "Low",
+        "medium" to "Medium",
+        "high" to "High",
+        "xhigh" to "XHigh",
+        "max" to "Max",
+        "ultra" to "Ultra",
+    )
+
+    /**
+     * `DSH_REASONING_EFFORT_PRESETS` — the agent's single session-wide
+     * `reasoning_effort` config option (category thought_level) advertises
+     * a fixed value set: off/low/high/max plus `''` meaning "Provider
+     * default", which the composer maps onto the null Default entry.
+     */
+    private val DSH_EFFORT_PRESETS = listOf("off", "low", "high", "max")
+
+    /**
+     * `HERMES_REASONING_EFFORT_PRESETS` — hermes exposes the same option
+     * with the fuller fixed value set none/minimal/low/medium/high/xhigh/
+     * max/ultra plus `'default'` meaning "reset to the provider default";
+     * dsh's `off` level corresponds to hermes's `none`, so it labels as
+     * "Off" too.
+     */
+    private val HERMES_EFFORT_PRESETS = listOf("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+    private val HERMES_EFFORT_LABELS = mapOf(
+        "none" to "Off",
+        "minimal" to "Minimal",
         "low" to "Low",
         "medium" to "Medium",
         "high" to "High",
@@ -103,6 +123,79 @@ object SessionConfigSections {
         val trimmed = effort?.trim()?.lowercase()
         if (trimmed.isNullOrEmpty() || trimmed == "default") return null
         return trimmed
+    }
+
+    /** Which way a keyboard shortcut moves the reasoning effort (web's `cycle` / `increase` / `decrease`). */
+    enum class EffortStep { CYCLE, DECREASE, INCREASE }
+
+    /**
+     * `getNextEffortOption` (`HappyComposer.tsx`) — the level one effort
+     * shortcut lands on, out of the ladder it is handed.
+     *
+     * Cycling walks the rows as they are drawn (`Default` included, when the
+     * list has one); increasing and decreasing walk only the concrete levels,
+     * so the shortcut can never land on "no choice". An effort the ladder does
+     * not name counts as "before the first row": cycling goes to the first,
+     * decreasing to the lowest, increasing to the highest — the explicit limit
+     * in the requested direction, which is what the web does for a provider
+     * that does not report its default level.
+     *
+     * @return the row to apply, or null when the ladder is too short to move in
+     *   (one level, or none) — the caller then sends nothing.
+     */
+    fun nextEffortOption(
+        options: List<CatalogOption>,
+        current: String?,
+        step: EffortStep,
+        includeDefaultRow: Boolean,
+    ): CatalogOption? {
+        // Codex cycles concrete levels only (web filters its list before asking);
+        // for every other flavor "Default" is a real stop on the way round.
+        val levels = if (step == EffortStep.CYCLE && includeDefaultRow) options else options.filter { it.value != null }
+        if (levels.size < 2) return null
+        val currentIndex = levels.indexOfFirst { it.value == current }
+        if (step == EffortStep.CYCLE) return levels[(currentIndex + 1) % levels.size]
+        if (currentIndex < 0) return if (step == EffortStep.DECREASE) levels.first() else levels.last()
+        val next = if (step == EffortStep.DECREASE) currentIndex - 1 else currentIndex + 1
+        return levels.getOrNull(next) ?: levels[currentIndex]
+    }
+
+    /**
+     * The level an effort shortcut applies to this session — the sheer reason
+     * the shortcut exists (P6x D).
+     *
+     * The ladder is **the session sheet's own rows** (`effortOptions`), which
+     * the flavors above build from their real preset sets: codex's
+     * low, medium, high, xhigh (or the active model's advertised list), dsh's
+     * off/low/high/max with **no medium**, hermes's eight. That is why the
+     * shortcut can no longer walk a hardcoded four-level list: `max` is not a
+     * codex level, `medium` is not a dsh one, and every flavor that builds its
+     * rows from a catalog (opencode, grok, pi, cursor, copilot, kimi) has no
+     * ladder at all until that catalog answers.
+     *
+     * A session whose rows are not ready therefore moves nothing: an invented
+     * four-level list would post a level the agent does not have.
+     *
+     * @return the value to send (`null` = the Default row, which clears the
+     *   override), or null when this press changes nothing.
+     */
+    fun effortShortcutNext(config: SessionConfigUi, step: EffortStep): CatalogOption? {
+        val options = config.effortOptions ?: return null
+        // Claude stores the raw effort (`HIGH` may be in there); its rows are the
+        // normalized levels, so compare in the rows' spelling.
+        val current = if (config.flavor == "claude") {
+            ModelCatalog.normalizeClaudeEffort(config.effort)
+        } else {
+            config.effort
+        }
+        val next = nextEffortOption(
+            options = options,
+            current = current,
+            step = step,
+            includeDefaultRow = config.flavor != "codex",
+        ) ?: return null
+        // Web: `if (next.value !== current) apply(next.value)`.
+        return next.takeIf { it.value != current }
     }
 
     private fun effortLabel(effort: String): String =
@@ -165,6 +258,30 @@ object SessionConfigSections {
     }
 
     /**
+     * DSH rows (`getCodexComposerReasoningEffortOptions`, flavor `dsh`): the
+     * fixed thought_level preset set with Default first and an out-of-list
+     * current injected — never hidden (web parity; the presets are static,
+     * no catalog dependency).
+     */
+    fun dshReasoningEffortOptions(currentEffort: String?): List<CatalogOption> =
+        dynamicReasoningEffortOptions(
+            currentEffort,
+            DSH_EFFORT_PRESETS.map { OpencodeReasoningEffortOption(it) },
+        )
+
+    /**
+     * Hermes rows (`getCodexComposerReasoningEffortOptions`, flavor
+     * `hermes`): the fuller fixed thought_level preset set with Default
+     * first and an out-of-list current injected — never hidden (web parity;
+     * the presets are static, no catalog dependency).
+     */
+    fun hermesReasoningEffortOptions(currentEffort: String?): List<CatalogOption> =
+        dynamicReasoningEffortOptions(
+            currentEffort,
+            HERMES_EFFORT_PRESETS.map { OpencodeReasoningEffortOption(it, HERMES_EFFORT_LABELS[it]) },
+        )
+
+    /**
      * Opencode rows — hidden entirely (null) while there are no dynamic
      * options; the static create-form fallback never applies to a live
      * session (web returns `[]` and withholds the handler).
@@ -196,6 +313,48 @@ object SessionConfigSections {
     fun piSelectedModel(models: List<PiModelSummary>, model: String?, ref: PiSelectedModelRef?): PiModelSummary? {
         if (ref != null) return models.firstOrNull { it.provider == ref.provider && it.modelId == ref.modelId }
         return model?.let { selected -> models.firstOrNull { it.modelId == selected } }
+    }
+
+    /**
+     * `formatProviderLabel` (`piModelGroups.ts`): the provider as a heading —
+     * its first letter capitalised and the rest as it is; a row that names no
+     * provider (`''`/`unknown`) sits under "Other".
+     */
+    fun piProviderLabel(provider: String?): String {
+        val raw = provider?.trim().orEmpty()
+        if (raw.isEmpty() || raw == "unknown") return "Other"
+        return raw.replaceFirstChar { it.uppercaseChar() }
+    }
+
+    /**
+     * Pi's rows (`piModelGroups` + `HappyComposer`'s row list): the catalog's
+     * models grouped by provider — each provider's models under its label, in
+     * the catalog's order, the providers in the order they first appear — with
+     * [group] as the heading and the raw provider in [sourceId], since the
+     * pick posts the pair. Hidden (null) while the catalog is empty or failed:
+     * the web never falls back to the generic synthesized list, which would
+     * post a bare id the Pi runner cannot resolve.
+     *
+     * [selected] marks one row — the provider-qualified match. With none (the
+     * catalog does not know the session's model) no row is marked and the
+     * sheet falls back to comparing the bare modelId, as the web does.
+     */
+    fun piModelOptions(models: List<PiModelSummary>?, selected: PiModelSummary?): List<CatalogOption>? {
+        if (models.isNullOrEmpty()) return null
+        val providerOrder = models.map { it.provider.trim() }.distinct()
+        return providerOrder.flatMap { provider ->
+            models.filter { it.provider.trim() == provider }.map { model ->
+                CatalogOption(
+                    value = model.modelId,
+                    label = model.name?.takeIf { it.isNotBlank() } ?: model.modelId,
+                    group = piProviderLabel(provider),
+                    sourceId = provider,
+                    isCurrent = selected != null &&
+                        selected.provider == model.provider &&
+                        selected.modelId == model.modelId,
+                )
+            }
+        }
     }
 
     /**

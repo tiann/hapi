@@ -2,7 +2,12 @@ package app.hapi.companion.feature.settings
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import app.hapi.companion.ui.theme.ColorThemePreset
+import app.hapi.companion.ui.theme.ThemeColor
+import app.hapi.companion.ui.theme.ThemeColorAppearance
+import app.hapi.companion.ui.theme.ThemeColorKey
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -37,7 +42,9 @@ class ThemePrefsTest {
         val firstScope = newScope()
         try {
             val prefs = ThemePrefs(PreferenceDataStoreFactory.create(scope = firstScope) { file })
-            assertEquals(ThemeSettings(ThemeMode.SYSTEM, dynamicColor = true), prefs.settings.first())
+            // A fresh install paints the web client's theme; Material You is opt-in.
+            assertEquals(ThemeSettings(ThemeMode.SYSTEM), prefs.settings.first())
+            assertEquals(false, prefs.settings.first().dynamicColor)
 
             prefs.setMode(ThemeMode.OLED)
             prefs.setDynamicColor(false)
@@ -127,6 +134,68 @@ class ThemePrefsTest {
             )
         } finally {
             secondScope.coroutineContext[Job]?.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun `all seven colors survive a cold start and reset only their own appearance`() = runTest {
+        val file = storeFile("theme-colors")
+        val choices = ThemeColorAppearance.entries.associateWith { appearance ->
+            ThemeColorKey.entries.associateWith { key ->
+                ThemeColor.fromRgb((appearance.ordinal + 1) * 0x100000 + (key.ordinal + 1) * 0x010101)
+            }
+        }
+        val appearanceSettings = ThemeSettings(ThemeMode.OLED, preset = ColorThemePreset.NORD)
+        suspend fun withPrefs(action: suspend (ThemePrefs) -> Unit) {
+            val scope = newScope()
+            try {
+                action(ThemePrefs(PreferenceDataStoreFactory.create(scope = scope) { file }))
+            } finally {
+                scope.coroutineContext[Job]?.cancelAndJoin()
+            }
+        }
+
+        withPrefs { prefs ->
+            assertEquals(emptyMap(), prefs.themeColors.first())
+            for ((appearance, colors) in choices) {
+                for ((key, color) in colors) prefs.setColor(appearance, key, color)
+            }
+            prefs.setMode(appearanceSettings.mode)
+            prefs.setPreset(appearanceSettings.preset)
+        }
+
+        withPrefs { prefs ->
+            assertEquals(choices, prefs.themeColors.first())
+            val oled = ThemeColorAppearance.OLED
+            val remaining = choices + (oled to (choices.getValue(oled) - ThemeColorKey.USER_BUBBLE))
+            prefs.resetColor(oled, ThemeColorKey.USER_BUBBLE)
+            assertEquals(remaining, prefs.themeColors.first())
+            // Reset all is scoped to the chosen appearance; it never clears another group or the preset.
+            prefs.resetAllColors(ThemeColorAppearance.DARK)
+            assertEquals(remaining - ThemeColorAppearance.DARK, prefs.themeColors.first())
+            assertEquals(appearanceSettings, prefs.settings.first())
+        }
+    }
+
+    @Test
+    fun `color preference read ignores invalid keys and normalizes hex`() = runTest {
+        val scope = newScope()
+        try {
+            val dataStore = PreferenceDataStoreFactory.create(scope = scope) { storeFile("corrupt-colors") }
+            val accent = stringPreferencesKey("theme_color_light_accent")
+            dataStore.edit {
+                it[accent] = "  #Ab12CD  "
+                it[stringPreferencesKey("theme_color_light_background")] = "#abcdef00"
+                it[intPreferencesKey("theme_color_light_hint")] = 42
+                it[stringPreferencesKey("theme_color_system_accent")] = "#000000"
+            }
+            val prefs = ThemePrefs(dataStore)
+            val loaded = prefs.themeColors.first()
+            assertEquals(mapOf(ThemeColorAppearance.LIGHT to mapOf(ThemeColorKey.ACCENT to ThemeColor.fromRgb(0xab12cd))), loaded)
+            prefs.setColor(ThemeColorAppearance.LIGHT, ThemeColorKey.ACCENT, loaded.getValue(ThemeColorAppearance.LIGHT).getValue(ThemeColorKey.ACCENT))
+            assertEquals("#ab12cd", dataStore.data.first()[accent])
+        } finally {
+            scope.coroutineContext[Job]?.cancelAndJoin()
         }
     }
 

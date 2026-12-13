@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Click-to-update APKs (About → App updates): cache/updates/<asset>.apk is
+     downloaded from the fork's public release feed, checksum-verified, then
+     handed to the system installer as a content:// URI with a read grant. -->
+<paths>
+    <cache-path
+        name="update_apks"
+        path="updates/" />
+</paths>

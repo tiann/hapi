@@ -10,6 +10,8 @@ import kotlin.test.assertTrue
  * Pure JVM tests for the offline mermaid document builder and fence dispatch,
  * mirroring the web component's requirements: exact-key dispatch, strict
  * security initialization, the web's dark/light palettes verbatim, the
+ * validate-then-render gate, per-instance svg ids, and no http(s) reference
+ * escaping into the document.
  * validate-then-render gate, per-instance svg ids, no http(s) reference
  * escaping into the document, and the CSS-px height contract at the WebView
  * boundary (viewport pin + density-independent dp conversion).

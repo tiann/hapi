@@ -51,14 +51,38 @@ class TerminalLine(
     fun copy(): TerminalLine = TerminalLine(ArrayList(cells), isWrapped)
 }
 
-/** One styled character cell; [codePoint] is a single Unicode code point. */
+/**
+ * One styled character cell; [codePoint] is a single Unicode code point.
+ *
+ * A double-width (East Asian Wide/Fullwidth) glyph owns TWO cells: the glyph
+ * itself in the column it was printed at, and a [CONTINUATION] cell in the
+ * column beside it. The pair is one glyph — the renderer draws it once, from
+ * the cell that carries the code point, and every grid operation that touches
+ * either half touches both (see `TerminalEmulator.blankGlyphsLocked`), so a
+ * line can never be left holding half a character.
+ */
 data class TerminalCell(
     val codePoint: Int,
     val style: TerminalStyle,
+    /**
+     * Zero-width code points that follow [codePoint] (combining marks, joiners,
+     * variation selectors). They are drawn with the glyph they follow and claim
+     * no column of their own, so they never move the cursor or change a width.
+     */
+    val marks: String = "",
 ) {
     companion object {
         /** Blank filler (space, default style) — a shared immutable instance. */
         val BLANK = TerminalCell(' '.code, TerminalStyle())
+
+        /**
+         * The right half of a double-width glyph: the column its neighbour left
+         * behind. It carries no code point of its own (NUL, which the printer
+         * never writes — every control character is consumed before it reaches
+         * the grid), so [codePoint] doubles as the "this column belongs to the
+         * glyph on my left" marker.
+         */
+        val CONTINUATION = TerminalCell(0, TerminalStyle())
     }
 }
 

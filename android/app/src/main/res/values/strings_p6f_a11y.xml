@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6f TalkBack batch: what a screen reader says of the app's own buttons and
+  of a task's state. A file of its own so the four tables stay in step here
+  without touching strings.xml (RussianLocaleResourcesTest compares that one).
+-->
+<resources>
+    <string name="chat_block_header_opens_details">Opens details</string>
+    <string name="tasks_status_next_run_live">Next run scheduled</string>
+</resources>

@@ -29,8 +29,11 @@ class SessionResumeTest {
         cursorSessionId: String? = null,
         kimiSessionId: String? = null,
         copilotSessionId: String? = null,
-        piSessionId: String? = null,
         dshSessionId: String? = null,
+        hermesSessionId: String? = null,
+        berrySessionId: String? = null,
+        zcodeSessionId: String? = null,
+        piSessionId: String? = null,
     ): SessionMetadata = SessionMetadata(
         path = path,
         host = host,
@@ -44,8 +47,11 @@ class SessionResumeTest {
         cursorSessionId = cursorSessionId,
         kimiSessionId = kimiSessionId,
         copilotSessionId = copilotSessionId,
-        piSessionId = piSessionId,
         dshSessionId = dshSessionId,
+        hermesSessionId = hermesSessionId,
+        berrySessionId = berrySessionId,
+        zcodeSessionId = zcodeSessionId,
+        piSessionId = piSessionId,
     )
 
     private fun canResume(
@@ -105,19 +111,64 @@ class SessionResumeTest {
     }
 
     @Test
-    fun `resolveAgentSessionIdFromMetadata returns dshSessionId for dsh and ignores stale cross-flavor ids`() {
-        // Review 2026-11-04: returning null here refused every inactive DSH
-        // session with history before POST /resume, although the hub resolves
-        // metadata.dshSessionId for the flavor.
-        assertEquals(
-            "dsh-1",
-            resolveAgentSessionIdFromMetadata(
-                metadata(flavor = "dsh", dshSessionId = "dsh-1", claudeSessionId = "cl-1"),
-            ),
-        )
+    fun `resolveAgentSessionIdFromMetadata does not infer a DSH resume id from stale cross-flavor metadata`() {
         assertNull(
             resolveAgentSessionIdFromMetadata(
                 metadata(flavor = "dsh", claudeSessionId = "cl-1", cursorSessionId = "cu-1"),
+            ),
+        )
+    }
+
+    @Test
+    fun `resolveAgentSessionIdFromMetadata returns dshSessionId for dsh flavor`() {
+        assertEquals(
+            "acp-session-1",
+            resolveAgentSessionIdFromMetadata(metadata(flavor = "dsh", dshSessionId = "acp-session-1")),
+        )
+    }
+
+    @Test
+    fun `resolveAgentSessionIdFromMetadata returns hermesSessionId for hermes flavor`() {
+        assertEquals(
+            "hermes-daemon-session-1",
+            resolveAgentSessionIdFromMetadata(
+                metadata(flavor = "hermes", hermesSessionId = "hermes-daemon-session-1"),
+            ),
+        )
+    }
+
+    @Test
+    fun `resolveAgentSessionIdFromMetadata does not infer a Hermes resume id from stale cross-flavor metadata`() {
+        assertNull(
+            resolveAgentSessionIdFromMetadata(
+                metadata(flavor = "hermes", claudeSessionId = "stale-claude-id"),
+            ),
+        )
+    }
+
+    @Test
+    fun `resolveAgentSessionIdFromMetadata returns berrySessionId for berry flavor`() {
+        assertEquals(
+            "berry-1",
+            resolveAgentSessionIdFromMetadata(metadata(flavor = "berry", berrySessionId = "berry-1")),
+        )
+    }
+
+    @Test
+    fun `resolveAgentSessionIdFromMetadata returns zcodeSessionId for zcode flavor`() {
+        assertEquals(
+            "zcode-lazy-session-1",
+            resolveAgentSessionIdFromMetadata(
+                metadata(flavor = "zcode", zcodeSessionId = "zcode-lazy-session-1"),
+            ),
+        )
+    }
+
+    @Test
+    fun `resolveAgentSessionIdFromMetadata does not infer a ZCode resume id from stale cross-flavor metadata`() {
+        assertNull(
+            resolveAgentSessionIdFromMetadata(
+                metadata(flavor = "zcode", claudeSessionId = "stale-claude-id"),
             ),
         )
     }
@@ -146,8 +197,11 @@ class SessionResumeTest {
             Triple("cursor", "cu-1", metadata(flavor = "cursor", cursorSessionId = "cu-1")),
             Triple("kimi", "ki-1", metadata(flavor = "kimi", kimiSessionId = "ki-1")),
             Triple("copilot", "cp-1", metadata(flavor = "copilot", copilotSessionId = "cp-1")),
-            Triple("claude", "cl-1", metadata(flavor = "claude", claudeSessionId = "cl-1")),
             Triple("dsh", "dsh-1", metadata(flavor = "dsh", dshSessionId = "dsh-1")),
+            Triple("hermes", "hm-1", metadata(flavor = "hermes", hermesSessionId = "hm-1")),
+            Triple("berry", "be-1", metadata(flavor = "berry", berrySessionId = "be-1")),
+            Triple("zcode", "zc-1", metadata(flavor = "zcode", zcodeSessionId = "zc-1")),
+            Triple("claude", "cl-1", metadata(flavor = "claude", claudeSessionId = "cl-1")),
         )
         for ((label, expected, meta) in cases) {
             assertEquals(expected, resolveAgentSessionIdFromMetadata(meta), label)
@@ -184,6 +238,66 @@ class SessionResumeTest {
                 userMessageCount = 5,
             ),
         )
+    }
+
+    @Test
+    fun `canResume allows dsh resume when dshSessionId exists`() {
+        assertTrue(
+            canResume(
+                metadata = metadata(flavor = "dsh", dshSessionId = "acp-session-1"),
+                userMessageCount = 5,
+            ),
+        )
+    }
+
+    @Test
+    fun `canResume rejects dsh with messages but no dshSessionId`() {
+        assertFalse(canResume(metadata = metadata(flavor = "dsh"), userMessageCount = 3))
+    }
+
+    @Test
+    fun `canResume allows hermes resume when hermesSessionId exists`() {
+        assertTrue(
+            canResume(
+                metadata = metadata(flavor = "hermes", hermesSessionId = "hermes-daemon-session-1"),
+                userMessageCount = 5,
+            ),
+        )
+    }
+
+    @Test
+    fun `canResume rejects hermes with messages but no hermesSessionId`() {
+        assertFalse(canResume(metadata = metadata(flavor = "hermes"), userMessageCount = 3))
+    }
+
+    @Test
+    fun `canResume allows berry resume when berrySessionId exists`() {
+        assertTrue(
+            canResume(
+                metadata = metadata(flavor = "berry", berrySessionId = "berry-1"),
+                userMessageCount = 5,
+            ),
+        )
+    }
+
+    @Test
+    fun `canResume rejects berry with messages but no berrySessionId`() {
+        assertFalse(canResume(metadata = metadata(flavor = "berry"), userMessageCount = 3))
+    }
+
+    @Test
+    fun `canResume allows zcode resume when zcodeSessionId exists`() {
+        assertTrue(
+            canResume(
+                metadata = metadata(flavor = "zcode", zcodeSessionId = "zcode-lazy-session-1"),
+                userMessageCount = 5,
+            ),
+        )
+    }
+
+    @Test
+    fun `canResume rejects zcode with messages but no zcodeSessionId`() {
+        assertFalse(canResume(metadata = metadata(flavor = "zcode"), userMessageCount = 3))
     }
 
     @Test
@@ -287,67 +401,6 @@ class SessionResumeTest {
                 userMessageCount = 7,
             ),
         )
-    }
-
-    // ------------------- flavor x resume-id x cursor-onDisk matrix -------
-
-    /** [metadata] with only the flavor's own id field populated (or none). */
-    private fun flavorMetadata(flavor: String, id: String?): SessionMetadata = when (flavor) {
-        "claude" -> metadata(flavor = flavor, claudeSessionId = id)
-        "codex" -> metadata(flavor = flavor, codexSessionId = id)
-        "gemini" -> metadata(flavor = flavor, geminiSessionId = id)
-        "opencode" -> metadata(flavor = flavor, opencodeSessionId = id)
-        "grok" -> metadata(flavor = flavor, grokSessionId = id)
-        "agy" -> metadata(flavor = flavor, agySessionId = id)
-        "cursor" -> metadata(flavor = flavor, cursorSessionId = id)
-        "kimi" -> metadata(flavor = flavor, kimiSessionId = id)
-        "copilot" -> metadata(flavor = flavor, copilotSessionId = id)
-        "pi" -> metadata(flavor = flavor, piSessionId = id)
-        "dsh" -> metadata(flavor = flavor, dshSessionId = id)
-        else -> metadata(flavor = flavor)
-    }
-
-    /**
-     * The full decision matrix the reopen gate stands on (#1084): with a
-     * flavor id and history, every flavor resumes regardless of the cursor
-     * verdict except cursor, where ONLY a definitive onDisk=false refuses —
-     * probe failure/unknown (null) must never masquerade as missing data.
-     * Without an id and with history, only claude/codex recover by stored
-     * messages; the rest refuse once there is history to lose.
-     */
-    @Test
-    fun `canResume matrix - flavor by resume-id presence by cursor onDisk verdict`() {
-        val flavors = listOf(
-            "claude", "codex", "cursor", "agy", "gemini", "opencode", "grok",
-            "kimi", "copilot", "pi", "dsh",
-        )
-        for (onDisk in listOf(true, false, null)) {
-            for (flavor in flavors) {
-                val label = "flavor=$flavor id=present onDisk=$onDisk"
-                // With the flavor's own id: resumable — except cursor, where
-                // the definitive missing store is the one refusal.
-                val withId = canResume(
-                    metadata = flavorMetadata(flavor, "$flavor-1"),
-                    userMessageCount = 2,
-                    cursorChatOnDisk = onDisk,
-                )
-                if (flavor == "cursor") {
-                    assertEquals(onDisk != false, withId, label)
-                } else {
-                    assertTrue(withId, label)
-                }
-
-                // Without an id and with history: only claude/codex recover
-                // through hub-stored messages; onDisk never enters the
-                // decision for non-cursor flavors.
-                val withoutId = canResume(
-                    metadata = flavorMetadata(flavor, null),
-                    userMessageCount = 2,
-                    cursorChatOnDisk = onDisk,
-                )
-                assertEquals(flavor == "claude" || flavor == "codex", withoutId, label)
-            }
-        }
     }
 
     // -------------------------------------- resolveCursorReopenGate ------

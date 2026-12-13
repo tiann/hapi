@@ -41,6 +41,8 @@ data class FileSearchResponse(
     val success: Boolean,
     val files: List<FileSearchItem>? = null,
     val error: String? = null,
+    /** Web `pathSearch`: the query named a path, so the empty sentence is the one for a path. */
+    val pathSearch: Boolean? = null,
 )
 
 @Serializable

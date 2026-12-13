@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P6p output batch: 终端输出的复制入口（可见区 / 整个缓冲），以及会话列表状态模式与推理力度快捷键的说明句。 -->
+<resources>
+    <string name="terminal_copy_visible">复制可见区</string>
+    <string name="terminal_copy_buffer">复制缓冲</string>
+    <string name="settings_display_status_mode_description">选择会话列表中显示的状态提示。基础模式显示基本运行状态；扩展模式还会显示等待权限、等待输入、后台任务、新活动、定时消息（时钟图标）和循环或队列任务（循环图标）等提示。</string>
+    <string name="settings_shortcuts_description_effort">循环切换编辑器推理强度选项。</string>
+    <string name="settings_shortcuts_description_effort_decrease">降低当前编辑器推理强度。</string>
+    <string name="settings_shortcuts_description_effort_increase">提高当前编辑器推理强度。</string>
+</resources>

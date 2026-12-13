@@ -8,6 +8,7 @@ kotlin = "2.1.21"
 composeBom = "2025.05.00"
 activityCompose = "1.10.1"
 coreKtx = "1.16.0"
+recyclerview = "1.4.0"
 kotlinxSerialization = "1.8.1"
 kotlinxCoroutines = "1.10.2"
 okhttp = "4.12.0"
@@ -55,6 +56,7 @@ roborazzi = "1.60.0"
 [libraries]
 # AndroidX
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
+androidx-recyclerview = { group = "androidx.recyclerview", name = "recyclerview", version.ref = "recyclerview" }
 androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
 # Per-app locales (B-M5a): AppCompatActivity + AppCompatDelegate locale APIs.
 androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
@@ -101,6 +103,10 @@ coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coi
 # SVG decode (AndroidSVG) for the shared zoomable viewer: files viewer, chat
 # generated images, scratchlist attachments. Same version line as Coil itself.
 coil-svg = { group = "io.coil-kt", name = "coil-svg", version.ref = "coil" }
+# Animated images (P6w): GIF and animated WebP on the hub's loader and the
+# files viewer's local one — `AnimatedImageDecoder` from API 28 (ImageDecoder),
+# `GifDecoder` (Movie) under it. Same version line as Coil itself.
+coil-gif = { group = "io.coil-kt", name = "coil-gif", version.ref = "coil" }
 
 # Push (B-M4a): FCM transport + expedited workers for notification actions.
 androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "workManager" }

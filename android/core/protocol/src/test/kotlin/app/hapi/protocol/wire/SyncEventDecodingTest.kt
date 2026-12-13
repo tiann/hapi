@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -112,6 +113,68 @@ class SyncEventDecodingTest {
         )
         assertEquals("m-9", cancelled.messageId)
         assertNull(cancelled.localId)
+    }
+
+    @Test
+    fun `decodes a rewind invalidation's reason and boundary`() {
+        val rewind = assertIs<SyncEvent.MessagesInvalidated>(
+            SyncEvents.parse(
+                """{"type":"messages-invalidated","sessionId":"s-1","reason":"rewind","truncateFromLocalId":"local-7"}"""
+            )
+        )
+        assertEquals("rewind", rewind.reason)
+        assertEquals("local-7", rewind.truncateFromLocalId)
+        assertTrue(rewind.isRewind)
+
+        // A plain invalidation (fork, import, clear) names neither field.
+        val cleared = assertIs<SyncEvent.MessagesInvalidated>(
+            SyncEvents.parse("""{"type":"messages-invalidated","sessionId":"s-1"}""")
+        )
+        assertNull(cleared.reason)
+        assertNull(cleared.truncateFromLocalId)
+        assertFalse(cleared.isRewind)
+    }
+
+    @Test
+    fun `a rewind naming no usable boundary invalidates without slicing`() {
+        // The schema demands `min(1)`: an empty boundary is no boundary at all.
+        // The frame still invalidates — dropping it would leave rows the hub
+        // already removed on screen.
+        val empty = assertIs<SyncEvent.MessagesInvalidated>(
+            SyncEvents.parse(
+                """{"type":"messages-invalidated","sessionId":"s-1","reason":"rewind","truncateFromLocalId":""}"""
+            )
+        )
+        assertNull(empty.truncateFromLocalId)
+        assertFalse(empty.isRewind)
+
+        // A reason this client does not know cuts nothing locally: the same
+        // safe reading, so a newer hub's invalidation still clears.
+        val unknownReason = assertIs<SyncEvent.MessagesInvalidated>(
+            SyncEvents.parse(
+                """{"type":"messages-invalidated","sessionId":"s-1","reason":"compact","truncateFromLocalId":"local-7"}"""
+            )
+        )
+        assertEquals("local-7", unknownReason.truncateFromLocalId)
+        assertFalse(unknownReason.isRewind)
+    }
+
+    @Test
+    fun `decodes messages-consumed steered flag and defaults it to false`() {
+        val steered = assertIs<SyncEvent.MessagesConsumed>(
+            SyncEvents.parse(
+                """{"type":"messages-consumed","sessionId":"s-1","localIds":["a"],"invokedAt":2000,"steered":true}"""
+            )
+        )
+        assertTrue(steered.steered)
+
+        // No-flag payload (the hub omits the key unless true): default false.
+        val drained = assertIs<SyncEvent.MessagesConsumed>(
+            SyncEvents.parse(
+                """{"type":"messages-consumed","sessionId":"s-1","localIds":["a","b"],"invokedAt":2000}"""
+            )
+        )
+        assertEquals(false, drained.steered)
     }
 
     @Test

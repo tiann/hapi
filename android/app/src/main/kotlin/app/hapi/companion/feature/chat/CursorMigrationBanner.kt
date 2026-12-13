@@ -8,19 +8,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import app.hapi.companion.ui.components.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
-import app.hapi.companion.ui.theme.hapi
 
 /**
  * CursorMigrationBanner — port of `web/src/components/CursorMigrationBanner.tsx`.
@@ -78,21 +74,25 @@ fun CursorMigrationBanner(state: CursorMigrationBannerState) {
             verticalAlignment = Alignment.Top,
             modifier = Modifier.padding(12.dp),
         ) {
-            // Same status vocabulary as the transcript (ToolStatusIndicator):
-            // running = neutral spinner, needs attention = error glyph.
             if (state == CursorMigrationBannerState.InProgress) {
                 CircularProgressIndicator(
-                    modifier = Modifier.size(14.dp).testTag("cursor-migration-progress"),
-                    strokeWidth = 1.5.dp,
-                    color = MaterialTheme.hapi.textSecondary,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(16.dp),
                 )
             } else {
-                Icon(
-                    painter = painterResource(R.drawable.ic_sym_error),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(16.dp).testTag("cursor-migration-error"),
-                )
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.size(16.dp),
+                ) {
+                    Text(
+                        text = "!",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
             }
             Spacer(modifier = Modifier.size(12.dp))
             Column {

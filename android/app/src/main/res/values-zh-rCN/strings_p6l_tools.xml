@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6l 工具批：DSH 各工具自己的卡片标题（web `knownTools.tsx`）、读取结果上的
+  「文件内容」标签（web `_results.tsx`:466），以及详情页时间网格的标签
+  （web `ToolCard.tsx`:186-188）。独立成表，与本批其他表一致，不改 strings.xml。
+-->
+<resources>
+    <!-- tool.semanticTitle.runCode -->
+    <string name="tool_run_code">运行代码</string>
+    <!-- knownTools.tsx `workflow` -->
+    <string name="tool_workflow">工作流</string>
+    <!-- tool.pluginManager.manage -->
+    <string name="tool_plugin_manager">管理插件</string>
+    <!-- tool.pluginMarket.browse -->
+    <string name="tool_plugin_market">浏览插件市场</string>
+    <!-- tool.jobOutput.read -->
+    <string name="tool_job_output">读取后台任务输出</string>
+    <!-- knownTools.tsx `job_output` -->
+    <string name="tool_job_named">任务：%1$s</string>
+    <!-- tool.jobList.list -->
+    <string name="tool_job_list">列出后台任务</string>
+    <!-- tool.cordisInspect.list -->
+    <string name="tool_cordis_inspect_list">查看运行时接口目录</string>
+    <!-- tool.cordisInspect.query -->
+    <string name="tool_cordis_inspect_query">查询运行时接口</string>
+    <!-- tool.goal.create_goal -->
+    <string name="tool_create_goal">创建目标</string>
+    <!-- tool.goal.get_goal -->
+    <string name="tool_get_goal">查看目标</string>
+    <!-- tool.goal.update_goal -->
+    <string name="tool_update_goal">更新目标</string>
+    <!-- `_results.tsx` `renderReadTextResult` title -->
+    <string name="tool_file_content">文件内容</string>
+    <!-- tool.startedAt -->
+    <string name="tool_started_at">开始</string>
+    <!-- tool.completedAt -->
+    <string name="tool_completed_at">结束</string>
+    <!-- tool.duration -->
+    <string name="tool_duration">耗时</string>
+</resources>

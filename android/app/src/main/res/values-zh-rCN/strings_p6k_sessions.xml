@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6k 会话列表批次：行内“正在恢复”的等待（Web `SessionList.tsx` 的
+  `restoring` / `session.restoring`），以及 Cursor 自动重试设置的几句自己的话
+  （Web `routes/settings/chat.tsx`：分区标题、开关说明、写入失败时专用的失败句，
+  不再直接把 Hub 的原始报错端上来）。四语各一份，不动 strings.xml。
+-->
+<resources>
+    <!-- Web `session.restoring`：Hub 还在答复重开时，行尾转圈旁读屏念的句子 -->
+    <string name="sessions_reopen_restoring">正在恢复会话…</string>
+    <!-- Web `settings.chat.modelErrors`：Cursor 开关所在分区的标题 -->
+    <string name="settings_section_model_errors">模型错误</string>
+    <!-- Web `settings.chat.autoBridgeTransientModelErrors.description` -->
+    <string name="settings_cursor_retry_desc">启用后，默认命名空间下的 Cursor 会话在可恢复的模型错误后会自动重发上一条用户消息一次。属 owner 的 hub 设置（默认关闭）；其他命名空间保持关闭。</string>
+    <!-- Web `settings.chat.autoBridgeTransientModelErrors.syncFailed` -->
+    <string name="settings_cursor_retry_sync_failed">未能同步到所有活跃的 Cursor 会话，设置未更改。</string>
+</resources>

@@ -48,12 +48,67 @@ sealed interface SyncEvent {
         val message: DecryptedMessage,
     ) : SyncEvent
 
-    /** History changed structurally (rewind/fork/import/clear): drop the window, tail-sync. */
+    /**
+     * The session's repeat and queue tasks changed (`session-tasks-changed`).
+     * It names the session only — the tasks themselves are read again
+     * (web `useSSE.ts` invalidates `queryKeys.sessionTasks`).
+     */
+    @Serializable
+    data class SessionTasksChanged(
+        override val namespace: String? = null,
+        val sessionId: String,
+    ) : SyncEvent
+
+    /** A bot was created, changed, paused, or archived (`bots-changed`). */
+    @Serializable
+    data class BotsChanged(
+        override val namespace: String? = null,
+        val botId: String? = null,
+    ) : SyncEvent
+
+    /** A bot's ledger changed (`bot-items-changed`). */
+    @Serializable
+    data class BotItemsChanged(
+        override val namespace: String? = null,
+        val sessionId: String,
+        val botId: String,
+        val itemId: String? = null,
+    ) : SyncEvent
+
+    /**
+     * History changed structurally (rewind/fork/import/clear): drop the
+     * window, tail-sync.
+     *
+     * A rewind names the boundary it cut from — `reason: 'rewind'` plus the
+     * local id of the first row it removed ([truncateFromLocalId]). Everything
+     * before that row is still the history the reader has, so the window keeps
+     * that prefix and only demands an authoritative latest page underneath it
+     * (web `rewindMessageWindow`). Every other invalidation — no reason, or one
+     * this client does not know — keeps no rows: it says only that the window
+     * is no longer the session.
+     */
     @Serializable
     data class MessagesInvalidated(
         override val namespace: String? = null,
         val sessionId: String,
-    ) : SyncEvent
+        /** `'rewind'` for a history cut; null for fork/import/clear (and for hubs that predate the field). */
+        val reason: String? = null,
+        /** Rewind only: the local id of the first removed row — the cut's client boundary. */
+        val truncateFromLocalId: String? = null,
+    ) : SyncEvent {
+        /**
+         * The frame is a rewind this client can slice: the hub named both the
+         * reason and the boundary. A rewind naming no boundary is dropped by
+         * [SyncEvents.parse] (the schema demands one), so a decoded event that
+         * is not a rewind is an ordinary invalidation.
+         */
+        val isRewind: Boolean get() = reason == REASON_REWIND && truncateFromLocalId != null
+
+        companion object {
+            /** The one reason `shared/src/schemas.ts` accepts (`z.literal('rewind')`). */
+            const val REASON_REWIND: String = "rewind"
+        }
+    }
 
     @Serializable
     data class ScheduledMatured(
@@ -114,6 +169,12 @@ sealed interface SyncEvent {
         val sessionId: String,
         val localIds: List<String>,
         val invokedAt: Long,
+        /**
+         * Live-only: true when the messages were steered into an active turn
+         * (not a normal queue drain) — the hub omits the key unless true
+         * (`shared/src/schemas.ts:621-623`).
+         */
+        val steered: Boolean = false,
     ) : SyncEvent
 
     @Serializable
@@ -121,6 +182,15 @@ sealed interface SyncEvent {
         override val namespace: String? = null,
         val sessionId: String,
         val localIds: List<String>,
+        /**
+         * Live marker that the CLI is delivering these rows into the active
+         * turn right now (`dispatching: z.literal(true).optional()`,
+         * `shared/src/schemas.ts`): the rows are marked "delivery pending"
+         * rather than "outcome unknown", and offer no manual retry. Older
+         * hubs omit the key — clients conservatively keep the unresolved
+         * wording, so absent means false here, not null.
+         */
+        val dispatching: Boolean = false,
     ) : SyncEvent
 
     @Serializable
@@ -136,6 +206,48 @@ sealed interface SyncEvent {
         val sessionId: String,
         val messageId: String,
         val localId: String? = null,
+    ) : SyncEvent
+
+    /** Incremental delta chunk for an in-flight text/reasoning stream (`R3-08`). */
+    @Serializable
+    data class StreamDelta(
+        override val namespace: String? = null,
+        val sessionId: String,
+        val streamId: String,
+        /** `'text' | 'reasoning'`. */
+        val kind: String,
+        val seq: Long,
+        val offset: Int,
+        val delta: String,
+        val createdAt: Long? = null,
+    ) : SyncEvent
+
+    /** Full accumulated baseline sent to a newly subscribed `streamDelta=1` client (`R3-08`). */
+    @Serializable
+    data class StreamBaseline(
+        override val namespace: String? = null,
+        val sessionId: String,
+        val streamId: String,
+        /** `'text' | 'reasoning'`. */
+        val kind: String,
+        val seq: Long,
+        val offset: Int,
+        val text: String,
+        val createdAt: Long? = null,
+    ) : SyncEvent
+
+    /** Terminal marker closing an active delta stream (`R3-08`). */
+    @Serializable
+    data class StreamEnd(
+        override val namespace: String? = null,
+        val sessionId: String,
+        val streamId: String,
+        /** `'text' | 'reasoning'`. */
+        val kind: String,
+        val finalText: String? = null,
+        val localId: String? = null,
+        /** `'completed' | 'idle-timeout' | 'session-ended' | 'overflow'`. */
+        val reason: String? = null,
     ) : SyncEvent
 
     /** Staleness-watchdog food; carries no SSE `id`. */
@@ -207,20 +319,66 @@ object SyncEvents {
             "session-ended" -> SyncEvent.SessionEnded.serializer()
             "machine-updated" -> return parseMachineUpdated(obj)
             "machine-agy-models-updated" -> SyncEvent.AgyModelsUpdated.serializer()
+            "session-tasks-changed" -> SyncEvent.SessionTasksChanged.serializer()
+            "bots-changed" -> SyncEvent.BotsChanged.serializer()
+            "bot-items-changed" -> SyncEvent.BotItemsChanged.serializer()
             "toast" -> SyncEvent.Toast.serializer()
             "messages-consumed" -> SyncEvent.MessagesConsumed.serializer()
             "messages-indeterminate" -> SyncEvent.MessagesIndeterminate.serializer()
             "messages-requeued" -> SyncEvent.MessagesRequeued.serializer()
             "message-cancelled" -> SyncEvent.MessageCancelled.serializer()
+            "stream-delta" -> SyncEvent.StreamDelta.serializer()
+            "stream-baseline" -> SyncEvent.StreamBaseline.serializer()
+            "stream-end" -> SyncEvent.StreamEnd.serializer()
             "heartbeat" -> SyncEvent.Heartbeat.serializer()
             "connection-changed" -> SyncEvent.ConnectionChanged.serializer()
             else -> return SyncEvent.Unknown(type = type, raw = obj)
         }
         return try {
-            HapiJson.decodeFromJsonElement(strategy, obj)
+            val decoded = normalize(HapiJson.decodeFromJsonElement(strategy, obj))
+            if (!isValidStreamEvent(decoded)) {
+                SyncEvent.Unknown(type = type, raw = obj)
+            } else {
+                decoded
+            }
         } catch (_: Exception) {
             SyncEvent.Unknown(type = type, raw = obj)
         }
+    }
+
+    /**
+     * Field-level repairs applied before [isValidStreamEvent]: a rewind whose
+     * boundary id is empty (`truncateFromLocalId: ''`) is not a cut this
+     * client can slice — the schema demands `min(1)`, so the boundary half of
+     * the frame is dropped and the invalidation itself is kept. Dropping the
+     * whole frame, as web `safeParse` would, would leave rows the hub already
+     * removed on screen.
+     */
+    private fun normalize(event: SyncEvent): SyncEvent = when (event) {
+        is SyncEvent.MessagesInvalidated ->
+            if (event.truncateFromLocalId.isNullOrEmpty()) {
+                event.copy(truncateFromLocalId = null)
+            } else {
+                event
+            }
+        else -> event
+    }
+
+    private fun isValidStreamEvent(event: SyncEvent): Boolean = when (event) {
+        is SyncEvent.StreamDelta ->
+            event.streamId.isNotEmpty()
+                && (event.kind == "text" || event.kind == "reasoning")
+                && event.seq >= 0L
+                && event.offset >= 0
+        is SyncEvent.StreamBaseline ->
+            event.streamId.isNotEmpty()
+                && (event.kind == "text" || event.kind == "reasoning")
+                && event.seq >= 0L
+                && event.offset >= 0
+        is SyncEvent.StreamEnd ->
+            event.streamId.isNotEmpty()
+                && (event.kind == "text" || event.kind == "reasoning")
+        else -> true
     }
 
     private fun parseMachineUpdated(obj: JsonObject): SyncEvent {

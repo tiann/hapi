@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P5 voice parity batch: the Voice & personality page's persona and sounds
+  controls (identity and character layers, the speaking style presets with
+  their hints, the Gemini affective-dialog switch, the Qwen and
+  select-a-backend notes). Every sentence is the web's own
+  (web/src/lib/locales/<locale>.ts) under the web's key in the comment. A
+  file of its own so the four tables stay in step here without touching
+  strings.xml (RussianLocaleResourcesTest compares that one).
+-->
+<resources>
+    <!-- settings.voice.advanced.hint -->
+    <string name="settings_voice_advanced_hint">Identity, character, fixtures, sliders. Defaults are fine — open only if you want to retune.</string>
+    <!-- settings.voice.advanced.customizedBadge -->
+    <string name="settings_voice_customized_badge">customized</string>
+    <!-- settings.voice.identity.hint -->
+    <string name="settings_voice_identity_layer_hint">Who the voice assistant is. HAPI is the app; rename or rebrand the persona here (e.g. overseer). Provider guardrails are always applied separately.</string>
+    <!-- settings.voice.identity.reset -->
+    <string name="settings_voice_identity_reset">Reset identity</string>
+    <!-- settings.voice.identity.default -->
+    <string name="settings_voice_identity_default">Bundled default identity</string>
+    <!-- settings.voice.identity.customized -->
+    <string name="settings_voice_identity_customized">Custom identity</string>
+    <!-- settings.voice.character.promptHint -->
+    <string name="settings_voice_character_layer_hint">Tone and style. Preset delivery text merges here when character is empty. Composed with platform rules at runtime on all voice backends.</string>
+    <!-- settings.voice.character.reset -->
+    <string name="settings_voice_character_reset">Reset character</string>
+    <!-- settings.voice.character.appendPreset -->
+    <string name="settings_voice_character_append_preset">Append preset delivery text</string>
+    <!-- settings.voice.layers.resetAll -->
+    <string name="settings_voice_layers_reset_all">Reset identity &amp; character</string>
+    <!-- settings.voice.layers.composedNote -->
+    <string name="settings_voice_layers_composed_note">Runtime prompt = platform rules + your identity + character (all backends).</string>
+    <!-- settings.voice.character.presetSlidersHint -->
+    <string name="settings_voice_preset_sliders_hint">Presets adjust ElevenLabs TTS sliders and optional delivery wording (character layer).</string>
+    <!-- settings.voice.character.preset.balancedHint -->
+    <string name="settings_voice_preset_balanced_hint">Warm and focused — good for everyday task work.</string>
+    <!-- settings.voice.character.preset.warmHint -->
+    <string name="settings_voice_preset_warm_hint">More animated delivery; ElevenLabs audio tags when available.</string>
+    <!-- settings.voice.character.preset.calmHint -->
+    <string name="settings_voice_preset_calm_hint">Slow, measured tone for long or late sessions.</string>
+    <!-- settings.voice.character.preset.directHint -->
+    <string name="settings_voice_preset_direct_hint">Terse and efficient — minimal filler.</string>
+    <!-- settings.voice.character.preset.customHint -->
+    <string name="settings_voice_preset_custom_hint">You control sliders and the system prompt above.</string>
+    <!-- settings.voice.tuning.gemini -->
+    <string name="settings_voice_tuning_gemini">Gemini Live</string>
+    <!-- settings.voice.tuning.affectiveDialog -->
+    <string name="settings_voice_tuning_affective_dialog">Affective dialog</string>
+    <!-- settings.voice.tuning.affectiveDialogHint -->
+    <string name="settings_voice_tuning_affective_dialog_hint">Adapt delivery to your tone (Gemini v1alpha).</string>
+    <!-- settings.voice.tuning.qwenHint -->
+    <string name="settings_voice_tuning_qwen_hint">Qwen has no TTS sliders here — edit the voice system prompt above; emotion adapts from your speech.</string>
+    <!-- settings.voice.tuning.selectBackend -->
+    <string name="settings_voice_tuning_select_backend">Per-backend sliders appear when a voice backend is selected.</string>
+</resources>

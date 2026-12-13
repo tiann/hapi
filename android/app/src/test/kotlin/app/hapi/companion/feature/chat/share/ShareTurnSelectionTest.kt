@@ -5,6 +5,7 @@ import app.hapi.protocol.chat.AgentEvent
 import app.hapi.protocol.chat.AgentEventBlock
 import app.hapi.protocol.chat.AgentReasoningBlock
 import app.hapi.protocol.chat.AgentTextBlock
+import app.hapi.protocol.chat.ChatAttachment
 import app.hapi.protocol.chat.ChatToolCall
 import app.hapi.protocol.chat.CliOutputBlock
 import app.hapi.protocol.chat.CodexReview
@@ -40,9 +41,8 @@ class ShareTurnSelectionTest {
         emptyList(), null,
     )
 
-    private fun generatedImage(id: String, fileName: String = "card.png") = GeneratedImageBlock(
-        id, null, 0, null, id, fileName, "image/png", null, null, null,
-    )
+    private fun generatedImage(id: String, fileName: String = "card.png", mimeType: String? = "image/png") =
+        GeneratedImageBlock(id, null, 0, null, id, fileName, mimeType, null, null, null)
 
     private fun review(id: String) = CodexReviewBlock(
         id, null, 0, null, null, null, null, null,
@@ -114,17 +114,76 @@ class ShareTurnSelectionTest {
         val segments = ShareTurnSelection.shareableSegments(blocks)
         assertEquals(
             listOf(
-                "user" to ShareTurnSegmentKind.TEXT,
+                // CLI output is a code block, not prose (B).
+                "user" to ShareTurnSegmentKind.CODE,
                 "user" to ShareTurnSegmentKind.TEXT,
                 "assistant" to ShareTurnSegmentKind.TEXT,
-                "assistant" to ShareTurnSegmentKind.MEDIA,
-                "assistant" to ShareTurnSegmentKind.TEXT,
+                // A generated picture carries the bytes it draws (D).
+                "assistant" to ShareTurnSegmentKind.IMAGE,
+                "assistant" to ShareTurnSegmentKind.CODE,
                 "assistant" to ShareTurnSegmentKind.TEXT,
             ),
             segments.map { it.role to it.kind },
         )
-        assertEquals("🖼 drawing.png", segments[3].text)
+        assertEquals("drawing.png", segments[3].text)
+        assertEquals(
+            ShareMediaRef.Generated("g1", "drawing.png", "image/png"),
+            segments[3].media,
+        )
         assertTrue(segments[5].text.contains("looks fine"))
+    }
+
+    @Test fun aNonImageGeneratedFileStaysANameRow() {
+        val blocks = listOf(generatedImage("g2", "report.pdf", mimeType = "application/pdf"))
+        val segment = ShareTurnSelection.shareableSegments(blocks).single()
+        assertEquals(ShareTurnSegmentKind.FILE, segment.kind)
+        assertEquals("report.pdf", segment.text)
+        assertEquals(null, segment.media, "only pictures carry bytes")
+    }
+
+    @Test fun aUserMessagesPictureAttachmentsBecomeImageSegments() {
+        val attachment = ChatAttachment(
+            id = "att-1",
+            filename = "screenshot.png",
+            mimeType = "image/png",
+            size = 1024.0,
+            path = "/work/screenshot.png",
+            previewUrl = "data:image/png;base64,AAAA",
+        )
+        val blocks = listOf(
+            UserTextBlock("u1", null, 0, null, "look at this", listOf(attachment), null, null, null),
+        )
+        val segments = ShareTurnSelection.shareableSegments(blocks)
+        assertEquals(
+            listOf(ShareTurnSegmentKind.TEXT, ShareTurnSegmentKind.IMAGE),
+            segments.map { it.kind },
+        )
+        assertEquals(
+            ShareMediaRef.Attachment(
+                messageId = "u1",
+                attachmentId = "att-1",
+                fileName = "screenshot.png",
+                mimeType = "image/png",
+                previewUrl = "data:image/png;base64,AAAA",
+            ),
+            segments[1].media,
+        )
+    }
+
+    @Test fun aNonImageAttachmentKeepsItsName() {
+        val attachment = ChatAttachment(
+            id = "att-2",
+            filename = "notes.txt",
+            mimeType = "text/plain",
+            size = 12.0,
+            path = "/work/notes.txt",
+        )
+        val blocks = listOf(
+            UserTextBlock("u1", null, 0, null, "read this", listOf(attachment), null, null, null),
+        )
+        val segments = ShareTurnSelection.shareableSegments(blocks)
+        assertEquals(ShareTurnSegmentKind.FILE, segments[1].kind)
+        assertEquals("notes.txt", segments[1].text)
     }
 
     @Test fun blankTextsProduceNoSegment() {
@@ -142,14 +201,15 @@ class ShareTurnSelectionTest {
 
     // -------------------------------------------------------- anchoring --
 
-    @Test fun onlyContentBlocksCanAnchorAShare() {
+    @Test fun everyRowButAnEventCanAnchorAShare() {
         assertTrue(ShareTurnSelection.canAnchorShareTurn(user("u1")))
         assertTrue(ShareTurnSelection.canAnchorShareTurn(agent("a1")))
         assertTrue(ShareTurnSelection.canAnchorShareTurn(cliOutput("c1", "x", "user")))
         assertTrue(ShareTurnSelection.canAnchorShareTurn(generatedImage("g1")))
         assertTrue(ShareTurnSelection.canAnchorShareTurn(review("rv1")))
-        assertFalse(ShareTurnSelection.canAnchorShareTurn(reasoning("r1")))
-        assertFalse(ShareTurnSelection.canAnchorShareTurn(toolCall("t1")))
+        // As on the web: every message's row, a thinking block and a lone tool card too.
+        assertTrue(ShareTurnSelection.canAnchorShareTurn(reasoning("r1")))
+        assertTrue(ShareTurnSelection.canAnchorShareTurn(toolCall("t1")))
         assertFalse(ShareTurnSelection.canAnchorShareTurn(event("e1")))
     }
 }

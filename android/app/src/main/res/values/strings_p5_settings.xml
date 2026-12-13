@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P5 settings parity batch (General notifications, the chat tool-card
+  preview and custom surface color, the Voice credentials panel): the web's
+  own sentences (web/src/lib/locales/<locale>.ts) under the web's key in the
+  comment, and the app's own where Android differs (the web's lines name
+  browsers and Home Screen apps). A file of its own so the four tables stay
+  in step here without touching strings.xml (RussianLocaleResourcesTest
+  compares that one).
+-->
+<resources>
+    <!-- settings.notifications.title -->
+    <string name="settings_section_notifications">Notifications</string>
+    <!-- settings.notifications.push -->
+    <string name="settings_notifications_push">Push notifications on this device</string>
+    <!-- settings.notifications.description (without the web's Home Screen sentence: no installed PWA on Android) -->
+    <string name="settings_notifications_description">Notify me when an agent needs input or finishes a turn.</string>
+    <!-- app: the web's `unsupported` names browsers and HTTPS; here it is the build's push configuration -->
+    <string name="settings_notifications_unsupported">Push notifications are unavailable in this build (no push configuration).</string>
+    <!-- settings.notifications.denied, the device alone (no browser here) -->
+    <string name="settings_notifications_denied">Notifications are blocked. Allow them in your device settings.</string>
+    <!-- settings.notifications.failed -->
+    <string name="settings_notifications_failed">Could not update notifications. Check your connection and try again.</string>
+    <!-- app -->
+    <string name="settings_notifications_open_settings">Open system notification settings</string>
+    <!-- app -->
+    <string name="settings_notifications_manual_path">Open Android Settings → Apps → HAPI → Notifications.</string>
+    <!-- app: the entry to the five channels of NotificationChannels -->
+    <string name="settings_notifications_channels">Notification channels</string>
+    <!-- app -->
+    <string name="settings_notifications_channels_blocked">%1$d blocked</string>
+    <!-- app -->
+    <string name="settings_notifications_channel_blocked">Blocked</string>
+    <!-- settings.chat.toolCardDisplay.preview -->
+    <string name="settings_chat_tool_card_display_preview">Preview</string>
+    <!-- settings.chat.toolCardDisplay.preview.grouped -->
+    <string name="settings_chat_tool_card_display_preview_grouped">Combine consecutive tool calls into one card</string>
+    <!-- settings.chat.toolCardDisplay.preview.compact -->
+    <string name="settings_chat_tool_card_display_preview_compact">Show each tool separately; terminal cards show commands only</string>
+    <!-- settings.chat.toolCardDisplay.preview.detailed -->
+    <string name="settings_chat_tool_card_display_preview_detailed">Show each tool separately; terminal cards include an output preview</string>
+    <!-- settings.chat.surfaceColor.custom -->
+    <string name="settings_chat_surface_custom">Custom color</string>
+    <!-- settings.voice.credentials.hint, the app where the web says browser -->
+    <string name="settings_voice_credentials_hint">Choose OpenAI, ElevenLabs, or Groq. Keys stay on the hub; this app never keeps long-lived provider credentials.</string>
+    <!-- settings.voice.credentials.assistantHint -->
+    <string name="settings_voice_credentials_assistant_hint">Add an ElevenLabs, Gemini Live, or Qwen Realtime key. Keys stay on the hub.</string>
+    <!-- settings.voice.credentials.provider -->
+    <string name="settings_voice_credentials_provider">Provider</string>
+    <!-- settings.voice.credentials.openaiCompatible -->
+    <string name="settings_voice_credentials_openai_compatible">OpenAI-compatible / local</string>
+    <!-- settings.voice.credentials.geminiLive -->
+    <string name="settings_voice_credentials_gemini_live">Gemini Live</string>
+    <!-- settings.voice.credentials.qwenRealtime -->
+    <string name="settings_voice_credentials_qwen_realtime">Qwen Realtime</string>
+    <!-- credential placeholder -->
+    <string name="settings_voice_credentials_credential_placeholder">Paste API key</string>
+    <!-- credential replacement -->
+    <string name="settings_voice_credentials_credential_replace">Paste a new key to replace</string>
+    <!-- settings.voice.credentials.save -->
+    <string name="settings_voice_credentials_save">Save on hub</string>
+    <!-- settings.voice.credentials.saved -->
+    <string name="settings_voice_credentials_saved">Saved. Provider list updated.</string>
+    <!-- settings.voice.credentials.cleared -->
+    <string name="settings_voice_credentials_cleared">Cleared from hub settings.</string>
+    <!-- settings.voice.credentials.saveFailed -->
+    <string name="settings_voice_credentials_save_failed">Could not save credentials.</string>
+    <!-- settings.voice.credentials.configuredAs -->
+    <string name="settings_voice_credentials_configured_as">Configured via %1$s: %2$s</string>
+    <!-- settings.voice.credentials.source.env -->
+    <string name="settings_voice_credentials_source_env">environment</string>
+    <!-- settings.voice.credentials.source.settings -->
+    <string name="settings_voice_credentials_source_settings">Settings</string>
+    <!-- settings.voice.credentials.envLocked -->
+    <string name="settings_voice_credentials_env_locked">This key comes from the hub environment and cannot be changed here.</string>
+    <!-- settings.voice.credentials.maxDuration.hint -->
+    <string name="settings_voice_credentials_max_duration_hint">Caps how long a single ElevenLabs voice conversation can run. ElevenLabs applies a 600s default on new agents if this is not set; the hub default is 1800s. Range: %1$s-%2$s.</string>
+    <!-- settings.voice.credentials.maxDuration.invalid -->
+    <string name="settings_voice_credentials_max_duration_invalid">Enter a whole number of seconds between %1$s and %2$s.</string>
+    <!-- settings.voice.credentials.maxDuration.save -->
+    <string name="settings_voice_credentials_max_duration_save">Save duration</string>
+    <!-- settings.voice.credentials.maxDuration.reset -->
+    <string name="settings_voice_credentials_max_duration_reset">Reset to default</string>
+    <!-- settings.voice.credentials.maxDuration.saved -->
+    <string name="settings_voice_credentials_max_duration_saved">Saved. Applies to new and existing hub-managed agents.</string>
+</resources>

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6e voice parity batch: the two honest notes the voice settings owe a reader — a
+  provider whose realtime mode this build cannot run, and the ElevenLabs assistant
+  backend that needs a WebRTC dependency decision. The web has neither sentence, so
+  these are the app's own words, translated in all four languages; a file of its own
+  keeps the four tables in step without touching strings.xml.
+-->
+<resources>
+    <!-- Standard-mode note under the dictation modes when the hub advertises realtime and no adapter exists -->
+    <string name="settings_voice_transcription_standard_fallback">Realtime with %1$s needs a WebRTC client this app does not ship yet, so dictation stays in Standard mode: no interim text while you speak — the transcript lands when you stop.</string>
+    <!-- Read-only note where the ElevenLabs voice catalog used to be offered -->
+    <string name="settings_voice_elevenlabs_convai_unavailable">ElevenLabs voice conversations need a WebRTC dependency this app does not ship yet, so this build runs Gemini Live or Qwen Realtime — use the web app for ElevenLabs.</string>
+</resources>

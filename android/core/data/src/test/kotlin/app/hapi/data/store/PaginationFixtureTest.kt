@@ -302,6 +302,17 @@ internal class ScriptedMessagesApi : MessagesApi {
         is MessagesQuery.Latest -> buildJsonObject {
             put("limit", limit)
         }
+        is MessagesQuery.Manifest -> buildJsonObject {
+            put("limit", limit)
+            put("knownEpoch", knownEpoch)
+            put("rowHashes", "1")
+            if (manifestAnyEpoch) put("manifestAnyEpoch", "1")
+        }
+        is MessagesQuery.ByIds -> buildJsonObject {
+            put("limit", limit)
+            put("knownEpoch", knownEpoch)
+            put("ids", ids.joinToString(","))
+        }
         is MessagesQuery.Before -> buildJsonObject {
             put("beforeAt", beforeAt)
             put("beforeSeq", beforeSeq)

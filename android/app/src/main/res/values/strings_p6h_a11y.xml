@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6h accessibility batch: what a reader hears of the wide workspace's panes
+  and of the handle between them, of a shared turn's copy/save buttons, and of
+  the share picker's "more sessions" hint. A file of its own so the four tables
+  stay in step here without touching strings.xml (RussianLocaleResourcesTest
+  compares that one).
+-->
+<resources>
+    <!-- Wide workspace (web `useSidebarResize` separator + `a11y.nav.sessions`). -->
+    <string name="wide_sidebar_resize_label">Resize the session list</string>
+    <string name="wide_files_resize_label">Resize the file panel</string>
+    <string name="wide_pane_width_dp">Width: %1$d dp</string>
+    <string name="wide_pane_widen">Widen</string>
+    <string name="wide_pane_narrow">Narrow</string>
+
+    <!-- Share turn card (web `shareTurn.copy` / `shareTurn.copied` / `shareTurn.download` / `shareTurn.saving`). -->
+    <string name="chat_share_turn_copy">Copy image</string>
+    <string name="chat_share_turn_copied">Copied</string>
+    <string name="chat_share_turn_save">Save PNG</string>
+    <string name="chat_share_turn_saving">Saving…</string>
+
+    <!-- Share picker tail (web `share.searchForMore`). -->
+    <string name="share_search_for_more">%1$d more active sessions — search to find them.</string>
+</resources>

@@ -1,25 +1,16 @@
 package app.hapi.companion.ui.components
 
-import android.os.Build
-import android.view.WindowManager
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.systemBars
-import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -27,46 +18,36 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
-import androidx.core.view.WindowCompat
-import androidx.core.view.doOnAttach
 import app.hapi.companion.R
 import coil.ImageLoader
 import coil.compose.AsyncImage
@@ -74,6 +55,9 @@ import coil.compose.AsyncImagePainter
 
 /** Web `BACKDROP_CLICK_MAX_MOVEMENT` (4 px ≈ 4 dp) for backdrop tap-to-close. */
 private val BackdropClickMaxMovement = 4.dp
+
+/** The metadata line's tag (web `data-image-preview-info`): the pixel/byte pair beside the name. */
+const val IMAGE_VIEWER_METADATA_TAG = "image-viewer-metadata"
 
 /** Transient gesture bookkeeping (the web component's pointer refs). */
 private class DragGesture(val pointerId: Long, val start: Offset, val origin: Offset)
@@ -105,11 +89,69 @@ sealed interface ZoomableImageContent {
     data class Decoded(val bitmap: ImageBitmap) : ZoomableImageContent
 }
 
+/**
+ * One gallery entry: what to show, what to call it, and what is known about the
+ * picture before it loads.
+ *
+ * Web `ImagePreview` reads the title bar's metadata off the trigger's data
+ * attributes (`data-image-preview-file-size`, `ImagePreview.tsx:344`) and the
+ * pixel size off the `<img>`'s `naturalWidth`/`naturalHeight` once it has
+ * loaded (`:488-497`). Native has no DOM, so the caller hands over what it
+ * knows — [sizeBytes] — and the viewer itself fills the pixel pair in from the
+ * painter's intrinsic size (see [ZoomableImageViewerDialog]); a value nobody
+ * knows stays null and the line leaves it out rather than printing a zero.
+ */
 @Immutable
 data class ZoomableImage(
     val content: ZoomableImageContent,
     val fileName: String,
+    val sizeBytes: Long? = null,
 )
+
+/**
+ * The metadata line under the viewer's file name (web `imageMetadata`,
+ * `ImagePreview.tsx:320-325`): the pixel size, then the byte size, middle dot
+ * between — and only the halves that are known. Nothing known is `null`, which
+ * draws no line at all (web `{imageMetadata ? … : null}`).
+ */
+fun imageMetadataLine(dimensions: String?, size: String?): String? =
+    listOfNotNull(dimensions?.takeIf { it.isNotBlank() }, size?.takeIf { it.isNotBlank() })
+        .joinToString(" · ")
+        .ifEmpty { null }
+
+/**
+ * `1920 × 1080 px` for a pixel size; null when either side is unknown or not a
+ * positive count (a painter that failed to report a size leaves the line out).
+ * Web writes the same product in the same order, unit included.
+ */
+fun imageDimensionsText(widthPx: Int?, heightPx: Int?): String? {
+    if (widthPx == null || heightPx == null || widthPx <= 0 || heightPx <= 0) return null
+    return "$widthPx × $heightPx px"
+}
+
+/**
+ * `1.2 KB` / `640 B` / `2 MB` — web `formatFileSize` (`lib/file-metadata.ts`),
+ * which the image viewer and the files list share. The wires' own formatter lives
+ * in `feature/files/FilesUi.kt`; this copy keeps the shared UI layer free of a
+ * feature dependency, and the two are held to the same output by test.
+ */
+fun imageFileSizeText(bytes: Long?): String? {
+    if (bytes == null || bytes < 0) return null
+    if (bytes < 1024) return "$bytes B"
+    val units = arrayOf("KB", "MB", "GB", "TB")
+    var value = bytes.toDouble()
+    var unit = -1
+    while (value >= 1024 && unit < units.size - 1) {
+        value /= 1024
+        unit += 1
+    }
+    val formatted = if (value >= 10) {
+        kotlin.math.round(value).toLong().toString()
+    } else {
+        String.format(java.util.Locale.US, "%.1f", value).removeSuffix(".0")
+    }
+    return "$formatted ${units[unit]}"
+}
 
 /**
  * Full-screen zoomable image viewer, the Android take on web
@@ -122,8 +164,11 @@ data class ZoomableImage(
  * `galleryId`; that registry has no Android equivalent, so callers pass the
  * [images] list and [initialIndex] explicitly (single-image call sites pass
  * one entry and get no paging chrome, matching the 1-image web gallery).
- * [onDismiss] is read via [rememberUpdatedState] so recomposing with a fresh
- * lambda never cancels an in-flight pinch or invokes a stale callback.
+ *
+ * The title bar also says what the picture is — `1920 × 1080 px · 1.2 MB`
+ * (web `ImagePreview.tsx:320-325`, `:404-418`): [ZoomableImage.sizeBytes] from
+ * the caller, the pixel pair measured here once the bitmap lands
+ * ([imageDimensionsText]), and nothing at all when neither is known.
  */
 @Composable
 fun ZoomableImageViewerDialog(
@@ -132,27 +177,41 @@ fun ZoomableImageViewerDialog(
     initialIndex: Int = 0,
 ) {
     if (images.isEmpty()) return
-    // The page the user is on. Clamped on every composition below, not only
-    // when first remembered: a caller that recomposes with a shorter gallery
-    // while a later page is on screen must not index past the end.
-    var pageIndex by remember { mutableIntStateOf(initialIndex.coerceIn(0, images.lastIndex)) }
-    val index = pageIndex.coerceIn(0, images.lastIndex)
+    var index by remember { mutableIntStateOf(initialIndex.coerceIn(0, images.lastIndex)) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
+    var intrinsic by remember { mutableStateOf<Size?>(null) }
 
-    val current = images[index]
-    // Scoped per `current` during composition (not LaunchedEffect): Coil hits
-    // memory-cached images synchronously in onRemembered/onState before a
-    // LaunchedEffect runs, so resetting in an effect would wipe intrinsic back
-    // to null and treat taps on the image as backdrop-dismiss clicks.
-    val loadedIntrinsicState = remember(current) { mutableStateOf<Size?>(null) }
-    val intrinsic = when (val content = current.content) {
-        is ZoomableImageContent.Decoded ->
-            Size(content.bitmap.width.toFloat(), content.bitmap.height.toFloat())
-        is ZoomableImageContent.Loaded -> loadedIntrinsicState.value
+    // A gallery collected from a live document can grow while it is open; the
+    // shown entry is clamped rather than trusted, so an append never throws and
+    // a shrink lands on the last picture instead of an empty frame.
+    val shown = index.coerceIn(0, images.lastIndex)
+    val current = images[shown]
+    LaunchedEffect(current) {
+        intrinsic = when (val content = current.content) {
+            is ZoomableImageContent.Decoded ->
+                Size(content.bitmap.width.toFloat(), content.bitmap.height.toFloat())
+            is ZoomableImageContent.Loaded -> null
+        }
     }
-    val currentIntrinsic by rememberUpdatedState(intrinsic)
-    val currentOnDismiss by rememberUpdatedState(onDismiss)
+    // Web `ImagePreview` measures the `<img>` once it loads and prints
+    // `naturalWidth × naturalHeight` beside the file size; native measures the
+    // painter ([intrinsic], which the gestures already need) and backfills the
+    // same pair, so a size nobody supplied still appears after the first frame
+    // and a failed load simply has none.
+    val loadedPx = remember(intrinsic) {
+        intrinsic?.takeIf { it.width > 0f && it.height > 0f }
+            ?.let { size ->
+                imageDimensionsText(
+                    widthPx = size.width.toInt(),
+                    heightPx = size.height.toInt(),
+                )
+            }
+    }
+    val metadata = imageMetadataLine(
+        dimensions = loadedPx,
+        size = imageFileSizeText(current.sizeBytes),
+    )
 
     fun resetView() {
         scale = 1f
@@ -160,48 +219,42 @@ fun ZoomableImageViewerDialog(
     }
 
     fun showImage(next: Int) {
-        pageIndex = next.coerceIn(0, images.lastIndex)
+        index = next.coerceIn(0, images.lastIndex)
         resetView()
     }
 
     Dialog(
-        onDismissRequest = { currentOnDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        ConfigureViewerSystemBars()
+        DisableDialogWindowAnimation()
+        val entryScale = rememberIosPopupScale(initialScale = 0.94f)
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                // Extend the backdrop, not the toolbar or the zoom canvas,
-                // behind the bars and any cutout.
                 .background(Color.Black.copy(alpha = 0.9f))
-                .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),
+                .graphicsLayer {
+                    scaleX = entryScale
+                    scaleY = entryScale
+                },
         ) {
             ZoomableTitleBar(
                 fileName = current.fileName,
-                index = index,
+                metadata = metadata,
+                index = shown,
                 count = images.size,
                 scale = scale,
-                onPrev = { showImage(index - 1) },
-                onNext = { showImage(index + 1) },
+                onPrev = { showImage(shown - 1) },
+                onNext = { showImage(shown + 1) },
                 onZoomOut = { scale = ImageViewerMath.zoomBy(scale, -ImageViewerMath.SCALE_STEP) },
                 onZoomIn = { scale = ImageViewerMath.zoomBy(scale, ImageViewerMath.SCALE_STEP) },
                 onReset = { resetView() },
-                onClose = { currentOnDismiss() },
+                onClose = onDismiss,
             )
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    // Device-test handle for gesture injection (the gallery
-                    // itself has no semantic role to target).
-                    .testTag("zoomable-canvas")
-                    // The transformed image draws after ZoomableTitleBar in
-                    // this Column, so an unclipped canvas lets a zoomed
-                    // portrait image or an upward pan paint over the filename
-                    // and the Close/reset controls (review r4361795961):
-                    // clip all drawing to the canvas below the toolbar.
-                    .clipToBounds()
                     // Unit-keyed on purpose: the gesture state lives in the
                     // composable states (scale/offset/intrinsic), so a parent
                     // recomposition must not cancel an in-flight pinch.
@@ -209,13 +262,13 @@ fun ZoomableImageViewerDialog(
                         val backdropMaxMovement = BackdropClickMaxMovement.toPx()
                         val doubleTapTimeoutMillis = viewConfiguration.doubleTapTimeoutMillis
                         val tapMaxMovement = viewConfiguration.touchSlop
-                        val tapTracker = ImageViewerTapTracker(doubleTapTimeoutMillis, tapMaxMovement)
                         var drag: DragGesture? = null
                         var pinch: PinchGesture? = null
                         var backdropPress: BackdropPress? = null
+                        var lastTapAt = -1L
 
                         fun overImage(position: Offset): Boolean {
-                            val intrinsicSize = currentIntrinsic ?: return false
+                            val intrinsicSize = intrinsic ?: return false
                             val box = Size(size.width.toFloat(), size.height.toFloat())
                             val fitted = ImageViewerMath.fittedSize(intrinsicSize, box) ?: return false
                             return ImageViewerMath.visualRect(box, fitted, scale, offset).contains(position)
@@ -233,15 +286,12 @@ fun ZoomableImageViewerDialog(
                             )
                             drag = null
                             backdropPress = null
-                            // The gesture became a pinch: never a tap now, and
-                            // the remembered tap no longer counts (review
-                            // r4361795975).
-                            tapTracker.onMultiPointer()
                         }
 
                         fun pointerUp(
                             change: PointerInputChange,
                             pointers: LinkedHashMap<Long, Offset>,
+                            gestureStart: Offset,
                             isRelease: Boolean,
                         ) {
                             // The web checks the backdrop close BEFORE dropping the
@@ -254,10 +304,7 @@ fun ZoomableImageViewerDialog(
                                     backdropMaxMovement,
                                 )
                             ) {
-                                pointers.remove(change.id.value)
-                                backdropPress = null
-                                drag = null
-                                currentOnDismiss()
+                                onDismiss()
                                 return
                             }
                             pointers.remove(change.id.value)
@@ -270,20 +317,22 @@ fun ZoomableImageViewerDialog(
                                 drag = DragGesture(remaining.key, remaining.value, offset)
                             } else if (pointers.isEmpty()) {
                                 pinch = null
-                                // Double-tap on the image resets (web onDoubleClick);
-                                // the tracker owns eligibility — a gesture that
-                                // pinched, dragged, or outlasted the tap limits
-                                // never counts as the second tap.
-                                when (
-                                    tapTracker.classifyRelease(
-                                        releasePosition = change.position,
-                                        releaseUptime = change.uptimeMillis,
-                                        isRelease = isRelease,
-                                        isOverImage = overImage(change.position),
-                                    )
+                                // Double-tap on the image resets (web onDoubleClick).
+                                if (isRelease &&
+                                    ImageViewerMath.isBackdropClick(
+                                        ImageViewerMath.distance(change.position, gestureStart),
+                                        tapMaxMovement,
+                                    ) &&
+                                    overImage(change.position)
                                 ) {
-                                    TapOutcome.DOUBLE_TAP -> resetView()
-                                    TapOutcome.SINGLE_TAP, TapOutcome.NOT_A_TAP -> Unit
+                                    val now = change.uptimeMillis
+                                    if (lastTapAt >= 0 && now - lastTapAt <= doubleTapTimeoutMillis) {
+                                        scale = 1f
+                                        offset = Offset.Zero
+                                        lastTapAt = -1L
+                                    } else {
+                                        lastTapAt = now
+                                    }
                                 }
                             }
                         }
@@ -292,7 +341,7 @@ fun ZoomableImageViewerDialog(
                             val firstDown = awaitFirstDown(requireUnconsumed = false)
                             val pointers = LinkedHashMap<Long, Offset>()
                             pointers[firstDown.id.value] = firstDown.position
-                            tapTracker.beginGesture(firstDown.position, firstDown.uptimeMillis)
+                            val gestureStart = firstDown.position
                             // Only a press on the exposed backdrop is a close candidate.
                             backdropPress = if (!overImage(firstDown.position)) {
                                 BackdropPress(firstDown.id.value, firstDown.position)
@@ -309,9 +358,7 @@ fun ZoomableImageViewerDialog(
                                 val lifted = ArrayList<PointerInputChange>()
                                 for (change in event.changes) {
                                     if (change.pressed) {
-                                        val wasTracked = pointers.containsKey(change.id.value)
                                         pointers.putIfAbsent(change.id.value, change.position)
-                                        if (!wasTracked) tapTracker.onPointerPosition(change.position)
                                         if (pointers.size >= 2 && pinch == null) beginPinch(pointers)
                                     } else if (pointers.containsKey(change.id.value)) {
                                         lifted.add(change)
@@ -322,24 +369,11 @@ fun ZoomableImageViewerDialog(
                                     // arrive as all-up changes, handled like ups (release-only
                                     // affordances just check [isRelease]).
                                     for (change in lifted) {
-                                        pointerUp(change, pointers, isRelease)
+                                        pointerUp(change, pointers, gestureStart, isRelease)
                                     }
                                 } else {
                                     for (change in event.changes) {
-                                        if (change.pressed) {
-                                            pointers[change.id.value] = change.position
-                                            tapTracker.onPointerPosition(change.position)
-                                            backdropPress?.let { press ->
-                                                if (change.id.value == press.pointerId &&
-                                                    !ImageViewerMath.isBackdropClick(
-                                                        ImageViewerMath.distance(change.position, press.start),
-                                                        backdropMaxMovement,
-                                                    )
-                                                ) {
-                                                    backdropPress = null
-                                                }
-                                            }
-                                        }
+                                        if (change.pressed) pointers[change.id.value] = change.position
                                     }
                                     val activePinch = pinch
                                     if (pointers.size >= 2 && activePinch != null) {
@@ -385,7 +419,7 @@ fun ZoomableImageViewerDialog(
                     is ZoomableImageContent.Loaded -> LoadedImage(
                         content = content,
                         fileName = current.fileName,
-                        onIntrinsic = { loadedIntrinsicState.value = it },
+                        onIntrinsic = { intrinsic = it },
                         modifier = Modifier.fillMaxSize().then(transform),
                     )
                     is ZoomableImageContent.Decoded -> Image(
@@ -395,40 +429,6 @@ fun ZoomableImageViewerDialog(
                         modifier = Modifier.fillMaxSize().then(transform),
                     )
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ConfigureViewerSystemBars() {
-    val view = LocalView.current
-    SideEffect {
-        // This is a separate Android window: the Activity's edge-to-edge
-        // setup and icon colors don't configure this dark viewer.
-        val window = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
-        @Suppress("DEPRECATION")
-        run {
-            window.statusBarColor = Color.Transparent.toArgb()
-            window.navigationBarColor = Color.Transparent.toArgb()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                window.isStatusBarContrastEnforced = false
-                window.isNavigationBarContrastEnforced = false
-            }
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-            window.attributes.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-        ) {
-            window.attributes = window.attributes.apply {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            }
-        }
-        // Dialog content can be composed before show(); the platform insets
-        // controller isn't guaranteed to exist until its view is attached.
-        view.doOnAttach {
-            WindowCompat.getInsetsController(window, window.decorView).apply {
-                isAppearanceLightStatusBars = false
-                isAppearanceLightNavigationBars = false
             }
         }
     }
@@ -473,6 +473,7 @@ private fun LoadedImage(
 @Composable
 private fun ZoomableTitleBar(
     fileName: String,
+    metadata: String?,
     index: Int,
     count: Int,
     scale: Float,
@@ -483,114 +484,86 @@ private fun ZoomableTitleBar(
     onReset: () -> Unit,
     onClose: () -> Unit,
 ) {
-    // Two rows, not one: the CI device shards run a default-profile AVD with
-    // a 320dp-class screen, and one row of fixed chrome (filename + prev /
-    // counter / next + three zoom buttons + close ≈ 326dp even with the caps
-    // below) starves the weighted filename to zero width. Row 1 gives the
-    // name the full bar minus Close; row 2 carries paging + zoom with a
-    // flexible spacer, so every control stays on screen at any width.
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(Color.Black.copy(alpha = 0.5f))
-            // Device-test handle: the toolbar region the clipped canvas must
-            // never paint over.
-            .testTag("zoomable-title-bar")
-            .padding(horizontal = 4.dp),
+            .statusBarsPadding()
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier.padding(vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Text(
+            text = fileName,
+            color = Color.White,
+            fontSize = 14.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 8.dp),
+        )
+        // Web puts the pair in `imageMetadata` beside the name (`:404-418`),
+        // hidden only on a phone-width viewport where the name takes the row.
+        if (metadata != null) {
             Text(
-                text = fileName,
-                color = Color.White,
-                fontSize = 14.sp,
+                text = metadata,
+                color = Color.White.copy(alpha = 0.6f),
+                fontSize = 12.sp,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 8.dp),
+                    .padding(end = 8.dp)
+                    .testTag(IMAGE_VIEWER_METADATA_TAG),
             )
-            IconButton(onClick = onClose) {
+        }
+        if (count > 1) {
+            IconButton(onClick = onPrev, enabled = index > 0) {
                 Icon(
-                    Icons.Filled.Close,
+                    Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                     tint = Color.White,
-                    contentDescription = stringResource(R.string.files_image_viewer_close),
+                    contentDescription = stringResource(R.string.files_image_viewer_previous),
+                )
+            }
+            Text(
+                text = stringResource(R.string.files_image_viewer_counter, index + 1, count),
+                color = Color.White.copy(alpha = 0.7f),
+                fontSize = 12.sp,
+                maxLines = 1,
+            )
+            IconButton(onClick = onNext, enabled = index < count - 1) {
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    tint = Color.White,
+                    contentDescription = stringResource(R.string.files_image_viewer_next),
                 )
             }
         }
-        Row(
-            modifier = Modifier.padding(bottom = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        val buttonColors = ButtonDefaults.textButtonColors(
+            contentColor = Color.White,
+            disabledContentColor = Color.White.copy(alpha = 0.4f),
+        )
+        TextButton(
+            onClick = onZoomOut,
+            enabled = scale > ImageViewerMath.MIN_SCALE,
+            colors = buttonColors,
         ) {
-            if (count > 1) {
-                IconButton(onClick = onPrev, enabled = index > 0) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                        tint = Color.White,
-                        contentDescription = stringResource(R.string.files_image_viewer_previous),
-                    )
-                }
-                Text(
-                    text = stringResource(R.string.files_image_viewer_counter, index + 1, count),
-                    color = Color.White.copy(alpha = 0.7f),
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                )
-                IconButton(onClick = onNext, enabled = index < count - 1) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        tint = Color.White,
-                        contentDescription = stringResource(R.string.files_image_viewer_next),
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.weight(1f))
-            val buttonColors = ButtonDefaults.textButtonColors(
-                contentColor = Color.White,
-                disabledContentColor = Color.White.copy(alpha = 0.4f),
+            Text(text = "−", fontSize = 18.sp)
+        }
+        TextButton(onClick = onReset, colors = buttonColors) {
+            Text(text = "${ImageViewerMath.zoomPercent(scale)}%", fontSize = 13.sp)
+        }
+        TextButton(
+            onClick = onZoomIn,
+            enabled = scale < ImageViewerMath.MAX_SCALE,
+            colors = buttonColors,
+        ) {
+            Text(text = "+", fontSize = 16.sp)
+        }
+        IconButton(onClick = onClose) {
+            Icon(
+                Icons.Filled.Close,
+                tint = Color.White,
+                contentDescription = stringResource(R.string.files_image_viewer_close),
             )
-            // "−"/percent/"+" alone are meaningless to screen readers — the
-            // toolbar review asked for descriptions, so the buttons carry
-            // them. The caps only bound the percent label as it grows; the
-            // spacer above is what keeps the row fitting narrow screens.
-            val zoomOutDescription = stringResource(R.string.files_image_viewer_zoom_out)
-            val resetDescription = stringResource(R.string.files_image_viewer_reset)
-            val zoomInDescription = stringResource(R.string.files_image_viewer_zoom_in)
-            val zoomPadding = PaddingValues(horizontal = 8.dp)
-            TextButton(
-                onClick = onZoomOut,
-                enabled = scale > ImageViewerMath.MIN_SCALE,
-                colors = buttonColors,
-                contentPadding = zoomPadding,
-                modifier = Modifier
-                    .widthIn(max = 44.dp)
-                    .semantics { contentDescription = zoomOutDescription },
-            ) {
-                Text(text = "−", fontSize = 18.sp)
-            }
-            TextButton(
-                onClick = onReset,
-                colors = buttonColors,
-                contentPadding = zoomPadding,
-                modifier = Modifier
-                    .widthIn(max = 56.dp)
-                    .semantics { contentDescription = resetDescription },
-            ) {
-                Text(text = "${ImageViewerMath.zoomPercent(scale)}%", fontSize = 13.sp)
-            }
-            TextButton(
-                onClick = onZoomIn,
-                enabled = scale < ImageViewerMath.MAX_SCALE,
-                colors = buttonColors,
-                contentPadding = zoomPadding,
-                modifier = Modifier
-                    .widthIn(max = 44.dp)
-                    .semantics { contentDescription = zoomInDescription },
-            ) {
-                Text(text = "+", fontSize = 16.sp)
-            }
         }
     }
 }

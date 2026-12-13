@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P5 voice parity batch: the Voice & personality page's persona and sounds
+  controls (identity and character layers, the speaking style presets with
+  their hints, the Gemini affective-dialog switch, the Qwen and
+  select-a-backend notes). Every sentence is the web's own
+  (web/src/lib/locales/<locale>.ts) under the web's key in the comment. A
+  file of its own so the four tables stay in step here without touching
+  strings.xml (RussianLocaleResourcesTest compares that one).
+-->
+<resources>
+    <!-- settings.voice.advanced.hint -->
+    <string name="settings_voice_advanced_hint">身份、性格、平台规则、滑块。默认即可，需调音时再展开。</string>
+    <!-- settings.voice.advanced.customizedBadge -->
+    <string name="settings_voice_customized_badge">已自定义</string>
+    <!-- settings.voice.identity.hint -->
+    <string name="settings_voice_identity_layer_hint">语音助手是谁。HAPI 是应用本身；可在此改名或换人设。提供商护栏会单独附加。</string>
+    <!-- settings.voice.identity.reset -->
+    <string name="settings_voice_identity_reset">恢复默认身份</string>
+    <!-- settings.voice.identity.default -->
+    <string name="settings_voice_identity_default">内置默认身份</string>
+    <!-- settings.voice.identity.customized -->
+    <string name="settings_voice_identity_customized">已自定义身份</string>
+    <!-- settings.voice.character.promptHint -->
+    <string name="settings_voice_character_layer_hint">语气与风格。性格为空时会合并预设表达文案。运行时与平台规则一起组成完整提示（所有语音后端）。</string>
+    <!-- settings.voice.character.reset -->
+    <string name="settings_voice_character_reset">恢复默认性格</string>
+    <!-- settings.voice.character.appendPreset -->
+    <string name="settings_voice_character_append_preset">追加预设表达文案</string>
+    <!-- settings.voice.layers.resetAll -->
+    <string name="settings_voice_layers_reset_all">恢复身份与性格</string>
+    <!-- settings.voice.layers.composedNote -->
+    <string name="settings_voice_layers_composed_note">运行时提示 = 平台规则 + 身份 + 性格（所有后端）。</string>
+    <!-- settings.voice.character.presetSlidersHint -->
+    <string name="settings_voice_preset_sliders_hint">预设调整 ElevenLabs TTS 滑块，并可选择合并到性格层。</string>
+    <!-- settings.voice.character.preset.balancedHint -->
+    <string name="settings_voice_preset_balanced_hint">温暖专注，适合日常任务。</string>
+    <!-- settings.voice.character.preset.warmHint -->
+    <string name="settings_voice_preset_warm_hint">更有表现力；ElevenLabs 可用音频标签。</string>
+    <!-- settings.voice.character.preset.calmHint -->
+    <string name="settings_voice_preset_calm_hint">慢而稳，适合长会话或夜间。</string>
+    <!-- settings.voice.character.preset.directHint -->
+    <string name="settings_voice_preset_direct_hint">简短高效，少寒暄。</string>
+    <!-- settings.voice.character.preset.customHint -->
+    <string name="settings_voice_preset_custom_hint">滑块与上方系统提示由你控制。</string>
+    <!-- settings.voice.tuning.gemini -->
+    <string name="settings_voice_tuning_gemini">Gemini Live</string>
+    <!-- settings.voice.tuning.affectiveDialog -->
+    <string name="settings_voice_tuning_affective_dialog">情感对话</string>
+    <!-- settings.voice.tuning.affectiveDialogHint -->
+    <string name="settings_voice_tuning_affective_dialog_hint">根据你的语气调整回应（Gemini v1alpha）。</string>
+    <!-- settings.voice.tuning.qwenHint -->
+    <string name="settings_voice_tuning_qwen_hint">Qwen 无 TTS 滑块 — 请用角色预设与备注；情绪会从你的语音自适应。</string>
+    <!-- settings.voice.tuning.selectBackend -->
+    <string name="settings_voice_tuning_select_backend">选择语音后端后显示对应滑块。</string>
+</resources>

@@ -7,6 +7,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -43,6 +44,47 @@ fun rememberPreviewImage(previewUrl: String?, maxDimension: Int = 512): State<Pr
     }
 
 /**
+ * Fetch-then-decode thumbnail for an attachment whose inline preview the
+ * message page left out (`hasPreview`): the bytes are asked for once the row
+ * composes — a LazyColumn only composes what is near the viewport, which is
+ * the laziness web gets from its `IntersectionObserver` — and decoded with the
+ * same downsample cap as [rememberPreviewImage], so a full-size camera photo
+ * cannot take the heap with it. No bytes (404, an older hub, offline) decode
+ * to [PreviewImage.Unavailable], which the bubble renders as its chip.
+ */
+@Composable
+fun rememberLazyPreviewImage(
+    messageId: String,
+    attachmentId: String,
+    fetch: (suspend (messageId: String, attachmentId: String) -> ByteArray?)?,
+    maxDimension: Int = 512,
+): State<PreviewImage> = produceState<PreviewImage>(
+    initialValue = PreviewImage.Loading,
+    messageId,
+    attachmentId,
+    fetch,
+) {
+    if (fetch == null) {
+        value = PreviewImage.Unavailable
+        return@produceState
+    }
+    val bytes = try {
+        fetch(messageId, attachmentId)
+    } catch (cancellation: CancellationException) {
+        throw cancellation
+    } catch (_: Exception) {
+        null
+    }
+    if (bytes == null || bytes.isEmpty()) {
+        value = PreviewImage.Unavailable
+        return@produceState
+    }
+    value = withContext(Dispatchers.Default) {
+        decodeDownsampled(bytes, maxDimension)?.let { PreviewImage.Ready(it) } ?: PreviewImage.Unavailable
+    }
+}
+
+/**
  * Synchronous decode for composer chip thumbs — [ComposerAttachmentUi.previewBytes]
  * are preparer-made ≤ 512 px JPEGs, cheap enough to decode inline.
  */
@@ -52,12 +94,10 @@ fun rememberChipThumbnail(previewBytes: ByteArray?): ImageBitmap? = remember(pre
 }
 
 /**
- * High-resolution decode of a wire `previewUrl` for the zoomable viewer:
- * bubble thumbnails are downsampled to the 512 px cap, but zooming wants crisp
- * pixels while still bounding giant web-authored images below GPU texture and
- * Canvas bitmap limits (keeps 1:1 up to 4095 px via `MAX_IMAGE_DIMENSION`).
- * Compose this only while the viewer is open; the caller falls back to its
- * thumbnail when null.
+ * Full-resolution decode of a wire `previewUrl` for the zoomable viewer:
+ * bubble thumbnails are downsampled to the 512 px cap, but zooming (the web
+ * viewer shows the original) wants the source pixels. Compose this only while
+ * the viewer is open; the caller falls back to its thumbnail when null.
  */
 @Composable
 fun rememberFullPreviewImage(previewUrl: String?): State<ImageBitmap?> =
@@ -65,7 +105,11 @@ fun rememberFullPreviewImage(previewUrl: String?): State<ImageBitmap?> =
         if (previewUrl == null) return@produceState
         value = withContext(Dispatchers.Default) {
             val bytes = AttachmentPolicy.bytesFromDataUrl(previewUrl)
-            bytes?.let { decodeDownsampled(it, AttachmentPolicy.MAX_IMAGE_DIMENSION) }
+            try {
+                bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap()
+            } catch (_: OutOfMemoryError) {
+                null
+            }
         }
     }
 

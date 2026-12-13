@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6j task batch: the clock panel's forms say they are working while a create
+  request is out (web `ScheduleTimePicker.tsx`'s `creating` counter disables
+  the forms; the button here also says what is happening). A separate file
+  keeps the four tables in step without touching strings.xml.
+-->
+<resources>
+    <!-- Shown under the create button while the hub has not answered yet -->
+    <string name="tasks_creating">Creating the task…</string>
+</resources>

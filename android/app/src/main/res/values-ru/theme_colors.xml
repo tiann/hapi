@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_display_theme_colors_title">Свои цвета</string>
+    <string name="settings_display_theme_colors_description">Применяется к текущему оформлению. Переключите оформление, чтобы настроить каждое отдельно.</string>
+    <string name="settings_display_theme_colors_reset">Сбросить</string>
+    <string name="settings_display_theme_colors_reset_all">Сбросить все</string>
+    <string name="settings_display_theme_colors_expand">Настроить</string>
+    <string name="settings_display_theme_colors_customized">изменено</string>
+    <string name="settings_display_theme_colors_background">Фон</string>
+    <string name="settings_display_theme_colors_surface">Карточки и поверхности</string>
+    <string name="settings_display_theme_colors_text">Текст</string>
+    <string name="settings_display_theme_colors_hint">Приглушённый текст</string>
+    <string name="settings_display_theme_colors_accent">Акцент и ссылки</string>
+    <string name="settings_display_theme_colors_border">Границы</string>
+    <string name="settings_display_theme_colors_user_bubble">Пузырь вашего сообщения</string>
+</resources>

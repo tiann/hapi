@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6a model picker batch: the sentences of a long model list — its filter, and
+  a gateway's heading — that the web client writes
+  (web/src/lib/locales/<locale>.ts), each under the web's key in its comment. A
+  file of its own so the four tables stay in step here without touching
+  strings.xml (RussianLocaleResourcesTest compares that one).
+-->
+<resources>
+    <!-- composer.modelPicker.filterPlaceholder -->
+    <string name="chat_config_model_filter_placeholder">Фильтр моделей или шлюзов…</string>
+    <!-- composer.modelPicker.filterEmpty -->
+    <string name="chat_config_model_filter_empty">Подходящих моделей или шлюзов нет</string>
+    <!-- composer.modelPicker.groupUnreachable -->
+    <string name="chat_config_gateway_unreachable">Нет соединения · %1$d</string>
+    <!-- composer.modelPicker.groupUnreachableReason -->
+    <string name="chat_config_gateway_unreachable_reason">%1$s · %2$d</string>
+    <!-- composer.modelPicker.gatewayModels (web: «Моделей: {count}»; the app declines the noun) -->
+    <plurals name="chat_config_gateway_models">
+        <item quantity="one">%1$d модель</item>
+        <item quantity="few">%1$d модели</item>
+        <item quantity="many">%1$d моделей</item>
+        <item quantity="other">%1$d модели</item>
+    </plurals>
+</resources>

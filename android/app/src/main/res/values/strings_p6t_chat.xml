@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6t chat batch: the row a folded Codex diff leaves in its card, and the label
+  the full-screen diagram opens under. A file of its own so the four tables
+  stay in step here without touching strings.xml.
+-->
+<resources>
+    <!-- a Codex patch/diff too large for the card: the row opens its details page -->
+    <string name="chat_tool_diff_folded">Show full diff</string>
+    <!-- the rendered diagram's tap target, and what it says of itself (P6t E) -->
+    <string name="mermaid_open_fullscreen">Open diagram full screen</string>
+</resources>

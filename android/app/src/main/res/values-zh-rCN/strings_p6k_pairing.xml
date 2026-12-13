@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P6k 伴侣配对：通用设置页的配对卡片（web `settings.companion.*`）。 -->
+<resources>
+    <string name="settings_companion_title">伴侣应用</string>
+    <string name="settings_companion_description">在 Android（手机或 Wear OS）上的 HAPI 伴侣应用中扫描，即可绑定此 Hub。配对码就是你的访问令牌 — 请像密码一样妥善保管。</string>
+    <string name="settings_companion_reveal">显示配对二维码</string>
+    <string name="settings_companion_qr_content_description">伴侣应用配对二维码</string>
+    <string name="settings_companion_copy">复制链接</string>
+    <string name="settings_companion_copied">已复制！</string>
+    <string name="settings_companion_hide">隐藏</string>
+    <string name="settings_companion_no_token">配对需要原始访问令牌（CLI_API_TOKEN）。这次登录没有保存令牌 — 请改用伴侣应用手动粘贴令牌。</string>
+</resources>

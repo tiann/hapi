@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P5 chat / session parity batch: the conversation's own sentences that the
+  web client writes (web/src/lib/locales/<locale>.ts), each under the web's
+  key in its comment. A file of its own so the four tables stay in step here
+  without touching strings.xml (RussianLocaleResourcesTest compares that one).
+-->
+<resources>
+    <!-- runner.skew.banner.restartNeedsNewerBinary -->
+    <string name="runner_skew_restart_needs_newer_binary">Перезапуск поможет только после установки более новой версии HAPI CLI на этом хосте. Он не скачивает пакеты.</string>
+    <!-- runner.skew.banner.restartNeedsSupervisor -->
+    <string name="runner_skew_restart_needs_supervisor">Перезапуск работает только когда раннер под наблюдением (HAPI_RUNNER_SUPERVISED=1 / systemd). Остановка без наблюдателя оставит хост офлайн.</string>
+    <!-- dialog.uri.description -->
+    <string name="chat_link_open_description">Эта ссылка использует пользовательскую схему URI. Убедитесь, что доверяете этой ссылке, прежде чем открывать её.</string>
+    <!-- dialog.uri.alwaysAllow -->
+    <string name="chat_link_always_allow">Всегда разрешать %1$s:</string>
+    <!-- router.tsx SessionPage: the label of a session the hub has no record of -->
+    <string name="chat_session_not_found_returning">Сессия не найдена. Возврат к списку сессий…</string>
+    <!-- session.modelError.banner.title -->
+    <string name="model_error_banner_title">ОШИБКА МОДЕЛИ — %1$s</string>
+    <!-- session.modelError.banner.subtitle.transient -->
+    <string name="model_error_banner_subtitle_transient">временная</string>
+    <!-- session.modelError.banner.subtitle.nonTransient -->
+    <string name="model_error_banner_subtitle_non_transient">постоянная</string>
+    <!-- session.modelError.banner.claimedDone -->
+    <string name="model_error_banner_claimed_done">Агент сообщил о завершении до возникновения ошибки. Скорее всего, работа не закончена.</string>
+    <!-- session.modelError.banner.midExecution -->
+    <string name="model_error_banner_mid_execution">Последний ход агента прервался из-за ошибки.</string>
+    <!-- session.modelError.banner.recoveredTitle -->
+    <string name="model_error_banner_recovered_title">СБОЙ УСТРАНЁН — работа продолжилась после ошибки %1$s</string>
+    <!-- session.modelError.banner.recoveredBody -->
+    <string name="model_error_banner_recovered_body">HAPI восстановил работу и повторно отправил ваше последнее сообщение. Скройте уведомление, когда оно больше не нужно.</string>
+    <!-- session.modelError.banner.bridgeFailedTitle -->
+    <string name="model_error_banner_bridge_failed_title">ВОССТАНОВЛЕНИЕ НЕ УДАЛОСЬ — %1$s</string>
+    <!-- session.modelError.banner.bridgeFailedBody -->
+    <string name="model_error_banner_bridge_failed_body">Не удалось повторить запрос при автоматическом или ручном восстановлении. Проверьте сессию или скройте уведомление.</string>
+    <!-- session.modelError.banner.bridgeRetry -->
+    <string name="model_error_banner_bridge_retry">Восстановить и повторить</string>
+    <!-- session.modelError.banner.bridging -->
+    <string name="model_error_banner_bridging">Восстановление…</string>
+    <!-- session.modelError.banner.bridgeFailed -->
+    <string name="model_error_banner_bridge_failed">Не удалось восстановить работу. Повторите попытку или скройте уведомление.</string>
+    <!-- session.modelError.banner.viewRaw -->
+    <string name="model_error_banner_view_raw">Показать исходный текст ошибки</string>
+    <!-- composer.modelPicker.showMore -->
+    <string name="chat_config_show_more_models">Другие модели…</string>
+    <!-- tool.goal.empty -->
+    <string name="tool_goal_empty">Цель не задана</string>
+    <!-- tool.goal.tokens -->
+    <string name="tool_goal_tokens">Токены: %1$s</string>
+    <!-- tool.goal.budget -->
+    <string name="tool_goal_budget">Бюджет токенов: %1$s</string>
+    <!-- tool.goal.unlimited -->
+    <string name="tool_goal_unlimited">Без ограничений</string>
+    <!-- tool.goal.budgetUsed -->
+    <string name="tool_goal_budget_used">Использование бюджета токенов</string>
+    <!-- tool.goal.thread -->
+    <string name="tool_goal_thread">Диалог</string>
+    <!-- tool.goal.created -->
+    <string name="tool_goal_created">Создано</string>
+    <!-- tool.goal.updated -->
+    <string name="tool_goal_updated">Обновлено</string>
+    <!-- tool.goal.raw -->
+    <string name="tool_goal_raw">Исходный JSON</string>
+    <!-- tool.goal.requested -->
+    <string name="tool_goal_requested">Запрошенная цель</string>
+    <!-- tool.goal.requestedStatus -->
+    <string name="tool_goal_requested_status">Запрошенный статус</string>
+    <!-- session.status.goal.budgetLimited -->
+    <string name="session_status_goal_budget_limited_camel">Ограничена</string>
+    <!-- session.status.goal.usageLimited -->
+    <string name="session_status_goal_usage_limited_camel">Ограничена по расходу</string>
+</resources>

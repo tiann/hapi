@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_display_theme_colors_title">自定义配色</string>
+    <string name="settings_display_theme_colors_description">应用于当前外观。切换外观可分别自定义每种配色。</string>
+    <string name="settings_display_theme_colors_reset">重置</string>
+    <string name="settings_display_theme_colors_reset_all">全部重置</string>
+    <string name="settings_display_theme_colors_expand">自定义</string>
+    <string name="settings_display_theme_colors_customized">已自定义</string>
+    <string name="settings_display_theme_colors_background">背景</string>
+    <string name="settings_display_theme_colors_surface">卡片与表面</string>
+    <string name="settings_display_theme_colors_text">文字</string>
+    <string name="settings_display_theme_colors_hint">次要文字</string>
+    <string name="settings_display_theme_colors_accent">强调与链接</string>
+    <string name="settings_display_theme_colors_border">边框</string>
+    <string name="settings_display_theme_colors_user_bubble">你的消息气泡</string>
+</resources>

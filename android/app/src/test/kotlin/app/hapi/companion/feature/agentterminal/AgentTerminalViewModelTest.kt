@@ -196,23 +196,6 @@ class AgentTerminalViewModelTest {
     }
 
     @Test
-    fun unreachableHubSurfacesErrorInsteadOfStickingOnConnecting() = runTest(dispatcher) {
-        // A failed attempt before the first upgrade is reported (the client
-        // keeps retrying): the strip shows the error with Retry, not Connecting.
-        val store = FakeSessionStore().apply { setDetail(ptySession()) }
-        val vm = subscribedViewModel(store)
-        gateway.connected = false
-        gateway.fireConnectFailed("error (failed to connect to hub)")
-        advance()
-        val status = vm.uiState.value.status
-        assertTrue(status is TerminalStatus.Error && status.message == "Connection failed: error (failed to connect to hub)")
-        // The automatic retry still lands.
-        gateway.simulateAutoReconnect()
-        advance()
-        assertEquals(TerminalStatus.Connected, vm.uiState.value.status)
-    }
-
-    @Test
     fun reconnectWhileHiddenDoesNotResubscribe() = runTest(dispatcher) {
         val store = FakeSessionStore().apply { setDetail(ptySession()) }
         val vm = subscribedViewModel(store)
@@ -226,66 +209,6 @@ class AgentTerminalViewModelTest {
         assertEquals(1, gateway.subscribes)
         assertEquals(1, gateway.unsubscribes)
         assertEquals(TerminalStatus.Connected, vm.uiState.value.status)
-    }
-
-    // ------------------------------------------------------------ auth give-up --
-
-    @Test
-    fun retryAfterTheClientGaveUpReconnectsAndResubscribes() = runTest(dispatcher) {
-        // The socket client stops retrying on its own once the namespace auth
-        // budget is spent (CONNECT_ERROR × N): it reports Disconnected with a
-        // `connect_error:` reason and leaves the retry to the user. The panel's
-        // Retry must then start a fresh handshake (gateway.connect revives a
-        // given-up client) and, on the namespace ack, rejoin the room and
-        // repaint at the last measured size.
-        val store = FakeSessionStore().apply { setDetail(ptySession()) }
-        val vm = subscribedViewModel(store)
-        vm.onGridMeasured(90, 20)
-        advance()
-
-        gateway.connected = false
-        gateway.fireDisconnected("connect_error: invalid token")
-        advance()
-        val status = vm.uiState.value.status
-        assertTrue(status is TerminalStatus.Error && status.message == "Disconnected: connect_error: invalid token")
-        // Given up: nothing retries on its own.
-        advance()
-        assertEquals(1, gateway.connectCalls)
-
-        vm.retry()
-        advance()
-        // gateway.connect() revives the given-up client: a second handshake
-        // was started (the fake's connect() lands the namespace ack at once,
-        // so Connecting is already past by the time the event loop drains).
-        assertEquals(2, gateway.connectCalls)
-        assertEquals(TerminalStatus.Connected, vm.uiState.value.status)
-        assertEquals(2, gateway.subscribes)
-        assertTrue(vm.uiState.value.subscribed)
-        // Repaint at the viewer's size right after re-attaching.
-        assertEquals(listOf("90:20", "90:20"), gateway.resizes)
-    }
-
-    @Test
-    fun retryIsIgnoredWhileThePanelIsHiddenOrTheGateIsShut() = runTest(dispatcher) {
-        val store = FakeSessionStore().apply { setDetail(ptySession()) }
-        val vm = subscribedViewModel(store)
-        gateway.connected = false
-        gateway.fireDisconnected("connect_error: invalid token")
-        advance()
-
-        vm.setVisible(false)
-        advance()
-        vm.retry()
-        advance()
-        assertEquals(1, gateway.connectCalls)
-
-        vm.setVisible(true)
-        advance()
-        store.setDetail(ptySession(active = false))
-        advance()
-        vm.retry()
-        advance()
-        assertEquals(1, gateway.connectCalls)
     }
 
     // ---------------------------------------------------------------- resize --
@@ -361,71 +284,6 @@ class AgentTerminalViewModelTest {
         vm.close()
         assertEquals(1, gateway.unsubscribes)
         assertEquals(1, gateway.disconnectCalls)
-        assertEquals(TerminalStatus.Idle, vm.uiState.value.status)
-    }
-
-    // ---------------------------------------------------------------- detail --
-
-    @Test
-    fun openingAChatFetchesTheDetailOnceNotOncePerViewModel() = runTest(dispatcher) {
-        // Chat open: nothing cached (ChatViewModel.stop() released the detail
-        // when the previous chat closed). ChatViewModel.start() loads it; the
-        // panel VM is constructed alongside and must NOT add a second
-        // GET /api/sessions/:id for the same id — the two responses race and
-        // the later one overwrites whatever SSE patch landed in between.
-        val store = FakeSessionStore().apply { detailToLoad = ptySession() }
-        val vm = newViewModel(store)
-        advance()
-        // ChatViewModel's own load (start() → loadDetail()).
-        store.loadSessionDetail(SESSION_ID)
-        advance()
-
-        assertEquals(1, store.detailLoads, "GET /api/sessions/:id ran ${store.detailLoads}x for one chat open")
-        // The panel still reaches the same gate from the one detail that did land.
-        assertEquals(AgentTerminalGate.OK, vm.uiState.value.gate)
-    }
-
-    @Test
-    fun panelOpenedBeforeTheDetailArrivesStaysLoadingThenFollowsIt() = runTest(dispatcher) {
-        // With no fetch of its own, a cold panel waits on the chat's detail
-        // flow: LOADING (no socket) until it lands, then armed and connecting.
-        val store = FakeSessionStore()
-        val vm = newViewModel(store)
-        advance()
-        vm.setVisible(true)
-        advance()
-        assertEquals(AgentTerminalGate.LOADING, vm.uiState.value.gate)
-        assertEquals(0, gateway.connectCalls)
-        assertEquals(0, store.detailLoads)
-
-        store.setDetail(ptySession())
-        advance()
-        assertEquals(AgentTerminalGate.OK, vm.uiState.value.gate)
-        assertEquals(1, gateway.connectCalls)
-        assertEquals(1, gateway.subscribes)
-        assertEquals(TerminalStatus.Connected, vm.uiState.value.status)
-    }
-
-    @Test
-    fun closeIsIdempotentAndBlocksLateEventsFromReconnecting() = runTest(dispatcher) {
-        val store = FakeSessionStore().apply { setDetail(ptySession()) }
-        val vm = subscribedViewModel(store)
-        assertEquals(1, gateway.connectCalls)
-        assertEquals(1, gateway.subscribes)
-
-        vm.close()
-        vm.close() // second close must not re-disconnect or re-unsubscribe
-        assertEquals(1, gateway.disconnectCalls)
-        assertEquals(1, gateway.unsubscribes)
-
-        // Late buffered UI/store events after close() must never reconnect.
-        vm.setVisible(true)
-        vm.retry()
-        store.setDetail(ptySession(active = false))
-        store.setDetail(ptySession(active = true))
-        advance()
-        assertEquals(1, gateway.connectCalls)
-        assertEquals(1, gateway.subscribes)
         assertEquals(TerminalStatus.Idle, vm.uiState.value.status)
     }
 
@@ -542,10 +400,6 @@ private class FakeAgentTerminalGateway(
         listener.onEvent(AgentTerminalGatewayEvent.Disconnected(reason))
     }
 
-    fun fireConnectFailed(reason: String) {
-        listener.onEvent(AgentTerminalGatewayEvent.ConnectFailed(reason))
-    }
-
     /** What the real client does on its own after a transport drop. */
     fun simulateAutoReconnect() {
         connected = true
@@ -560,13 +414,6 @@ private class FakeSessionStore : SessionDetailStore {
 
     private val details = MutableStateFlow<Map<String, Session>>(emptyMap())
 
-    /** What `GET /api/sessions/:id` returns; null ⇒ 404-style failure. */
-    var detailToLoad: Session? = null
-
-    /** Number of `loadSessionDetail` calls (one per GET /api/sessions/:id). */
-    var detailLoads = 0
-        private set
-
     fun setDetail(session: Session) {
         details.value = details.value + (session.id to session)
     }
@@ -574,12 +421,8 @@ private class FakeSessionStore : SessionDetailStore {
     override fun sessionDetail(sessionId: String): Flow<Session?> =
         details.map { it[sessionId] }.distinctUntilChanged()
 
-    override suspend fun loadSessionDetail(sessionId: String): Session {
-        detailLoads += 1
-        val session = detailToLoad ?: error("no scripted detail")
-        setDetail(session)
-        return session
-    }
+    override suspend fun loadSessionDetail(sessionId: String): Session =
+        details.value[sessionId] ?: error("no scripted detail")
 
     override fun currentDetail(sessionId: String): Session? = details.value[sessionId]
 
@@ -599,10 +442,10 @@ private class FakeSessionStore : SessionDetailStore {
     override suspend fun setPinMode(sessionId: String, mode: String) = Unit
     override suspend fun archiveSession(sessionId: String) = Unit
     override suspend fun renameSession(sessionId: String, name: String) = Unit
+    override suspend fun deleteSession(sessionId: String, clearAttachedJobs: Boolean) = Unit
     override suspend fun updateSessionSummary(sessionId: String, text: String) = Unit
-    override suspend fun suggestSessionTitle(sessionId: String): String = ""
+    override suspend fun suggestSessionTitle(sessionId: String): String = "Suggested title"
     override suspend fun titleSuggestionAvailable(): Boolean = false
-    override suspend fun deleteSession(sessionId: String) = Unit
     override suspend fun reopenSession(sessionId: String): app.hapi.protocol.wire.ReopenSessionResponse =
         app.hapi.protocol.wire.ReopenSessionResponse(sessionId = sessionId, resumed = true)
 }

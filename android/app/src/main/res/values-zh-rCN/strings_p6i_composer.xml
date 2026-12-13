@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6i composer parity batch: the expand/collapse button of the composer
+  toolbar and its full-screen editor, and the two first-sighting badges
+  (FUE, web `useFue` / `Fue.tsx`) of the session list — its sort & filter
+  button and the search's scope endcap. Sentences the web client writes
+  carry its key in a comment (web/src/lib/locales/<locale>.ts); the rest are
+  the app's own, translated in all four. A file of its own so the four tables
+  stay in step here without touching strings.xml.
+-->
+<resources>
+    <!-- composer.expand -->
+    <string name="chat_composer_expand">展开消息编辑器</string>
+    <!-- composer.collapse -->
+    <string name="chat_composer_collapse">收起消息编辑器</string>
+    <!-- settings.chat.composerToolbar.item.expand -->
+    <string name="settings_chat_toolbar_item_expand">展开消息编辑器</string>
+    <!-- sessions.view.fueTitle -->
+    <string name="sessions_view_fue_title">新功能：排序与筛选</string>
+    <!-- sessions.view.fueBody -->
+    <string name="sessions_view_fue_body">在这里调整排序方式、按状态筛选，或让活跃/未读会话优先显示。你的选择会被记住。</string>
+    <!-- sessions.search.scope.fueTitle -->
+    <string name="sessions_search_scope_fue_title">新功能：搜索消息正文</string>
+    <!-- sessions.search.scope.fueBody -->
+    <string name="sessions_search_scope_fue_body">此图标用于切换搜索范围——会话信息，或每个会话内的全部消息正文。再次点击可切回。</string>
+    <!-- fue.newFeatureDot -->
+    <string name="fue_new_feature_dot">新功能可用</string>
+    <!-- fue.gotIt -->
+    <string name="fue_got_it">知道了</string>
+    <!-- fue.closeAriaLabel -->
+    <string name="fue_close_aria_label">关闭说明</string>
+</resources>

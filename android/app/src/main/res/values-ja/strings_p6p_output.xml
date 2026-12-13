@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P6p output batch: ターミナル出力のコピー操作（表示範囲／バッファー全体）と、セッション一覧のステータス形式・推論強度ショートカットの説明文。 -->
+<resources>
+    <string name="terminal_copy_visible">表示範囲をコピー</string>
+    <string name="terminal_copy_buffer">バッファーをコピー</string>
+    <string name="settings_display_status_mode_description">セッション一覧に表示するステータスヒントを選択します。「基本」は実行状態を表示し、「拡張」はさらに権限、入力、バックグラウンドタスク、新しいアクティビティ、予約メッセージ（時計アイコン）、繰り返し・キューのタスク（繰り返しアイコン）のヒントも表示します。</string>
+    <string name="settings_shortcuts_description_effort">チャット入力欄で利用できる推論の強度を順に切り替えます。</string>
+    <string name="settings_shortcuts_description_effort_decrease">チャット入力欄で現在の推論の強度を下げます。</string>
+    <string name="settings_shortcuts_description_effort_increase">チャット入力欄で現在の推論の強度を上げます。</string>
+</resources>

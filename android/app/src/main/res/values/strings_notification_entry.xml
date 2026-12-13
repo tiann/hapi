@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_notification_entry_title">Badge notification settings</string>
+    <string name="settings_notification_entry_permission_required">Allow notifications for HAPI in Android settings to show the badge.</string>
+    <string name="settings_notification_entry_app_blocked">HAPI notifications are turned off in Android settings.</string>
+    <string name="settings_notification_entry_channel_blocked">The unread sessions notification channel is turned off in Android settings.</string>
+    <string name="settings_notification_entry_channel_badges_disabled">Badges are turned off for the unread sessions notification channel.</string>
+    <string name="settings_notification_entry_manual_path">Open Android Settings → Apps → HAPI → Notifications → %1$s.</string>
+</resources>

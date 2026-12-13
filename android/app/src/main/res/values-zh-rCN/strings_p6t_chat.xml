@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P6t 聊天批次：折到详情页的 Codex diff 在卡片里留下的那一行，以及全屏查看图表
+  的点击名称。单独一份文件，四份表在这里保持一致，不动 strings.xml。
+-->
+<resources>
+    <!-- 卡片放不下的 Codex 补丁/diff：这一行打开详情页 -->
+    <string name="chat_tool_diff_folded">查看完整 diff</string>
+    <!-- 已渲染图表的点击区域，以及它自述的名字（P6t E） -->
+    <string name="mermaid_open_fullscreen">全屏查看图表</string>
+</resources>

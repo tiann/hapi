@@ -46,6 +46,8 @@
         "test:session-content-search:live": "timeout 900 env HAPI_LIVE=1 playwright test -c web/playwright.content-search.live.config.ts",
         "seed:mermaid-lightbox:session": "bun run scripts/dev/mermaid-lightbox-seed-session-db.ts",
         "gen:fixtures": "cd web && bun scripts/generate-fixtures.ts",
+        "gen:tokens": "cd web && bun scripts/generate-tokens.ts",
+        "gen:icons": "cd web && bun scripts/generate-icons.ts",
         "clean-session": "bun run hub/scripts/cleanup-sessions.ts",
         "release-all": "cd cli && bun run release-all"
     },

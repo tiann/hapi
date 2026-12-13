@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Пакет P6l «инструменты»: собственные заголовки карточек инструментов DSH
+  (web `knownTools.tsx`), метка «Содержимое файла» у результата чтения
+  (web `_results.tsx`:466) и метки сетки времени на странице деталей
+  (web `ToolCard.tsx`:186-188). Отдельный файл, как и остальные таблицы
+  пакета: strings.xml не трогаем.
+-->
+<resources>
+    <!-- tool.semanticTitle.runCode -->
+    <string name="tool_run_code">Выполнить код</string>
+    <!-- knownTools.tsx `workflow` -->
+    <string name="tool_workflow">Рабочий процесс</string>
+    <!-- tool.pluginManager.manage -->
+    <string name="tool_plugin_manager">Управление плагинами</string>
+    <!-- tool.pluginMarket.browse -->
+    <string name="tool_plugin_market">Просмотр каталога плагинов</string>
+    <!-- tool.jobOutput.read -->
+    <string name="tool_job_output">Прочитать вывод задачи</string>
+    <!-- knownTools.tsx `job_output` -->
+    <string name="tool_job_named">Задача: %1$s</string>
+    <!-- tool.jobList.list -->
+    <string name="tool_job_list">Список задач</string>
+    <!-- tool.cordisInspect.list -->
+    <string name="tool_cordis_inspect_list">Просмотреть поставщиков</string>
+    <!-- tool.cordisInspect.query -->
+    <string name="tool_cordis_inspect_query">Проверить среду выполнения</string>
+    <!-- tool.goal.create_goal -->
+    <string name="tool_create_goal">Создать цель</string>
+    <!-- tool.goal.get_goal -->
+    <string name="tool_get_goal">Посмотреть цель</string>
+    <!-- tool.goal.update_goal -->
+    <string name="tool_update_goal">Обновить цель</string>
+    <!-- `_results.tsx` `renderReadTextResult` title -->
+    <string name="tool_file_content">Содержимое файла</string>
+    <!-- tool.startedAt -->
+    <string name="tool_started_at">Начато</string>
+    <!-- tool.completedAt -->
+    <string name="tool_completed_at">Завершено</string>
+    <!-- tool.duration -->
+    <string name="tool_duration">Длительность</string>
+</resources>

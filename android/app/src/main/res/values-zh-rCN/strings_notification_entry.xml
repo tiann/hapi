@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_notification_entry_title">角标通知设置</string>
+    <string name="settings_notification_entry_permission_required">请在 Android 设置中允许 HAPI 发送通知，以显示角标。</string>
+    <string name="settings_notification_entry_app_blocked">Android 设置中已关闭 HAPI 的通知。</string>
+    <string name="settings_notification_entry_channel_blocked">Android 设置中已关闭未读会话通知通道。</string>
+    <string name="settings_notification_entry_channel_badges_disabled">未读会话通知通道的角标已关闭。</string>
+    <string name="settings_notification_entry_manual_path">请手动打开 Android 设置 → 应用 → HAPI → 通知 → %1$s。</string>
+</resources>

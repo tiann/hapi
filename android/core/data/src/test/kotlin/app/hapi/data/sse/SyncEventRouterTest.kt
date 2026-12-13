@@ -104,4 +104,26 @@ class SyncEventRouterTest {
         router.route(SseSubscriptionKey.Global, sync("""{broken json"""))
         assertTrue(targets.calls.isEmpty())
     }
+
+    @Test
+    fun `R3-08 routes stream-delta, stream-baseline, and stream-end to onMessageEvent`() {
+        val targets = RecordingTargets()
+        val router = SyncEventRouter(targets)
+        val scope = SseSubscriptionKey.Session("s-1")
+
+        listOf(
+            """{"type":"stream-baseline","sessionId":"s-1","streamId":"st-1","kind":"text","seq":1,"offset":5,"text":"Hello"}""",
+            """{"type":"stream-delta","sessionId":"s-1","streamId":"st-1","kind":"text","seq":2,"offset":5,"delta":" world"}""",
+            """{"type":"stream-end","sessionId":"s-1","streamId":"st-1","kind":"text","reason":"completed"}""",
+        ).forEach { router.route(scope, sync(it)) }
+
+        assertEquals(
+            listOf(
+                "message/StreamBaseline",
+                "message/StreamDelta",
+                "message/StreamEnd",
+            ),
+            targets.calls,
+        )
+    }
 }

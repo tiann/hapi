@@ -4,7 +4,9 @@ import app.hapi.companion.feature.chat.attachments.AttachmentPolicy.Plan
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 private const val MB = 1024L * 1024
 
@@ -123,5 +125,65 @@ class AttachmentPolicyTest {
         assertNull(AttachmentPolicy.base64FromDataUrl("data:image/png,plain"))
         assertNull(AttachmentPolicy.base64FromDataUrl("data:image/png;base64,"))
         assertNull(AttachmentPolicy.bytesFromDataUrl("data:image/png;base64,!!!not-base64!!!"))
+    }
+
+    // ------------------------------------------------ animated WebP (P6w) --
+
+    /** A WebP head: `RIFF`, a size, `WEBP`, then [chunk] at offset 12. */
+    private fun webpHead(chunk: String, flags: Int = 0, tail: ByteArray = ByteArray(0)): ByteArray {
+        val head = ByteArray(32 + tail.size)
+        "RIFF".toByteArray(Charsets.US_ASCII).copyInto(head, 0)
+        "WEBP".toByteArray(Charsets.US_ASCII).copyInto(head, 8)
+        chunk.toByteArray(Charsets.US_ASCII).copyInto(head, 12)
+        if (chunk == "VP8X") head[20] = flags.toByte()
+        tail.copyInto(head, 32)
+        return head
+    }
+
+    @Test
+    fun `an animated webp is recognised by its vp8x animation flag`() {
+        assertTrue(AttachmentPolicy.isAnimatedWebp(webpHead("VP8X", flags = 0x02)))
+        // Alpha only (bit 4), no animation bit.
+        assertFalse(AttachmentPolicy.isAnimatedWebp(webpHead("VP8X", flags = 0x10)))
+        // A still, lossy WebP has no VP8X chunk at all.
+        assertFalse(AttachmentPolicy.isAnimatedWebp(webpHead("VP8 ")))
+    }
+
+    @Test
+    fun `an animated webp is recognised by an anim chunk too`() {
+        assertTrue(AttachmentPolicy.isAnimatedWebp(webpHead("VP8X", tail = "ANIM".toByteArray(Charsets.US_ASCII))))
+        assertTrue(AttachmentPolicy.isAnimatedWebp(webpHead("VP8X", tail = "ANMF".toByteArray(Charsets.US_ASCII))))
+    }
+
+    @Test
+    fun `anything that is not a webp head is a still file`() {
+        assertFalse(AttachmentPolicy.isAnimatedWebp(ByteArray(0)))
+        assertFalse(AttachmentPolicy.isAnimatedWebp(ByteArray(11)))
+        assertFalse(AttachmentPolicy.isAnimatedWebp("GIF89a".toByteArray(Charsets.US_ASCII) + ByteArray(40)))
+        assertFalse(AttachmentPolicy.isAnimatedWebp(webpHead("VP8X", flags = 0x02).copyOf(20)))
+    }
+
+    @Test
+    fun `an animated webp over the threshold keeps its bytes instead of becoming a still`() {
+        // Before P6w this was CompressImage: a 6 MB animation uploaded as one JPEG frame.
+        assertEquals(Plan.KeepOriginal, AttachmentPolicy.planFor("image/webp", 6 * MB, animatedWebp = true))
+        assertEquals(Plan.CompressImage, AttachmentPolicy.planFor("image/webp", 6 * MB))
+        // The flag speaks for WebP alone: another image that merely carries it is recompressed as before.
+        assertEquals(Plan.CompressImage, AttachmentPolicy.planFor("image/png", 6 * MB, animatedWebp = true))
+        assertEquals(Plan.CompressImage, AttachmentPolicy.planFor("image/jpeg", 6 * MB, animatedWebp = true))
+    }
+
+    @Test
+    fun `the 50MB wire cap still decides for an animation`() {
+        assertEquals(Plan.Reject, AttachmentPolicy.planFor("image/webp", 51 * MB, animatedWebp = true))
+        assertEquals(Plan.KeepOriginal, AttachmentPolicy.planFor("image/webp", 50 * MB, animatedWebp = true))
+        assertEquals(50 * MB, AttachmentPolicy.MAX_UPLOAD_BYTES)
+    }
+
+    @Test
+    fun `a webp mime is read without case`() {
+        assertTrue(AttachmentPolicy.isWebpMime("image/webp"))
+        assertTrue(AttachmentPolicy.isWebpMime("IMAGE/WEBP"))
+        assertFalse(AttachmentPolicy.isWebpMime("image/png"))
     }
 }

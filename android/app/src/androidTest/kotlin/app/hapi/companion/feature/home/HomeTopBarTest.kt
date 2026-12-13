@@ -76,25 +76,20 @@ class HomeTopBarTest {
         }
     }
 
-    @Test fun titleStaysCenteredWithIconOnlyActionsInBothLanguagesAndLargeFonts() {
+    @Test fun headerIsTheWebRowOfGlyphsWithNoPageTitleInBothLanguagesAndLargeFonts() {
         mount()
         for (locale in listOf(Locale.ENGLISH, Locale.SIMPLIFIED_CHINESE)) {
             for (fontScale in listOf(1f, 2f)) {
                 compose.runOnIdle {
                     configuration.value = Configuration(configuration.value).apply { setLocale(locale); this.fontScale = fontScale }
                 }
-                val title = compose.onNodeWithText(label(R.string.sessions_section_sessions)).getUnclippedBoundsInRoot()
-                val bar = compose.onNodeWithTag("home-bar").getUnclippedBoundsInRoot()
-                assertEquals("Title centered at $locale / $fontScale", (bar.left.value + bar.right.value) / 2,
-                    (title.left.value + title.right.value) / 2, 1f)
-                compose.onNodeWithText(label(R.string.sessions_filters)).assertDoesNotExist()
-                compose.onNodeWithText(label(R.string.home_hub)).assertDoesNotExist()
+                // The web header is a row of glyphs over a machine line: no page title.
+                compose.onAllNodesWithText(label(R.string.sessions_section_sessions)).assertCountEquals(0)
+                compose.onAllNodesWithText(label(R.string.sessions_filters)).assertCountEquals(0)
+                compose.onAllNodesWithText(label(R.string.home_hub)).assertCountEquals(0)
                 compose.onNodeWithContentDescription(label(R.string.home_hub_menu)).assertIsDisplayed()
-                    .assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
                 compose.onNodeWithContentDescription(label(R.string.sessions_filters)).assertIsDisplayed()
-                    .assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
                 compose.onNodeWithContentDescription(label(R.string.sessions_search_open)).assertIsDisplayed()
-                    .assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
             }
         }
     }
@@ -128,8 +123,6 @@ class HomeTopBarTest {
         compose.runOnIdle { filtered.value = false }
         compose.onNodeWithContentDescription(label(R.string.sessions_filters)).assertIsDisplayed()
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, label(R.string.sessions_filter_all)))
-        val title = compose.onNodeWithText(label(R.string.sessions_section_sessions)).getUnclippedBoundsInRoot()
-        assertEquals(160f, (title.left.value + title.right.value) / 2, 1f)
     }
 
     @Test fun searchReplacesTheWholeToolbarAndClosesEvenWithAnEmptyQuery() {
