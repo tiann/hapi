@@ -33,6 +33,8 @@ const PLAN_MODE_INSTRUCTION =
 
 /** Hub `SteerQueuedMessage` times out at 30s. An unanswered interject has to settle inside that. */
 const GROK_INTERJECT_TIMEOUT_MS = 20_000
+/** Not a live session. A determinate error other than method-not-found means the method exists. */
+const GROK_INTERJECT_PROBE_SESSION_ID = 'hapi-interject-probe'
 
 type GrokRemoteLauncherOptions = {
     model?: string
@@ -73,6 +75,9 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
     private readonly steerDrains = new Set<Promise<void>>()
     /** Wakes a drain wait when local handoff starts, without abandoning the interject reply. */
     private steerDrainRelease: (() => void) | null = null
+    /** null until a probe or a real call settles. False stops advertising Steer. */
+    private interjectSupported: boolean | null = null
+    private interjectProbe: Promise<boolean> | null = null
     private readonly conversationHistory = new GrokConversationHistory(() => this.backend)
 
     constructor(
@@ -483,14 +488,20 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
                 }, isSlashCommand ? undefined : {
                     timing: {
                         onSent: () => {
-                            this.steerTurn = {
+                            const turn = {
                                 acpSessionId,
                                 permissionMode: batch.mode.permissionMode,
                                 model: this.currentBackendModel,
                                 effort: this.currentBackendEffort,
                             }
-                            this.publishSteering(true)
-                            steeringPublished = true
+                            this.steerTurn = turn
+                            // Peer explicit steer posts only while this is true.
+                            // Older builds lack the method, so confirm it before advertising.
+                            void this.confirmInterject(backend).then((supported) => {
+                                if (!supported || this.steerTurn !== turn) return
+                                this.publishSteering(true)
+                                steeringPublished = true
+                            })
                         },
                         onAnswered: () => {
                             this.steerTurn = null
@@ -698,6 +709,36 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
         this.session.client.updateAgentState((state) => ({ ...state, steeringActive: active }))
     }
 
+    private confirmInterject(backend: NonNullable<GrokRemoteLauncher['backend']>): Promise<boolean> {
+        if (this.interjectSupported !== null) return Promise.resolve(this.interjectSupported)
+        this.interjectProbe ??= this.probeInterject(backend).finally(() => {
+            this.interjectProbe = null
+        })
+        return this.interjectProbe
+    }
+
+    private async probeInterject(backend: NonNullable<GrokRemoteLauncher['backend']>): Promise<boolean> {
+        try {
+            await backend.sendExtensionRequest('_x.ai/interject', {
+                sessionId: GROK_INTERJECT_PROBE_SESSION_ID,
+                text: ''
+            }, { timeoutMs: 5_000 })
+            this.interjectSupported = true
+        } catch (error) {
+            if (isAcpIndeterminateError(error)) return false
+            const message = error instanceof Error ? error.message : String(error)
+            this.interjectSupported = !/method not found|-32601/i.test(message)
+        }
+        return this.interjectSupported === true
+    }
+
+    private noteInterjectMissing(error: unknown): void {
+        const message = error instanceof Error ? error.message : String(error)
+        if (!/method not found|-32601/i.test(message)) return
+        this.interjectSupported = false
+        this.publishSteering(false)
+    }
+
     /**
      * Wait until in-flight steers settle. Local handoff releases the wait so a
      * missing interject reply cannot pin the launcher; the handler still settles
@@ -753,8 +794,8 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
         // was never sent, so the hub copy goes back to queued.
         const unsentReset = async (): Promise<boolean> => {
             if (taken.cancelReason !== 'queue-reset' || taken.originIndeterminate) return false
-            await session.client.setSteerDeliveryState([localId], 'queued')
-            return true
+            // False means the hub did not confirm queued. Callers reconcile or retry.
+            return await session.client.setSteerDeliveryState([localId], 'queued')
         }
         const reportAmbiguous = (): void => {
             // Grok is outside the hub's dispatch-owner reconciliation. A handoff
@@ -825,6 +866,7 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
                 }
                 return { steered: false, error: 'Steer outcome is being reconciled' }
             }
+            this.noteInterjectMissing(error)
             logger.debug('[grok-remote] steer failed', error)
             await restoreQueued()
             return { steered: false, error: 'Failed to steer into the active turn' }
