@@ -232,7 +232,16 @@ class ZcodeRemoteLauncher extends RemoteLauncherBase {
         if (process.env.HAPI_ZCODE_ATTACH_DAEMON === '1') {
             const endpoint = await resolveZcodeDaemonEndpoint();
             daemonTransport = new ZcodeDaemonTransport({
-                client: new ZCodeDaemonClient({ url: endpoint.url, token: endpoint.token, channel: 'zcode-agent' }),
+                client: new ZCodeDaemonClient({
+                    url: endpoint.url,
+                    token: endpoint.token,
+                    channel: 'zcode-agent',
+                    // Daemon supervisor restarts drift the port (status.json);
+                    // re-resolve on every reconnect attempt so the mirror loop
+                    // survives a SIGSEGV instead of freezing forever.
+                    reconnect: true,
+                    reResolve: resolveZcodeDaemonEndpoint,
+                }),
                 workspacePath: session.path,
                 runtimePolicy: 'start-if-needed',
             });

@@ -212,6 +212,18 @@ export interface ZCodeDaemonClientOptions {
     token: string
     /** Default channel for request()/listen() when not specified per-call. */
     channel?: string
+    /**
+     * Auto-reconnect on unexpected close. The daemon supervisor can restart the
+     * core (e.g. SIGSEGV), which drifts the listen port; without this the WS
+     * connection dies forever and every consumer (mirror runner, event tail)
+     * freezes. Backoff 1s→15s, unbounded attempts.
+     */
+    reconnect?: boolean
+    /**
+     * Re-resolve the endpoint before each reconnect attempt (status.json port
+     * drift). Defaults to the original url/token when absent.
+     */
+    reResolve?: () => Promise<{ url: string; token: string }>
 }
 
 /**
@@ -233,18 +245,27 @@ export class ZCodeDaemonClient {
     private errorHandler: ((error: Error) => void) | null = null
     private initialized = false
     private readonly initWaiters: Array<() => void> = []
+    private reconnectHandler: (() => void) | null = null
+    private intentionalClose = false
+    private reconnecting = false
+    /** Live endpoint (updated by reResolve on each reconnect attempt). */
+    private currentUrl: string | null = null
+    private currentToken: string | null = null
 
     constructor(private readonly options: ZCodeDaemonClientOptions) {}
 
     /** Open the WS, authenticate with the Bearer token, wait for the server's Initialize(200). */
     async connect(): Promise<void> {
-        const url = this.options.url
-        const token = this.options.token
+        const url = this.currentUrl ?? this.options.url
+        const token = this.currentToken ?? this.options.token
         const socket = new WebSocket(url, {
             headers: { Authorization: `Bearer ${token}` },
         })
         socket.binaryType = 'nodebuffer'
         this.socket = socket
+        // A fresh socket means a fresh server connection: Initialize(200) comes
+        // again and must be awaited anew (reconnect path).
+        this.initialized = false
 
         await new Promise<void>((resolve, reject) => {
             let settled = false
@@ -265,11 +286,56 @@ export class ZCodeDaemonClient {
             this.socket = null
             this.flushAll(new ZCodeDaemonRpcError('daemon connection closed', Msg.PromiseError))
             this.closeHandler?.(code)
+            if (this.options.reconnect && !this.intentionalClose && !this.reconnecting) {
+                logger.debug(`[ZCodeDaemonClient] socket closed (code=${code}) — reconnecting`)
+                void this.reconnectLoop()
+            }
         })
         socket.on('error', (err) => {
             logger.debug(`[ZCodeDaemonClient] WS error: ${err.message}`)
             this.errorHandler?.(err)
         })
+    }
+
+    /**
+     * Backoff-reconnect loop (1s→15s, unbounded). Each attempt optionally
+     * re-resolves the endpoint first — the daemon supervisor restarts the core
+     * on a new random port, so the stale url alone would never come back.
+     */
+    private async reconnectLoop(): Promise<void> {
+        this.reconnecting = true
+        let attempt = 0
+        try {
+            for (;;) {
+                attempt++
+                const delay = Math.min(1000 * 2 ** (attempt - 1), 15_000)
+                await new Promise<void>((r) => setTimeout(r, delay))
+                if (this.intentionalClose) break
+                try {
+                    if (this.options.reResolve) {
+                        const ep = await this.options.reResolve()
+                        this.currentUrl = ep.url
+                        this.currentToken = ep.token
+                    }
+                    await this.connect()
+                    await this.waitInitialized()
+                    if (this.intentionalClose) {
+                        // disconnect() landed mid-attempt; drop the new socket.
+                        this.socket?.close()
+                        this.socket = null
+                        break
+                    }
+                    this.reconnecting = false
+                    logger.debug(`[ZCodeDaemonClient] reconnected (attempt ${attempt})`)
+                    this.reconnectHandler?.()
+                    return
+                } catch (err) {
+                    logger.debug(`[ZCodeDaemonClient] reconnect attempt ${attempt} failed: ${(err as Error).message}`)
+                }
+            }
+        } finally {
+            this.reconnecting = false
+        }
     }
 
     /** Resolves once the server has sent its proactive Initialize(200) frame. */
@@ -406,8 +472,13 @@ export class ZCodeDaemonClient {
     onError(handler: (error: Error) => void): void {
         this.errorHandler = handler
     }
+    /** Fired after a successful auto-reconnect (Initialize awaited). */
+    onReconnect(handler: () => void): void {
+        this.reconnectHandler = handler
+    }
 
     disconnect(): void {
+        this.intentionalClose = true
         const socket = this.socket
         this.socket = null
         this.pending.clear()

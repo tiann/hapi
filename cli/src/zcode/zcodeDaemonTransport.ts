@@ -86,6 +86,8 @@ export class ZcodeDaemonTransport implements ZCodeBackendTransport {
     private polling = false
     private pollTimer: ReturnType<typeof setTimeout> | null = null
     private subscribedSessionId: string | null = null
+    /** Last tailed session — survives a daemon-restart close so the tail resumes. */
+    private tailSessionId: string | null = null
     private lastSeq = 0
 
     constructor(options: ZcodeDaemonTransportOptions) {
@@ -95,6 +97,9 @@ export class ZcodeDaemonTransport implements ZCodeBackendTransport {
         options.client.onEvent((method, _channel, data) => this.handleDaemonEvent(method, data))
         options.client.onClose((code) => this.handleClose(code))
         options.client.onError((error) => this.handleClientError(error))
+        // Daemon restarted (SIGSEGV/supervisor) → client auto-reconnects on the
+        // new port; clear our terminal error and resume the event tail.
+        options.client.onReconnect(() => this.handleReconnect())
     }
 
     // -------------------------------------------------------------------------
@@ -242,10 +247,18 @@ export class ZcodeDaemonTransport implements ZCodeBackendTransport {
     /** Begin tailing a session's events. Called once the backend subscribes. */
     startEventTail(sessionId: string, afterSeq = 0): void {
         this.subscribedSessionId = sessionId
+        this.tailSessionId = sessionId
         this.lastSeq = afterSeq
         if (this.polling) return
         this.polling = true
         void this.pollOnce()
+    }
+
+    /** Client auto-reconnected after a daemon restart: un-terminal + resume tail. */
+    private handleReconnect(): void {
+        this.terminalError = null
+        logger.debug('[zcode-daemon] transport reconnected — resuming event tail')
+        if (this.tailSessionId && !this.polling) this.startEventTail(this.tailSessionId, this.lastSeq)
     }
 
     private async pollOnce(): Promise<void> {
