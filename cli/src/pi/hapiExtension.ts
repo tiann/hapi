@@ -72,21 +72,21 @@ export default function hapiPiExtension(pi) {
     const mcpUrl = String(process.env.HAPI_PI_MCP_URL || '').trim();
     let peerToolsAvailable = false;
 
-    if (!peerToolsDisabled && mcpUrl) {
+    if (mcpUrl) {
         if (typeof pi.registerMcpServer === 'function') {
             try {
                 pi.registerMcpServer(MCP_SERVER_NAME, {
                     url: mcpUrl,
                     exposure: 'direct',
-                    description: 'HAPI peer-session tools for this HAPI session'
+                    description: 'HAPI tools for this HAPI session'
                 });
-                peerToolsAvailable = true;
+                peerToolsAvailable = !peerToolsDisabled;
             } catch (error) {
                 // Fail closed: without a registered server the citation instruction
                 // below must tell the model that peer tools are unavailable.
-                process.stderr.write('[hapi] Failed to register peer MCP server: ' + (error && error.message ? error.message : String(error)) + '\\n');
+                process.stderr.write('[hapi] Failed to register HAPI MCP server: ' + (error && error.message ? error.message : String(error)) + '\\n');
             }
-        } else if (typeof pi.registerTool === 'function') {
+        } else if (!peerToolsDisabled && typeof pi.registerTool === 'function') {
             try {
                 registerDirectPeerTools(pi, mcpUrl);
                 peerToolsAvailable = true;
