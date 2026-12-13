@@ -240,9 +240,14 @@ self.addEventListener('message', (event) => {
             ? event.data.revision
             : undefined
         event.waitUntil?.((async () => {
-            await setStoredPushAudience(audience, revision).catch(() => {})
-            const current = await getStoredPushAudience().catch(() => null)
-            await dismissMismatchedAccessNotifications(current)
+            try {
+                await setStoredPushAudience(audience, revision)
+                const current = await getStoredPushAudience()
+                await dismissMismatchedAccessNotifications(current)
+            } catch {
+                // Storage read/write failed: skip dismissal so an IndexedDB
+                // error cannot close the active account's notifications.
+            }
         })())
     }
 })

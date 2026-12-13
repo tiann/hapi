@@ -148,7 +148,7 @@ class MockFetchEvent extends MockExtendableEvent {
  * `control.failPut` makes every put reject its transaction, simulating a
  * failed audience write against a live IndexedDB.
  */
-function createFakeIndexedDB(control: { failPut?: boolean } = {}): unknown {
+function createFakeIndexedDB(control: { failPut?: boolean; failRead?: boolean } = {}): unknown {
     const databases = new Map<string, Map<string, unknown>>()
     return {
         open(name: string): Record<string, unknown> {
@@ -161,7 +161,7 @@ function createFakeIndexedDB(control: { failPut?: boolean } = {}): unknown {
                     objectStoreNames: { contains: (storeName: string) => !isNew && storeName === 'audience' },
                     createObjectStore: () => {},
                     close: () => {},
-                    transaction: () => {
+                    transaction: (_storeName: string, mode?: string) => {
                         const transaction: Record<string, any> = {}
                         let settled = false
                         let pending = 0
@@ -179,6 +179,11 @@ function createFakeIndexedDB(control: { failPut?: boolean } = {}): unknown {
                                 pending += 1
                                 const getRequest: Record<string, any> = { result: records.get(key) }
                                 setTimeout(() => {
+                                    if (control.failRead && mode === 'readonly') {
+                                        transaction.error = new Error('push-audience read failed')
+                                        finish('onerror')
+                                        return
+                                    }
                                     getRequest.onsuccess?.()
                                     doneRequest()
                                 }, 0)
@@ -862,5 +867,38 @@ describe('Service Worker push audience gating', () => {
         await sw.dispatchMessage({ type: 'push-audience', audience: null, revision: 300 })
         expect(bobNotif.close).toHaveBeenCalledTimes(1)
         expect(untaggedNotif.close).not.toHaveBeenCalled()
+    })
+
+    it('skips dismissing active Access notifications when IndexedDB write or read fails', async () => {
+        const control = { failPut: false, failRead: false }
+        vi.stubGlobal('indexedDB', createFakeIndexedDB(control))
+        const sw = await createSwHarness()
+        await sw.dispatchMessage({ type: 'push-audience', audience: aliceAudience, revision: 100 })
+
+        await sw.dispatchPush({
+            title: 'HAPI',
+            body: 'New activity',
+            tag: 'push-audience-gated',
+            audience: aliceAudience,
+            details: { title: 'Alice alert', body: 'alice session', tag: 'session-alice' }
+        })
+        const [aliceNotif] = sw.activeNotifications
+
+        // A failed IndexedDB write deletes the stored record so future pushes stay
+        // generic, but must not close the active account's existing notifications.
+        control.failPut = true
+        await sw.dispatchMessage({ type: 'push-audience', audience: aliceAudience, revision: 200 })
+        control.failPut = false
+        expect(aliceNotif.close).not.toHaveBeenCalled()
+
+        // A failed IndexedDB read after writing must also skip dismissal.
+        control.failRead = true
+        await sw.dispatchMessage({ type: 'push-audience', audience: aliceAudience, revision: 300 })
+        control.failRead = false
+        expect(aliceNotif.close).not.toHaveBeenCalled()
+
+        // An explicit clear that succeeds still dismisses Alice's notification.
+        await sw.dispatchMessage({ type: 'push-audience', audience: null, revision: 400 })
+        expect(aliceNotif.close).toHaveBeenCalledTimes(1)
     })
 })
