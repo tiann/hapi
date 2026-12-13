@@ -4,7 +4,8 @@ import React from 'react'
 import { logger } from '@/ui/logger'
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge'
 import { convertAgentMessage } from '@/agent/messageConverter'
-import type { AgentMessage, McpServerStdio, PromptContent } from '@/agent/types'
+import { toAcpMcpServers } from '@/agent/backends/acp/toAcpMcpServers'
+import type { AgentMessage, PromptContent } from '@/agent/types'
 import {
     RemoteLauncherBase,
     type RemoteLauncherDisplayContext,
@@ -664,15 +665,6 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
         this.session.queue.reset()
         this.abortController.abort()
     }
-}
-
-function toAcpMcpServers(config: Record<string, { command: string; args: string[] }>): McpServerStdio[] {
-    return Object.entries(config).map(([name, entry]) => ({
-        name,
-        command: entry.command,
-        args: entry.args,
-        env: []
-    }))
 }
 
 export async function grokRemoteLauncher(
