@@ -51,6 +51,7 @@ function membersOf(scope: DetachedScope): Member[] | null {
     const bootId = getSystemBootId();
     if (!bootId) return null;
     if (scope.bootId !== bootId) return [];
+    let previousZombies: string | null = null;
     for (let attempt = 0; attempt < 3; attempt++) {
         try {
             let vanished = false;
@@ -71,7 +72,20 @@ function membersOf(scope: DetachedScope): Member[] | null {
             }
             const live = members.filter(member => !member.zombie);
             if (live.length === 0) {
-                if (vanished) continue;
+                if (vanished) {
+                    previousZombies = null;
+                    continue;
+                }
+                if (members.length) {
+                    // A parent may have forked after the directory snapshot and
+                    // become a zombie before stat. Confirm the same dead generations
+                    // in a fresh snapshot so its unseen child cannot escape this scan.
+                    const zombies = members.map(member => `${member.pid}:${member.marker}`).sort().join(',');
+                    if (zombies !== previousZombies) {
+                        previousZombies = zombies;
+                        continue;
+                    }
+                }
                 return [];
             }
             if (!members.some(member => scope.members[member.pid] === member.marker

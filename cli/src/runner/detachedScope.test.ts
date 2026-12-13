@@ -75,6 +75,44 @@ describe.skipIf(process.platform !== 'linux')('runner detached session scope', (
         expect(refreshDetachedScope(scope)).toBe('owned');
     });
 
+    it('rescans a newly zombie parent before confirming its scope empty', () => {
+        const { scope, stat } = mockScan();
+        vi.spyOn(fs, 'readdirSync').mockReturnValueOnce(['700'] as never).mockReturnValue(['700', '701'] as never);
+        vi.spyOn(fs, 'readFileSync').mockImplementation(path => {
+            if (String(path) === '/proc/700/stat') return stat(700, '1').replace(' S ', ' Z ');
+            if (String(path).endsWith('/environ')) return `HAPI_RUNNER_DSH_SCOPE_ID=${scope.scopeId}`;
+            return stat(700, '2');
+        });
+        expect(refreshDetachedScope(scope)).toBe('owned');
+    });
+
+    it('confirms a stable zombie-only scope after two matching samples', () => {
+        const { scope, stat } = mockScan();
+        const scan = vi.spyOn(fs, 'readdirSync').mockReturnValue(['700'] as never);
+        vi.spyOn(fs, 'readFileSync').mockReturnValue(stat(700, '1').replace(' S ', ' Z '));
+        expect(refreshDetachedScope(scope)).toBe('empty');
+        expect(scan).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps changing zombie generations unconfirmed within the scan budget', () => {
+        const { scope, stat } = mockScan();
+        const scan = vi.spyOn(fs, 'readdirSync').mockReturnValue(['700'] as never);
+        let generation = 0;
+        vi.spyOn(fs, 'readFileSync').mockImplementation(() => stat(700, String(++generation)).replace(' S ', ' Z '));
+        expect(refreshDetachedScope(scope)).toBe('unknown');
+        expect(scan).toHaveBeenCalledTimes(3);
+    });
+
+    it('resets zombie confirmation when a process vanishes between samples', () => {
+        const { scope, stat } = mockScan();
+        vi.spyOn(fs, 'readdirSync').mockReturnValue(['700'] as never);
+        const zombie = stat(700, '1').replace(' S ', ' Z ');
+        vi.spyOn(fs, 'readFileSync').mockReturnValueOnce(zombie).mockImplementationOnce(() => {
+            throw Object.assign(new Error(), { code: 'ENOENT' });
+        }).mockReturnValue(zombie);
+        expect(refreshDetachedScope(scope)).toBe('unknown');
+    });
+
     it('keeps continuously unstable scans unconfirmed with bounded retries', () => {
         const { scope } = mockScan();
         const scan = vi.spyOn(fs, 'readdirSync').mockReturnValue(['700'] as never);
