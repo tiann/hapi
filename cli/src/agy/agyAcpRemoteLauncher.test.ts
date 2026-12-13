@@ -157,6 +157,10 @@ class FakeAgyBackend {
     isPromptRequestInFlight(): boolean {
         return this.promptInFlight;
     }
+    lastSessionUpdateAt = 0;
+    getLastSessionUpdateAt(): number {
+        return this.lastSessionUpdateAt;
+    }
     get processingMessage(): boolean {
         return this.promptInFlight || this.draining || this.openSteers > 0;
     }
@@ -1675,7 +1679,13 @@ describe('AgyAcpRemoteLauncher Stop', () => {
             });
             const second = new FakeAgyBackend();
             queue.push('question', REVIEW, 'a');
+            // A recent ACP notification, even one that renders nothing, holds the restart off.
+            first.lastSessionUpdateAt = Date.now() + 60_000;
             const { run, created } = launch(session, [first, second], { brainDir, stalledTurnMs: 50 });
+            await vi.waitFor(() => expect(first.prompts).toHaveLength(1));
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            expect(first.disconnected).toBe(false);
+            first.lastSessionUpdateAt = 0;
 
             await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
             expect(first.disconnected).toBe(true);

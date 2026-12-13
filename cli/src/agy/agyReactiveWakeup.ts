@@ -465,16 +465,25 @@ export function inspectAgyReactiveSteps(
 }
 
 /** Tools whose work agy keeps `session/prompt` open for after its final reply. */
-const AGY_PROMPT_HOLDING_TOOLS = new Set(['invoke_subagent', 'swarm', 'swarm_wait', 'schedule']);
+const AGY_PROMPT_HOLDING_TOOLS = new Set([
+    'invoke_subagent',
+    'manage_task',
+    'run_workflow',
+    'schedule',
+    'swarm',
+    'swarm_wait'
+]);
 
 /**
  * True when the user prompt after `turnStartStepIndex` ends in a finished
  * reply that leaves agy nothing to wait for: the turn has its own user input
  * and ends in a DONE reply without tool calls, and nothing in the whole
- * conversation is RUNNING or ran a subagent, swarm or schedule, work agy may
- * still keep in its process.
+ * conversation is RUNNING or ran a subagent, swarm, workflow, task or
+ * schedule, work agy may still keep in its process. Unexpected rows count
+ * as not done.
  */
 export function isAgyTurnDoneInTranscript(steps: AgyTranscriptStep[], turnStartStepIndex: number): boolean {
+    if (steps.some((step) => step.tool_calls !== undefined && !Array.isArray(step.tool_calls))) return false;
     const turnSteps = steps.filter((step) => step.step_index > turnStartStepIndex);
     const last = turnSteps.at(-1);
     if (!last || last.source !== 'MODEL' || last.type !== 'PLANNER_RESPONSE' || last.status !== 'DONE') return false;

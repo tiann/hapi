@@ -327,7 +327,6 @@ type AgyTurn = {
     usage: UsageMessage | null;
     // Any agent output proves agy accepted the prompt.
     sawActivity: boolean;
-    lastUpdateAt: number;
     // HAPI ended the turn because agy never answered its finished prompt.
     stalled: boolean;
     acknowledge: () => void;
@@ -1393,7 +1392,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             transcriptNumTurns: undefined,
             usage: null,
             sawActivity: false,
-            lastUpdateAt: 0,
             stalled: false,
             // AgySession does not acknowledge on dequeue so startup failures
             // leave messages queued. A prompt counts as delivered once
@@ -2188,7 +2186,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     private handleTurnUpdate(turn: AgyTurn, message: AgentMessage): void {
-        turn.lastUpdateAt = Date.now();
         switch (message.type) {
             case 'usage':
                 this.forwardContextUsage(message);
@@ -2538,14 +2535,22 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
      * prompt resumes the conversation.
      */
     private watchStalledTurn(turn: AgyTurn, backend: AcpSdkBackend, acpSessionId: string): () => void {
-        const timer = setInterval(() => {
-            if (this.turn !== turn || this.backend !== backend || turn.aborted) return;
+        const stalled = (): boolean => {
+            if (this.turn !== turn || this.backend !== backend || turn.aborted) return false;
             // Until agy has the prompt, the transcript still ends in the previous reply.
-            if (turn.sentAt === null || Date.now() - Math.max(turn.sentAt, turn.lastUpdateAt) < this.stalledTurnMs) return;
-            if (turn.openCommands.size > 0 || turn.steers.length > 0 || this.backgroundCommands.length > 0) return;
-            if (this.permissionHandler?.hasPendingRequests()) return;
-            if (!backend.isPromptRequestInFlight()) return;
-            if (!isAgyTurnDoneInTranscript(readAgyTranscriptStepsAfter(this.brainDir, acpSessionId, -1), turn.turnStartStepIndex)) return;
+            if (turn.sentAt === null) return false;
+            if (Date.now() - Math.max(turn.sentAt, backend.getLastSessionUpdateAt()) < this.stalledTurnMs) return false;
+            if (turn.openCommands.size > 0 || turn.steers.length > 0 || this.backgroundCommands.length > 0) return false;
+            if (this.permissionHandler?.hasPendingRequests() || !backend.isPromptRequestInFlight()) return false;
+            return isAgyTurnDoneInTranscript(readAgyTranscriptStepsAfter(this.brainDir, acpSessionId, -1), turn.turnStartStepIndex);
+        };
+        const timer = setInterval(() => {
+            try {
+                if (!stalled()) return;
+            } catch (error) {
+                logger.debug('[agy-acp] stalled-turn check failed', error);
+                return;
+            }
             clearInterval(timer);
             logger.warn('[agy-acp] agy finished its reply but did not end the turn; restarting it');
             this.session.sendSessionEvent({

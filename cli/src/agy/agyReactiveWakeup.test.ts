@@ -257,7 +257,7 @@ describe('agyReactiveWakeup pure helpers', () => {
         // A background command keeps running after the reply.
         expect(isAgyTurnDoneInTranscript([user, plannerCalling('run_command'), toolStep('RUNNING'), reply], 0)).toBe(false);
         // agy keeps the prompt open while subagents, swarms or schedules work.
-        for (const name of ['invoke_subagent', 'swarm', 'swarm_wait', 'schedule']) {
+        for (const name of ['invoke_subagent', 'manage_task', 'run_workflow', 'schedule', 'swarm', 'swarm_wait']) {
             expect(isAgyTurnDoneInTranscript([user, plannerCalling(name), toolStep('DONE'), reply], 0)).toBe(false);
         }
         // A wakeup's reply before agy recorded the new prompt is not this turn's end.
@@ -269,6 +269,9 @@ describe('agyReactiveWakeup pure helpers', () => {
         expect(isAgyTurnDoneInTranscript([user, plannerCalling('invoke_subagent'), toolStep('DONE'), reply, nextUser, nextReply], 4)).toBe(false);
         expect(isAgyTurnDoneInTranscript([user, plannerCalling('run_command'), toolStep('RUNNING'), reply, nextUser, nextReply], 4)).toBe(false);
         expect(isAgyTurnDoneInTranscript([user, plannerCalling('view_file'), toolStep('DONE'), reply, nextUser, nextReply], 4)).toBe(true);
+        // Unexpected rows are no evidence that agy is done.
+        const malformed = { ...plannerCalling('view_file'), tool_calls: 'view_file' } as unknown as AgyTranscriptStep;
+        expect(isAgyTurnDoneInTranscript([user, malformed, toolStep('DONE'), reply], 0)).toBe(false);
     });
 
     it('ignores incomplete trailing JSONL lines and upgrades truncated steps from transcript_full.jsonl', () => {
