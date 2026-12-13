@@ -758,12 +758,14 @@ describe('SessionReceiptService: what the child reports itself', () => {
         childTakes(h, 'worker', 'task-1', ['Blocked.'])
         h.service.onTurnEndMarker('worker')
         await settle()
-        for (const [at, text] of [[600, 'Retrying.'], [700, 'Blocked.']] as const) {
+        for (const [at, text] of [[600, 'Retrying.'], [700, 'Blocked.'], [710, 'Retrying.'], [720, 'Retrying.']] as const) {
             h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text } }, undefined, null, at)
-            h.service.onTurnEndMarker('worker')
+            h.service.onTurnEndMarker('worker', `ready-${at}`)
             await settle()
         }
-        expect(h.sent.map((m) => m.text.includes('Retrying.') ? 'Retrying.' : 'Blocked.')).toEqual(['Blocked.', 'Retrying.', 'Blocked.'])
+        // Every change goes out, the same transition a second time too; an unchanged reply does not.
+        expect(h.sent.map((m) => m.text.includes('Retrying.') ? 'Retrying.' : 'Blocked.'))
+            .toEqual(['Blocked.', 'Retrying.', 'Blocked.', 'Retrying.'])
 
         // An attachment-only prompt is still a new prompt: its answer is not this task's.
         h.store.messages.addMessage('worker', { role: 'user', content: { type: 'text', text: '', attachments: [{ id: 'a', filename: 'x.png' }] } }, 'task-2', null, 800)
@@ -771,7 +773,7 @@ describe('SessionReceiptService: what the child reports itself', () => {
         h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Nice picture.' } }, undefined, null, 810)
         h.service.onTurnEndMarker('worker')
         await settle()
-        expect(h.sent).toHaveLength(3)
+        expect(h.sent).toHaveLength(4)
     })
 
     it('a turn that ends while the first receipt is still going out is followed up once it went', async () => {
@@ -785,6 +787,8 @@ describe('SessionReceiptService: what the child reports itself', () => {
         await settle()
         expect(h.wakes).toEqual(['home'])
 
+        // The worker's idle update was lost: the hub still thinks it is working.
+        h.sessions.set('worker', { ...h.sessions.get('worker')!, thinking: true })
         h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Final.' } }, undefined, null, 900)
         h.service.onTurnEndMarker('worker')
         await settle()
@@ -813,11 +817,14 @@ describe('SessionReceiptService: what the child reports itself', () => {
         expect(h.sent).toHaveLength(1)
         expect(h.pendingTimers()).toEqual([15_000])
 
+        // Meanwhile the worker started on something else and has not finished it.
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Half a thought' } }, undefined, null, 950)
         deps.sendMessage = send
         h.fire()
         await settle()
         expect(h.sent).toHaveLength(2)
         expect(h.sent[1].text).toContain('Final.')
+        expect(h.sent[1].text).not.toContain('Half a thought')
         expect(h.pendingTimers()).toEqual([])
     })
 
