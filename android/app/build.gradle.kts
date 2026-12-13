@@ -130,7 +130,7 @@ android {
         // must keep the `providers.gradleProperty("hapiVersionName").orElse("…")`
         // shape it pattern-matches on. Preview names arrive as a separate
         // override below, not inside the chain.
-        versionName = providers.gradleProperty("hapiVersionName").orElse("0.0.1-v29.270-stack").get()
+        versionName = providers.gradleProperty("hapiVersionName").orElse("0.0.14").get()
         berryVersionName?.let { versionName = it }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
