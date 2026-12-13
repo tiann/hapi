@@ -107,8 +107,8 @@ export type ReceiptSignal = 'look' | 'turn-end' | 'final'
 
 type ReceiptTimerKind = 'look' | 'retry'
 
-/** What a child's turn ended on, and the `ready` row that said so. */
-type HeldTurnEnd = { outcome: SessionReceiptOutcome | null; markerId?: string }
+/** What a child's turn ended on, and the transcript row the reply was read from. */
+type HeldTurnEnd = { outcome: SessionReceiptOutcome | null; replyId: string | null }
 
 /**
  * What the child did with the message a receipt answers. Null while the
@@ -125,14 +125,22 @@ export function computeSessionReceiptOutcome(
     store: Pick<Store, 'messages'>,
     input: { childSessionId: string; taskLocalId: string; childActive: boolean }
 ): SessionReceiptOutcome | null {
+    return findSessionReceiptReply(store, input).outcome
+}
+
+/** The outcome, and the transcript row the reply was read from. */
+function findSessionReceiptReply(
+    store: Pick<Store, 'messages'>,
+    input: { childSessionId: string; taskLocalId: string; childActive: boolean }
+): { outcome: SessionReceiptOutcome | null; replyId: string | null } {
     const { childSessionId, taskLocalId } = input
     const lookup = store.messages.lookupQueuedMessage(childSessionId, taskLocalId)
-    if (lookup.status === 'absent') return { type: 'canceled' }
+    if (lookup.status === 'absent') return { outcome: { type: 'canceled' }, replyId: null }
     // Not read yet. Whether that is final is the caller's decision (the child may come back).
-    if (lookup.status !== 'invoked') return null
+    if (lookup.status !== 'invoked') return { outcome: null, replyId: null }
     const task = lookup.message
     const taskSeq = store.messages.getSeqById(childSessionId, task.id)
-    if (taskSeq === null) return { type: 'canceled' }
+    if (taskSeq === null) return { outcome: { type: 'canceled' }, replyId: null }
 
     // Scan in transcript display order starting strictly after this task's
     // consumption position `(invoked_at, seq)`: a task queued during an earlier
@@ -147,6 +155,7 @@ export function computeSessionReceiptOutcome(
     // ended every turn before the first word of the answer.
     const PAGE_SIZE = 200
     let reply: string | null = null
+    let replyId: string | null = null
     let sawLaterPrompt = false
     let cursor = { at: task.invokedAt ?? task.createdAt, seq: taskSeq }
     while (!sawLaterPrompt) {
@@ -170,13 +179,17 @@ export function computeSessionReceiptOutcome(
                 continue
             }
             reply = extracted.text
+            replyId = row.id
         }
         if (page.length < PAGE_SIZE) break
         const last = page[page.length - 1]!
         cursor = { at: last.invokedAt ?? last.createdAt, seq: last.seq }
     }
-    if (reply !== null && reply.trim().length > 0) return { type: 'replied', text: reply }
-    return input.childActive ? { type: 'no-reply' } : { type: 'died', reason: 'it stopped before replying' }
+    if (reply !== null && reply.trim().length > 0) return { outcome: { type: 'replied', text: reply }, replyId }
+    return {
+        outcome: input.childActive ? { type: 'no-reply' } : { type: 'died', reason: 'it stopped before replying' },
+        replyId: null
+    }
 }
 
 export class SessionReceiptService {
@@ -446,23 +459,24 @@ export class SessionReceiptService {
      * `thinking` flag is unreliable end their turns this way, so the
      * transcript is trusted over that flag here.
      */
-    onTurnEndMarker(sessionId: string, markerId?: string): void {
+    onTurnEndMarker(sessionId: string): void {
         const since = this.now() - SESSION_RECEIPT_MAX_AGE_MS
-        // What this turn ended on, for receipts busy sending an earlier reply: sent once that is out (#2930).
+        // What this turn ended on, for receipts that already settled an earlier reply and have not sent it yet
+        // (sending now, or waiting to retry): handled once that is out (#2930).
         for (const receiptId of this.watched.get(sessionId) ?? []) {
-            const receipt = this.inFlight.has(receiptId) ? this.store.sessionReceipts.get(receiptId) : null
-            if (receipt) this.heldTurnEnds.set(receiptId, { outcome: this.replyNow(receipt), markerId })
+            const receipt = this.store.sessionReceipts.get(receiptId)
+            if (receipt && (receipt.outcome || this.inFlight.has(receiptId))) this.heldTurnEnds.set(receiptId, this.replyNow(receipt))
         }
         if (this.watched.has(sessionId)) this.settleFromTranscript(sessionId)
         for (const receipt of this.store.sessionReceipts.listDeliveredForChild(sessionId, since)) {
-            const turnEnd = { outcome: this.replyNow(receipt), markerId }
+            const turnEnd = this.replyNow(receipt)
             if (this.inFlight.has(`follow-up:${receipt.id}`)) this.heldTurnEnds.set(receipt.id, turnEnd)
             else void this.followUp(receipt, turnEnd)
         }
     }
 
-    private replyNow(receipt: StoredSessionReceipt): SessionReceiptOutcome | null {
-        return computeSessionReceiptOutcome(this.store, {
+    private replyNow(receipt: StoredSessionReceipt): HeldTurnEnd {
+        return findSessionReceiptReply(this.store, {
             childSessionId: receipt.childSessionId,
             taskLocalId: receipt.taskLocalId,
             childActive: true
@@ -488,7 +502,7 @@ export class SessionReceiptService {
      */
     private async followUp(receipt: StoredSessionReceipt, turnEnd: HeldTurnEnd, attempt = 1): Promise<void> {
         const key = `follow-up:${receipt.id}`
-        const { outcome, markerId } = turnEnd
+        const { outcome, replyId } = turnEnd
         // A newer turn end replaces a retry still waiting with an older one.
         this.clearTimer(key)
         if (outcome?.type !== 'replied' || !receipt.outcome) return
@@ -497,8 +511,9 @@ export class SessionReceiptService {
         // Not woken for this: a delivered receipt outlives its parent being archived, and an archived
         // session must not be resumed. A parent that stopped since can still inspect_peer.
         if (!this.deps.getSession(receipt.parentSessionId)?.active) return
-        // One message per turn end; without the marker's id, one per change of reply.
-        const identity = markerId ?? `${previous}\0${outcome.text}`
+        // Keyed on the reply row (and its text, should the row be revised): the same transition twice is two
+        // messages, the same reply seen again after a restart is one.
+        const identity = `${replyId ?? ''}\0${outcome.text}`
         const localId = `${buildSessionReceiptMessageLocalId(receipt.id)}:${createHash('sha256').update(identity).digest('hex').slice(0, 16)}`
         this.inFlight.add(key)
         try {

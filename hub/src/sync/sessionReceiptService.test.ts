@@ -760,7 +760,7 @@ describe('SessionReceiptService: what the child reports itself', () => {
         await settle()
         for (const [at, text] of [[600, 'Retrying.'], [700, 'Blocked.'], [710, 'Retrying.'], [720, 'Retrying.']] as const) {
             h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text } }, undefined, null, at)
-            h.service.onTurnEndMarker('worker', `ready-${at}`)
+            h.service.onTurnEndMarker('worker')
             await settle()
         }
         // Every change goes out, the same transition a second time too; an unchanged reply does not.
@@ -797,6 +797,58 @@ describe('SessionReceiptService: what the child reports itself', () => {
         await settle()
         await settle()
         expect(h.sent.map((m) => m.text.includes('Final.') ? 'Final.' : 'Interim.')).toEqual(['Interim.', 'Final.'])
+    })
+
+    it('a turn that ends while the first receipt waits to retry a failed wake is followed up once it went', async () => {
+        let online = false
+        const h = makeHarness({ wake: () => online })
+        session(h, 'home', { active: false })
+        session(h, 'worker')
+        const receipt = h.service.register('worker', request())
+        childTakes(h, 'worker', 'task-1', ['Interim.'])
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.store.sessionReceipts.get(receipt.id)?.state).toBe('pending')
+
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Final.' } }, undefined, null, 900)
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.sent).toEqual([])
+
+        online = true
+        h.sessions.set('home', { ...h.sessions.get('home')!, active: true })
+        h.fire()
+        await settle()
+        await settle()
+        expect(h.sent.map((m) => m.text.includes('Final.') ? 'Final.' : 'Interim.')).toEqual(['Interim.', 'Final.'])
+    })
+
+    it('a follow-up stored just before a restart is not sent again by the next turn end', async () => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker')
+        h.service.register('worker', request())
+        childTakes(h, 'worker', 'task-1', ['Interim.'])
+        h.service.onTurnEndMarker('worker')
+        await settle()
+
+        // The message is stored, then the hub dies before recording it.
+        const deps = (h.service as unknown as { deps: { sendMessage: (...args: unknown[]) => Promise<void> } }).deps
+        const send = deps.sendMessage
+        deps.sendMessage = async (...args: unknown[]) => {
+            await send(...args)
+            throw new Error('hub went down')
+        }
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Final.' } }, undefined, null, 900)
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.sent).toHaveLength(2)
+
+        deps.sendMessage = send
+        h.timers.clear()
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.sent).toHaveLength(2)
     })
 
     it('a follow-up the parent refused for a moment is tried again', async () => {
