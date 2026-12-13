@@ -237,7 +237,7 @@ export class PiExtensionUiHandler {
         if (!key) return;
         const lines = (rawLines ?? []).slice(0, EXT_UI_MAX_WIDGET_LINES).map((line) => sanitizeLine(line, EXT_UI_MAX_LINE, true));
         const widgets = { ...this.ui.widgets };
-        const prev = widgets[key];
+        const prev = Object.hasOwn(widgets, key) ? widgets[key] : undefined;
         if (lines.every((line) => !line.trim())) {
             if (!prev) return;
             delete widgets[key];

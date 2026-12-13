@@ -277,6 +277,8 @@ describe('PiExtensionUiHandler status and widgets', () => {
         expect(ui(h)).toEqual({ status: { [prefix]: 'y', build: 'a', 'build ': 'b', constructor: 'ok' } });
         h.handler.handle({ type: 'extension_ui_request', id: 'w', method: 'setWidget', widgetKey: 'w', widgetLines: ['head', '  child  '] });
         expect((ui(h) as { widgets: { w: { lines: string[] } } }).widgets.w.lines).toEqual(['head', '  child']);
+        h.handler.handle({ type: 'extension_ui_request', id: 'c', method: 'setWidget', widgetKey: 'constructor', widgetLines: ['ok'] });
+        expect(Object.keys((ui(h) as { widgets: object }).widgets)).toEqual(['w', 'constructor']);
     });
 
     it('does not touch state when no extension publishes anything', () => {
