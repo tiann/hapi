@@ -252,6 +252,10 @@ class FakeAgyBackend {
     ): void {
         this.availableCommandsListener = listener;
     }
+    usageUpdateListener: ((message: AgentMessage) => void) | null = null;
+    setUsageUpdateListener(listener: ((message: AgentMessage) => void) | null): void {
+        this.usageUpdateListener = listener;
+    }
     echo: ((text: string) => void) | null = null;
     setUserMessageChunkListener(listener: ((text: string) => void) | null): void {
         this.echo = listener;
@@ -1133,6 +1137,173 @@ describe('AgyAcpRemoteLauncher', () => {
                 duration_ms: expect.any(Number)
             }
         });
+    });
+
+    it('forwards ACP context usage as zero-token token_count without duplicating or double-counting', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.promptScripts.push(async (onUpdate) => {
+            onUpdate({ type: 'text', text: 'done' });
+            // Realtime ACP usage_update snapshot mid-turn.
+            onUpdate({ type: 'usage', inputTokens: 0, outputTokens: 0, contextTokens: 10_704, contextWindow: 1_048_576 });
+            // End-of-turn prompt result carrying processed usage plus the same context snapshot.
+            onUpdate({
+                type: 'usage',
+                inputTokens: 10_664,
+                outputTokens: 40,
+                thoughtTokens: 38,
+                totalTokens: 10_704,
+                contextTokens: 10_704,
+                contextWindow: 1_048_576
+            });
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        });
+        queue.push('hello', REVIEW, 'a');
+        queue.close();
+
+        await launch(session, [backend]).run;
+
+        const sent = client.sendAgentMessage.mock.calls.map(([message]) => message as Record<string, unknown>);
+        expect(sent.map((message) => message.type)).toEqual(['message', 'token_count', 'round-summary']);
+        expect(sent[1]).toMatchObject({
+            type: 'token_count',
+            model: 'gemini-4-argon-medium',
+            info: {
+                total: { inputTokens: 0, outputTokens: 0 },
+                contextTokens: 10_704,
+                modelContextWindow: 1_048_576
+            }
+        });
+        expect(sent[2]).toMatchObject({
+            type: 'round-summary',
+            summary: {
+                provider: 'agy',
+                model: 'gemini-4-argon-medium',
+                agy_usage: { input_tokens: 10_664, output_tokens: 40, thinking_tokens: 38, total_tokens: 10_704 }
+            }
+        });
+    });
+
+    it('does not emit a zero round-summary from context-only updates or forward window-only updates', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.promptScripts.push(async (onUpdate) => {
+            // Missing contextTokens: ignored so web does not fall back to inputTokens=0.
+            onUpdate({ type: 'usage', inputTokens: 0, outputTokens: 0, contextWindow: 1_048_576 });
+            // Explicit contextTokens=0 (e.g. fresh session or post-compaction).
+            onUpdate({ type: 'usage', inputTokens: 0, outputTokens: 0, contextTokens: 0, contextWindow: 1_048_576 });
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        });
+        queue.push('hello', REVIEW, 'a');
+        queue.close();
+
+        await launch(session, [backend]).run;
+
+        const sent = client.sendAgentMessage.mock.calls.map(([message]) => message as Record<string, unknown>);
+        expect(sent.map((message) => message.type)).toEqual(['token_count']);
+        expect(sent[0]).toMatchObject({
+            type: 'token_count',
+            info: {
+                total: { inputTokens: 0, outputTokens: 0 },
+                contextTokens: 0,
+                modelContextWindow: 1_048_576
+            }
+        });
+    });
+
+    it('forwards out-of-turn usage_update snapshots and detaches the listener on retire', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        let releaseTurn!: () => void;
+        const turnHeld = new Promise<void>((resolve) => { releaseTurn = resolve; });
+        backend.promptScripts.push(async (onUpdate) => {
+            onUpdate({ type: 'text', text: 'first' });
+            await turnHeld;
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        });
+        queue.push('hello', REVIEW, 'a');
+        const launched = launch(session, [backend]);
+
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+        expect(backend.usageUpdateListener).not.toBeNull();
+        const listener = backend.usageUpdateListener!;
+        releaseTurn();
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+
+        listener({ type: 'usage', inputTokens: 0, outputTokens: 0, contextTokens: 42_000, contextWindow: 1_048_576 });
+        const tokenCounts = client.sendAgentMessage.mock.calls
+            .map(([message]) => message as Record<string, unknown>)
+            .filter((message) => message.type === 'token_count');
+        expect(tokenCounts).toHaveLength(1);
+        expect(tokenCounts[0]).toMatchObject({
+            type: 'token_count',
+            model: 'gemini-4-argon-medium',
+            info: {
+                total: { inputTokens: 0, outputTokens: 0 },
+                contextTokens: 42_000,
+                modelContextWindow: 1_048_576
+            }
+        });
+
+        queue.close();
+        await launched.run;
+        expect(backend.usageUpdateListener).toBeNull();
+        // A late notification after shutdown/retire must not emit further token_count events.
+        listener({ type: 'usage', inputTokens: 0, outputTokens: 0, contextTokens: 99_000, contextWindow: 1_048_576 });
+        const afterRetire = client.sendAgentMessage.mock.calls
+            .map(([message]) => message as Record<string, unknown>)
+            .filter((message) => message.type === 'token_count');
+        expect(afterRetire).toHaveLength(1);
+    });
+
+    it('forwards updated context usage from soft-steer completions', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        let releaseMain!: () => void;
+        const mainHeld = new Promise<void>((resolve) => { releaseMain = resolve; });
+        backend.promptScripts.push(async (onUpdate) => {
+            onUpdate({ type: 'text', text: 'working' });
+            await mainHeld;
+            onUpdate({
+                type: 'usage',
+                inputTokens: 100,
+                outputTokens: 5,
+                contextTokens: 12_000,
+                contextWindow: 1_048_576
+            });
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        });
+        queue.push('initial', REVIEW, 'a');
+        const launched = launch(session, [backend]);
+
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+        queue.push('steer', REVIEW, 'b');
+        const handlers = client.rpcHandlerManager.handlers as Map<string, (payload?: unknown) => Promise<unknown>>;
+        expect(await handlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'b' })).toEqual({ steered: true });
+        await vi.waitFor(() => expect(backend.steerCompletions).toHaveLength(1));
+
+        const steer = backend.steerCompletions[0]!;
+        steer.onUsage?.({
+            type: 'usage',
+            inputTokens: 50,
+            outputTokens: 6,
+            contextTokens: 15_500,
+            contextWindow: 1_048_576
+        });
+        steer.resolve('end_turn');
+        releaseMain();
+        queue.close();
+        await launched.run;
+
+        const tokenCounts = client.sendAgentMessage.mock.calls
+            .map(([message]) => message as { type: string; info?: { contextTokens?: number; modelContextWindow?: number; total?: { inputTokens?: number; outputTokens?: number } } })
+            .filter((message) => message.type === 'token_count');
+        expect(tokenCounts.map((m) => m.info?.contextTokens)).toEqual([15_500, 12_000]);
+        for (const msg of tokenCounts) {
+            expect(msg.info?.total).toMatchObject({ inputTokens: 0, outputTokens: 0 });
+            expect(msg.info?.modelContextWindow).toBe(1_048_576);
+        }
+        expect(roundSummaries(client)[0]!.agy_usage).toMatchObject({ input_tokens: 150, output_tokens: 11 });
     });
 
     it('restores a prompt agy never started and relaunches after the process dies', async () => {

@@ -121,6 +121,25 @@ export function resolveAgyAcpModelId(
 // (cli/src/agent/generationClock.ts) is fed the same session updates and
 // permission waits it always was.
 
+function hasProcessedUsage(usage: UsageMessage): boolean {
+    return usage.inputTokens > 0
+        || usage.outputTokens > 0
+        || (usage.totalTokens ?? 0) > 0
+        || (usage.thoughtTokens ?? 0) > 0
+        || (usage.cacheReadTokens ?? 0) > 0
+        || (usage.cacheCreationTokens ?? 0) > 0;
+}
+
+function hasContextFields(usage: UsageMessage): boolean {
+    return usage.contextTokens !== undefined || usage.contextWindow !== undefined;
+}
+
+function hasContextUsage(usage: UsageMessage): boolean {
+    return typeof usage.contextTokens === 'number'
+        && Number.isFinite(usage.contextTokens)
+        && usage.contextTokens >= 0;
+}
+
 /** The turn's response-footer record; the web reads `provider: 'agy'` summaries. */
 export function agyRoundSummary(
     usage: UsageMessage,
@@ -393,6 +412,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     /** agy's own model at session start; the target of the "Default" selection. */
     private defaultModelId: string | null = null;
     private currentModelId: string | null = null;
+    private lastContextUsage: { contextTokens: number; contextWindow: number | undefined; model: string | null } | null = null;
     private turnPermissionMode: PermissionMode | undefined = undefined;
     private turn: AgyTurn | null = null;
     // The turn whose handler still receives live wakeup updates between prompts.
@@ -1096,6 +1116,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             backend.setAvailableCommandsUpdateListener?.((_sessionId, commands) => {
                 this.recordAvailableCommands(commands);
             });
+            backend.setUsageUpdateListener?.((message) => {
+                if (this.backend !== backend) return;
+                this.forwardContextUsage(message);
+            });
             backend.setUserMessageChunkListener((text) => this.handleUserEcho(text));
             backend.onStderrError((error) => {
                 logger.debug('[agy-acp] stderr error', error);
@@ -1155,6 +1179,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 this.lastTranscriptStepIndex = -1;
                 this.pausedWakeupStepIndex = null;
                 this.lastTurnTranscriptState = null;
+                this.lastContextUsage = null;
             }
             this.acpSessionId = acpSessionId;
             const reportedCommands = backend.getAvailableCommands?.(acpSessionId) ?? [];
@@ -1267,6 +1292,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     /** Stops a backend for good: late permission requests are cancelled, not approved. */
     private async retireBackend(backend: AcpSdkBackend): Promise<void> {
         backend.setAvailableCommandsUpdateListener?.(null);
+        backend.setUsageUpdateListener?.(null);
         backend.onPermissionRequest((request) => {
             void backend.respondToPermission(request.sessionId, request, { outcome: 'cancelled' });
         });
@@ -1820,7 +1846,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         // Answered after its turn ended: the turn's summary is already
                         // out, and a second one would read as another turn.
                         if (this.turn !== turn) return;
-                        turn.usage = addAgyUsage(turn.usage, usage);
+                        this.forwardContextUsage(usage);
+                        if (hasProcessedUsage(usage) || !hasContextFields(usage)) {
+                            turn.usage = addAgyUsage(turn.usage, usage);
+                        }
                     }
                 }
             );
@@ -2141,7 +2170,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private handleTurnUpdate(turn: AgyTurn, message: AgentMessage): void {
         switch (message.type) {
             case 'usage':
-                turn.usage = addAgyUsage(turn.usage, message);
+                this.forwardContextUsage(message);
+                if (hasProcessedUsage(message) || !hasContextFields(message)) {
+                    turn.usage = addAgyUsage(turn.usage, message);
+                }
                 return;
             case 'turn_complete':
                 turn.stopReason = message.stopReason;
@@ -2330,6 +2362,38 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         if (this.activeBgTasks.size === 0 && this.lastBgSnapshotIds.length === 0) return;
         this.activeBgTasks.clear();
         this.emitBackgroundTasksSnapshot();
+    }
+
+    /**
+     * Forwards ACP `usage_update` context snapshots as zero-token `token_count`
+     * events so the composer status bar displays context window usage without
+     * double-counting processed tokens (which hub indexes from `round-summary`).
+     */
+    private forwardContextUsage(message: AgentMessage): void {
+        if (message.type !== 'usage' || !hasContextUsage(message)) return;
+        const contextTokens = message.contextTokens!;
+        const contextWindow = typeof message.contextWindow === 'number'
+            && Number.isFinite(message.contextWindow)
+            && message.contextWindow > 0
+            ? message.contextWindow
+            : undefined;
+        const model = this.currentModelId;
+        if (
+            this.lastContextUsage
+            && this.lastContextUsage.contextTokens === contextTokens
+            && this.lastContextUsage.contextWindow === contextWindow
+            && this.lastContextUsage.model === model
+        ) {
+            return;
+        }
+        this.lastContextUsage = { contextTokens, contextWindow, model };
+        this.forwardAgentMessage({
+            type: 'usage',
+            inputTokens: 0,
+            outputTokens: 0,
+            contextTokens,
+            ...(contextWindow !== undefined ? { contextWindow } : {})
+        });
     }
 
     private forwardAgentMessage(message: AgentMessage): void {
@@ -2548,6 +2612,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         this.permissionHandler = null;
         const backend = this.backend;
         this.backend = null;
+        backend?.setUsageUpdateListener?.(null);
         try {
             await this.disconnectBackend(backend);
         } finally {
