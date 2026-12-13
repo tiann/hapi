@@ -90,6 +90,8 @@ function padSeparatorLine(sepLine: string, targetCols: number): string | null {
  * separator line so indented tables are not affected.
  */
 export function repairMarkdownTables(source: string): string {
+    if (!source.includes('|') || !source.includes('-')) return source
+
     const lines = source.split('\n')
     let changed = false
     // Track fence character AND opening length: a ```` fence must not be closed
@@ -141,15 +143,33 @@ export function repairMarkdownTables(source: string): string {
     return changed ? lines.join('\n') : source
 }
 
+/**
+ * Single-pass fast-path guard for Markdown table repair and bracket-math
+ * preprocessing. Short-circuits with zero line-splitting when none of `|`,
+ * `\[`, or `\(` appear in `source`.
+ */
+export function preprocessMarkdownSource(source: string): string {
+    const hasPipe = source.includes('|')
+    if (!hasPipe && !source.includes('\\[') && !source.includes('\\(')) {
+        return source
+    }
+    if (!hasPipe || !source.includes('-')) {
+        return source
+    }
+    return repairMarkdownTables(source)
+}
+
 // ── Plugin ───────────────────────────────────────────────────────────────────
 
 export default function remarkRepairTables(this: Processor) {
     const processor = this
     return (tree: Root, file: VFile) => {
         const original = String(file.value)
+        if (!original.includes('|') || !original.includes('-')) return
         const repaired = repairMarkdownTables(original)
         if (repaired === original) return
 
+        ;(file.data as Record<string, unknown>).__hapiRepairedTablesSource = repaired
         // Re-parse with the repaired source so remark-gfm produces table nodes
         // processor.parse() runs only the parse phase, not transformers
         const newTree = processor.parse(repaired) as Root

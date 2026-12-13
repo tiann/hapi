@@ -15,6 +15,7 @@ interface MarkdownNode {
 
 interface MarkdownFile {
     value?: unknown
+    data?: Record<string, unknown>
 }
 
 type MathKind = 'display' | 'inline'
@@ -340,6 +341,7 @@ function makeSourcePlaceholder(source: string, match: BracketMathMatch, token: s
 }
 
 function prepareBracketMathSource(source: string, tree: MarkdownNode): { source: string; placeholders: PlaceholderMap } | null {
+    if (!source.includes('\\[') && !source.includes('\\(')) return null
     const matches = findBracketMathMatches(source, getProtectedMarkdownRanges(source, tree))
     if (matches.length === 0) return null
 
@@ -502,13 +504,21 @@ export default function remarkLatexBracketMath(this: Processor) {
     return (tree: MarkdownNode, file: MarkdownFile): void => {
         if (typeof file.value !== 'string') return
 
+        // Fast-path short-circuit: when no TeX bracket delimiters appear in
+        // the source, avoid re-running table repair, protected-range mask
+        // allocation, and AST walking.
+        if (!file.value.includes('\\[') && !file.value.includes('\\(')) return
+
         // Markdown parses `K^*` as emphasis and a line containing only `=` as
         // a setext heading before a normal transformer can inspect the source.
         // Replace each bracket-delimited formula with private-use tokens, parse
         // the safe source, then restore the formula as an AST math node. A
         // token on empty formula lines keeps Markdown from splitting a match.
-        const source = repairMarkdownTables(file.value)
-        const sourceTree = source === file.value
+        const cachedRepaired = typeof file.data?.__hapiRepairedTablesSource === 'string'
+            ? file.data.__hapiRepairedTablesSource
+            : null
+        const source = cachedRepaired ?? repairMarkdownTables(file.value)
+        const sourceTree = cachedRepaired !== null || source === file.value
             ? tree
             : processor.parse(source) as MarkdownNode
         const prepared = prepareBracketMathSource(source, sourceTree)

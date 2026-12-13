@@ -5,6 +5,14 @@ import { fetchQwenToken } from '@/api/voice'
 import { GeminiAudioRecorder } from './gemini/audioRecorder'
 import { GeminiAudioPlayer } from './gemini/audioPlayer'
 import { realtimeClientTools } from './realtimeClientTools'
+import {
+    VOICE_WS_HANDSHAKE_TIMEOUT_MS,
+    VOICE_WS_MAX_RECONNECT_ATTEMPTS,
+    getVoiceReconnectDelayMs,
+    hasLiveAudioTrack,
+    resolveVoiceWsBaseUrl,
+    shouldDropUplinkAudioFrame,
+} from './voiceTransport'
 import { resolveQwenRealtimeVoice } from '@hapi/protocol/voicePickerCatalog'
 import {
     buildResolvedVoiceSystemPrompt,
@@ -26,10 +34,16 @@ interface QwenState {
     recorder: GeminiAudioRecorder | null
     player: GeminiAudioPlayer | null
     playbackContext: AudioContext | null
+    mediaStream: MediaStream | null
     statusCallback: StatusCallback | null
     apiKey: string | null
     wsBaseUrl: string | null
     micMuted: boolean
+    handshakeTimer: ReturnType<typeof setTimeout> | null
+    reconnectTimer: ReturnType<typeof setTimeout> | null
+    reconnectAttempt: number
+    intentionalClose: boolean
+    sessionGeneration: number
 }
 
 const state: QwenState = {
@@ -37,10 +51,16 @@ const state: QwenState = {
     recorder: null,
     player: null,
     playbackContext: null,
+    mediaStream: null,
     statusCallback: null,
     apiKey: null,
     wsBaseUrl: null,
-    micMuted: false
+    micMuted: false,
+    handshakeTimer: null,
+    reconnectTimer: null,
+    reconnectAttempt: 0,
+    intentionalClose: false,
+    sessionGeneration: 0,
 }
 
 let eventCounter = 0
@@ -48,24 +68,56 @@ function nextEventId(): string {
     return `evt_${++eventCounter}`
 }
 
-function cleanup() {
+function clearTimers(): void {
+    if (state.handshakeTimer !== null) {
+        clearTimeout(state.handshakeTimer)
+        state.handshakeTimer = null
+    }
+    if (state.reconnectTimer !== null) {
+        clearTimeout(state.reconnectTimer)
+        state.reconnectTimer = null
+    }
+}
+
+function cleanup(options?: { preserveResourcesForReconnect?: boolean }) {
+    const preserve = options?.preserveResourcesForReconnect === true
+    clearTimers()
+    if (!preserve) {
+        state.intentionalClose = true
+        state.sessionGeneration += 1
+        state.reconnectAttempt = 0
+    }
     if (state.recorder) {
-        state.recorder.dispose()
+        state.recorder.stop({ keepStream: preserve })
         state.recorder = null
     }
+    if (!preserve && state.mediaStream) {
+        state.mediaStream.getTracks().forEach((track) => {
+            track.onended = null
+            track.stop()
+        })
+        state.mediaStream = null
+    }
     if (state.player) {
-        state.player.dispose()
-        state.player = null
-    }
-    if (state.playbackContext && state.playbackContext.state !== 'closed') {
-        void state.playbackContext.close()
-    }
-    state.playbackContext = null
-    if (state.ws) {
-        if (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING) {
-            state.ws.close()
+        if (preserve) {
+            state.player.clearQueue()
+        } else {
+            state.player.dispose()
+            state.player = null
         }
+    }
+    if (!preserve) {
+        if (state.playbackContext && state.playbackContext.state !== 'closed') {
+            void state.playbackContext.close()
+        }
+        state.playbackContext = null
+    }
+    if (state.ws) {
+        const ws = state.ws
         state.ws = null
+        if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+            ws.close()
+        }
     }
 }
 
@@ -76,6 +128,13 @@ function sendEvent(type: string, payload?: Record<string, unknown>): void {
         type,
         ...payload
     }))
+}
+
+function sendUplinkAudioEvent(base64Pcm: string): void {
+    // Drop stale audio frames when the WS send buffer backs up >= 64 KiB to
+    // prevent latency snowballing on weak mobile/proxy links.
+    if (shouldDropUplinkAudioFrame(state.ws)) return
+    sendEvent('input_audio_buffer.append', { audio: base64Pcm })
 }
 
 
@@ -94,51 +153,46 @@ class QwenVoiceSessionImpl implements VoiceSession {
         sendEvent('session.update', { session: { instructions: this.currentInstructions } })
     }
 
-    async startSession(config: VoiceSessionConfig): Promise<void> {
-        // Mirror the base instructions the hub will send so subsequent updates accumulate correctly.
-        // buildResolvedVoiceSystemPrompt returns the user-customised prompt when set; with empty prefs
-        // it falls back to VOICE_SYSTEM_PROMPT + buildVoiceLanguageBlock(language) (general language handling).
-        this.currentInstructions = buildResolvedVoiceSystemPrompt({
-            language: config.language,
-            backend: 'qwen-realtime'
-        })
-        cleanup()
-        state.statusCallback?.('connecting')
-
-        // Create playback AudioContext immediately while still inside the user
-        // gesture (click/tap). Mobile browsers require this for autoplay policy.
-        // Store in state so cleanup() can close it on failure or stop.
-        state.playbackContext = new AudioContext({ sampleRate: 24000 })
-        await state.playbackContext.resume()
+    private async connectWebSocket(
+        config: VoiceSessionConfig,
+        generation: number,
+        isReconnect: boolean
+    ): Promise<void> {
+        if (state.sessionGeneration !== generation || state.intentionalClose) return
 
         // Check Qwen availability (hub no longer sends the raw API key)
         const tokenResp = await fetchQwenToken(this.api)
+        if (state.sessionGeneration !== generation || state.intentionalClose) return
         if (!tokenResp.allowed) {
             const msg = tokenResp.error ?? 'DashScope API key not available'
-            state.statusCallback?.('error', msg)
-            cleanup()
+            if (!isReconnect) {
+                state.statusCallback?.('error', msg)
+                cleanup()
+            }
             throw new Error(msg)
         }
         state.apiKey = null // key stays server-side
         state.wsBaseUrl = tokenResp.wsUrl || null
 
-        // Request microphone
-        let permissionStream: MediaStream | null = null
-        try {
-            permissionStream = await navigator.mediaDevices.getUserMedia({ audio: true })
-        } catch (error) {
-            state.statusCallback?.('error', 'Microphone permission denied')
-            cleanup()
-            throw error
-        } finally {
-            permissionStream?.getTracks().forEach((t) => t.stop())
+        // Acquire microphone stream once and reuse it across start + reconnects.
+        if (!hasLiveAudioTrack(state.mediaStream)) {
+            try {
+                state.mediaStream = await navigator.mediaDevices.getUserMedia({
+                    audio: { sampleRate: 16000, channelCount: 1 }
+                })
+            } catch (error) {
+                if (!isReconnect) {
+                    state.statusCallback?.('error', 'Microphone permission denied')
+                    cleanup()
+                }
+                throw error
+            }
         }
+        if (state.sessionGeneration !== generation || state.intentionalClose) return
 
         // Connect via Hub WebSocket proxy (DashScope requires Authorization header,
         // which browser WebSocket API doesn't support)
-        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-        const defaultProxyUrl = `${protocol}//${window.location.host}/api/voice/qwen-ws`
-        const proxyUrl = state.wsBaseUrl || defaultProxyUrl
+        const proxyUrl = resolveVoiceWsBaseUrl(state.wsBaseUrl, '/api/voice/qwen-ws')
         const authToken = this.api.getAuthToken() || ''
         const separator = proxyUrl.includes('?') ? '&' : '?'
         const langParam = config.language ? `&language=${encodeURIComponent(config.language)}` : ''
@@ -155,14 +209,65 @@ class QwenVoiceSessionImpl implements VoiceSession {
         const ws = new WebSocket(wsUrl)
         state.ws = ws
 
+        const scheduleReconnect = () => {
+            if (state.sessionGeneration !== generation || state.intentionalClose) return
+            if (state.reconnectAttempt >= VOICE_WS_MAX_RECONNECT_ATTEMPTS) {
+                cleanup()
+                resetRealtimeSessionState()
+                state.statusCallback?.('disconnected')
+                return
+            }
+            state.reconnectAttempt += 1
+            const attempt = state.reconnectAttempt
+            const delayMs = getVoiceReconnectDelayMs(attempt)
+            cleanup({ preserveResourcesForReconnect: true })
+            state.statusCallback?.('connecting')
+            if (DEBUG) console.log(`[Qwen] Scheduling reconnect ${attempt}/${VOICE_WS_MAX_RECONNECT_ATTEMPTS} in ${delayMs}ms`)
+            state.reconnectTimer = setTimeout(() => {
+                state.reconnectTimer = null
+                if (state.sessionGeneration !== generation || state.intentionalClose) return
+                void this.connectWebSocket(config, generation, true).catch(() => {
+                    scheduleReconnect()
+                })
+            }, delayMs)
+        }
+
         return new Promise<void>((resolve, reject) => {
             let sessionReady = false
+            let settled = false
+
+            const finishReject = (error: Error) => {
+                if (settled) return
+                settled = true
+                clearTimers()
+                reject(error)
+            }
+
+            state.handshakeTimer = setTimeout(() => {
+                state.handshakeTimer = null
+                if (sessionReady || state.ws !== ws) return
+                const err = new Error('WebSocket handshake timed out')
+                if (state.ws === ws) {
+                    state.ws = null
+                }
+                try {
+                    ws.close()
+                } catch {
+                    // Ignore close errors during timeout cleanup
+                }
+                if (!isReconnect) {
+                    cleanup()
+                    state.statusCallback?.('error', err.message)
+                }
+                finishReject(err)
+            }, VOICE_WS_HANDSHAKE_TIMEOUT_MS)
 
             ws.onopen = () => {
                 if (DEBUG) console.log('[Qwen] WebSocket connected')
             }
 
             ws.onmessage = async (event) => {
+                if (state.ws !== ws) return
                 let data: Record<string, unknown>
                 try {
                     data = JSON.parse(event.data as string) as Record<string, unknown>
@@ -185,36 +290,49 @@ class QwenVoiceSessionImpl implements VoiceSession {
                 if (eventType === 'session.updated') {
                     if (sessionReady) return
                     sessionReady = true
+                    state.reconnectAttempt = 0
+                    if (state.handshakeTimer !== null) {
+                        clearTimeout(state.handshakeTimer)
+                        state.handshakeTimer = null
+                    }
                     if (DEBUG) console.log('[Qwen] Session configured')
                     try {
-                        await startAudioCapture(state.playbackContext!)
+                        await startAudioCapture(state.playbackContext!, state.mediaStream)
                     } catch (error) {
                         const message = error instanceof Error ? error.message : 'Microphone error'
-                        cleanup()
-                        state.statusCallback?.('error', message)
-                        reject(error instanceof Error ? error : new Error(message))
+                        if (!isReconnect) {
+                            cleanup()
+                            state.statusCallback?.('error', message)
+                        }
+                        finishReject(error instanceof Error ? error : new Error(message))
                         return
                     }
+                    if (state.ws !== ws || state.sessionGeneration !== generation) return
                     state.statusCallback?.('connected')
 
-                    await deliverVoiceSessionContextAfterConnect({
-                        streamContextChunks: config.streamContextChunks,
-                        initialContext: config.initialContext,
-                        sendChunk: (chunk) => this.sendContextualUpdate(chunk)
-                    })
+                    if (!isReconnect) {
+                        await deliverVoiceSessionContextAfterConnect({
+                            streamContextChunks: config.streamContextChunks,
+                            initialContext: config.initialContext,
+                            sendChunk: (chunk) => this.sendContextualUpdate(chunk)
+                        })
 
-                    const proactive = isVoiceProactiveSummaryEnabled()
-                    if (proactive) {
-                        this.sendTextMessage(
-                            'Based on all session context above, give me a brief spoken summary of what the coding agent has been doing, then wait.'
-                        )
-                    } else {
-                        this.sendTextMessage(
-                            '[Greet the user. Say a brief hello and invite them to speak. Do not mention Qwen or any model name.]'
-                        )
+                        const proactive = isVoiceProactiveSummaryEnabled()
+                        if (proactive) {
+                            this.sendTextMessage(
+                                'Based on all session context above, give me a brief spoken summary of what the coding agent has been doing, then wait.'
+                            )
+                        } else {
+                            this.sendTextMessage(
+                                '[Greet the user. Say a brief hello and invite them to speak. Do not mention Qwen or any model name.]'
+                            )
+                        }
                     }
 
-                    resolve()
+                    if (!settled) {
+                        settled = true
+                        resolve()
+                    }
                     return
                 }
 
@@ -289,9 +407,11 @@ class QwenVoiceSessionImpl implements VoiceSession {
                     const err = data.error as { message?: string } | undefined
                     const message = err?.message || 'Realtime session setup failed'
                     console.error('[Qwen] Server error:', message)
-                    state.statusCallback?.('error', message)
+                    if (!isReconnect) {
+                        state.statusCallback?.('error', message)
+                    }
                     if (!sessionReady) {
-                        reject(new Error(message))
+                        finishReject(new Error(message))
                         ws.close()
                     }
                     return
@@ -300,28 +420,66 @@ class QwenVoiceSessionImpl implements VoiceSession {
 
             ws.onerror = (event) => {
                 console.error('[Qwen] WebSocket error:', event)
-                if (!sessionReady) {
+                if (!sessionReady && state.ws === ws) {
                     sessionReady = true
-                    cleanup()
-                    state.statusCallback?.('error', 'WebSocket connection failed')
-                    reject(new Error('WebSocket connection failed'))
+                    if (!isReconnect) {
+                        cleanup()
+                        state.statusCallback?.('error', 'WebSocket connection failed')
+                    }
+                    finishReject(new Error('WebSocket connection failed'))
                 }
             }
 
             ws.onclose = (event) => {
                 if (state.ws !== ws) return
+                state.ws = null
+                if (state.handshakeTimer !== null) {
+                    clearTimeout(state.handshakeTimer)
+                    state.handshakeTimer = null
+                }
                 if (DEBUG) console.log('[Qwen] WebSocket closed:', event.code, event.reason)
-                cleanup()
-                resetRealtimeSessionState()
                 if (!sessionReady) {
                     const message = event.reason || 'WebSocket closed before setup completed'
-                    state.statusCallback?.('error', message)
-                    reject(new Error(message))
+                    if (!isReconnect) {
+                        cleanup()
+                        resetRealtimeSessionState()
+                        state.statusCallback?.('error', message)
+                    }
+                    finishReject(new Error(message))
                     return
                 }
+                if (!state.intentionalClose && state.sessionGeneration === generation) {
+                    scheduleReconnect()
+                    return
+                }
+                cleanup()
+                resetRealtimeSessionState()
                 state.statusCallback?.('disconnected')
             }
         })
+    }
+
+    async startSession(config: VoiceSessionConfig): Promise<void> {
+        // Mirror the base instructions the hub will send so subsequent updates accumulate correctly.
+        // buildResolvedVoiceSystemPrompt returns the user-customised prompt when set; with empty prefs
+        // it falls back to VOICE_SYSTEM_PROMPT + buildVoiceLanguageBlock(language) (general language handling).
+        this.currentInstructions = buildResolvedVoiceSystemPrompt({
+            language: config.language,
+            backend: 'qwen-realtime'
+        })
+        cleanup()
+        state.intentionalClose = false
+        state.reconnectAttempt = 0
+        const generation = state.sessionGeneration
+        state.statusCallback?.('connecting')
+
+        // Create playback AudioContext immediately while still inside the user
+        // gesture (click/tap). Mobile browsers require this for autoplay policy.
+        // Store in state so cleanup() can close it on failure or stop.
+        state.playbackContext = new AudioContext({ sampleRate: 24000 })
+        await state.playbackContext.resume()
+
+        await this.connectWebSocket(config, generation, false)
     }
 
     async endSession(): Promise<void> {
@@ -349,18 +507,21 @@ class QwenVoiceSessionImpl implements VoiceSession {
     }
 }
 
-async function startAudioCapture(playbackContext: AudioContext): Promise<void> {
-    state.player = new GeminiAudioPlayer(playbackContext)
+async function startAudioCapture(playbackContext: AudioContext, mediaStream: MediaStream | null): Promise<void> {
+    if (!state.player) {
+        state.player = new GeminiAudioPlayer(playbackContext)
+    }
     state.recorder = new GeminiAudioRecorder()
 
     await state.recorder.start(
         (base64Pcm) => {
-            sendEvent('input_audio_buffer.append', { audio: base64Pcm })
+            sendUplinkAudioEvent(base64Pcm)
         },
         (error) => {
             console.error('[Qwen] Audio capture error:', error)
             state.statusCallback?.('error', 'Microphone error')
-        }
+        },
+        mediaStream
     )
 
     // Apply mute state after recorder has a stream — safe to call either way

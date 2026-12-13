@@ -892,27 +892,30 @@ export function HappyThread(props: {
         autoPaused: false
     })
 
-    useLayoutEffect(() => {
+    const updateScrollbarGutter = useCallback(() => {
         const viewport = viewportRef.current
         if (!viewport) return
-
-        const updateScrollbarGutter = () => {
-            const supportsStableBothEdges = typeof CSS !== 'undefined'
-                && typeof CSS.supports === 'function'
-                && CSS.supports('scrollbar-gutter: stable both-edges')
-            const gutter = supportsStableBothEdges
-                ? Math.max(0, (viewport.offsetWidth - viewport.clientWidth) / 2)
-                : 0
-            viewport.style.setProperty('--chat-scroll-gutter-inline', `${gutter}px`)
+        const supportsStableBothEdges = typeof CSS !== 'undefined'
+            && typeof CSS.supports === 'function'
+            && CSS.supports('scrollbar-gutter: stable both-edges')
+        const gutter = supportsStableBothEdges
+            ? Math.max(0, (viewport.offsetWidth - viewport.clientWidth) / 2)
+            : 0
+        // index.css reads this variable with a `0px` fallback, so an absent
+        // property and `0px` are equivalent. Only write when the value changes
+        // to avoid unnecessary style invalidation across thread rows.
+        const next = gutter > 0 ? `${gutter}px` : ''
+        if (viewport.style.getPropertyValue('--chat-scroll-gutter-inline') === next) return
+        if (next) {
+            viewport.style.setProperty('--chat-scroll-gutter-inline', next)
+        } else {
+            viewport.style.removeProperty('--chat-scroll-gutter-inline')
         }
-
-        updateScrollbarGutter()
-        if (typeof ResizeObserver === 'undefined') return
-
-        const observer = new ResizeObserver(updateScrollbarGutter)
-        observer.observe(viewport)
-        return () => observer.disconnect()
     }, [])
+
+    useLayoutEffect(() => {
+        updateScrollbarGutter()
+    }, [updateScrollbarGutter])
     const requestOlderRef = useRef<(source: HistoryLoadSource) => Promise<OlderHistoryLoadResult>>(
         () => Promise.resolve('transient-stop')
     )
@@ -1034,26 +1037,16 @@ export function HappyThread(props: {
         const viewport = viewportRef.current
         if (!viewport) return
 
-        let frame = 0
-        const check = () => {
-            if (props.hasMoreNewerMessages !== true) return
+        // Resize-triggered forward coverage is handled by the unified rAF
+        // ResizeObserver below; this effect covers version/window swaps.
+        const frame = requestAnimationFrame(() => {
+            if (!hasMoreNewerRef.current) return
             if (viewport.scrollHeight - viewport.clientHeight > 2) return
             requestForwardPageRef.current()
-        }
-        const schedule = () => {
-            cancelAnimationFrame(frame)
-            frame = requestAnimationFrame(check)
-        }
-
-        schedule()
-        const observer = new ResizeObserver(schedule)
-        observer.observe(viewport)
-        const content = viewport.firstElementChild
-        if (content) observer.observe(content)
+        })
 
         return () => {
             cancelAnimationFrame(frame)
-            observer.disconnect()
         }
     }, [
         props.hasMoreNewerMessages,
@@ -2610,37 +2603,59 @@ export function HappyThread(props: {
         clearCoverageCheckTimer
     ])
 
+    const unifiedResizeHandlersRef = useRef({
+        updateScrollbarGutter,
+        isFollowingTail,
+        scrollToBottomInstant,
+        scrollToBottomSmooth,
+        isInitialScrollSettling,
+        canBypassInitialSettlingForUncoveredTail,
+        hasBlockingScrollRestore,
+        isReadyForAutomaticCoverage,
+        needsViewportCoverage,
+        scheduleCoverageAfterSettling,
+    })
+    unifiedResizeHandlersRef.current = {
+        updateScrollbarGutter,
+        isFollowingTail,
+        scrollToBottomInstant,
+        scrollToBottomSmooth,
+        isInitialScrollSettling,
+        canBypassInitialSettlingForUncoveredTail,
+        hasBlockingScrollRestore,
+        isReadyForAutomaticCoverage,
+        needsViewportCoverage,
+        scheduleCoverageAfterSettling,
+    }
+
     useEffect(() => {
-        // Width changes (opening/resizing/closing the files panel, dragging the
-        // sidebar, resizing the window) rewrap every message, so the same
-        // scrollTop shows a different message. Row-level scroll anchoring is
-        // disabled (see index.css), and the tail-follow observer below only
-        // handles a viewport pinned to the bottom. Remember the first visible
-        // message while the user reads, and put it back after a width reflow.
+        // Unified rAF-batched ResizeObserver covering all viewport & content
+        // resize responsibilities (scrollbar gutter, width-reflow reading
+        // anchor, tail-follow scroll, older-history coverage, and forward-page
+        // coverage) so streaming height growth never fires redundant observers.
         const content = contentRef.current
         const viewport = viewportRef.current
         if (!content || !viewport || typeof ResizeObserver === 'undefined') {
             return
         }
 
-        // While the tail is followed the other observer pins the bottom, so
-        // skip the per-message scan.
-        // Besides the pixel offset, keep how far into the anchored message the
-        // viewport top sits: the message itself rewraps too, so a reader deep
-        // inside a long reply must land at the same relative spot in it.
+        // While the tail is followed, tail-pinning owns the scroll position, so
+        // skip the per-message scan. Besides the pixel offset, keep how far into
+        // the anchored message the viewport top sits: the message itself rewraps
+        // too, so a reader deep inside a long reply lands at the same relative spot.
         const captureReadingAnchor = (): (ScrollAnchor & { height: number }) | null => {
-            if (isFollowingTail()) return null
+            if (unifiedResizeHandlersRef.current.isFollowingTail()) return null
             const captured = captureScrollAnchor(viewport)
             const element = captured ? document.getElementById(captured.id) : null
             return captured && element ? { ...captured, height: element.getBoundingClientRect().height } : null
         }
         let anchor = captureReadingAnchor()
         let lastWidth = content.getBoundingClientRect().width
-        let frame: number | null = null
+        let scrollFrame: number | null = null
         const handleScroll = () => {
-            if (frame !== null) return
-            frame = requestAnimationFrame(() => {
-                frame = null
+            if (scrollFrame !== null) return
+            scrollFrame = requestAnimationFrame(() => {
+                scrollFrame = null
                 // Mid-drag, the width may already have changed again: leave the
                 // pre-reflow anchor for the observer to restore first.
                 if (content.getBoundingClientRect().width !== lastWidth) return
@@ -2649,80 +2664,104 @@ export function HappyThread(props: {
         }
         viewport.addEventListener('scroll', handleScroll, { passive: true })
 
-        const observer = new ResizeObserver(() => {
-            const width = content.getBoundingClientRect().width
-            const widthChanged = width !== lastWidth
-            lastWidth = width
-            // A settled search result keeps its history lock, and its row is
-            // the visible anchor, so it stays in view through the reflow too.
-            if (widthChanged && anchor && !isFollowingTail() && !hasBlockingScrollRestore()) {
-                const element = document.getElementById(anchor.id)
-                const height = element?.getBoundingClientRect().height ?? 0
-                const topOffset = anchor.topOffset < 0 && anchor.height > 0 && height > 0
-                    ? anchor.topOffset * (height / anchor.height)
-                    : anchor.topOffset
-                restoreScrollAnchor(viewport, { id: anchor.id, topOffset })
+        let resizeFrame: number | null = null
+        let viewportDirty = false
+        let contentDirty = false
+
+        const flushResize = () => {
+            resizeFrame = null
+            const handleViewport = viewportDirty
+            const handleContent = contentDirty
+            viewportDirty = false
+            contentDirty = false
+            const handlers = unifiedResizeHandlersRef.current
+
+            if (handleViewport) {
+                handlers.updateScrollbarGutter()
             }
-            anchor = captureReadingAnchor()
+
+            if (handleContent) {
+                const width = content.getBoundingClientRect().width
+                const widthChanged = width !== lastWidth
+                lastWidth = width
+                // A settled search result keeps its history lock, and its row is
+                // the visible anchor, so it stays in view through the reflow too.
+                if (widthChanged && anchor && !handlers.isFollowingTail() && !handlers.hasBlockingScrollRestore()) {
+                    const element = document.getElementById(anchor.id)
+                    const height = element?.getBoundingClientRect().height ?? 0
+                    const topOffset = anchor.topOffset < 0 && anchor.height > 0 && height > 0
+                        ? anchor.topOffset * (height / anchor.height)
+                        : anchor.topOffset
+                    restoreScrollAnchor(viewport, { id: anchor.id, topOffset })
+                }
+                anchor = captureReadingAnchor()
+
+                // Message DOM can grow after messagesVersion commits (assistant-ui
+                // updates its external runtime in an effect, then markdown/tool
+                // content may resize). Keep a smooth tail jump aligned with the
+                // newest content until it reaches the bottom; otherwise the
+                // browser's original smooth-scroll target can become stale.
+                if (tailScrollInProgressRef.current && !handlers.hasBlockingScrollRestore()) {
+                    handlers.scrollToBottomSmooth()
+                } else if (
+                    autoScrollEnabledRef.current
+                    && atBottomRef.current
+                    && !searchTargetHistoryLockRef.current
+                    && !handlers.hasBlockingScrollRestore()
+                ) {
+                    handlers.scrollToBottomInstant()
+                }
+                // Late content growth can leave the viewport near the top without
+                // a scroll event. Submit demand through the same controller; an
+                // in-flight load, backoff, or paused run remains exclusive.
+                if (
+                    !searchTargetHistoryLockRef.current
+                    && !handlers.hasBlockingScrollRestore()
+                    && handlers.isReadyForAutomaticCoverage()
+                    && handlers.needsViewportCoverage()
+                ) {
+                    if (handlers.isInitialScrollSettling() && !handlers.canBypassInitialSettlingForUncoveredTail()) {
+                        handlers.scheduleCoverageAfterSettling()
+                    } else {
+                        void requestOlderRef.current('coverage')
+                    }
+                }
+            }
+
+            if ((handleViewport || handleContent) && hasMoreNewerRef.current) {
+                if (viewport.scrollHeight - viewport.clientHeight <= 2) {
+                    requestForwardPageRef.current()
+                }
+            }
+        }
+
+        const observer = new ResizeObserver((entries) => {
+            if (!entries || entries.length === 0) {
+                viewportDirty = true
+                contentDirty = true
+            } else {
+                for (const entry of entries) {
+                    if (entry.target === viewport) {
+                        viewportDirty = true
+                    } else {
+                        contentDirty = true
+                    }
+                }
+            }
+            if (resizeFrame === null) {
+                resizeFrame = requestAnimationFrame(flushResize)
+            }
         })
+        observer.observe(viewport)
         observer.observe(content)
+
         return () => {
             observer.disconnect()
             viewport.removeEventListener('scroll', handleScroll)
-            if (frame !== null) cancelAnimationFrame(frame)
+            if (scrollFrame !== null) cancelAnimationFrame(scrollFrame)
+            if (resizeFrame !== null) cancelAnimationFrame(resizeFrame)
         }
-    }, [hasBlockingScrollRestore, isFollowingTail])
-
-    useEffect(() => {
-        const content = contentRef.current
-        if (!content || typeof ResizeObserver === 'undefined') {
-            return
-        }
-
-        const observer = new ResizeObserver(() => {
-            // Message DOM can grow after messagesVersion commits (assistant-ui
-            // updates its external runtime in an effect, then markdown/tool
-            // content may resize). Keep a smooth tail jump aligned with the
-            // newest content until it reaches the bottom; otherwise the
-            // browser's original smooth-scroll target can become stale.
-            if (tailScrollInProgressRef.current && !hasBlockingScrollRestore()) {
-                scrollToBottomSmooth()
-            } else if (
-                autoScrollEnabledRef.current
-                && atBottomRef.current
-                && !searchTargetHistoryLockRef.current
-                && !hasBlockingScrollRestore()
-            ) {
-                scrollToBottomInstant()
-            }
-            // Late content growth can leave the viewport near the top without
-            // a scroll event. Submit demand through the same controller; an
-            // in-flight load, backoff, or paused run remains exclusive.
-            if (
-                !searchTargetHistoryLockRef.current
-                && !hasBlockingScrollRestore()
-                && isReadyForAutomaticCoverage()
-                && needsViewportCoverage()
-            ) {
-                if (isInitialScrollSettling() && !canBypassInitialSettlingForUncoveredTail()) {
-                    scheduleCoverageAfterSettling()
-                } else {
-                    void requestOlderRef.current('coverage')
-                }
-            }
-        })
-        observer.observe(content)
-        return () => observer.disconnect()
-    }, [
-        scrollToBottomInstant,
-        scrollToBottomSmooth,
-        isInitialScrollSettling,
-        canBypassInitialSettlingForUncoveredTail,
-        hasBlockingScrollRestore,
-        isReadyForAutomaticCoverage,
-        needsViewportCoverage,
-        scheduleCoverageAfterSettling
-    ])
+    }, [])
 
     useLayoutEffect(() => {
         const forwardAnchor = pendingForwardAnchorRef.current

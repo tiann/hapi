@@ -1,12 +1,14 @@
 import { base64ToArrayBuffer, pcm16ToFloat32 } from './pcmUtils';
+import { VOICE_JITTER_BUFFER_MS } from '../voiceTransport';
 
 export class GeminiAudioPlayer {
   private audioContext: AudioContext;
   private ownsContext: boolean;
   private lastEndTime: number = 0;
+  private jitterBufferSec: number;
   private activeSources: AudioBufferSourceNode[] = [];
 
-  constructor(audioContext?: AudioContext) {
+  constructor(audioContext?: AudioContext, jitterBufferMs: number = VOICE_JITTER_BUFFER_MS) {
     if (audioContext) {
       this.audioContext = audioContext;
       this.ownsContext = false;
@@ -14,7 +16,8 @@ export class GeminiAudioPlayer {
       this.audioContext = new AudioContext({ sampleRate: 24000 });
       this.ownsContext = true;
     }
-    this.lastEndTime = this.audioContext.currentTime;
+    this.jitterBufferSec = Math.max(0, jitterBufferMs) / 1000;
+    this.lastEndTime = 0;
   }
 
   enqueue(base64Pcm: string): void {
@@ -34,7 +37,12 @@ export class GeminiAudioPlayer {
     source.buffer = audioBuffer;
     source.connect(this.audioContext.destination);
 
-    const startTime = Math.max(this.audioContext.currentTime, this.lastEndTime);
+    const now = this.audioContext.currentTime;
+    // Prime a 100ms jitter buffer whenever starting from idle or recovering
+    // from an underrun so subsequent chunks play continuously without clicks.
+    const startTime = this.lastEndTime > now
+      ? this.lastEndTime
+      : now + this.jitterBufferSec;
     
     source.onended = () => {
       const index = this.activeSources.indexOf(source);
@@ -59,7 +67,7 @@ export class GeminiAudioPlayer {
       source.disconnect();
     });
     this.activeSources = [];
-    this.lastEndTime = this.audioContext.currentTime;
+    this.lastEndTime = 0;
   }
 
   isPlaying(): boolean {

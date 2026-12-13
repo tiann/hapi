@@ -30,7 +30,18 @@ import { useCodeWrap } from '@/hooks/useCodeWrap'
 import { useSession } from '@/hooks/queries/useSession'
 
 const MAX_COPYABLE_FILE_BYTES = 1_000_000
+const BINARY_SCAN_LIMIT = 8_192
 const FILE_SCROLL_KEY_PREFIX = 'hapi-file-scroll-'
+
+export function isPureBrowseFileSearch(search: {
+    staged?: boolean
+    tab?: 'changes' | 'directories'
+    origin?: 'chat'
+    query?: string
+}): boolean {
+    if (search.staged !== undefined) return false
+    return search.tab === 'directories' || search.origin === 'chat' || Boolean(search.query)
+}
 
 function getFileScrollStorageKey(sessionId: string, filePath: string, staged: boolean | undefined): string {
     return `${FILE_SCROLL_KEY_PREFIX}${sessionId}:${encodeURIComponent(filePath)}:${staged === true ? 'staged' : 'unstaged'}`
@@ -199,14 +210,18 @@ function getUtf8ByteLength(value: string): number {
     return new TextEncoder().encode(value).length
 }
 
-function isBinaryContent(content: string): boolean {
+export function isBinaryContent(content: string): boolean {
     if (!content) return false
-    if (content.includes('\0')) return true
-    const nonPrintable = content.split('').filter((char) => {
-        const code = char.charCodeAt(0)
-        return code < 32 && code !== 9 && code !== 10 && code !== 13
-    }).length
-    return nonPrintable / content.length > 0.1
+    const limit = Math.min(content.length, BINARY_SCAN_LIMIT)
+    let nonPrintable = 0
+    for (let i = 0; i < limit; i++) {
+        const code = content.charCodeAt(i)
+        if (code === 0) return true
+        if (code < 32 && code !== 9 && code !== 10 && code !== 13) {
+            nonPrintable += 1
+        }
+    }
+    return nonPrintable / limit > 0.1
 }
 
 function extractCommandError(result: GitCommandResponse | undefined): string | null {
@@ -238,6 +253,11 @@ export default function FilePage() {
     const htmlFile = useMemo(() => isHtmlFile(filePath), [filePath])
     const previewableFile = markdownFile || htmlFile
 
+    const pureBrowseMode = isPureBrowseFileSearch(search)
+    const [displayMode, setDisplayMode] = useState<'diff' | 'file'>(() => (
+        imageMimeType || pureBrowseMode ? 'file' : 'diff'
+    ))
+
     const diffQuery = useQuery({
         queryKey: queryKeys.gitFileDiff(sessionId, filePath, staged),
         queryFn: async () => {
@@ -246,7 +266,7 @@ export default function FilePage() {
             }
             return await api.getGitDiffFile(sessionId, filePath, staged)
         },
-        enabled: Boolean(api && sessionId && filePath)
+        enabled: Boolean(api && sessionId && filePath) && !imageMimeType && !pureBrowseMode && displayMode === 'diff'
     })
 
     const fileQuery = useQuery({
@@ -257,7 +277,7 @@ export default function FilePage() {
             }
             return await api.readSessionFile(sessionId, filePath)
         },
-        enabled: Boolean(api && sessionId && filePath)
+        enabled: Boolean(api && sessionId && filePath) && displayMode === 'file'
     })
 
     const diffContent = diffQuery.data?.success ? (diffQuery.data.stdout ?? '') : ''
@@ -295,7 +315,6 @@ export default function FilePage() {
 
     const canDownload = fileContentResult?.success === true && Boolean(fileContentResult.content)
 
-    const [displayMode, setDisplayMode] = useState<'diff' | 'file'>('diff')
     const { codeWrap, setCodeWrap } = useCodeWrap()
     const fileScrollRef = useRef<HTMLDivElement>(null)
     const restoredScrollKeyRef = useRef<string | null>(null)
@@ -333,15 +352,18 @@ export default function FilePage() {
         }
     }, [fileScrollKey, restoreFileScroll])
 
+    const loading = displayMode === 'diff' ? diffQuery.isLoading : fileQuery.isLoading
+
     // Query results can arrive after the route first renders. Re-apply the
     // saved position once content has been mounted, but do not overwrite
     // user scrolling when a query refreshes the same file.
     useEffect(() => {
-        if (diffQuery.isLoading || fileQuery.isLoading) return
+        if (loading) return
+        if (displayMode === 'diff' && !diffContent && !diffError) return
         if (restoredScrollKeyRef.current === fileScrollKey) return
         restoreFileScroll()
         restoredScrollKeyRef.current = fileScrollKey
-    }, [diffQuery.isLoading, fileQuery.isLoading, fileScrollKey, restoreFileScroll])
+    }, [diffContent, diffError, displayMode, fileScrollKey, loading, restoreFileScroll])
     useLayoutEffect(() => {
         const element = fileScrollRef.current
         if (!element) return
@@ -377,7 +399,7 @@ export default function FilePage() {
     }
 
     useEffect(() => {
-        if (imageMimeType) {
+        if (imageMimeType || pureBrowseMode) {
             setDisplayMode('file')
             return
         }
@@ -388,9 +410,8 @@ export default function FilePage() {
         if (diffFailed) {
             setDisplayMode('file')
         }
-    }, [diffSuccess, diffFailed, diffContent, imageMimeType])
+    }, [diffSuccess, diffFailed, diffContent, imageMimeType, pureBrowseMode])
 
-    const loading = diffQuery.isLoading || fileQuery.isLoading
     const fileError = fileContentResult && !fileContentResult.success
         ? (fileContentResult.error ?? 'Failed to read file')
         : null

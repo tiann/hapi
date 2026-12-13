@@ -17,6 +17,7 @@ import {
     UriConfirmProvider,
     type MarkdownFileSearch,
 } from '@/components/assistant-ui/markdown-text'
+import { preprocessMarkdownSource } from '@/lib/remark-repair-tables'
 import { SyntaxHighlighter } from '@/components/assistant-ui/shiki-highlighter'
 import type { CodeHeaderProps, SyntaxHighlighterProps } from '@assistant-ui/react-markdown'
 import { cn } from '@/lib/utils'
@@ -96,6 +97,11 @@ function StandaloneMarkdownContent(props: MarkdownRendererProps) {
         [props.sessionId, props.filePath, props.workspacePath, props.fileSearch]
     )
 
+    const preprocessedContent = useMemo(
+        () => preprocessMarkdownSource(props.content),
+        [props.content]
+    )
+
     return (
         <MarkdownFileBaseContext.Provider value={fileBase}>
             <UriConfirmProvider>
@@ -106,7 +112,7 @@ function StandaloneMarkdownContent(props: MarkdownRendererProps) {
                         components={components}
                         urlTransform={denyOnlyTransform}
                     >
-                        {props.content}
+                        {preprocessedContent}
                     </ReactMarkdown>
                 </div>
             </UriConfirmProvider>
@@ -123,6 +129,7 @@ function MarkdownContent(props: MarkdownRendererProps) {
         <UriConfirmProvider>
             <TextMessagePartProvider text={props.content}>
                 <MarkdownTextPrimitive
+                    preprocess={preprocessMarkdownSource}
                     remarkPlugins={props.preserveSingleLineBreaks ? MARKDOWN_PLUGINS_WITH_BREAKS : MARKDOWN_PLUGINS}
                     rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
                     components={mergedComponents}

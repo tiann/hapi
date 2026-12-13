@@ -90,7 +90,7 @@ export function DiffView(props: {
         const additions = countChangedLines(diff, 'added')
         const deletions = countChangedLines(diff, 'removed')
         const summary = `${oldLines.toLocaleString()} → ${newLines.toLocaleString()} lines`
-        return { additions, deletions, summary }
+        return { oldLines, newLines, additions, deletions, summary }
     }, [diff, props.oldString, props.newString])
 
     const title = props.filePath ? props.filePath : t('diff.title')
@@ -98,8 +98,9 @@ export function DiffView(props: {
 
     const diffInline = (
         <DiffInlineView
-            oldString={props.oldString}
-            newString={props.newString}
+            diff={diff}
+            oldLineCount={stats.oldLines}
+            newLineCount={stats.newLines}
             filePath={props.filePath}
             additions={stats.additions}
             deletions={stats.deletions}
@@ -149,8 +150,9 @@ export function DiffView(props: {
                 </div>
                 <div className="max-h-40 overflow-hidden">
                     <DiffInlineView
-                        oldString={props.oldString}
-                        newString={props.newString}
+                        diff={diff}
+                        oldLineCount={stats.oldLines}
+                        newLineCount={stats.newLines}
                         additions={stats.additions}
                         deletions={stats.deletions}
                         showHeader={false}
@@ -174,8 +176,9 @@ export function DiffView(props: {
 }
 
 function DiffInlineView(props: {
-    oldString: string
-    newString: string
+    diff: ReturnType<typeof diffLines>
+    oldLineCount: number
+    newLineCount: number
     filePath?: string
     additions: number
     deletions: number
@@ -184,12 +187,12 @@ function DiffInlineView(props: {
     scrollY?: boolean
     maxHeight?: number
 }) {
-    const diff = useMemo(() => diffLines(props.oldString, props.newString), [props.oldString, props.newString])
+    const diff = props.diff
     const { codeWrap } = useCodeWrap()
     const isComfortable = props.size === 'comfortable'
     const lineNumberWidth = Math.max(
-        String(countLines(props.oldString)).length,
-        String(countLines(props.newString)).length,
+        String(props.oldLineCount).length,
+        String(props.newLineCount).length,
         2
     )
     // Same trap as CodeBlock's Phase 1 spike: a `max-content` third track
