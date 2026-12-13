@@ -830,6 +830,59 @@ describe('machines routes', () => {
         expect(captured![12]).toBeUndefined()
     })
 
+    describe('spawn group leader', () => {
+        async function spawnWithParent(
+            sessions: Record<string, { namespace: string; groupLeaderId?: string }>,
+            parentSessionId?: string
+        ): Promise<unknown> {
+            const machine = createMachine()
+            let captured: unknown[] | null = null
+            const engine = {
+                getMachine: () => machine,
+                getMachineByNamespace: () => machine,
+                getSessionByNamespace: (id: string, namespace: string) => {
+                    const row = sessions[id]
+                    return row && row.namespace === namespace
+                        ? { id, namespace, metadata: { groupLeaderId: row.groupLeaderId } }
+                        : undefined
+                },
+                spawnSession: async (...args: unknown[]) => {
+                    captured = args
+                    return { type: 'success', sessionId: 's-1' }
+                }
+            } as unknown as Partial<SyncEngine>
+            const app = new Hono<WebAppEnv>()
+            app.use('*', async (c, next) => { c.set('namespace', 'default'); await next() })
+            app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
+
+            const response = await app.request('/api/machines/machine-1/spawn', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ directory: '/tmp/x', ...(parentSessionId ? { parentSessionId } : {}) })
+            })
+            expect(response.status).toBe(200)
+            // groupLeaderId is the last positional argument, after resumeSessionAt.
+            return captured![18]
+        }
+
+        it('makes an ungrouped parent the leader', async () => {
+            expect(await spawnWithParent({ leader: { namespace: 'default' } }, 'leader')).toBe('leader')
+        })
+
+        it('keeps groups two levels: a member spawn joins the member\'s group', async () => {
+            expect(await spawnWithParent({
+                leader: { namespace: 'default' },
+                member: { namespace: 'default', groupLeaderId: 'leader' }
+            }, 'member')).toBe('leader')
+        })
+
+        it('leaves the session ungrouped when the parent is missing or in another namespace', async () => {
+            expect(await spawnWithParent({}, 'gone')).toBeUndefined()
+            expect(await spawnWithParent({ other: { namespace: 'elsewhere' } }, 'other')).toBeUndefined()
+            expect(await spawnWithParent({ leader: { namespace: 'default' } })).toBeUndefined()
+        })
+    })
+
     it('forwards AGY spawns without forcing a starting mode', async () => {
         const machine = createMachine()
         let captured: unknown[] | null = null

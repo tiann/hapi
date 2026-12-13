@@ -119,6 +119,9 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
     /// clear/reopen; used to follow superseding sessions.
     public var supersededBySessionId: String?
     public var worktree: WorktreeMetadata?
+    /// Hub-owned: id of the session that leads this session's two-level group.
+    /// Absent for leaders and ungrouped sessions.
+    public var groupLeaderId: String?
     public var capabilities: SessionCapabilities?
     /// Loopback MCP URL when the session's CLI happy server is running.
     public var hapiMcpUrl: String?
@@ -139,10 +142,16 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
     public var copilotSessionId: String?
     public var piSessionId: String?
     public var dshSessionId: String?
+    /// `metadata.codexRuntime`: an attached external Codex runtime. Only the
+    /// binding is modeled: it is part of the Codex dedup identity (`NativeIdDedup`).
+    public var codexRuntime: CodexRuntimeBinding?
     /// Pi model with its provider (`session.model` holds only the id).
     public var piSelectedModel: PiModelReference?
     /// User-message `localId`s with a native fork/rewind point.
     public var conversationHistoryPoints: [String: Bool]?
+    /// Hub-owned toggle: translate the user's prompts to English before
+    /// delivery (`PATCH /api/sessions/:id {translateInput}`). Absent = off.
+    public var translateInput: Bool?
 
     public init(
         path: String,
@@ -157,6 +166,7 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
         lifecycleState: String? = nil,
         supersededBySessionId: String? = nil,
         worktree: WorktreeMetadata? = nil,
+        groupLeaderId: String? = nil,
         capabilities: SessionCapabilities? = nil,
         hapiMcpUrl: String? = nil,
         slashCommands: [String]? = nil,
@@ -173,7 +183,9 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
         piSessionId: String? = nil,
         dshSessionId: String? = nil,
         piSelectedModel: PiModelReference? = nil,
-        conversationHistoryPoints: [String: Bool]? = nil
+        conversationHistoryPoints: [String: Bool]? = nil,
+        translateInput: Bool? = nil,
+        codexRuntime: CodexRuntimeBinding? = nil
     ) {
         self.path = path
         self.host = host
@@ -187,6 +199,7 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
         self.lifecycleState = lifecycleState
         self.supersededBySessionId = supersededBySessionId
         self.worktree = worktree
+        self.groupLeaderId = groupLeaderId
         self.capabilities = capabilities
         self.hapiMcpUrl = hapiMcpUrl
         self.slashCommands = slashCommands
@@ -204,5 +217,16 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
         self.dshSessionId = dshSessionId
         self.piSelectedModel = piSelectedModel
         self.conversationHistoryPoints = conversationHistoryPoints
+        self.translateInput = translateInput
+        self.codexRuntime = codexRuntime
+    }
+}
+
+/// `metadata.codexRuntime` subset: the binding id only.
+public struct CodexRuntimeBinding: Codable, Equatable, Sendable {
+    public var bindingId: String?
+
+    public init(bindingId: String? = nil) {
+        self.bindingId = bindingId
     }
 }

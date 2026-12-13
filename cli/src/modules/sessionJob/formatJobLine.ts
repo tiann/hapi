@@ -22,6 +22,8 @@ export type FormatJobLineJob = {
     runId?: string
     heartbeatAt?: number
     startedAt?: number
+    /** Set by the hub list: running without a heartbeat for `staleMs`. */
+    stale?: boolean
 }
 
 export type FormatJobLineOptions = {
@@ -36,6 +38,7 @@ export function formatJobLine(
 ): string {
     const unit = job.unit ? ` ${terminalText(job.unit)}` : ''
     const parts = [terminalText(job.key), terminalText(job.label), terminalText(job.status)]
+    if (job.stale) parts.push('stale')
     if (job.remaining !== undefined) {
         parts.push(`${job.remaining}${unit} left`)
     } else if (job.done !== undefined && job.total !== undefined) {

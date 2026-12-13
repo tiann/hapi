@@ -9,12 +9,22 @@ import SwiftUI
 /// dismisses the sheet and pushes the chat — navigate-replace).
 struct NewSessionView: View {
     @State private var model: NewSessionModel
+    @State private var modelPickerOpen = false
+    @State private var saveProfileAlertOpen = false
+    @State private var newProfileName = ""
+    private let profileStore: AgentProfileStore = .shared
     @Environment(\.dismiss) private var dismiss
     private let session: HubSession
+    private let onImportLocalSession: (() -> Void)?
 
-    init(session: HubSession, onCreated: @escaping @MainActor (String) -> Void) {
+    init(
+        session: HubSession,
+        onImportLocalSession: (() -> Void)? = nil,
+        onCreated: @escaping @MainActor (String) -> Void
+    ) {
         _model = State(initialValue: NewSessionModel(session: session, onCreated: onCreated))
         self.session = session
+        self.onImportLocalSession = onImportLocalSession
     }
 
     var body: some View {
@@ -35,6 +45,16 @@ struct NewSessionView: View {
                         dismiss()
                     }
                 }
+                if let onImportLocalSession {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            onImportLocalSession()
+                        } label: {
+                            Label("Import…", systemImage: "square.and.arrow.down")
+                        }
+                        .accessibilityIdentifier("new-session.import-local")
+                    }
+                }
             }
             .task {
                 await model.start()
@@ -53,6 +73,43 @@ struct NewSessionView: View {
                 onSelect: model.selectBrowsedDirectory
             )
             .macSheetSizing()
+        }
+        .sheet(isPresented: $modelPickerOpen) {
+            let options = (model.modelOptions ?? []).map {
+                ModelPickerOption(value: $0.value.isEmpty ? nil : $0.value, label: $0.label)
+            }
+            let selected = model.form.model.isEmpty ? nil : model.form.model
+            SearchableModelPickerSheet(
+                title: "Model",
+                options: options,
+                selectedValue: selected
+            ) { chosen in
+                model.setModel(chosen ?? "")
+            }
+        }
+        .alert("Save Profile", isPresented: $saveProfileAlertOpen) {
+            TextField("Profile name", text: $newProfileName)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") {
+                let effortValue: String? = if !model.form.effort.isEmpty {
+                    model.form.effort
+                } else if !model.form.modelReasoningEffort.isEmpty {
+                    model.form.modelReasoningEffort
+                } else {
+                    nil
+                }
+                profileStore.save(AgentProfile(
+                    name: newProfileName,
+                    flavor: model.form.agent.rawValue,
+                    model: model.form.model.isEmpty ? nil : model.form.model,
+                    effort: effortValue,
+                    permissionMode: model.form.permissionMode
+                ))
+                newProfileName = ""
+            }
+            .disabled(newProfileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        } message: {
+            Text("Save the current model, effort, and permission mode for quick reuse.")
         }
         .onDisappear {
             model.stopDirectoryWork()
@@ -327,13 +384,54 @@ struct NewSessionView: View {
 
     @ViewBuilder
     private var optionsSection: some View {
+        let matchingProfiles = profileStore.profiles(forFlavor: model.form.agent.rawValue)
+        if !matchingProfiles.isEmpty || model.modelOptions != nil {
+            Section("Profiles") {
+                if !matchingProfiles.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(matchingProfiles) { profile in
+                                FilterChip(label: profile.name, selected: false) {
+                                    HapiHaptics.light()
+                                    applyProfile(profile)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+                Button {
+                    newProfileName = ""
+                    saveProfileAlertOpen = true
+                } label: {
+                    Label("Save Current as Profile…", systemImage: "plus.circle")
+                        .font(.subheadline)
+                }
+            }
+            .disabled(model.isSpawning)
+        }
+
         Section("Options") {
             if let options = model.modelOptions {
-                optionPicker(
-                    "Model",
-                    options: options,
-                    selection: Binding(get: { model.form.model }, set: { model.setModel($0) })
-                )
+                let selectedLabel = options.first { $0.value == model.form.model }?.label
+                    ?? (model.form.model.isEmpty ? String(localized: "Default") : model.form.model)
+                Button {
+                    modelPickerOpen = true
+                } label: {
+                    HStack {
+                        Text("Model")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text(verbatim: selectedLabel)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
                 .disabled(model.modelsLoading || model.modelsError != nil)
                 if model.modelsLoading {
                     Text("Loading…")
@@ -462,6 +560,23 @@ struct NewSessionView: View {
             get: { model.form.serviceTier },
             set: { model.setServiceTier($0) }
         )
+    }
+
+    private func applyProfile(_ profile: AgentProfile) {
+        if let modelValue = profile.model {
+            model.setModel(modelValue)
+        }
+        if let effortValue = profile.effort {
+            if model.effortOptions != nil {
+                model.setEffort(effortValue)
+            }
+            if model.reasoningEffortOptions != nil {
+                model.setModelReasoningEffort(effortValue)
+            }
+        }
+        if let permissionMode = profile.permissionMode {
+            model.setPermissionMode(permissionMode)
+        }
     }
 
     private func optionPicker(

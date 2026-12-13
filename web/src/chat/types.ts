@@ -40,7 +40,7 @@ export type RoundSummary = {
 
 export type AgentEvent =
     | { type: 'switch'; mode: 'local' | 'remote' }
-    | { type: 'message'; message: string }
+    | { type: 'message'; message: string; /** Pi extension custom message label */ customType?: string }
     | { type: 'error'; message: string }
     | { type: 'title-changed'; title: string }
     | { type: 'limit-reached'; endsAt: number; limitType: string }

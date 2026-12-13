@@ -1,0 +1,80 @@
+{
+    "description": "activeTurnStartedAt is a flat nullable field: a timestamp sets the turn start, an explicit null clears it, and a later patch that omits it keeps the cached value (the final session holds T0+7000). Clients use it to tell a still-running queued turn from a completed one, so a stale value must not survive a patch.",
+    "expectedPatchResults": [
+        "applied",
+        "applied",
+        "applied",
+        "applied"
+    ],
+    "expectedSession": {
+        "active": true,
+        "activeAt": 1755000000000,
+        "activeTurnStartedAt": 1755000007000,
+        "agentState": null,
+        "agentStateVersion": 5,
+        "createdAt": 1754996400000,
+        "effort": null,
+        "id": "sess-sse-fixture",
+        "metadata": {
+            "flavor": "claude",
+            "host": "devbox",
+            "name": "project",
+            "path": "/home/dev/project"
+        },
+        "metadataVersion": 3,
+        "model": "claude-sonnet-4-6",
+        "modelReasoningEffort": null,
+        "namespace": "default",
+        "permissionMode": "default",
+        "seq": 12,
+        "serviceTier": null,
+        "thinking": true,
+        "thinkingAt": 0,
+        "updatedAt": 1755000008000
+    },
+    "fixtureVersion": 1,
+    "initialSession": {
+        "active": true,
+        "activeAt": 1755000000000,
+        "activeTurnStartedAt": null,
+        "agentState": null,
+        "agentStateVersion": 5,
+        "createdAt": 1754996400000,
+        "effort": null,
+        "id": "sess-sse-fixture",
+        "metadata": {
+            "flavor": "claude",
+            "host": "devbox",
+            "name": "project",
+            "path": "/home/dev/project"
+        },
+        "metadataVersion": 3,
+        "model": "claude-sonnet-4-6",
+        "modelReasoningEffort": null,
+        "namespace": "default",
+        "permissionMode": "default",
+        "seq": 12,
+        "serviceTier": null,
+        "thinking": false,
+        "thinkingAt": 0,
+        "updatedAt": 1755000000000
+    },
+    "name": "active-turn-started-at-applied",
+    "patches": [
+        {
+            "activeTurnStartedAt": 1755000005000,
+            "thinking": true
+        },
+        {
+            "activeTurnStartedAt": null,
+            "thinking": false
+        },
+        {
+            "activeTurnStartedAt": 1755000007000,
+            "thinking": true
+        },
+        {
+            "updatedAt": 1755000008000
+        }
+    ]
+}

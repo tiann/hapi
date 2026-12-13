@@ -1,4 +1,5 @@
 import fs from 'fs/promises';
+import type { ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import os from 'os';
 
@@ -159,6 +160,14 @@ export function releaseRecoveredSpawnDedupe(
   if (!existingSessionId) return;
   spawnSession.onChildExited(existingSessionId);
   existingSessionIdByChildPid.delete(pid);
+}
+
+export function drainChildStdout(child: ChildProcess): void {
+  // The CLI logger writes info and warnings to stdout. When nothing reads a
+  // child's stdout pipe, a wrapper that logs enough blocks once the pipe
+  // buffer fills and stops answering reopens. The runner does not need the
+  // output, so keep the pipe flowing and discard it.
+  child.stdout?.on('data', () => {});
 }
 
 export async function startRunner(options: { workspaceRoots?: string[] } = {}): Promise<void> {
@@ -873,6 +882,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           detached: true,  // Sessions stay alive when runner stops
           stdio: ['ignore', 'pipe', 'pipe'],  // Capture stdout/stderr for debugging
           env: {
+            // Make JSC collect earlier so idle wrappers keep a lower heap
+            // high-water mark. Placed before process.env so users can override it.
+            BUN_JSC_forceRAMSize: String(256 * 1024 * 1024),
             ...process.env,
             ...extraEnv
           }
@@ -884,6 +896,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         happyProcess.stderr?.on('data', (data) => {
           stderrTail = appendTail(stderrTail, data);
         });
+        drainChildStdout(happyProcess);
 
         let spawnErrorBeforePidCheck: Error | null = null;
         const captureSpawnErrorBeforePidCheck = (error: Error) => {

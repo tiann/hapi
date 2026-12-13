@@ -12,10 +12,20 @@ import SwiftUI
 /// (#24292F light / #E6EDF3 dark). Unknown flavors fall back to the web's
 /// "Un" badge.
 struct AgentFlavorIconView: View {
-    let flavor: String?
+    let resolvedAssetName: String?
     var size: CGFloat = 16
 
     @Environment(\.colorScheme) private var colorScheme
+
+    init(flavor: String?, size: CGFloat = 16) {
+        self.resolvedAssetName = Self.assetName(forFlavor: flavor)
+        self.size = size
+    }
+
+    init(assetName: String?, size: CGFloat = 16) {
+        self.resolvedAssetName = assetName
+        self.size = size
+    }
 
     /// Flavors with a bundled `AgentIcons/<flavor>` image set.
     private static let bundledFlavors: Set<String> = [
@@ -31,6 +41,18 @@ struct AgentFlavorIconView: View {
     }
 
     var body: some View {
+        AgentFlavorIconContent(assetName: resolvedAssetName, size: size, isDark: colorScheme == .dark)
+    }
+}
+
+/// Environment-free icon body for hot scroll rows that already know `isDark`
+/// and hold a pre-resolved `assetName`.
+struct AgentFlavorIconContent: View {
+    let assetName: String?
+    var size: CGFloat = 16
+    let isDark: Bool
+
+    var body: some View {
         content
             .frame(width: size, height: size)
             .accessibilityHidden(true)
@@ -38,12 +60,12 @@ struct AgentFlavorIconView: View {
 
     @ViewBuilder
     private var content: some View {
-        if let name = Self.assetName(forFlavor: flavor) {
+        if let name = assetName {
             let icon = Image(name)
                 .resizable()
                 .scaledToFit()
             if name == "copilot" {
-                icon.foregroundStyle(colorScheme == .dark
+                icon.foregroundStyle(isDark
                     ? Color(red: 230 / 255, green: 237 / 255, blue: 243 / 255)
                     : Color(red: 36 / 255, green: 41 / 255, blue: 47 / 255))
             } else {

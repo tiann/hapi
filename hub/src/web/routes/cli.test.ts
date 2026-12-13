@@ -1,15 +1,19 @@
-import { afterEach, beforeAll, describe, expect, it, mock } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, it, mock } from 'bun:test'
 import { gunzipSync } from 'node:zlib'
 import { Hono } from 'hono'
 import type { SyncEngine } from '../../sync/syncEngine'
-import { createConfiguration, getConfiguration } from '../../configuration'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { writeAutoBridgeTransientModelErrorsEnabled } from '../../config/autoBridgeTransientModelErrors'
 import { createCliRoutes } from './cli'
 import { SessionIdentityConflictError } from '../../store/sessions'
 
 function createApp(engine: Partial<SyncEngine>) {
     const app = new Hono()
-    app.route('/cli', createCliRoutes(() => engine as SyncEngine))
+    app.route('/cli', createCliRoutes(() => engine as SyncEngine, () => ({
+        cliApiToken: 'test-token', dataDir, githubPrAwareness: true, sources: { githubPrAwareness: 'file' }
+    })))
     return app
 }
 
@@ -19,11 +23,9 @@ function authHeaders() {
     }
 }
 
-beforeAll(async () => {
-    const config = await createConfiguration()
-    config._setCliApiToken('test-token', 'env', false)
-    await config.setGithubPrAwareness(true)
-})
+let dataDir: string
+beforeAll(async () => { dataDir = await mkdtemp(join(tmpdir(), 'hapi-cli-routes-')) }, 30_000)
+afterAll(async () => { await rm(dataDir, { recursive: true, force: true }) }, 30_000)
 
 describe('cli shutdown preparation', () => {
     function fixture(machineId = 'machine-1') {
@@ -357,6 +359,129 @@ describe('cli lazy session creation', () => {
         )
     })
 
+    it('strips lifecycleState=archived from POST /cli/sessions create (#2839)', async () => {
+        const getOrCreateSession = mock(() => ({ id: sessionId }))
+        const app = createApp({
+            getOrCreateSession,
+        } as never)
+
+        const response = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: {
+                ...authHeaders(),
+                'content-type': 'application/json',
+            },
+            body: JSON.stringify({
+                id: sessionId,
+                tag: 'archive-smuggle',
+                metadata: {
+                    path: '/tmp/project',
+                    lifecycleState: 'archived',
+                    archivedBy: 'cli',
+                    archiveReason: 'smuggled',
+                    lifecycleStateSince: 1,
+                },
+            }),
+        })
+
+        expect(response.status).toBe(200)
+        expect(getOrCreateSession).toHaveBeenCalledWith(
+            'archive-smuggle',
+            { path: '/tmp/project' },
+            null,
+            'default',
+            undefined,
+            undefined,
+            undefined,
+            sessionId,
+        )
+    })
+
+    it('retains running lifecycle metadata on POST /cli/sessions create (#2839)', async () => {
+        const getOrCreateSession = mock(() => ({ id: sessionId }))
+        const app = createApp({
+            getOrCreateSession,
+        } as never)
+
+        const response = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: {
+                ...authHeaders(),
+                'content-type': 'application/json',
+            },
+            body: JSON.stringify({
+                id: sessionId,
+                tag: 'running-keep',
+                metadata: {
+                    path: '/tmp/project',
+                    lifecycleState: 'running',
+                    lifecycleStateSince: 1_700_000_000_000,
+                },
+            }),
+        })
+
+        expect(response.status).toBe(200)
+        expect(getOrCreateSession).toHaveBeenCalledWith(
+            'running-keep',
+            {
+                path: '/tmp/project',
+                lifecycleState: 'running',
+                lifecycleStateSince: 1_700_000_000_000,
+            },
+            null,
+            'default',
+            undefined,
+            undefined,
+            undefined,
+            sessionId,
+        )
+    })
+
+    it('passes adopt lifecycle metadata through for store sanitiser (#2839)', async () => {
+        const adoptPreallocatedSession = mock(() => ({ id: sessionId }))
+        const app = createApp({
+            adoptPreallocatedSession,
+        } as never)
+
+        const response = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: {
+                ...authHeaders(),
+                'content-type': 'application/json',
+            },
+            body: JSON.stringify({
+                id: sessionId,
+                tag: 'adopt-smuggle',
+                adopt: true,
+                metadata: {
+                    path: '/tmp/project',
+                    lifecycleState: 'archived',
+                    archivedBy: 'cli',
+                    archiveReason: 'smuggled',
+                    lifecycleStateSince: 1,
+                },
+            }),
+        })
+
+        expect(response.status).toBe(200)
+        expect(adoptPreallocatedSession).toHaveBeenCalledWith(
+            sessionId,
+            'adopt-smuggle',
+            {
+                path: '/tmp/project',
+                lifecycleState: 'archived',
+                archivedBy: 'cli',
+                archiveReason: 'smuggled',
+                lifecycleStateSince: 1,
+            },
+            null,
+            'default',
+            undefined,
+            undefined,
+            undefined,
+        )
+    })
+
     it('rejects session create with invalid metadata.externalRefs when awareness is enabled', async () => {
         const getOrCreateSession = mock(() => ({ id: sessionId }))
         const app = createApp({
@@ -397,6 +522,90 @@ describe('cli lazy session creation', () => {
         expect(response.status).toBe(400)
         expect(await response.json()).toEqual({ error: 'Invalid metadata.externalRefs' })
         expect(getOrCreateSession).not.toHaveBeenCalled()
+    })
+
+    it('rejects session create with malformed metadata.waiting (#2616)', async () => {
+        const getOrCreateSession = mock(() => ({ id: sessionId }))
+        const app = createApp({
+            getOrCreateSession
+        } as never)
+
+        const response = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: {
+                ...authHeaders(),
+                'content-type': 'application/json'
+            },
+            body: JSON.stringify({
+                id: sessionId,
+                tag: 'lazy-tag',
+                metadata: {
+                    path: '/tmp/project',
+                    waiting: { reason: 'watch CI' }
+                }
+            })
+        })
+
+        expect(response.status).toBe(400)
+        expect(await response.json()).toEqual({ error: 'Invalid metadata.waiting' })
+        expect(getOrCreateSession).not.toHaveBeenCalled()
+    })
+
+    it('rejects session adopt with malformed metadata.waiting (#2616)', async () => {
+        const adoptPreallocatedSession = mock(() => ({ id: sessionId }))
+        const app = createApp({
+            adoptPreallocatedSession
+        } as never)
+
+        const response = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: {
+                ...authHeaders(),
+                'content-type': 'application/json'
+            },
+            body: JSON.stringify({
+                id: sessionId,
+                adopt: true,
+                tag: 'adopt-tag',
+                metadata: {
+                    path: '/tmp/project',
+                    waiting: { reason: 'missing since' }
+                }
+            })
+        })
+
+        expect(response.status).toBe(400)
+        expect(await response.json()).toEqual({ error: 'Invalid metadata.waiting' })
+        expect(adoptPreallocatedSession).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        ['create', false],
+        ['adopt', true],
+    ] as const)('drops a CLI-supplied group leader on session %s', async (_name, adopt) => {
+        const received: unknown[] = []
+        const capture = mock((...args: unknown[]) => {
+            received.push(args.find(arg => arg && typeof arg === 'object' && 'path' in arg))
+            return { id: sessionId }
+        })
+        const app = createApp({
+            getOrCreateSession: capture,
+            adoptPreallocatedSession: capture
+        } as never)
+
+        const response = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: { ...authHeaders(), 'content-type': 'application/json' },
+            body: JSON.stringify({
+                id: sessionId,
+                ...(adopt ? { adopt: true } : {}),
+                tag: 'group-tag',
+                metadata: { path: '/tmp/project', host: 'h', groupLeaderId: 'forged-leader' }
+            })
+        })
+
+        expect(response.status).toBe(200)
+        expect(received).toEqual([{ path: '/tmp/project', host: 'h' }])
     })
 
     it('rejects an embedded machine owned by another namespace', async () => {
@@ -466,11 +675,11 @@ describe('cli features and external-refs read', () => {
 
 describe('cli autoBridgeTransientModelErrors namespace gate', () => {
     afterEach(async () => {
-        await writeAutoBridgeTransientModelErrorsEnabled(getConfiguration().dataDir, false)
-    })
+        await writeAutoBridgeTransientModelErrorsEnabled(dataDir, false)
+    }, 30_000)
 
     it('returns hub auto-bridge only for the default namespace', async () => {
-        await writeAutoBridgeTransientModelErrorsEnabled(getConfiguration().dataDir, true)
+        await writeAutoBridgeTransientModelErrorsEnabled(dataDir, true)
         const sessionId = '22222222-2222-4222-8222-222222222222'
         const app = createApp({
             getOrCreateSession: () => ({ id: sessionId }),

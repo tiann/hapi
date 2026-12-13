@@ -69,15 +69,35 @@ describe.each(['opencode', 'claude'] as const)('%s pending delivery ownership', 
     })
 
     it('keeps pending delivery during a live reconnect but resolves an expired owner to unknown', () => {
+        const prevEnv = {
+            HAPI_TITLE_PROVIDER_BASE_URL: process.env.HAPI_TITLE_PROVIDER_BASE_URL,
+            HAPI_TITLE_PROVIDER_API_KEY: process.env.HAPI_TITLE_PROVIDER_API_KEY,
+            HAPI_TITLE_PROVIDER_MODEL: process.env.HAPI_TITLE_PROVIDER_MODEL,
+        }
+        process.env.HAPI_TITLE_PROVIDER_BASE_URL = 'http://127.0.0.1:1'
+        process.env.HAPI_TITLE_PROVIDER_API_KEY = 'test-key'
+        process.env.HAPI_TITLE_PROVIDER_MODEL = 'test-model'
         const { store, engine, session } = createEngine(new Store(':memory:'), flavor)
         const clock = spyOn(Date, 'now')
         try {
             engine.handleRealtimeEvent({ type: 'session-updated', sessionId: session.id })
             expect(engine.getQueuedState(session.id, ['pending']).dispatchingLocalIds).toEqual(['pending'])
-            clock.mockReturnValue(session.activeAt + 300_001)
+            // Re-read from cache: handleSessionAlive may have replaced the cached
+            // session object (e.g. when title suggestion records a turn start).
+            const current = engine.getSession(session.id)!
+            clock.mockReturnValue(current.activeAt + 300_001)
             engine['expireInactive']()
+            expect(engine.getSession(session.id)?.active).toBe(false)
             expectUnknown(store, engine, session.id)
-        } finally { clock.mockRestore(); engine.stop(); store.close() }
+        } finally {
+            clock.mockRestore()
+            engine.stop()
+            store.close()
+            for (const [key, value] of Object.entries(prevEnv)) {
+                if (value === undefined) delete process.env[key]
+                else process.env[key] = value
+            }
+        }
     })
 })
 

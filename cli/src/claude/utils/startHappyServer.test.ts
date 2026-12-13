@@ -10,6 +10,10 @@ import { upsertSessionExternalRef } from '@/api/upsertSessionExternalRef'
 import { fetchGithubPrAwarenessEnabled } from '@/api/fetchGithubPrAwareness'
 import * as peerMessages from '@/modules/pingPeer/pingPeer'
 import * as peerSpawn from '@/modules/spawnPeer/spawnPeer'
+import {
+    applyHubAgentTitlePolicy,
+    resetAgentTitlePolicyForTests
+} from '@/modules/common/agentTitlePolicy'
 import { startHappyServer, toClaudeAllowedHapiMcpTools } from './startHappyServer'
 
 vi.mock('@/api/upsertSessionExternalRef', () => ({
@@ -135,6 +139,7 @@ describe('startHappyServer skill_lookup', () => {
             'list_peers',
             'ping_peer',
             'session_job',
+            'session_waiting',
             'spawn_peer',
         ])
     })
@@ -261,8 +266,11 @@ describe('startHappyServer skill_lookup', () => {
             const mcp = await connect(false)
             const tools = await mcp.listTools()
             const tool = tools.tools.find((entry) => entry.name === 'ping_peer')
-            expect(tool?.inputSchema.properties?.deliveryMode).toMatchObject({ enum: ['auto', 'queue', 'steer'] })
-            expect(tool?.description).toContain('auto (default)')
+            expect(tool?.inputSchema.properties?.deliveryMode).toMatchObject({
+                enum: ['auto', 'queue', 'steer'],
+                description: expect.stringContaining('auto (default)')
+            })
+            expect(tool?.description).not.toContain('auto (default)')
             const result = await mcp.callTool({
                 name: 'ping_peer',
                 arguments: { sessionIdPrefix: 'peer-id', message: 'hello', ...(deliveryMode ? { deliveryMode } : {}) }
@@ -490,6 +498,7 @@ describe('startHappyServer skill_lookup', () => {
             'inspect_peer',
             'spawn_peer',
             'session_job',
+            'session_waiting',
         ])
         expect(tools.tools.map((tool) => tool.name).sort()).toEqual([
             'display_image',
@@ -499,6 +508,7 @@ describe('startHappyServer skill_lookup', () => {
             'list_peers',
             'ping_peer',
             'session_job',
+            'session_waiting',
             'spawn_peer',
         ])
     })
@@ -890,6 +900,7 @@ describe('startHappyServer change_title', () => {
         stopServer?.()
         client = null
         stopServer = null
+        resetAgentTitlePolicyForTests()
     })
 
     async function connectChangeTitleServer(sessionClient: ApiSessionClient, options?: Parameters<typeof startHappyServer>[1]) {
@@ -958,6 +969,7 @@ describe('startHappyServer change_title', () => {
         const sessionClient = {
             updateMetadata,
             refreshMetadata: vi.fn(async () => true),
+            // Name stays "Pinned" so a mid-flush lock means the rename did not stick.
             getMetadata: () => ({ path: '/tmp', host: 'localhost', name: 'Pinned', titleLocked: locked }),
             flushMetadata: vi.fn(async () => { locked = true; return true }),
             sendAgentMessage: vi.fn()
@@ -970,6 +982,81 @@ describe('startHappyServer change_title', () => {
         expect(result.content?.[0]?.text).toContain('locked by the user')
         expect(updateMetadata).toHaveBeenCalledTimes(inFlight ? 1 : 0)
         expect(onChangeTitle).not.toHaveBeenCalled()
+    })
+
+    it('treats a name_once lock after the rename sticks as success, not a false failure', async () => {
+        applyHubAgentTitlePolicy('name_once')
+        let meta: { path: string; host: string; name?: string; titleLocked?: boolean; titleLockSource?: string } = {
+            path: '/tmp', host: 'localhost', name: 'Spawn label'
+        }
+        const sessionClient = {
+            updateMetadata: vi.fn((handler: (current: typeof meta) => typeof meta) => {
+                meta = handler(meta)
+            }),
+            refreshMetadata: vi.fn(async () => true),
+            getMetadata: () => meta,
+            flushMetadata: vi.fn(async () => {
+                meta = { ...meta, titleLocked: true, titleLockSource: 'name_once' }
+                return true
+            }),
+            sendAgentMessage: vi.fn()
+        } as unknown as ApiSessionClient
+        const onChangeTitle = vi.fn()
+        const mcp = await connectChangeTitleServer(sessionClient, { onChangeTitle })
+        const result = await mcp.callTool({
+            name: 'change_title',
+            arguments: { title: 'Content-based title' }
+        }) as ToolResult
+        expect(result.isError).toBe(false)
+        expect(meta.name).toBe('Content-based title')
+        expect(meta.titleLocked).toBe(true)
+        expect(onChangeTitle).toHaveBeenCalledWith('Content-based title')
+    })
+
+    it('distinguishes name-once policy locks from user padlocks in the refusal text', async () => {
+        applyHubAgentTitlePolicy('name_once')
+        const sessionClient = {
+            updateMetadata: vi.fn(),
+            refreshMetadata: vi.fn(async () => true),
+            getMetadata: () => ({
+                path: '/tmp',
+                host: 'localhost',
+                name: 'Already named',
+                titleLocked: true,
+                titleLockSource: 'name_once'
+            }),
+            flushMetadata: vi.fn(async () => true),
+            sendAgentMessage: vi.fn()
+        } as unknown as ApiSessionClient
+        const mcp = await connectChangeTitleServer(sessionClient)
+        const result = await mcp.callTool({ name: 'change_title', arguments: { title: 'Retry' } }) as ToolResult
+        expect(result.isError).toBe(true)
+        expect(result.content?.[0]?.text).toContain('name-once')
+        expect(result.content?.[0]?.text).not.toContain('locked by the user')
+    })
+
+    it('ignores a stale name_once stamp once the hub policy is allow_rename', async () => {
+        applyHubAgentTitlePolicy('allow_rename')
+        let meta: { path: string; host: string; name?: string; titleLocked?: boolean; titleLockSource?: string } = {
+            path: '/tmp',
+            host: 'localhost',
+            name: 'Named under name_once',
+            titleLocked: true,
+            titleLockSource: 'name_once'
+        }
+        const sessionClient = {
+            updateMetadata: vi.fn((handler: (current: typeof meta) => typeof meta) => {
+                meta = handler(meta)
+            }),
+            refreshMetadata: vi.fn(async () => true),
+            getMetadata: () => meta,
+            flushMetadata: vi.fn(async () => true),
+            sendAgentMessage: vi.fn()
+        } as unknown as ApiSessionClient
+        const mcp = await connectChangeTitleServer(sessionClient)
+        const result = await mcp.callTool({ name: 'change_title', arguments: { title: 'Allowed again' } }) as ToolResult
+        expect(result.isError).toBe(false)
+        expect(meta.name).toBe('Allowed again')
     })
 
     it.each([1, 2])('does not acknowledge a rename when metadata flush %s fails', async (failedFlush) => {
@@ -1094,12 +1181,14 @@ describe('toClaudeAllowedHapiMcpTools', () => {
             'inspect_peer',
             'spawn_peer',
             'session_job',
+            'session_waiting',
             'skill_lookup'
         ])).toEqual([
             'mcp__hapi__change_title',
             'mcp__hapi__display_image',
             'mcp__hapi__list_peers',
             'mcp__hapi__session_job',
+            'mcp__hapi__session_waiting',
             'mcp__hapi__skill_lookup'
         ])
         expect(toClaudeAllowedHapiMcpTools(['display_video'])).not.toContain('mcp__hapi__display_video')
@@ -1215,6 +1304,7 @@ describe('startHappyServer peer tools kill switch', () => {
             'display_video',
             'display_media',
             'session_job',
+            'session_waiting',
         ])
         const tools = await client!.listTools()
         const names = tools.tools.map((tool) => tool.name)
@@ -1228,6 +1318,7 @@ describe('startHappyServer peer tools kill switch', () => {
             'display_video',
             'display_media',
             'session_job',
+            'session_waiting',
         ]))
     })
 })

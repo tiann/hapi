@@ -60,6 +60,24 @@ describe('formatTerminalCommandTitle', () => {
     })
 })
 
+describe('getToolPresentation — Cursor cards', () => {
+    const base = { result: null, childrenCount: 0, description: null, metadata: null }
+
+    it('shows Cursor task titles and previews like subagent cards', () => {
+        const presentation = getToolPresentation({
+            ...base, toolName: 'CursorTask', input: { title: 'Review navigation', prompt: 'Inspect the session list' }
+        })
+        expect(presentation).toMatchObject({ title: 'Review navigation', subtitle: 'Inspect the session list', minimal: true })
+    })
+
+    it('labels Cursor plan proposals with the plan name', () => {
+        const presentation = getToolPresentation({
+            ...base, toolName: 'CursorCreatePlan', input: { name: 'Update the navigation', plan: '# Steps' }
+        })
+        expect(presentation).toMatchObject({ title: 'Plan proposal', subtitle: 'Update the navigation', minimal: false })
+    })
+})
+
 describe('getToolPresentation — unknown tool semantic title + subtitle dedup', () => {
     it('routes shell-shaped unknown tools (Gemini ACP command-name card) to the terminal presentation', () => {
         const presentation = getToolPresentation({

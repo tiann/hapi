@@ -8,15 +8,17 @@ import app.hapi.protocol.chat.CodexReview
 import app.hapi.protocol.chat.CodexReviewFinding
 import app.hapi.protocol.chat.UserTextBlock
 import app.hapi.protocol.chat.VisibleChatBlock
-import java.time.LocalDateTime
-import java.time.ZoneId
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 
 class ResponseFootersTest {
-    private fun user(id: String, at: Long = 0) = UserTextBlock(id, null, at, null, "hi", null, null, null, null)
+    private fun user(id: String, at: Long = 0, body: String = "hi", meta: JsonElement? = null) =
+        UserTextBlock(id, null, at, null, body, null, null, null, meta)
     private fun text(id: String, body: String, at: Long = 0, model: String? = null) =
         AgentTextBlock(id = id, localId = null, createdAt = at, invokedAt = null, model = model, text = body, meta = null)
     private fun reasoning(id: String, at: Long = 0) =
@@ -32,6 +34,27 @@ class ResponseFootersTest {
             user("u2"), text("a3", "third"),
         )
         assertEquals(setOf("a2", "a3"), result.keys)
+    }
+
+    @Test fun `share text quotes what the user typed`() {
+        val translated = user("u1", body = "Fix the login bug", meta = buildJsonObject { put("translatedFrom", JsonPrimitive("修复登录问题")) })
+        assertEquals("> 修复登录问题\n\nfixed", turnShareText(listOf(translated, text("a1", "fixed")), "a1"))
+    }
+
+    @Test fun `share text is the whole turn around the anchor`() {
+        val blocks = listOf(
+            user("u1", body = "line one\nline two"), reasoning("r1"), text("a1", "first"), previewToolCall("t1", "Bash"),
+            cli("c1", "user", "$ ls"), text("a2", "second"),
+            user("u2", body = "next"), text("a3", "third"),
+        )
+        val turn = "> line one\n> line two\n\nfirst\n\nsecond"
+        assertEquals(turn, turnShareText(blocks, "u1"))
+        assertEquals(turn, turnShareText(blocks, "a1"))
+        assertEquals(turn, turnShareText(blocks, "a2"))
+        assertEquals("> next\n\nthird", turnShareText(blocks, "a3"))
+        assertEquals("orphan", turnShareText(listOf(text("a0", "orphan")), "a0"))
+        assertNull(turnShareText(listOf(previewToolCall("t1", "Bash")), "t1"))
+        assertNull(turnShareText(blocks, "missing"))
     }
 
     @Test fun `user-source CLI output is a boundary, assistant CLI output joins the response`() {
@@ -77,14 +100,5 @@ class ResponseFootersTest {
                 "- [P1] Null deref (src/a.ts:12-14)\n  Guard it.\n- Typo (README.md:3)\n  Fix spelling.",
             formatCodexReviewText(review),
         )
-    }
-
-    @Test fun `timestamp skeleton follows the web day and year rules`() {
-        val zone = ZoneId.of("Asia/Shanghai")
-        fun at(text: String) = LocalDateTime.parse(text).atZone(zone).toInstant().toEpochMilli()
-        val now = at("2026-11-13T09:00:00")
-        assertEquals(MessageTimestampSkeleton.TIME, messageTimestampSkeleton(at("2026-11-13T00:05:00"), now, zone))
-        assertEquals(MessageTimestampSkeleton.MONTH_DAY, messageTimestampSkeleton(at("2026-11-12T23:59:00"), now, zone))
-        assertEquals(MessageTimestampSkeleton.FULL, messageTimestampSkeleton(at("2025-12-31T23:59:00"), now, zone))
     }
 }

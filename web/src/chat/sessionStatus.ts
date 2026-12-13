@@ -106,10 +106,9 @@ function subagentFromBlock(block: ToolCallBlock): SessionStatusSubagent | null {
         title: subagentTitle(block),
         detail: activity,
         state: block.tool.state === 'error' ? 'error' : waiting ? 'waiting' : 'running',
-        startedAt: block.tool.startedAt ?? (block.tool.state === 'pending' ? null : block.createdAt),
-        endedAt: block.tool.state === 'error'
-            ? block.tool.completedAt ?? block.tool.startedAt ?? block.createdAt
-            : null
+        startedAt: block.tool.startUnavailable ? null
+            : block.tool.startedAt ?? (block.tool.state === 'pending' ? null : block.createdAt),
+        endedAt: block.tool.state === 'error' ? block.tool.completedAt : null
     }
 }
 

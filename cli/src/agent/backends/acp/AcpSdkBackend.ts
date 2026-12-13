@@ -14,7 +14,7 @@ import {
     type ToolCallScope
 } from './toolCallLifetimes';
 import { defaultToolCallLifetimeStore, type ToolCallLifetimeStore } from './toolCallLifetimeStore';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 /** Why the backend is bumping/clearing hub thinking — launchers filter chatter here (#1553). */
 export type AgentActivitySource =
@@ -111,22 +111,37 @@ export function flattenConfigOptionChoices(rawOptions: unknown[]): Array<{ value
 
 type AcpInitializeResult = {
     protocolVersion: number;
+    agentVersion?: string;
     authMethods?: Array<{ id: string; name?: string }>;
     agentCapabilities?: {
         loadSession?: boolean;
         promptCapabilities?: unknown;
         sessionCapabilities?: Record<string, unknown>;
+        _meta?: Record<string, unknown>;
     };
 };
+
+export function formatAcpImageEchoToken(mimeType: string, data: string): string {
+    const digest = createHash('sha256').update(data).digest('hex');
+    return `[acp-image:${mimeType}:${data.length}:${digest}]`;
+}
 
 function userMessageChunkText(update: unknown): string | null {
     if (!isObject(update) || update.sessionUpdate !== 'user_message_chunk') return null;
     const content = update.content;
-    return isObject(content) && content.type === 'text' ? asString(content.text) : null;
+    if (!isObject(content)) return null;
+    if (content.type === 'text') return asString(content.text);
+    if (content.type === 'image') {
+        const mimeType = asString(content.mimeType);
+        const data = asString(content.data);
+        return mimeType && data ? formatAcpImageEchoToken(mimeType, data) : null;
+    }
+    return null;
 }
 
 export class AcpSdkBackend implements AgentBackend {
     private transport: AcpStdioTransport | null = null;
+    private readonly extensionHandlers = new Map<string, (params: unknown, requestId: string | number | null) => Promise<unknown>>();
     private permissionHandler: ((request: PermissionRequest) => void) | null = null;
     private stderrErrorHandler: ((error: AcpStderrError) => void) | null = null;
     private readonly pendingPermissions = new Map<string, PendingPermission>();
@@ -256,6 +271,9 @@ export class AcpSdkBackend implements AgentBackend {
          * new model's options this way instead.
          */
         configOptionUpdates?: boolean;
+        /** Advertise support for ACP compaction updates and their structured summary. */
+        sessionCompaction?: boolean;
+        onSessionUpdate?: (sessionId: string, update: unknown) => void;
         textChunkMode?: AcpTextChunkMode;
         flavor?: AgentFlavor;
         /**
@@ -330,6 +348,7 @@ export class AcpSdkBackend implements AgentBackend {
                 clientCapabilities: {
                     fs: { readTextFile: false, writeTextFile: false },
                     terminal: false,
+                    ...(this.options.sessionCompaction ? { session: { compaction: {} } } : {}),
                     ...(this.options.elicitationForm ? { elicitation: { form: {} } } : {}),
                     _meta: {
                         // Cursor ACP exposes Composer's non-fast/fast choice as separate
@@ -347,6 +366,7 @@ export class AcpSdkBackend implements AgentBackend {
             {
                 ...AcpSdkBackend.INIT_RETRY_OPTIONS,
                 signal,
+                shouldRetry: () => this.transport !== null && this.transport.isAlive?.() !== false,
                 onRetry: (error, attempt, nextDelayMs) => {
                     logger.debug(`[ACP] Initialize attempt ${attempt} failed, retrying in ${nextDelayMs}ms`, error);
                 }
@@ -361,6 +381,7 @@ export class AcpSdkBackend implements AgentBackend {
 
         this.initializeResult = {
             protocolVersion: response.protocolVersion,
+            agentVersion: isObject(response.agentInfo) ? asString(response.agentInfo.version) ?? undefined : undefined,
             authMethods: Array.isArray(response.authMethods)
                 ? response.authMethods
                     .filter((entry): entry is Record<string, unknown> => isObject(entry))
@@ -376,6 +397,9 @@ export class AcpSdkBackend implements AgentBackend {
                     promptCapabilities: response.agentCapabilities.promptCapabilities,
                     sessionCapabilities: isObject(response.agentCapabilities.sessionCapabilities)
                         ? response.agentCapabilities.sessionCapabilities
+                        : undefined,
+                    _meta: isObject(response.agentCapabilities._meta)
+                        ? response.agentCapabilities._meta
                         : undefined
                 }
                 : undefined
@@ -405,6 +429,15 @@ export class AcpSdkBackend implements AgentBackend {
         }
     }
 
+    /** False until the first prompt: live updates before that have no handler and are dropped. */
+    hasMessageHandler(): boolean {
+        return this.messageHandler !== null;
+    }
+
+    getAgentVersion(): string | null {
+        return this.initializeResult?.agentVersion ?? null;
+    }
+
     supportsLoadSession(): boolean {
         return this.initializeResult?.agentCapabilities?.loadSession === true;
     }
@@ -428,6 +461,14 @@ export class AcpSdkBackend implements AgentBackend {
         return isObject(promptCapabilities) && promptCapabilities.image === true;
     }
 
+    /** Whether Antigravity ACP advertises `_meta.antigravity.systemPrompt.append`. */
+    supportsAntigravitySystemPromptAppend(): boolean {
+        const meta = this.initializeResult?.agentCapabilities?._meta;
+        const antigravity = isObject(meta) && isObject(meta.antigravity) ? meta.antigravity : null;
+        const systemPrompt = antigravity && isObject(antigravity.systemPrompt) ? antigravity.systemPrompt : null;
+        return systemPrompt?.append === true;
+    }
+
     getSessionConfigOptions(sessionId: string): AcpConfigOptionDescriptor[] | undefined {
         return this.sessionConfigOptions.get(sessionId);
     }
@@ -438,12 +479,15 @@ export class AcpSdkBackend implements AgentBackend {
 
     registerExtensionRequestHandler(
         method: string,
-        handler: (params: unknown, requestId: string | number | null) => Promise<unknown>
+        handler: (params: unknown, requestId: string | number | null) => Promise<unknown>,
+        acceptNotification = false
     ): void {
         if (!this.transport) {
             throw new Error('ACP transport not initialized');
         }
         this.transport.registerRequestHandler(method, handler);
+        if (acceptNotification) this.extensionHandlers.set(method, handler);
+        else this.extensionHandlers.delete(method);
     }
 
     async setMode(sessionId: string, modeId: string): Promise<void> {
@@ -477,7 +521,10 @@ export class AcpSdkBackend implements AgentBackend {
         await this.setConfigOption(sessionId, modeOption.id, modeId);
     }
 
-    async newSession(config: AgentSessionConfig): Promise<string> {
+    async newSession(
+        config: AgentSessionConfig,
+        options?: { signal?: AbortSignal }
+    ): Promise<string> {
         if (!this.transport) {
             throw new Error('ACP transport not initialized');
         }
@@ -485,10 +532,12 @@ export class AcpSdkBackend implements AgentBackend {
         const response = await withRetry(
             () => this.transport!.sendRequest('session/new', {
                 cwd: config.cwd,
-                mcpServers: config.mcpServers
+                mcpServers: config.mcpServers,
+                ...(config.meta ? { _meta: config.meta } : {})
             }),
             {
                 ...AcpSdkBackend.INIT_RETRY_OPTIONS,
+                ...(options?.signal ? { signal: options.signal } : {}),
                 onRetry: (error, attempt, nextDelayMs) => {
                     logger.debug(`[ACP] session/new attempt ${attempt} failed, retrying in ${nextDelayMs}ms`, error);
                 }
@@ -514,7 +563,8 @@ export class AcpSdkBackend implements AgentBackend {
             () => this.transport!.sendRequest('session/load', {
                 sessionId: config.sessionId,
                 cwd: config.cwd,
-                mcpServers: config.mcpServers
+                mcpServers: config.mcpServers,
+                ...(config.meta ? { _meta: config.meta } : {})
             }),
             {
                 ...AcpSdkBackend.INIT_RETRY_OPTIONS,
@@ -536,7 +586,10 @@ export class AcpSdkBackend implements AgentBackend {
      * `session/load`, DSH returns config options without replaying history;
      * HAPI's Hub remains the transcript source for the chat UI.
      */
-    async resumeSession(config: AgentSessionConfig & { sessionId: string }): Promise<string> {
+    async resumeSession(
+        config: AgentSessionConfig & { sessionId: string },
+        options?: { signal?: AbortSignal }
+    ): Promise<string> {
         if (!this.transport) {
             throw new Error('ACP transport not initialized');
         }
@@ -545,10 +598,12 @@ export class AcpSdkBackend implements AgentBackend {
             () => this.transport!.sendRequest('session/resume', {
                 sessionId: config.sessionId,
                 cwd: config.cwd,
-                mcpServers: config.mcpServers
+                mcpServers: config.mcpServers,
+                ...(config.meta ? { _meta: config.meta } : {})
             }),
             {
                 ...AcpSdkBackend.INIT_RETRY_OPTIONS,
+                ...(options?.signal ? { signal: options.signal } : {}),
                 // Only transport-indeterminate failures (child exited,
                 // transport closed, failed stdin write) are worth retrying.
                 // dsh answers a mismatched cwd (compared by realpath) or an
@@ -720,6 +775,10 @@ export class AcpSdkBackend implements AgentBackend {
             ?? this.initialAvailableCommands.has(command);
     }
 
+    hasSessionAvailableCommands(sessionId: string): boolean {
+        return this.sessionAvailableCommands.has(sessionId);
+    }
+
     /**
      * Returns the slash commands negotiated via ACP `available_commands_update`
      * (or `initialize` / `session/new` / `session/resume` metadata) for the
@@ -824,6 +883,10 @@ export class AcpSdkBackend implements AgentBackend {
              * real user turn); prompt() then resolves false.
              */
             shouldSend?: () => boolean
+            /** Runs after the pre-prompt drain, right before the new handler replaces the old one. */
+            beforeHandlerSwap?: () => Promise<void>
+            /** Keep forwarding background child output to the previous prompt handler. */
+            preserveChildUpdates?: boolean;
             // prompt() waits for earlier output before it sends and for late output
             // after the answer; callers timing the agent itself need both moments.
             timing?: { onSent?: () => void; onAnswered?: () => void }
@@ -846,6 +909,7 @@ export class AcpSdkBackend implements AgentBackend {
         );
         await this.sessionUpdateQueue;
         this.messageHandler?.drainBuffers();
+        await options?.beforeHandlerSwap?.();
         if (options?.shouldSend && !options.shouldSend()) {
             return false;
         }
@@ -861,7 +925,7 @@ export class AcpSdkBackend implements AgentBackend {
         this.latestUsageUpdate = null;
         this.lastForwardedUsageUpdate = null;
         this.promptUsageCallback = onUpdate;
-        this.childEmitSink = onUpdate;
+        if (!options?.preserveChildUpdates) this.childEmitSink = onUpdate;
         let stopReason: string | null = null;
         let numTurns: number | undefined = undefined;
         let promptUsage: AcpPromptUsage | null = null;
@@ -872,12 +936,24 @@ export class AcpSdkBackend implements AgentBackend {
             this.promptRequestInFlight = true;
             let response: unknown;
             try {
-                const request = this.transport.sendRequest('session/prompt', {
-                    sessionId,
-                    prompt: content
-                }, { timeoutMs: Infinity });
-                options?.timing?.onSent?.();
-                response = await request;
+                if (typeof this.transport.sendRequestWithDispatch === 'function') {
+                    const request = this.transport.sendRequestWithDispatch('session/prompt', {
+                        sessionId,
+                        prompt: content
+                    }, { timeoutMs: Infinity });
+                    // Avoid an unhandled rejection if `completed` settles while awaiting `dispatched`.
+                    void request.completed.catch(() => {});
+                    await request.dispatched;
+                    options?.timing?.onSent?.();
+                    response = await request.completed;
+                } else {
+                    const request = this.transport.sendRequest('session/prompt', {
+                        sessionId,
+                        prompt: content
+                    }, { timeoutMs: Infinity });
+                    options?.timing?.onSent?.();
+                    response = await request;
+                }
             } finally {
                 this.promptRequestInFlight = false;
                 options?.timing?.onAnswered?.();
@@ -1279,6 +1355,12 @@ export class AcpSdkBackend implements AgentBackend {
         return this.lastSessionUpdateAt;
     }
 
+    /** Emit and seal text still buffered on the current handler, e.g. an idle wakeup reply. */
+    async flushPendingMessageBuffers(): Promise<void> {
+        await this.sessionUpdateQueue;
+        this.messageHandler?.drainBuffers();
+    }
+
     /**
      * Drop buffered speech on the current message handler without emitting.
      * Cursor post-done silence (#2267): call while the silence gate still
@@ -1457,6 +1539,12 @@ export class AcpSdkBackend implements AgentBackend {
     }
 
     private handleNotification(method: string, params: unknown): void {
+        // Cursor sends its non-blocking extensions (todos, tasks, images) as notification frames.
+        const extension = this.extensionHandlers.get(method);
+        if (extension) {
+            void extension(params, null).catch((error) => logger.debug('[ACP] Extension notification failed', { method, error }));
+            return;
+        }
         if (method === 'session/update') {
             this.handleSessionUpdate(params);
         } else if (method === OPENCODE_CHILD_UPDATE_METHOD && this.options.childSessionUpdates) {
@@ -1480,8 +1568,8 @@ export class AcpSdkBackend implements AgentBackend {
      * its own handler keyed by `childSessionId`, kept across parent prompt
      * changes, unaffected by `suppressUpdatesDuring` and by abort (OpenCode
      * keeps children running after a cancelled turn). Emission goes through
-     * the most recent prompt()'s onUpdate; before any prompt has run there
-     * is no sink, so updates are dropped.
+     * the most recent prompt handler that did not retain the previous sink.
+     * Without a sink, updates are dropped.
      */
     private handleChildSessionUpdate(params: unknown): void {
         if (!isObject(params)) return;
@@ -1605,6 +1693,7 @@ export class AcpSdkBackend implements AgentBackend {
                 this.captureSessionConfigOptions(sessionId, update);
             }
         }
+        if (sessionId) this.options.onSessionUpdate?.(sessionId, update);
         this.forwardSessionInfoUpdate(sessionId, update);
         this.captureUsageUpdate(update);
         this.notifyAgentActivity(update);

@@ -1,3 +1,6 @@
+import { createPortal } from 'react-dom'
+import { useAnchoredMenu, type AnchoredMenuPoint } from '@/hooks/useAnchoredMenu'
+import { useLongPress } from '@/hooks/useLongPress'
 import { ComposerPrimitive, useAui } from '@assistant-ui/react'
 import type { ConversationStatus } from '@/realtime/types'
 import { useTranslation } from '@/lib/use-translation'
@@ -7,10 +10,11 @@ import { ScheduleTimePicker } from './ScheduleTimePicker'
 import type { PendingSchedule } from './ScheduleTimePicker'
 import { useFue } from '@/lib/use-fue'
 import { FueCallout, FueDot } from '@/components/Fue'
-import { Children, isValidElement, useCallback, useRef, useState, type ReactElement, type ReactNode, type Ref } from 'react'
+import { Children, isValidElement, useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode, type Ref } from 'react'
 import { useComposerToolbarLayout, type ComposerToolbarItemId, type ComposerToolbarLayout } from '@/hooks/useComposerToolbarLayout'
 import { useNarrowViewport } from '@/hooks/useNarrowViewport'
 import type { ComposerSendIntent } from '@/lib/messageDelivery'
+import { formatChatShortcut } from '@/lib/chatShortcuts'
 
 function ToolbarItemSlot(props: { item: ComposerToolbarItemId; children: ReactNode }) {
     return <>{props.children}</>
@@ -430,12 +434,16 @@ export function ComposerSendButtonPreview() {
 function ScratchlistToggleButton(props: {
     scratchlistMode: boolean
     scratchlistCount: number
+    shortcut?: string | null
     onScratchlistToggle: () => void
     controlsDisabled?: boolean
 }) {
     const { t } = useTranslation()
     const fue = useFue('scratchlist-toggle')
     const buttonRef = useRef<HTMLButtonElement>(null)
+    const shortcut = props.shortcut ? formatChatShortcut(props.shortcut) : null
+    const tooltip = t('scratchlist.toggleTooltip')
+    const fueBody = t('scratchlist.fueBody')
 
     const showFueDot = fue.status !== 'acknowledged'
     // Counter and FUE dot are mutually exclusive (see FueDot doc comment).
@@ -449,7 +457,7 @@ function ScratchlistToggleButton(props: {
                 ref={buttonRef}
                 type="button"
                 aria-label={t('scratchlist.toggleAriaLabel')}
-                title={t('scratchlist.toggleTooltip')}
+                title={shortcut ? t('composer.labelWithShortcut', { label: tooltip, shortcut }) : tooltip}
                 aria-pressed={props.scratchlistMode ? true : false}
                 disabled={props.controlsDisabled}
                 onClick={() => {
@@ -481,7 +489,7 @@ function ScratchlistToggleButton(props: {
             {fue.status === 'engaging' ? (
                 <FueCallout
                     title={t('scratchlist.fueTitle')}
-                    body={t('scratchlist.fueBody')}
+                    body={shortcut ? `${fueBody} ${t('scratchlist.fueShortcutHint', { shortcut })}` : fueBody}
                     onDismiss={fue.dismiss}
                     dismissLabel={t('fue.gotIt')}
                     closeAriaLabel={t('fue.closeAriaLabel')}
@@ -593,6 +601,8 @@ export function UnifiedButton(props: {
     dictationCanDirectSend?: boolean
     controlsDisabled: boolean
     onSend: (intent?: ComposerSendIntent) => void
+    /** Offer Queue / Steer for this message on right-click or long-press (a turn is running). */
+    sendMenu?: boolean
     onVoiceToggle: () => void
     voiceLabel?: string
     /**
@@ -678,11 +688,55 @@ export function UnifiedButton(props: {
             : !hasText && !props.voiceEnabled && !isVoiceActive
     )
 
+    const menuEnabled = Boolean(props.sendMenu) && hasText && !isVoiceActive && !routesToScratchlist && !isDisabled
+    const buttonRef = useRef<HTMLButtonElement | null>(null)
+    const [menuPoint, setMenuPoint] = useState<AnchoredMenuPoint | null>(null)
+    const menuOpen = menuEnabled && menuPoint !== null
+    const closeMenu = useCallback(() => setMenuPoint(null), [])
+    // Forget the anchor once the menu stops applying, or it would reopen by itself.
+    useEffect(() => {
+        if (!menuEnabled) setMenuPoint(null)
+    }, [menuEnabled])
+    const openMenu = useCallback(() => {
+        const rect = buttonRef.current?.getBoundingClientRect()
+        if (rect) setMenuPoint({ x: rect.left + rect.width / 2, y: rect.top })
+    }, [])
+    const { menuRef, menuStyle } = useAnchoredMenu({
+        isOpen: menuOpen,
+        onClose: closeMenu,
+        anchorPoint: menuPoint ?? { x: 0, y: 0 },
+    })
+    const longPress = useLongPress({
+        interaction: 'touch-only-native-click',
+        longPressEnabled: menuEnabled,
+        disabled: isDisabled,
+        onLongPress: openMenu,
+        onClick: handleClick,
+    })
+
     return (
         <>
             <button
+                ref={buttonRef}
                 type="button"
-                onClick={handleClick}
+                onClick={longPress.onClick}
+                onTouchStart={longPress.onTouchStart}
+                onTouchMove={longPress.onTouchMove}
+                onTouchEnd={longPress.onTouchEnd}
+                onTouchCancel={longPress.onTouchCancel}
+                onContextMenu={menuEnabled ? (event) => {
+                    event.preventDefault()
+                    openMenu()
+                } : undefined}
+                onKeyDown={menuEnabled ? (event) => {
+                    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                        event.preventDefault()
+                        openMenu()
+                    }
+                } : undefined}
+                aria-haspopup={menuEnabled ? 'menu' : undefined}
+                aria-expanded={menuEnabled ? menuOpen : undefined}
+                style={menuEnabled ? { WebkitTouchCallout: 'none' } : undefined}
                 disabled={isDisabled}
                 aria-label={ariaLabel}
                 title={ariaLabel}
@@ -692,6 +746,34 @@ export function UnifiedButton(props: {
             >
                 {icon}
             </button>
+            {menuOpen ? createPortal(
+                <div
+                    ref={menuRef}
+                    role="menu"
+                    aria-label={t('composer.sendOptions')}
+                    className="fixed z-[61] box-border w-max max-w-[calc(100vw-16px)] rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-1 shadow-lg animate-menu-pop"
+                    style={menuStyle}
+                    onKeyDown={(event) => {
+                        if (event.key === 'Escape') buttonRef.current?.focus()
+                    }}
+                >
+                    {(['steer', 'queue'] as const).map((intent) => (
+                        <button
+                            key={intent}
+                            type="button"
+                            role="menuitem"
+                            className="flex min-h-11 w-full items-center rounded-md px-3 text-left text-sm hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
+                            onClick={() => {
+                                closeMenu()
+                                props.onSend(intent)
+                            }}
+                        >
+                            {t(`settings.chat.followUpDefault.${intent}`)}
+                        </button>
+                    ))}
+                </div>,
+                document.body,
+            ) : null}
             {isDictation && isConnected && props.dictationCanDirectSend ? (
                 // Explicit send action while dictation is connected: mouse/touch
                 // users must be able to reach the session-bound stopAndSend path
@@ -781,6 +863,7 @@ export async function addSelectedAttachments(
 
 export function ComposerButtons(props: {
     canSend: boolean
+    sendMenu?: boolean
     controlsDisabled: boolean
     showSettingsButton: boolean
     settingsButtonRef?: Ref<HTMLButtonElement>
@@ -805,6 +888,7 @@ export function ComposerButtons(props: {
     /** When false, the dictation Send button is hidden (direct send not eligible). */
     dictationCanDirectSend?: boolean
     voiceStatus: ConversationStatus
+    voiceLabel?: string
     voiceMicMuted?: boolean
     onVoiceToggle: () => void
     onVoiceMicToggle?: () => void
@@ -840,6 +924,7 @@ export function ComposerButtons(props: {
     // the actual routing decision via its wrapped onSend.
     scratchlistMode?: boolean
     scratchlistCount?: number
+    scratchlistShortcut?: string | null
     onScratchlistToggle?: () => void
     /**
      * When true, omit UnifiedButton — HappyComposer places it in a
@@ -848,6 +933,7 @@ export function ComposerButtons(props: {
     omitPrimaryButton?: boolean
 }) {
     const { t } = useTranslation()
+    const voiceLabel = props.voiceLabel ?? t(props.dictationEnabled ? 'composer.dictate' : 'composer.voice')
     const { layout } = useComposerToolbarLayout()
     const isNarrowViewport = useNarrowViewport()
     // Narrow viewports collapse the model/effort value buttons into the settings
@@ -1061,6 +1147,7 @@ export function ComposerButtons(props: {
                         <ScratchlistToggleButton
                             scratchlistMode={props.scratchlistMode ?? false}
                             scratchlistCount={props.scratchlistCount ?? 0}
+                            shortcut={props.scratchlistShortcut}
                             onScratchlistToggle={props.onScratchlistToggle}
                             controlsDisabled={props.controlsDisabled}
                         />
@@ -1122,7 +1209,7 @@ export function ComposerButtons(props: {
                 voiceStatus={props.voiceStatus}
                 controlsDisabled={props.controlsDisabled}
                 onVoiceToggle={props.onVoiceToggle}
-                voiceLabel={props.dictationEnabled ? t('composer.dictate') : t('composer.voice')}
+                voiceLabel={voiceLabel}
                 routesToScratchlist={
                     (props.scratchlistMode ?? false)
                     && props.pendingSchedule == null
@@ -1138,8 +1225,9 @@ export function ComposerButtons(props: {
                     dictationCanDirectSend={props.dictationCanDirectSend}
                     controlsDisabled={props.controlsDisabled}
                     onSend={props.onSend}
+                    sendMenu={props.sendMenu}
                     onVoiceToggle={props.onVoiceToggle}
-                    voiceLabel={props.dictationEnabled ? t('composer.dictate') : undefined}
+                    voiceLabel={voiceLabel}
                     fillHeight={false}
                     /*
                      * Derived, NOT raw scratchlistMode. Mirror SessionChat's

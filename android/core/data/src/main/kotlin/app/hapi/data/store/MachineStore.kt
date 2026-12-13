@@ -25,6 +25,17 @@ interface MachineListStore {
     /** API order preserved (the reference never re-sorts machines). */
     val machines: StateFlow<List<Machine>>
 
+    /**
+     * Whether the hub has told this process anything about [machines] yet: a
+     * successful [refresh] or an [applyMachineEvent]. A production store that
+     * cold-started from its snapshot reports `false` until then — the list is
+     * still served (elsewhere a stale list beats none), but its `active`
+     * flags are as old as the last run, so anything that presents presence
+     * (an online badge) must wait for this. Fakes have no snapshot and
+     * default to `true`.
+     */
+    val isLive: StateFlow<Boolean> get() = ALWAYS_LIVE
+
     /** `GET /api/machines`. Throws on failure. */
     suspend fun refresh()
 
@@ -35,6 +46,9 @@ interface MachineListStore {
     fun applyMachineEvent(event: SyncEvent.MachineUpdated)
 }
 
+/** [MachineListStore.isLive] for stores without a cold-start snapshot (fakes). */
+private val ALWAYS_LIVE = MutableStateFlow(true)
+
 /**
  * Online machines for one hub. `machine-updated` handling is the exact web
  * decision tree (`web/src/hooks/useSSE.ts` + `sse.md#syncevent-union-13-types`):
@@ -44,6 +58,10 @@ interface MachineListStore {
  * 3. strict `MachinePatch` with `active: false` → remove; any other patch
  *    carries too little to upsert → refetch;
  * 4. absent / unparseable data → refetch.
+ *
+ * The cold-start snapshot is served as-is (a stale list beats none); [isLive]
+ * says whether the hub has since replaced or touched it, so presence read
+ * from the list can wait for that.
  */
 class MachineStore(
     private val api: HapiApi,
@@ -63,6 +81,10 @@ class MachineStore(
     private val _machines = MutableStateFlow(snapshot?.load() ?: emptyList())
     override val machines: StateFlow<List<Machine>> = _machines.asStateFlow()
 
+    // Nothing heard from the hub yet: whatever the list holds is the snapshot.
+    private val _isLive = MutableStateFlow(false)
+    override val isLive: StateFlow<Boolean> = _isLive.asStateFlow()
+
     private val refreshMutex = Mutex()
     private val refreshQueued = AtomicBoolean(false)
 
@@ -74,6 +96,9 @@ class MachineStore(
     override suspend fun refresh() {
         refreshMutex.withLock {
             val response = api.getMachines()
+            // The hub answered (throws above otherwise): from here on the
+            // list is what it said, not the snapshot.
+            _isLive.value = true
             updateMachines { response.machines }
         }
     }
@@ -94,6 +119,8 @@ class MachineStore(
     }
 
     override fun applyMachineEvent(event: SyncEvent.MachineUpdated) {
+        // Machine events only arrive over an open hub connection.
+        _isLive.value = true
         when (val data = event.data) {
             OptionalField.Absent -> scheduleRefresh()
             is OptionalField.Present -> {

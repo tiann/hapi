@@ -30,6 +30,13 @@ export class SessionJobError extends Error {
     }
 }
 
+/** When a session job may be attached. Shared by the MCP tool description and `hapi job --help`. */
+export const SESSION_JOB_GATE =
+    'Default is NOT to attach a job. Only for a process that must keep running after this agent goes idle'
+    + ' and that the operator would reopen the chat to ask about (hours-long batch, nohup script, daemon you own).'
+    + ' Never for anything that finishes within this turn: tests, builds, installs, typechecks, git, short scripts.'
+    + ' If unsure, do not attach. Do not pass --wake-on-terminal unless the operator asked to be woken.'
+
 /** Exact Shell recipe agents should run instead of MCP set or update-before-create. */
 export const SESSION_JOB_RUN_RECIPE =
     'hapi job run <session-id> <job-key> --label "<label>" --progress unknown|fraction|until … -- <cmd>…'
@@ -69,6 +76,13 @@ export function isSessionJobNotFoundError(error: unknown): boolean {
 /** Shown after update when progress reads done but status is still running. */
 export const SESSION_JOB_REMAINING_ZERO_HINT =
     'remaining is 0 but status is still running — pass --status completed when work is finished, or hapi job clear to drop the meter.'
+
+/** Shown on every `hapi job set` — idle agents cannot heartbeat. */
+export const SESSION_JOB_SET_STALE_WARNING =
+    'job set does not heartbeat. An idle agent cannot refresh the meter — the UI goes amber '
+    + 'after ~15m without updates. Prefer `hapi job run` (or `hapi job attach --pid`) so the '
+    + 'supervisor heartbeats until exit. If you must use set, keep `hapi job update`ing from a '
+    + 'live process for the whole run.'
 
 const AUTH_RECOVERY_HINT =
     'On a remote runner, set HAPI_API_URL to the runner hub, and set CLI_API_TOKEN ' +
@@ -316,9 +330,11 @@ async function withAuthedRequest<T>(
     return handle(response, resolved.sessionId)
 }
 
+export type ListedSessionJob = AttachedJob & { stale?: boolean }
+
 export async function listSessionJobs(
     options: SessionJobClientOptions
-): Promise<{ sessionId: string; jobs: AttachedJob[]; primary: AttachedJob | null }> {
+): Promise<{ sessionId: string; jobs: ListedSessionJob[]; primary: AttachedJob | null }> {
     return withAuthedRequest(
         options,
         ({ apiUrl, jwt, sessionId, http }) => http.get(`${apiUrl}/api/sessions/${sessionId}/jobs`, {
@@ -330,7 +346,7 @@ export async function listSessionJobs(
             if (response.status < 200 || response.status >= 300) {
                 throw httpStatusError('list jobs', response)
             }
-            const data = response.data as { jobs?: AttachedJob[]; primary?: AttachedJob | null } | undefined
+            const data = response.data as { jobs?: ListedSessionJob[]; primary?: AttachedJob | null } | undefined
             return {
                 sessionId,
                 jobs: Array.isArray(data?.jobs) ? data.jobs : [],
@@ -356,9 +372,17 @@ export async function setSessionJob(
         ),
         (response, sessionId) => {
             if (response.status === 404) {
-                throw new SessionJobError('not_found', 'session or job not found')
+                throw new SessionJobError('not_found', 'session or job not found', response.status)
             }
             const data = response.data as { job?: AttachedJob; error?: string } | undefined
+            if (response.status === 409) {
+                // Hub-authored text only — never echo the upsert body / argv.
+                const hubError = typeof data?.error === 'string' && data.error.length > 0
+                    ? data.error
+                    : 'job registration precondition failed — '
+                        + 'key generation changed; settle the prior meter before reuse'
+                throw new SessionJobError('request_failed', hubError, response.status)
+            }
             if (response.status < 200 || response.status >= 300 || !data?.job) {
                 throw httpStatusError('set job', response, data?.error)
             }
@@ -438,6 +462,20 @@ export async function clearSessionJob(
             return { sessionId }
         }
     )
+}
+
+/**
+ * True when a failed registration PUT may still have persisted the generation
+ * (transport loss, 5xx, hang). Definitive 4xx rejections did not accept the
+ * body — skip generation-fenced reconcile so we do not burn the hub-down budget.
+ */
+export function registrationFailureMayHavePersisted(error: unknown): boolean {
+    if (error instanceof SessionJobError && typeof error.httpStatus === 'number') {
+        if (error.httpStatus >= 400 && error.httpStatus < 500) {
+            return false
+        }
+    }
+    return true
 }
 
 export function exitCodeForSessionJobError(error: SessionJobError): number {

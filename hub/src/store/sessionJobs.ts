@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { Database } from 'bun:sqlite'
+import { isAttachedJobStale } from '@hapi/protocol'
 import type { AttachedJob, AttachedJobPatch, AttachedJobStatus, AttachedJobUpsert } from '@hapi/protocol'
 
 import type { StoredSessionJob } from './types'
@@ -72,6 +73,22 @@ export function toAttachedJob(job: StoredSessionJob): AttachedJob {
     }
 }
 
+/**
+ * Pre-runId migration rows have NULL run_id. Assign a stable generation so
+ * list → replaceFromRunId can reclaim a terminal meter instead of sending null
+ * (absent-key precondition) against an occupied key.
+ */
+function ensureRunId(db: Database, row: DbJobRow): DbJobRow {
+    if (row.run_id) return row
+    const runId = randomUUID()
+    db.prepare(
+        `UPDATE session_jobs
+         SET run_id = ?
+         WHERE session_id = ? AND job_key = ? AND run_id IS NULL`
+    ).run(runId, row.session_id, row.job_key)
+    return { ...row, run_id: runId }
+}
+
 export function listSessionJobs(db: Database, sessionId: string): StoredSessionJob[] {
     const rows = db.prepare(
         `SELECT ${JOB_COLUMNS}
@@ -79,7 +96,7 @@ export function listSessionJobs(db: Database, sessionId: string): StoredSessionJ
          WHERE session_id = ?
          ORDER BY updated_at DESC, job_key ASC`
     ).all(sessionId) as DbJobRow[]
-    return rows.map(toStored)
+    return rows.map((row) => toStored(ensureRunId(db, row)))
 }
 
 export function getSessionJob(
@@ -92,19 +109,7 @@ export function getSessionJob(
          FROM session_jobs
          WHERE session_id = ? AND job_key = ?`
     ).get(sessionId, jobKey) as DbJobRow | undefined
-    return row ? toStored(row) : null
-}
-
-/** Earliest-started `running` job for a session, or null (stable list chrome). */
-export function getPrimaryRunningJob(db: Database, sessionId: string): StoredSessionJob | null {
-    const row = db.prepare(
-        `SELECT ${JOB_COLUMNS}
-         FROM session_jobs
-         WHERE session_id = ? AND status = 'running'
-         ORDER BY started_at ASC, job_key ASC
-         LIMIT 1`
-    ).get(sessionId) as DbJobRow | undefined
-    return row ? toStored(row) : null
+    return row ? toStored(ensureRunId(db, row)) : null
 }
 
 /**
@@ -126,10 +131,19 @@ export function getPrimaryRunningJobsBySessionIds(
          ORDER BY started_at ASC, job_key ASC`
     ).all(...sessionIds) as DbJobRow[]
 
+    const now = Date.now()
     for (const row of rows) {
-        // First row per session wins — earliest started_at (stable primary).
-        if (result.has(row.session_id)) continue
-        result.set(row.session_id, toAttachedJob(toStored(row)))
+        const stored = toStored(ensureRunId(db, row))
+        const prior = result.get(row.session_id)
+        if (!prior) {
+            result.set(row.session_id, toAttachedJob(stored))
+            continue
+        }
+        // Prefer the oldest reporting job, keeping the oldest stale record when none report.
+        const primary = isAttachedJobStale(prior, now) && !isAttachedJobStale({ heartbeatAt: row.heartbeat_at }, now)
+            ? toAttachedJob(stored) : prior
+        primary.latestRunningHeartbeatAt = Math.max(prior.latestRunningHeartbeatAt ?? prior.heartbeatAt, row.heartbeat_at)
+        result.set(row.session_id, primary)
     }
     return result
 }
@@ -137,6 +151,8 @@ export function getPrimaryRunningJobsBySessionIds(
 export type UpsertSessionJobResult =
     | { outcome: 'upserted'; job: StoredSessionJob }
     | { outcome: 'session-not-found' }
+    /** `job` omitted when the key is absent — do not invent a phantom meter. */
+    | { outcome: 'run-conflict'; job?: StoredSessionJob }
 
 export function upsertSessionJob(
     db: Database,
@@ -157,6 +173,34 @@ export function upsertSessionJob(
     // Manual PUT without runId still preserves existing.startedAt when omitted.
     const startsNewSupervisedRun =
         body.runId !== undefined && body.runId !== existing?.runId
+    // Optional atomic precondition (detach/attach supervisors):
+    // - null = key must be absent
+    // - string = existing.runId must match
+    // Omitted = ordinary upsert (foreground / legacy).
+    // A matched string still refuses takeover of a fresh running meter by a
+    // different runId — consecutive same-key detaches must not steal a live
+    // workload's generation (clear/fail or wait for stale first).
+    if (body.replaceFromRunId !== undefined) {
+        if (body.replaceFromRunId === null) {
+            if (existing) {
+                return { outcome: 'run-conflict', job: existing }
+            }
+        } else if (!existing || existing.runId !== body.replaceFromRunId) {
+            // Absent key: omit synthetic job so 409 cannot show a fake running meter.
+            return existing
+                ? { outcome: 'run-conflict', job: existing }
+                : { outcome: 'run-conflict' }
+        } else if (
+            existing
+            && existing.status === 'running'
+            && !isAttachedJobStale(existing, now)
+            && body.runId !== undefined
+            && body.runId !== existing.runId
+        ) {
+            // Callers must emit a static 409 (no request argv / upsert echo).
+            return { outcome: 'run-conflict', job: existing }
+        }
+    }
     const startedAt = body.startedAt !== undefined
         ? body.startedAt
         : (startsNewSupervisedRun ? now : (existing?.startedAt ?? now))

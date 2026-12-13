@@ -128,6 +128,29 @@ describe('runAgy model and effort config', () => {
         expect(mocks.loop).toHaveBeenCalledWith(expect.objectContaining({ model: undefined, effort: 'high' }))
     })
 
+    it.each([
+        [undefined, 'gemini-4-argon-medium', null],
+        ['high', 'gemini-4-argon', 'high'],
+    ])('adopts the model agy reports when none was requested (effort=%s)', async (effort, model, expectedEffort) => {
+        const instance = { setPermissionMode: vi.fn(), setModel: vi.fn(), setEffort: vi.fn(), pushKeepAlive: vi.fn() } as
+            Record<string, ReturnType<typeof vi.fn>> & { adoptReportedModel?: (modelId: string) => void }
+        mocks.loop.mockImplementation(async ({ messageQueue, onSessionReady }: {
+            messageQueue: MessageQueue2<AgyMode>
+            onSessionReady: (session: typeof instance) => void
+        }) => {
+            onSessionReady(instance)
+            instance.adoptReportedModel!('gemini-4-argon-medium')
+            expect(instance.setModel).toHaveBeenLastCalledWith(model)
+            expect(instance.pushKeepAlive).toHaveBeenCalledTimes(2)
+            mocks.onUserMessage.mock.calls[0]![0]({ content: { text: 'go' } }, 'first')
+            expect((await messageQueue.waitForMessagesAndGetAsString())?.mode)
+                .toMatchObject({ model, effort: expectedEffort })
+            instance.adoptReportedModel!('gemini-4-argon-max')
+            expect(instance.setModel).toHaveBeenLastCalledWith(model)
+        })
+        await runAgy({ effort: effort as 'high' | undefined, workingDirectory: '/tmp' })
+    })
+
     it('queues the first message with the permission mode the session was spawned with', async () => {
         mocks.loop.mockImplementation(async ({ messageQueue }: { messageQueue: MessageQueue2<AgyMode> }) => {
             const send = mocks.onUserMessage.mock.calls[0]![0]
@@ -205,6 +228,42 @@ describe('runAgy model and effort config', () => {
             const swarmTaskBatch = await messageQueue.waitForMessagesAndGetAsString()
             expect(swarmTaskBatch?.message).toBe('/swarm refactor parser')
             expect(swarmTaskBatch?.isolate).toBe(false)
+        })
+        await runAgy({ model: 'gemini-4-argon-medium', workingDirectory: '/tmp' })
+    })
+
+    it('keeps @path refs in queued message text for stream-json/restore while carrying inline imageAttachments in mode', async () => {
+        mocks.loop.mockImplementation(async ({ messageQueue }: { messageQueue: MessageQueue2<AgyMode> }) => {
+            const send = mocks.onUserMessage.mock.calls[0]![0]
+            send({
+                content: {
+                    text: 'check screenshot',
+                    attachments: [
+                        { id: '1', filename: 'shot.png', mimeType: 'image/png', size: 12, path: '/uploads/shot.png' },
+                        { id: '2', filename: 'notes.txt', mimeType: 'text/plain', size: 8, path: '/uploads/notes.txt' }
+                    ]
+                }
+            }, 'm-captioned')
+            send({
+                content: {
+                    text: '',
+                    attachments: [
+                        { id: '3', filename: 'only.webp', mimeType: 'image/webp', size: 20, path: '/uploads/only.webp' }
+                    ]
+                }
+            }, 'm-image-only')
+
+            const first = await messageQueue.waitForMessagesAndGetAsString()
+            expect(first?.message).toBe('@/uploads/shot.png @/uploads/notes.txt\n\ncheck screenshot')
+            expect(first?.mode.imageAttachments).toEqual([
+                { path: '/uploads/shot.png', mimeType: 'image/png', filename: 'shot.png' }
+            ])
+
+            const second = await messageQueue.waitForMessagesAndGetAsString()
+            expect(second?.message).toBe('@/uploads/only.webp')
+            expect(second?.mode.imageAttachments).toEqual([
+                { path: '/uploads/only.webp', mimeType: 'image/webp', filename: 'only.webp' }
+            ])
         })
         await runAgy({ model: 'gemini-4-argon-medium', workingDirectory: '/tmp' })
     })

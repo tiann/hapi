@@ -3,6 +3,7 @@ import { cursorLocal } from './cursorLocal';
 import { CursorSession } from './session';
 import { BaseLocalLauncher } from '@/modules/common/launcher/BaseLocalLauncher';
 import { convertAgentMessage } from '@/agent/messageConverter';
+import { forgetCursorTodos } from './utils/cursorExtensionAdapter';
 
 function permissionModeToCursorArgs(mode?: string): {
     mode?: 'plan' | 'ask' | 'debug';
@@ -28,6 +29,7 @@ function permissionModeToCursorArgs(mode?: string): {
 }
 
 export async function cursorLocalLauncher(session: CursorSession): Promise<'switch' | 'exit'> {
+    forgetCursorTodos(session.client);
     const resumeChatId = session.sessionId;
     if (resumeChatId) {
         session.onSessionFound(resumeChatId);

@@ -967,4 +967,50 @@ describe('usage service', () => {
             rmSync(dir, { recursive: true, force: true })
         }
     })
+
+    it('skips zero-token Antigravity context token_count events and counts only round-summary usage', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession(
+            'agy-context-only-test',
+            { path: '/tmp', host: 'test', flavor: 'agy' },
+            null,
+            'default',
+            'gemini-4-argon-medium'
+        )
+
+        addAgentMessage(store, session.id, {
+            type: 'codex',
+            data: {
+                type: 'token_count',
+                model: 'gemini-4-argon-medium',
+                info: {
+                    total: { inputTokens: 0, outputTokens: 0 },
+                    contextTokens: 10704,
+                    modelContextWindow: 1048576
+                }
+            }
+        })
+        addAgentMessage(store, session.id, {
+            type: 'codex',
+            data: {
+                type: 'round-summary',
+                summary: {
+                    provider: 'agy',
+                    model: 'gemini-4-argon-medium',
+                    agy_usage: {
+                        input_tokens: 10664,
+                        output_tokens: 40,
+                        cache_read_tokens: 0
+                    }
+                }
+            }
+        })
+
+        const result = getUsageSummary(store, 'default', 'all')
+        expect(result.totals.requests).toBe(1)
+        expect(result.totals.inputTokens).toBe(10664)
+        expect(result.totals.outputTokens).toBe(40)
+        expect(result.totals.totalTokens).toBe(10704)
+        store.close()
+    })
 })

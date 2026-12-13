@@ -57,4 +57,19 @@ describe('enqueueCursorUserMessage', () => {
         const third = await queue.waitForMessagesAndGetAsString();
         expect(third?.message).toBe('after compress');
     });
+
+    it('isolates a slash command Cursor has not advertised yet, but not a path', async () => {
+        const queue = new MessageQueue2<EnhancedMode>((m) => m.permissionMode);
+        enqueueCursorUserMessage(queue, '/rename-chat New title', mode, 'a');
+        enqueueCursorUserMessage(queue, '/tmp/x is full', mode, 'b');
+        enqueueCursorUserMessage(queue, 'next task', mode, 'c');
+
+        const first = await queue.waitForMessagesAndGetAsString();
+        expect(first?.message).toBe('/rename-chat New title');
+        expect(first?.isolate).toBe(true);
+
+        const second = await queue.waitForMessagesAndGetAsString();
+        expect(second?.message).toBe('/tmp/x is full\nnext task');
+        expect(second?.isolate).toBe(false);
+    });
 });

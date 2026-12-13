@@ -76,6 +76,20 @@ export function CompactSummaryCard({ delta, text }: { delta: string | null; text
     )
 }
 
+function CustomMessageCard({ label, text }: { label: string; text: string }) {
+    return (
+        <div className="mx-auto max-w-[92%] rounded-lg border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-3 py-2">
+            <div className="mb-1 flex items-center gap-1.5 text-xs text-[var(--app-hint)]">
+                <span className="font-medium">{label}</span>
+                <MessageTimestamp className="text-[10px]" />
+            </div>
+            <div className="max-h-96 overflow-y-auto pr-1">
+                <MarkdownRenderer standalone content={text} />
+            </div>
+        </div>
+    )
+}
+
 export function HappySystemMessage() {
     const { t } = useTranslation()
     const role = useAuiState((s) => s.message.role)
@@ -118,6 +132,14 @@ export function HappySystemMessage() {
                         <CodeBlock code={goalMessage} language="json" />
                     </details>
                 </section>
+            </MessagePrimitive.Root>
+        )
+    }
+
+    if (event?.type === 'message' && typeof event.customType === 'string' && event.customType && text) {
+        return (
+            <MessagePrimitive.Root id={getConversationMessageAnchorId(messageId)} className="scroll-mt-4 py-1">
+                <CustomMessageCard label={event.customType} text={text} />
             </MessagePrimitive.Root>
         )
     }

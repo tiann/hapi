@@ -38,9 +38,10 @@ final class GeneratedMediaPresentation {
     private(set) var playbackUnavailable = false
     @ObservationIgnored private var loadGeneration = UUID()
 
-    init(block: GeneratedImageBlock) {
+    init(block: GeneratedImageBlock, initialImage: UIImage? = nil) {
         self.block = block
         kind = GeneratedMediaKind(mimeType: block.mimeType)
+        self.image = initialImage
     }
 
     func load(using loader: GeneratedMediaLoader) async {

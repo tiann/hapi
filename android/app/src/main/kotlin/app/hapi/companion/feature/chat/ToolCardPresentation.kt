@@ -3,6 +3,7 @@ package app.hapi.companion.feature.chat
 import android.content.res.Resources
 import androidx.annotation.DrawableRes
 import app.hapi.companion.R
+import app.hapi.companion.feature.chat.blocks.codexPatchFiles
 import app.hapi.companion.feature.chat.blocks.toolPresentationName
 import app.hapi.protocol.chat.ChatToolCall
 import app.hapi.protocol.chat.getInputStringAny
@@ -284,6 +285,12 @@ fun toolCardPresentation(
             return ToolCardPresentation(ToolIcons.WEB, query ?: res.getString(R.string.tool_web_search), query?.let { truncate(it, 80) })
         }
 
+        "CursorTask" -> return ToolCardPresentation(
+            ToolIcons.AGENT,
+            getInputStringAny(input, listOf("title", "description")) ?: res.getString(R.string.tool_task),
+            getInputStringAny(input, listOf("prompt"))?.let { truncate(it, 120) },
+        )
+
         "Task", "Agent" -> {
             val inputName = getInputStringAny(input, listOf("name"))
             val teamName = getInputStringAny(input, listOf("team_name"))
@@ -350,6 +357,10 @@ fun toolCardPresentation(
 
         "ExitPlanMode", "exit_plan_mode" -> return ToolCardPresentation(ToolIcons.PLAN, res.getString(R.string.tool_plan_proposal), null)
 
+        "CursorCreatePlan" -> return ToolCardPresentation(
+            ToolIcons.PLAN, res.getString(R.string.tool_plan_proposal), getInputStringAny(input, listOf("name")),
+        )
+
         "Skill" -> {
             val skill = getInputStringAny(input, listOf("skill"))
             return ToolCardPresentation(
@@ -374,8 +385,7 @@ fun toolCardPresentation(
         }
 
         "CodexPatch" -> {
-            val changes = input.asObjectOrNull()?.get("changes").asObjectOrNull()
-            val files = changes?.keys?.toList().orEmpty()
+            val files = codexPatchFiles(input).map { it.path }
             val subtitle = files.firstOrNull()?.let { first ->
                 val display = basename(displayPath(first, basePath))
                 if (files.size > 1) "$display (+${files.size - 1})" else display

@@ -12,6 +12,12 @@ import { createAgyAcpBackend } from './utils/agyAcpBackend';
 
 vi.mock('@/ui/ink/RemoteModeDisplay', () => ({ RemoteModeDisplay: () => null }));
 vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn(), warn: vi.fn(), info: vi.fn() } }));
+vi.mock('@/codex/utils/buildHapiMcpBridge', () => ({
+    buildHapiMcpBridge: vi.fn(async () => ({
+        server: { url: 'http://127.0.0.1:0/mcp', stop: vi.fn() },
+        mcpServers: { hapi: { command: 'hapi', args: ['mcp', '--url', 'http://127.0.0.1:0/mcp'] } }
+    }))
+}));
 
 type Frame = { t: number; direction: string; message: Record<string, unknown> };
 const frames = agyQuestionTurn.frames as Frame[];
@@ -91,9 +97,9 @@ function makeClient() {
     };
 }
 
-function agentRequests(client: ReturnType<typeof makeClient>): Record<string, { tool: string; arguments: unknown }> {
+function agentRequests(client: ReturnType<typeof makeClient>): Record<string, { tool: string; arguments: unknown; toolCallId?: string }> {
     const state = client.updateAgentState.mock.calls
-        .reduce((current, [update]) => (update as (s: object) => object)(current), {} as object) as { requests?: Record<string, { tool: string; arguments: unknown }> };
+        .reduce((current, [update]) => (update as (s: object) => object)(current), {} as object) as { requests?: Record<string, { tool: string; arguments: unknown; toolCallId?: string }> };
     return state.requests ?? {};
 }
 
@@ -124,14 +130,16 @@ describe('AgyAcpRemoteLauncher replaying a recorded agy 1.5.3 question', () => {
         const launcher = new AgyAcpRemoteLauncher(session, { createBackend: createAgyAcpBackend });
         const run = launcher.launch();
 
-        // HAPI shows agy's call_q under that call's lifetime id.
-        const questionId = (): string => Object.keys(agentRequests(client)).find((id) => id.startsWith('call_q#')) ?? 'missing';
+        // The request has its own URL-safe key; its toolCallId is agy's call_q lifetime id (the card).
+        const questionId = (): string => Object.entries(agentRequests(client))
+            .find(([, request]) => request.toolCallId?.startsWith('call_q#'))?.[0] ?? 'missing';
         await vi.waitFor(() => expect(agentRequests(client)[questionId()]).toMatchObject({
             tool: 'AskUserQuestion',
             arguments: { questions: [{ question: 'Do you prefer RED or BLUE?', multiSelect: false, allowFreeText: true, options: [{ label: '(Recommended) RED' }, { label: 'BLUE' }] }] }
         }), { timeout: 5000 });
+        expect(questionId()).toMatch(/^call_q_[0-9a-f-]{36}$/);
         expect(transport.initializeParams).toMatchObject({ clientCapabilities: { elicitation: { form: {} } } });
-        expect(client.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'tool-call', callId: questionId(), name: 'AskUserQuestion' }));
+        expect(client.sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'tool-call', callId: expect.stringMatching(/^call_q#/), name: 'AskUserQuestion' }));
 
         await client.rpcHandlerManager.handlers.get(RPC_METHODS.Permission)!({ id: questionId(), approved: true, answers: { '0': ['BLUE'] } });
         await vi.waitFor(() => expect(client.sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' }), { timeout: 10_000 });

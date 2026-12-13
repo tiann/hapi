@@ -343,3 +343,24 @@ describe('cli handler session-access memo', () => {
         store.close()
     })
 })
+
+describe('the app-level ping', () => {
+    it('is answered when an acknowledgement was sent, and left alone without one, instead of throwing', () => {
+        const socket = new FakeCliSocket()
+        socket.data = { namespace: 'default' }
+        registerCliHandlers(socket as unknown as CliSocketWithData, {
+            io: fakeIo,
+            store: new Store(':memory:'),
+            rpcRegistry: anyRegistry,
+            terminalRegistry: anyRegistry
+        })
+
+        // The ping carries no data: socket.io hands the handler its acknowledgement alone, when there is one.
+        let answered = 0
+        socket.handlers.get('ping')?.(() => { answered += 1 })
+        expect(answered).toBe(1)
+
+        // The call to the missing acknowledgement used to throw inside the socket handler.
+        expect(() => socket.handlers.get('ping')?.(undefined)).not.toThrow()
+    })
+})

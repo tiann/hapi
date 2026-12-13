@@ -17,6 +17,7 @@ import { splitAgyModelSelection } from '@hapi/protocol';
 import { listAgyModels } from '@/modules/common/agyModels';
 import { parseAgySwarmBoardCommand } from './agySwarmBoard';
 import { normalizeAgyModelSelection } from './utils/agyModelSelection';
+import { agyImageAttachmentsFor } from './utils/agyPromptContent';
 
 export async function runAgy(opts: {
     startedBy?: 'runner' | 'terminal';
@@ -69,6 +70,7 @@ export async function runAgy(opts: {
         permissionMode: mode.permissionMode,
         model: mode.model,
         effort: mode.effort,
+        ...(mode.imageAttachments?.length ? { imageAttachments: mode.imageAttachments } : {})
     }));
 
     let currentPermissionMode: PermissionMode = opts.permissionMode ?? 'request-review';
@@ -163,6 +165,7 @@ export async function runAgy(opts: {
                 permissionMode: currentPermissionMode,
                 model: sessionModel,
                 effort: sessionEffort,
+                ...agyImageAttachmentsFor(message.content.attachments)
             };
             if (parseAgySwarmBoardCommand(formattedText)) {
                 messageQueue.pushIsolated(formattedText, mode, localId);
@@ -185,6 +188,14 @@ export async function runAgy(opts: {
             onModeChange: createModeChangeHandler(session),
             onSessionReady: (instance) => {
                 sessionWrapperRef.current = instance;
+                // Without --model agy picks its own default. Record it like any
+                // other selection so the composer shows the running model and effort.
+                instance.adoptReportedModel = (modelId) => {
+                    if (sessionModel) return;
+                    // A requested effort still applies on top of the default's base.
+                    sessionModel = sessionEffort ? (splitAgyModelSelection(modelId).model ?? modelId) : modelId;
+                    syncSessionMode();
+                };
                 syncSessionMode();
             }
         });

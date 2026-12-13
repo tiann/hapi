@@ -1,6 +1,4 @@
-import React from "react";
 import { Session } from "./session";
-import { RemoteModeDisplay } from "@/ui/ink/RemoteModeDisplay";
 import { claudeRemote, type ClaudeSteerTarget, type CompactSummaryPayload } from "./claudeRemote";
 import { convertAgentMessage } from "@/agent/messageConverter";
 import { PermissionHandler } from "./utils/permissionHandler";
@@ -13,9 +11,9 @@ import { SDKToLogConverter } from "./utils/sdkToLogConverter";
 import { PLAN_FAKE_REJECT } from "./sdk/prompts";
 import { claudeProcessModeKey, claudeBatchModeHash, EnhancedMode } from "./loop";
 import { OutgoingMessageQueue } from "./utils/OutgoingMessageQueue";
-import type { ClaudePermissionMode } from "@hapi/protocol/types";
+import type { PermissionModeOf, Flavors } from "@hapi/protocol/types";
 import { RPC_METHODS } from "@hapi/protocol/rpcMethods";
-import { parseSpecialCommand } from "@/parsers/specialCommands";
+import { getClaudeNativeSlashCommand, parseSpecialCommand } from "@/parsers/specialCommands";
 import { deriveSpawnArgs, isSessionMaterialized } from './conversationHistory';
 import { ClaudeToolResultImages } from './utils/toolResultImages';
 import { applySessionTitleFallback, readNativeSessionTitle, stripAttachmentReferences } from './utils/sessionTitleFallback';
@@ -24,11 +22,12 @@ import {
     type RemoteLauncherDisplayContext,
     type RemoteLauncherExitReason
 } from "@/modules/common/remote/RemoteLauncherBase";
+import { reserveQueuedSteer } from "@/modules/common/remote/reserveQueuedSteer";
 
 interface PermissionsField {
     date: number;
     result: 'approved' | 'denied';
-    mode?: ClaudePermissionMode;
+    mode?: PermissionModeOf<typeof Flavors.claude>;
     allowedTools?: string[];
 }
 
@@ -68,7 +67,10 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
         this.session = session;
     }
 
-    protected createDisplay(context: RemoteLauncherDisplayContext): React.ReactElement {
+    protected async createDisplay(context: RemoteLauncherDisplayContext): Promise<React.ReactElement> {
+        const [{ default: React }, { RemoteModeDisplay }] = await Promise.all([
+            import('react'), import('@/ui/ink/RemoteModeDisplay')
+        ]);
         return React.createElement(RemoteModeDisplay, context);
     }
 
@@ -161,6 +163,8 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
         this.permissionHandler = permissionHandler;
 
         const toolResultImages = new ClaudeToolResultImages();
+        // SDK-converted rows (sdkToLogConverter) — do NOT pass nativeChainIds;
+        // those uuids are generated and must not look native for cold resume (#2853).
         const messageQueue = new OutgoingMessageQueue(
             (logMessage) => toolResultImages.send(session.client, logMessage)
         );
@@ -197,25 +201,19 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 if (!localId) {
                     return { steered: false, error: 'Missing localId' };
                 }
+                // A Hub follow-up default (not the user's Steer button) must
+                // never dismiss an approval or question the user still owes.
+                const automatic = (payload as { automatic?: unknown }).automatic === true;
                 const active = this.steerTarget;
                 if (!active || active.signal.aborted) {
                     return { steered: false, error: 'No active steerable turn' };
                 }
-                const taken = session.queue.takeByLocalId(localId);
-                if (!taken) {
-                    return { steered: false, error: 'Message not in queue' };
-                }
-                if (taken.item.isolate || parseSpecialCommand(taken.item.message).type !== null) {
-                    session.queue.restoreReservation(taken);
-                    return { steered: false, error: 'Control commands cannot be steered' };
-                }
-                if (taken.item.modeHash !== active.modeHash) {
-                    session.queue.restoreReservation(taken);
-                    return { steered: false, error: 'Queued message mode differs from the active turn' };
-                }
-                if (!session.queue.beginReservationDispatch(taken)) {
-                    return { steered: false, error: 'Steer cancelled' };
-                }
+                const reserved = reserveQueuedSteer(
+                    session.queue, localId, (item) => item.modeHash === active.modeHash,
+                    (message) => parseSpecialCommand(message).type !== null
+                );
+                if ('error' in reserved) return reserved;
+                const { reservation: taken } = reserved;
                 const dispatchStatePersisted = await session.client.setSteerDeliveryState([localId], 'dispatching');
                 if (!dispatchStatePersisted) {
                     session.queue.markReservationIndeterminate(taken);
@@ -246,6 +244,10 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     return { steered: false, error: 'Active turn changed' };
                 }
 
+                if (automatic && permissionHandler.hasPendingRequests()) {
+                    await restoreQueuedReservation();
+                    return { steered: false, error: 'A decision is pending' };
+                }
                 const deliveredText = session.expandSkillReference(taken.item.message);
                 session.client.notePendingHubPromptEcho(deliveredText, [localId]);
                 const delivery = active.target.steer(deliveredText);
@@ -544,6 +546,11 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 // typecheck with "Property 'isolate' does not exist on type
                 // 'never'" (verified against `bun run typecheck`).
                 let inFlightMessage: InFlightMessage | null = null as InFlightMessage | null;
+                const restoreInFlightMessage = () => {
+                    if (!inFlightMessage) return;
+                    session.queue.unshiftBatch(inFlightMessage);
+                    inFlightMessage = null;
+                };
                 // A resume-at respawn (rewind restart or crash re-arm) starts
                 // query() before any prompt exists, so the first-mode
                 // overwrite inside claudeRemote() never runs and bootstrapMode
@@ -588,6 +595,28 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     modeHash = claudeBatchModeHash(resumeAtBootstrapMode);
                     mode = resumeAtBootstrapMode;
                 }
+                const resetSession = () => {
+                    logger.debug('[remote]: Session reset');
+                    session.clearSessionId();
+                    permissionHandler.reset();
+                    sdkToLogConverter.resetParentChain();
+                    session.consumeOneTimeFlags();
+                    session.onConversationReset?.();
+                };
+                let clearHookSessionId: string | undefined;
+                let awaitingLateClearHook = false;
+                session.handleRemoteClearHook = (sessionId) => {
+                    const clearInFlight = inFlightMessage && getClaudeNativeSlashCommand(inFlightMessage.deliveredText) === 'clear';
+                    if (!clearInFlight && !awaitingLateClearHook) return false;
+                    if (sessionId !== session.sessionId) {
+                        resetSession();
+                        session.onSessionFound(sessionId);
+                        clearHookSessionId = sessionId;
+                        awaitingLateClearHook = false;
+                        inFlightMessage = null;
+                    }
+                    return true;
+                };
                 try {
                     await claudeRemote({
                         sessionId: session.sessionId,
@@ -623,7 +652,8 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                             const localId = inFlightMessage?.items.find((item) => item.localId)?.localId;
                             recordHistoryPoint(localId, nativePromptUuid);
                         },
-                        nextMessage: async () => {
+                        onInputUndelivered: restoreInFlightMessage,
+                        nextMessage: async (correlatesResults, streamSignal) => {
                             // Flush any pending outgoing messages before consuming the next user
                             // turn. Without this, scheduleProcessing()'s setTimeout(fn,0) fires
                             // after the microtask that sends messages-consumed, causing the hub
@@ -634,6 +664,10 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                             // Drain it before ready so live clients receive the round metadata before
                             // they close out the running turn.
                             await messageQueue.flush();
+                            const dequeueSignal = streamSignal
+                                ? AbortSignal.any([controller.signal, streamSignal])
+                                : controller.signal;
+                            if (dequeueSignal.aborted) return null;
 
                             if (pending) {
                                 let p = pending;
@@ -663,14 +697,24 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                                 return { ...p, message: deliveredText };
                             }
 
-                            let msg = await session.queue.waitForMessagesAndGetAsString(controller.signal);
+                            const msg = await session.queue.waitForMessagesAndGetAsString(dequeueSignal);
 
                             if (msg) {
+                                if (dequeueSignal.aborted) {
+                                    session.queue.unshiftBatch(msg);
+                                    return null;
+                                }
+                                const command = msg.isolate ? parseSpecialCommand(msg.message).type : null;
+                                const canRunIsolatedInProcess = deliveredMessageThisAttempt
+                                    && correlatesResults
+                                    && !spawnArgs?.includes('--disable-slash-commands')
+                                    && (command === 'compact' || command === 'clear');
+                                const requiresIsolationRestart = msg.isolate && !canRunIsolatedInProcess;
                                 // An effort-only change is applied to the running process.
                                 // The batch is already dequeued, so park it first: if Claude
                                 // refuses, times out or exits meanwhile, it stays in `pending`
                                 // and the next attempt starts with the new effort instead.
-                                const effortOnlyChange = Boolean(modeHash && msg.hash !== modeHash && !msg.isolate && mode
+                                const effortOnlyChange = Boolean(modeHash && msg.hash !== modeHash && !requiresIsolationRestart && mode
                                     && hashObject(claudeProcessModeKey(msg.mode)) === hashObject(claudeProcessModeKey(mode)));
                                 let effortApplied = false;
                                 if (effortOnlyChange && applyEffort !== null) {
@@ -683,7 +727,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                                     }
                                     pending = null;
                                 }
-                                if (((modeHash && msg.hash !== modeHash) || msg.isolate) && !effortApplied) {
+                                if (((modeHash && msg.hash !== modeHash) || requiresIsolationRestart) && !effortApplied) {
                                     // Parked into `pending`, not handed to the
                                     // SDK -- deliberately NOT tracked as
                                     // inFlightMessage. `pending` is declared
@@ -735,6 +779,10 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         onThinkingChange: session.onThinkingChange,
                         claudeEnvVars: session.claudeEnvVars,
                         onMessage,
+                        onDroppedResult: (message) => sdkToLogConverter.consumeResultForAccounting(message),
+                        onSpawn: (fresh) => {
+                            if (fresh) sdkToLogConverter.startFreshProcessBaseline();
+                        },
                         onContextUsage: (usage) => sdkToLogConverter.applyContextUsage(usage.model, usage.maxTokens),
                         onAccountIdentity: (identity) => sdkToLogConverter.updateAccountIdentity?.(identity),
                         onFirstResult: (initialMessage) => {
@@ -746,35 +794,25 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                                     nativeTitle ?? stripAttachmentReferences(initialMessage)
                                 ));
                         },
-                        onResultAccepted: () => {
+                        onResultAccepted: (keepClearHookPending = false) => {
                             // The input has completed at the SDK boundary even
                             // if ready is deferred (compact summary lookup, or
                             // a steer follow-up turn). A later stream failure
                             // must not replay it.
                             reachedReadyThisAttempt = true;
                             inFlightMessage = null;
+                            clearHookSessionId = undefined;
+                            awaitingLateClearHook = keepClearHookPending;
                         },
                         onCompletionEvent: (message: string) => {
                             logger.debug(`[remote]: Completion event: ${message}`);
                             session.client.sendSessionEvent({ type: 'message', message });
                         },
-                        onSessionReset: () => {
-                            logger.debug('[remote]: Session reset');
-                            session.clearSessionId();
-                            // /clear discards the resume anchor along with the
-                            // context. Without this, the flag would outlive the
-                            // reset (claudeRemote() returns before spawning
-                            // Claude, so onSessionFound never fires) and the
-                            // next launch would resume the session the user
-                            // just asked to clear.
-                            session.consumeOneTimeFlags();
-                            // The reset also discards the conversation a
-                            // pending rewind points into: the runner cancels
-                            // the durable intent, and the next spawn's
-                            // boundary derivation sees no intent - the flag
-                            // is never stored on claudeArgs, so there is
-                            // nothing to strip here.
-                            session.onConversationReset?.();
+                        getClearHookSessionId: () => clearHookSessionId,
+                        onSessionReset: (sessionId) => {
+                            if (sessionId === undefined || sessionId !== session.sessionId) {
+                                resetSession();
+                            }
                         },
                         onReady: async (completionEvent?: string, compactSummary?: CompactSummaryPayload, compactContextTokens?: number) => {
                             // Reaching ready at all means this attempt is not an
@@ -783,6 +821,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                             // longer "in flight" either.
                             reachedReadyThisAttempt = true;
                             inFlightMessage = null;
+                            clearHookSessionId = undefined;
                             session.consumeStartupResumeSessionAt?.();
 
                             await messageQueue.flush();
@@ -879,31 +918,6 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 } catch (e) {
                     logger.debug('[remote]: launch error', e);
 
-                    // Restores a message batch that was already
-                    // dequeued+acked from the queue (see
-                    // MessageQueue2.collectBatch: the ack fires at dequeue
-                    // time, before the SDK ever sees the message) but never
-                    // got a chance to be processed, so it is retried instead
-                    // of lost. Each original item is unshifted individually,
-                    // in reverse order, so per-item localId is preserved
-                    // (reconnecting the retried prompt to its hub row instead
-                    // of a localId-less orphan) and the original relative
-                    // order is restored -- collectBatch() joins same-mode
-                    // items into a single `message` string for the SDK, but
-                    // still returns the pre-join `items` breakdown for this.
-                    const restoreInFlightMessage = () => {
-                        if (!inFlightMessage) return;
-                        const { items, mode, isolate } = inFlightMessage;
-                        for (const item of [...items].reverse()) {
-                            if (isolate) {
-                                session.queue.unshiftIsolated(item.message, mode, item.localId);
-                            } else {
-                                session.queue.unshift(item.message, mode, item.localId);
-                            }
-                        }
-                        inFlightMessage = null;
-                    };
-
                     if (!this.exitReason) {
                         const detail = e instanceof Error ? e.message : String(e);
 
@@ -983,6 +997,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         restoreInFlightMessage();
                     }
                 } finally {
+                    session.handleRemoteClearHook = null;
                     logger.debug('[remote]: launch finally');
 
                     for (let [toolCallId, { parentToolCallId }] of ongoingToolCalls) {

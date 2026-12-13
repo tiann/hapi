@@ -17,16 +17,33 @@ public protocol SyntaxHighlighting: Sendable {
     /// plain monospaced text (unknown language, oversized input, engine
     /// unavailable). Synchronous; may be slow — call off the main thread.
     func highlight(_ code: String, language: String?, dark: Bool) -> AttributedString?
+
+    /// Fast, non-blocking cache lookup so recycled `CodeBlockView` cells can
+    /// render already-highlighted code on the first frame without spawning a
+    /// background task or triggering a second layout pass.
+    func cachedHighlight(_ code: String, language: String?, dark: Bool) -> AttributedString?
 }
 
 public extension SyntaxHighlighting {
+    func cachedHighlight(_ code: String, language: String?, dark: Bool) -> AttributedString? {
+        nil
+    }
+
     /// Runs `highlight` on a background task so view code never blocks the
-    /// main thread on JavaScriptCore.
+    /// main thread on JavaScriptCore, forwarding SwiftUI `.task` cancellation
+    /// so offscreen scrolled-past code blocks drop out before acquiring JS.
     func highlightAsync(_ code: String, language: String?, dark: Bool) async -> AttributedString? {
+        guard !Task.isCancelled else { return nil }
         let engine = self
-        return await Task.detached(priority: .utility) {
-            engine.highlight(code, language: language, dark: dark)
-        }.value
+        let work = Task.detached(priority: .utility) { () -> AttributedString? in
+            guard !Task.isCancelled else { return nil }
+            return engine.highlight(code, language: language, dark: dark)
+        }
+        return await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
+        }
     }
 }
 
@@ -46,8 +63,16 @@ public final class HighlightrEngine: SyntaxHighlighting, @unchecked Sendable {
     private static let darkThemeName = "atom-one-dark"
 
     private final class CachedHighlight {
+        let code: String
+        let language: String
+        let dark: Bool
         let value: AttributedString
-        init(_ value: AttributedString) { self.value = value }
+        init(code: String, language: String, dark: Bool, value: AttributedString) {
+            self.code = code
+            self.language = language
+            self.dark = dark
+            self.value = value
+        }
     }
 
     private let lock = NSLock()
@@ -57,15 +82,35 @@ public final class HighlightrEngine: SyntaxHighlighting, @unchecked Sendable {
     private let cache = NSCache<NSString, CachedHighlight>()
 
     public init() {
-        cache.countLimit = 64
+        cache.countLimit = 256
     }
 
-    public func highlight(_ code: String, language: String?, dark: Bool) -> AttributedString? {
+    private static func normalizedLanguage(_ language: String?) -> String? {
         guard let language, !language.isEmpty else { return nil }
         let lang = language.lowercased()
         if lang == "text" || lang == "plain" || lang == "plaintext" || lang == "txt" {
             return nil
         }
+        return lang
+    }
+
+    private static func cacheKey(code: String, language lang: String, dark: Bool) -> NSString {
+        "\(lang)|\(dark ? "d" : "l")|\(code.count)|\(code.hashValue)" as NSString
+    }
+
+    public func cachedHighlight(_ code: String, language: String?, dark: Bool) -> AttributedString? {
+        guard let lang = Self.normalizedLanguage(language) else { return nil }
+        let key = Self.cacheKey(code: code, language: lang, dark: dark)
+        guard let hit = cache.object(forKey: key),
+              hit.dark == dark,
+              hit.language == lang,
+              hit.code == code else { return nil }
+        return hit.value
+    }
+
+    public func highlight(_ code: String, language: String?, dark: Bool) -> AttributedString? {
+        guard !Task.isCancelled else { return nil }
+        guard let lang = Self.normalizedLanguage(language) else { return nil }
 
         // Cheap line cap before any JS work.
         var newlines = 0
@@ -74,14 +119,27 @@ public final class HighlightrEngine: SyntaxHighlighting, @unchecked Sendable {
             if newlines > Self.highlightedLineLimit { return nil }
         }
 
-        let key = "\(lang)|\(dark ? "d" : "l")|\(code.count)|\(code.hashValue)" as NSString
-        if let hit = cache.object(forKey: key) {
+        let key = Self.cacheKey(code: code, language: lang, dark: dark)
+        if let hit = cache.object(forKey: key),
+           hit.dark == dark,
+           hit.language == lang,
+           hit.code == code {
             return hit.value
         }
+
+        guard !Task.isCancelled else { return nil }
 
         // Highlightr wraps a single JSContext — serialize all access.
         lock.lock()
         defer { lock.unlock() }
+
+        guard !Task.isCancelled else { return nil }
+        if let hit = cache.object(forKey: key),
+           hit.dark == dark,
+           hit.language == lang,
+           hit.code == code {
+            return hit.value
+        }
 
         if engine == nil && !engineLoadFailed {
             engine = Highlightr()
@@ -99,7 +157,7 @@ public final class HighlightrEngine: SyntaxHighlighting, @unchecked Sendable {
         }
 
         let converted = Self.convertToSwiftUIColors(highlighted)
-        cache.setObject(CachedHighlight(converted), forKey: key)
+        cache.setObject(CachedHighlight(code: code, language: lang, dark: dark, value: converted), forKey: key)
         return converted
     }
 
@@ -146,6 +204,9 @@ public struct SystemPasteboard: PasteboardWriting {
     @MainActor public func copy(_ string: String) {
         #if canImport(UIKit)
         UIPasteboard.general.string = string
+        #if !targetEnvironment(macCatalyst)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        #endif
         #elseif canImport(AppKit)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(string, forType: .string)

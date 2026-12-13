@@ -1,11 +1,15 @@
 import { readFileSync, existsSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { inject } from 'vitest'
+import { HAPI_TEST_CONFIG_PROVIDE_KEY, requireInjectedTestConfigFile } from './testConfigPath'
 
 // This file runs at the top level of each vitest worker, before any test file
 // is imported. It reads the hub config written by globalSetup.ts and injects
 // the env vars so the CLI configuration singleton sees the temp hub.
-const CONFIG_FILE = join(tmpdir(), 'hapi-test-config.json')
+//
+// Path comes from globalSetup via vitest provide/inject (unique per run), not
+// a machine-global fixed file under tmpdir(). Missing inject must throw - never
+// fall back to a shared default path.
+const CONFIG_FILE = requireInjectedTestConfigFile(inject(HAPI_TEST_CONFIG_PROVIDE_KEY))
 
 if (!existsSync(CONFIG_FILE)) {
     throw new Error(

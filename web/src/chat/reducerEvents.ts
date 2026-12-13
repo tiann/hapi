@@ -83,7 +83,7 @@ export function dedupeAgentEvents(blocks: ChatBlock[]): ChatBlock[] {
             continue
         }
 
-        if (event.type === 'message' && typeof event.message === 'string') {
+        if (event.type === 'message' && typeof event.message === 'string' && !event.customType) {
             const message = event.message.trim()
             const key = `message:${message}`
             if (key === prevEventKey) {

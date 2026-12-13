@@ -21,6 +21,8 @@ struct LinkOpenHandling: ViewModifier {
     /// Routes workspace-file citations to a real destination; nil shows the
     /// informational alert (the root fallback outside any session).
     var openWorkspaceFile: ((FilePathLink) -> Void)?
+    /// Routes `/sessions/<id>` citations to that session's chat.
+    var openSession: ((String) -> Void)?
 
     @State private var safariURL: IdentifiedURL?
     @State private var confirmURL: IdentifiedURL?
@@ -88,6 +90,10 @@ struct LinkOpenHandling: ViewModifier {
 
     @MainActor
     private func handle(_ url: URL) {
+        if let sessionLink = SessionPathLink(url: url) {
+            openSession?(sessionLink.sessionId)
+            return
+        }
         if let fileLink = FilePathLink(url: url) {
             if let openWorkspaceFile {
                 openWorkspaceFile(fileLink)
@@ -127,8 +133,11 @@ extension View {
     /// surfaces) for this subtree. Pass `openWorkspaceFile` to route
     /// `hapi-file://` citations into a real viewer instead of the fallback
     /// alert.
-    func handlesHapiLinks(openWorkspaceFile: ((FilePathLink) -> Void)? = nil) -> some View {
-        modifier(LinkOpenHandling(openWorkspaceFile: openWorkspaceFile))
+    func handlesHapiLinks(
+        openWorkspaceFile: ((FilePathLink) -> Void)? = nil,
+        openSession: ((String) -> Void)? = nil
+    ) -> some View {
+        modifier(LinkOpenHandling(openWorkspaceFile: openWorkspaceFile, openSession: openSession))
     }
 }
 

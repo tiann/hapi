@@ -58,6 +58,16 @@ export function parseCursorSpecialCommand(message: string): CursorSpecialCommand
     return { type: null };
 }
 
+/**
+ * True for any message shaped like a slash command (`/name` or `/name args`).
+ * Cursor advertises its commands over ACP at any time, so isolation is decided
+ * by shape rather than by a catalog that may not have arrived yet. A path such
+ * as `/tmp/x` is not a command.
+ */
+export function isCursorSlashCommand(message: string): boolean {
+    return /^\/[^\s/]+(\s|$)/.test(message.trim());
+}
+
 export function cursorPassThroughStatusMessage(command: CursorPassThroughCommand): string {
     switch (command) {
         case 'compress':

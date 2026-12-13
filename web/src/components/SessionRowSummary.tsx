@@ -1,12 +1,20 @@
+import { useHubClock } from '@/lib/app-context'
 import { useMemo, useRef, useSyncExternalStore } from 'react'
 import type { SessionSummary } from '@/types/api'
 import { AgentFlavorIcon } from '@/components/AgentFlavorIcon'
 import { InfoIcon, LoaderIcon, ScheduleIcon, StoppedBadgeIcon } from '@/components/icons'
 import { HoverTooltip, SESSION_ROW_TOOLTIP_FOCUS_CLASS, useSessionRowTooltipIds } from '@/components/HoverTooltip'
 import { getAttentionLabel, SessionAttentionIndicator, SessionRequestIcon } from '@/components/SessionAttentionIndicator'
-import { classifySessionAttention, sessionIsUnread } from '@/lib/sessionAttention'
+import {
+    classifySessionAttention,
+    getSessionBlockedLabelKey,
+    getSessionBlockedState,
+    sessionBlockedIsError,
+    sessionIsUnread
+} from '@/lib/sessionAttention'
 import { getSessionLastSeenAt, getSessionManualUnreadAt } from '@/lib/sessionLastSeen'
 import { formatRelativeTime } from '@/lib/relativeTime'
+import { getStoppedSessionTime } from '@/lib/sessionListOrder'
 import { formatScheduledTooltipDetail } from '@/lib/scheduledTime'
 import { getCodexImportedAt, subscribeCodexImportedSessions } from '@/lib/codexImportedSessions'
 import { useMinuteTick } from '@/hooks/useMinuteTick'
@@ -15,7 +23,7 @@ import { getSessionTitle } from '@/lib/sessionTitle'
 import { useTranslation } from '@/lib/use-translation'
 import { getWorktreeSessionLabel } from '@/lib/sessionWorktreeLabel'
 import { SessionPrChip } from '@/components/SessionPrChip'
-import { getPrimaryGithubPrRef, type PrChipDisplayProfile } from '@hapi/protocol'
+import { getNativeTranscriptImport, getPrimaryGithubPrRef, type PrChipDisplayProfile } from '@hapi/protocol'
 import {
     attachedJobFraction,
     formatAttachedJobProgress,
@@ -70,12 +78,16 @@ function formatCodexImportedRelativeTime(
 function getSessionTimeLabel(
     session: SessionSummary,
     importedAt: number | null,
-    t: (key: string, params?: Record<string, string | number>) => string
+    t: (key: string, params?: Record<string, string | number>) => string,
+    showStoppedTime: boolean
 ): string | null {
     if (importedAt !== null) {
         return formatCodexImportedRelativeTime(importedAt, t)
     }
-    return formatRelativeTime(session.updatedAt, t)
+    // In a list ordering stopped sessions by stop time (Active first), a stopped
+    // row shows that time: its stop time when later than its last update.
+    const time = showStoppedTime && !session.active ? getStoppedSessionTime(session) : session.updatedAt
+    return formatRelativeTime(time, t)
 }
 
 const PRESENCE_BADGE_CLASS = {
@@ -131,6 +143,8 @@ export function SessionRowSummary(props: {
     contentSearchTruncated?: boolean
     /** Extra classes for the right-hand time/progress cluster (e.g. to yield to hover actions). */
     trailingClassName?: string
+    /** Show a stopped row's stop time, for lists that order stopped rows by it (Active first). */
+    showStoppedTime?: boolean
 }) {
     const {
         session: s,
@@ -152,6 +166,7 @@ export function SessionRowSummary(props: {
         contentSnippet,
         contentSearchTruncated = false,
         trailingClassName,
+        showStoppedTime = false,
     } = props
     const { t } = useTranslation()
     const sessionName = getSessionTitle(s)
@@ -171,6 +186,11 @@ export function SessionRowSummary(props: {
     // Unread rows hand the agent icon to the attention tooltip as the "unread"
     // symbol, so it is no longer the presence badge and must not pulse.
     const plainUnreadTarget = attention?.kind === 'unread' && nestedTooltips && !attentionTooltipIdProp
+    // Blocked rides a different visual channel to the attention dot (chip +
+    // row rail), so a session can be both blocked and awaiting a permission
+    // without either signal having to win.
+    const blocked = getSessionBlockedState(s, { now: Date.now() })
+    const blockedLabel = blocked ? t(getSessionBlockedLabelKey(blocked)) : null
     const urgentAttention = attention !== null
         && (attention.kind === 'permission' || attention.kind === 'input')
     const modelErrorActive = hasUrgentModelError(s.metadata)
@@ -187,11 +207,13 @@ export function SessionRowSummary(props: {
     const scheduleId = scheduleTooltipIdProp ?? ownedIds.scheduleId
     // Rows are memoized, so the label keeps itself current (also advances job elapsed).
     useMinuteTick()
-    const nowMs = Date.now()
-    const codexSessionId = s.metadata?.flavor === 'codex' ? s.metadata?.agentSessionId : null
+    const nowMs = useHubClock()?.now() ?? Date.now()
+    const codexSessionId = getNativeTranscriptImport(s.metadata?.flavor) === 'codex'
+        ? s.metadata?.agentSessionId
+        : null
     const legacyImportedAt = useSyncExternalStore(subscribeCodexImportedSessions, () => getCodexImportedAt(codexSessionId))
     const importedAt = s.metadata?.codexImportedAt !== undefined ? s.metadata.codexImportedAt : legacyImportedAt
-    const timeLabel = getSessionTimeLabel(s, importedAt, t)
+    const timeLabel = getSessionTimeLabel(s, importedAt, t, showStoppedTime)
     const attachedJob = s.attachedJob?.status === 'running' ? s.attachedJob : null
     const jobStale = attachedJob ? isAttachedJobStale(attachedJob, nowMs) : false
     const jobFraction = attachedJob ? attachedJobFraction(attachedJob) : null
@@ -206,18 +228,11 @@ export function SessionRowSummary(props: {
         ? getPrimaryGithubPrRef(s.metadata?.externalRefs)
         : null
 
-    // Presence represents work and connection state on the agent icon. Work
-    // that outlives the `thinking` flag — background tasks (e.g. a background
-    // subagent), derived tool work (hub transcript sweep) and an attached job —
-    // is still work, so it renders working: a waiting badge would read as done.
-    const derivedWork = s.derivedToolWork === true
-    const isRunning = s.active && s.thinking
-    const isBackgroundOnly = s.active && !s.thinking && (s.backgroundTaskCount ?? 0) > 0
-    const presence: 'working' | 'waiting' | 'stopped' = isRunning || attachedJob || derivedWork || isBackgroundOnly
-        ? 'working'
-        : s.active
-            ? 'waiting'
-            : 'stopped'
+    // An attached process reports through its own meter, independently of the agent.
+    const hasForegroundWork = s.active && (s.thinking || s.derivedToolWork === true)
+    const isBackgroundOnly = s.active && !hasForegroundWork && (s.backgroundTaskCount ?? 0) > 0
+    const hasRunningWork = hasForegroundWork || isBackgroundOnly
+    const presence = hasRunningWork ? 'working' : s.active ? 'waiting' : 'stopped'
     const isUnread = sessionIsUnread(s, {
         lastSeenAt: getSessionLastSeenAt(s.id),
         manualUnreadAt: getSessionManualUnreadAt(s.id, s.readState),
@@ -227,16 +242,6 @@ export function SessionRowSummary(props: {
         : s.active && (s.pendingRequestsCount ?? 0) > 0
             ? (s.pendingRequestKinds?.length && !s.pendingRequestKinds.includes('permission') ? 'input' : 'permission')
             : null
-    // `thinking` is authoritative for foreground activity. A pending input can
-    // be blocking or async, and summaries do not distinguish the two, so keep
-    // the spinner rather than hiding real work behind the request symbol.
-    // An attached job keeps its own running spinner because it outlives the
-    // agent and is independently visible; hub-derived open tool work
-    // (autonomous rounds) spins for the same reason — the transcript proves the
-    // agent is mid-call. Background-only work spins too: a static dot reads as
-    // "finished" while the work is still going. Its label tells the two apart.
-    const hasForegroundWork = Boolean(attachedJob) || derivedWork || isRunning
-    const hasRunningWork = hasForegroundWork || isBackgroundOnly
     // While any work runs, the spinner colour carries unread; the bold title and
     // accented time are the at-rest look.
     const emphasizeUnread = isUnread && !hasRunningWork
@@ -262,7 +267,7 @@ export function SessionRowSummary(props: {
     useLowRateAnimation(modelErrorRef, 'ping', modelErrorActive)
     useLowRateAnimation(activityRef, 'spin', hasRunningWork)
     useLowRateAnimation(jobDotRef, 'pulse', attachedJob !== null && !jobStale)
-    useLowRateAnimation(jobStripesRef, 'stripes', attachedJob !== null && jobFraction === null)
+    useLowRateAnimation(jobStripesRef, 'stripes', attachedJob !== null && !jobStale && jobFraction === null)
 
     const agentIcon = (
         <span className="relative inline-flex h-6 w-6 shrink-0 items-center justify-center">
@@ -300,6 +305,22 @@ export function SessionRowSummary(props: {
                         >
                             {sessionName}
                         </div>
+                        {blocked && blockedLabel ? (
+                            <span
+                                data-testid="session-blocked-chip"
+                                className={`inline-flex shrink-0 items-center rounded border px-1 py-px text-[10px] font-semibold uppercase leading-none tracking-wide ${
+                                    blocked.stale
+                                        ? 'border-[var(--app-border)] text-[var(--app-hint)]'
+                                        : sessionBlockedIsError(blocked)
+                                            ? 'border-[var(--app-badge-error-border)] bg-[var(--app-badge-error-bg)] text-[var(--app-badge-error-text)]'
+                                            : 'border-[var(--app-badge-warning-border)] bg-[var(--app-badge-warning-bg)] text-[var(--app-badge-warning-text)]'
+                                }`}
+                                title={blocked.note ?? blockedLabel}
+                                aria-label={blocked.note ? `${blockedLabel} — ${blocked.note}` : blockedLabel}
+                            >
+                                {blockedLabel}
+                            </span>
+                        ) : null}
                         {/* Model error outranks activity/unread: the turn looked
                             finished but failed, so this must not be collapsed
                             into the combined indicator below. */}
@@ -374,7 +395,9 @@ export function SessionRowSummary(props: {
                                 {todoProgress.completed}/{todoProgress.total}
                             </span>
                         ) : null}
-                        {!attention && s.active && s.pendingRequestsCount > 0 ? (
+                        {/* The blocked chip already names the reason; repeating
+                            "pending N" here just crowds the title out of a narrow row. */}
+                        {!attention && !blocked && s.active && s.pendingRequestsCount > 0 ? (
                             <span className="shrink-0 text-[var(--app-badge-warning-text)]">
                                 {t('session.item.pending')} {s.pendingRequestsCount}
                             </span>

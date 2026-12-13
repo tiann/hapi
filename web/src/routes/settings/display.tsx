@@ -5,7 +5,8 @@ import { getColorThemeOptions, getColorThemePreview, useColorTheme, type ColorTh
 import { getFontScaleOptions, useFontScale } from '@/hooks/useFontScale'
 import { getTerminalFontSizeOptions, useTerminalFontSize } from '@/hooks/useTerminalFontSize'
 import { getSessionListStatusModeOptions, useSessionListStatusMode } from '@/hooks/useSessionListStatusMode'
-import { useShowActiveSessionsOnly } from '@/hooks/useShowActiveSessionsOnly'
+import { getBlockedAlertModeOptions, useBlockedAlertMode } from '@/hooks/useBlockedAlertMode'
+import { unlockBlockedAlertAudioContext } from '@/lib/blockedAlertSound'
 import { isIndicatorSmoothingEnabled, setIndicatorSmoothing } from '@/hooks/useLowRateAnimation'
 import { useKeepUnreadSessionsVisible } from '@/hooks/useKeepUnreadSessionsVisible'
 import { usePinInProgressSessions } from '@/hooks/usePinInProgressSessions'
@@ -140,7 +141,7 @@ export default function SettingsDisplayPage() {
     const { fontScale, setFontScale } = useFontScale()
     const { terminalFontSize, setTerminalFontSize } = useTerminalFontSize()
     const { sessionListStatusMode, setSessionListStatusMode } = useSessionListStatusMode()
-    const { showActiveSessionsOnly, setShowActiveSessionsOnly } = useShowActiveSessionsOnly()
+    const { blockedAlertMode, setBlockedAlertMode } = useBlockedAlertMode()
     const { pinInProgressMode, setPinInProgressMode } = usePinInProgressSessions()
     const { keepUnreadSessionsVisible, setKeepUnreadSessionsVisible } = useKeepUnreadSessionsVisible()
     const { appBadgeEnabled, setAppBadgeEnabled } = useAppBadgePreference()
@@ -149,6 +150,7 @@ export default function SettingsDisplayPage() {
     const sessionHeaderOptions: ReadonlyArray<{ key: SessionHeaderMetadataKey; labelKey: string }> = [
         { key: 'showLabels', labelKey: 'settings.display.sessionHeader.showLabels' },
         { key: 'agent', labelKey: 'settings.display.sessionHeader.agent' },
+        { key: 'agentIcon', labelKey: 'settings.display.sessionHeader.agentIcon' },
         { key: 'project', labelKey: 'settings.display.sessionHeader.project' },
         { key: 'machine', labelKey: 'settings.display.sessionHeader.machine' },
         { key: 'lastActive', labelKey: 'settings.display.sessionHeader.lastActive' },
@@ -181,7 +183,6 @@ export default function SettingsDisplayPage() {
 
             <SettingsSection title={t('settings.display.sessions')}>
                 <SessionPreviewLimitControl />
-                <SettingsSwitch label={t('settings.display.activeSessionsOnly')} description={t('settings.display.activeSessionsOnly.desc')} checked={showActiveSessionsOnly} onChange={setShowActiveSessionsOnly} />
                 <SettingsChoiceGroup
                     label={t('settings.display.pinInProgressSessions')}
                     description={t('settings.display.pinInProgressSessions.desc')}
@@ -203,6 +204,21 @@ export default function SettingsDisplayPage() {
                     value={sessionListStatusMode}
                     options={getSessionListStatusModeOptions().map((option) => ({ value: option.value, label: t(option.labelKey) }))}
                     onChange={setSessionListStatusMode}
+                />
+                <SettingsChoiceGroup
+                    label={t('settings.display.blockedAlert')}
+                    description={t('settings.display.blockedAlert.desc')}
+                    value={blockedAlertMode}
+                    options={getBlockedAlertModeOptions().map((option) => ({ value: option.value, label: t(option.labelKey) }))}
+                    onChange={(mode) => {
+                        setBlockedAlertMode(mode)
+                        // Unlock Web Audio from THIS click/tap, the gesture
+                        // that enables sound mode — the later blocker-
+                        // arrival effect that actually plays the tone is
+                        // not a user gesture on mobile (#1717 cold-review
+                        // round 35).
+                        if (mode === 'sound') void unlockBlockedAlertAudioContext()
+                    }}
                 />
             </SettingsSection>
 

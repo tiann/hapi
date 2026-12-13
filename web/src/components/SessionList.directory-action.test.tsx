@@ -1,12 +1,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { ApiError, type ApiClient } from '@/api/client'
 import type { SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider } from '@/lib/toast-context'
-import { SessionList } from './SessionList'
+import { markSessionSeen, markSessionUnread } from '@/lib/sessionLastSeen'
+import { SessionList, SessionListSearch } from './SessionList'
+
 
 const SEARCH_LABEL = 'Search sessions (title, path, Agent, machine name, ID, and more)'
 const SEARCH_PLACEHOLDER = 'Search title/path/Agent/machine/ID…'
@@ -91,7 +93,7 @@ describe('SessionList directory action', () => {
         expect(screen.getByRole('button', { name: 'Lock title against agent updates' })).toHaveAttribute('aria-pressed', 'true')
         fireEvent.change(screen.getByRole('textbox'), { target: { value: 'New human title' } })
         fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-        await waitFor(() => expect(renameSession).toHaveBeenCalledWith('list-locked', 'New human title', true))
+        await waitFor(() => expect(renameSession).toHaveBeenCalledWith('list-locked', 'New human title', undefined))
     })
 
     it('starts a new session with the project machine and directory', () => {
@@ -122,7 +124,11 @@ describe('SessionList directory action', () => {
             />
         )
 
-        fireEvent.click(screen.getByRole('button', { name: 'New session in this directory' }))
+        const newSessionButton = screen.getByRole('button', { name: 'New session in this directory' })
+        // Touch devices have no hover, so the hover-reveal must not be the base state.
+        expect(newSessionButton).toHaveClass('opacity-70')
+        expect(newSessionButton).not.toHaveClass('opacity-0')
+        fireEvent.click(newSessionButton)
 
         expect(onNewSessionInDirectory).toHaveBeenCalledWith({
             machineId: 'machine-1',
@@ -155,7 +161,7 @@ describe('SessionList directory action', () => {
         fireEvent.contextMenu(screen.getByTitle('/work/proj'))
         expect(screen.getByRole('menuitem', { name: 'Copy path' })).toBeInTheDocument()
         fireEvent.click(screen.getByRole('menuitem', { name: 'Archive all' }))
-        expect(screen.getByText('Archive 2 sessions in "work/proj"?')).toBeInTheDocument()
+        expect(screen.getByText('Archive 2 sessions in "proj"?')).toBeInTheDocument()
         fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
 
         await waitFor(() => expect(archiveSession).toHaveBeenCalledTimes(2))
@@ -243,6 +249,215 @@ describe('SessionList directory action', () => {
     })
 })
 
+describe('SessionList time filter', () => {
+    beforeEach(() => {
+        vi.useFakeTimers()
+        vi.setSystemTime(new Date(2026, 6, 18, 12))
+    })
+
+    afterEach(() => {
+        vi.useRealTimers()
+    })
+
+    it('opens the date filter from the unified menu and filters without expanding search', () => {
+        const recent = makeSession({
+            id: 'recent',
+            updatedAt: Date.now(),
+            metadata: { path: '/work/recent', name: 'Recent session' }
+        })
+        const old = makeSession({
+            id: 'old',
+            updatedAt: new Date(2020, 0, 1).getTime(),
+            metadata: { path: '/work/old', name: 'Old session' }
+        })
+
+        renderWithProviders(
+            <SessionList
+                sessions={[recent, old]}
+                selectedSessionId={null}
+                onSelect={vi.fn()}
+                onNewSession={vi.fn()}
+                onRefresh={vi.fn()}
+                isLoading={false}
+                renderHeader={false}
+                api={null}
+            />
+        )
+
+        // Inactive groups start collapsed and do not mount their rows.
+        fireEvent.click(screen.getByTitle('/work/recent'))
+        fireEvent.click(screen.getByTitle('/work/old'))
+        expect(screen.getByRole('button', { name: /Recent session/ })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: /Old session/ })).toBeInTheDocument()
+
+        const searchButton = screen.getByRole('button', { name: SEARCH_LABEL })
+        const filterButton = screen.getByRole('button', { name: 'Sort and filter' })
+        const searchControl = searchButton.parentElement
+        // #2039: collapsed search must not shrink under neighbors (overlap);
+        // header wraps trailing actions instead.
+        expect(searchControl?.parentElement).toHaveClass('relative', 'gap-1', 'shrink-0', 'max-w-full')
+        expect(searchControl?.parentElement?.className.split(/\s+/)).not.toContain('min-w-0')
+        expect(screen.getByTestId('session-list-header-row')).toHaveClass('flex-nowrap', '@container')
+        expect(screen.getByTestId('session-list-header-actions')).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Filter sessions by update date' })).toBeNull()
+        expect(screen.queryByPlaceholderText(SEARCH_PLACEHOLDER)).toBeNull()
+
+        fireEvent.click(filterButton)
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Updated date' }))
+        const calendar = screen.getByRole('dialog', { name: 'Filter sessions by update date' })
+        const emptyDate = within(calendar).getByRole('button', { name: new Date(2026, 6, 17).toLocaleDateString() })
+        const activeDate = within(calendar).getByRole('button', { name: `${new Date(2026, 6, 18).toLocaleDateString()}, has session activity` })
+        expect(emptyDate).toHaveClass('text-[var(--app-hint)]')
+        expect(activeDate).toHaveClass('text-[var(--app-fg)]')
+        expect(activeDate).toHaveAttribute('title', `${new Date(2026, 6, 18).toLocaleDateString()}, has session activity`)
+        fireEvent.click(emptyDate)
+        fireEvent.click(activeDate)
+
+        expect(screen.getByRole('button', { name: /Recent session/ })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /Old session/ })).toBeNull()
+        expect(screen.queryByPlaceholderText(SEARCH_PLACEHOLDER)).toBeNull()
+        expect(filterButton).toHaveAttribute('aria-expanded', 'true')
+        expect(screen.getByRole('menuitem', { name: /^Updated date/ })).toHaveAccessibleName('Updated date: 2026-07-17 – 2026-07-18')
+    })
+
+    it('keeps the selected session visible when the date range excludes it', () => {
+        const recent = makeSession({
+            id: 'recent-selected-time-filter',
+            updatedAt: Date.now(),
+            metadata: { path: '/work/recent-time', name: 'Recent selected-time row' }
+        })
+        const selected = makeSession({
+            id: 'selected-outside-time-filter',
+            updatedAt: new Date(2020, 0, 1).getTime(),
+            metadata: { path: '/work/selected-time', name: 'Selected outside range' }
+        })
+
+        renderWithProviders(
+            <SessionList
+                sessions={[recent, selected]}
+                selectedSessionId={selected.id}
+                onSelect={vi.fn()}
+                onNewSession={vi.fn()}
+                onRefresh={vi.fn()}
+                isLoading={false}
+                renderHeader={false}
+                api={null}
+            />
+        )
+
+        expect(screen.getByRole('button', { name: /Selected outside range/ })).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Updated date' }))
+        const calendar = screen.getByRole('dialog', { name: 'Filter sessions by update date' })
+        fireEvent.click(within(calendar).getByRole('button', { name: new Date(2026, 6, 17).toLocaleDateString() }))
+        fireEvent.click(within(calendar).getByRole('button', { name: `${new Date(2026, 6, 18).toLocaleDateString()}, has session activity` }))
+
+        expect(screen.getByRole('button', { name: /Selected outside range/ })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: /Recent selected-time row/ })).toBeInTheDocument()
+    })
+
+    it('highlights today without requiring hover or session activity', () => {
+        const old = makeSession({
+            id: 'old',
+            updatedAt: new Date(2020, 0, 1).getTime(),
+            metadata: { path: '/work/old', name: 'Old session' }
+        })
+
+        renderWithProviders(
+            <SessionList
+                sessions={[old]}
+                selectedSessionId={null}
+                onSelect={vi.fn()}
+                onNewSession={vi.fn()}
+                onRefresh={vi.fn()}
+                isLoading={false}
+                renderHeader={false}
+                api={null}
+            />
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Updated date' }))
+        const calendar = screen.getByRole('dialog', { name: 'Filter sessions by update date' })
+        const today = within(calendar).getByRole('button', { name: new Date(2026, 6, 18).toLocaleDateString() })
+        const anotherDay = within(calendar).getByRole('button', { name: new Date(2026, 6, 17).toLocaleDateString() })
+
+        expect(today).toHaveClass('bg-[var(--app-subtle-bg)]')
+        expect(today).toHaveAttribute('aria-current', 'date')
+        expect(anotherDay).not.toHaveAttribute('aria-current')
+    })
+
+    it('uses the first calendar click as start and the second as end', () => {
+        const session = makeSession({
+            id: 'session-1',
+            updatedAt: Date.now(),
+            metadata: { path: '/work/hapi', name: 'Session' }
+        })
+
+        renderWithProviders(
+            <SessionList
+                sessions={[session]}
+                selectedSessionId={null}
+                onSelect={vi.fn()}
+                onNewSession={vi.fn()}
+                onRefresh={vi.fn()}
+                isLoading={false}
+                renderHeader={false}
+                api={null}
+            />
+        )
+
+        const filterButton = screen.getByRole('button', { name: 'Sort and filter' })
+        fireEvent.click(filterButton)
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Updated date' }))
+        const calendar = screen.getByRole('dialog', { name: 'Filter sessions by update date' })
+        const startDate = within(calendar).getByRole('button', { name: new Date(2026, 6, 1).toLocaleDateString() })
+        fireEvent.click(startDate)
+        expect(startDate).toHaveClass('bg-[var(--app-button)]', 'text-[var(--app-button-text)]')
+        expect(startDate).not.toHaveClass('text-white')
+        expect(screen.getByText('Select end date')).toBeInTheDocument()
+        fireEvent.click(within(calendar).getByRole('button', { name: `${new Date(2026, 6, 18).toLocaleDateString()}, has session activity` }))
+
+        expect(filterButton).toHaveAttribute('aria-expanded', 'true')
+    })
+
+    it('returns focus to the date filter row after clearing the date range', () => {
+        const session = makeSession({
+            id: 'session-1',
+            updatedAt: Date.now(),
+            metadata: { path: '/work/hapi', name: 'Session' }
+        })
+
+        renderWithProviders(
+            <SessionList
+                sessions={[session]}
+                selectedSessionId={null}
+                onSelect={vi.fn()}
+                onNewSession={vi.fn()}
+                onRefresh={vi.fn()}
+                isLoading={false}
+                renderHeader={false}
+                api={null}
+            />
+        )
+
+        const filterButton = screen.getByRole('button', { name: 'Sort and filter' })
+        fireEvent.click(filterButton)
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Updated date' }))
+        let calendar = screen.getByRole('dialog', { name: 'Filter sessions by update date' })
+        fireEvent.click(within(calendar).getByRole('button', { name: new Date(2026, 6, 1).toLocaleDateString() }))
+        fireEvent.click(within(calendar).getByRole('button', { name: `${new Date(2026, 6, 18).toLocaleDateString()}, has session activity` }))
+
+        // The footer Clear button unmounts with the range; focus must not drop to body.
+        fireEvent.click(screen.getByRole('menuitem', { name: /^Updated date/ }))
+        calendar = screen.getByRole('dialog', { name: 'Filter sessions by update date' })
+        fireEvent.click(within(calendar).getByRole('button', { name: 'Clear' }))
+
+        expect(screen.getByRole('menuitem', { name: 'Updated date' })).toHaveFocus()
+        expect(screen.getByRole('menuitem', { name: 'Updated date' })).not.toHaveAttribute('aria-checked')
+    })
+})
+
 describe('SessionList collapsed search', () => {
     it('keeps collapsed search compact beside the actions without expanding it', () => {
         renderWithProviders(
@@ -272,6 +487,7 @@ describe('SessionList collapsed search', () => {
         expect(screen.queryByPlaceholderText(SEARCH_PLACEHOLDER)).toBeNull()
     })
 })
+
 
 describe('SessionList action menu parity', () => {
     it.each([
@@ -559,6 +775,37 @@ describe('SessionList fork session action', () => {
 })
 
 describe('SessionList selection', () => {
+    it('moves the current page marker to the session the user opens', () => {
+        const sessions = ['First', 'Second'].map((name) => makeSession({
+            id: name,
+            active: true,
+            metadata: { path: '/work/selection', name: `${name} session` },
+        }))
+
+        function SelectableList() {
+            const [selectedSessionId, setSelectedSessionId] = useState(sessions[0].id)
+            return (
+                <SessionList
+                    sessions={sessions}
+                    selectedSessionId={selectedSessionId}
+                    onSelect={setSelectedSessionId}
+                    onNewSession={vi.fn()}
+                    onRefresh={vi.fn()}
+                    isLoading={false}
+                    renderHeader={false}
+                    api={null}
+                />
+            )
+        }
+
+        renderWithProviders(<SelectableList />)
+        expect(screen.getByRole('button', { current: 'page' })).toHaveAccessibleName(/First session/)
+
+        fireEvent.click(screen.getByRole('button', { name: /Second session/ }))
+
+        expect(screen.getByRole('button', { current: 'page' })).toHaveAccessibleName(/Second session/)
+    })
+
     it('does not select the row that moves under the pointer during a live reorder', () => {
         const onSelect = vi.fn()
         const first = makeSession({
@@ -1021,7 +1268,7 @@ describe('SessionList collapse behavior', () => {
                     label: 'beets import',
                     status: 'running',
                     remaining: 12,
-                    heartbeatAt: 1,
+                    heartbeatAt: Date.now(),
                     startedAt: 1,
                     updatedAt: 1,
                 },
@@ -1044,6 +1291,27 @@ describe('SessionList collapse behavior', () => {
         expect(screen.getByRole('button', { name: /Thinking agent/ })).toBeInTheDocument()
     })
 
+    it('moves a disconnected job back to its project when its heartbeat expires without an SSE event', () => {
+        vi.useFakeTimers()
+        try {
+            const now = Date.now()
+            localStorage.setItem('hapi-pin-in-progress-sessions', 'jobs')
+            const sessions = [makeSession({ id: 'stale', active: false, updatedAt: now,
+                metadata: { path: '/batch', name: 'History' }, attachedJob: {
+                    key: 'job', label: 'Batch', status: 'running', startedAt: now - 900_000,
+                    heartbeatAt: now - 899_999, updatedAt: now,
+                } })]
+            render(renderSessionList(sessions, null))
+            expect(screen.getByTitle('In progress')).toBeInTheDocument()
+            act(() => vi.advanceTimersByTime(60_000))
+            expect(screen.queryByTitle('In progress')).toBeNull()
+            fireEvent.click(screen.getByTitle('/batch'))
+            expect(screen.getByTestId('attached-job-status')).toHaveTextContent('no heartbeat')
+            expect(screen.getByTestId('attached-job-status')).not.toHaveTextContent('running')
+            expect(screen.queryByTestId('session-activity')).toBeNull()
+        } finally { vi.useRealTimers() }
+    })
+
     it('keeps a real agent turn in Running when a job is also attached (#1553)', () => {
         localStorage.setItem('hapi-pin-in-progress-sessions', 'all')
         const sessions = [
@@ -1058,7 +1326,7 @@ describe('SessionList collapse behavior', () => {
                     label: 'Animate stills',
                     status: 'running',
                     remaining: 16,
-                    heartbeatAt: 1,
+                    heartbeatAt: Date.now(),
                     startedAt: 1,
                     updatedAt: 1,
                 },
@@ -1088,7 +1356,7 @@ describe('SessionList collapse behavior', () => {
                     label: 'beets import',
                     status: 'running',
                     remaining: 8,
-                    heartbeatAt: 1,
+                    heartbeatAt: Date.now(),
                     startedAt: 1,
                     updatedAt: 1,
                 },
@@ -1096,10 +1364,14 @@ describe('SessionList collapse behavior', () => {
         ]
         render(renderSessionList(sessions, null))
 
-        expect(screen.getByTitle('In progress')).toBeInTheDocument()
-        expect(screen.getByText(/^pending \(1\)$/i)).toBeInTheDocument()
+        // #1717 keeps this precedence but changes the destination: a pending
+        // operator prompt is a blocker, so the row floats to the Blocked
+        // section rather than the In-progress Jobs bucket. The thing this test
+        // guards — a waiting prompt outranking the Jobs meter — still holds.
+        expect(screen.getByTestId('blocked-section')).toBeInTheDocument()
         expect(screen.queryByText(/^Jobs \(/i)).toBeNull()
         expect(screen.getByRole('button', { name: /Needs approval/ })).toBeInTheDocument()
+        expect(document.querySelectorAll('[data-session-id="session-job-and-pending"]')).toHaveLength(1)
     })
 
     it('does not label quiet connected sessions as Idle', () => {
@@ -1146,7 +1418,10 @@ describe('SessionList collapse behavior', () => {
 
         expect(screen.getByTitle('In progress')).toBeInTheDocument()
         expect(screen.getByText(/Running \(1\)/)).toBeInTheDocument()
-        expect(screen.getByText(/pending \(1\)/)).toBeInTheDocument()
+        // #1717: a session awaiting an operator prompt is a blocker, so it sits
+        // in the Blocked section rather than the In-progress pending bucket.
+        expect(screen.getByTestId('blocked-section')).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: /Pending task/ })).toBeInTheDocument()
         expect(screen.queryByText(/Idle \(/)).toBeNull()
         // Quiet active stays under its project directory, not an Idle pin bucket.
         expect(screen.getByTitle('/work/hapi')).toBeInTheDocument()
@@ -1190,6 +1465,20 @@ describe('SessionList collapse behavior', () => {
             machineId: 'machine-1',
             directory: '/work/hapi',
         })
+    })
+
+    it('keeps an explicit fold when a selected job expires and moves back into its project', async () => {
+        localStorage.setItem('hapi-pin-in-progress-sessions', 'all')
+        const idle = makeSession({ id: 'idle', active: true, metadata: { path: '/work/hapi', name: 'Idle' } })
+        const job = makeSession({ id: 'job', active: false, metadata: { path: '/work/hapi', name: 'Batch' },
+            attachedJob: { key: 'batch', label: 'Batch', status: 'running', startedAt: 1, updatedAt: 1, heartbeatAt: Date.now() } })
+        const { rerender } = render(renderSessionList([idle, job], null))
+        fireEvent.click(screen.getByTitle('/work/hapi'))
+        expect(getProjectPanel().getAttribute('data-open')).toBeNull()
+        rerender(renderSessionList([idle, job], 'job'))
+        rerender(renderSessionList([idle, { ...job, attachedJob: { ...job.attachedJob!, heartbeatAt: 1 } }], 'job'))
+        await waitFor(() => expect(screen.queryByTitle('In progress')).toBeNull())
+        expect(getProjectPanel().getAttribute('data-open')).toBeNull()
     })
 
     it('auto-expands the path again when the selected session changes', async () => {
@@ -1563,13 +1852,41 @@ describe('SessionList collapse behavior', () => {
         expect(screen.getByRole('button', { name: 'Expand 2' })).toBeInTheDocument()
     })
 
+    it('keeps Collapse after expanding a partial batch before an unread tail', async () => {
+        localStorage.setItem('hapi-session-preview-limit', '8')
+        const sessions = Array.from({ length: 17 }, (_, index) => makeSession({
+            id: `session-${index + 1}`,
+            updatedAt: 100 - index,
+            createdAt: 100 - index,
+            active: true,
+            readState: index >= 9 ? { readRevision: 0, manualUnread: true, version: 0 } : undefined,
+            metadata: { path: '/work/hapi', name: `Row ${index + 1}`, flavor: 'pi' },
+        }))
+
+        render(renderSessionList(sessions, null))
+        expect(screen.getByTitle('/work/hapi')).toHaveAttribute('aria-expanded', 'true')
+        expect(screen.queryByRole('button', { name: /Row 9\b/ })).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: 'Expand 1' }))
+        await waitFor(() => expect(screen.getByRole('button', { name: /Row 9\b/ })).toBeInTheDocument())
+        expect(screen.queryByRole('button', { name: /Expand/ })).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: 'Collapse 1' }))
+        expect(screen.queryByRole('button', { name: /Row 9\b/ })).toBeNull()
+        expect(screen.getByRole('button', { name: /Row 17\b/ })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Expand 1' })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /Collapse/ })).toBeNull()
+    })
+
     it('does not offer a no-op collapse when required sessions exceed the preview limit', () => {
         localStorage.setItem('hapi-session-preview-limit', '2')
         const sessions = Array.from({ length: 4 }, (_, index) => makeSession({
             id: `session-${index + 1}`,
             updatedAt: 100 - index,
+            // Required via unread rather than a pending request. #1717 floats
+            // every prompt-parked row into the Blocked section, so a pending
+            // row can no longer be both group-resident and required — unread
+            // is the other `requiredIds` trigger and stays in its group.
             active: index > 0,
-            pendingRequestsCount: index > 0 ? 1 : 0,
+            readState: index > 0 ? { readRevision: 0, manualUnread: true, version: 0 } : undefined,
             metadata: {
                 path: '/work/hapi',
                 name: `Task ${index + 1}`,
@@ -1599,8 +1916,9 @@ describe('SessionList collapse behavior', () => {
         const sessions = Array.from({ length: 8 }, (_, index) => makeSession({
             id: `session-${index + 1}`,
             updatedAt: 100 - index,
+            // See above: unread keeps a required row in its group.
             active: index < 5,
-            pendingRequestsCount: index < 5 ? 1 : 0,
+            readState: index < 5 ? { readRevision: 0, manualUnread: true, version: 0 } : undefined,
             metadata: {
                 path: '/work/hapi',
                 name: `Task ${index + 1}`,
@@ -1727,6 +2045,336 @@ describe('SessionList search toggle', () => {
         }
     })
 
+    it('does not re-run an open content search on a revision-only patch with the same candidate ids (#1717 cold-review round 36)', async () => {
+        // A keepalive broadcast bumps thinkingRevision on every tick, which
+        // isRenderIrrelevantPatch treats as render-relevant on purpose — so
+        // the session gets a NEW object reference (and the candidate list a
+        // new array) even though nothing visible, including which sessions
+        // are candidates, actually changed. A search keyed on that array by
+        // REFERENCE would abort and restart on every such tick.
+        vi.useFakeTimers()
+        try {
+            const matchingSession = makeSession({
+                id: 'content-match-stable',
+                updatedAt: 100,
+                metadata: { path: '/work/hapi', name: 'Content match', flavor: 'codex' },
+            })
+            const searchSessionContent = vi.fn().mockResolvedValue({
+                results: [{
+                    session: matchingSession,
+                    match: {
+                        messageId: 'message-1',
+                        role: 'user' as const,
+                        seq: 1,
+                        createdAt: 1,
+                        snippet: 'query result',
+                    },
+                }],
+            })
+            const api = { searchSessionContent } as unknown as ApiClient
+
+            const { rerender } = renderWithProviders(
+                <SessionList
+                    sessions={[matchingSession]}
+                    selectedSessionId={null}
+                    onSelect={vi.fn()}
+                    onNewSession={vi.fn()}
+                    onRefresh={vi.fn()}
+                    isLoading={false}
+                    renderHeader={false}
+                    api={api}
+                />
+            )
+
+            fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+            fireEvent.click(screen.getByTestId('session-list-search-scope'))
+            fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'query' } })
+
+            await act(async () => {
+                vi.advanceTimersByTime(180)
+                await Promise.resolve()
+                await Promise.resolve()
+            })
+            expect(searchSessionContent).toHaveBeenCalledTimes(1)
+            expect(screen.getByRole('button', { name: /Content match/ })).toBeInTheDocument()
+
+            // Same id, same visible content, but a NEW object reference —
+            // exactly what a revision-only keepalive patch produces.
+            const revisionOnlyBump = { ...matchingSession }
+            rerender(
+                <QueryClientProvider client={new QueryClient()}>
+                    <ToastProvider>
+                        <I18nProvider>
+                            <SessionList
+                                sessions={[revisionOnlyBump]}
+                                selectedSessionId={null}
+                                onSelect={vi.fn()}
+                                onNewSession={vi.fn()}
+                                onRefresh={vi.fn()}
+                                isLoading={false}
+                                renderHeader={false}
+                                api={api}
+                            />
+                        </I18nProvider>
+                    </ToastProvider>
+                </QueryClientProvider>
+            )
+
+            await act(async () => {
+                vi.advanceTimersByTime(180)
+                await Promise.resolve()
+                await Promise.resolve()
+            })
+
+            expect(searchSessionContent).toHaveBeenCalledTimes(1)
+            expect(screen.getByRole('button', { name: /Content match/ })).toBeInTheDocument()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('refetches content search when a candidate gets a new operator prompt, even with the same candidate ids (#1717 cold-review round 37)', async () => {
+        // contentRevision only advances for eligible AGENT output (the
+        // unread badge's own definition), so a new OPERATOR message needs
+        // its own signal or a prompt the operator just typed would never
+        // surface as a content-search match.
+        vi.useFakeTimers()
+        try {
+            const candidate = makeSession({
+                id: 'content-new-prompt',
+                updatedAt: 100,
+                contentRevision: 1,
+                lastUserMessageAt: 50,
+                metadata: { path: '/work/hapi', name: 'New prompt', flavor: 'codex' },
+            })
+            const searchSessionContent = vi.fn().mockResolvedValue({ results: [] })
+            const api = { searchSessionContent } as unknown as ApiClient
+
+            const { rerender } = renderWithProviders(
+                <SessionList
+                    sessions={[candidate]}
+                    selectedSessionId={null}
+                    onSelect={vi.fn()}
+                    onNewSession={vi.fn()}
+                    onRefresh={vi.fn()}
+                    isLoading={false}
+                    renderHeader={false}
+                    api={api}
+                />
+            )
+
+            fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+            fireEvent.click(screen.getByTestId('session-list-search-scope'))
+            fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'query' } })
+
+            await act(async () => {
+                vi.advanceTimersByTime(180)
+                await Promise.resolve()
+                await Promise.resolve()
+            })
+            expect(searchSessionContent).toHaveBeenCalledTimes(1)
+
+            // Same id, same membership, contentRevision unchanged — only a
+            // new operator prompt arrived.
+            const withNewPrompt = { ...candidate, lastUserMessageAt: 9000 }
+            rerender(
+                <QueryClientProvider client={new QueryClient()}>
+                    <ToastProvider>
+                        <I18nProvider>
+                            <SessionList
+                                sessions={[withNewPrompt]}
+                                selectedSessionId={null}
+                                onSelect={vi.fn()}
+                                onNewSession={vi.fn()}
+                                onRefresh={vi.fn()}
+                                isLoading={false}
+                                renderHeader={false}
+                                api={api}
+                            />
+                        </I18nProvider>
+                    </ToastProvider>
+                </QueryClientProvider>
+            )
+
+            await act(async () => {
+                vi.advanceTimersByTime(180)
+                await Promise.resolve()
+                await Promise.resolve()
+            })
+
+            expect(searchSessionContent).toHaveBeenCalledTimes(2)
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('refetches content search when a candidate transcript grows, even with the same candidate ids (#1717 cold-review round 37)', async () => {
+        // Membership-stability (round 36) correctly stops refetching when
+        // nothing joined or left the candidate set. But a NEW matching
+        // message inside an EXISTING candidate's transcript doesn't change
+        // membership either — only `contentRevision`. Without that signal
+        // in the effect's own dependencies, a fresh match (or an updated
+        // snippet/target for an existing one) would never surface.
+        vi.useFakeTimers()
+        try {
+            const candidate = makeSession({
+                id: 'content-growing-transcript',
+                updatedAt: 100,
+                contentRevision: 1,
+                metadata: { path: '/work/hapi', name: 'Growing transcript', flavor: 'codex' },
+            })
+            const searchSessionContent = vi.fn().mockResolvedValue({ results: [] })
+            const api = { searchSessionContent } as unknown as ApiClient
+
+            const { rerender } = renderWithProviders(
+                <SessionList
+                    sessions={[candidate]}
+                    selectedSessionId={null}
+                    onSelect={vi.fn()}
+                    onNewSession={vi.fn()}
+                    onRefresh={vi.fn()}
+                    isLoading={false}
+                    renderHeader={false}
+                    api={api}
+                />
+            )
+
+            fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+            fireEvent.click(screen.getByTestId('session-list-search-scope'))
+            fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'query' } })
+
+            await act(async () => {
+                vi.advanceTimersByTime(180)
+                await Promise.resolve()
+                await Promise.resolve()
+            })
+            expect(searchSessionContent).toHaveBeenCalledTimes(1)
+
+            // Same id, same membership — only the transcript grew.
+            const withNewMessage = { ...candidate, contentRevision: 2 }
+            rerender(
+                <QueryClientProvider client={new QueryClient()}>
+                    <ToastProvider>
+                        <I18nProvider>
+                            <SessionList
+                                sessions={[withNewMessage]}
+                                selectedSessionId={null}
+                                onSelect={vi.fn()}
+                                onNewSession={vi.fn()}
+                                onRefresh={vi.fn()}
+                                isLoading={false}
+                                renderHeader={false}
+                                api={api}
+                            />
+                        </I18nProvider>
+                    </ToastProvider>
+                </QueryClientProvider>
+            )
+
+            await act(async () => {
+                vi.advanceTimersByTime(180)
+                await Promise.resolve()
+                await Promise.resolve()
+            })
+
+            expect(searchSessionContent).toHaveBeenCalledTimes(2)
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('reflects a live dismissal in content-search results without needing a refetch (#1717 cold-review round 37)', async () => {
+        // The round-36 fix above stops refetching when the candidate id set
+        // is unchanged. That is correct for the refetch itself, but a search
+        // hit's own rendered row must still track the LIVE session, not the
+        // one frozen in the search response, or a dismissal that doesn't
+        // change membership never becomes visible until something else
+        // forces a refetch.
+        vi.useFakeTimers()
+        try {
+            const blockedSession = makeSession({
+                id: 'content-dismiss-stale',
+                updatedAt: 100,
+                metadata: { path: '/work/hapi', name: 'Dismiss me', flavor: 'codex' },
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' }
+            })
+            const searchSessionContent = vi.fn().mockResolvedValue({
+                results: [{
+                    session: blockedSession,
+                    match: {
+                        messageId: 'message-1',
+                        role: 'user' as const,
+                        seq: 1,
+                        createdAt: 1,
+                        snippet: 'query result',
+                    },
+                }],
+            })
+            const api = { searchSessionContent } as unknown as ApiClient
+
+            const { rerender } = renderWithProviders(
+                <SessionList
+                    sessions={[blockedSession]}
+                    selectedSessionId={null}
+                    onSelect={vi.fn()}
+                    onNewSession={vi.fn()}
+                    onRefresh={vi.fn()}
+                    isLoading={false}
+                    renderHeader={false}
+                    api={api}
+                />
+            )
+
+            fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+            fireEvent.click(screen.getByTestId('session-list-search-scope'))
+            fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'query' } })
+
+            await act(async () => {
+                vi.advanceTimersByTime(180)
+                await Promise.resolve()
+                await Promise.resolve()
+            })
+            expect(searchSessionContent).toHaveBeenCalledTimes(1)
+            expect(document.querySelector('[data-session-id="content-dismiss-stale"]'))
+                .toHaveAttribute('data-session-blocked', 'active')
+
+            // Same id, same membership (so the round-36 stabilization keeps
+            // the candidate array reference and does not refetch) but the
+            // operator just dismissed the blocker.
+            const dismissed = { ...blockedSession, blockedAck: { at: Date.now(), reason: 'handled' } }
+            rerender(
+                <QueryClientProvider client={new QueryClient()}>
+                    <ToastProvider>
+                        <I18nProvider>
+                            <SessionList
+                                sessions={[dismissed]}
+                                selectedSessionId={null}
+                                onSelect={vi.fn()}
+                                onNewSession={vi.fn()}
+                                onRefresh={vi.fn()}
+                                isLoading={false}
+                                renderHeader={false}
+                                api={api}
+                            />
+                        </I18nProvider>
+                    </ToastProvider>
+                </QueryClientProvider>
+            )
+
+            await act(async () => {
+                vi.advanceTimersByTime(180)
+                await Promise.resolve()
+                await Promise.resolve()
+            })
+
+            expect(searchSessionContent).toHaveBeenCalledTimes(1)
+            expect(document.querySelector('[data-session-id="content-dismiss-stale"]'))
+                .not.toHaveAttribute('data-session-blocked')
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
     it('applies the active-only sidebar filter to content-search results', async () => {
         localStorage.setItem('hapi-show-active-sessions-only', 'true')
         vi.useFakeTimers()
@@ -1833,6 +2481,7 @@ describe('SessionList search toggle', () => {
             localStorage.removeItem('hapi-show-active-sessions-only')
         }
     })
+
 
     it('explains when no content result may be incomplete because long messages were truncated', async () => {
         vi.useFakeTimers()
@@ -2056,7 +2705,7 @@ describe('SessionList search toggle', () => {
         expect(screen.queryByPlaceholderText(SEARCH_PLACEHOLDER)).toBeNull()
         expect(screen.getByRole('button', { name: SEARCH_LABEL })).toHaveFocus()
         // The filter no longer narrows the (collapsed again) project group.
-        expect(within(screen.getByTitle('/work/hapi')).getByText('(2)')).toBeInTheDocument()
+        expect(within(screen.getByTitle('/work/hapi')).getByText('2')).toBeInTheDocument()
     })
 
     it('keeps collapsed search chrome from sharing a shrink row with header actions (tiann/hapi#2039)', () => {
@@ -2107,7 +2756,10 @@ describe('SessionList search toggle', () => {
         expect(headerRow.className.split(/\s+/)).not.toContain('flex-wrap')
         // Unmeasured query: keep the daily lens on the row. Do not collapse
         // to [chip][⋯] and waste the right half of a Quest sidebar.
+
+        expect(within(actions).getByTestId('session-toolbar-slot-view')).toBeInTheDocument()
         expect(within(actions).getByRole('button', { name: 'Sort and filter' })).toBeInTheDocument()
+
         expect(within(actions).getByRole('button', { name: 'Settings' })).toBeInTheDocument()
         expect(screen.queryByTestId('session-list-header-overflow')).toBeNull()
     })
@@ -2214,12 +2866,13 @@ describe('SessionList search toggle', () => {
         )
 
         // Empty query + 320px still fits the daily controls. Do not collapse
-        // the row to [search][⋯]. Machine menu stays in the row (not shed).
+        // the row to [search][⋯]. Machine choices live in the unified view menu.
         const actions = screen.getByTestId('session-list-header-actions')
+
         expect(within(actions).getByRole('button', { name: 'Sort and filter' })).toBeInTheDocument()
+
         expect(within(actions).getByRole('button', { name: 'New Session' })).toBeInTheDocument()
         expect(within(actions).getByRole('button', { name: 'Settings' })).toBeInTheDocument()
-        expect(within(actions).getByRole('button', { name: 'Filter sessions by machine' })).toBeInTheDocument()
         expect(screen.queryByTestId('session-list-header-overflow')).toBeNull()
 
         vi.unstubAllGlobals()
@@ -2231,7 +2884,7 @@ describe('SessionList search toggle', () => {
         // Phone row 320px; actions leftover crushed to ~80px (the bug geometry).
         // Search must cap itself so machine menu + More still fit in that row.
         stubHeaderWidth({ row: 320, actions: 80 })
-        const machineMenuPx = 47
+        const machineMenuPx = 0
         const morePx = 47
         const originalOffset = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth')
         Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
@@ -2302,7 +2955,6 @@ describe('SessionList search toggle', () => {
         expect(maxWidth).toBeLessThanOrEqual(320 - machineMenuPx - morePx)
         expect(screen.getByTestId('session-list-header-overflow')).toBeInTheDocument()
         expect(within(actions).getByRole('button', { name: /more/i })).toBeInTheDocument()
-        expect(within(actions).getByTestId('session-list-header-machine-menu')).toBeInTheDocument()
 
         if (originalOffset) {
             Object.defineProperty(HTMLElement.prototype, 'offsetWidth', originalOffset)
@@ -2336,7 +2988,10 @@ describe('SessionList search toggle', () => {
 
         const actions = screen.getByTestId('session-list-header-actions')
         expect(actions).toHaveClass('flex-1')
+
+        expect(within(actions).getByTestId('session-toolbar-slot-view')).toBeInTheDocument()
         expect(within(actions).getByRole('button', { name: 'Sort and filter' })).toBeInTheDocument()
+
         expect(within(actions).getByRole('button', { name: 'New Session' })).toBeInTheDocument()
         expect(within(actions).getByRole('button', { name: 'Settings' })).toBeInTheDocument()
         // Nothing shed — no More, and no ml-auto hole between + and ⋯.
@@ -2390,7 +3045,10 @@ describe('SessionList search toggle', () => {
 
         // Wide header + query: New stays inline (not folded into More-only).
         expect(screen.getByRole('button', { name: 'New Session' })).toBeInTheDocument()
+
+        expect(within(screen.getByTestId('session-list-header-actions')).getByTestId('session-toolbar-slot-view')).toBeInTheDocument()
         expect(within(screen.getByTestId('session-list-header-actions')).getByRole('button', { name: 'Sort and filter' })).toBeInTheDocument()
+
 
         vi.unstubAllGlobals()
     })
@@ -2415,7 +3073,10 @@ describe('SessionList search toggle', () => {
         )
 
         expect(screen.getByRole('button', { name: 'Settings' })).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: 'Sort and filter' })).toBeInTheDocument()
+
+        expect(screen.getByTestId('session-toolbar-slot-view')).toBeInTheDocument()
+expect(screen.getByRole('button', { name: 'Sort and filter' })).toBeInTheDocument()
+
         expect(screen.queryByTestId('session-list-header-overflow')).toBeNull()
     })
 
@@ -2446,9 +3107,36 @@ describe('SessionList search toggle', () => {
         expect(clearButton.className).toMatch(/min-h-\[48px\]/)
         expect(clearButton.className).toMatch(/min-w-\[48px\]/)
 
+
+        expect(screen.queryByTestId('session-list-search-date-embedded')).toBeNull()
+    })
+
+    it('keeps the embedded calendar when expanded search enables date filtering', () => {
+        renderWithProviders(
+            <SessionListSearch
+                value="DJ"
+                onChange={vi.fn()}
+                customStart=""
+                customEnd=""
+                sessionActivityDates={new Set()}
+                onDateRangeChange={vi.fn()}
+                expanded={true}
+                onExpandedChange={vi.fn()}
+            />
+        )
+
+        const dateButton = screen.getByTestId('session-list-search-date-embedded')
+        expect(dateButton.className).toMatch(/min-h-\[48px\]/)
+        expect(dateButton.className).toMatch(/min-w-\[48px\]/)
+        const clearButton = screen.getByRole('button', { name: 'Clear search' })
+        expect(clearButton.parentElement?.contains(dateButton)).toBe(true)
+
+
         const fieldChildren = Array.from(clearButton.parentElement?.children ?? [])
-        expect(fieldChildren.at(-1)).toBe(clearButton)
-        expect(fieldChildren.at(-2)).toBe(input)
+        const dateIndex = fieldChildren.findIndex((node) => node === dateButton.parentElement || node.contains(dateButton))
+        const clearIndex = fieldChildren.indexOf(clearButton)
+        expect(dateIndex).toBeGreaterThanOrEqual(0)
+        expect(clearIndex).toBeGreaterThan(dateIndex)
     })
 
     it('stays expanded with focus on the input after clearing the query', () => {

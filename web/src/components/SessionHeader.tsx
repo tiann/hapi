@@ -1,3 +1,4 @@
+import { isLiveLifecycleState } from '@hapi/protocol/sessionLifecycle'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { NativeAppPromoButton } from '@/components/NativeAppPromo'
 import { useIsMutating, useQueryClient } from '@tanstack/react-query'
@@ -26,8 +27,11 @@ import { useToast } from '@/lib/toast-context'
 import { queryKeys } from '@/lib/query-keys'
 import { markCodexSessionsImported } from '@/lib/codexImportedSessions'
 import { useFeatures } from '@/hooks/queries/useFeatures'
+import { useSessionInputTranslation } from '@/hooks/useSessionInputTranslation'
 import {
     DEFAULT_PR_CHIP_DISPLAY,
+    getNativeSessionId,
+    getNativeTranscriptImport,
     getPrimaryGithubPrRef,
     resolveGithubPrChipDisplay
 } from '@hapi/protocol'
@@ -39,7 +43,6 @@ import { useSessionHeaderMetadata } from '@/hooks/useSessionHeaderMetadata'
 import { formatSessionHeaderTimestamp } from '@/lib/sessionHeaderTimestamp'
 import { selectMobileSessionHeaderSecondary } from '@/lib/sessionHeaderMobileMetadata'
 import { useMinuteTick } from '@/hooks/useMinuteTick'
-import { markSessionUnread } from '@/lib/sessionLastSeen'
 
 /** Same preference order as session-list chips: display label → host → short id. */
 export function resolveSessionHeaderMachineLabel(
@@ -205,6 +208,9 @@ export function SessionHeader(props: {
     }) > 0
     const agentFlavor = session.metadata?.flavor ?? null
     const agentLabel = agentFlavor?.trim() || null
+    const showAgentLabel = headerMetadata.agent && agentLabel !== null
+    const showAgentIcon = headerMetadata.agentIcon && agentLabel !== null
+    const agentIconOnly = showAgentIcon && !showAgentLabel
     const reasoningEffort = getReasoningEffortForFlavor(
         agentFlavor,
         session.modelReasoningEffort,
@@ -217,12 +223,10 @@ export function SessionHeader(props: {
     const showFastBadge = agentFlavor === 'codex' && isFastServiceTier(props.serviceTier ?? session.serviceTier)
     const createdAtLabel = headerMetadata.createdAt ? formatSessionHeaderTimestamp(session.createdAt, locale) : null
     const updatedAtLabel = headerMetadata.updatedAt ? formatSessionHeaderTimestamp(session.updatedAt, locale) : null
-    const codexSessionId = session.metadata?.flavor === 'codex'
-        ? session.metadata.codexSessionId?.trim() || null
-        : null
-    const piSessionId = session.metadata?.flavor === 'pi'
-        ? session.metadata.piSessionId?.trim() || null
-        : null
+    const nativeId = getNativeSessionId(session.metadata, agentFlavor)?.trim() || null
+    const nativeTranscriptImport = getNativeTranscriptImport(agentFlavor)
+    const codexSessionId = nativeTranscriptImport === 'codex' ? nativeId : null
+    const piSessionId = nativeTranscriptImport === 'pi' ? nativeId : null
     const { machines } = useMachines(api, Boolean(api))
     const machineLabelsById = useMachineLabels(machines)
     const machineLabel = useMemo(
@@ -249,7 +253,7 @@ export function SessionHeader(props: {
         worktree: headerMetadata.worktree && Boolean(worktreeBranch),
         fastMode: headerMetadata.fastMode && showFastBadge,
     })
-    const showMobileMetadata = (headerMetadata.agent && agentLabel !== null) || mobileSecondary !== null
+    const showMobileMetadata = showAgentLabel || showAgentIcon || mobileSecondary !== null
 
     const [menuOpen, setMenuOpen] = useState(false)
     const [menuAnchorPoint, setMenuAnchorPoint] = useState<{ x: number; y: number }>({ x: 0, y: 0 })
@@ -296,6 +300,19 @@ export function SessionHeader(props: {
         } catch (error) {
             addToast({
                 title: t('session.action.pinFailed'),
+                body: error instanceof Error ? error.message : t('dialog.error.default'),
+                sessionId: session.id,
+                url: `/sessions/${session.id}`
+            })
+        }
+    }
+    const inputTranslation = useSessionInputTranslation(api, session)
+    const handleToggleTranslateInput = async () => {
+        try {
+            await inputTranslation.toggle()
+        } catch (error) {
+            addToast({
+                title: t('dialog.error.default'),
                 body: error instanceof Error ? error.message : t('dialog.error.default'),
                 sessionId: session.id,
                 url: `/sessions/${session.id}`
@@ -428,7 +445,7 @@ export function SessionHeader(props: {
 
     return (
         <>
-            <div className="bg-[var(--app-bg)] pt-[env(safe-area-inset-top)]">
+            <div className="bg-[var(--app-bg)] pt-[var(--route-safe-area-top,env(safe-area-inset-top))]">
                 <div className="mx-auto w-full max-w-content flex items-center gap-2 p-3">
                     {/* Back button */}
                     <button
@@ -458,10 +475,20 @@ export function SessionHeader(props: {
                         </div>
                         {showMobileMetadata ? (
                             <div className="flex min-w-0 flex-nowrap items-center gap-2 overflow-hidden text-xs text-[var(--app-hint)] sm:hidden">
-                                {headerMetadata.agent && agentLabel ? (
-                                    <span className="inline-flex shrink-0 items-center gap-1">
-                                        <AgentFlavorIcon flavor={session.metadata?.flavor} className="h-3.5 w-3.5 shrink-0 -translate-y-px" />
-                                        {agentLabel}
+                                {showAgentLabel || showAgentIcon ? (
+                                    <span
+                                        role={agentIconOnly ? 'img' : undefined}
+                                        aria-label={agentIconOnly ? agentLabel ?? undefined : undefined}
+                                        className={`inline-flex shrink-0 items-center gap-1 ${agentIconOnly ? '-mr-1' : ''}`}
+                                    >
+                                        {showAgentIcon ? (
+                                            <AgentFlavorIcon
+                                                flavor={session.metadata?.flavor}
+                                                className="h-3.5 w-3.5 shrink-0 -translate-y-px"
+                                                data-testid="session-header-agent-icon"
+                                            />
+                                        ) : null}
+                                        {showAgentLabel ? agentLabel : null}
                                     </span>
                                 ) : null}
                                 {mobileSecondary === 'project' && projectLabel ? <span className="truncate" title={projectPath ?? undefined}>{headerMetadata.showLabels ? `${t('session.item.project')}: ` : ''}{projectLabel}</span> : null}
@@ -476,10 +503,20 @@ export function SessionHeader(props: {
                             </div>
                         ) : null}
                         <div className="hidden flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-[var(--app-hint)] sm:flex">
-                            {headerMetadata.agent && agentLabel ? (
-                                <span className="inline-flex items-center gap-1">
-                                    <AgentFlavorIcon flavor={session.metadata?.flavor} className="h-3.5 w-3.5 shrink-0 -translate-y-px" />
-                                    {agentLabel}
+                            {showAgentLabel || showAgentIcon ? (
+                                <span
+                                    role={agentIconOnly ? 'img' : undefined}
+                                    aria-label={agentIconOnly ? agentLabel ?? undefined : undefined}
+                                    className={`inline-flex items-center gap-1 ${agentIconOnly ? '-mr-2' : ''}`}
+                                >
+                                    {showAgentIcon ? (
+                                        <AgentFlavorIcon
+                                            flavor={session.metadata?.flavor}
+                                            className="h-3.5 w-3.5 shrink-0 -translate-y-px"
+                                            data-testid="session-header-agent-icon"
+                                        />
+                                    ) : null}
+                                    {showAgentLabel ? agentLabel : null}
                                 </span>
                             ) : null}
                             {headerMetadata.project && projectLabel ? (
@@ -597,12 +634,15 @@ export function SessionHeader(props: {
                 sessionId={session.id}
                 sessionTitle={title}
                 sessionActive={session.active}
+                canArchive={session.active || isLiveLifecycleState(session.metadata?.lifecycleState)}
                 sessionPinned={Boolean(session.pinned)}
                 sessionGlobalPinned={Boolean(session.globalPinned)}
                 onRename={() => setRenameOpen(true)}
                 onLinkPr={githubPrAwarenessEnabled ? () => setLinkPrOpen(true) : undefined}
                 linkedPr={linkedPr}
-                onMarkUnread={() => markSessionUnread(session.id, session.readState)}
+                readTarget={session}
+                onToggleTranslateInput={inputTranslation.visible ? () => void handleToggleTranslateInput() : undefined}
+                translateInputEnabled={inputTranslation.enabled}
                 onSetPinMode={api ? (mode) => void handleSetPinMode(mode) : undefined}
                 onExport={() => setExportOpen(true)}
                 onSyncCodex={api && codexSessionId && !session.active ? handleSyncCodex : undefined}
@@ -669,6 +709,7 @@ export function SessionHeader(props: {
             />
 
             <DeleteSessionDialog
+                api={api}
                 isOpen={deleteOpen}
                 sessionId={session.id}
                 onClose={() => setDeleteOpen(false)}

@@ -74,9 +74,11 @@ class HrefPolicyTest {
     }
 
     @Test
-    fun `normalizedScheme survives malformed escapes`() {
+    fun `normalizedScheme survives malformed escapes and non-BMP chars`() {
         // Invalid escape: decoding fails, the raw value is classified as-is
         // (matches the web try/catch-break loop).
         assertEquals("https", HrefPolicy.normalizedScheme("https://a%ZZb"))
+        // Surrogate pair before percent-encoded colon stays intact.
+        assertEquals("📈app", HrefPolicy.normalizedScheme("📈app%3Aopen"))
     }
 }

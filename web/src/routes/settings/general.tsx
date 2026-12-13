@@ -118,6 +118,22 @@ export default function SettingsGeneralPage() {
                     />
                 </SettingsSection>
             ) : null}
+            {isOwner && features?.inputTranslation?.available ? (
+                <SettingsSection title={t('settings.general.inputTranslation.title')}>
+                    <SettingsSwitch
+                        label={t('settings.general.inputTranslation.default')}
+                        description={hubSettingsMutation.error instanceof Error && hubSettingsMutation.variables?.translateInputByDefault !== undefined
+                            ? hubSettingsMutation.error.message
+                            : t('settings.general.inputTranslation.default.desc')}
+                        checked={hubSettingsQuery.data?.translateInputByDefault === true}
+                        disabled={!hubSettingsQuery.data || hubSettingsMutation.isPending}
+                        onChange={(checked) => {
+                            if (hubSettingsMutation.isPending) return
+                            hubSettingsMutation.mutate({ translateInputByDefault: checked })
+                        }}
+                    />
+                </SettingsSection>
+            ) : null}
             {isOwner ? (
                 <SettingsSection
                     title={t('settings.general.sessionSummary.title')}
@@ -144,6 +160,37 @@ export default function SettingsGeneralPage() {
                                 }}
                             />
                         </>
+                    ) : null}
+                </SettingsSection>
+            ) : null}
+            {isOwner ? (
+                <SettingsSection
+                    title={t('settings.general.agentTitlePolicy.title')}
+                    description={t('settings.general.agentTitlePolicy.description')}
+                >
+                    {hubSettingsQuery.data ? (
+                        <SettingsChoiceGroup
+                            hideLabel
+                            label={t('settings.general.agentTitlePolicy.title')}
+                            description={t('settings.general.agentTitlePolicy.desc')}
+                            value={hubSettingsQuery.data.agentTitlePolicy}
+                            options={[
+                                {
+                                    value: 'allow_rename',
+                                    label: t('settings.general.agentTitlePolicy.allow_rename')
+                                },
+                                {
+                                    value: 'name_once',
+                                    label: t('settings.general.agentTitlePolicy.name_once')
+                                }
+                            ]}
+                            onChange={(policy) => {
+                                if (hubSettingsMutation.isPending) return
+                                hubSettingsMutation.mutate({
+                                    agentTitlePolicy: policy as 'allow_rename' | 'name_once'
+                                })
+                            }}
+                        />
                     ) : null}
                 </SettingsSection>
             ) : null}

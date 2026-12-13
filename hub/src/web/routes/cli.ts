@@ -9,12 +9,15 @@ import {
     PROTOCOL_VERSION,
     SetExternalRefsRequestSchema,
     UpsertExternalRefRequestSchema,
-    upsertGithubPrIntoExternalRefs
+    upsertGithubPrIntoExternalRefs,
+    withoutArchivedLifecycleFields,
 } from '@hapi/protocol'
-import { getConfiguration } from '../../configuration'
+import { getConfiguration, type ConfigSource } from '../../configuration'
+import { readAgentTitlePolicy } from '../../config/agentTitlePolicy'
 import { readAutoBridgeTransientModelErrorsEnabled } from '../../config/autoBridgeTransientModelErrors'
 import { readSessionSummaryContractEnabled } from '../../config/sessionSummaryContract'
 import { stripExternalRefsWhenAwarenessDisabled, externalRefsInMetadataValid } from '../../sync/externalRefsPolicy'
+import { cliMetadataWaitingValid } from '../../sync/waitingMetadataPolicy'
 import { mapExternalRefRouteError } from '../../sync/externalRefErrors'
 import { constantTimeEquals } from '../../utils/crypto'
 import { parseAccessToken } from '../../utils/accessToken'
@@ -74,7 +77,17 @@ function clearErrorStatus(code: string): 403 | 404 | 409 | 500 {
                 : 500
 }
 
-export function createCliRoutes(getSyncEngine: () => SyncEngine | null): Hono<CliEnv> {
+type CliRouteConfiguration = {
+    cliApiToken: string
+    dataDir: string
+    githubPrAwareness: boolean
+    sources: { githubPrAwareness: ConfigSource }
+}
+
+export function createCliRoutes(
+    getSyncEngine: () => SyncEngine | null,
+    readConfiguration: () => CliRouteConfiguration = getConfiguration
+): Hono<CliEnv> {
     const app = new Hono<CliEnv>()
 
     app.use('*', async (c, next) => {
@@ -91,7 +104,7 @@ export function createCliRoutes(getSyncEngine: () => SyncEngine | null): Hono<Cl
         }
 
         const token = parsed.data.replace(/^Bearer\s+/i, '')
-        const configuration = getConfiguration()
+        const configuration = readConfiguration()
         const parsedToken = parseAccessToken(token)
         if (!parsedToken || !constantTimeEquals(parsedToken.baseToken, configuration.cliApiToken)) {
             return c.json({ error: 'Invalid token' }, 401)
@@ -143,12 +156,29 @@ export function createCliRoutes(getSyncEngine: () => SyncEngine | null): Hono<Cl
         }
 
         try {
-            const metadata = stripExternalRefsWhenAwarenessDisabled(
+            let metadata = stripExternalRefsWhenAwarenessDisabled(
                 parsed.data.metadata,
-                getConfiguration().githubPrAwareness
+                readConfiguration().githubPrAwareness
             )
+            // The hub alone decides group membership (machine spawn). Dropping
+            // the key lets the store carry the stub's own value forward.
+            // #2839: strip forged archived on *create* only when the incoming
+            // state is archived. Ordinary `running` (+ since) must pass through
+            // so idle transitions still work. Adopt keeps lifecycle metadata
+            // intact for the store's transactional stripIncoming against the stub.
+            if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
+                const record = { ...(metadata as Record<string, unknown>) }
+                delete record.groupLeaderId
+                const isAdopt = parsed.data.adopt === true && Boolean(parsed.data.id)
+                metadata = !isAdopt && record.lifecycleState === 'archived'
+                    ? withoutArchivedLifecycleFields(record)
+                    : record
+            }
             if (!externalRefsInMetadataValid(metadata)) {
                 return c.json({ error: 'Invalid metadata.externalRefs' }, 400)
+            }
+            if (!cliMetadataWaitingValid(metadata)) {
+                return c.json({ error: 'Invalid metadata.waiting' }, 400)
             }
             const session = parsed.data.adopt === true && parsed.data.id
                 ? engine.adoptPreallocatedSession(
@@ -171,13 +201,14 @@ export function createCliRoutes(getSyncEngine: () => SyncEngine | null): Hono<Cl
                     parsed.data.modelReasoningEffort,
                     parsed.data.id
                 )
-            const dataDir = getConfiguration().dataDir
+            const dataDir = readConfiguration().dataDir
             const sessionSummaryContract = await readSessionSummaryContractEnabled(dataDir)
             // Owner-only hub setting — never enable auto-bridge for tenant namespaces.
             const autoBridgeTransientModelErrors = namespace === 'default'
                 ? await readAutoBridgeTransientModelErrorsEnabled(dataDir)
                 : false
-            return c.json({ session, sessionSummaryContract, autoBridgeTransientModelErrors })
+            const agentTitlePolicy = await readAgentTitlePolicy(dataDir)
+            return c.json({ session, sessionSummaryContract, autoBridgeTransientModelErrors, agentTitlePolicy })
         } catch (error) {
             if (error instanceof SessionIdentityConflictError) {
                 return c.json({ error: error.message }, 409)
@@ -376,15 +407,17 @@ app.post('/sessions/:id/prepare-local-resume', async (c) => {
         if (!resolved.ok) {
             return c.json({ error: resolved.error }, resolved.status)
         }
-        const dataDir = getConfiguration().dataDir
+        const dataDir = readConfiguration().dataDir
         const sessionSummaryContract = await readSessionSummaryContractEnabled(dataDir)
         const autoBridgeTransientModelErrors = namespace === 'default'
             ? await readAutoBridgeTransientModelErrorsEnabled(dataDir)
             : false
+        const agentTitlePolicy = await readAgentTitlePolicy(dataDir)
         return c.json({
             session: resolved.session,
             sessionSummaryContract,
-            autoBridgeTransientModelErrors
+            autoBridgeTransientModelErrors,
+            agentTitlePolicy
         })
     })
 
@@ -419,7 +452,7 @@ app.post('/sessions/:id/prepare-local-resume', async (c) => {
     })
 
     app.get('/features', (c) => {
-        const configuration = getConfiguration()
+        const configuration = readConfiguration()
         return c.json({
             githubPrAwareness: {
                 enabled: configuration.githubPrAwareness,
@@ -429,7 +462,7 @@ app.post('/sessions/:id/prepare-local-resume', async (c) => {
     })
 
     app.get('/sessions/:id/external-refs', async (c) => {
-        const configuration = getConfiguration()
+        const configuration = readConfiguration()
         if (!configuration.githubPrAwareness) {
             return c.json({
                 error: 'GitHub PR awareness is disabled',
@@ -454,7 +487,7 @@ app.post('/sessions/:id/prepare-local-resume', async (c) => {
     })
 
     app.put('/sessions/:id/external-refs', async (c) => {
-        const configuration = getConfiguration()
+        const configuration = readConfiguration()
         if (!configuration.githubPrAwareness) {
             return c.json({
                 error: 'GitHub PR awareness is disabled',
@@ -493,7 +526,7 @@ app.post('/sessions/:id/prepare-local-resume', async (c) => {
     })
 
     app.post('/sessions/:id/external-refs/upsert', async (c) => {
-        const configuration = getConfiguration()
+        const configuration = readConfiguration()
         if (!configuration.githubPrAwareness) {
             return c.json({
                 error: 'GitHub PR awareness is disabled',
@@ -532,7 +565,7 @@ app.post('/sessions/:id/prepare-local-resume', async (c) => {
     })
 
     app.post('/sessions/:id/external-refs/remove-primary', async (c) => {
-        const configuration = getConfiguration()
+        const configuration = readConfiguration()
         if (!configuration.githubPrAwareness) {
             return c.json({
                 error: 'GitHub PR awareness is disabled',
