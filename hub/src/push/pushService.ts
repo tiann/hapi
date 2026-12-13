@@ -64,16 +64,27 @@ export class PushService {
         }
 
         // The audience tag is derived from the stored subscription, never from
-        // the caller's payload: an Access-bound registration is tagged with the
-        // identity it was enrolled for so the service worker can withhold its
-        // content once the app switches to a different Access account, and an
-        // unbound registration receives the payload with any caller-supplied
-        // audience stripped.
-        const { audience: _callerAudience, ...payloadWithoutAudience } = payload
+        // the caller's payload: an Access-bound registration sends generic
+        // top-level fields (so pre-upgrade service workers never reveal session
+        // details) and places detailed content in `details`, which the updated
+        // worker shows only after matching `audience`. Unbound registrations
+        // receive the original payload byte-for-byte unchanged with any
+        // caller-supplied `audience` or `details` stripped.
+        const {
+            audience: _callerAudience,
+            details: _callerDetails,
+            ...payloadWithoutAudience
+        } = payload as PushPayload & { details?: unknown }
         const plainBody = JSON.stringify(payloadWithoutAudience)
         const results = await Promise.all(subscriptions.map((subscription) => {
             const body = subscription.cfAccessSub
-                ? JSON.stringify({ ...payloadWithoutAudience, audience: { ns: namespace, sub: subscription.cfAccessSub } })
+                ? JSON.stringify({
+                    title: 'HAPI',
+                    body: 'New activity',
+                    tag: 'push-audience-gated',
+                    audience: { ns: namespace, sub: subscription.cfAccessSub },
+                    details: payloadWithoutAudience
+                })
                 : plainBody
             return this.sendToSubscription(namespace, subscription, body)
         }))

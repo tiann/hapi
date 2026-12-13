@@ -29,19 +29,24 @@ declare const self: ServiceWorkerGlobalScope & {
     __WB_MANIFEST: Array<string | { url: string; revision?: string }>
 }
 
-type PushPayload = {
+type PushNotificationContent = {
     title: string
     body?: string
     icon?: string
     badge?: string
     tag?: string
-    /** Identity the registration was enrolled for; gates content when it does not match the app's audience. */
-    audience?: PushAudience
     data?: {
         type?: string
         sessionId?: string
         url?: string
     }
+}
+
+type PushPayload = PushNotificationContent & {
+    /** Identity the registration was enrolled for; gates content when it does not match the app's audience. */
+    audience?: PushAudience
+    /** Detailed notification fields revealed only after `audience` matches (hidden from pre-upgrade workers). */
+    details?: PushNotificationContent
 }
 
 // Bypass Workbox precache when explicitly re-authenticating through Cloudflare Access
@@ -257,12 +262,13 @@ self.addEventListener('push', (event) => {
             }
         }
 
-        const title = payload.title || 'HAPI'
-        const body = payload.body ?? ''
-        const icon = payload.icon ?? '/pwa-192x192.png'
-        const badge = payload.badge ?? '/pwa-64x64.png'
-        const data = payload.data
-        const tag = payload.tag
+        const content = payload.audience && payload.details ? payload.details : payload
+        const title = content.title || 'HAPI'
+        const body = content.body ?? ''
+        const icon = content.icon ?? '/pwa-192x192.png'
+        const badge = content.badge ?? '/pwa-64x64.png'
+        const data = content.data
+        const tag = content.tag
 
         await self.registration.showNotification(title, {
             body,

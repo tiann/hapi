@@ -761,4 +761,39 @@ describe('Service Worker push audience gating', () => {
             }
         }
     })
+
+    it('reveals Access-gated details only when the stored audience matches and redacts them on mismatch', async () => {
+        const sw = await storeAudience(aliceAudience)
+        const gatedPayload = {
+            title: 'HAPI',
+            body: 'New activity',
+            tag: 'push-audience-gated',
+            audience: aliceAudience,
+            details: {
+                title: 'Ready for input',
+                body: 'agent is waiting in secret-session',
+                tag: 'session-1',
+                data: { type: 'input-request', sessionId: 'session-1', url: '/sessions/session-1' }
+            }
+        }
+
+        await sw.dispatchPush(gatedPayload)
+        expect(sw.showNotification).toHaveBeenLastCalledWith('Ready for input', {
+            body: 'agent is waiting in secret-session',
+            icon: '/pwa-192x192.png',
+            badge: '/pwa-64x64.png',
+            data: { type: 'input-request', sessionId: 'session-1', url: '/sessions/session-1' },
+            tag: 'session-1'
+        })
+
+        // Switch stored audience to Bob: the same gated payload must stay generic.
+        await sw.dispatchMessage({ type: 'push-audience', audience: bobAudience })
+        await sw.dispatchPush(gatedPayload)
+        expect(sw.showNotification).toHaveBeenLastCalledWith('HAPI', {
+            body: 'New activity in another account',
+            icon: '/pwa-192x192.png',
+            badge: '/pwa-64x64.png',
+            tag: 'push-audience-mismatch'
+        })
+    })
 })

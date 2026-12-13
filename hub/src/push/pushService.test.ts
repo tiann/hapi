@@ -118,9 +118,11 @@ describe('PushService.sendToNamespace with Access-bound subscriptions', () => {
         expect(sendSpy).toHaveBeenCalledTimes(1)
         const sentBody = JSON.parse(sendSpy.mock.calls[0][1] as string)
         expect(sentBody).toEqual({
-            title: 'Ready for input',
-            body: 'agent is waiting',
-            audience: { ns: 'default', sub: 'subject-1' }
+            title: 'HAPI',
+            body: 'New activity',
+            tag: 'push-audience-gated',
+            audience: { ns: 'default', sub: 'subject-1' },
+            details: PAYLOAD
         })
         store.close()
     })
@@ -174,8 +176,11 @@ describe('PushService.sendToNamespace with Access-bound subscriptions', () => {
             }))
         expect(deliveries.find((entry) => entry.endpoint === 'https://push.example/unbound')?.body).toEqual(PAYLOAD)
         expect(deliveries.find((entry) => entry.endpoint === 'https://push.example/bound')?.body).toEqual({
-            ...payload,
-            audience: { ns: 'default', sub: 'subject-1' }
+            title: 'HAPI',
+            body: 'New activity',
+            tag: 'push-audience-gated',
+            audience: { ns: 'default', sub: 'subject-1' },
+            details: PAYLOAD
         })
         store.close()
     })
@@ -209,9 +214,11 @@ describe('PushService.sendToNamespace with Access-bound subscriptions', () => {
                 body: JSON.parse(call[1] as string) as Record<string, unknown>
             }))
         expect(deliveries.find((entry) => entry.endpoint === 'https://push.example/bound')?.body).toEqual({
-            title: 'Ready for input',
-            body: 'agent is waiting',
-            audience: { ns: 'default', sub: 'subject-1' }
+            title: 'HAPI',
+            body: 'New activity',
+            tag: 'push-audience-gated',
+            audience: { ns: 'default', sub: 'subject-1' },
+            details: PAYLOAD
         })
         const unboundBody = deliveries.find((entry) => entry.endpoint === 'https://push.example/unbound')?.body
         expect(unboundBody).toEqual(PAYLOAD)
@@ -237,8 +244,11 @@ describe('PushService.sendToNamespace with Access-bound subscriptions', () => {
         expect(sendSpy).toHaveBeenCalledTimes(1)
         const sentBody = JSON.parse(sendSpy.mock.calls[0][1] as string)
         expect(sentBody).toEqual({
-            ...payload,
-            audience: { ns: 'default', sub: 'subject-1' }
+            title: 'HAPI',
+            body: 'New activity',
+            tag: 'push-audience-gated',
+            audience: { ns: 'default', sub: 'subject-1' },
+            details: payload
         })
         store.close()
     })
@@ -263,6 +273,35 @@ describe('PushService.sendToNamespace with Access-bound subscriptions', () => {
         delete allowedUsers['alice@example.com']
         expect(await service.sendToNamespace('default', PAYLOAD)).toEqual({ sent, failed: 0, subscriptions: sent })
         expect(sendSpy).toHaveBeenCalledTimes(sent)
+        store.close()
+    })
+
+    it('hides Access-bound notification details behind a details field so older service workers only show generic text', async () => {
+        const store = new Store(':memory:')
+        enroll(store, 'default', { email: 'alice@example.com', subject: 'subject-1' })
+
+        sendSpy = spyOn(webPush, 'sendNotification').mockImplementation(async () => undefined as never)
+        const service = makeService(store, { 'alice@example.com': 'default' })
+        const detailedPayload = {
+            title: 'Permission Request',
+            body: 'Deploy secret-project to production?',
+            tag: 'session-secret-1',
+            icon: '/pwa-192x192.png',
+            badge: '/pwa-64x64.png',
+            data: { type: 'input-request', sessionId: 'session-secret-1', url: '/sessions/session-secret-1' }
+        } as PushPayload
+        await service.sendToNamespace('default', detailedPayload)
+
+        expect(sendSpy).toHaveBeenCalledTimes(1)
+        const sentBody = JSON.parse(sendSpy.mock.calls[0][1] as string)
+        expect(sentBody).toEqual({
+            title: 'HAPI',
+            body: 'New activity',
+            tag: 'push-audience-gated',
+            audience: { ns: 'default', sub: 'subject-1' },
+            details: detailedPayload
+        })
+        expect(sentBody.data).toBeUndefined()
         store.close()
     })
 })
