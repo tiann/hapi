@@ -3645,7 +3645,15 @@ export function SessionList(props: {
     )
     const [runningSectionCollapsed, setRunningSectionCollapsed] = useState(false)
     const [pinnedSectionCollapsed, setPinnedSectionCollapsed] = useState(false)
-    const pinnedSectionOpen = !pinnedSectionCollapsed || (isFiltering && normalizedQuery.length === 0)
+    const [filterPinnedSectionCollapsed, setFilterPinnedSectionCollapsed] = useState(false)
+    useEffect(() => {
+        if (!isFiltering) setFilterPinnedSectionCollapsed(false)
+    }, [isFiltering])
+    const pinnedSectionOpen = !(isFiltering ? filterPinnedSectionCollapsed : pinnedSectionCollapsed)
+    const togglePinnedSection = () => {
+        const setCollapsed = isFiltering ? setFilterPinnedSectionCollapsed : setPinnedSectionCollapsed
+        setCollapsed(value => !value)
+    }
     const autoExpandedSelectedSessionKeyRef = useRef<string | null>(null)
     const previousSelection = useRef(selectedSessionId)
     const groupOverrides = ephemeralFilter ? filterCollapseOverrides : collapseOverrides
@@ -4804,14 +4812,12 @@ export function SessionList(props: {
                     headerRect: headerRect('blocked-section')
                 },
                 {
-                    // `isFiltering` forces Pinned open, matching its own
-                    // `aria-expanded`, so it is only truly collapsed without one.
-                    ids: pinnedSectionCollapsed && !isFiltering ? pinnedBlockedIds : [],
+                    ids: pinnedSectionOpen ? [] : pinnedBlockedIds,
                     headerRect: headerRect('pinned-section')
                 }
             ]
         })
-    }, [blockedSectionCollapsed, blockedSectionSessions, pinnedSectionCollapsed, pinnedBlockedIds, isFiltering])
+    }, [blockedSectionCollapsed, blockedSectionSessions, pinnedSectionOpen, pinnedBlockedIds])
     useEffect(() => {
         const container = scrollContainerRef.current
         if (!container || blockedCount === 0) {
@@ -5278,11 +5284,11 @@ export function SessionList(props: {
                             role="button"
                             tabIndex={0}
                             aria-expanded={pinnedSectionOpen}
-                            onClick={() => setPinnedSectionCollapsed((value) => !value)}
+                            onClick={togglePinnedSection}
                             onKeyDown={(event) => {
                                 if (event.key === 'Enter' || event.key === ' ') {
                                     event.preventDefault()
-                                    setPinnedSectionCollapsed((value) => !value)
+                                    togglePinnedSection()
                                 }
                             }}
                             title={t('sessions.pinnedSection')}
