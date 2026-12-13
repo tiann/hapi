@@ -9,7 +9,9 @@ export function decodeJwtPayload(token: string): Record<string, unknown> | null 
         .padEnd(Math.ceil(payloadBase64Url.length / 4) * 4, '=')
 
     try {
-        const decoded = globalThis.atob(payloadBase64)
+        const binary = globalThis.atob(payloadBase64)
+        const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0))
+        const decoded = new TextDecoder().decode(bytes)
         const parsed: unknown = JSON.parse(decoded)
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
             return null

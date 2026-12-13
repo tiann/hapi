@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { PUSH_AUDIENCE_MESSAGE_TYPE, postPushAudience } from './pushAudience'
+import { PUSH_AUDIENCE_MESSAGE_TYPE, postPushAudience, pushAudienceFromToken } from './pushAudience'
 
 describe('postPushAudience', () => {
     let originalServiceWorkerDescriptor: PropertyDescriptor | undefined
@@ -50,5 +50,23 @@ describe('postPushAudience', () => {
             type: PUSH_AUDIENCE_MESSAGE_TYPE,
             audience: null
         }))
+    })
+
+    it('decodes UTF-8 non-ASCII namespaces from Cloudflare Access JWTs for audience matching', () => {
+        const encodeUtf8Base64Url = (value: unknown) => {
+            const bytes = new TextEncoder().encode(JSON.stringify(value))
+            let binary = ''
+            for (const byte of bytes) binary += String.fromCharCode(byte)
+            return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+        }
+        const token = `${encodeUtf8Base64Url({ alg: 'HS256', typ: 'JWT' })}.${encodeUtf8Base64Url({
+            uid: 1,
+            ns: '작업-팀',
+            authMethod: 'cloudflareAccess',
+            cfAccessSub: 'alice-sub',
+            cfAccessEmail: 'alice@example.com',
+        })}.sig`
+
+        expect(pushAudienceFromToken(token)).toEqual({ ns: '작업-팀', sub: 'alice-sub' })
     })
 })
