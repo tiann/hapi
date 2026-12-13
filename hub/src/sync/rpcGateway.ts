@@ -329,13 +329,15 @@ export class RpcGateway {
         /** Fresh machine-spawn stub — distinct from reopen existingSessionId. */
         reservedSessionId?: string,
         /** Claude: resume the spawned child truncated to this entry uuid. */
-        resumeSessionAt?: string
+        resumeSessionAt?: string,
+        /** Defaults to approved; false makes a missing directory a confirmed pre-launch error. */
+        approvedNewDirectoryCreation?: boolean
     ): Promise<
         | { type: 'success'; sessionId: string }
         | {
             type: 'error'
             message: string
-            code?: 'agent_unavailable' | 'outside_workspace_roots'
+            code?: 'agent_unavailable' | 'outside_workspace_roots' | 'directory_creation_required'
             agent?: AgentFlavor
             /** Explicit false = no OS child; stub safe to delete (#1911 B3). */
             childStarted?: boolean
@@ -367,7 +369,8 @@ export class RpcGateway {
                     copilotAgentMode,
                     startingMode,
                     forkSession: forkSession === true,
-                    resumeSessionAt
+                    resumeSessionAt,
+                    approvedNewDirectoryCreation
                 },
                 agent === 'codex' ? CODEX_SPAWN_RPC_TIMEOUT_MS : DEFAULT_RPC_TIMEOUT_MS
             )
@@ -394,6 +397,7 @@ export class RpcGateway {
                     return {
                         type: 'error',
                         message: `Directory creation requires approval: ${obj.directory}`,
+                        code: 'directory_creation_required',
                         childStarted: false,
                     }
                 }

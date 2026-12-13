@@ -1,10 +1,12 @@
 import chalk from 'chalk'
+import { randomBytes } from 'node:crypto'
 import { authAndSetupMachineIfNeeded } from '@/ui/auth'
 import { initializeToken } from '@/ui/tokenInit'
 import { maybeAutoStartServer } from '@/utils/autoStartServer'
 import type { CommandDefinition } from './types'
 import { Flavors } from '@hapi/protocol/modes'
 import type { PermissionModeOf } from '@hapi/protocol/types'
+import { isSafeCursorWorktreeName } from '@/cursor/utils/cursorAcpBackend'
 import { parseFlavorPermissionMode, permissionModeForFlag } from './agentCommandOptions'
 
 const CURSOR_PERMISSION_MODE_FLAGS = [
@@ -69,13 +71,19 @@ export function parseCursorCommandArgs(commandArgs: string[]): ParsedCursorComma
                 throw new Error('Missing --model value')
             }
             options.model = model
-        } else if (arg === '--cursor-worktree') {
+        } else if (arg === '--cursor-worktree' || arg === '--worktree') {
+            // Cursor's own `--worktree` is the same request: passed through untouched it would leave no worktree record.
             const next = commandArgs[i + 1]
             if (next && !next.startsWith('-')) {
+                if (!isSafeCursorWorktreeName(next.trim())) {
+                    throw new Error(`Invalid ${arg} name: use letters, digits, ".", "_" and "-" (start with a letter or digit, no trailing ".", up to 100 characters)`)
+                }
                 options.cursorWorktree = next
                 i += 1
             } else {
-                options.cursorWorktree = true
+                // Name it ourselves so the launcher can record the worktree path;
+                // Cursor's own auto-name is never reported back.
+                options.cursorWorktree = `hapi-${randomBytes(3).toString('hex')}`
             }
         } else if (arg === '--cursor-add-dir') {
             const dir = commandArgs[++i]

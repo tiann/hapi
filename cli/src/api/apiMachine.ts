@@ -694,6 +694,8 @@ export class ApiMachineClient {
                         errorMessage: result.errorMessage,
                         code: result.code,
                         agent: result.agent,
+                        // Lets the hub release a branch reservation that never launched.
+                        ...(result.childStarted === false ? { childStarted: false } : {}),
                     }
             }
         })

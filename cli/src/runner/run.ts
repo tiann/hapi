@@ -35,6 +35,7 @@ import {
 } from '@/runner/sharedSessionStop';
 import { PERMISSION_MODES } from '@hapi/protocol/modes';
 import { RUNNER_CAPABILITIES } from '@hapi/protocol';
+import { SAFE_WORKTREE_NAME } from '@hapi/protocol/apiTypes';
 import { monotonicTimeMs, withRetry } from '@/utils/time';
 import { isRetryableConnectionError } from '@/utils/errorUtils';
 
@@ -42,7 +43,7 @@ import { cleanupRunnerState, getInstalledCliMtimeMs, isRunnerRunningCurrentlyIns
 import { startRunnerControlServer } from './controlServer';
 import { createWorktree, removeWorktree, type WorktreeInfo } from './worktree';
 import { validateWorkspaceDirectory } from './validateWorkspaceDirectory';
-import { join } from 'path';
+import { basename, join } from 'path';
 import { buildMachineMetadata } from '@/agent/sessionFactory';
 import { resolveWorkspaceRoots } from '@/utils/workspaceRoot';
 import { hashRunnerCliApiToken, hashRunnerExtraHeaders } from './runnerIdentity';
@@ -687,6 +688,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       const sessionType = options.sessionType ?? 'simple';
       const worktreeName = options.worktreeName;
       let directoryCreated = false;
+      let cursorNativeWorktree = false;
       let spawnDirectory = directory;
       let worktreeInfo: WorktreeInfo | null = null;
       let happyProcess: ReturnType<typeof spawnHappyCLI> | null = null;
@@ -763,19 +765,19 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         // over HAPI's sibling-directory worktree so Cursor sandbox/skills see the same layout.
         // Exception: if `directory` is already a linked git worktree (e.g. HAPI feature
         // worktree or driver/), nesting `--cursor-worktree` hangs ACP initialize (#1085).
-        if (agent === 'cursor') {
+        // From a linked worktree Cursor falls through to HAPI's worktree so the
+        // child is still isolated from the source checkout.
+        // Cursor creates its worktree under ~/.cursor/worktrees; outside the
+        // workspace roots it also falls through to HAPI's checked worktree.
+        if (usesCursorNativeWorktree(agent, directory) && await cursorNativeWorktreeAllowed(directory, worktreeName, options.validateDirectory)) {
+          cursorNativeWorktree = true;
           spawnDirectory = directory;
-          if (isLinkedGitWorktree(directory)) {
-            logger.debug(
-              `[RUNNER RUN] Directory is already a linked git worktree; skipping Cursor --worktree (cwd=${directory})`
-            );
-          } else {
-            logger.debug(`[RUNNER RUN] Cursor-native worktree requested (nameHint=${worktreeName ?? '(auto)'})`);
-          }
+          logger.debug(`[RUNNER RUN] Cursor-native worktree requested (nameHint=${worktreeName ?? '(auto)'})`);
         } else {
           const worktreeResult = await createWorktree({
             basePath: directory,
-            nameHint: worktreeName
+            nameHint: worktreeName,
+            allowsPath: options.validateDirectory
           });
           if (!worktreeResult.ok) {
             logger.debug(`[RUNNER RUN] Worktree creation failed: ${worktreeResult.error}`);
@@ -856,7 +858,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           };
         }
 
-        const args = buildCliArgs(agent, options, yolo);
+        // --cursor-worktree only when Cursor itself creates the worktree.
+        const args = buildCliArgs(agent, cursorNativeWorktree ? options : { ...options, sessionType: 'simple' }, yolo);
 
         // sessionId reserved for future use
         const MAX_TAIL_CHARS = 4000;
@@ -2236,6 +2239,29 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
   }
 }
 
+/**
+ * Nested Cursor --worktree inside an existing linked git worktree hangs ACP
+ * initialize (#1085), so those spawns use HAPI's sibling worktree instead.
+ */
+export function usesCursorNativeWorktree(agent: string, directory: string): boolean {
+  return agent === 'cursor' && !isLinkedGitWorktree(directory);
+}
+
+export async function cursorNativeWorktreeAllowed(
+  directory: string,
+  worktreeName: string | undefined,
+  allowsPath?: (path: string) => Promise<boolean>
+): Promise<boolean> {
+  const name = worktreeName?.trim();
+  // An unsafe explicit name is not passed to Cursor; HAPI's worktree normalizes it instead.
+  if (name && !SAFE_WORKTREE_NAME.test(name)) return false;
+  if (!allowsPath) return true;
+  // Cursor names the folder after its real cwd, so resolve symlinked checkouts.
+  const repo = await fs.realpath(directory).catch(() => directory);
+  const root = join(os.homedir(), '.cursor', 'worktrees', basename(repo));
+  return await allowsPath(name ? join(root, name) : root);
+}
+
 export function buildCliArgs(
   agent: string,
   options: SpawnSessionOptions,
@@ -2332,15 +2358,12 @@ export function buildCliArgs(
       args.push('--yolo');
     }
   }
-  if (agent === 'cursor' && options.sessionType === 'worktree') {
-    // Nested Cursor --worktree inside an existing linked git worktree hangs ACP
-    // initialize (banner ignored, but never reaches protocolVersion / cursorSessionId).
-    if (!isLinkedGitWorktree(options.directory)) {
-      args.push('--cursor-worktree');
-      const name = options.worktreeName?.trim();
-      if (name) {
-        args.push(name);
-      }
+  if (options.sessionType === 'worktree' && usesCursorNativeWorktree(agent, options.directory)) {
+    args.push('--cursor-worktree');
+    const name = options.worktreeName?.trim();
+    // The name reaches CLI flag parsing and, on Windows, a shell; otherwise the CLI names it.
+    if (name && SAFE_WORKTREE_NAME.test(name)) {
+      args.push(name);
     }
   }
   return args;

@@ -5,13 +5,15 @@ import type { ApiClient } from '@/api/client'
 import { I18nProvider } from '@/lib/i18n-context'
 import { BranchConversationDialog } from './BranchConversationDialog'
 
-function mount(onSubmit = vi.fn().mockResolvedValue(undefined), boundary: { messageLocalId?: string; messageId?: string } = { messageLocalId: 'turn-two' }) {
+function mount(onSubmit = vi.fn().mockResolvedValue(undefined), boundary: { messageLocalId?: string; messageId?: string } = { messageLocalId: 'turn-two' },
+    sourceMetadata?: React.ComponentProps<typeof BranchConversationDialog>['sourceMetadata']) {
     const api = {
         getMachineClaudeModels: vi.fn().mockResolvedValue({ success: true, availableModels: [{ value: 'claude-opus-test', displayName: 'Opus test' }] }),
-        getMachineCodexModels: vi.fn().mockResolvedValue({ success: true, models: [{ id: 'codex-test', displayName: 'Codex test' }] })
+        getMachineCodexModels: vi.fn().mockResolvedValue({ success: true, models: [{ id: 'codex-test', displayName: 'Codex test' }] }),
+        getMachineCursorModels: vi.fn().mockResolvedValue({ success: true, availableModels: [{ modelId: 'composer-2', name: 'Composer 2' }] })
     } as unknown as ApiClient
     render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <I18nProvider><BranchConversationDialog api={api} machineId="machine" sourceAgent="claude"
+        <I18nProvider><BranchConversationDialog api={api} machineId="machine" sourceAgent="claude" sourceMetadata={sourceMetadata}
             {...boundary} onClose={vi.fn()} onSubmit={onSubmit} /></I18nProvider>
     </QueryClientProvider>)
     return { api, onSubmit }
@@ -21,6 +23,29 @@ afterEach(() => {
     vi.unstubAllGlobals()
 })
 describe('BranchConversationDialog', () => {
+    it('shows the directory a plain session branches into', () => {
+        mount(undefined, undefined, { path: '/repo', flavor: 'claude' })
+        expect(screen.getByText('/repo')).toBeInTheDocument()
+    })
+    it('shows the recorded worktree for a Cursor session, else the base checkout', () => {
+        const worktree = { basePath: '/repo', branch: 'w', name: 'w', worktreePath: '/home/u/.cursor/worktrees/repo/w', createdAt: 1 }
+        mount(undefined, undefined, { path: '/repo', flavor: 'cursor', worktree })
+        expect(screen.getByText('/home/u/.cursor/worktrees/repo/w')).toBeInTheDocument()
+        cleanup()
+        mount(undefined, undefined, { path: '/repo', flavor: 'cursor' })
+        expect(screen.getByText('/repo')).toBeInTheDocument()
+    })
+    it('makes the user choose a workspace for a Cursor session with no worktree record', async () => {
+        const onSubmit = vi.fn().mockResolvedValue(undefined)
+        mount(onSubmit, undefined, { path: '/repo', flavor: 'cursor' })
+        fireEvent.change(screen.getByLabelText('First instruction in the new branch'), { target: { value: 'Continue' } })
+        expect(screen.getByRole('button', { name: 'Create branch' })).toBeDisabled()
+        expect(screen.getByRole('option', { name: 'Use the recorded checkout' })).toBeInTheDocument()
+        fireEvent.change(screen.getByLabelText('Workspace'), { target: { value: 'current' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Create branch' }))
+        await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce())
+        expect(onSubmit.mock.calls[0][0]).toMatchObject({ workspace: 'current' })
+    })
     it('submits a terminal message id as the historical boundary', async () => {
         const onSubmit = vi.fn().mockResolvedValue(undefined)
         mount(onSubmit, { messageId: 'stored-turn' })
@@ -46,6 +71,16 @@ describe('BranchConversationDialog', () => {
         expect(onSubmit.mock.calls[0][0]).toMatchObject({ agent: 'codex', model: 'codex-test', boundary: 'after',
             workspace: 'worktree', messageLocalId: 'turn-two', instruction: 'Try another approach' })
         expect(screen.getByText(/Files are not rolled back/)).toBeInTheDocument()
+    })
+    it('branches into Cursor with a model from the Cursor catalog', async () => {
+        const { onSubmit } = mount()
+        fireEvent.change(screen.getByLabelText('Harness'), { target: { value: 'cursor' } })
+        await waitFor(() => expect(screen.getByLabelText('Model').querySelectorAll('option').length).toBeGreaterThan(1))
+        fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'composer-2' } })
+        fireEvent.change(screen.getByLabelText('First instruction in the new branch'), { target: { value: 'Continue' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Create branch' }))
+        await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce())
+        expect(onSubmit.mock.calls[0][0]).toMatchObject({ agent: 'cursor', model: 'composer-2' })
     })
     it('retains request identity after a lost response and requires a new instruction', async () => {
         const onSubmit = vi.fn().mockRejectedValue(new Error('Response lost'))
