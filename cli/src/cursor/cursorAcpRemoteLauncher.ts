@@ -1673,6 +1673,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
      */
     private wireGrokSelfTurns(backend: AcpSdkBackend): void {
         const session = this.session;
+        // A wakeup on the backend being replaced will never report its end here.
+        if (this.grokSelfTurns?.running() && !this.promptInFlight) session.onThinkingChange(false);
         this.grokSelfTurns = watchGrokSelfTurns(backend, {
             promptInFlight: () => this.promptInFlight,
             onStart: () => {
@@ -1685,8 +1687,11 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 this.selfTurnSpoke = false;
                 if (this.promptInFlight || this.backend !== backend) return;
                 session.onThinkingChange(false);
-                // An inline model failure in the wakeup is not a normal completion.
-                if (spoke && !this.turnHasModelError && !this.pendingTextFailure && session.queue.size() === 0) {
+                // An inline model failure in the wakeup is not a normal completion. It is the wakeup's own: consumed
+                // here, so it holds back neither the next wakeup nor the next prompt.
+                const failed = this.pendingTextFailure !== null;
+                this.pendingTextFailure = null;
+                if (spoke && !failed && !this.turnHasModelError && session.queue.size() === 0) {
                     session.sendSessionEvent({ type: 'ready' });
                 }
             }

@@ -3365,6 +3365,16 @@ describe('cursorAcpRemoteLauncher', () => {
         expect(session.thinking).toBe(false);
         expect(readies()).toBe(before + 1);
 
+        // A new prompt reopens speech. A wakeup that failed inline is not a completion; the next one is.
+        session.queue.push('anything else?', { permissionMode: 'default' } as EnhancedMode);
+        await vi.waitFor(() => expect(harness.promptCalls).toBe(2));
+        await vi.waitFor(() => expect(session.thinking).toBe(false));
+        const afterPrompt = readies();
+        await selfTurn('Error: T: [resource_exhausted] capacity exceeded');
+        expect(readies()).toBe(afterPrompt);
+        await selfTurn('Recovered: all green.');
+        expect(readies()).toBe(afterPrompt + 1);
+
         session.queue.close();
         await launched;
     });
