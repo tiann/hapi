@@ -1524,7 +1524,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 this.messageBuffer.addMessage(message, 'user');
             }
             session.client.updateAgentState((state) => ({ ...state, steeringActive: true }));
-            const stopStallWatch = this.watchStalledTurn(turn, backend, acpSessionId);
+            // A wakeup reattach has no user input of its own to tie a reply to.
+            const stopStallWatch = internalWakeup ? () => {} : this.watchStalledTurn(turn, backend, acpSessionId);
             try {
                 await backend.prompt(acpSessionId, prompt, (update) => this.handleTurnUpdate(turn, update), {
                     ...(live ? { beforeHandlerSwap: beginWindow } : {}),
@@ -1538,6 +1539,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                             if (!turn.aborted) turn.acknowledge();
                         },
                         onAnswered: () => {
+                            stopStallWatch();
                             turn.answeredAt = Date.now();
                             turn.answerMain();
                         }
@@ -2542,7 +2544,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (turn.sentAt === null || Date.now() - Math.max(turn.sentAt, turn.lastUpdateAt) < this.stalledTurnMs) return;
             if (turn.openCommands.size > 0 || turn.steers.length > 0 || this.backgroundCommands.length > 0) return;
             if (this.permissionHandler?.hasPendingRequests()) return;
-            if (!isAgyTurnDoneInTranscript(readAgyTranscriptStepsAfter(this.brainDir, acpSessionId, turn.turnStartStepIndex))) return;
+            if (!backend.isPromptRequestInFlight()) return;
+            if (!isAgyTurnDoneInTranscript(readAgyTranscriptStepsAfter(this.brainDir, acpSessionId, -1), turn.turnStartStepIndex)) return;
             clearInterval(timer);
             logger.warn('[agy-acp] agy finished its reply but did not end the turn; restarting it');
             this.session.sendSessionEvent({

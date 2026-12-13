@@ -250,16 +250,25 @@ describe('agyReactiveWakeup pure helpers', () => {
             step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name, args: {} }]
         });
 
-        expect(isAgyTurnDoneInTranscript([user, plannerCalling('view_file'), toolStep('DONE'), reply])).toBe(true);
-        expect(isAgyTurnDoneInTranscript([])).toBe(false);
-        expect(isAgyTurnDoneInTranscript([user, { ...reply, status: 'GENERATING' }])).toBe(false);
-        expect(isAgyTurnDoneInTranscript([user, plannerCalling('view_file')])).toBe(false);
+        expect(isAgyTurnDoneInTranscript([user, plannerCalling('view_file'), toolStep('DONE'), reply], 0)).toBe(true);
+        expect(isAgyTurnDoneInTranscript([], 0)).toBe(false);
+        expect(isAgyTurnDoneInTranscript([user, { ...reply, status: 'GENERATING' }], 0)).toBe(false);
+        expect(isAgyTurnDoneInTranscript([user, plannerCalling('view_file')], 0)).toBe(false);
         // A background command keeps running after the reply.
-        expect(isAgyTurnDoneInTranscript([user, plannerCalling('run_command'), toolStep('RUNNING'), reply])).toBe(false);
+        expect(isAgyTurnDoneInTranscript([user, plannerCalling('run_command'), toolStep('RUNNING'), reply], 0)).toBe(false);
         // agy keeps the prompt open while subagents, swarms or schedules work.
         for (const name of ['invoke_subagent', 'swarm', 'swarm_wait', 'schedule']) {
-            expect(isAgyTurnDoneInTranscript([user, plannerCalling(name), toolStep('DONE'), reply])).toBe(false);
+            expect(isAgyTurnDoneInTranscript([user, plannerCalling(name), toolStep('DONE'), reply], 0)).toBe(false);
         }
+        // A wakeup's reply before agy recorded the new prompt is not this turn's end.
+        const wakeup: AgyTranscriptStep = { step_index: 1, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE' };
+        expect(isAgyTurnDoneInTranscript([wakeup, reply], 0)).toBe(false);
+        // Work an earlier turn left running in agy still counts.
+        const nextUser: AgyTranscriptStep = { ...user, step_index: 5 };
+        const nextReply: AgyTranscriptStep = { ...reply, step_index: 6 };
+        expect(isAgyTurnDoneInTranscript([user, plannerCalling('invoke_subagent'), toolStep('DONE'), reply, nextUser, nextReply], 4)).toBe(false);
+        expect(isAgyTurnDoneInTranscript([user, plannerCalling('run_command'), toolStep('RUNNING'), reply, nextUser, nextReply], 4)).toBe(false);
+        expect(isAgyTurnDoneInTranscript([user, plannerCalling('view_file'), toolStep('DONE'), reply, nextUser, nextReply], 4)).toBe(true);
     });
 
     it('ignores incomplete trailing JSONL lines and upgrades truncated steps from transcript_full.jsonl', () => {
