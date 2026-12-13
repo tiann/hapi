@@ -442,9 +442,16 @@ describe('App — push audience clearing only on proven identity change', () => 
         }
     })
 
-    it('does not stay stuck on the loading gate if another tab flips the shared marker repeatedly during retry', async () => {
+    it('shows the retryable auth state instead of staying stuck or mounting stale identity when marker flips repeatedly during retry', async () => {
         const { readLastIdentityKey, writeLastIdentityKey } = await import('@/lib/identity-switch')
         const aliceJwt = fakeJwt('alice')
+        const encode = (value: unknown) => btoa(JSON.stringify(value))
+            .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+        const eveJwt = `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({
+            uid: 1, ns: 'work', authMethod: 'cloudflareAccess',
+            cfAccessSub: 'eve', cfAccessEmail: 'eve@example.com',
+            exp: Math.floor(Date.now() / 1000) + 3600
+        })}.signature`
         const bobMarker = JSON.stringify(['cloudflareAccess', 'work', 'bob', 'bob@example.com', '1'])
         const laterMarkers = [
             JSON.stringify(['cloudflareAccess', 'work', 'carol', 'carol@example.com', '1']),
@@ -457,9 +464,13 @@ describe('App — push audience clearing only on proven identity change', () => 
             if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
             if (path === '/api/auth/cloudflare') {
                 cfExchangeCalls += 1
-                if (cfExchangeCalls >= 2) {
+                if (cfExchangeCalls >= 2 && cfExchangeCalls <= 4) {
                     const nextMarker = laterMarkers[cfExchangeCalls - 2]
                     if (nextMarker) writeLastIdentityKey(window.location.origin, nextMarker)
+                    return jsonResponse({ token: aliceJwt, user: { id: 1, firstName: 'Alice' } })
+                }
+                if (cfExchangeCalls >= 5) {
+                    return jsonResponse({ token: eveJwt, user: { id: 1, firstName: 'Eve' } })
                 }
                 return jsonResponse({ token: aliceJwt, user: { id: 1, firstName: 'Alice' } })
             }
@@ -483,10 +494,64 @@ describe('App — push audience clearing only on proven identity change', () => 
 
         try {
             renderApp()
-            await waitFor(() => expect(screen.getByRole('button', { name: 'Fetch Sessions' })).toBeInTheDocument())
+            await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument())
+            expect(screen.queryByRole('button', { name: 'Fetch Sessions' })).not.toBeInTheDocument()
             expect(cfExchangeCalls).toBe(4)
             expect(readLastIdentityKey(window.location.origin)).toBe(laterMarkers[2])
             expect(pushAudienceMocks.post).not.toHaveBeenCalledWith({ ns: 'default', sub: 'alice' }, expect.anything())
+            expect(pushAudienceMocks.post).not.toHaveBeenCalledWith(null, expect.anything())
+
+            // Clicking Retry once the account settles mounts Eve cleanly.
+            await act(async () => { screen.getByRole('button', { name: 'Retry' }).click() })
+            await waitFor(() => expect(screen.getByRole('button', { name: 'Fetch Sessions' })).toBeInTheDocument())
+            await waitFor(() => expect(pushAudienceMocks.post).toHaveBeenCalledWith({ ns: 'work', sub: 'eve' }, expect.anything()))
+        } finally {
+            getItemSpy.mockRestore()
+        }
+    })
+
+    it('never mounts the stale identity tree when boot revalidation fails transiently', async () => {
+        const { readLastIdentityKey, writeLastIdentityKey } = await import('@/lib/identity-switch')
+        const aliceJwt = fakeJwt('alice')
+        const bobMarker = JSON.stringify(['cloudflareAccess', 'work', 'bob', 'bob@example.com', '1'])
+
+        let cfExchangeCalls = 0
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const path = new URL(String(input), window.location.href).pathname
+            if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
+            if (path === '/api/auth/cloudflare') {
+                cfExchangeCalls += 1
+                if (cfExchangeCalls === 1) {
+                    return jsonResponse({ token: aliceJwt, user: { id: 1, firstName: 'Alice' } })
+                }
+                return jsonResponse({ error: 'Authentication service unavailable' }, 503)
+            }
+            return jsonResponse({ sessions: [] })
+        }))
+
+        const originalGetItem = Storage.prototype.getItem
+        let revisionReads = 0
+        let bobCommitted = false
+        const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, key: string) {
+            const value = originalGetItem.call(this, key)
+            if (this === localStorage && key === `hapi:last-identity-rev:${window.location.origin}`) {
+                revisionReads += 1
+                if (!bobCommitted && cfExchangeCalls === 1 && revisionReads === 3) {
+                    bobCommitted = true
+                    writeLastIdentityKey(window.location.origin, bobMarker)
+                }
+            }
+            return value
+        })
+
+        try {
+            renderApp()
+            await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument())
+            expect(screen.queryByRole('button', { name: 'Fetch Sessions' })).not.toBeInTheDocument()
+            expect(cfExchangeCalls).toBe(2)
+            expect(readLastIdentityKey(window.location.origin)).toBe(bobMarker)
+            expect(pushAudienceMocks.post).not.toHaveBeenCalledWith({ ns: 'default', sub: 'alice' }, expect.anything())
+            expect(pushAudienceMocks.post).not.toHaveBeenCalledWith(null, expect.anything())
         } finally {
             getItemSpy.mockRestore()
         }

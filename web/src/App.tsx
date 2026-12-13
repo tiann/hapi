@@ -25,12 +25,10 @@ import { clearMessageWindow, recoverWindowAfterGapResume, rewindMessageWindow, s
 import { clearAuthenticatedApiCaches } from '@/lib/swCachePolicy'
 import { decodeJwtIdentityKey } from '@/lib/authIdentity'
 import {
-    clearTabTransientStores,
     clearTransientIdentityStores,
     identityChangeNeedsReload,
     readLastIdentityKey,
     readLastIdentityRevision,
-    readTabIdentityKey,
     reconcileIdentityOnBoot,
     reloadForIdentityChange,
     writeLastIdentityKey,
@@ -189,24 +187,24 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     const { authSource, isLoading: isAuthSourceLoading, signedOut, discoveryFailed, setAccessToken, setPasskeySession, clearAuth } = useAuthSource(baseUrl)
     // The hub rejects passkey registration for Cloudflare Access sessions (HTTP 403).
     const passkeyRegistrationAllowed = authSource?.type !== 'cloudflareAccess'
-    const { token, api, isLoading: isAuthLoading, error: authError, errorStatus: authErrorStatus, accessDeniedSnapshot, exchangeSnapshot, needsBinding, retry: retryAuth, connectionError, retryConnection, cancelRecovery, bind, handleSseClosed } = useAuth(authSource, baseUrl, {
+    const { token, api, isLoading: isAuthLoading, error: authError, errorStatus: authErrorStatus, accessDeniedSnapshot, exchangeSnapshot, needsBinding, retry: retryAuth, connectionError, retryConnection, cancelRecovery, retireSession, bind, handleSseClosed } = useAuth(authSource, baseUrl, {
         onIdentityChange: handleIdentityChange
     })
     useEffect(() => {
-        if (token) {
+        if (token && bootReady) {
             hadTokenRef.current = true
             // A later settled error is proof of sign-out only if this tab once
-            // held a token; an initial exchange failure proves nothing.
+            // held a validated token; an initial or un-reconciled exchange proves nothing.
             everHadTokenRef.current = true
             return
         }
-        if (hadTokenRef.current) {
+        if (!token && hadTokenRef.current) {
             hadTokenRef.current = false
             if (!identityChangeDetectedRef.current) {
                 void clearAuthenticatedApiCaches()
             }
         }
-    }, [token])
+    }, [token, bootReady])
 
     // The only boot reconciliation, run once per document once the hub has
     // proven an identity (an exchanged HAPI token) or a proven sign-out
@@ -256,16 +254,11 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
                     })
                     return
                 }
-                // Revalidation already settled without replacing this session:
-                // open the boot gate without overwriting the newer shared
-                // marker or push audience so the tab cannot stay stuck loading.
-                if (readTabIdentityKey(baseUrl) !== currentIdentity) {
-                    clearTabTransientStores(queryClient)
-                }
-                writeTabIdentityKey(baseUrl, currentIdentity)
-                bootReconciledRef.current = true
-                lastValidatedIdentityRef.current = currentIdentity
-                setBootReady(true)
+                // Revalidation settled without replacing the disputed boot
+                // session: retire it so the stale account never mounts and the
+                // user gets the retryable sign-in prompt without touching the
+                // newer shared marker or push audience.
+                retireSession()
                 return
             }
         }
@@ -329,7 +322,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         reconcileIdentityOnBoot(baseUrl, currentIdentity, queryClient, clearAudienceForBoot)
         lastValidatedIdentityRef.current = currentIdentity
         setBootReady(true)
-    }, [baseUrl, token, isAuthSourceLoading, isAuthLoading, discoveryFailed, needsBinding, signedOut, authSource, authError, exchangeSnapshot, retryAuth, revalidationTick, queryClient, clearAudienceForBoot, bootReady])
+    }, [baseUrl, token, isAuthSourceLoading, isAuthLoading, discoveryFailed, needsBinding, signedOut, authSource, authError, exchangeSnapshot, retryAuth, retireSession, revalidationTick, queryClient, clearAudienceForBoot, bootReady])
 
     // Draft helpers without a mounted composer (file/terminal composers,
     // dictation, send cleanup) use the same partition as the chat composer.

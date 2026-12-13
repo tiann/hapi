@@ -96,6 +96,7 @@ export function useAuth(
     connectionError: AuthConnectionFailure | null
     retryConnection: () => void
     cancelRecovery: () => void
+    retireSession: (message?: string) => void
     bind: (accessToken: string) => Promise<void>
     retry: () => Promise<string | null>
     handleSseClosed: () => void
@@ -635,5 +636,21 @@ export function useAuth(
         authAbortRef.current = null
         refreshPromiseRef.current = null
     }, [])
-    return { token, user, api, isLoading, error, errorStatus, accessDeniedSnapshot, exchangeSnapshot, needsBinding, connectionError, retryConnection, cancelRecovery, bind, retry, handleSseClosed }
+    const retireSession = useCallback((message = 'Session changed in another tab. Please retry.') => {
+        authEpochRef.current += 1
+        authAbortRef.current?.abort()
+        authAbortRef.current = null
+        refreshPromiseRef.current = null
+        transientFailureCountRef.current = 0
+        nextTransientRetryAtRef.current = 0
+        lastErrorKindRef.current = null
+        activeIdentityRef.current = { key: null }
+        tokenRef.current = null
+        setSession(null)
+        setConnectionFailure(null)
+        setNeedsBinding(false)
+        setAccessDeniedSnapshot(null)
+        setError(message)
+    }, [])
+    return { token, user, api, isLoading, error, errorStatus, accessDeniedSnapshot, exchangeSnapshot, needsBinding, connectionError, retryConnection, cancelRecovery, retireSession, bind, retry, handleSseClosed }
 }
