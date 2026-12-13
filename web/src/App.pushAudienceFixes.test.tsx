@@ -441,4 +441,54 @@ describe('App — push audience clearing only on proven identity change', () => 
             getItemSpy.mockRestore()
         }
     })
+
+    it('does not stay stuck on the loading gate if another tab flips the shared marker repeatedly during retry', async () => {
+        const { readLastIdentityKey, writeLastIdentityKey } = await import('@/lib/identity-switch')
+        const aliceJwt = fakeJwt('alice')
+        const bobMarker = JSON.stringify(['cloudflareAccess', 'work', 'bob', 'bob@example.com', '1'])
+        const laterMarkers = [
+            JSON.stringify(['cloudflareAccess', 'work', 'carol', 'carol@example.com', '1']),
+            JSON.stringify(['cloudflareAccess', 'work', 'dave', 'dave@example.com', '1']),
+            JSON.stringify(['cloudflareAccess', 'work', 'eve', 'eve@example.com', '1']),
+        ]
+        let cfExchangeCalls = 0
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const path = new URL(String(input), window.location.href).pathname
+            if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
+            if (path === '/api/auth/cloudflare') {
+                cfExchangeCalls += 1
+                if (cfExchangeCalls >= 2) {
+                    const nextMarker = laterMarkers[cfExchangeCalls - 2]
+                    if (nextMarker) writeLastIdentityKey(window.location.origin, nextMarker)
+                }
+                return jsonResponse({ token: aliceJwt, user: { id: 1, firstName: 'Alice' } })
+            }
+            return jsonResponse({ sessions: [] })
+        }))
+
+        const originalGetItem = Storage.prototype.getItem
+        let revisionReads = 0
+        let bobCommitted = false
+        const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, key: string) {
+            const value = originalGetItem.call(this, key)
+            if (this === localStorage && key === `hapi:last-identity-rev:${window.location.origin}`) {
+                revisionReads += 1
+                if (!bobCommitted && cfExchangeCalls === 1 && revisionReads === 3) {
+                    bobCommitted = true
+                    writeLastIdentityKey(window.location.origin, bobMarker)
+                }
+            }
+            return value
+        })
+
+        try {
+            renderApp()
+            await waitFor(() => expect(screen.getByRole('button', { name: 'Fetch Sessions' })).toBeInTheDocument())
+            expect(cfExchangeCalls).toBe(4)
+            expect(readLastIdentityKey(window.location.origin)).toBe(laterMarkers[2])
+            expect(pushAudienceMocks.post).not.toHaveBeenCalledWith({ ns: 'default', sub: 'alice' }, expect.anything())
+        } finally {
+            getItemSpy.mockRestore()
+        }
+    })
 })

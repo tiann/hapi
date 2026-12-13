@@ -25,10 +25,12 @@ import { clearMessageWindow, recoverWindowAfterGapResume, rewindMessageWindow, s
 import { clearAuthenticatedApiCaches } from '@/lib/swCachePolicy'
 import { decodeJwtIdentityKey } from '@/lib/authIdentity'
 import {
+    clearTabTransientStores,
     clearTransientIdentityStores,
     identityChangeNeedsReload,
     readLastIdentityKey,
     readLastIdentityRevision,
+    readTabIdentityKey,
     reconcileIdentityOnBoot,
     reloadForIdentityChange,
     writeLastIdentityKey,
@@ -112,13 +114,14 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     const bootReconciledRef = useRef(false)
     const identityChangeDetectedRef = useRef(false)
     const lastValidatedIdentityRef = useRef<string | null>(null)
-    const revalidatedExchangeRef = useRef<string | null>(null)
+    const revalidatedExchangeRef = useRef<object | null>(null)
     // Boot reconciliation runs exactly once per document, only against the
     // identity the hub proves: the settled effect below reconciles before any
     // identity-scoped consumer mounts, so the authenticated tree stays gated
     // until that run.
     const [bootReady, setBootReady] = useState(false)
     const [identityChangeReloading, setIdentityChangeReloading] = useState(false)
+    const [revalidationTick, setRevalidationTick] = useState(0)
     // The audience the service worker was last told about, as a dedupe key.
     // Starts as undefined (not null) so the initial state is always posted
     // once: a page loaded while signed out must clear an audience the worker
@@ -246,10 +249,23 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
             const sharedMoved = currentShared !== exchangeSnapshot.identity
                 || currentRev !== exchangeSnapshot.revision
             if (sharedMoved && currentShared !== currentIdentity) {
-                if (revalidatedExchangeRef.current !== token) {
-                    revalidatedExchangeRef.current = token
-                    void retryAuth()
+                if (revalidatedExchangeRef.current !== exchangeSnapshot) {
+                    revalidatedExchangeRef.current = exchangeSnapshot
+                    void retryAuth().finally(() => {
+                        setRevalidationTick((tick) => tick + 1)
+                    })
+                    return
                 }
+                // Revalidation already settled without replacing this session:
+                // open the boot gate without overwriting the newer shared
+                // marker or push audience so the tab cannot stay stuck loading.
+                if (readTabIdentityKey(baseUrl) !== currentIdentity) {
+                    clearTabTransientStores(queryClient)
+                }
+                writeTabIdentityKey(baseUrl, currentIdentity)
+                bootReconciledRef.current = true
+                lastValidatedIdentityRef.current = currentIdentity
+                setBootReady(true)
                 return
             }
         }
@@ -313,7 +329,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         reconcileIdentityOnBoot(baseUrl, currentIdentity, queryClient, clearAudienceForBoot)
         lastValidatedIdentityRef.current = currentIdentity
         setBootReady(true)
-    }, [baseUrl, token, isAuthSourceLoading, isAuthLoading, discoveryFailed, needsBinding, signedOut, authSource, authError, exchangeSnapshot, retryAuth, queryClient, clearAudienceForBoot, bootReady])
+    }, [baseUrl, token, isAuthSourceLoading, isAuthLoading, discoveryFailed, needsBinding, signedOut, authSource, authError, exchangeSnapshot, retryAuth, revalidationTick, queryClient, clearAudienceForBoot, bootReady])
 
     // Draft helpers without a mounted composer (file/terminal composers,
     // dictation, send cleanup) use the same partition as the chat composer.
