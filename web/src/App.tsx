@@ -11,7 +11,7 @@ import { authConnectionMessage } from '@/lib/authConnection'
 import { useAuthSource } from '@/hooks/useAuthSource'
 import { useServerUrl } from '@/hooks/useServerUrl'
 import { useSSE } from '@/hooks/useSSE'
-import { recheckReopensAfterGap } from '@/hooks/useReopenSessionFeedback'
+import { clearReopenRecovery, recheckReopensAfterGap } from '@/hooks/useReopenSessionFeedback'
 import { useDelayedFlag } from '@/hooks/useDelayedFlag'
 import { useSessions } from '@/hooks/queries/useSessions'
 import { useReconnectingState } from '@/hooks/useReconnectingState'
@@ -67,7 +67,9 @@ export function App() {
     const credentials = useAuthSource(server.baseUrl)
     const auth = useAuth(credentials.authSource, server.baseUrl)
     const readStateScope = auth.api?.getReadStateScope()
+    const client = useQueryClient()
     const connection = useMemo(() => ({}), [auth.api, auth.user?.id, credentials.authSource, readStateScope])
+    useEffect(() => () => clearReopenRecovery(client), [client, connection])
     return (
         <ToastProvider connection={connection}>
             <PwaUpdateProvider>

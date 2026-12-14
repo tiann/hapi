@@ -1,13 +1,24 @@
 import { mergeReadState } from '@hapi/protocol'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
-import type { Session } from '@/types/api'
+import type { Session, SessionResponse } from '@/types/api'
 import { readSessionWithLiveUpdates } from '@/lib/sessionDetailRead'
 import { queryKeys } from '@/lib/query-keys'
 
 export function isSessionNotFoundError(error: unknown): boolean {
     return error instanceof Error
         && (error.message.includes('HTTP 404') || error.message.includes('Session not found'))
+}
+
+export async function readSessionDetail(queryClient: QueryClient, sessionId: string, read: () => Promise<SessionResponse>) {
+    const response = await readSessionWithLiveUpdates(queryClient, sessionId, read)
+    const current = queryClient.getQueryData<SessionResponse>(queryKeys.session(response.session.id))?.session
+    return { ...response, session: { ...response.session,
+        ...(current && current.metadataVersion > response.session.metadataVersion
+            ? { metadata: current.metadata, metadataVersion: current.metadataVersion } : {}),
+        contentRevision: Math.max(current?.contentRevision ?? 0, response.session.contentRevision ?? 0),
+        readState: mergeReadState(current?.readState, response.session.readState)
+    } }
 }
 
 // Session detail freshness is driven by SSE events (`useSSE` patches the cache
@@ -37,14 +48,7 @@ export function useSession(api: ApiClient | null, sessionId: string | null): {
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')
             }
-            const response = await readSessionWithLiveUpdates(queryClient, sessionId, () => api.getSession(sessionId))
-            const current = queryClient.getQueryData<{ session: Session }>(queryKeys.session(sessionId))?.session
-            return { ...response, session: { ...response.session,
-                ...(current && current.metadataVersion > response.session.metadataVersion
-                    ? { metadata: current.metadata, metadataVersion: current.metadataVersion } : {}),
-                contentRevision: Math.max(current?.contentRevision ?? 0, response.session.contentRevision ?? 0),
-                readState: mergeReadState(current?.readState, response.session.readState)
-            } }
+            return readSessionDetail(queryClient, sessionId, () => api.getSession(sessionId))
         },
         enabled: Boolean(api && sessionId),
         staleTime: SESSION_DETAIL_STALE_TIME_MS,

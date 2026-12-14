@@ -10,8 +10,7 @@ import { isKnownFlavor } from '@hapi/protocol'
 
 export const sessionModelMutationKey = (sessionId: string) => ['session-model', sessionId] as const
 export const sessionArchiveMutationKey = (sessionId: string | null) => ['session-archive', sessionId] as const
-export const sessionReopenMutationKey = (...session: [] | [string | null]) => ['session-reopen', ...session] as const
-export type ReopenOptions = { onRedirect: (targetId: string) => void; onRemoved: () => void; onResync: () => void }
+export const sessionReopenMutationKey = (sessionId: string | null) => ['session-reopen', sessionId] as const
 export const sessionPinMutationKey = (sessionId: string | null) => ['session-pin', sessionId] as const
 
 export function useSessionActions(
@@ -23,7 +22,7 @@ export function useSessionActions(
     abortSession: () => Promise<void>
     isAborting: boolean
     archiveSession: () => Promise<void>
-    reopenSession: (options?: ReopenOptions) => Promise<ReopenSessionResponse>
+    reopenSession: () => Promise<ReopenSessionResponse>
     switchSession: () => Promise<void>
     setPermissionMode: (mode: PermissionMode) => Promise<void>
     setCollaborationMode: (mode: CodexCollaborationMode) => Promise<void>
@@ -109,7 +108,7 @@ export function useSessionActions(
         onSuccess: () => void invalidateSession(),
     })
 
-    const reopenMutation = useMutation<ReopenSessionResponse, Error, ReopenOptions | undefined>({
+    const reopenMutation = useMutation<ReopenSessionResponse, Error, void>({
         mutationKey: sessionReopenMutationKey(sessionId),
         mutationFn: async () => {
             if (!api || !sessionId) {

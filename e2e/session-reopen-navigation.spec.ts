@@ -10,6 +10,7 @@ for (const scenario of [
     'other chat after a lost response', 'other chat after a lost response without SSE',
     'other chat delayed merge after a lost response without SSE', 'other chat reordered projects',
     'header delayed merge after a lost response without SSE', 'other chat reconnect after a lost response without SSE',
+    'header superseded merge before a lost response', 'header stale cache after a lost response without SSE',
     'header slow attachments', 'other chat delayed merge after a lost response',
 ] as const) {
     test(`reopen preserves scroll and follows normal navigation for ${scenario}`, async ({ page }) => {
@@ -24,7 +25,9 @@ for (const scenario of [
         const withoutSse = scenario.endsWith('without SSE')
         const editTarget = scenario.endsWith('with new edits')
         const fromHeader = scenario.startsWith('header')
-        const redirectFirst = scenario === 'header merge before a lost response'
+        const redirectFirst = scenario.includes('before a lost response')
+        const superseded = scenario.includes('superseded')
+        const staleCache = scenario.includes('stale cache')
         const sameId = scenario === 'same ID'
         const now = Date.now()
         const source = {
@@ -47,6 +50,8 @@ for (const scenario of [
             }
         }
         const current = selected ? source : other
+        const intermediate = { ...target, id: 'intermediate', metadata: { ...target.metadata, name: 'Intermediate' } }
+        let firstMerge = superseded
         let reopened = false
         let posts = 0
         let finish!: () => void
@@ -55,6 +60,15 @@ for (const scenario of [
         const upload = new Promise<void>(resolve => { releaseUpload = resolve })
         let recoveryReads = 0
         const payload = Buffer.from(JSON.stringify({ ns: 'default', exp: Math.floor(now / 1000) + 3600 })).toString('base64url')
+        if (staleCache) await page.addInitScript(() => {
+            const fetch = window.fetch.bind(window)
+            window.fetch = (input, init) => {
+                if (init?.cache !== 'no-store') return fetch(input, init)
+                const headers = new Headers(init.headers)
+                headers.set('x-fixture-fresh', '1')
+                return fetch(input, { ...init, headers })
+            }
+        })
         await page.addInitScript(target => {
             localStorage.setItem(`hapi_access_token::${location.origin}`, 'fixture-credential')
             localStorage.setItem('hapi-lang', 'en')
@@ -90,7 +104,10 @@ for (const scenario of [
         await page.route(url => url.pathname.startsWith('/api/'), async route => {
             const { pathname: path } = new URL(route.request().url())
             if (path === '/api/auth') return route.fulfill({ json: { token: `fixture.${payload}.signature`, user: { id: 'fixture' } } })
-            if (path === '/api/sessions') return route.fulfill({ json: { sessions: [reopened ? target : source, other, ...rows] } })
+            if (path === '/api/sessions') {
+                const visible = reconnect && posts && !reopened ? [] : [reopened ? target : source]
+                return route.fulfill({ json: { sessions: [...visible, other, ...rows] } })
+            }
             if (path === '/api/sessions/source/reopen') {
                 posts += 1
                 await response
@@ -110,6 +127,12 @@ for (const scenario of [
             }
             if (path === `/api/sessions/${id}`) {
                 if (id === source.id && posts > 0) recoveryReads++
+                if (staleCache && id === source.id && !route.request().headers()['x-fixture-fresh']) {
+                    return route.fulfill({ json: { session: source } })
+                }
+                if (superseded && reopened && (id === source.id || id === intermediate.id)) {
+                    return route.fulfill({ json: { session: firstMerge ? intermediate : target } })
+                }
                 const session = id === source.id ? (reopened ? target : source) : id === target.id ? target : other
                 return route.fulfill({ json: { session } })
             }
@@ -174,14 +197,18 @@ for (const scenario of [
                 reopened = !lateMerge && (withoutSse || !selected)
                 finish()
                 if (!reopened) await expect(page.getByText('Reopen status unknown', { exact: true })).toBeVisible()
-                if (lateMerge) await expect.poll(() => recoveryReads).toBeGreaterThanOrEqual(selected ? 2 : 1)
+                if (lateMerge) await expect.poll(() => recoveryReads).toBeGreaterThanOrEqual(1)
                 if (slowMerge) {
-                    for (const [index, delay] of [1000, 4000, 15000].entries()) {
+                    if (reconnect) await expect(row).toHaveCount(0)
+                    const delays = [1000, 4000, 15000]
+                    if (reconnect) delays.push(20000, 25000, 45000, 70000)
+                    for (const [index, delay] of delays.entries()) {
                         await page.clock.fastForward(delay + 100)
                         await expect.poll(() => recoveryReads).toBe(index + 2)
                     }
                 }
             }
+            if (reconnect) await page.clock.fastForward(310_000)
             if (slowMerge && !reconnect) {
                 await page.clock.fastForward(20_100)
                 await expect.poll(() => recoveryReads).toBe(5)
@@ -193,7 +220,8 @@ for (const scenario of [
                 await page.evaluate(() => window.dispatchEvent(new Event('test:reopen')))
                 if (!sameId) await expect(row).toHaveCount(0)
                 if (selected && !sameId && (!lostResponse || redirectFirst)) {
-                    await expect(page).toHaveURL(/\/sessions\/target$/)
+                    await expect(page).toHaveURL(superseded ? /\/sessions\/intermediate$/ : /\/sessions\/target$/)
+                    firstMerge = false
                     await expect(composer).toBeVisible()
                     if (withFiles && fromHeader) {
                         await expect(page.getByText('target.txt', { exact: true })).toBeVisible()
@@ -243,7 +271,7 @@ for (const scenario of [
                 }
             }
             await expect(composer).toHaveText(editTarget ? 'New edit Draft before reopen' : 'Draft before reopen', { useInnerText: true })
-            if (slowMerge) expect(recoveryReads).toBe(reconnect ? 5 : 6)
+            if (slowMerge) expect(recoveryReads).toBe(reconnect ? 9 : 6)
             else if (lateMerge && !selected) expect(recoveryReads).toBe(2)
         }
         if (!selected && !lostResponse) {

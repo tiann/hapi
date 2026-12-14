@@ -1,6 +1,7 @@
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { ApiError, type ApiClient } from '@/api/client'
-import { sessionReopenMutationKey, type ReopenOptions, type useSessionActions } from '@/hooks/mutations/useSessionActions'
+import { sessionReopenMutationKey, type useSessionActions } from '@/hooks/mutations/useSessionActions'
+import { readSessionDetail } from '@/hooks/queries/useSession'
 import { queryKeys } from '@/lib/query-keys'
 import { formatReopenError, isReopenOutcomeUnknown } from '@/lib/reopenError'
 import { useAddToast } from '@/lib/toast-context'
@@ -10,25 +11,30 @@ import { getLiveComposerDraft } from '@/hooks/useComposerDraft'
 import { transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
 import { getDraft } from '@/lib/composer-drafts'
 
-function latestReopen(client: QueryClient, id: string) {
-    const mutation = client.getMutationCache().findAll({ mutationKey: sessionReopenMutationKey(id), exact: true }).at(-1)
-    return mutation?.state.variables as ReopenOptions | undefined
+// A background row can unmount and its mutation can expire before the next full resync.
+type Recovery = {
+    onRedirect: (id: string) => void
+    onRemoved: () => void
+    checkStatus: () => void
+    cancel: () => void
+}
+const recoveries = new WeakMap<QueryClient, Map<string, Recovery>>()
+
+export function clearReopenRecovery(client: QueryClient) {
+    recoveries.get(client)?.forEach(record => record.cancel())
+    recoveries.delete(client)
 }
 
 export function notifyReopenRedirect(client: QueryClient, id: string, targetId: string) {
-    latestReopen(client, id)?.onRedirect(targetId)
+    recoveries.get(client)?.get(id)?.onRedirect(targetId)
 }
 
 export function notifyReopenRemoval(client: QueryClient, id: string) {
-    latestReopen(client, id)?.onRemoved()
+    recoveries.get(client)?.get(id)?.onRemoved()
 }
 
 export function recheckReopensAfterGap(client: QueryClient) {
-    const failed = client.getMutationCache().findAll({ mutationKey: sessionReopenMutationKey(), status: 'error' })
-    for (const mutation of failed) {
-        const options = mutation.state.variables as ReopenOptions | undefined
-        options?.onResync()
-    }
+    recoveries.get(client)?.forEach(record => record.checkStatus())
 }
 
 export async function transferReopenDraft(id: string, targetId: string) {
@@ -65,19 +71,15 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
             sessionLinkLabel: fromSidebar ? t('session.action.enter') : undefined,
         })
         let dismissUnknown: (() => void) | undefined
-        let redirectedId: string | undefined
-        let transfer: Promise<void> | undefined
-        const handoff = async (targetId: string, recovered: boolean) => {
-            retargetSharePendingTransfer(id, targetId)
-            if (recovered) await transferReopenDraft(id, targetId)
-            else await onReplacement(targetId)
-        }
-        const onRedirect = (targetId: string) => {
-            redirectedId ??= targetId
-            if (dismissUnknown) transfer ??= handoff(redirectedId, true)
-        }
+        const records = recoveries.get(client) ?? new Map<string, Recovery>()
+        recoveries.set(client, records)
+        records.get(id)?.cancel()
+        const isCurrent = () => records.get(id) === record
         const queryKey = queryKeys.session(id)
-        const isCurrent = () => latestReopen(client, id)?.onRedirect === onRedirect
+        let observedId = id
+        let draftId = id
+        let transfer = Promise.resolve()
+        const onRedirect = (targetId: string) => { observedId = targetId }
         // A proxy can fail before the merge, and SSE may miss the removal. Retry only reads.
         // Cover the POST timeout, including the Hub's 60s Cursor ACP readiness wait.
         const delays = [1_000, 4_000, 15_000, 20_000, 25_000, 45_000, 70_000]
@@ -88,17 +90,30 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
             if (!dismissUnknown || !isCurrent()) return
             const read = ++revision
             try {
-                const { session } = await api.getSession(id, { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
+                const response = await readSessionDetail(client, id, () =>
+                    api.getSession(id, { cache: 'no-store', signal: AbortSignal.timeout(10_000) }))
                 if (read !== revision || !isCurrent()) return
-                if (session.id && session.id !== id) onRedirect(session.id)
+                const { session } = response
+                if (!session.id) throw new TypeError('Invalid session detail')
+                // Only a fresh Hub read selects the survivor. A route redirect can already be obsolete.
+                if (session.id !== id && session.id !== draftId) {
+                    const from = draftId
+                    draftId = session.id
+                    retargetSharePendingTransfer(from, draftId)
+                    transfer = transfer.then(() => transferReopenDraft(from, session.id))
+                }
                 const meta = session.metadata
-                if (session.active && session.id === (redirectedId ?? id) && meta?.lifecycleState !== 'archived'
+                if (session.active && session.id === draftId && meta?.lifecycleState !== 'archived'
                     && !meta?.codexResumePending && !meta?.piResumeAttempt && !meta?.ptyResumeAttempt) {
+                    // Publish before awaiting storage so later live updates win during the handoff.
+                    for (const alias of new Set([id, observedId, session.id])) {
+                        const key = queryKeys.session(alias)
+                        void client.cancelQueries({ queryKey: key, exact: true })
+                        client.setQueryData(key, response)
+                    }
                     await transfer
                     if (read !== revision || !isCurrent()) return
-                    dismissUnknown()
-                    dismissUnknown = undefined
-                    void client.invalidateQueries({ queryKey, exact: true })
+                    record.cancel()
                     showSuccess(session.id)
                     void client.invalidateQueries({ queryKey: queryKeys.sessions, exact: true })
                     return
@@ -106,24 +121,36 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
             } catch {
                 // Keep the unknown result until a fresh detail read confirms activation.
             }
-            if (read !== revision) return
+            if (read !== revision || !isCurrent()) return
             const delay = delays.shift()
             if (delay !== undefined) retry = setTimeout(checkStatus, delay)
         }
         let checkedRemoval = false
         const onRemoved = () => {
-            if (!dismissUnknown || redirectedId || checkedRemoval) return
+            if (!dismissUnknown || checkedRemoval) return
             checkedRemoval = true
             void checkStatus()
         }
+        const record: Recovery = {
+            onRedirect, onRemoved, checkStatus,
+            cancel() {
+                clearTimeout(retry)
+                dismissUnknown?.()
+                records.delete(id)
+            },
+        }
+        records.set(id, record)
         try {
-            const result = await reopen({ onRedirect, onRemoved, onResync: checkStatus })
+            const result = await reopen()
+            if (!isCurrent()) return
             if (result.sessionId !== id) {
-                await handoff(result.sessionId, false)
+                retargetSharePendingTransfer(id, result.sessionId)
+                await onReplacement(result.sessionId)
                 if (fromSidebar) void client.invalidateQueries({ queryKey: queryKeys.session(id), exact: true })
             }
             showSuccess(result.sessionId)
         } catch (error) {
+            if (!isCurrent()) return
             const detail = formatReopenError(error)
             if (!isReopenOutcomeUnknown(error)) {
                 addToast({ title: t('dialog.reopen.errorTitle'), body: `${title} · ${detail}`, sessionId: '', url: '' })
@@ -132,11 +159,10 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
             let body = t('dialog.reopen.unconfirmedDescription')
             if (error instanceof ApiError && error.code === 'resume_failed') body = `${detail} · ${body}`
             dismissUnknown = addToast({ title: t('dialog.reopen.unconfirmed'), body: `${title} · ${body}`, sessionId: '', url: '' })
-            if (redirectedId) onRedirect(redirectedId)
             void client.invalidateQueries({ queryKey: queryKeys.sessions, exact: true })
-            void client.invalidateQueries({ queryKey, exact: true })
             void checkStatus()
         } finally {
+            if (!dismissUnknown && isCurrent()) record.cancel()
             dismiss()
         }
     }
