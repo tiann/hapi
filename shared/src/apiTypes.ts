@@ -1125,7 +1125,9 @@ export const AuthRequestSchema = z.union([
     z.object({ initData: z.string() }),
     z.object({ accessToken: z.string() }),
     // Refresh credential returned by POST /api/passkey/login/verify.
-    z.object({ passkeySession: z.string() })
+    z.object({ passkeySession: z.string() }),
+    // Sign in from the Cf-Access-Jwt-Assertion header added by Cloudflare Access.
+    z.object({ cloudflareAccess: z.literal(true) })
 ])
 
 export type AuthRequest = z.infer<typeof AuthRequestSchema>
