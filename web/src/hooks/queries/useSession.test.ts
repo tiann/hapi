@@ -4,6 +4,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ApiClient } from '@/api/client'
 import type { Session } from '@/types/api'
 import { observeSessionDetail, readSessionWithLiveUpdates } from '@/lib/sessionDetailRead'
+import { applySessionDetailPatch } from '@/lib/sessionPatch'
 import { queryKeys } from '@/lib/query-keys'
 import { describe, expect, it, vi } from 'vitest'
 import { readSessionDetail, useSession, isSessionNotFoundError, SESSION_DETAIL_STALE_TIME_MS } from './useSession'
@@ -138,4 +139,18 @@ it('keeps the replacement disconnect when recovery reads the merged source', asy
         return { session: { id: 'target', active: true, activeAt: 10, thinking: true } as Session }
     }, { trackReplacement: true })
     expect(result.session).toMatchObject({ id: 'target', active: false, activeAt: 20, thinking: false })
+})
+
+it('preserves a newer permission request received while verifying a merged reopen', async () => {
+    const client = new QueryClient()
+    const target = { id: 'target', active: true, agentStateVersion: 1, agentState: null } as Session
+    const request = { tool: 'Read', arguments: { path: 'README.md' } }
+    const result = await readSessionDetail(client, 'source', async () => {
+        const session = applySessionDetailPatch(target, {
+            agentState: { version: 2, value: { requests: { pending: request } } },
+        })
+        client.setQueryData(queryKeys.session(target.id), { session })
+        return { session: target }
+    }, { trackReplacement: true })
+    expect(result.session).toMatchObject({ agentStateVersion: 2, agentState: { requests: { pending: request } } })
 })

@@ -82,8 +82,11 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
         let checking = false
         let redirectPending = false
         const onRedirect = (targetId: string) => {
+            if (targetId === observedId && (checking || retry !== undefined)) return
             observedId = targetId
             if (!dismissUnknown || targetId === draftId) return
+            // A late route redirect may be the first sign of a merge after polling ended.
+            if (delays.length === 0) delays.push(1_000, 4_000)
             if (checking) redirectPending = true
             else void checkStatus()
         }
@@ -94,6 +97,7 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
         let revision = 0
         const checkStatus = async () => {
             clearTimeout(retry)
+            retry = undefined
             if (!dismissUnknown || !isCurrent()) return
             checking = true
             const read = ++revision

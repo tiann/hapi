@@ -19,6 +19,8 @@ export async function readSessionDetail(
     return { ...response, session: { ...response.session,
         ...(current && current.metadataVersion > response.session.metadataVersion
             ? { metadata: current.metadata, metadataVersion: current.metadataVersion } : {}),
+        ...(current && current.agentStateVersion > response.session.agentStateVersion
+            ? { agentState: current.agentState, agentStateVersion: current.agentStateVersion } : {}),
         contentRevision: Math.max(current?.contentRevision ?? 0, response.session.contentRevision ?? 0),
         readState: mergeReadState(current?.readState, response.session.readState)
     } }

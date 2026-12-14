@@ -12,6 +12,7 @@ for (const scenario of [
     'header delayed merge after a lost response without SSE', 'other chat reconnect after a lost response without SSE',
     'header superseded merge before a lost response', 'header stale cache after a lost response without SSE',
     'other chat late redirect after a lost response without SSE',
+    'other chat late redirect with failed verification after a lost response without SSE',
     'header slow attachments', 'other chat delayed merge after a lost response',
 ] as const) {
     test(`reopen preserves scroll and follows normal navigation for ${scenario}`, async ({ page }) => {
@@ -21,6 +22,7 @@ for (const scenario of [
         const grouped = scenario === 'other chat reordered projects'
         const reconnect = scenario.includes('reconnect')
         const lateRedirect = scenario.includes('late redirect')
+        const failedVerification = scenario.includes('failed verification')
         const lateMerge = scenario.includes('delayed merge') || reconnect || lateRedirect
         const slowMerge = lateMerge && !selected && scenario.endsWith('without SSE')
         const lostResponse = scenario.includes('lost response')
@@ -129,6 +131,9 @@ for (const scenario of [
             }
             if (path === `/api/sessions/${id}`) {
                 if (id === source.id && posts > 0) recoveryReads++
+                if (failedVerification && id === source.id && recoveryReads === 10) {
+                    return route.fulfill({ status: 502, json: { error: 'Bad Gateway' } })
+                }
                 if (staleCache && id === source.id && !route.request().headers()['x-fixture-fresh']) {
                     return route.fulfill({ json: { session: source } })
                 }
@@ -217,7 +222,14 @@ for (const scenario of [
             }
             reopened = true
             if (reconnect) await page.evaluate(() => window.dispatchEvent(new Event('test:resync')))
-            else if (lateRedirect) await row.click()
+            else if (lateRedirect) {
+                await row.click()
+                if (failedVerification) {
+                    await expect.poll(() => recoveryReads).toBe(10)
+                    await expect(page).toHaveURL(/\/sessions\/target$/)
+                    await page.clock.fastForward(1100)
+                }
+            }
             else if (slowMerge) await page.clock.fastForward(25_100)
             if (!withoutSse) {
                 await page.evaluate(() => window.dispatchEvent(new Event('test:reopen')))
@@ -249,7 +261,7 @@ for (const scenario of [
             await expect(composer).toHaveText('Draft before reopen')
             await expect(page.getByText('source.txt', { exact: true })).toBeVisible()
             expect(posts).toBe(1)
-            expect(recoveryReads).toBe(10)
+            expect(recoveryReads).toBe(failedVerification ? 11 : 10)
             return
         }
         if (slowMerge) {
