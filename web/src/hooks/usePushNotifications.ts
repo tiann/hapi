@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ApiClient } from '@/api/client'
+import { ApiError, type ApiClient } from '@/api/client'
 
 function isPushSupported(): boolean {
     return typeof window !== 'undefined'
@@ -80,6 +80,10 @@ export function usePushNotifications(api: ApiClient | null) {
     const [permission, setPermission] = useState<NotificationPermission>('default')
     const [isSubscribed, setIsSubscribed] = useState(false)
     const refreshVersion = useRef(0)
+    // Set when the hub refused the last registration as superseded by a newer
+    // enrollment; retrying cannot succeed and would only reserve newer times.
+    const lastFailureTerminalRef = useRef(false)
+    const lastSubscribeFailedTerminally = useCallback(() => lastFailureTerminalRef.current, [])
 
     const refreshSubscription = useCallback(async () => {
         const version = ++refreshVersion.current
@@ -138,6 +142,7 @@ export function usePushNotifications(api: ApiClient | null) {
     }, [])
 
     const subscribe = useCallback(async (): Promise<boolean> => {
+        lastFailureTerminalRef.current = false
         if (!api || !isPushSupported()) {
             return false
         }
@@ -218,6 +223,7 @@ export function usePushNotifications(api: ApiClient | null) {
                 return true
             })
         } catch (error) {
+            lastFailureTerminalRef.current = error instanceof ApiError && error.status === 409
             console.error('[PushNotifications] Failed to subscribe:', error)
             return false
         } finally {
@@ -261,6 +267,7 @@ export function usePushNotifications(api: ApiClient | null) {
         isSubscribed,
         requestPermission,
         subscribe,
+        lastSubscribeFailedTerminally,
         unsubscribe
     }
 }

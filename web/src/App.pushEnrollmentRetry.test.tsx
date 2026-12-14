@@ -48,6 +48,7 @@ vi.mock('@/hooks/useSSE', () => ({
 
 const pushMock = vi.hoisted(() => ({
     subscribe: vi.fn(),
+    terminal: vi.fn(() => false),
     permission: 'granted' as NotificationPermission,
     isSupported: true
 }))
@@ -57,7 +58,8 @@ vi.mock('@/hooks/usePushNotifications', () => ({
         isSupported: pushMock.isSupported,
         permission: pushMock.permission,
         requestPermission: vi.fn(),
-        subscribe: pushMock.subscribe
+        subscribe: pushMock.subscribe,
+        lastSubscribeFailedTerminally: pushMock.terminal
     }),
     pushNotificationsDisabled: () => false
 }))
@@ -140,6 +142,8 @@ describe('App — push enrollment retry schedule', () => {
         routerMocks.sessionsLoaded.mockReset()
         routerMocks.sessionsFailed.mockReset()
         pushMock.subscribe.mockReset()
+        pushMock.terminal.mockReset()
+        pushMock.terminal.mockReturnValue(false)
         pushMock.permission = 'granted'
         pushMock.isSupported = true
         vi.stubGlobal('matchMedia', vi.fn(() => ({
@@ -385,6 +389,25 @@ describe('App — push enrollment retry schedule', () => {
             // The successful attempt retires the schedule.
             await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
             expect(pushMock.subscribe).toHaveBeenCalledTimes(3)
+        } finally {
+            vi.useRealTimers()
+            vi.unstubAllGlobals()
+        }
+    })
+
+    it('does not retry a registration the hub reported as superseded', async () => {
+        vi.useFakeTimers()
+        try {
+            stubHubFetch(cloudflareHubFetch())
+            pushMock.subscribe.mockResolvedValue(false)
+            pushMock.terminal.mockReturnValue(true)
+
+            renderApp()
+            await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+            expect(pushMock.subscribe).toHaveBeenCalledTimes(1)
+
+            await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+            expect(pushMock.subscribe).toHaveBeenCalledTimes(1)
         } finally {
             vi.useRealTimers()
             vi.unstubAllGlobals()

@@ -569,7 +569,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         isLoading: appBadgeSessionsLoading,
         hasError: Boolean(appBadgeSessionsError),
     })
-    const { isSupported: isPushSupported, permission: pushPermission, subscribe } = usePushNotifications(api)
+    const { isSupported: isPushSupported, permission: pushPermission, subscribe, lastSubscribeFailedTerminally } = usePushNotifications(api)
 
     useEffect(() => {
         if (baseUrlRef.current === baseUrl) {
@@ -651,7 +651,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
                     finished = true
                     return
                 }
-                if (pushEnrollAttemptsRef.current >= PUSH_ENROLL_MAX_ATTEMPTS) {
+                if (lastSubscribeFailedTerminally() || pushEnrollAttemptsRef.current >= PUSH_ENROLL_MAX_ATTEMPTS) {
                     finished = true
                     return
                 }
@@ -678,7 +678,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
             // here.
             if (!finished) pushPromptedRef.current = false
         }
-    }, [api, isPushSupported, pushPermission, subscribe, token, resetPushEnrollment])
+    }, [api, isPushSupported, pushPermission, subscribe, lastSubscribeFailedTerminally, token, resetPushEnrollment])
 
     const handleSseConnect = useCallback((info: { resumed: boolean }) => {
         // Clear disconnected state on successful connection

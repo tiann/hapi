@@ -13,8 +13,11 @@ export class PushStore {
         this.lastEnrollmentAt = row.latest ?? 0
     }
 
-    // Reserve before awaiting the body. Same-millisecond requests must also
-    // sort in authentication order, even if they commit in reverse.
+    // The route reserves a time at handler entry, before it awaits the request
+    // body. A request whose body arrives late therefore keeps the position of
+    // when its handler started, not of when it commits. Reservations are
+    // strictly increasing, so same-millisecond requests still get distinct,
+    // ordered times.
     reserveEnrollmentTime(): number {
         this.lastEnrollmentAt = Math.max(Date.now(), this.lastEnrollmentAt + 1)
         return this.lastEnrollmentAt
