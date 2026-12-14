@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { ChatToolCall } from '@/chat/types'
 import { Badge } from '@/components/ui/badge'
@@ -95,7 +95,10 @@ export function AskUserQuestionFooter(props: {
     // the just-cleared draft via the cleanup's own save.
     const submittedRef = useRef(false)
 
-    useEffect(() => {
+    // A layout effect so the restored answer is in place before anything can
+    // interact with the first render; a deferred restore would overwrite a
+    // selection made in between.
+    useLayoutEffect(() => {
         // Restores a session-switch remount's own in-progress answer (SessionChat
         // keys the whole subtree by session.id — see its own comment), and, since
         // draftKey also changes for a genuinely new question, still resets to

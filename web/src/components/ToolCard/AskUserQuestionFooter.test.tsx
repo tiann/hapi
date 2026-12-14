@@ -1,5 +1,5 @@
 import { StrictMode } from 'react'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
 import type { ChatToolCall } from '@/chat/types'
@@ -245,5 +245,44 @@ describe('AskUserQuestionFooter header chip dedupe', () => {
     it('keeps the question text visible when the single question has no header', () => {
         renderFooter('session-A', makeHeaderTool([{ question: 'Which database?' }]))
         expect(screen.getByText('Which database?')).toBeVisible()
+    })
+
+    it('keeps a selection made the moment the options first appear', async () => {
+        // A selection that lands right after the first commit, before the
+        // deferred effects of that commit have run, must not be wiped by the
+        // draft restore.
+        const actEnvironment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+        const previous = actEnvironment.IS_REACT_ACT_ENVIRONMENT
+        actEnvironment.IS_REACT_ACT_ENVIRONMENT = false
+        const container = document.createElement('div')
+        document.body.appendChild(container)
+        const observer = new MutationObserver(() => {
+            const alpha = container.querySelector<HTMLElement>('[role="radio"]')
+            if (alpha) {
+                observer.disconnect()
+                alpha.click()
+            }
+        })
+        observer.observe(container, { childList: true, subtree: true })
+        const { createRoot } = await import('react-dom/client')
+        const root = createRoot(container)
+        try {
+            root.render(
+                <AskUserQuestionFooter
+                    api={{ approvePermission: vi.fn(), denyPermission: vi.fn() } as unknown as ApiClient}
+                    sessionId="session-A"
+                    tool={makeTool('tool-fast')}
+                    disabled={false}
+                    onDone={vi.fn()}
+                />
+            )
+            await new Promise(resolve => setTimeout(resolve, 50))
+            expect(container.querySelector('[role="radio"]')).toHaveAttribute('aria-checked', 'true')
+        } finally {
+            observer.disconnect()
+            await act(async () => { root.unmount() })
+            container.remove()
+            actEnvironment.IS_REACT_ACT_ENVIRONMENT = previous
+        }
     })
 })
