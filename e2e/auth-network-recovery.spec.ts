@@ -11,6 +11,7 @@ let authAttempts = 0
 let closeGlobalOnce = false
 let skewedRunner = false
 let delayedReopen: Promise<string> | undefined
+let reopenRequests = 0
 const now = Date.now()
 // Keep the project group open: inactive-only folders start collapsed and, since
 // #2564, no longer peek unread rows. These cases navigate the rows directly.
@@ -55,6 +56,7 @@ test.beforeAll(async () => {
             res.on('close', () => { clearInterval(timer); streams.delete(res) }); return
         }
         if (path === '/api/sessions/network-chat-B/reopen' && delayedReopen) {
+            reopenRequests++
             void delayedReopen.then(sessionId => json({ ok: true, resumed: true, sessionId }))
             return
         }
@@ -93,6 +95,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => { disconnect(); hub.closeAllConnections(); await new Promise<void>(resolve => hub.close(() => resolve())) })
 test.beforeEach(async ({ page }, testInfo) => {
     mode = 'ok'; disconnect()
+    reopenRequests = 0
     for (const response of stalledAuth) response.destroy()
     stalledAuth.clear(); authAttempts = 0; closeGlobalOnce = false; skewedRunner = false
     await page.addInitScript(({ server, passkey }) => {
@@ -282,13 +285,33 @@ test('restored sign-in shows connection recovery, identifies offline, and reconn
     await expect(page.getByText('Reconnecting to hub', { exact: true })).toHaveCount(0)
 })
 
+test('offline composer reopen fails immediately and stays cancelled on reconnect', async ({ page, context }) => {
+    delayedReopen = Promise.resolve('network-chat-A')
+    try {
+        await page.goto('/sessions/network-chat-B')
+        await page.getByTestId('rich-composer-input').click()
+        await page.keyboard.type('keep this draft')
+        await page.keyboard.press('Enter')
+        const reopen = page.getByTestId('composer-send-error-action')
+        await expect(reopen).toBeVisible()
+        await context.setOffline(true)
+        disconnect()
+        await expect(page.getByText(/Your device is offline/)).toBeVisible()
+        await reopen.click()
+        await expect.soft(page.getByText('Resume failed', { exact: true })).toBeVisible()
+        await context.setOffline(false)
+        await expect.poll(() => streams.size).toBeGreaterThan(0)
+        expect(reopenRequests).toBe(0)
+        await expect(reopen).toBeEnabled()
+    } finally {
+        sessions[1]!.active = true
+        delayedReopen = undefined
+    }
+})
+
 test('composer recovery and sidebar reopen share one request and preserve the draft', async ({ page }) => {
     let finish!: (sessionId: string) => void
     delayedReopen = new Promise<string>(resolve => { finish = resolve })
-    let requests = 0
-    page.on('request', req => {
-        if (req.method() === 'POST' && req.url().endsWith('/network-chat-B/reopen')) requests++
-    })
     const editor = page.getByTestId('rich-composer-input')
     try {
         await page.goto('/sessions/network-chat-B')
@@ -297,7 +320,7 @@ test('composer recovery and sidebar reopen share one request and preserve the dr
         await expect.poll(() => streams.size).toBeGreaterThan(0)
         await page.keyboard.press('Enter')
         await page.getByTestId('composer-send-error-action').click()
-        await expect.poll(() => requests).toBe(1)
+        await expect.poll(() => reopenRequests).toBe(1)
         await page.locator('[data-session-id="network-chat-B"]').click({ button: 'right' })
         const reopen = page.getByRole('menuitem', { name: 'Reopen' })
         await reopen.dispatchEvent('click')
@@ -309,7 +332,7 @@ test('composer recovery and sidebar reopen share one request and preserve the dr
     }
     await expect(page).toHaveURL(/\/sessions\/network-chat-A$/)
     await expect(editor).toContainText('keep this draft')
-    expect(requests).toBe(1)
+    expect(reopenRequests).toBe(1)
 })
 
 test('a pending reopen stays visible when a narrow screen switches to another chat', async ({ page }) => {
