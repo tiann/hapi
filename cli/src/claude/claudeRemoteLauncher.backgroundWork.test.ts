@@ -170,6 +170,58 @@ describe('claudeRemoteLauncher background work', () => {
         expect(client.wireEvents[3]!.payload.message.content).toContain('Monitor "CLI test run finish" stream ended')
     })
 
+    it('leaves a subagent background command to its raw notification', async () => {
+        const client = createClientStub()
+        const queue = new MessageQueue2<EnhancedMode>((mode) => JSON.stringify(mode))
+        const session = createSession(client, queue)
+        queue.push('Run in subagent', DEFAULT_MODE, 'u-1')
+
+        harness.runScript = async (opts) => {
+            await opts.nextMessage()
+            opts.onSessionFound('sess-1')
+            opts.onMessage({
+                type: 'assistant',
+                parent_tool_use_id: 'toolu-task-1',
+                message: {
+                    role: 'assistant',
+                    content: [{
+                        type: 'tool_use',
+                        id: 'toolu-nested',
+                        name: 'Bash',
+                        input: { command: 'sleep 1', run_in_background: true }
+                    }]
+                }
+            })
+            opts.onMessage({
+                type: 'user',
+                parent_tool_use_id: 'toolu-task-1',
+                message: {
+                    role: 'user',
+                    content: [{
+                        type: 'tool_result',
+                        tool_use_id: 'toolu-nested',
+                        content: 'Command running in background with ID: bash_n'
+                    }]
+                }
+            })
+            opts.onMessage({
+                type: 'user',
+                message: {
+                    role: 'user',
+                    content: '<task-notification><task-id>bash_n</task-id><tool-use-id>toolu-nested</tool-use-id><status>completed</status><summary>Background command "sleep" completed (exit code 0)</summary></task-notification>'
+                }
+            })
+            await opts.onReady()
+            client.rpcHandlers.get(RPC_METHODS.Switch)?.()
+        }
+
+        await claudeRemoteLauncher(session as any)
+        session.stopKeepAlive()
+
+        expect(client.wireEvents.filter((e) => e.channel === 'agent')).toEqual([])
+        expect(client.wireEvents.at(-1)!.payload.message.content).toContain('<task-notification>')
+    })
+
     it('resets tracked background bindings when a new session starts', async () => {
         const client = createClientStub()
         const queue = new MessageQueue2<EnhancedMode>((mode) => JSON.stringify(mode))

@@ -62,6 +62,8 @@ export class ClaudeBackgroundWorkTracker {
             const toolUse = asRecord(block);
             if (toolUse?.type !== 'tool_use') continue;
             if (typeof toolUse.id !== 'string' || toolUse.name !== 'Bash') continue;
+            // A subagent's command has no card in the main timeline to update.
+            if (record.parent_tool_use_id) continue;
             if (asRecord(toolUse.input)?.run_in_background === true) {
                 this.backgroundCallIds.add(toolUse.id);
             } else {
