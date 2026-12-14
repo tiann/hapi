@@ -544,8 +544,9 @@ export async function handoffComposerDraft(
     targetSessionId: string,
     pending: AttachmentDraftHandoff,
     onNavigable: (targetSessionId: string) => void | Promise<void>,
+    // Scope captured before the resume request; defaults to the ambient one.
+    scope: string = getComposerDraftScope(),
 ): Promise<void> {
-    const scope = getComposerDraftScope()
     const sourceKey = scopedDraftKey(sourceSessionId, scope)
     const pendingItem: AttachmentDraftHandoff = {
         id: pending.id,

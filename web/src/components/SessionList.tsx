@@ -177,6 +177,7 @@ import { CalendarIcon, formatDateValue, parseLocalDate, SessionDateRangePicker }
 import { UnblockReasonDialog } from '@/components/UnblockReasonDialog'
 import { Spinner } from '@/components/Spinner'
 import { transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
+import { getComposerDraftScope } from '@/lib/composerDraftScope'
 import { useAddToast } from '@/lib/toast-context'
 import {
     shedToolbarSlots,
@@ -2105,6 +2106,9 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
 
     const handleReopen = async (onError: (message: string) => void = setReopenError) => {
         setReopenError(null)
+        // The account that asked for the reopen owns the draft; the ambient
+        // scope can change to signed out before the hub answers.
+        const draftScope = getComposerDraftScope()
         try {
             const result = await reopenSession()
             // resumeSession may merge the row into a freshly-spawned sessionId.
@@ -2115,6 +2119,8 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     s.id,
                     result.sessionId,
                     () => onSelect(result.sessionId),
+                    [],
+                    { scope: draftScope },
                 )
             }
         } catch (error) {

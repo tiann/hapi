@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
         await navigate()
     }),
     sessionHeaderProps: null as null | {
-        onSessionReopened?: (newSessionId: string) => void | Promise<void>
+        onSessionReopened?: (newSessionId: string, draftScope: string) => void | Promise<void>
     },
     search: {} as { tab?: 'changes' | 'directories'; query?: string },
     fileSearchResult: null as null | {
@@ -91,7 +91,7 @@ vi.mock('@/hooks/queries/useSessionFileSearch', () => ({
 }))
 
 vi.mock('@/components/SessionHeader', () => ({
-    SessionHeader: (props: { onSessionReopened?: (newSessionId: string) => void | Promise<void> }) => {
+    SessionHeader: (props: { onSessionReopened?: (newSessionId: string, draftScope: string) => void | Promise<void> }) => {
         mocks.sessionHeaderProps = props
         return null
     },
@@ -266,12 +266,14 @@ describe('FilesPage reopen draft transfer', () => {
         renderFilesPage()
         expect(mocks.sessionHeaderProps?.onSessionReopened).toEqual(expect.any(Function))
 
-        await mocks.sessionHeaderProps!.onSessionReopened!('session-reopened')
+        await mocks.sessionHeaderProps!.onSessionReopened!('session-reopened', 'hub\u0000alice')
 
         expect(mocks.transferComposerDraftThenNavigate).toHaveBeenCalledWith(
             'session-1',
             'session-reopened',
             expect.any(Function),
+            [],
+            { scope: 'hub\u0000alice' },
         )
         expect(mocks.navigate).toHaveBeenCalledWith({
             to: '/sessions/$sessionId/files',

@@ -38,6 +38,7 @@ import { useMachines } from '@/hooks/queries/useMachines'
 import { useMachineLabels } from '@/hooks/useMachineLabels'
 import { formatAbsoluteDateTime, formatRelativeTime } from '@/lib/relativeTime'
 import { useSessionHeaderMetadata } from '@/hooks/useSessionHeaderMetadata'
+import { getComposerDraftScope } from '@/lib/composerDraftScope'
 import { formatSessionHeaderTimestamp } from '@/lib/sessionHeaderTimestamp'
 import { selectMobileSessionHeaderSecondary } from '@/lib/sessionHeaderMobileMetadata'
 import { useMinuteTick } from '@/hooks/useMinuteTick'
@@ -188,7 +189,7 @@ export function SessionHeader(props: {
     reopenDisabledReason?: string
     reopenHint?: string
     onSessionDeleted?: () => void
-    onSessionReopened?: (newSessionId: string) => void | Promise<void>
+    onSessionReopened?: (newSessionId: string, draftScope: string) => void | Promise<void>
 }) {
     const { t, locale } = useTranslation()
     const queryClient = useQueryClient()
@@ -329,11 +330,13 @@ export function SessionHeader(props: {
 
     const handleReopen = async () => {
         setReopenError(null)
+        // The ambient scope can change to signed out before the hub answers.
+        const draftScope = getComposerDraftScope()
         try {
             const result = await reopenSession()
             if (result.sessionId && result.sessionId !== session.id) {
                 retargetSharePendingTransfer(session.id, result.sessionId)
-                await onSessionReopened?.(result.sessionId)
+                await onSessionReopened?.(result.sessionId, draftScope)
             }
         } catch (error) {
             setReopenError(formatReopenError(error))

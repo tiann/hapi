@@ -7,6 +7,8 @@ import type { SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider, useToast, type Toast } from '@/lib/toast-context'
 import * as sessionActions from '@/hooks/mutations/useSessionActions'
+import { getDraft, saveDraft } from '@/lib/composer-drafts'
+import { setComposerDraftScope } from '@/lib/composerDraftScope'
 import { SessionList } from './SessionList'
 
 afterEach(() => {
@@ -152,6 +154,28 @@ describe('session row hover archive', () => {
 
         await act(async () => toasts[0]?.action?.onClick())
         await waitFor(() => expect(reopenSession).toHaveBeenCalledWith('idle'))
+    })
+
+    it('moves the draft of the account that asked for the reopen when sign-out lands before the hub answers', async () => {
+        const scope = 'http://hub.test\u0000alice'
+        setComposerDraftScope(scope)
+        saveDraft('idle', 'unsent text', scope)
+        let answer!: (value: { ok: true; sessionId: string; resumed: boolean }) => void
+        const reopenSession = vi.fn(() => new Promise<{ ok: true; sessionId: string; resumed: boolean }>((resolve) => { answer = resolve }))
+        const archiveSession = vi.fn(async () => {})
+        renderList([makeSession({ id: 'idle' })], { archiveSession, reopenSession } as Partial<ApiClient>)
+
+        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(toasts[0]?.action?.label).toBe('Reopen'))
+        await act(async () => toasts[0]?.action?.onClick())
+        await waitFor(() => expect(reopenSession).toHaveBeenCalled())
+
+        // Access is rejected while the reopen response is still pending.
+        setComposerDraftScope('')
+        await act(async () => answer({ ok: true, sessionId: 'revived', resumed: true }))
+
+        await waitFor(() => expect(getDraft('revived', scope)).toBe('unsent text'))
+        setComposerDraftScope('')
     })
 
     it.each([

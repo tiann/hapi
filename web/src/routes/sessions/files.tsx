@@ -561,7 +561,7 @@ export default function FilesPage() {
                 api={api}
                 titleSuggestionAvailable={titleSuggestionAvailable}
                 onSessionDeleted={goBack}
-                onSessionReopened={async (newSessionId) => {
+                onSessionReopened={async (newSessionId, draftScope) => {
                     await transferComposerDraftThenNavigate(
                         session.id,
                         newSessionId,
@@ -571,6 +571,8 @@ export default function FilesPage() {
                             replace: true,
                             ...PRESERVE_SESSION_SIDEBAR_SCROLL,
                         }),
+                        [],
+                        { scope: draftScope },
                     )
                 }}
             />

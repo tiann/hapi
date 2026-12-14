@@ -185,6 +185,31 @@ describe('attachmentAdapter image previews', () => {
         expect(emitted.every((attachment) => attachment.previewUrl === undefined)).toBe(true)
     })
 
+    it('hands off with the draft scope captured before the resume request', async () => {
+        const { createAttachmentAdapter } = await import('./attachmentAdapter')
+        const { setComposerDraftScope } = await import('./composerDraftScope')
+        const scope = 'http://hub.test\u0000alice'
+        setComposerDraftScope(scope)
+        try {
+            const file = new File(['image'], 'ready.png', { type: 'image/png' })
+            const resolveSessionId = vi.fn(async () => {
+                // Access is rejected while the resume request is pending.
+                setComposerDraftScope('')
+                return 'session-resumed'
+            })
+            const onSessionResolved = vi.fn().mockResolvedValue(undefined)
+            const adapter = createAttachmentAdapter({ uploadFile: vi.fn() } as never, 'session-inactive', resolveSessionId, onSessionResolved)
+
+            for await (const _attachment of adapter.add({ file }) as AsyncIterable<unknown>) {
+                // Consume the upload lifecycle.
+            }
+
+            expect(onSessionResolved).toHaveBeenCalledWith('session-resumed', expect.anything(), scope)
+        } finally {
+            setComposerDraftScope('')
+        }
+    })
+
     it('hands an inactive attachment to the resumed session before uploading', async () => {
         const { createAttachmentAdapter } = await import('./attachmentAdapter')
         const file = new File(['image'], 'ready.png', { type: 'image/png' })
@@ -208,7 +233,7 @@ describe('attachmentAdapter image previews', () => {
             id: expect.any(String),
             file,
             isCancelled: expect.any(Function),
-        }))
+        }), '')
         expect(uploadFile).not.toHaveBeenCalled()
 
     })
@@ -255,7 +280,7 @@ describe('attachmentAdapter image previews', () => {
             id: pendingId,
             file,
             isCancelled: expect.any(Function),
-        }))
+        }), '')
         const handoff = onSessionResolved.mock.calls[0]?.[1] as { isCancelled: () => boolean }
         expect(handoff.isCancelled()).toBe(true)
         expect(uploadFile).not.toHaveBeenCalled()

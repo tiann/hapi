@@ -3,6 +3,7 @@ import { useRef, useState } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { AttachmentMetadata, DecryptedMessage } from '@/types/api'
 import { makeClientSideId } from '@/lib/messages'
+import { getComposerDraftScope } from '@/lib/composerDraftScope'
 import {
     appendOptimisticMessage,
     getMessageWindowState,
@@ -87,6 +88,8 @@ export type SessionResolution = {
 export type SessionResolvedContext = {
     text: string
     attachments?: AttachmentMetadata[]
+    /** Draft scope of the account that sent, captured before the resume request. */
+    draftScope: string
 }
 
 type UseSendMessageOptions = {
@@ -290,6 +293,8 @@ export function useSendMessage(
         let targetSessionId = sessionId
         let sendAttachments = attachments
         if (options?.resolveSessionId) {
+            // The ambient scope can change to signed out while the resume is pending.
+            const draftScope = getComposerDraftScope()
             resolveGuardRef.current = true
             setIsResolving(true)
             try {
@@ -301,7 +306,7 @@ export function useSendMessage(
                     // (including same-id PTY/Pi/Cursor resumes).
                     const resolution = await options.onSessionResolved?.(
                         targetSessionId,
-                        { text, attachments },
+                        { text, attachments, draftScope },
                     )
                     if (resolution?.deferUntilDraftHydrated) {
                         // Target composer still needs to hydrate/re-upload files.

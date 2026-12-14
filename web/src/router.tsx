@@ -60,6 +60,7 @@ import { useTranslation } from '@/lib/use-translation'
 import { seedMessageWindowFromSession, syncTailMessages } from '@/lib/message-window-store'
 import { clearDraftsAfterSend } from '@/lib/clearDraftsAfterSend'
 import { transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
+import { getComposerDraftScope } from '@/lib/composerDraftScope'
 import { getDraftAttachments } from '@/lib/composer-attachment-drafts'
 import { refreshSessionDetailPreservingActive } from '@/lib/session-detail-optimistic'
 import { inactiveSessionCanResume, resolveCursorReopenGate } from '@/lib/sessionResume'
@@ -554,6 +555,8 @@ function SessionPage() {
     const reopenFromErrorAffordance = useCallback((errorSessionId: string) => {
         if (!api) return
         setReopeningSessionId((prev) => prev ?? errorSessionId)
+        // The ambient scope can change to signed out before the hub answers.
+        const draftScope = getComposerDraftScope()
         void (async () => {
             try {
                 const result = await api.reopenSession(errorSessionId)
@@ -578,6 +581,8 @@ function SessionPage() {
                             replace: true,
                             ...PRESERVE_SESSION_SIDEBAR_SCROLL,
                         }),
+                        [],
+                        { scope: draftScope },
                     )
                 }
             } catch (err) {
@@ -772,12 +777,12 @@ function SessionPage() {
                 [],
                 // assistant-ui clears composer text without awaiting this path;
                 // keep the submitted snapshot so deferred hydration still has it.
-                { textOverride: context.text },
+                { textOverride: context.text, scope: context.draftScope },
             )
             // Cross-session resume: visible metadata may still carry source-scoped
             // upload paths, and inactive remounts hide stored files entirely.
             // Always defer so the active target can hydrate/re-upload before POST.
-            const stored = await getDraftAttachments(resolvedSessionId)
+            const stored = await getDraftAttachments(resolvedSessionId, { scope: context.draftScope })
             if ((context.attachments?.length ?? 0) > 0 || stored.length > 0) {
                 return { deferUntilDraftHydrated: true }
             }

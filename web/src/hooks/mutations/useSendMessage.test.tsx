@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { useSendMessage, type SendMessageAcceptance } from './useSendMessage'
 import { ApiError, type ApiClient } from '@/api/client'
+import { getComposerDraftScope, setComposerDraftScope } from '@/lib/composerDraftScope'
 
 vi.mock('@/lib/message-window-store', () => ({
     appendOptimisticMessage: vi.fn(),
@@ -639,7 +640,7 @@ describe('useSendMessage', () => {
             () => useSendMessage(api, 'session-original', {
                 resolveSessionId: async () => ({ sessionId: 'session-resolved', resumed: true }),
                 onSessionResolved: async (_id, context) => {
-                    expect(context).toEqual({ text: 'hello with draft', attachments: undefined })
+                    expect(context).toEqual({ text: 'hello with draft', attachments: undefined, draftScope: '' })
                     order.push('resolved')
                     await gate.promise
                     order.push('resolved-done')
@@ -665,6 +666,30 @@ describe('useSendMessage', () => {
             expect(order).toEqual(['resolved', 'resolved-done', 'mutate'])
         })
         expect(sendMessage).toHaveBeenCalled()
+    })
+
+    it('reports the draft scope of the account that sent, even if sign-out lands while the resume is pending', async () => {
+        const scope = 'http://hub.test\u0000alice'
+        setComposerDraftScope(scope)
+        const gate = deferred<{ sessionId: string; resumed: boolean }>()
+        const seen: string[] = []
+        const api = createMockApi(vi.fn(async () => {}))
+        const { result } = renderHook(
+            () => useSendMessage(api, 'session-original', {
+                resolveSessionId: () => gate.promise,
+                onSessionResolved: async (_id, context) => { seen.push(context.draftScope) },
+            }),
+            { wrapper: createWrapper() },
+        )
+        try {
+            act(() => { void result.current.sendMessage('hello') })
+            setComposerDraftScope('')
+            await act(async () => { gate.resolve({ sessionId: 'session-resolved', resumed: true }) })
+            await waitFor(() => expect(seen).toEqual([scope]))
+            expect(getComposerDraftScope()).toBe('')
+        } finally {
+            setComposerDraftScope('')
+        }
     })
 
     it('does not mutate when onSessionResolved defers for draft hydration', async () => {
@@ -707,6 +732,7 @@ describe('useSendMessage', () => {
         expect(onSessionResolved).toHaveBeenCalledWith('session-same', {
             text: 'same-id with hidden file',
             attachments: undefined,
+            draftScope: '',
         })
         expect(accepted).toBe(false)
         expect(sendMessage).not.toHaveBeenCalled()

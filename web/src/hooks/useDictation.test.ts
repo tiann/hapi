@@ -6,6 +6,7 @@ import type { ApiClient } from '@/api/client'
 import { clearDraft, getDraft, getDraftRevision, saveDraft } from '@/lib/composer-drafts'
 import { getDraftAttachments, saveDraftAttachments } from '@/lib/composer-attachment-drafts'
 import { appendTranscript, recoverFailedVoiceSend, useDictation } from './useDictation'
+import { setComposerDraftScope } from '@/lib/composerDraftScope'
 
 describe('appendTranscript', () => {
     it('preserves the draft and adds one separator', () => {
@@ -841,6 +842,59 @@ describe('useDictation', () => {
         expect(result.current.error).toBe('Session is archived. Reopen it to send your message.')
         // The failed send text is preserved in the draft store for the composer.
         expect(getDraft('session-A')).toBe('initial text voice payload')
+    })
+
+    it('recovers a failed post-resume send under the scope that started it when sign-out lands during the resume', async () => {
+        const scope = 'http://hub.test\u0000alice'
+        setComposerDraftScope(scope)
+        Object.defineProperty(navigator, 'mediaDevices', {
+            configurable: true,
+            value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop: vi.fn() }] })) }
+        })
+        class MockMediaRecorder {
+            static isTypeSupported() { return true }
+            state: RecordingState = 'inactive'
+            mimeType = 'audio/webm'
+            ondataavailable: ((event: BlobEvent) => void) | null = null
+            onerror: (() => void) | null = null
+            onstop: (() => void) | null = null
+            start() { this.state = 'recording' }
+            stop() {
+                this.state = 'inactive'
+                this.ondataavailable?.({ data: new Blob(['audio'], { type: this.mimeType }) } as BlobEvent)
+                this.onstop?.()
+            }
+        }
+        vi.stubGlobal('MediaRecorder', MockMediaRecorder)
+        try {
+            const resolveSessionId = vi.fn(async () => {
+                setComposerDraftScope('')
+                return { sessionId: 'scope-resumed', resumed: true }
+            })
+            const sendMessage = vi.fn(async () => { throw new Error('network down') })
+            const api = { transcribeVoice: vi.fn(async () => ({ text: 'voice payload' })) }
+            const { result } = renderHook(() => useDictation({
+                api: api as unknown as ApiClient,
+                provider: 'openai',
+                mode: 'standard',
+                getCurrentText: () => 'initial text',
+                onTextChange: vi.fn(),
+                sendMessage
+            }))
+
+            await act(() => result.current.toggle())
+            await act(async () => {
+                await result.current.stopAndSend('scope-source', 'initial text', undefined, {
+                    resolveSessionId,
+                    onSessionResolved: vi.fn(),
+                })
+            })
+
+            expect(getDraft('scope-resumed', scope)).toBe('initial text voice payload')
+            expect(getDraft('scope-resumed', '')).toBe('')
+        } finally {
+            setComposerDraftScope('')
+        }
     })
 
     it('recovers a post-resume send failure under the resumed session id', async () => {

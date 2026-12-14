@@ -8,6 +8,7 @@ import type { MessageDeliveryMode } from '@hapi/protocol'
 import type { TranscriptionMode, TranscriptionProvider } from '@hapi/protocol/voice'
 import { useRealtimeDictation } from './useRealtimeDictation'
 import { getLiveComposerDraft } from './useComposerDraft'
+import { getComposerDraftScope } from '@/lib/composerDraftScope'
 
 export function appendTranscript(text: string, transcript: string): string {
     const addition = transcript.trim()
@@ -16,22 +17,33 @@ export function appendTranscript(text: string, transcript: string): string {
     return `${text}${/\s$/.test(text) ? '' : ' '}${addition}`
 }
 
+/**
+ * Draft revisions are tracked for the ambient scope only. A send that started
+ * under another scope (the account signed out meanwhile) cannot have been
+ * edited through a composer since, so its text comparison alone decides.
+ */
+export function draftRevisionUnchanged(sessionId: string, baselineRevision: number, scope: string): boolean {
+    return scope !== getComposerDraftScope() || getDraftRevision(sessionId) === baselineRevision
+}
+
+/** `scope` is the draft scope captured before the send/resume request started. */
 export function transferVoiceDraftAfterSend(
     sourceSessionId: string,
     targetSessionId: string,
     draftAtStart: string,
     draftRevisionAtStart: number,
     onResolved?: (sessionId: string) => void,
+    scope: string = getComposerDraftScope(),
 ): Promise<void> {
     return transferComposerDraftThenNavigate(sourceSessionId, targetSessionId, () => {
-        getLiveComposerDraft(targetSessionId)?.setText(getDraft(targetSessionId))
+        getLiveComposerDraft(targetSessionId)?.setText(getDraft(targetSessionId, scope))
         onResolved?.(targetSessionId)
-    }, [], { preserveTargetAttachments: true, textOverride: (sampledSource) => {
+    }, [], { scope, preserveTargetAttachments: true, textOverride: (sampledSource) => {
         const sourceDraft = getLiveComposerDraft(sourceSessionId)?.getText() ?? sampledSource
-        const followUp = sourceDraft === draftAtStart && getDraftRevision(sourceSessionId) === draftRevisionAtStart ? '' : sourceDraft
+        const followUp = sourceDraft === draftAtStart && draftRevisionUnchanged(sourceSessionId, draftRevisionAtStart, scope) ? '' : sourceDraft
         return targetSessionId === sourceSessionId
             ? followUp
-            : appendTranscript(getLiveComposerDraft(targetSessionId)?.getText() ?? getDraft(targetSessionId), followUp)
+            : appendTranscript(getLiveComposerDraft(targetSessionId)?.getText() ?? getDraft(targetSessionId, scope), followUp)
     } })
 }
 
@@ -76,31 +88,34 @@ export function recoverFailedVoiceSend(args: {
     draftRevisionAtStart: number
     sourceSessionId?: string
     sourceDraftAtStart?: string
+    /** Draft scope captured before the send started; defaults to the ambient scope. */
+    scope?: string
 }): void {
+    const scope = args.scope ?? getComposerDraftScope()
     const target = getLiveComposerDraft(args.recoverySessionId)
     const liveReplacement = target?.getText() ?? (args.mounted ? args.getCurrentText() : undefined)
     const replaceLiveText = target?.setText ?? (args.mounted ? args.onTextChange : undefined)
     const sourceSessionId = args.sourceSessionId !== args.recoverySessionId
         ? args.sourceSessionId
         : undefined
-    const persistedDraft = getDraft(args.recoverySessionId)
-    const edited = getDraftRevision(args.recoverySessionId) !== args.draftRevisionAtStart
+    const persistedDraft = getDraft(args.recoverySessionId, scope)
+    const edited = !draftRevisionUnchanged(args.recoverySessionId, args.draftRevisionAtStart, scope)
     let replacement = liveReplacement !== undefined
         ? liveReplacement !== args.initialText || edited ? liveReplacement : ''
         : persistedDraft !== args.draftAtStart || edited ? persistedDraft : ''
     if (sourceSessionId) {
         replacement = target?.getText() ?? persistedDraft
         const sourceDraft = getLiveComposerDraft(sourceSessionId)?.getText()
-            ?? (args.mounted ? args.getCurrentText() : getDraft(sourceSessionId))
+            ?? (args.mounted ? args.getCurrentText() : getDraft(sourceSessionId, scope))
         if (sourceDraft && ((sourceDraft !== args.sourceDraftAtStart && sourceDraft !== args.initialText)
-            || getDraftRevision(sourceSessionId) !== args.draftRevisionAtStart)) {
+            || !draftRevisionUnchanged(sourceSessionId, args.draftRevisionAtStart, scope))) {
             replacement = appendTranscript(replacement, sourceDraft)
         }
     }
     const merged = appendTranscript(replacement, args.failedText)
-    saveDraft(args.recoverySessionId, merged)
+    saveDraft(args.recoverySessionId, merged, scope)
     replaceLiveText?.(merged)
-    if (sourceSessionId) clearDraft(sourceSessionId)
+    if (sourceSessionId) clearDraft(sourceSessionId, scope)
 }
 
 
@@ -167,7 +182,7 @@ export function useDictation(config: {
     const chunksRef = useRef<Blob[]>([])
     const operationRef = useRef(0)
     const transcribingRef = useRef(false)
-    const sendOnFinishRef = useRef<{ sessionId: string; initialText: string; draftAtStart: string; draftRevisionAtStart: number; deliveryMode?: MessageDeliveryMode; options: DictationPendingSendOptions } | null>(null)
+    const sendOnFinishRef = useRef<{ sessionId: string; initialText: string; draftAtStart: string; draftRevisionAtStart: number; draftScope: string; deliveryMode?: MessageDeliveryMode; options: DictationPendingSendOptions } | null>(null)
 
     const stopTracks = useCallback(() => {
         if (mediaStreamRef.current) {
@@ -232,8 +247,8 @@ export function useDictation(config: {
                     if (!mountedRef.current && !pendingSend) return
 
                     const draftUnchanged = (sid: string, baseline: string, baselineRevision: number) => {
-                        const cur = getDraft(sid)
-                        return cur === '' || (cur === baseline && getDraftRevision(sid) === baselineRevision)
+                        const cur = getDraft(sid, pendingSend?.draftScope)
+                        return cur === '' || (cur === baseline && draftRevisionUnchanged(sid, baselineRevision, pendingSend?.draftScope ?? getComposerDraftScope()))
                     }
 
                     if (recordingFailed) {
@@ -247,6 +262,7 @@ export function useDictation(config: {
                                 initialText: pendingSend.initialText,
                                 failedText: pendingSend.initialText,
                                 draftAtStart: pendingSend.draftAtStart,
+                                scope: pendingSend.draftScope,
                                 draftRevisionAtStart: pendingSend.draftRevisionAtStart,
                             })
                         }
@@ -268,6 +284,7 @@ export function useDictation(config: {
                                 initialText: pendingSend.initialText,
                                 failedText: pendingSend.initialText,
                                 draftAtStart: pendingSend.draftAtStart,
+                                scope: pendingSend.draftScope,
                                 draftRevisionAtStart: pendingSend.draftRevisionAtStart,
                             })
                         }
@@ -307,10 +324,11 @@ export function useDictation(config: {
                                             pendingSend.draftAtStart,
                                             pendingSend.draftRevisionAtStart,
                                             pendingSend.options.onSessionResolved,
+                                            pendingSend.draftScope,
                                         )
                                     }
                                     if (draftUnchanged(pendingSend.sessionId, pendingSend.draftAtStart, pendingSend.draftRevisionAtStart)) {
-                                        clearDraft(pendingSend.sessionId)
+                                        clearDraft(pendingSend.sessionId, pendingSend.draftScope)
                                     }
                                 } catch (sendError) {
                                     // After a resume the source session is superseded: recover the
@@ -327,6 +345,7 @@ export function useDictation(config: {
                                         initialText: pendingSend.initialText,
                                         failedText: finalMessage,
                                         draftAtStart: pendingSend.draftAtStart,
+                                        scope: pendingSend.draftScope,
                                         draftRevisionAtStart: pendingSend.draftRevisionAtStart,
                                         sourceSessionId: pendingSend.sessionId,
                                         sourceDraftAtStart: pendingSend.draftAtStart,
@@ -360,6 +379,7 @@ export function useDictation(config: {
                                 initialText: pendingSend.initialText,
                                 failedText: pendingSend.initialText,
                                 draftAtStart: pendingSend.draftAtStart,
+                                scope: pendingSend.draftScope,
                                 draftRevisionAtStart: pendingSend.draftRevisionAtStart,
                             })
                         }
@@ -402,6 +422,7 @@ export function useDictation(config: {
             initialText: initialText ?? config.getCurrentText(),
             draftAtStart: getDraft(targetSessionId),
             draftRevisionAtStart: getDraftRevision(targetSessionId),
+            draftScope: getComposerDraftScope(),
             deliveryMode,
             options
         }

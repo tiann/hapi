@@ -2288,7 +2288,7 @@ function SessionChatInner(props: SessionChatProps) {
             props.api,
             props.session.id,
             resolveUploadSession,
-            async (resolvedSessionId, pending) => {
+            async (resolvedSessionId, pending, draftScope) => {
                 // Include the in-flight file and coalesce multi-file drops into
                 // one transfer + navigation before the source composer unmounts.
                 // isCancelled is sampled at save time so a mid-handoff remove
@@ -2300,6 +2300,7 @@ function SessionChatInner(props: SessionChatProps) {
                     async (targetSessionId) => {
                         props.onUploadSessionResolved?.(targetSessionId)
                     },
+                    draftScope,
                 )
             },
         )
@@ -2345,7 +2346,7 @@ function SessionChatInner(props: SessionChatProps) {
                 reopenDisabledReason={props.reopenDisabledReason}
                 reopenHint={props.reopenHint}
                 onSessionDeleted={props.onBack}
-                onSessionReopened={async (newSessionId) => {
+                onSessionReopened={async (newSessionId, draftScope) => {
                     await transferComposerDraftThenNavigate(
                         props.session.id,
                         newSessionId,
@@ -2355,6 +2356,8 @@ function SessionChatInner(props: SessionChatProps) {
                             replace: true,
                             ...PRESERVE_SESSION_SIDEBAR_SCROLL,
                         }),
+                        [],
+                        { scope: draftScope },
                     )
                 }}
             />

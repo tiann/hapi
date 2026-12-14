@@ -9,6 +9,7 @@ import { ApiError, type ApiClient } from '@/api/client'
 import type { AttachmentMetadata } from '@/types/api'
 import { isImageMimeType } from '@/lib/fileAttachments'
 import { randomId } from '@/lib/randomId'
+import { getComposerDraftScope } from '@/lib/composerDraftScope'
 import { getRestoredUploadMetadata } from '@/lib/composer-attachment-drafts'
 import type { AttachmentDraftHandoff } from '@/lib/composer-draft-transfer'
 
@@ -58,7 +59,7 @@ export function createAttachmentAdapter(
     // Always hand off after resume merges into a new session id — even when
     // the pick is cancelled — so the caller can navigate off a deleted source.
     // Cancellation is re-checked at transfer save time via isCancelled().
-    onSessionResolved?: (sessionId: string, pending: AttachmentDraftHandoff) => Promise<void>,
+    onSessionResolved?: (sessionId: string, pending: AttachmentDraftHandoff, draftScope: string) => Promise<void>,
 ): AttachmentAdapter {
     const cancelledAttachmentIds = new Set<string>()
     const activeUploads = new Map<string, ActiveUploadEntry>()
@@ -153,6 +154,8 @@ export function createAttachmentAdapter(
                     return
                 }
 
+                // The ambient scope can change to signed out while the resume is pending.
+                const draftScope = getComposerDraftScope()
                 const uploadSessionId = resolveSessionId ? await resolveSessionId() : sessionId
                 // Resume may already have merged the source session away. Always
                 // hand off with a live cancellation predicate so transfer can
@@ -163,7 +166,7 @@ export function createAttachmentAdapter(
                         file,
                         previewUrl,
                         isCancelled: () => cancelledAttachmentIds.has(id),
-                    })
+                    }, draftScope)
                     return
                 }
                 if (cancelledAttachmentIds.has(id)) {

@@ -10,7 +10,8 @@ import type { ApiClient } from '@/api/client'
 import { saveDraft, clearDraft, getDraft, getDraftRevision } from '@/lib/composer-drafts'
 import { sendVoiceMessage } from '@/lib/dictationSend'
 import type { ConversationStatus } from '@/realtime/types'
-import { appendTranscript, recoverFailedVoiceSend, transferVoiceDraftAfterSend, type DictationPendingSendOptions } from './useDictation'
+import { getComposerDraftScope } from '@/lib/composerDraftScope'
+import { appendTranscript, draftRevisionUnchanged, recoverFailedVoiceSend, transferVoiceDraftAfterSend, type DictationPendingSendOptions } from './useDictation'
 import {
     startBrowserLocalTranscription,
     startDeepgramRealtimeTranscription,
@@ -63,7 +64,7 @@ export function useRealtimeDictation(config: {
         if (mountedRef.current) setPartialTranscript(text)
     }, [])
 
-    const sendOnFinishRef = useRef<{ sessionId: string; initialText: string; draftAtStart: string; draftRevisionAtStart: number; deliveryMode?: MessageDeliveryMode; options: DictationPendingSendOptions } | null>(null)
+    const sendOnFinishRef = useRef<{ sessionId: string; initialText: string; draftAtStart: string; draftRevisionAtStart: number; draftScope: string; deliveryMode?: MessageDeliveryMode; options: DictationPendingSendOptions } | null>(null)
 
     const finish = useCallback(async (text: string) => {
         const pendingSend = sendOnFinishRef.current
@@ -89,12 +90,13 @@ export function useRealtimeDictation(config: {
                             pendingSend.draftAtStart,
                             pendingSend.draftRevisionAtStart,
                             pendingSend.options.onSessionResolved,
+                            pendingSend.draftScope,
                         )
                     }
-                    const cur = getDraft(pendingSend.sessionId)
+                    const cur = getDraft(pendingSend.sessionId, pendingSend.draftScope)
                     if (cur === '' || (cur === pendingSend.draftAtStart
-                        && getDraftRevision(pendingSend.sessionId) === pendingSend.draftRevisionAtStart)) {
-                        clearDraft(pendingSend.sessionId)
+                        && draftRevisionUnchanged(pendingSend.sessionId, pendingSend.draftRevisionAtStart, pendingSend.draftScope))) {
+                        clearDraft(pendingSend.sessionId, pendingSend.draftScope)
                     }
                 } catch (sendError) {
                     // After a resume the source session is superseded: recover the
@@ -111,6 +113,7 @@ export function useRealtimeDictation(config: {
                         initialText: pendingSend.initialText,
                         failedText: finalMessage,
                         draftAtStart: pendingSend.draftAtStart,
+                        scope: pendingSend.draftScope,
                         draftRevisionAtStart: pendingSend.draftRevisionAtStart,
                         sourceSessionId: pendingSend.sessionId,
                         sourceDraftAtStart: pendingSend.draftAtStart,
@@ -150,6 +153,7 @@ export function useRealtimeDictation(config: {
                 initialText: pendingSend.initialText,
                 failedText: finalMessage,
                 draftAtStart: pendingSend.draftAtStart,
+                scope: pendingSend.draftScope,
                 draftRevisionAtStart: pendingSend.draftRevisionAtStart,
             })
         }
@@ -313,7 +317,7 @@ export function useRealtimeDictation(config: {
     }, [fail])
 
     const stopAndSend = useCallback(async (targetSessionId: string, initialText?: string, deliveryMode?: MessageDeliveryMode, options: DictationPendingSendOptions = {}) => {
-        sendOnFinishRef.current = { sessionId: targetSessionId, initialText: initialText ?? '', draftAtStart: getDraft(targetSessionId), draftRevisionAtStart: getDraftRevision(targetSessionId), deliveryMode, options }
+        sendOnFinishRef.current = { sessionId: targetSessionId, initialText: initialText ?? '', draftAtStart: getDraft(targetSessionId), draftRevisionAtStart: getDraftRevision(targetSessionId), draftScope: getComposerDraftScope(), deliveryMode, options }
         await stop()
     }, [stop])
 
