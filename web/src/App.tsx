@@ -27,6 +27,7 @@ import { decodeJwtIdentityKey } from '@/lib/authIdentity'
 import {
     clearTransientIdentityStores,
     identityChangeNeedsReload,
+    lastIdentityStorageKey,
     readLastIdentityKey,
     readLastIdentityRevision,
     reconcileIdentityOnBoot,
@@ -166,12 +167,14 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     const handleIdentityChange = useCallback((nextIdentity?: string | null): boolean => {
         if (identityChangeDetectedRef.current) return true
         if (!bootReconciledRef.current && lastValidatedIdentityRef.current === null) return false
-        if (!identityChangeNeedsReload(baseUrl, nextIdentity ?? null)) return false
+        const outgoingIdentity = lastValidatedIdentityRef.current
+        const tabNeedsReload = identityChangeNeedsReload(baseUrl, nextIdentity ?? null)
+            || (outgoingIdentity !== null && typeof nextIdentity === 'string' && outgoingIdentity !== nextIdentity)
+        if (!tabNeedsReload) return false
         // Retire in-flight enrollment work and advance the shared marker to a
         // cleared revision before leaving this document (preserving any newer
         // validated identity), so a sibling tab cannot repost the old audience.
         resetPushEnrollment()
-        const outgoingIdentity = lastValidatedIdentityRef.current
         if (outgoingIdentity !== null) {
             const shared = readLastIdentityKey(baseUrl)
             if (shared === outgoingIdentity || shared === undefined) {
@@ -400,6 +403,41 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
             document.removeEventListener('visibilitychange', onVisibilityChange)
         }
     }, [token, pushAudienceSettled, baseUrl, postCheckedPushAudience])
+    // Hide the outgoing account's view and reload when a sibling window
+    // validates a different identity for the same hub. Listen for storage
+    // updates on the shared marker key, with focus/visibility as a fallback.
+    useEffect(() => {
+        if (identityChangeReloading || !bootReady || !token) return
+        const currentIdentity = decodeJwtIdentityKey(token)
+        if (currentIdentity === null) return
+        const storageKey = lastIdentityStorageKey(baseUrl)
+        const checkSiblingSwitch = () => {
+            if (identityChangeDetectedRef.current) return
+            const sharedIdentity = readLastIdentityKey(baseUrl)
+            if (typeof sharedIdentity !== 'string' || sharedIdentity === currentIdentity) return
+            if (handleIdentityChange(sharedIdentity)) {
+                retireSession(null)
+            }
+        }
+        checkSiblingSwitch()
+        if (identityChangeDetectedRef.current) return
+        const onStorage = (event: StorageEvent) => {
+            if (event.storageArea && event.storageArea !== localStorage) return
+            if (event.key !== null && event.key !== storageKey) return
+            checkSiblingSwitch()
+        }
+        const onVisibilityChange = () => {
+            if (document.visibilityState === 'visible') checkSiblingSwitch()
+        }
+        window.addEventListener('storage', onStorage)
+        window.addEventListener('focus', checkSiblingSwitch)
+        document.addEventListener('visibilitychange', onVisibilityChange)
+        return () => {
+            window.removeEventListener('storage', onStorage)
+            window.removeEventListener('focus', checkSiblingSwitch)
+            document.removeEventListener('visibilitychange', onVisibilityChange)
+        }
+    }, [baseUrl, bootReady, handleIdentityChange, identityChangeReloading, retireSession, token])
     const isOnline = useOnlineStatus()
     const connectionMessage = connectionError ? authConnectionMessage(connectionError, isOnline) : null
     const [titleSuggestionAvailable, setTitleSuggestionAvailable] = useState(false)

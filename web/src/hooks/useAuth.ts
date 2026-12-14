@@ -97,7 +97,7 @@ export function useAuth(
     connectionError: AuthConnectionFailure | null
     retryConnection: () => void
     cancelRecovery: () => void
-    retireSession: (message?: string) => void
+    retireSession: (message?: string | null) => void
     bind: (accessToken: string) => Promise<void>
     retry: () => Promise<string | null>
     handleSseClosed: () => void
@@ -641,7 +641,7 @@ export function useAuth(
         authAbortRef.current = null
         refreshPromiseRef.current = null
     }, [])
-    const retireSession = useCallback((message = AUTH_FAILED_MESSAGE) => {
+    const retireSession = useCallback((message: string | null = AUTH_FAILED_MESSAGE) => {
         authEpochRef.current += 1
         authAbortRef.current?.abort()
         authAbortRef.current = null

@@ -11,6 +11,10 @@ function markerKey(baseUrl: string): string {
     return `${MARKER_PREFIX}${baseUrl}`
 }
 
+export function lastIdentityStorageKey(baseUrl: string): string {
+    return markerKey(baseUrl)
+}
+
 function revisionKey(baseUrl: string): string {
     return `${REVISION_PREFIX}${baseUrl}`
 }

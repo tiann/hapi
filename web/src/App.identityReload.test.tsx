@@ -273,4 +273,130 @@ describe('App — identity change reloads instead of rewriting outgoing state', 
             }
         }
     })
+
+    it('hides the outgoing account view and reloads when a sibling window validates a different account', async () => {
+        const aliceToken = fakeJwt('alice')
+        const bobToken = fakeJwt('bob')
+        const activeJwt = { current: aliceToken }
+        const state = { rejectNextSessions: false }
+        stubFetch(activeJwt, state)
+
+        const renderTab = () => render(
+            <I18nProvider>
+                <QueryClientProvider client={new QueryClient()}>
+                    <App />
+                </QueryClientProvider>
+            </I18nProvider>,
+        )
+
+        // Tab A boots as Alice.
+        renderTab()
+        await waitFor(() => expect(screen.getByTestId('shell')).toHaveAttribute('data-token', aliceToken))
+        const aliceMarker = readLastIdentityKey(HUB)
+        expect(typeof aliceMarker).toBe('string')
+
+        // Same-identity sibling and null marker (sign-out) must not trigger a reload.
+        const tabSame = renderTab()
+        await waitFor(() => expect(screen.getAllByTestId('shell')).toHaveLength(2))
+        await act(async () => {
+            window.dispatchEvent(new StorageEvent('storage', {
+                key: `hapi:last-identity:${HUB}`,
+                newValue: localStorage.getItem(`hapi:last-identity:${HUB}`),
+                storageArea: localStorage,
+            }))
+            window.dispatchEvent(new Event('focus'))
+        })
+        expect(reloadMocks.reload).not.toHaveBeenCalled()
+        tabSame.unmount()
+
+        writeLastIdentityKey(HUB, null)
+        await act(async () => {
+            window.dispatchEvent(new StorageEvent('storage', {
+                key: `hapi:last-identity:${HUB}`,
+                newValue: JSON.stringify(null),
+                storageArea: localStorage,
+            }))
+            window.dispatchEvent(new Event('focus'))
+        })
+        expect(reloadMocks.reload).not.toHaveBeenCalled()
+        expect(screen.getByTestId('shell')).toHaveAttribute('data-token', aliceToken)
+        writeLastIdentityKey(HUB, aliceMarker!)
+
+        // Tab B boots as Bob and updates the shared localStorage marker.
+        activeJwt.current = bobToken
+        renderTab()
+        await waitFor(() => {
+            const shells = screen.getAllByTestId('shell')
+            expect(shells.some((el) => el.getAttribute('data-token') === bobToken)).toBe(true)
+        })
+        const bobMarker = readLastIdentityKey(HUB)
+        expect(bobMarker).not.toBe(aliceMarker)
+
+        // Deliver the cross-tab storage notification to the open tabs.
+        await act(async () => {
+            window.dispatchEvent(new StorageEvent('storage', {
+                key: `hapi:last-identity:${HUB}`,
+                newValue: localStorage.getItem(`hapi:last-identity:${HUB}`),
+                storageArea: localStorage,
+            }))
+        })
+
+        // Tab A hides Alice's view and reloads once; Tab B keeps showing Bob with no loop.
+        await waitFor(() => expect(reloadMocks.reload).toHaveBeenCalledTimes(1))
+        const remainingShells = screen.getAllByTestId('shell')
+        expect(remainingShells).toHaveLength(1)
+        expect(remainingShells[0]).toHaveAttribute('data-token', bobToken)
+        expect(readLastIdentityKey(HUB)).toBe(bobMarker)
+
+        // Further storage/focus events must not loop or reload Tab B.
+        await act(async () => {
+            window.dispatchEvent(new StorageEvent('storage', {
+                key: `hapi:last-identity:${HUB}`,
+                newValue: localStorage.getItem(`hapi:last-identity:${HUB}`),
+                storageArea: localStorage,
+            }))
+            window.dispatchEvent(new Event('focus'))
+        })
+        expect(reloadMocks.reload).toHaveBeenCalledTimes(1)
+        expect(screen.getAllByTestId('shell')).toHaveLength(1)
+        expect(screen.getByTestId('shell')).toHaveAttribute('data-token', bobToken)
+    })
+
+    it('falls back to focus check to hide the outgoing account view when a storage event was missed', async () => {
+        const aliceToken = fakeJwt('alice')
+        const bobToken = fakeJwt('bob')
+        const activeJwt = { current: aliceToken }
+        const state = { rejectNextSessions: false }
+        stubFetch(activeJwt, state)
+
+        const renderTab = () => render(
+            <I18nProvider>
+                <QueryClientProvider client={new QueryClient()}>
+                    <App />
+                </QueryClientProvider>
+            </I18nProvider>,
+        )
+
+        renderTab()
+        await waitFor(() => expect(screen.getByTestId('shell')).toHaveAttribute('data-token', aliceToken))
+
+        activeJwt.current = bobToken
+        renderTab()
+        await waitFor(() => {
+            const shells = screen.getAllByTestId('shell')
+            expect(shells.some((el) => el.getAttribute('data-token') === bobToken)).toBe(true)
+        })
+        const bobMarker = readLastIdentityKey(HUB)
+
+        // No StorageEvent dispatched: focusing the window still detects the switch.
+        await act(async () => {
+            window.dispatchEvent(new Event('focus'))
+        })
+
+        await waitFor(() => expect(reloadMocks.reload).toHaveBeenCalledTimes(1))
+        const remainingShells = screen.getAllByTestId('shell')
+        expect(remainingShells).toHaveLength(1)
+        expect(remainingShells[0]).toHaveAttribute('data-token', bobToken)
+        expect(readLastIdentityKey(HUB)).toBe(bobMarker)
+    })
 })
