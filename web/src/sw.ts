@@ -318,9 +318,10 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
     event.notification.close()
-    const data = event.notification.data as { url?: string } | undefined
+    const data = event.notification.data as { url?: string; __hapiAudience?: unknown } | undefined
     const url = resolveNotificationTarget(data?.url, self.registration.scope)
-    event.waitUntil(focusOrOpenNotificationClient(self.clients, url, self.registration.scope))
+    const audience = normalizePushAudience(data?.__hapiAudience)
+    event.waitUntil(focusOrOpenNotificationClient(self.clients, url, self.registration.scope, audience))
 })
 
 // Web Share Target — manifest declares POST /share, Android Chrome posts a

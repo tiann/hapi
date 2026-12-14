@@ -8,6 +8,7 @@ import { readCredentialIdentity, readLastIdentityKey, writeCredentialIdentity, w
 
 const reloadMocks = vi.hoisted(() => ({ reload: vi.fn() }))
 const audienceMocks = vi.hoisted(() => ({ post: vi.fn() }))
+const routerMocks = vi.hoisted(() => ({ push: vi.fn() }))
 
 vi.mock('@/lib/pushAudience', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/lib/pushAudience')>()
@@ -31,7 +32,7 @@ vi.mock('@tanstack/react-router', () => ({
     useLocation: ({ select }: { select: (loc: { pathname: string }) => unknown }) => select({ pathname: '/sessions' }),
     useMatchRoute: () => () => false,
     useNavigate: () => vi.fn(),
-    useRouter: () => ({ history: { location: { pathname: '/sessions', search: '', hash: '', state: {} }, replace: vi.fn() } })
+    useRouter: () => ({ history: { location: { pathname: '/sessions', search: '', hash: '', state: {} }, replace: vi.fn(), push: routerMocks.push } })
 }))
 vi.mock('@/hooks/useSSE', () => ({ useSSE: () => ({ subscriptionId: null }) }))
 vi.mock('@/hooks/usePushNotifications', () => ({
@@ -81,6 +82,7 @@ describe('App - sibling tabs that authenticate with different credentials', () =
         sessionStorage.clear()
         reloadMocks.reload.mockReset()
         audienceMocks.post.mockReset()
+        routerMocks.push.mockReset()
         state.access = 'ok'
         state.tokenRevoked = false
         state.rejectNextSessions = false
@@ -391,5 +393,52 @@ describe('App - sibling tabs that authenticate with different credentials', () =
         await waitFor(() => expect(reloadMocks.reload).toHaveBeenCalledTimes(1))
         expect(readCredentialIdentity(HUB, 'access')).toBeNull()
         expect(late.container.querySelector('[data-testid="shell"]')).toBeNull()
+    })
+
+    it('opens an Access notification only in the tab signed in as that account', async () => {
+        const handlers = new Set<(event: MessageEvent<unknown>) => void>()
+        const originalSw = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker')
+        Object.defineProperty(navigator, 'serviceWorker', {
+            configurable: true,
+            value: {
+                controller: null,
+                ready: new Promise(() => {}),
+                register: vi.fn(async () => ({ update: vi.fn(async () => {}), addEventListener: vi.fn(), removeEventListener: vi.fn() })),
+                addEventListener: vi.fn((type: string, handler: (event: MessageEvent<unknown>) => void) => {
+                    if (type === 'message') handlers.add(handler)
+                }),
+                removeEventListener: vi.fn((_type: string, handler: (event: MessageEvent<unknown>) => void) => {
+                    handlers.delete(handler)
+                }),
+            },
+        })
+        try {
+            await boot('access')
+            await boot('telegram')
+
+            // The worker offers the click to each tab in turn, most recently
+            // focused first: here the Telegram tab of another account.
+            const click = {
+                type: 'HAPI_NOTIFICATION_CLICK',
+                url: `${HUB}/sessions/session-1`,
+                audience: { ns: 'default', sub: 'alice-sub' },
+            }
+            const replies = [...handlers].map((handler) => {
+                const port = { postMessage: vi.fn() }
+                handler({ data: click, ports: [port] } as unknown as MessageEvent<unknown>)
+                return port.postMessage.mock.calls[0]?.[0] as { type: string } | undefined
+            }).filter((reply) => reply !== undefined)
+
+            expect(replies.map((reply) => reply.type)).toEqual([
+                'HAPI_NOTIFICATION_CLICK_HANDLED',
+                'HAPI_NOTIFICATION_CLICK_DECLINED',
+            ])
+            expect(routerMocks.push).toHaveBeenCalledTimes(1)
+            expect(routerMocks.push).toHaveBeenCalledWith('/sessions/session-1')
+        } finally {
+            cleanup()
+            if (originalSw) Object.defineProperty(navigator, 'serviceWorker', originalSw)
+            else Reflect.deleteProperty(navigator, 'serviceWorker')
+        }
     })
 })

@@ -1,9 +1,15 @@
 export const NOTIFICATION_CLICK_MESSAGE_TYPE = 'HAPI_NOTIFICATION_CLICK'
 export const NOTIFICATION_CLICK_ACK_TYPE = 'HAPI_NOTIFICATION_CLICK_HANDLED'
 
+export const NOTIFICATION_CLICK_DECLINED_TYPE = 'HAPI_NOTIFICATION_CLICK_DECLINED'
+
+/** The Access account a detailed notification was shown for. */
+export type NotificationClickAudience = { ns: string; sub: string }
+
 export type NotificationClickMessage = {
     type: typeof NOTIFICATION_CLICK_MESSAGE_TYPE
     url: string
+    audience?: NotificationClickAudience
 }
 
 export type NotificationClickAck = {
@@ -13,6 +19,27 @@ export type NotificationClickAck = {
 export function resolveNotificationTarget(rawUrl: string | undefined, appScope: string): string {
     const route = (rawUrl ?? '/').replace(/^\/+/, '')
     return new URL(route, appScope).toString()
+}
+
+export function parseNotificationClickAudience(value: unknown): NotificationClickAudience | null {
+    if (!value || typeof value !== 'object') return null
+    const candidate = value as { ns?: unknown; sub?: unknown }
+    if (typeof candidate.ns !== 'string' || typeof candidate.sub !== 'string') return null
+    return { ns: candidate.ns, sub: candidate.sub }
+}
+
+/**
+ * Whether this tab may take a notification click. A click that names an
+ * account is only for a tab whose validated identity is that account; a
+ * click without one keeps going to any open tab.
+ */
+export function notificationClickMatchesAccount(
+    message: unknown,
+    current: NotificationClickAudience | null,
+): boolean {
+    const audience = parseNotificationClickAudience((message as { audience?: unknown } | null)?.audience)
+    if (!audience) return true
+    return current !== null && current.ns === audience.ns && current.sub === audience.sub
 }
 
 export function getNotificationClickHref(message: unknown, origin: string): string | null {
@@ -51,23 +78,28 @@ export type NotificationClickClients = {
     openWindow?: (url: string) => Promise<NotificationClickClient | null>
 }
 
+/** A click opens a window only inside the browser's user-activation window, so the wait for replies is bounded. */
+const CLICK_REPLY_TIMEOUT_MS = 1000
+
 async function deliverNotificationClickMessage(
     client: NotificationClickClient,
-    targetUrl: string
+    targetUrl: string,
+    audience: NotificationClickAudience | null = null,
+    waitMs: number = CLICK_REPLY_TIMEOUT_MS
 ): Promise<boolean> {
-    if (!client.postMessage) {
+    if (!client.postMessage || waitMs <= 0) {
         return false
     }
+    const message: NotificationClickMessage = audience
+        ? { type: NOTIFICATION_CLICK_MESSAGE_TYPE, url: targetUrl, audience }
+        : { type: NOTIFICATION_CLICK_MESSAGE_TYPE, url: targetUrl }
     const postMessage = (message: NotificationClickMessage, transfer: Transferable[]) => {
         client.postMessage?.(message, transfer)
     }
 
     if (typeof MessageChannel === 'undefined') {
         try {
-            postMessage({
-                type: NOTIFICATION_CLICK_MESSAGE_TYPE,
-                url: targetUrl
-            }, [])
+            postMessage(message, [])
             return false
         } catch {
             return false
@@ -77,7 +109,7 @@ async function deliverNotificationClickMessage(
     const channel = new MessageChannel()
     return new Promise((resolve) => {
         let settled = false
-        const timeoutId = setTimeout(() => finish(false), 1000)
+        const timeoutId = setTimeout(() => finish(false), waitMs)
 
         const finish = (handled: boolean) => {
             if (settled) return
@@ -91,15 +123,14 @@ async function deliverNotificationClickMessage(
             const data = event.data as { type?: unknown } | null
             if (data?.type === NOTIFICATION_CLICK_ACK_TYPE) {
                 finish(true)
+            } else if (data?.type === NOTIFICATION_CLICK_DECLINED_TYPE) {
+                finish(false)
             }
         }
         channel.port1.start()
 
         try {
-            postMessage({
-                type: NOTIFICATION_CLICK_MESSAGE_TYPE,
-                url: targetUrl
-            }, [channel.port2])
+            postMessage(message, [channel.port2])
         } catch {
             finish(false)
         }
@@ -109,7 +140,8 @@ async function deliverNotificationClickMessage(
 export async function focusOrOpenNotificationClient(
     clients: NotificationClickClients,
     targetUrl: string,
-    appScope: string
+    appScope: string,
+    audience: NotificationClickAudience | null = null
 ): Promise<void> {
     const windowClients = await clients.matchAll({
         type: 'window',
@@ -133,7 +165,24 @@ export async function focusOrOpenNotificationClient(
         ?? appClients.find((client) => client.focused)
         ?? appClients[0]
 
-    if (targetClient) {
+    if (audience) {
+        // The notification belongs to one account. Only a tab that confirms
+        // it holds that account takes the click; a tab of another account is
+        // never routed to a session it cannot open, so with no match the
+        // click opens a fresh window.
+        const ordered = targetClient
+            ? [targetClient, ...appClients.filter((client) => client !== targetClient)]
+            : []
+        // One deadline covers every tab, so frozen tabs cannot add up to a
+        // delay that outlasts the activation window.
+        const deadline = Date.now() + CLICK_REPLY_TIMEOUT_MS
+        for (const client of ordered) {
+            if (await deliverNotificationClickMessage(client, targetUrl, audience, deadline - Date.now())) {
+                await client.focus()
+                return
+            }
+        }
+    } else if (targetClient) {
         // Keep the SPA's router in control of an already-open app window. Some
         // installed browser runtimes resolve WindowClient.navigate() without
         // updating the active SPA route on subsequent notification clicks.

@@ -3,6 +3,8 @@ import {
     focusOrOpenNotificationClient,
     getNotificationClickHref,
     NOTIFICATION_CLICK_ACK_TYPE,
+    NOTIFICATION_CLICK_DECLINED_TYPE,
+    notificationClickMatchesAccount,
     NOTIFICATION_CLICK_MESSAGE_TYPE,
     resolveNotificationTarget,
     type NotificationClickClient,
@@ -154,6 +156,88 @@ describe('focusOrOpenNotificationClient', () => {
         expect(unrelated.focus).not.toHaveBeenCalled()
         expect(clients.openWindow).toHaveBeenCalledWith('https://hapi.test/app/sessions/session-1')
         expect(opened.focus).toHaveBeenCalledOnce()
+    })
+})
+
+describe('focusOrOpenNotificationClient for a notification that names an account', () => {
+    const audience = { ns: 'default', sub: 'alice-sub' }
+    const target = 'https://hapi.test/sessions/session-1'
+    const replying = (type: string) => vi.fn((_message: unknown, transfer: Transferable[]) => {
+        (transfer[0] as MessagePort).postMessage({ type })
+    })
+
+    it('skips the focused tab of another account and uses the tab that confirms the account', async () => {
+        const otherAccount = createClient('https://hapi.test/sessions', {
+            focused: true,
+            postMessage: replying(NOTIFICATION_CLICK_DECLINED_TYPE),
+        })
+        const matching = createClient('https://hapi.test/settings', {
+            postMessage: replying(NOTIFICATION_CLICK_ACK_TYPE),
+        })
+        const clients = createClients([otherAccount, matching])
+
+        await focusOrOpenNotificationClient(clients, target, APP_SCOPE, audience)
+
+        expect(otherAccount.postMessage).toHaveBeenCalledWith(
+            { type: NOTIFICATION_CLICK_MESSAGE_TYPE, url: target, audience },
+            expect.any(Array)
+        )
+        expect(otherAccount.navigate).not.toHaveBeenCalled()
+        expect(otherAccount.focus).not.toHaveBeenCalled()
+        expect(matching.focus).toHaveBeenCalledOnce()
+        expect(clients.openWindow).not.toHaveBeenCalled()
+    })
+
+    it('opens a fresh window instead of navigating a tab of another account', async () => {
+        const otherAccount = createClient('https://hapi.test/sessions', {
+            focused: true,
+            postMessage: replying(NOTIFICATION_CLICK_DECLINED_TYPE),
+        })
+        const opened = createClient(target)
+        const clients = createClients([otherAccount], opened)
+
+        await focusOrOpenNotificationClient(clients, target, APP_SCOPE, audience)
+
+        expect(otherAccount.navigate).not.toHaveBeenCalled()
+        expect(otherAccount.focus).not.toHaveBeenCalled()
+        expect(clients.openWindow).toHaveBeenCalledWith(target)
+        expect(opened.focus).toHaveBeenCalledOnce()
+    })
+
+    it('opens a window within one shared deadline when several tabs never reply', async () => {
+        vi.useFakeTimers()
+        try {
+            const frozen = [1, 2, 3, 4].map((n) => createClient(`https://hapi.test/tab-${n}`, { postMessage: vi.fn() }))
+            const opened = createClient(target)
+            const clients = createClients(frozen, opened)
+
+            const done = focusOrOpenNotificationClient(clients, target, APP_SCOPE, audience)
+            await vi.advanceTimersByTimeAsync(1000)
+            await done
+
+            expect(clients.openWindow).toHaveBeenCalledWith(target)
+            expect(opened.focus).toHaveBeenCalledOnce()
+            expect(frozen[0]!.postMessage).toHaveBeenCalled()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+})
+
+describe('notificationClickMatchesAccount', () => {
+    const click = { type: NOTIFICATION_CLICK_MESSAGE_TYPE, url: '/sessions/session-1' }
+    const audience = { ns: 'default', sub: 'alice-sub' }
+
+    it('accepts a click that names no account in any tab', () => {
+        expect(notificationClickMatchesAccount(click, null)).toBe(true)
+        expect(notificationClickMatchesAccount(click, audience)).toBe(true)
+    })
+
+    it('accepts a click for an account only in a tab validated as that account', () => {
+        expect(notificationClickMatchesAccount({ ...click, audience }, audience)).toBe(true)
+        expect(notificationClickMatchesAccount({ ...click, audience }, { ns: 'default', sub: 'bob-sub' })).toBe(false)
+        expect(notificationClickMatchesAccount({ ...click, audience }, { ns: 'work', sub: 'alice-sub' })).toBe(false)
+        expect(notificationClickMatchesAccount({ ...click, audience }, null)).toBe(false)
     })
 })
 

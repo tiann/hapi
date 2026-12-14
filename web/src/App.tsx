@@ -64,7 +64,7 @@ import { LoadingState } from '@/components/LoadingState'
 import { ToastContainer } from '@/components/ToastContainer'
 import { PwaUpdateProvider } from '@/lib/pwa-update-context'
 import { ToastProvider, useAddToast } from '@/lib/toast-context'
-import { getNotificationClickHref, NOTIFICATION_CLICK_ACK_TYPE } from '@/lib/notificationClick'
+import { getNotificationClickHref, NOTIFICATION_CLICK_ACK_TYPE, NOTIFICATION_CLICK_DECLINED_TYPE, notificationClickMatchesAccount } from '@/lib/notificationClick'
 import type { SyncEvent } from '@/types/api'
 
 type ToastEvent = Extract<SyncEvent, { type: 'toast' }>
@@ -489,6 +489,10 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         initializeChatSurfaceColors()
     }, [])
 
+    // The account this tab may open notifications for: set only while the
+    // hub-validated identity is on screen.
+    const notificationAccountRef = useRef<PushAudience | null>(null)
+    notificationAccountRef.current = bootReady && !identityChangeReloading ? pushAudienceFromToken(token) : null
     useEffect(() => {
         if (!('serviceWorker' in navigator)) {
             return
@@ -497,6 +501,10 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         const handleServiceWorkerMessage = (event: MessageEvent<unknown>) => {
             const href = getNotificationClickHref(event.data, window.location.origin)
             if (!href) return
+            if (!notificationClickMatchesAccount(event.data, notificationAccountRef.current)) {
+                event.ports[0]?.postMessage({ type: NOTIFICATION_CLICK_DECLINED_TYPE })
+                return
+            }
             const currentHref = `${window.location.pathname}${window.location.search}${window.location.hash}`
             if (currentHref !== href) {
                 router.history.push(href)
