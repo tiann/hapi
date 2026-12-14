@@ -97,7 +97,8 @@ namespace. The web app tries Access silently and falls back to the token login
 screen if that fails. Signing out lasts until the page is reloaded; a live
 Access session then signs you in again. Revoking a user in Access does not end a
 HAPI web session that was already issued; it stays valid until its normal
-expiry.
+expiry, and a passkey enrolled during that session stays active until you
+remove it in Settings → Passkeys.
 
 ### Passkeys
 
