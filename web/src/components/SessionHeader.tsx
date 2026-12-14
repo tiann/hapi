@@ -14,7 +14,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ArchiveSessionDialog } from '@/components/ArchiveSessionDialog'
 import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
 import { useScratchlistCount } from '@/lib/use-scratchlist-count'
-import { formatReopenError } from '@/lib/reopenError'
+import { reopenErrorFeedback } from '@/lib/reopenError'
 import { formatReasoningLabel, getReasoningEffortForFlavor } from '@/lib/codexStatusLabels'
 import { retargetSharePendingTransfer } from '@/lib/sharePendingState'
 import { getSessionModelLabel } from '@/lib/sessionModelLabel'
@@ -293,7 +293,7 @@ export function SessionHeader(props: {
     const isArchiving = useIsMutating({ mutationKey: sessionArchiveMutationKey(session.id), exact: true }) > 0
     const isReopening = useIsMutating({ mutationKey: sessionReopenMutationKey(session.id), exact: true }) > 0
     const isPending = isActionPending || isArchiving
-    const [reopenError, setReopenError] = useState<string | null>(null)
+    const [reopenError, setReopenError] = useState<{ title: string; description: string } | null>(null)
 
     const handleSetPinMode = async (mode: 'none' | 'project' | 'global') => {
         try {
@@ -340,7 +340,7 @@ export function SessionHeader(props: {
                 return onSessionReopened?.(targetId)
             })
         } catch (error) {
-            setReopenError(formatReopenError(error))
+            setReopenError(reopenErrorFeedback(error, t))
         }
     }
 
@@ -661,8 +661,8 @@ export function SessionHeader(props: {
                 <ConfirmDialog
                     isOpen={true}
                     onClose={() => setReopenError(null)}
-                    title={t('dialog.reopen.errorTitle')}
-                    description={reopenError}
+                    title={reopenError.title}
+                    description={reopenError.description}
                     confirmLabel={t('dialog.reopen.dismiss')}
                     confirmingLabel={t('dialog.reopen.dismiss')}
                     onConfirm={async () => setReopenError(null)}

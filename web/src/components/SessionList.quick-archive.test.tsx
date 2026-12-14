@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { useState } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, type ApiClient } from '@/api/client'
+import { ApiClient, ApiError } from '@/api/client'
 import type { SessionSummary } from '@/types/api'
 import * as attachments from '@/lib/composer-attachment-drafts'
 import { forgetComposerDraftHandoff } from '@/lib/composer-draft-transfer'
@@ -157,6 +157,25 @@ describe('sidebar reopen', () => {
         fireEvent.contextMenu(screen.getByText('Title stopped'))
         fireEvent.click(screen.getByRole('menuitem', { name: 'Reopen' }))
     }
+
+    it.each([
+        { ok: true, resumed: true },
+        { ok: true, resumed: true, sessionId: '' },
+        { ok: true, resumed: true, sessionId: '   ' },
+        { ok: false, resumed: false, sessionId: 'invalid' },
+    ])('keeps the draft when HTTP 200 returns an invalid reopen result %j', async body => {
+        const api = new ApiClient('fixture')
+        vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(body))
+        saveDraft('stopped', 'keep this')
+        const { onSelect } = renderList(rows, { reopenSession: api.reopenSession.bind(api) }, 'current')
+        reopenFromMenu()
+        await waitFor(() => expect(toasts).toHaveLength(1))
+        expect(getDraft('stopped')).toBe('keep this')
+        expect(attachments.moveDraftAttachments).not.toHaveBeenCalled()
+        expect(toasts[0]?.title).toContain('Reopen status unknown')
+        expect(toasts[0]?.action).toBeUndefined()
+        expect(onSelect).not.toHaveBeenCalled()
+    })
 
     it('shows progress when Active only hides the session reopened from the archive toast', async () => {
         localStorage.setItem('hapi-session-list-status', 'active')

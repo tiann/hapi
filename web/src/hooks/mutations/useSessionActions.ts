@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { isPermissionModeAllowedForFlavor } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import type { CodexCollaborationMode, CopilotAgentMode, PermissionMode, SessionResponse, SessionsResponse } from '@/types/api'
-import type { ReopenSessionResponse } from '@hapi/protocol/apiTypes'
+import { ReopenSessionResponseSchema, type ReopenSessionResponse } from '@hapi/protocol/apiTypes'
 import { useOptionalRemoveToast } from '@/lib/toast-context'
 import { queryKeys } from '@/lib/query-keys'
 import { clearMessageWindow } from '@/lib/message-window-store'
@@ -120,7 +120,11 @@ export function useSessionActions(
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')
             }
-            return await api.reopenSession(sessionId)
+            const result = ReopenSessionResponseSchema.safeParse(await api.reopenSession(sessionId))
+            if (!result.success || !result.data.sessionId.trim()) {
+                throw new TypeError('Unable to confirm the reopened session')
+            }
+            return result.data
         },
         onSuccess: (result, handoff) => {
             if (sessionId) removeToast?.(archiveToastId(sessionId))

@@ -3,7 +3,7 @@ import { createContext, Fragment, memo, useCallback, useContext, useEffect, useL
 import * as Popover from '@radix-ui/react-popover'
 import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 import type { SessionContentSearchResponse, SessionSummary } from '@/types/api'
-import { ApiError, type ApiClient } from '@/api/client'
+import type { ApiClient } from '@/api/client'
 import { collectGroupMembers, layoutSessionGroups, summarizeGroupMembers } from '@/lib/sessionGroups'
 import { DissolveGroupDialog, getGroupDissolveTargets } from '@/components/DissolveGroupDialog'
 import {
@@ -148,7 +148,7 @@ import {
     useSessionLastSeenVersion
 } from '@/lib/sessionLastSeen'
 import { useSessionRowTooltipIds } from '@/components/HoverTooltip'
-import { formatReopenError } from '@/lib/reopenError'
+import { reopenErrorFeedback } from '@/lib/reopenError'
 import { resolveCursorReopenGate } from '@/lib/sessionResume'
 import { getSessionTitle, hasSessionTitleSignal } from '@/lib/sessionTitle'
 import { isMentionableSession, SESSION_MENTION_DRAG_MIME } from '@/lib/sessionReference'
@@ -2154,12 +2154,10 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
             })
             targetId = result.sessionId
         } catch (error) {
-            const uncertain = error instanceof TypeError || error instanceof SyntaxError
-                || (error instanceof DOMException && ['AbortError', 'TimeoutError'].includes(error.name))
-                || (error instanceof ApiError && (error.status === 408 || error.status >= 502) && error.code !== 'no_machine_online')
+            const feedback = reopenErrorFeedback(error, t)
             addToast({
-                title: `${sessionName} · ${t(uncertain ? 'session.reopen.unknown' : 'dialog.reopen.errorTitle')}`,
-                body: uncertain ? t('session.reopen.refresh') : formatReopenError(error),
+                title: `${sessionName} · ${feedback.title}`,
+                body: feedback.description,
                 sessionId: '', url: ''
             })
             return
