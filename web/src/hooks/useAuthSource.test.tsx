@@ -87,7 +87,7 @@ describe('useAuthSource — Cloudflare Access discovery', () => {
         expect(result.current.authSource).toBeNull()
     })
 
-    it('treats an opaqueredirect on /api/auth/methods as Cloudflare Access active', async () => {
+    it('does not select the Cloudflare exchange for an opaque discovery redirect', async () => {
         mockFetch(async (_url, init) => {
             expect(init?.redirect).toBe('manual')
             return { type: 'opaqueredirect', status: 0, ok: false } as unknown as Response
@@ -95,8 +95,20 @@ describe('useAuthSource — Cloudflare Access discovery', () => {
 
         const { result } = renderHook(() => useAuthSource('http://hub.test'))
 
+        await waitFor(() => expect(result.current.isLoading).toBe(false))
+        expect(result.current.authSource).toBeNull()
+        expect(result.current.discoveryRedirected).toBe(true)
+        // Not proof of sign-out: another tab may still hold a valid audience.
+        expect(result.current.discoveryFailed).toBe(true)
+    })
+
+    it('selects the Cloudflare exchange once the hub confirms the capability', async () => {
+        mockFetch(async () => jsonResponse({ cloudflareAccess: true }))
+
+        const { result } = renderHook(() => useAuthSource('http://hub.test'))
+
         await waitFor(() => expect(result.current.authSource).toEqual({ type: 'cloudflareAccess' }))
-        expect(result.current.isLoading).toBe(false)
+        expect(result.current.discoveryRedirected).toBe(false)
     })
 
     it('never discovers Cloudflare for a cross-origin hub', async () => {

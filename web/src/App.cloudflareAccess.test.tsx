@@ -186,6 +186,25 @@ describe('App — Cloudflare Access authentication & revocation flows', () => {
         }
     })
 
+    it('offers the generic sign-in action, not Cloudflare controls, when discovery is redirected without a capability answer', async () => {
+        const opaqueRedirect = new Response(null)
+        Object.defineProperty(opaqueRedirect, 'type', { value: 'opaqueredirect' })
+        const exchange = vi.fn()
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const url = String(input)
+            if (url.endsWith('/api/auth/methods')) return opaqueRedirect
+            if (url.endsWith('/api/auth/cloudflare')) exchange()
+            return jsonResponse({ sessions: [] })
+        }))
+
+        renderApp(new QueryClient({ defaultOptions: { queries: { retry: false } } }))
+
+        expect(await screen.findByRole('button', { name: 'Open hub.test' })).toBeInTheDocument()
+        expect(screen.getByText('Request was redirected')).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Sign in with Cloudflare Access' })).not.toBeInTheDocument()
+        expect(exchange).not.toHaveBeenCalled()
+    })
+
     it('exits authenticated shell to Cloudflare sign-in prompt on mid-session 403 Access denied', async () => {
         const exp = Math.floor(Date.now() / 1000) + 3600
         const aliceJwt = fakeJwt({

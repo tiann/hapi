@@ -64,7 +64,7 @@ function clearStoredAccessToken(key: string): void {
     }
 }
 
-type CloudflareDiscovery = boolean | 'error'
+type CloudflareDiscovery = boolean | 'error' | 'redirected'
 
 const CLOUDFLARE_DISCOVERY_TIMEOUT_MS = 5000
 
@@ -81,7 +81,9 @@ function isSameOriginHub(baseUrl: string): boolean {
  * Discover whether the hub is reachable through a configured Cloudflare
  * Access edge. Only same-origin hub requests are eligible. A definitive
  * absence (404 or disabled capability) returns false; network failures and
- * timeouts return 'error' so callers can avoid treating them as sign-out.
+ * timeouts return 'error' so callers can avoid treating them as sign-out. An
+ * opaque redirect carries no capability answer from the hub, so it returns
+ * 'redirected' instead of confirming Cloudflare Access.
  */
 async function discoverCloudflareAccess(baseUrl: string, timeoutMs: number): Promise<CloudflareDiscovery> {
     const controller = new AbortController()
@@ -92,7 +94,7 @@ async function discoverCloudflareAccess(baseUrl: string, timeoutMs: number): Pro
             redirect: 'manual',
             headers: { 'cache-control': 'no-store' }
         })
-        if (response.type === 'opaqueredirect') return true
+        if (response.type === 'opaqueredirect') return 'redirected'
         // A 404 is an older hub without the capability, which is a definitive
         // answer. Other failures are transient and must not count as sign-out.
         if (!response.ok) return response.status === 404 ? false : 'error'
@@ -111,6 +113,8 @@ export function useAuthSource(baseUrl: string): {
     isTelegram: boolean
     signedOut: boolean
     discoveryFailed: boolean
+    /** Discovery was redirected before the hub answered, so the capability is unconfirmed. */
+    discoveryRedirected: boolean
     setAccessToken: (token: string) => void
     setPasskeySession: (session: string) => void
     clearAuth: () => void
@@ -120,6 +124,7 @@ export function useAuthSource(baseUrl: string): {
     const [isTelegram, setIsTelegram] = useState(false)
     const [signedOut, setSignedOut] = useState(false)
     const [discoveryFailed, setDiscoveryFailed] = useState(false)
+    const [discoveryRedirected, setDiscoveryRedirected] = useState(false)
     const retryCountRef = useRef(0)
     const ignoreLaunchCredentialsRef = useRef(false)
     const accessTokenKey = useMemo(() => getAccessTokenKey(baseUrl), [baseUrl])
@@ -133,6 +138,7 @@ export function useAuthSource(baseUrl: string): {
         setIsLoading(true)
         setSignedOut(false)
         setDiscoveryFailed(false)
+        setDiscoveryRedirected(false)
 
         let cancelled = false
         let committed = false
@@ -154,6 +160,7 @@ export function useAuthSource(baseUrl: string): {
             // A proven auth source supersedes a failed Access discovery: boot
             // reconciliation and the push audience must settle against it.
             setDiscoveryFailed(false)
+            setDiscoveryRedirected(false)
             setAuthSource({ type: 'telegram', initData })
             setIsTelegram(true)
             setIsLoading(false)
@@ -276,8 +283,13 @@ export function useAuthSource(baseUrl: string): {
             if (discoveryTimer) clearTimeout(discoveryTimer)
             // A failed discovery is not proof of sign-out: another tab may
             // still hold a valid audience for this hub.
-            if (available === 'error') setDiscoveryFailed(true)
-            if (available === false || available === 'error' || ignoreLaunchCredentialsRef.current) {
+            if (available === 'error' || available === 'redirected') setDiscoveryFailed(true)
+            // The redirect hides the hub's answer; the generic proxy sign-in
+            // lets the browser follow it, and the next discovery either
+            // confirms the capability or shows the manual login.
+            if (available === 'redirected' && !ignoreLaunchCredentialsRef.current) setDiscoveryRedirected(true)
+            if (available === false || available === 'error' || available === 'redirected'
+                || ignoreLaunchCredentialsRef.current) {
                 afterDiscovery()
                 return
             }
@@ -307,6 +319,7 @@ export function useAuthSource(baseUrl: string): {
         clearStoredAccessToken(passkeySessionKey)
         // A proven sign-in supersedes a failed Access discovery.
         setDiscoveryFailed(false)
+        setDiscoveryRedirected(false)
         setAuthSource({ type: 'accessToken', token })
         setSignedOut(false)
     }, [accessTokenKey, passkeySessionKey])
@@ -318,6 +331,7 @@ export function useAuthSource(baseUrl: string): {
         storeAccessToken(passkeySessionKey, session)
         // A proven sign-in supersedes a failed Access discovery.
         setDiscoveryFailed(false)
+        setDiscoveryRedirected(false)
         setAuthSource({ type: 'passkey', session })
         setSignedOut(false)
     }, [accessTokenKey, passkeySessionKey])
@@ -330,6 +344,7 @@ export function useAuthSource(baseUrl: string): {
         clearStoredAccessToken(passkeySessionKey)
         // A proven sign-out supersedes a failed Access discovery.
         setDiscoveryFailed(false)
+        setDiscoveryRedirected(false)
         setAuthSource(null)
         setSignedOut(true)
     }, [accessTokenKey, passkeySessionKey])
@@ -340,6 +355,7 @@ export function useAuthSource(baseUrl: string): {
         isTelegram,
         signedOut,
         discoveryFailed,
+        discoveryRedirected,
         setAccessToken,
         setPasskeySession,
         clearAuth

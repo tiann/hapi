@@ -44,6 +44,7 @@ import { useAppGoBack } from '@/hooks/useAppGoBack'
 import { useTranslation } from '@/lib/use-translation'
 import { translateInputRequestTitle } from '@/lib/input-request-toast'
 import { VoiceProvider } from '@/lib/voice-context'
+import { AUTH_PROXY_REDIRECT_MESSAGE } from '@/api/authProxy'
 import { requireHubUrlForLogin } from '@/lib/runtime-config'
 import { getAppGlobalSseSubscription, getAppSessionSseSubscription } from '@/lib/appSseSubscriptions'
 import { canUseAppBadging, useAppBadge } from '@/hooks/useAppBadge'
@@ -216,7 +217,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         if (publishRetirement(baseUrl, event, lastValidatedIdentityRef.current)) clearAudienceForBoot()
         if (reload) reloadForIdentityChange()
     }, [baseUrl, clearAudienceForBoot, resetPushEnrollment])
-    const { authSource, isLoading: isAuthSourceLoading, signedOut, discoveryFailed, setAccessToken, setPasskeySession, clearAuth } = useAuthSource(baseUrl)
+    const { authSource, isLoading: isAuthSourceLoading, signedOut, discoveryFailed, discoveryRedirected, setAccessToken, setPasskeySession, clearAuth } = useAuthSource(baseUrl)
     // The hub rejects passkey registration for Cloudflare Access sessions (HTTP 403).
     const passkeyRegistrationAllowed = authSource?.type !== 'cloudflareAccess'
     const { token, api, isLoading: isAuthLoading, error: authError, errorStatus: authErrorStatus, exchangeSnapshot, needsBinding, retry: retryAuth, connectionError, retryConnection, retireSession, bind, handleSseClosed } = useAuth(authSource, baseUrl, {
@@ -941,6 +942,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
                 setServerUrl={setServerUrl}
                 clearServerUrl={clearServerUrl}
                 requireServerUrl={REQUIRE_SERVER_URL}
+                error={discoveryRedirected ? AUTH_PROXY_REDIRECT_MESSAGE : undefined}
             />,
         )
     }
