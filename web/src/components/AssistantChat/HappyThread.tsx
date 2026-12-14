@@ -1490,6 +1490,7 @@ export function HappyThread(props: {
                 autoScrollEnabledRef.current
                 && !searchTargetHistoryLockRef.current
                 && !intent.isScrollingUp
+                && viewport.scrollTop >= lastScrollTopRef.current
                 && !tailScrollInProgressRef.current
                 && !hasBlockingScrollRestore()
             ) {
