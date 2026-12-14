@@ -83,6 +83,7 @@ export type PingPeerSessionSummary = {
 }
 
 export type PingPeerOptions = {
+    signal?: AbortSignal
     sessionIdPrefix?: string
     /** When set, skip list+prefix resolve and load this session directly. */
     sessionId?: string
@@ -445,10 +446,12 @@ async function sendMessage(
     /** `default` lets the Hub apply its follow-up default; an older Hub rejects it. */
     deliveryMode: MessageDeliveryMode | 'default',
     autoSteerFallback = false,
-    onProgress?: (message: string) => void
+    onProgress?: (message: string) => void,
+    signal?: AbortSignal
 ): Promise<{ delivery: PingPeerResult['delivery']; steerNote?: string }> {
     // The existing queued-message steer action accepts localId as well as id.
     // Both modes retain the peer identity so only runtime ACKs prove delivery.
+    signal?.throwIfAborted()
     const response = await http.post(
         `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/messages`,
         deliveryMode === 'default' ? { text: message, localId, deliveryMode } : { text: message, localId },
@@ -466,6 +469,7 @@ async function sendMessage(
         // HTTP success means hub-accepted, not proof the row is still queued:
         // the recipient runtime's consumption ACK may race this response.
         if (deliveryMode !== 'steer') return { delivery: 'accepted' }
+        signal?.throwIfAborted()
         let hubRejection: string | null = null
         try {
             const steer = await http.post(
@@ -767,6 +771,7 @@ export async function pingPeer(options: PingPeerOptions): Promise<PingPeerResult
             )
         }
         onProgress?.(progressMessage)
+        options.signal?.throwIfAborted()
         await resumeSession(apiUrl, jwt, matched.id, http)
         resumed = true
         await waitUntilActive(apiUrl, jwt, matched.id, waitActiveSecs, http, sleep, now, onProgress)
@@ -811,7 +816,7 @@ export async function pingPeer(options: PingPeerOptions): Promise<PingPeerResult
 
     onProgress?.(`sending message (${message.length} chars, ${deliveryMode}${requestedDeliveryMode === 'auto' ? ' via auto' : ''})...`)
     const localId = createPeerMessageLocalId()
-    const sent = await sendMessage(apiUrl, jwt, matched.id, message, localId, http, deliveryMode, requestedDeliveryMode === 'auto', onProgress)
+    const sent = await sendMessage(apiUrl, jwt, matched.id, message, localId, http, deliveryMode, requestedDeliveryMode === 'auto', onProgress, options.signal)
     // Auto queued without trying: say why, so a caller can tell it from a steer that failed.
     const steerNote = sent.steerNote ?? (requestedDeliveryMode === 'auto' && deliveryMode === 'queue'
         ? `steer not attempted: ${resumed ? 'target was just resumed' : !matched.active ? 'target was not active' : ineligibility ? AUTO_NOT_ATTEMPTED[ineligibility] : 'steering unavailable'}`

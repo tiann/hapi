@@ -742,15 +742,17 @@ function createHapiMcpServer(
             description: PING_PEER_TOOL_DESCRIPTION,
             title: 'Ping Peer Session',
             inputSchema: pingPeerInputSchema,
-        }, async (args: { sessionIdPrefix: string; message: string; deliveryMode?: PeerDeliveryMode; wake?: boolean; waitForReply?: boolean; replyVia?: PeerReplyVia }) => {
+        }, async (args: { sessionIdPrefix: string; message: string; deliveryMode?: PeerDeliveryMode; wake?: boolean; waitForReply?: boolean; replyVia?: PeerReplyVia }, extra?: { signal?: AbortSignal }) => {
             logger.debug('[hapiMCP] ping_peer:', args.sessionIdPrefix);
             try {
                 const result = await pingPeer({
+                    signal: extra?.signal,
                     sessionIdPrefix: args.sessionIdPrefix,
                     message: args.message,
                     deliveryMode: args.deliveryMode,
                     wake: args.wake === true,
                 });
+                extra?.signal?.throwIfAborted();
                 const replyNote = await settleReply(args, result);
                 return {
                     content: [
@@ -798,12 +800,13 @@ function createHapiMcpServer(
             permissionMode?: string
             waitForReply?: boolean
             replyVia?: PeerReplyVia
-        }) => {
+        }, extra?: { signal?: AbortSignal }) => {
             logger.debug('[hapiMCP] spawn_peer:', args.directory, args.machine ? `machine=${args.machine}` : '');
             try {
                 const metadata = client.getMetadata()
                 const summaryMeta = toSessionSummaryMetadata(metadata)
                 const result = await spawnPeer({
+                    signal: extra?.signal,
                     directory: args.directory,
                     cwd: resolveMcpSpawnPeerCwd({
                         workingDirectory,
@@ -825,6 +828,7 @@ function createHapiMcpServer(
                     },
                     requireParent: true,
                 });
+                extra?.signal?.throwIfAborted();
                 return {
                     content: [
                         {

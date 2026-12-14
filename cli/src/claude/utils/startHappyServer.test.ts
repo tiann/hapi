@@ -277,7 +277,9 @@ describe('startHappyServer skill_lookup', () => {
                 arguments: { sessionIdPrefix: 'peer-id', message: 'hello', ...(deliveryMode ? { deliveryMode } : {}) }
             }) as ToolResult
             expect(result.isError).toBe(false)
-            expect(ping).toHaveBeenCalledWith({ sessionIdPrefix: 'peer-id', message: 'hello', deliveryMode, wake: false })
+            expect(ping).toHaveBeenCalledWith({
+                sessionIdPrefix: 'peer-id', message: 'hello', deliveryMode, wake: false, signal: expect.any(AbortSignal)
+            })
             expect(result.content?.[0]?.text).toBe(delivery === 'accepted'
                 ? 'Accepted for peer-id (Peer) localId=ping-peer-test — delivery shows in the recipient chat when its runtime consumes it'
                 : `${delivery} to peer-id (Peer) localId=ping-peer-test`)
@@ -326,6 +328,7 @@ describe('startHappyServer skill_lookup', () => {
             }) as ToolResult
             expect(result.isError).toBe(false)
             expect(ping).toHaveBeenCalledWith({
+                signal: expect.any(AbortSignal),
                 sessionIdPrefix: 'peer-id', message: 'take over the build', deliveryMode: undefined, wake: true
             })
             expect(result.content?.[0]?.text).toContain('(resumed)')
@@ -419,6 +422,7 @@ describe('startHappyServer skill_lookup', () => {
             }) as ToolResult
             expect(result.isError).toBe(false)
             expect(spawn).toHaveBeenCalledWith(expect.objectContaining({
+                signal: expect.any(AbortSignal),
                 directory: '/srv/project',
                 cwd: workingDirectory,
                 message: 'Run the tests',

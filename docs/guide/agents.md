@@ -479,13 +479,13 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
   tools (`inspect_peer`, `ping_peer`, `spawn_peer`, `link_pr`, `display_*`) are
   gated at the bridge itself. Because MCP tool calls do not carry per-call
   origin metadata, auto-approval is scoped to an active foreground ACP
-  `session/prompt` (or steer) window: calls auto-approve only while a foreground
-  user ACP request is in flight and both the turn and live session are in
-  `always-proceed` (or match a foreground **Allow for Session** grant in the
-  same live mode). Calls outside an active foreground ACP request (standalone
-  background wakeups, pre-dispatch setup, post-answer drain) and calls in
-  `request-review`, `acceptEdits`, `plan`, or after a live mode change always
-  prompt. If `agy` folds a `SYSTEM_MESSAGE` wakeup into an already-open
+  `session/prompt` (or steer) window. Within that window, the turn and live
+  session modes must match for automatic approval. In `always-proceed`,
+  sensitive calls then proceed automatically. In `request-review`, `acceptEdits`,
+  or `plan`, they prompt unless you chose **Allow for Session** for the same
+  tool in that mode. Outside the window (standalone background wakeups,
+  pre-dispatch setup, post-answer drain), sensitive calls always prompt.
+  If `agy` folds a `SYSTEM_MESSAGE` wakeup into an already-open
   foreground `session/prompt` before it returns, calls in that shared window
   follow the foreground request's policy (matching `agy`'s native ACP tool
   permissions). Bridge and ACP approvals stay independent, so future `agy`

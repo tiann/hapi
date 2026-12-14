@@ -75,6 +75,7 @@ export class SpawnPeerError extends Error {
 }
 
 export type SpawnPeerOptions = {
+    signal?: AbortSignal
     directory: string
     message: string
     name?: string
@@ -633,6 +634,7 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
     }
 
     onProgress?.(`spawning agent=${resolved.agent} permission=${resolved.permissionMode} type=${sessionType} dir=${directory}`)
+    options.signal?.throwIfAborted()
     const spawnResponse = await http.post(
         `${apiUrl}/api/machines/${encodeURIComponent(machineId)}/spawn`,
         spawnBody,
@@ -659,6 +661,7 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
 
     let renamed = false
     if (requestedName) {
+        options.signal?.throwIfAborted()
         try {
             const renameResponse = await http.patch(
                 `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}`,
@@ -681,10 +684,12 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
     }
 
     onProgress?.(`delivering remit (${message.length} chars) via ping-peer path...`)
+    options.signal?.throwIfAborted()
     let pingResult: { sessionId: string; name: string; localId: string } | undefined
     let deliveryError: unknown
     try {
         pingResult = await pingPeer({
+            signal: options.signal,
             sessionId,
             message,
             waitActiveSecs,
@@ -709,6 +714,7 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
     // stick as empty_session once later transcript GETs become unavailable.
     let lastVerify: Exclude<RemitVerifyResult, 'found'> | null = null
     while (now() <= deadline) {
+        options.signal?.throwIfAborted()
         const verify = await verifySessionRemit(apiUrl, jwt, sessionId, message, http)
         if (verify === 'found') {
             return {
