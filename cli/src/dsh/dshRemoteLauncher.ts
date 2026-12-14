@@ -105,6 +105,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
 
     private launchPromise: Promise<RemoteLauncherExitReason> | null = null
     private closePromise: Promise<void> | null = null
+    private readonly lifetimeAbort = new AbortController()
     private readonly disconnects = new WeakMap<ReturnType<typeof createDshBackend>, Promise<void>>()
 
     launch(): Promise<RemoteLauncherExitReason> {
@@ -117,6 +118,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         return this.closePromise ??= this.requestExit('exit', async () => {
             this.abortGeneration += 1
             this.terminalAbortCount += 1
+            this.lifetimeAbort.abort()
             this.abortController.abort()
             this.session.queue.reset()
             // Break initialize/prompt waits through their transport owner. Do
@@ -346,7 +348,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                                 // compares the resume cwd by realpath and rejects
                                 // mismatches terminally (invalidParams).
                                 mcpServers: this.acpMcpServers
-                            })
+                            }, { signal: this.lifetimeAbort.signal })
                             resumed = true
                         } catch (error) {
                             // Mirror the startup path: a stale on-disk session must
@@ -359,7 +361,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                         acpSessionId = await backend.newSession({
                             cwd: this.session.path,
                             mcpServers: this.acpMcpServers
-                        })
+                        }, { signal: this.lifetimeAbort.signal })
                     }
                 } catch (error) {
                     // The backend itself died inside the recovery window
@@ -728,7 +730,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                         // session was originally created with (session.path),
                         // so a respawn after a child death resumes cleanly.
                         mcpServers: this.acpMcpServers
-                    })
+                    }, { signal: this.lifetimeAbort.signal })
                     this.messageBuffer.addMessage('DSH session resumed', 'status')
                 } catch (error) {
                     this.assertOpen()
@@ -739,14 +741,14 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                     acpSessionId = await backend.newSession({
                         cwd: this.session.path,
                         mcpServers: this.acpMcpServers
-                    })
+                    }, { signal: this.lifetimeAbort.signal })
                     this.messageBuffer.addMessage('DSH resume failed; started a fresh session', 'status')
                 }
             } else {
                 acpSessionId = await backend.newSession({
                     cwd: this.session.path,
                     mcpServers: this.acpMcpServers
-                })
+                }, { signal: this.lifetimeAbort.signal })
             }
             this.assertOpen()
             this.acpSessionId = acpSessionId

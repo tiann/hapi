@@ -357,10 +357,16 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       } catch (error) { logger.debug('[RUNNER RUN] Failed to persist detached scopes', error); }
     };
     const refreshDetachedScopes = () => {
+      const before = JSON.stringify([...detachedScopes.values()]);
       for (const entry of detachedScopes.values()) {
-        if (entry.scope) refreshDetachedScope(entry.scope);
+        if (entry.scope && refreshDetachedScope(entry.scope) === 'empty'
+            && !pidToTrackedSession.has(entry.pid)) {
+          for (const id of entry.sessionIds) rememberVerifiedExit(id);
+          rememberVerifiedExit(`PID-${entry.pid}`);
+          detachedScopes.delete(entry.pid);
+        }
       }
-      persistDetachedScopes();
+      if (before !== JSON.stringify([...detachedScopes.values()])) persistDetachedScopes();
     };
     // Generation-local: PIDs whose TrackedSession was dropped by webhook timeout.
     // Late runner webhooks may kill only these — never recovered shared roots
@@ -1861,7 +1867,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             // A verified DSH scope owns its members independently of Codex records.
             // Preserve sibling evidence when available; unknown ownership stays closed.
             if (runtimes === null && ownership !== 'owned') return 'still_alive';
-            if (runtimes && wrapperHasActiveSiblingRoots(runtimes, sessionId, entry.pid)) continue;
+            if (runtimes && wrapperHasActiveSiblingRoots(runtimes.filter(runtime =>
+              runtime.hub === configuration.apiUrl && runtime.authHash === runtimeAuthHash()
+              && runtimeMayBeAlive(runtime)), sessionId, entry.pid)) continue;
           }
           if (!await stopDetachedScope(entry.scope)) return 'still_alive';
           for (const id of entry.sessionIds) rememberVerifiedExit(id);
@@ -1898,6 +1906,13 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       const session = pidToTrackedSession.get(pid);
       const requestedSessionId = session?.requestedHappySessionId ?? pidToRequestedSessionId.get(pid);
       const confirmedSessionId = session?.happySessionId ?? pidToConfirmedSessionId.get(pid);
+      const exitFlavor = session?.happySessionMetadataFromLocalWebhook?.flavor
+        ?? persistedResumeProcesses.get(pid)?.flavor;
+      if (exitFlavor && exitFlavor !== 'dsh') {
+        for (const id of Object.keys(session?.sharedSessions ?? {})) nonDshExitSessions.add(id);
+        if (requestedSessionId) nonDshExitSessions.add(requestedSessionId);
+        if (confirmedSessionId) nonDshExitSessions.add(confirmedSessionId);
+      }
       const scopeEntry = detachedScopes.get(pid);
       const scopeEmpty = !scopeEntry || Boolean(scopeEntry.scope && refreshDetachedScope(scopeEntry.scope) === 'empty');
       if (scopeEmpty) {

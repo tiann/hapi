@@ -20,7 +20,7 @@ function readMember(pid: number): Member | null {
         if (!/^\d+$/.test(fields[19] ?? '') || !Number.isSafeInteger(Number(fields[3]))) {
             throw new Error('Invalid process stat');
         }
-        return { pid, sid: Number(fields[3]), marker: fields[19], zombie: fields[0] === 'Z' || fields[0] === 'X' };
+        return { pid, sid: Number(fields[3]), marker: fields[19], zombie: (fields[0] === 'Z' || fields[0] === 'X') && Number(fields[17]) <= 1 };
     } catch (error) {
         if (['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '')) return null;
         throw error;

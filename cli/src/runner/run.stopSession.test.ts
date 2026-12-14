@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
     captureScope: vi.fn(),
     refreshScope: vi.fn(),
     stopScope: vi.fn(),
+    runtimeAlive: vi.fn(() => true),
     alive: vi.fn<(pid: number) => boolean>(() => true),
 }))
 
@@ -45,7 +46,7 @@ vi.mock('@/codex/shared/registry', () => ({
     readRuntimes: mocks.readRuntimes,
     findRuntime: mocks.findRuntime,
     runtimeAuthHash: () => 'test-auth',
-    runtimeMayBeAlive: () => true,
+    runtimeMayBeAlive: mocks.runtimeAlive,
 }))
 vi.mock('@/runner/orphanReap', () => ({
     reapRunnerSpawnedOrphans: mocks.reapOrphans,
@@ -118,6 +119,7 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         mocks.captureScope.mockReturnValue({ pid: 4243, bootId: randomUUID(), members: { '4243': 'start' } })
         mocks.refreshScope.mockReturnValue('owned')
         mocks.stopScope.mockResolvedValue(false)
+        mocks.runtimeAlive.mockReset().mockReturnValue(true)
         mocks.alive.mockReset().mockReturnValue(true)
     })
 
@@ -233,7 +235,47 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
             expect(mocks.stopScope).not.toHaveBeenCalled()
         }
         mocks.readRuntimes.mockRejectedValue(new Error('malformed unrelated record'))
-        await expect(stopSession(`registry-dsh-${state}`)).resolves.toBe('stopped')
+        await expect(stopSession(`registry-dsh-${state}`)).resolves.toBe(state === 'empty' ? 'already_gone' : 'stopped')
+    })
+
+    it.skipIf(process.platform !== 'linux')('ignores stale Codex siblings when reaping a retained DSH scope', async () => {
+        record.sessions = {}
+        const child = Object.assign(new EventEmitter(), {
+            pid: 4261, stdout: new EventEmitter(), stderr: new EventEmitter(), unref() {},
+        })
+        mocks.spawn.mockImplementationOnce(() => {
+            setTimeout(() => reportSession('stale-registry-dsh', { hostPid: child.pid, startedBy: 'runner', flavor: 'dsh' } as Parameters<typeof reportSession>[1]), 0)
+            return child
+        })
+        await spawnSession({ directory: home, agent: 'dsh', reservedSessionId: 'stale-registry-dsh' })
+        child.emit('exit', 0, null)
+        record.pid = child.pid
+        record.sessions = { sibling: { threadId: 'other', namespace: 'test', active: true } }
+        mocks.runtimeAlive.mockReturnValue(false)
+        mocks.alive.mockReturnValue(false)
+        mocks.stopScope.mockResolvedValue(true)
+        await expect(stopSession('stale-registry-dsh')).resolves.toBe('stopped')
+        expect(mocks.stopScope).toHaveBeenCalled()
+    })
+
+    it.skipIf(process.platform !== 'linux')('retires naturally empty detached scopes without rescanning later stops', async () => {
+        record.sessions = {}
+        const child = Object.assign(new EventEmitter(), {
+            pid: 4262, stdout: new EventEmitter(), stderr: new EventEmitter(), unref() {},
+        })
+        mocks.spawn.mockImplementationOnce(() => {
+            setTimeout(() => reportSession('natural-dsh', { hostPid: child.pid, startedBy: 'runner', flavor: 'dsh' } as Parameters<typeof reportSession>[1]), 0)
+            return child
+        })
+        await spawnSession({ directory: home, agent: 'dsh', reservedSessionId: 'natural-dsh' })
+        child.emit('exit', 0, null)
+        mocks.refreshScope.mockReturnValue('empty')
+        await expect(stopSession('natural-dsh')).resolves.toBe('already_gone')
+        mocks.refreshScope.mockClear()
+        await expect(stopSession('natural-dsh')).resolves.toBe('already_gone')
+        expect(mocks.refreshScope).not.toHaveBeenCalled()
+        mocks.alive.mockReturnValue(false)
+        await expect(stopSession('PID-4262', { processStartMarker: 'generation' })).resolves.toBe('already_gone')
     })
 
     it('does not capture a native scope for an externally started terminal session', () => {
@@ -248,6 +290,16 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         record.sessions = {}
         await expect(stopSession('target')).resolves.toBe('already_gone')
         await expect(stopSession('exited')).resolves.toBe('still_alive')
+        const other = Object.assign(new EventEmitter(), {
+            pid: 4263, stdout: new EventEmitter(), stderr: new EventEmitter(), unref() {},
+        })
+        mocks.spawn.mockImplementationOnce(() => {
+            setTimeout(() => reportSession('exited-cursor', { hostPid: other.pid, startedBy: 'runner', flavor: 'cursor' } as Parameters<typeof reportSession>[1]), 0)
+            return other
+        })
+        await spawnSession({ directory: home, agent: 'cursor', reservedSessionId: 'exited-cursor' })
+        other.emit('exit', 0, null)
+        await expect(stopSession('exited-cursor')).resolves.toBe('already_gone')
         const child = Object.assign(new EventEmitter(), {
             pid: 4247, stdout: new EventEmitter(), stderr: new EventEmitter(), unref() {},
         })

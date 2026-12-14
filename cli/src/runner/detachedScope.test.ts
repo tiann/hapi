@@ -86,6 +86,15 @@ describe.skipIf(process.platform !== 'linux')('runner detached session scope', (
         expect(refreshDetachedScope(scope)).toBe('owned');
     });
 
+    it.each(['Z', 'X'])('keeps a %s leader with surviving threads live', state => {
+        const { scope, stat } = mockScan();
+        vi.spyOn(fs, 'readdirSync').mockReturnValue(['700'] as never);
+        const fields = stat(700, '1').replace(' S ', ` ${state} `).split(' ');
+        fields[19] = '2';
+        vi.spyOn(fs, 'readFileSync').mockReturnValue(fields.join(' '));
+        expect(refreshDetachedScope(scope)).toBe('owned');
+    });
+
     it('confirms a stable zombie-only scope after two matching samples', () => {
         const { scope, stat } = mockScan();
         const scan = vi.spyOn(fs, 'readdirSync').mockReturnValue(['700'] as never);

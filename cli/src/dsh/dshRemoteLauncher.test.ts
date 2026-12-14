@@ -316,6 +316,35 @@ describe('DshRemoteLauncher', () => {
         expect(harness.backend!.newSession).not.toHaveBeenCalled()
     })
 
+    it.each(['newSession', 'resumeSession'] as const)('aborts %s retry backoff at terminal close', async method => {
+        const session = createSession()
+        if (method === 'resumeSession') { session.sessionId = 'resume-me'; harness.supportsResume = true }
+        let enter!: () => void
+        const entered = new Promise<void>(resolve => { enter = resolve })
+        let signal: AbortSignal | undefined
+        const { createDshBackend } = await import('./utils/dshBackend')
+        const original = vi.mocked(createDshBackend).getMockImplementation()!
+        vi.mocked(createDshBackend).mockImplementationOnce((...args) => {
+            const backend = original(...args)
+            vi.mocked(backend[method]).mockImplementationOnce(async (_config, options) => {
+                signal = options?.signal
+                enter()
+                await new Promise<void>((_resolve, reject) => {
+                    if (!signal) { reject(new Error('missing lifetime signal')); return }
+                    signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+                })
+                return 'unreachable'
+            })
+            return backend
+        })
+        const launcher = new DshRemoteLauncher(session as never)
+        const launched = launcher.launch()
+        await entered
+        await launcher.close()
+        await launched
+        expect(signal?.aborted).toBe(true)
+    })
+
     it('waits for idle backend disconnect and closes the launcher permanently', async () => {
         const session = createSession()
         const launcher = new DshRemoteLauncher(session as never)
@@ -617,7 +646,7 @@ describe('DshRemoteLauncher', () => {
         expect(harness.backend?.newSession).toHaveBeenCalledWith({
             cwd: '/tmp/dsh-test',
             mcpServers: []
-        })
+        }, { signal: expect.any(AbortSignal) })
         expect(harness.prompts).toEqual([[{ type: 'text', text: 'first' }]])
         expect(session.sendAgentMessage).toHaveBeenCalledWith({
             type: 'message',
@@ -1800,7 +1829,7 @@ describe('DshRemoteLauncher', () => {
             sessionId: 'dsh-stored-1',
             cwd: '/tmp/dsh-test',
             mcpServers: []
-        })
+        }, { signal: expect.any(AbortSignal) })
         // The SAME batch ran against the dead transport and again on the
         // replacement — and the retry's answer reached the hub.
         expect(harness.prompts).toEqual([
@@ -1886,7 +1915,7 @@ describe('DshRemoteLauncher', () => {
             sessionId: 'dsh-stored-1',
             cwd: '/tmp/dsh-test',
             mcpServers: []
-        })
+        }, { signal: expect.any(AbortSignal) })
     })
 
     it('does not respawn when the prompt fails with a regular agent error', async () => {
