@@ -255,7 +255,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
             if (sharedMoved && currentShared !== currentIdentity) {
                 if (revalidatedExchangeRef.current !== exchangeSnapshot) {
                     revalidatedExchangeRef.current = exchangeSnapshot
-                    void retryAuth().finally(() => {
+                    void retryAuth({ internal: true }).finally(() => {
                         setRevalidationTick((tick) => tick + 1)
                     })
                     return

@@ -368,7 +368,8 @@ describe('useAuth — Cloudflare revocation, transient errors, and retry', () =>
                 }))
 
             const authSource = { type: 'cloudflareAccess' as const }
-            const { result } = renderHook(() => useAuth(authSource, 'http://hub.test'))
+            const onRetire = vi.fn()
+            const { result } = renderHook(() => useAuth(authSource, 'http://hub.test', { onRetire }))
 
             await act(async () => {
                 await vi.advanceTimersByTimeAsync(0)
@@ -382,6 +383,8 @@ describe('useAuth — Cloudflare revocation, transient errors, and retry', () =>
 
             expect(result.current.token).toBeNull()
             expect(result.current.error).toBe('Session expired. Please login again.')
+            expect(onRetire).toHaveBeenCalledOnce()
+            expect(onRetire.mock.calls[0][0]).toMatchObject({ reason: 'rejected', denied: false })
             spy.mockRestore()
         } finally {
             vi.useRealTimers()
@@ -405,6 +408,25 @@ describe('useAuth — Cloudflare revocation, transient errors, and retry', () =>
         expect(old.options?.getToken?.()).toBeNull()
         expect(await old.options?.onUnauthorized?.()).toBeNull()
         expect(h.getAuthCount()).toBe(3)
+    })
+
+    it('does not let internal revalidation revive a rejected session', async () => {
+        const token = fakeJwt({ uid: 1, ns: 'work', authMethod: 'cloudflareAccess' })
+        h.setAuthenticateImpl(async (count) => {
+            if (count === 2) throw new h.MockApiError('Access denied', 403, 'Access denied')
+            return { token, user: { id: 'u1' } }
+        })
+        const source = { type: 'cloudflareAccess' as const }
+        const { result } = renderHook(() => useAuth(source, 'http://hub.test'))
+        await waitFor(() => expect(result.current.api).not.toBeNull())
+        const old = result.current.api as unknown as ApiWithOptions
+        await act(async () => { await old.options?.onUnauthorized?.() })
+        expect(result.current.token).toBeNull()
+        await act(async () => { expect(await result.current.retry({ internal: true })).toBeNull() })
+        expect(result.current.token).toBeNull()
+        expect(h.getAuthCount()).toBe(2)
+        await act(async () => { await result.current.retry() })
+        expect(result.current.token).toBe(token)
     })
 
     it('supports retry() after an initial Cloudflare failure and recovers when exchange succeeds', async () => {

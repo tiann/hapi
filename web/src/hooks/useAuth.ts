@@ -106,7 +106,7 @@ export function useAuth(
     retryConnection: () => void
     retireSession: (event: SessionRetirement) => void
     bind: (accessToken: string) => Promise<void>
-    retry: () => Promise<string | null>
+    retry: (options?: { internal?: boolean }) => Promise<string | null>
     handleSseClosed: () => void
 } {
     const [session, setSession] = useState<{
@@ -160,7 +160,8 @@ export function useAuth(
     }, [])
 
     // Retire the entire epoch, including captured API clients and in-flight
-    // exchanges. Only an explicit sign-in can start a new epoch after rejection.
+    // exchanges. After a rejection, only an explicit user action (retry, sign-in,
+    // or a source change) can start a new epoch; internal revalidation cannot.
     const retireSession = useCallback((event: SessionRetirement) => {
         if (retirementRef.current) return
         retirementRef.current = event.reason === 'switch' || event.reason === 'sibling' ? 'reload' : 'reauth'
@@ -440,8 +441,13 @@ export function useAuth(
         }
     }, [baseUrl, applyAuthenticatedSession, needsBinding])
 
-    const retry = useCallback(async (): Promise<string | null> => {
+    // Only an explicit user action may leave a rejected ('reauth') retirement.
+    // Internal revalidation passes `internal` and never revives a retired tab.
+    const retry = useCallback(async (options?: { internal?: boolean }): Promise<string | null> => {
         if (retirementRef.current === 'reload' || !authSourceRef.current) {
+            return null
+        }
+        if (options?.internal && retirementRef.current) {
             return null
         }
         retirementRef.current = null
@@ -555,11 +561,18 @@ export function useAuth(
                 // Transient failures are retried by the single scheduling effect
                 // above; this callback only retires an assertion that already expired.
                 if (Date.now() >= expMs && tokenRef.current === token) {
-                    tokenRef.current = null
-                    setSession(null)
-                    setError(authSource.type === 'telegram'
-                        ? 'Session expired. Reopen the Mini App from Telegram.'
-                        : 'Session expired. Please login again.')
+                    retireSession({
+                        reason: 'rejected',
+                        denied: false,
+                        snapshot: {
+                            baseUrl,
+                            identity: readLastIdentityKey(baseUrl),
+                            revision: readLastIdentityRevision(baseUrl),
+                        },
+                        error: authSource.type === 'telegram'
+                            ? 'Session expired. Reopen the Mini App from Telegram.'
+                            : 'Session expired. Please login again.',
+                    })
                 }
             })
         }, delayMs)
@@ -567,7 +580,7 @@ export function useAuth(
         return () => {
             clearTimeout(timeout)
         }
-    }, [authSource, refreshAuth, token, transientRetryTick])
+    }, [authSource, baseUrl, refreshAuth, retireSession, token, transientRetryTick])
 
     useEffect(() => {
         if (!authSource) {
