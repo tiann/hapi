@@ -90,6 +90,31 @@ describe('buildSessionStatusData', () => {
         ])
     })
 
+    it('finds the launch card when the result names an earlier launch first', () => {
+        const blocks: ChatBlock[] = [toolBlock({
+            name: 'Bash',
+            tool: {
+                id: 'bash-1',
+                state: 'completed',
+                input: { command: 'make watch', cwd: '/repo' },
+                result: [
+                    'Command running in background with ID: old-1',
+                    'Command did not complete within its 2m timeout and was moved to the background (ID: bg-9)'
+                ].join('\n'),
+                startedAt: 50
+            }
+        })]
+
+        expect(buildSessionStatusData({
+            goal: null,
+            tasks: [],
+            blocks,
+            backgroundTasks: [{ id: 'bg-9', type: 'local_bash', description: 'Watch' }]
+        })?.terminals).toEqual([
+            { id: 'bg-9', command: 'make watch', cwd: '/repo', startedAt: 50 }
+        ])
+    })
+
     it('lists Claude background tasks with the command that started them', () => {
         const blocks: ChatBlock[] = [toolBlock({
             name: 'Agent',

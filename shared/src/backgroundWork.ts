@@ -74,3 +74,10 @@ export function findClaudeBackgroundLaunchId(value: unknown): string | null {
 export function findClaudeMovedToBackgroundId(value: unknown): string | null {
     return findWithMatcher(value, (text) => CLAUDE_MOVED_PATTERN.exec(text)?.[1] ?? null)
 }
+
+/** Whether any launch notice in a tool result names this native id. */
+export function hasClaudeBackgroundLaunchId(value: unknown, id: string): boolean {
+    return findWithMatcher(value, (text) => CLAUDE_LAUNCH_PATTERNS.some((pattern) =>
+        Array.from(text.matchAll(new RegExp(pattern.source, 'g'))).some((match) => match[1] === id)
+    ) ? id : null) !== null
+}

@@ -1,5 +1,5 @@
 import { isObject } from '@hapi/protocol'
-import { findClaudeBackgroundLaunchId } from '@hapi/protocol/backgroundWork'
+import { hasClaudeBackgroundLaunchId } from '@hapi/protocol/backgroundWork'
 import type { BackgroundTask, ThreadGoal, TodoItem } from '@/types/api'
 import type { ChatBlock, ToolCallBlock } from '@/chat/types'
 import { isSubagentToolName } from '@/chat/subagentTool'
@@ -57,7 +57,7 @@ function buildBackgroundTerminals(
         const canFallback = !task.callId && task.type === 'local_bash' && Boolean(task.id)
         const block = linked ?? (canFallback
             ? tools.find((tool) => tool.tool.name === 'Bash'
-                && findClaudeBackgroundLaunchId(tool.tool.result) === task.id)
+                && hasClaudeBackgroundLaunchId(tool.tool.result, task.id))
             : undefined)
         return {
             id: task.id,
