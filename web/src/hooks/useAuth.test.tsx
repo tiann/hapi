@@ -783,6 +783,24 @@ describe('useAuth — weak-network and JWT expiry resilience', () => {
         expect(h.getAuthCount()).toBe(countAfterRedirect)
     })
 
+    it('retires an established session through the shared path when the proxy redirects an expired-token refresh', async () => {
+        const token = fakeJwt({ uid: 1, ns: 'work', authMethod: 'cloudflareAccess', exp: Math.floor(Date.now() / 1000) - 10 })
+        h.setAuthenticateImpl(async (count) => {
+            if (count === 2) throw new AuthProxyRedirectError('http://hub.test')
+            return { token, user: { id: 'u1' } }
+        })
+        const source = { type: 'cloudflareAccess' as const }
+        const onRetire = vi.fn()
+        const { result } = renderHook(() => useAuth(source, 'http://hub.test', { onRetire }))
+        await waitFor(() => expect(result.current.api).not.toBeNull())
+        const api = result.current.api as unknown as ApiWithOptions
+        await act(async () => { await api.options?.onUnauthorized?.() })
+        expect(result.current.token).toBeNull()
+        expect(result.current.error).toBe(AUTH_PROXY_REDIRECT_MESSAGE)
+        expect(onRetire).toHaveBeenCalledOnce()
+        expect(onRetire.mock.calls[0][0]).toMatchObject({ reason: 'rejected', denied: false })
+    })
+
     it('refreshes via handleSseClosed immediately when JWT is expiring and respects 15s cooldown otherwise', async () => {
         vi.useFakeTimers()
         const baseTimeMs = new Date('2026-01-01T00:00:00Z').getTime()

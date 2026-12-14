@@ -355,11 +355,19 @@ export function useAuth(
                     nextTransientRetryAtRef.current = 0
                     setTransientRetryTick(0)
                     const isExpired = expMs !== null ? Date.now() >= expMs : false
-                    if (!hadToken || isExpired || options?.hardFail) {
+                    const message = error instanceof Error ? error.message : 'Auth failed'
+                    if (hadToken && (isExpired || options?.hardFail)) {
+                        retireSession({
+                            reason: 'rejected',
+                            denied: false,
+                            snapshot: { baseUrl, identity: startIdentity, revision: startRevision },
+                            error: message,
+                        })
+                    } else if (!hadToken) {
                         tokenRef.current = null
                         setSession(null)
                         setNeedsBinding(false)
-                        setError(error instanceof Error ? error.message : 'Auth failed')
+                        setError(message)
                     }
                     return null
                 }
