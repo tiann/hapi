@@ -399,4 +399,60 @@ describe('App — identity change reloads instead of rewriting outgoing state', 
         expect(remainingShells[0]).toHaveAttribute('data-token', bobToken)
         expect(readLastIdentityKey(HUB)).toBe(bobMarker)
     })
+
+    it('hides a sibling Alice view as soon as another tab verifies a switch to Bob even when reload is canceled', async () => {
+        const aliceToken = fakeJwt('alice')
+        const bobToken = fakeJwt('bob')
+        const activeJwt = { current: aliceToken }
+        const state = { rejectNextSessions: false }
+        stubFetch(activeJwt, state)
+
+        const renderTab = () => render(
+            <I18nProvider>
+                <QueryClientProvider client={new QueryClient()}>
+                    <App />
+                </QueryClientProvider>
+            </I18nProvider>,
+        )
+
+        // Two open tabs both signed in as Alice.
+        renderTab()
+        renderTab()
+        await waitFor(() => expect(screen.getAllByTestId('shell')).toHaveLength(2))
+        // Ensure passive sibling-switch effects on both tabs have attached.
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+
+        // Tab 1 verifies a switch to Bob while reload is canceled (marker is null).
+        activeJwt.current = bobToken
+        state.rejectNextSessions = true
+        await act(async () => { screen.getAllByRole('button', { name: 'Fetch Sessions' })[0].click() })
+        await waitFor(() => expect(reloadMocks.reload).toHaveBeenCalledTimes(1))
+        expect(readLastIdentityKey(HUB)).toBeNull()
+
+        // Deliver the cross-tab storage event for the verified switch signal.
+        await act(async () => {
+            window.dispatchEvent(new StorageEvent('storage', {
+                key: `hapi:identity-switch:${HUB}`,
+                newValue: localStorage.getItem(`hapi:identity-switch:${HUB}`),
+                storageArea: localStorage,
+            }))
+        })
+
+        // Tab 2 must immediately hide Alice's view and request its own reload
+        // even though Tab 1's reload was canceled and never wrote Bob's marker.
+        await waitFor(() => expect(reloadMocks.reload).toHaveBeenCalledTimes(2))
+        expect(screen.queryAllByTestId('shell')).toHaveLength(0)
+        expect(readLastIdentityKey(HUB)).toBeNull()
+
+        // Subsequent storage/focus events must not loop.
+        await act(async () => {
+            window.dispatchEvent(new StorageEvent('storage', {
+                key: `hapi:identity-switch:${HUB}`,
+                newValue: localStorage.getItem(`hapi:identity-switch:${HUB}`),
+                storageArea: localStorage,
+            }))
+            window.dispatchEvent(new Event('focus'))
+        })
+        expect(reloadMocks.reload).toHaveBeenCalledTimes(2)
+    })
 })

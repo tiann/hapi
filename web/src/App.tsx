@@ -27,11 +27,14 @@ import { decodeJwtIdentityKey } from '@/lib/authIdentity'
 import {
     clearTransientIdentityStores,
     identityChangeNeedsReload,
+    identitySwitchStorageKey,
     lastIdentityStorageKey,
+    readIdentitySwitchSignal,
     readLastIdentityKey,
     readLastIdentityRevision,
     reconcileIdentityOnBoot,
     reloadForIdentityChange,
+    writeIdentitySwitchSignal,
     writeLastIdentityKey,
     writeTabIdentityKey,
 } from '@/lib/identity-switch'
@@ -177,8 +180,15 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         resetPushEnrollment()
         if (outgoingIdentity !== null) {
             const shared = readLastIdentityKey(baseUrl)
-            if (shared === outgoingIdentity || shared === undefined) {
+            if (
+                shared === outgoingIdentity
+                || shared === undefined
+                || (shared === null && !readIdentitySwitchSignal(baseUrl))
+            ) {
                 writeLastIdentityKey(baseUrl, null)
+                if (typeof nextIdentity === 'string' && nextIdentity !== outgoingIdentity) {
+                    writeIdentitySwitchSignal(baseUrl, outgoingIdentity, nextIdentity)
+                }
                 clearAudienceForBoot()
             }
         }
@@ -411,11 +421,27 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         const currentIdentity = decodeJwtIdentityKey(token)
         if (currentIdentity === null) return
         const storageKey = lastIdentityStorageKey(baseUrl)
+        const switchStorageKey = identitySwitchStorageKey(baseUrl)
         const checkSiblingSwitch = () => {
             if (identityChangeDetectedRef.current) return
             const sharedIdentity = readLastIdentityKey(baseUrl)
-            if (typeof sharedIdentity !== 'string' || sharedIdentity === currentIdentity) return
-            if (handleIdentityChange(sharedIdentity)) {
+            let nextIdentity: string | null = null
+            if (typeof sharedIdentity === 'string' && sharedIdentity !== currentIdentity) {
+                nextIdentity = sharedIdentity
+            } else if (sharedIdentity === null) {
+                const signal = readIdentitySwitchSignal(baseUrl)
+                const currentRev = readLastIdentityRevision(baseUrl)
+                if (
+                    signal
+                    && signal.outgoing === currentIdentity
+                    && signal.incoming !== currentIdentity
+                    && (currentRev === undefined || signal.revision === currentRev)
+                ) {
+                    nextIdentity = signal.incoming
+                }
+            }
+            if (!nextIdentity) return
+            if (handleIdentityChange(nextIdentity)) {
                 retireSession(null)
             }
         }
@@ -423,7 +449,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         if (identityChangeDetectedRef.current) return
         const onStorage = (event: StorageEvent) => {
             if (event.storageArea && event.storageArea !== localStorage) return
-            if (event.key !== null && event.key !== storageKey) return
+            if (event.key !== null && event.key !== storageKey && event.key !== switchStorageKey) return
             checkSiblingSwitch()
         }
         const onVisibilityChange = () => {

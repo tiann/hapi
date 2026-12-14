@@ -6,6 +6,7 @@ import { clearAuthenticatedApiCaches } from '@/lib/swCachePolicy'
 
 const MARKER_PREFIX = 'hapi:last-identity:'
 const REVISION_PREFIX = 'hapi:last-identity-rev:'
+const SWITCH_PREFIX = 'hapi:identity-switch:'
 
 function markerKey(baseUrl: string): string {
     return `${MARKER_PREFIX}${baseUrl}`
@@ -17,6 +18,20 @@ export function lastIdentityStorageKey(baseUrl: string): string {
 
 function revisionKey(baseUrl: string): string {
     return `${REVISION_PREFIX}${baseUrl}`
+}
+
+function switchKey(baseUrl: string): string {
+    return `${SWITCH_PREFIX}${baseUrl}`
+}
+
+export function identitySwitchStorageKey(baseUrl: string): string {
+    return switchKey(baseUrl)
+}
+
+export type IdentitySwitchSignal = {
+    outgoing: string
+    incoming: string
+    revision: number
 }
 
 function readShared(key: string): string | null {
@@ -58,8 +73,42 @@ function writeShared(baseUrl: string, identityKey: string | null): void {
         localStorage.setItem(markerKey(baseUrl), JSON.stringify(identityKey))
         const nextRevision = Math.max((readLastIdentityRevision(baseUrl) ?? 0) + 1, Date.now())
         localStorage.setItem(revisionKey(baseUrl), String(nextRevision))
+        localStorage.removeItem(switchKey(baseUrl))
     } catch {
         // Storage errors are non-fatal: the current document still reloads.
+    }
+}
+
+export function writeIdentitySwitchSignal(baseUrl: string, outgoing: string, incoming: string): void {
+    try {
+        const revision = readLastIdentityRevision(baseUrl)
+        if (revision === undefined) return
+        const payload: IdentitySwitchSignal = { outgoing, incoming, revision }
+        localStorage.setItem(switchKey(baseUrl), JSON.stringify(payload))
+    } catch {
+        // Storage errors are non-fatal: the current document still reloads.
+    }
+}
+
+export function readIdentitySwitchSignal(baseUrl: string): IdentitySwitchSignal | null {
+    const raw = readShared(switchKey(baseUrl))
+    if (raw === null) return null
+    try {
+        const parsed = JSON.parse(raw) as Partial<IdentitySwitchSignal> | null
+        if (
+            !parsed
+            || typeof parsed !== 'object'
+            || typeof parsed.outgoing !== 'string'
+            || typeof parsed.incoming !== 'string'
+            || typeof parsed.revision !== 'number'
+            || !Number.isSafeInteger(parsed.revision)
+            || parsed.revision <= 0
+        ) {
+            return null
+        }
+        return { outgoing: parsed.outgoing, incoming: parsed.incoming, revision: parsed.revision }
+    } catch {
+        return null
     }
 }
 
