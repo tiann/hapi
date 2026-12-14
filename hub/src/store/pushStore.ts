@@ -5,13 +5,27 @@ import { addPushSubscription, getPushSubscriptionsByNamespace, removePushSubscri
 
 export class PushStore {
     private readonly db: Database
+    private lastEnrollmentAt: number
 
     constructor(db: Database) {
         this.db = db
+        const row = db.query('SELECT MAX(created_at) AS latest FROM push_subscriptions').get() as { latest: number | null }
+        this.lastEnrollmentAt = row.latest ?? 0
     }
 
-    addPushSubscription(namespace: string, subscription: { endpoint: string; p256dh: string; auth: string } & PushSubscriptionIdentity): void {
-        addPushSubscription(this.db, namespace, subscription)
+    // Reserve before awaiting the body. Same-millisecond requests must also
+    // sort in authentication order, even if they commit in reverse.
+    reserveEnrollmentTime(): number {
+        this.lastEnrollmentAt = Math.max(Date.now(), this.lastEnrollmentAt + 1)
+        return this.lastEnrollmentAt
+    }
+
+    addPushSubscription(
+        namespace: string,
+        subscription: { endpoint: string; p256dh: string; auth: string } & PushSubscriptionIdentity,
+        enrolledAt = this.reserveEnrollmentTime(),
+    ): boolean {
+        return addPushSubscription(this.db, namespace, subscription, enrolledAt)
     }
 
     removePushSubscription(namespace: string, endpoint: string): void {

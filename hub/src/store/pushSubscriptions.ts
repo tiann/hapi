@@ -35,12 +35,20 @@ export type PushSubscriptionIdentity = {
 export function addPushSubscription(
     db: Database,
     namespace: string,
-    subscription: { endpoint: string; p256dh: string; auth: string } & PushSubscriptionIdentity
-): void {
-    const now = Date.now()
-    db.transaction(() => {
-        // Concurrent enrollments settle last-writer-wins: a stale in-flight request may retire the newer enrollment until that account re-enrolls.
+    subscription: { endpoint: string; p256dh: string; auth: string } & PushSubscriptionIdentity,
+    enrolledAt: number,
+): boolean {
+    return db.transaction(() => {
         if (subscription.cfAccessEmail) {
+            // Check before either the cross-namespace delete or the upsert.
+            const newer = db.query(`
+                SELECT 1 FROM push_subscriptions
+                WHERE endpoint = ? AND p256dh = ? AND auth = ?
+                  AND cf_access_email IS NOT NULL AND created_at > ?
+                LIMIT 1
+            `).get(subscription.endpoint, subscription.p256dh, subscription.auth, enrolledAt)
+            if (newer) return false
+
             // A browser holds one Access identity at a time and its push
             // subscription follows it: re-enrolling the same browser
             // subscription (same endpoint and keys) under a new namespace
@@ -91,8 +99,9 @@ export function addPushSubscription(
             auth: subscription.auth,
             cf_access_email: subscription.cfAccessEmail ?? null,
             cf_access_sub: subscription.cfAccessSub ?? null,
-            created_at: now
+            created_at: enrolledAt
         })
+        return true
     })()
 }
 

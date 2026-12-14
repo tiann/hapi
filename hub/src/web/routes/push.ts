@@ -23,6 +23,7 @@ export function createPushRoutes(store: Store, vapidPublicKey: string): Hono<Web
     })
 
     app.post('/push/subscribe', async (c) => {
+        const enrolledAt = store.push.reserveEnrollmentTime()
         const json = await c.req.json().catch(() => null)
         const parsed = subscriptionSchema.safeParse(json)
         if (!parsed.success) {
@@ -35,13 +36,14 @@ export function createPushRoutes(store: Store, vapidPublicKey: string): Hono<Web
         // identity so delivery can recheck the allowlist; other auth methods
         // stay unbound and are never allowlist-gated.
         const accessIdentity = c.get('authMethod') === 'cloudflareAccess' ? c.get('accessIdentity') : undefined
-        store.push.addPushSubscription(namespace, {
+        const registered = store.push.addPushSubscription(namespace, {
             endpoint,
             p256dh: keys.p256dh,
             auth: keys.auth,
             cfAccessEmail: accessIdentity?.email ?? null,
             cfAccessSub: accessIdentity?.subject ?? null
-        })
+        }, enrolledAt)
+        if (!registered) return c.json({ error: 'Push registration superseded' }, 409)
 
         return c.json({ ok: true })
     })

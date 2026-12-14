@@ -62,6 +62,42 @@ const SUBSCRIBE_BODY = {
 }
 
 describe('push routes with Access identity binding', () => {
+    test('a delayed authenticated enrollment cannot replace a newer registration for the same browser', async () => {
+        const store = new Store(':memory:')
+        const app = new Hono<WebAppEnv>()
+        let release!: () => void
+        const pendingBody = new Promise<void>((resolve) => { release = resolve })
+        app.use('*', async (c, next) => {
+            const namespace = c.req.header('x-test-namespace')!
+            c.set('namespace', namespace)
+            c.set('authMethod', 'cloudflareAccess')
+            c.set('accessIdentity', { subject: namespace, email: `${namespace}@example.com` })
+            if (namespace === 'old') {
+                const json = c.req.json.bind(c.req)
+                c.req.json = async () => {
+                    await pendingBody
+                    return json()
+                }
+            }
+            await next()
+        })
+        app.route('/api', createPushRoutes(store, 'test-vapid-public-key'))
+        const subscribe = (namespace: string) => app.request('/api/push/subscribe', {
+            method: 'POST', headers: { 'x-test-namespace': namespace }, body: JSON.stringify(SUBSCRIBE_BODY)
+        })
+        try {
+            const delayed = subscribe('old')
+            expect((await subscribe('current')).status).toBe(200)
+            release()
+            expect((await delayed).status).toBe(409)
+            expect(store.push.getPushSubscriptionsByNamespace('current')).toHaveLength(1)
+            expect(store.push.getPushSubscriptionsByNamespace('old')).toHaveLength(0)
+        } finally {
+            release()
+            store.close()
+        }
+    })
+
     test('binds an Access-derived subscription to the verified identity', async () => {
         const store = new Store(':memory:')
         const app = createApp(store, { cloudflareAccessVerifier: await localVerifier() })
