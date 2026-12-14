@@ -7,6 +7,7 @@ import type { SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider, useToast, type Toast } from '@/lib/toast-context'
 import * as attachmentDrafts from '@/lib/composer-attachment-drafts'
+import { queryKeys } from '@/lib/query-keys'
 import { getDraft, saveDraft } from '@/lib/composer-drafts'
 import { notifyReopenRemoval, notifyReopenRedirect } from '@/hooks/useReopenSessionFeedback'
 import * as sessionActions from '@/hooks/mutations/useSessionActions'
@@ -339,4 +340,31 @@ it.each(['removal', 'redirect'])('follows a second merge during draft transfer o
     expect(getSession).toHaveBeenLastCalledWith(source, expect.anything())
     expect(getDraft(final)).toBe('unsent')
     expect((await attachmentDrafts.getDraftAttachments(final)).map(file => file.name)).toEqual(['draft.txt'])
+})
+
+it('ignores an older replacement when the route resolves a newer merge during recovery', async () => {
+    const source = 'late-source'
+    const middle = 'late-middle'
+    const final = 'late-final'
+    saveDraft(source, 'unsent')
+    for (const id of [source, middle, final]) attachmentDrafts.saveDraftAttachments(id, [])
+    let release!: () => void
+    const hold = new Promise<void>(resolve => { release = resolve })
+    const getSession = vi.fn().mockImplementationOnce(async () => {
+        await hold
+        return { session: makeSession({ id: middle }) }
+    }).mockResolvedValue({ session: makeSession({ id: final }) })
+    const client = renderList([makeSession({ id: source, active: false, pinned: true })], {
+        reopenSession: async () => { throw new TypeError('Lost response') }, getSession,
+    })
+    fireEvent.contextMenu(screen.getByRole('button', { name: /Title late-source/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Reopen' }))
+    await waitFor(() => expect(getSession).toHaveBeenCalledTimes(1))
+    notifyReopenRedirect(client, source, final)
+    release()
+    await waitFor(() => expect(toasts).toMatchObject([{ title: 'Session reopened', sessionId: final }]))
+    expect(client.getQueryData(queryKeys.session(final))).toMatchObject({ session: { id: final } })
+    expect(getDraft(middle)).toBe('')
+    expect(getDraft(final)).toBe('unsent')
+    expect(getSession).toHaveBeenCalledTimes(2)
 })

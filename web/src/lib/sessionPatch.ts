@@ -15,6 +15,27 @@ export function isNewerVersionedPatch(patchVersion: number, currentVersion: numb
     return patchVersion > currentVersion
 }
 
+type TurnVersion = Pick<SessionPatch, 'thinkingRevision' | 'hubGeneration'>
+
+export function acceptsTurnUpdate(session: TurnVersion, patch: TurnVersion): boolean {
+    const differentHubGeneration = patch.hubGeneration !== undefined
+        && session.hubGeneration !== undefined
+        && patch.hubGeneration !== session.hubGeneration
+    // Within a CONFIRMED same generation, a reported 0 is just a number —
+    // trusting it unconditionally would let a genuinely stale, delayed
+    // patch from EARLIER in this same process roll back a LATER revision
+    // already applied (#1717 cold-review round 32). Known-same-generation
+    // is strictly more informative than "unknown" and should always defer
+    // to the ordinary `>=` comparison instead of the restart heuristic.
+    const sameHubGeneration = patch.hubGeneration !== undefined
+        && session.hubGeneration !== undefined
+        && patch.hubGeneration === session.hubGeneration
+    return differentHubGeneration
+        || patch.thinkingRevision === undefined
+        || (patch.thinkingRevision === 0 && !sameHubGeneration)
+        || patch.thinkingRevision >= (session.thinkingRevision ?? 0)
+}
+
 /**
  * True when applying `patch` to `session` would change nothing that renders.
  *
@@ -89,24 +110,7 @@ export function applySessionDetailPatch(session: Session, patch: SessionPatch): 
     // round 30). `hubGeneration` closes that gap directly: a patch from a
     // DIFFERENT process than the one this cached session describes makes
     // every cached revision stale, not just a reported 0.
-    const differentHubGeneration = patch.hubGeneration !== undefined
-        && session.hubGeneration !== undefined
-        && patch.hubGeneration !== session.hubGeneration
-    // Within a CONFIRMED same generation, a reported 0 is just a number —
-    // trusting it unconditionally would let a genuinely stale, delayed
-    // patch from EARLIER in this same process roll back a LATER revision
-    // already applied (#1717 cold-review round 32). Known-same-generation
-    // is strictly more informative than "unknown" and should always defer
-    // to the ordinary `>=` comparison instead of the restart heuristic.
-    const sameHubGeneration = patch.hubGeneration !== undefined
-        && session.hubGeneration !== undefined
-        && patch.hubGeneration === session.hubGeneration
-    if (
-        differentHubGeneration
-        || patch.thinkingRevision === undefined
-        || (patch.thinkingRevision === 0 && !sameHubGeneration)
-        || patch.thinkingRevision >= (session.thinkingRevision ?? 0)
-    ) {
+    if (acceptsTurnUpdate(session, patch)) {
         if (patch.thinking !== undefined) assign('thinking', patch.thinking)
         if (patch.thinkingConfirmed !== undefined) assign('thinkingConfirmed', patch.thinkingConfirmed)
         if (patch.thinkingAt !== undefined) assign('thinkingAt', patch.thinkingAt)

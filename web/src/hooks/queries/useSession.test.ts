@@ -178,3 +178,16 @@ it('keeps the latest title patch for an uncached reopen target', async () => {
     }, { trackReplacement: true })
     expect(result.session).toMatchObject({ metadataVersion: 3, metadata })
 })
+
+it('rejects a stale replacement heartbeat with the same presence clock as the idle snapshot', async () => {
+    const client = new QueryClient()
+    const result = await readSessionDetail(client, 'source', async () => {
+        observeSessionDetail(client, 'target', {
+            active: true, activeAt: 20, thinking: true, thinkingAt: 19, activeTurnStartedAt: 18,
+            thinkingRevision: 3, hubGeneration: 'hub',
+        })
+        return { session: { id: 'target', active: true, activeAt: 20, thinking: false, thinkingAt: 20,
+            activeTurnStartedAt: null, thinkingRevision: 4, hubGeneration: 'hub' } as Session }
+    }, { trackReplacement: true })
+    expect(result.session).toMatchObject({ thinking: false, thinkingAt: 20, activeTurnStartedAt: null, thinkingRevision: 4 })
+})

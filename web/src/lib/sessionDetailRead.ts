@@ -1,12 +1,12 @@
 import type { QueryClient } from '@tanstack/react-query'
 import type { Session, SessionPatch } from '@/types/api'
-import { applySessionDetailPatch } from './sessionPatch'
+import { acceptsTurnUpdate, applySessionDetailPatch } from './sessionPatch'
 
 // A fetch may begin with no detail cache, or with exactly the value a later
 // expiry reaffirms. Observe the wire event, not a change of cache identity.
-const keys = ['active', 'activeAt', 'thinking', 'thinkingAt', 'activeTurnStartedAt',
+const keys = ['active', 'activeAt', 'thinking', 'thinkingConfirmed', 'thinkingAt', 'activeTurnStartedAt',
     'backgroundTaskCount', 'backgroundTasks', 'derivedToolWork'] as const
-type LivePatch = Partial<Pick<Session, typeof keys[number]>>
+type LivePatch = Partial<Pick<Session, typeof keys[number] | 'thinkingRevision' | 'hubGeneration'>>
 type Observer = (id: string, patch: SessionPatch | Session) => void
 const pending = new WeakMap<QueryClient, Set<Observer>>()
 
@@ -39,12 +39,19 @@ export async function readSessionWithLiveUpdates<T extends { session: Session }>
         const seen: Fields = updates.get(sessionId) ?? new Map()
         updates.set(sessionId, seen)
         for (const key of keys) {
+            if (!trackReplacement && key === 'thinkingConfirmed') continue
             const value = patch[key]
             if (value === undefined) continue
             const at = patch.activeAt
-            const previous = seen.get(key)?.at
-            if (at !== undefined && previous !== undefined && at < previous) continue
-            seen.set(key, { at, fields: { [key]: value } })
+            const previous = seen.get(key)
+            if (at !== undefined && previous?.at !== undefined && at < previous.at) continue
+            const fields: LivePatch = { [key]: value }
+            if (trackReplacement) {
+                if (previous && !acceptsTurnUpdate(previous.fields, patch)) continue
+                if (patch.thinkingRevision !== undefined) fields.thinkingRevision = patch.thinkingRevision
+                if (patch.hubGeneration !== undefined) fields.hubGeneration = patch.hubGeneration
+            }
+            seen.set(key, { at, fields })
         }
     }
     observers.add(observe)
@@ -52,6 +59,12 @@ export async function readSessionWithLiveUpdates<T extends { session: Session }>
         let result = await read()
         let seen = updates.get(trackReplacement ? result.session.id : id)
         if (!seen) return result
+        const discardStale = (fields: Fields) => {
+            for (const [key, update] of fields) {
+                if (!acceptsTurnUpdate(result.session, update.fields)) fields.delete(key)
+            }
+        }
+        if (trackReplacement) discardStale(seen)
         const live = seen.get('active')
         // Expiry and its preceding keepalive deliberately share the Hub clock.
         // Refetch *after* seeing both contradictory observations; the answer no
@@ -62,6 +75,7 @@ export async function readSessionWithLiveUpdates<T extends { session: Session }>
             updates.clear()
             result = await read()
             seen = updates.get(trackReplacement ? result.session.id : id)
+            if (trackReplacement && seen) discardStale(seen)
         }
         // A replacement may not have a cache entry when its versioned patches arrive.
         const patch = versioned.get(result.session.id)
@@ -78,7 +92,9 @@ export async function readSessionWithLiveUpdates<T extends { session: Session }>
         for (const { at, fields } of seen.values()) {
             // Contradictory unclocked observations already triggered verification.
             // A replay during that verification cannot outrank its snapshot.
-            if (at !== undefined && at >= result.session.activeAt) Object.assign(session, fields)
+            if (at !== undefined && at >= result.session.activeAt && acceptsTurnUpdate(session, fields)) {
+                Object.assign(session, fields)
+            }
         }
         // A queued-turn or tool update may carry no presence clock. It cannot
         // reopen a turn after expiry; only an observed reconnect can do that.

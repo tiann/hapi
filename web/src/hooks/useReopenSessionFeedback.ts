@@ -110,6 +110,7 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
             retry = undefined
             if (!dismissUnknown || !isCurrent()) return
             checking = true
+            redirectPending = false
             const read = ++revision
             try {
                 const response = await readSessionDetail(client, id, () =>
@@ -118,6 +119,11 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
                 if (read !== revision || !isCurrent()) return
                 const { session } = response
                 if (!session.id) throw new TypeError('Invalid session detail')
+                // A route read completed after this GET started. Resolve the conflict before moving anything.
+                if (redirectPending && observedId !== session.id) {
+                    checkStatus()
+                    return
+                }
                 // Only a fresh Hub read selects the survivor. A route redirect can already be obsolete.
                 if (session.id !== id && session.id !== draftId) {
                     const from = draftId
