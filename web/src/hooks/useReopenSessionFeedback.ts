@@ -14,7 +14,8 @@ import { getDraft } from '@/lib/composer-drafts'
 // A background row can unmount and its mutation can expire before the next full resync.
 type Recovery = {
     onRedirect: (id: string) => void
-    onRemoved: () => void
+    readonly draftId: string
+    onRemoved: (id: string) => void
     checkStatus: () => void
     cancel: () => void
 }
@@ -26,11 +27,16 @@ export function clearReopenRecovery(client: QueryClient) {
 }
 
 export function notifyReopenRedirect(client: QueryClient, id: string, targetId: string) {
-    recoveries.get(client)?.get(id)?.onRedirect(targetId)
+    recoveries.get(client)?.forEach((record, source) => {
+        if (source === id) record.onRedirect(targetId)
+        else if (record.draftId === id) record.onRemoved(id)
+    })
 }
 
 export function notifyReopenRemoval(client: QueryClient, id: string) {
-    recoveries.get(client)?.get(id)?.onRemoved()
+    recoveries.get(client)?.forEach((record, source) => {
+        if (source === id || record.draftId === id) record.onRemoved(id)
+    })
 }
 
 export function recheckReopensAfterGap(client: QueryClient) {
@@ -76,6 +82,7 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
         records.get(id)?.cancel()
         const isCurrent = () => records.get(id) === record
         const queryKey = queryKeys.session(id)
+        const checkedRemovals = new Set<string>()
         let observedId = id
         let draftId = id
         let transfer = Promise.resolve()
@@ -119,7 +126,7 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
                     transfer = transfer.then(() => transferReopenDraft(from, session.id))
                 }
                 const meta = session.metadata
-                if (session.active && session.id === draftId && meta?.lifecycleState !== 'archived'
+                if (session.active && !checkedRemovals.has(session.id) && session.id === draftId && meta?.lifecycleState !== 'archived'
                     && !meta?.codexResumePending && !meta?.piResumeAttempt && !meta?.ptyResumeAttempt) {
                     // Publish before awaiting storage so later live updates win during the handoff.
                     for (const alias of new Set([id, observedId, session.id])) {
@@ -150,13 +157,14 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
             const delay = delays.shift()
             if (delay !== undefined) retry = setTimeout(verifyStatus, delay)
         }
-        let checkedRemoval = false
-        const onRemoved = () => {
-            if (!dismissUnknown || checkedRemoval) return
-            checkedRemoval = true
+        const onRemoved = (removedId: string) => {
+            if (!dismissUnknown || checkedRemovals.has(removedId)) return
+            checkedRemovals.add(removedId)
+            if (removedId !== id) observedId = removedId
             checkStatus()
         }
         const record: Recovery = {
+            get draftId() { return draftId },
             onRedirect, onRemoved, checkStatus,
             cancel() {
                 clearTimeout(retry)

@@ -1,5 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query'
 import type { Session, SessionPatch } from '@/types/api'
+import { applySessionDetailPatch } from './sessionPatch'
 
 // A fetch may begin with no detail cache, or with exactly the value a later
 // expiry reaffirms. Observe the wire event, not a change of cache identity.
@@ -22,14 +23,18 @@ export async function readSessionWithLiveUpdates<T extends { session: Session }>
     // separately for each session observed during this request.
     type Fields = Map<typeof keys[number], { at?: number; fields: LivePatch }>
     const updates = new Map<string, Fields>()
-    const agentStates = new Map<string, NonNullable<SessionPatch['agentState']>>()
+    const versioned = new Map<string, Pick<SessionPatch, 'metadata' | 'agentState'>>()
     const observe: Observer = (sessionId, patch) => {
         if (!trackReplacement && sessionId !== id) return
         if (trackReplacement) {
-            const state = 'agentStateVersion' in patch
-                ? { version: patch.agentStateVersion, value: patch.agentState }
-                : patch.agentState
-            if (state && state.version > (agentStates.get(sessionId)?.version ?? -1)) agentStates.set(sessionId, state)
+            const latest = versioned.get(sessionId) ?? {}
+            const { agentState, metadata } = 'agentStateVersion' in patch ? {
+                agentState: { version: patch.agentStateVersion, value: patch.agentState },
+                metadata: { version: patch.metadataVersion, value: patch.metadata },
+            } : patch
+            if (agentState && agentState.version > (latest.agentState?.version ?? -1)) latest.agentState = agentState
+            if (metadata && metadata.version > (latest.metadata?.version ?? -1)) latest.metadata = metadata
+            versioned.set(sessionId, latest)
         }
         const seen: Fields = updates.get(sessionId) ?? new Map()
         updates.set(sessionId, seen)
@@ -58,10 +63,11 @@ export async function readSessionWithLiveUpdates<T extends { session: Session }>
             result = await read()
             seen = updates.get(trackReplacement ? result.session.id : id)
         }
-        // A permission patch may have arrived before the replacement had a cache entry.
-        const state = agentStates.get(result.session.id)
-        if (state && state.version > result.session.agentStateVersion) {
-            result = { ...result, session: { ...result.session, agentState: state.value, agentStateVersion: state.version } }
+        // A replacement may not have a cache entry when its versioned patches arrive.
+        const patch = versioned.get(result.session.id)
+        if (patch) {
+            const updated = applySessionDetailPatch(result.session, patch)
+            if (updated) result = { ...result, session: updated }
         }
         if (!seen?.size) return result
         const session = { ...result.session }

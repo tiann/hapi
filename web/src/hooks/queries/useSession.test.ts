@@ -166,3 +166,15 @@ it('keeps the latest permission patch before the replacement has a cached detail
     }, { trackReplacement: true })
     expect(result.session).toMatchObject({ agentStateVersion: 3, agentState: { requests: { pending: request } } })
 })
+
+it('keeps the latest title patch for an uncached reopen target', async () => {
+    const client = new QueryClient()
+    const metadata = { path: '/app', host: 'test', name: 'First prompt' }
+    const result = await readSessionDetail(client, 'source', async () => {
+        observeSessionDetail(client, 'target', { metadata: { version: 3, value: metadata } })
+        observeSessionDetail(client, 'target', { metadata: { version: 2, value: null } })
+        observeSessionDetail(client, 'source', { metadata: { version: 4, value: null } })
+        return { session: { id: 'target', active: true, metadataVersion: 1, metadata: null } as Session }
+    }, { trackReplacement: true })
+    expect(result.session).toMatchObject({ metadataVersion: 3, metadata })
+})

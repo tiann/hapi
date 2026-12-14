@@ -6,6 +6,9 @@ import { ApiError, type ApiClient } from '@/api/client'
 import type { SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider, useToast, type Toast } from '@/lib/toast-context'
+import * as attachmentDrafts from '@/lib/composer-attachment-drafts'
+import { getDraft, saveDraft } from '@/lib/composer-drafts'
+import { notifyReopenRemoval, notifyReopenRedirect } from '@/hooks/useReopenSessionFeedback'
 import * as sessionActions from '@/hooks/mutations/useSessionActions'
 import { SessionList } from './SessionList'
 
@@ -33,8 +36,9 @@ function ToastProbe() {
 
 function renderList(sessions: SessionSummary[], api: Partial<ApiClient>) {
     toasts = []
+    const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
     render(
-        <QueryClientProvider client={new QueryClient({ defaultOptions: { mutations: { retry: false } } })}>
+        <QueryClientProvider client={client}>
             <ToastProvider>
                 <I18nProvider>
                     <ToastProbe />
@@ -45,6 +49,7 @@ function renderList(sessions: SessionSummary[], api: Partial<ApiClient>) {
             </ToastProvider>
         </QueryClientProvider>
     )
+    return client
 }
 
 function renderUpdatableRow(session: SessionSummary) {
@@ -302,4 +307,36 @@ describe('session row hover archive progress', () => {
             localStorage.removeItem('hapi-pin-in-progress-sessions')
         }
     })
+})
+
+it.each(['removal', 'redirect'])('follows a second merge during draft transfer on %s', async event => {
+    const source = `source-${event}`
+    const middle = `middle-${event}`
+    const final = `final-${event}`
+    saveDraft(source, 'unsent')
+    attachmentDrafts.saveDraftAttachments(middle, [])
+    attachmentDrafts.saveDraftAttachments(final, [])
+    attachmentDrafts.saveDraftAttachments(source, [{ id: 'file', file: new File(['x'], 'draft.txt') }])
+    let release!: () => void
+    const hold = new Promise<void>(resolve => { release = resolve })
+    const move = attachmentDrafts.moveDraftAttachments
+    const moving = vi.spyOn(attachmentDrafts, 'moveDraftAttachments').mockImplementationOnce(async (...args) => {
+        await hold
+        return move(...args)
+    })
+    const getSession = vi.fn().mockResolvedValueOnce({ session: makeSession({ id: middle }) })
+        .mockResolvedValue({ session: makeSession({ id: final }) })
+    const client = renderList([makeSession({ id: source, active: false, pinned: true })], {
+        reopenSession: async () => { throw new TypeError('Lost response') }, getSession,
+    })
+    fireEvent.contextMenu(screen.getByRole('button', { name: /Title source-/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Reopen' }))
+    await waitFor(() => expect(moving).toHaveBeenCalled())
+    if (event === 'removal') notifyReopenRemoval(client, middle)
+    else notifyReopenRedirect(client, middle, final)
+    release()
+    await waitFor(() => expect(toasts).toMatchObject([{ title: 'Session reopened', sessionId: final }]))
+    expect(getSession).toHaveBeenLastCalledWith(source, expect.anything())
+    expect(getDraft(final)).toBe('unsent')
+    expect((await attachmentDrafts.getDraftAttachments(final)).map(file => file.name)).toEqual(['draft.txt'])
 })
