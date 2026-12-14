@@ -207,6 +207,14 @@ function normalizePushAudience(value: unknown): PushAudience | null {
     return { ns: candidate.ns, sub: candidate.sub }
 }
 
+let pushAudienceQueue: Promise<void> = Promise.resolve()
+
+function enqueuePushAudienceOp(task: () => Promise<void>): Promise<void> {
+    const run = pushAudienceQueue.then(task, task)
+    pushAudienceQueue = run.then(() => undefined, () => undefined)
+    return run
+}
+
 async function dismissMismatchedAccessNotifications(currentAudience: PushAudience | null): Promise<void> {
     if (typeof self.registration.getNotifications !== 'function') return
     const notifications = await self.registration.getNotifications().catch(() => [])
@@ -239,7 +247,7 @@ self.addEventListener('message', (event) => {
         const revision = typeof event.data.revision === 'number' && Number.isFinite(event.data.revision)
             ? event.data.revision
             : undefined
-        event.waitUntil?.((async () => {
+        event.waitUntil?.(enqueuePushAudienceOp(async () => {
             try {
                 await setStoredPushAudience(audience, revision)
                 const current = await getStoredPushAudience()
@@ -248,7 +256,7 @@ self.addEventListener('message', (event) => {
                 // Storage read/write failed: skip dismissal so an IndexedDB
                 // error cannot close the active account's notifications.
             }
-        })())
+        }))
     }
 })
 
@@ -262,7 +270,7 @@ self.addEventListener('push', (event) => {
         return
     }
 
-    event.waitUntil((async () => {
+    const displayPush = async () => {
         // A tagged payload belongs to the Access identity its registration was
         // enrolled for. When the app now holds a different identity — or none
         // yet — the payload's session name belongs to another account, so the
@@ -303,7 +311,9 @@ self.addEventListener('push', (event) => {
             data,
             tag
         })
-    })())
+    }
+
+    event.waitUntil(payload.audience ? enqueuePushAudienceOp(displayPush) : displayPush())
 })
 
 self.addEventListener('notificationclick', (event) => {

@@ -901,4 +901,44 @@ describe('Service Worker push audience gating', () => {
         await sw.dispatchMessage({ type: 'push-audience', audience: null, revision: 400 })
         expect(aliceNotif.close).toHaveBeenCalledTimes(1)
     })
+
+    it('serializes tagged push display with concurrent audience changes so outgoing details cannot outlive dismissal', async () => {
+        const sw = await createSwHarness()
+        await sw.dispatchMessage({ type: 'push-audience', audience: aliceAudience, revision: 100 })
+
+        let notifyShowStarted!: () => void
+        const showStarted = new Promise<void>((resolve) => { notifyShowStarted = resolve })
+        let releaseShow!: () => void
+        const showGate = new Promise<void>((resolve) => { releaseShow = resolve })
+
+        const originalShow = sw.showNotification.getMockImplementation() as (
+            title: string,
+            options?: { data?: unknown }
+        ) => Promise<void>
+        sw.showNotification.mockImplementationOnce(async (title: string, options?: { data?: unknown }) => {
+            notifyShowStarted()
+            await showGate
+            await originalShow(title, options)
+        })
+
+        // Start a tagged push for Alice whose showNotification is still in flight.
+        const pushPromise = sw.dispatchPush({
+            title: 'HAPI',
+            body: 'New activity',
+            tag: 'push-audience-gated',
+            audience: aliceAudience,
+            details: { title: 'Alice secret', body: 'in-flight notification', tag: 'session-alice' }
+        })
+        await showStarted
+
+        // Switch to Bob while Alice's showNotification has not finished yet.
+        const switchPromise = sw.dispatchMessage({ type: 'push-audience', audience: bobAudience, revision: 200 })
+        await new Promise((resolve) => setTimeout(resolve, 25))
+
+        // Complete Alice's showNotification; Bob's serialized dismissal must close it.
+        releaseShow()
+        await Promise.all([pushPromise, switchPromise])
+
+        expect(sw.activeNotifications).toHaveLength(0)
+    })
 })
