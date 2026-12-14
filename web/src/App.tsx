@@ -11,6 +11,7 @@ import { authConnectionMessage } from '@/lib/authConnection'
 import { useAuthSource } from '@/hooks/useAuthSource'
 import { useServerUrl } from '@/hooks/useServerUrl'
 import { useSSE } from '@/hooks/useSSE'
+import { recheckReopensAfterGap } from '@/hooks/useReopenSessionFeedback'
 import { useDelayedFlag } from '@/hooks/useDelayedFlag'
 import { useSessions } from '@/hooks/queries/useSessions'
 import { useReconnectingState } from '@/hooks/useReconnectingState'
@@ -323,6 +324,7 @@ function AppInner({ server, credentials, auth }: {
         } else {
             startSync()
         }
+        if (!info.resumed) recheckReopensAfterGap(queryClient)
         const invalidations = [
             ...invalidationKeys.map((queryKey) => queryClient.invalidateQueries({ queryKey })),
             refreshAllAgyCatalogs(queryClient)

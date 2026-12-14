@@ -23,6 +23,14 @@ export function notifyReopenRemoval(client: QueryClient, id: string) {
     latestReopen(client, id)?.onRemoved()
 }
 
+export function recheckReopensAfterGap(client: QueryClient) {
+    const failed = client.getMutationCache().findAll({ mutationKey: sessionReopenMutationKey(), status: 'error' })
+    for (const mutation of failed) {
+        const options = mutation.state.variables as ReopenOptions | undefined
+        options?.onResync()
+    }
+}
+
 export async function transferReopenDraft(id: string, targetId: string) {
     let targetText: string | undefined
     await transferComposerDraftThenNavigate(id, targetId, () => {
@@ -59,14 +67,20 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
         let dismissUnknown: (() => void) | undefined
         let redirectedId: string | undefined
         let transfer: Promise<void> | undefined
+        const handoff = async (targetId: string, recovered: boolean) => {
+            retargetSharePendingTransfer(id, targetId)
+            if (recovered) await transferReopenDraft(id, targetId)
+            else await onReplacement(targetId)
+        }
         const onRedirect = (targetId: string) => {
             redirectedId ??= targetId
-            if (dismissUnknown) transfer ??= transferReopenDraft(id, redirectedId)
+            if (dismissUnknown) transfer ??= handoff(redirectedId, true)
         }
         const queryKey = queryKeys.session(id)
         const isCurrent = () => latestReopen(client, id)?.onRedirect === onRedirect
         // A proxy can fail before the merge, and SSE may miss the removal. Retry only reads.
-        const delays = [1000, 4000, 15000]
+        // Cover the POST timeout, including the Hub's 60s Cursor ACP readiness wait.
+        const delays = [1_000, 4_000, 15_000, 20_000, 25_000, 45_000, 70_000]
         let retry: ReturnType<typeof setTimeout> | undefined
         let revision = 0
         const checkStatus = async () => {
@@ -84,6 +98,7 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
                     if (read !== revision || !isCurrent()) return
                     dismissUnknown()
                     dismissUnknown = undefined
+                    void client.invalidateQueries({ queryKey, exact: true })
                     showSuccess(session.id)
                     void client.invalidateQueries({ queryKey: queryKeys.sessions, exact: true })
                     return
@@ -102,10 +117,9 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
             void checkStatus()
         }
         try {
-            const result = await reopen({ onRedirect, onRemoved })
+            const result = await reopen({ onRedirect, onRemoved, onResync: checkStatus })
             if (result.sessionId !== id) {
-                retargetSharePendingTransfer(id, result.sessionId)
-                await onReplacement(result.sessionId)
+                await handoff(result.sessionId, false)
                 if (fromSidebar) void client.invalidateQueries({ queryKey: queryKeys.session(id), exact: true })
             }
             showSuccess(result.sessionId)

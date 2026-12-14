@@ -2,7 +2,10 @@ import { Component, createRef, type ReactNode } from 'react'
 import type { SessionSummary } from '@/types/api'
 
 type Props = { children: ReactNode; className: string; sessions: SessionSummary[] }
-type Snapshot = { scrollTop: number; anchors: { element: HTMLElement; top: number; changed: boolean }[] }
+type Snapshot = {
+    scrollTop: number
+    anchors: { element: HTMLElement; top: number; changed: boolean; project: Element | null; previous?: Element | null }[]
+}
 
 /** Read the old DOM at commit time, before rows move between pinned sections. */
 export class SessionListScrollAnchor extends Component<Props, object, Snapshot | null> {
@@ -25,7 +28,9 @@ export class SessionListScrollAnchor extends Component<Props, object, Snapshot |
             const isRow = element.classList.contains('session-list-item')
             if (rect.height > 0 && rect.bottom > viewport.top && (isRow || rect.top >= viewport.top)) {
                 const id = element.dataset.sessionId
-                anchors.push({ element, top: rect.top - viewport.top, changed: id !== undefined && changed.has(id) })
+                const project = element.parentElement?.closest('[data-session-scroll-anchor]') ?? null
+                anchors.push({ element, top: rect.top - viewport.top, changed: id !== undefined && changed.has(id),
+                    project, previous: project?.previousElementSibling })
             }
         }
         return { scrollTop: container.scrollTop, anchors }
@@ -48,10 +53,11 @@ export class SessionListScrollAnchor extends Component<Props, object, Snapshot |
                 ...anchor,
                 shift: anchor.rect.top - viewportTop + container.scrollTop - anchor.top - snapshot.scrollTop,
             }))
-        // If a session changed presence or disappeared, keep the nearest
-        // unaffected chat in view even when it moves within the same project.
+        // A sibling can travel with a reordered project. Prefer rows in stable groups,
+        // falling back to the least displacement when all visible projects reordered.
         const rowAnchor = snapshot.anchors.some(item => item.changed)
-            ? candidates.find(item => !item.changed && item.element.dataset.sessionId)
+            ? candidates.find(item => !item.changed && item.element.dataset.sessionId
+                && item.project?.previousElementSibling === item.previous)
             : undefined
         const anchor = rowAnchor ?? candidates.sort((a, b) => Math.abs(a.shift) - Math.abs(b.shift))[0]
         const scrollTop = anchor ? snapshot.scrollTop + anchor.shift : snapshot.scrollTop
