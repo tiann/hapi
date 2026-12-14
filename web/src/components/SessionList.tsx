@@ -20,7 +20,7 @@ import {
     archiveToastId, sessionArchiveMutationKey, sessionPinMutationKey,
     sessionReopenMutationKey, sessionReopenMutationPrefix, useSessionActions
 } from '@/hooks/mutations/useSessionActions'
-import { useIsMutating, useQueryClient } from '@tanstack/react-query'
+import { useIsMutating } from '@tanstack/react-query'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
@@ -2114,9 +2114,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         s.id,
         s.metadata?.flavor ?? null
     )
-    const queryClient = useQueryClient()
-    const reopenFilter = { mutationKey: sessionReopenMutationKey(s.id), exact: true }
-    const reopening = useIsMutating(reopenFilter) > 0
+    const reopening = useIsMutating({ mutationKey: sessionReopenMutationKey(s.id), exact: true }) > 0
     const holdPanel = useContext(CollapsiblePanelHoldContext)
     // `unblockOpen` belongs here with the other dialogs: without it, a row
     // revealed by the jump exemption unmounted two seconds later and took the
@@ -2143,7 +2141,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
 
     const handleReopen = async () => {
         // An archive toast can outlive its row, so check the shared state at click time.
-        if (queryClient.isMutating(reopenFilter) || composerDraftWasHandedOff(s.id)) return
+        if (composerDraftWasHandedOff(s.id)) return
         let targetId: string
         try {
             const result = await reopenSession((id) => {
@@ -2152,6 +2150,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     if (props.getSelectedSessionId() === s.id) onSelect(id)
                 })
             })
+            if (!result) return
             targetId = result.sessionId
         } catch (error) {
             const feedback = reopenErrorFeedback(error, t)

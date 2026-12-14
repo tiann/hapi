@@ -10,7 +10,7 @@ const stalledAuth = new Set<ServerResponse>()
 let authAttempts = 0
 let closeGlobalOnce = false
 let skewedRunner = false
-let delayedReopen: Promise<void> | undefined
+let delayedReopen: Promise<string> | undefined
 const now = Date.now()
 // Keep the project group open: inactive-only folders start collapsed and, since
 // #2564, no longer peek unread rows. These cases navigate the rows directly.
@@ -55,7 +55,7 @@ test.beforeAll(async () => {
             res.on('close', () => { clearInterval(timer); streams.delete(res) }); return
         }
         if (path === '/api/sessions/network-chat-B/reopen' && delayedReopen) {
-            void delayedReopen.then(() => json({ ok: true, resumed: true, sessionId: 'network-chat-B' }))
+            void delayedReopen.then(sessionId => json({ ok: true, resumed: true, sessionId }))
             return
         }
         if (path === '/api/sessions') { json({ sessions }); return }
@@ -68,6 +68,13 @@ test.beforeAll(async () => {
         }
         const session = sessions.find(s => path.startsWith('/api/sessions/' + s.id))
         if (session && path.endsWith('/messages')) {
+            if (req.method === 'POST' && session.id === 'network-chat-B' && delayedReopen) {
+                session.active = false
+                const event = { type: 'session-updated', sessionId: session.id, data: session }
+                for (const stream of streams) stream.write('data: ' + JSON.stringify(event) + '\n\n')
+                json({ error: 'Session is inactive', code: 'session_inactive' }, 409)
+                return
+            }
             const text = 'Cached message ' + session.id.slice(-1)
             json({ messages: [{ id: session.id + '-message', seq: 1, createdAt: now, invokedAt: now,
                 content: { role: 'user', content: { type: 'text', text } } }], page: {
@@ -275,10 +282,40 @@ test('restored sign-in shows connection recovery, identifies offline, and reconn
     await expect(page.getByText('Reconnecting to hub', { exact: true })).toHaveCount(0)
 })
 
+test('composer recovery and sidebar reopen share one request and preserve the draft', async ({ page }) => {
+    let finish!: (sessionId: string) => void
+    delayedReopen = new Promise<string>(resolve => { finish = resolve })
+    let requests = 0
+    page.on('request', req => {
+        if (req.method() === 'POST' && req.url().endsWith('/network-chat-B/reopen')) requests++
+    })
+    const editor = page.getByTestId('rich-composer-input')
+    try {
+        await page.goto('/sessions/network-chat-B')
+        await editor.click()
+        await page.keyboard.type('keep this draft')
+        await expect.poll(() => streams.size).toBeGreaterThan(0)
+        await page.keyboard.press('Enter')
+        await page.getByTestId('composer-send-error-action').click()
+        await expect.poll(() => requests).toBe(1)
+        await page.locator('[data-session-id="network-chat-B"]').click({ button: 'right' })
+        const reopen = page.getByRole('menuitem', { name: 'Reopen' })
+        await reopen.dispatchEvent('click')
+        await expect(reopen).toBeDisabled()
+    } finally {
+        sessions[1]!.active = true
+        delayedReopen = undefined
+        finish('network-chat-A')
+    }
+    await expect(page).toHaveURL(/\/sessions\/network-chat-A$/)
+    await expect(editor).toContainText('keep this draft')
+    expect(requests).toBe(1)
+})
+
 test('a pending reopen stays visible when a narrow screen switches to another chat', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
-    let finish!: () => void
-    delayedReopen = new Promise<void>(resolve => { finish = resolve })
+    let finish!: (sessionId: string) => void
+    delayedReopen = new Promise<string>(resolve => { finish = resolve })
     sessions[1]!.active = false
     const progress = page.getByText('Reopening…', { exact: true }).filter({ visible: true })
     try {
@@ -296,7 +333,7 @@ test('a pending reopen stays visible when a narrow screen switches to another ch
     } finally {
         sessions[1]!.active = true
         delayedReopen = undefined
-        finish()
+        finish('network-chat-B')
     }
     await expect(page.getByRole('button', { name: 'Enter session' })).toBeVisible()
     await expect(progress).toHaveCount(0)

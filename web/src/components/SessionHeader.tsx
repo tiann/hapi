@@ -332,7 +332,6 @@ export function SessionHeader(props: {
     }
 
     const handleReopen = async () => {
-        if (queryClient.isMutating({ mutationKey: sessionReopenMutationKey(session.id), exact: true })) return
         setReopenError(null)
         try {
             await reopenSession((targetId) => {

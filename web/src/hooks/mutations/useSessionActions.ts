@@ -27,7 +27,7 @@ export function useSessionActions(
     abortSession: () => Promise<void>
     isAborting: boolean
     archiveSession: () => Promise<void>
-    reopenSession: (handoff?: ReopenHandoff) => Promise<ReopenSessionResponse>
+    reopenSession: (handoff?: ReopenHandoff) => Promise<ReopenSessionResponse | undefined>
     switchSession: () => Promise<void>
     setPermissionMode: (mode: PermissionMode) => Promise<void>
     setCollaborationMode: (mode: CodexCollaborationMode) => Promise<void>
@@ -359,7 +359,11 @@ export function useSessionActions(
         abortSession: abortMutation.mutateAsync,
         isAborting: abortMutation.isPending,
         archiveSession: archiveMutation.mutateAsync,
-        reopenSession: (handoff) => reopenMutation.mutateAsync(handoff),
+        reopenSession: async (handoff) => {
+            // Check synchronously across surfaces, even before disabled controls re-render.
+            if (queryClient.isMutating({ mutationKey: sessionReopenMutationKey(sessionId), exact: true })) return
+            return reopenMutation.mutateAsync(handoff)
+        },
         switchSession: switchMutation.mutateAsync,
         setPermissionMode: permissionMutation.mutateAsync,
         setCollaborationMode: collaborationMutation.mutateAsync,
