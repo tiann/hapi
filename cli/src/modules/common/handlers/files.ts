@@ -116,9 +116,11 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
         if (!grantingRoot) {
             throw fail('Access denied: path is outside the allowed read roots')
         }
-        // Root authorization has its own probe budgets. Charge only this
-        // candidate's filesystem operations against its remaining time.
-        let remainingCandidateMs = grantingRoot === roots[0] ? undefined : OPTIONAL_ROOT_PROBE_BUDGET_MS / (roots.length - 1)
+        // The producing optional root owns the budget even inside the workspace.
+        // Workspace realpath can follow a link into a stalled optional mount,
+        // so bound resolution until its canonical grant is known.
+        let operationRoot = root !== roots[0] ? root : grantingRoot
+        let remainingCandidateMs = roots.length > 1 ? OPTIONAL_ROOT_PROBE_BUDGET_MS / (roots.length - 1) : undefined
         const candidateController = new AbortController()
         async function probeCandidate<T>(probe: () => Promise<T>): Promise<T> {
             if (remainingCandidateMs === undefined) return probe()
@@ -128,7 +130,7 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
             let timer: ReturnType<typeof setTimeout> | undefined
             try {
                 return await Promise.race([
-                    optionalOperation(grantingRoot!.path, probe, candidateController.signal),
+                    optionalOperation(operationRoot!.path, probe, candidateController.signal),
                     new Promise<never>((_resolve, reject) => {
                         timer = setTimeout(() => {
                             candidateController.abort()
@@ -158,6 +160,7 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
                     canonicalRootAllowed = true
                     if (allowedRoot !== roots[0]) {
                         grantingRoot = allowedRoot
+                        if (root === roots[0]) operationRoot = allowedRoot
                         remainingCandidateMs ??= OPTIONAL_ROOT_PROBE_BUDGET_MS / (roots.length - 1)
                     }
                     break
@@ -167,13 +170,14 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
                 lookupError ??= 'Access denied: resolved path is outside the allowed read roots'
                 continue
             }
+            if (operationRoot === roots[0]) remainingCandidateMs = undefined
             const stats = await probeCandidate(() => stat(realPath))
             if (!stats.isFile()) {
                 fileTypeError ??= stats.isDirectory() ? 'Path is not a regular file (EISDIR)' : 'Path is not a regular file'
                 continue
             }
             const buffer = maxBytes === undefined
-                ? await probeCandidate(() => readFile(realPath))
+                ? await probeCandidate(() => readFile(realPath, { signal: candidateController.signal }))
                 : await probeCandidate(() => readBoundedRegularFile(realPath, maxBytes, candidateController.signal))
             const finalStats = maxBytes === undefined ? stats : await probeCandidate(() => stat(realPath))
             return {

@@ -192,7 +192,7 @@ describe('file RPC handlers', () => {
         expect(await response).toMatchObject({ success: true, content: Buffer.from('allowed').toString('base64') })
         if (probe === 'realpath') finishSlow(slowCanonical)
         await vi.advanceTimersByTimeAsync(0)
-        expect(readFile).not.toHaveBeenCalledWith(slowCanonical)
+        expect(readFile).not.toHaveBeenCalledWith(slowCanonical, expect.anything())
         expect(open).not.toHaveBeenCalledWith(slowCanonical, expect.anything())
         expect(vi.getTimerCount()).toBe(0)
     })
@@ -344,6 +344,66 @@ describe('file RPC handlers', () => {
                 expect(handleStat).toHaveBeenCalledOnce()
             }
         }
+    })
+
+    it.each(['workspace symlink', 'nested optional root'])('bounds candidate resolution through a %s and retains pending probes', async location => {
+        const nested = join(rootDir, 'nested')
+        await mkdir(nested)
+        const requested = location === 'workspace symlink' ? join('linked', 'notes.md') : 'notes.md'
+        const candidate = location === 'workspace symlink' ? join(rootDir, requested) : join(nested, requested)
+        await mkdir(join(readRoot, 'linked'))
+        await writeFile(join(readRoot, requested), 'fallback')
+        vi.stubEnv('HAPI_READ_ROOTS', [nested, readRoot].join(delimiter))
+        const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises')
+        let release!: () => void
+        let start!: () => void
+        const started = new Promise<void>(resolve => { start = resolve })
+        const stalled = vi.fn(async () => {
+            start()
+            return await new Promise<string>(resolve => { release = () => resolve(candidate) })
+        })
+        vi.mocked(realpath).mockImplementation((path, options) => String(path) === candidate ? stalled() : fs.realpath(path, options))
+        vi.useFakeTimers()
+        const result = read(requested)
+        await started
+        try {
+            await vi.advanceTimersByTimeAsync(5000)
+            expect(await result).toMatchObject({ success: true, content: Buffer.from('fallback').toString('base64') })
+            expect(await read(requested)).toMatchObject({ success: true })
+            expect(stalled).toHaveBeenCalledOnce()
+        } finally {
+            release()
+            await result
+        }
+    })
+
+    it('aborts abandoned full-file reads while preserving the pending cleanup slot', async () => {
+        await writeFile(join(readRoot, 'notes.md'), 'slow')
+        const later = join(fixtureDir, 'later')
+        await mkdir(later)
+        await writeFile(join(later, 'notes.md'), 'fallback')
+        vi.stubEnv('HAPI_READ_ROOTS', [readRoot, later].join(delimiter))
+        const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises')
+        let signal: AbortSignal | undefined
+        let start!: () => void
+        let release!: () => void
+        const started = new Promise<void>(resolve => { start = resolve })
+        const slow = vi.fn(async () => { start(); await new Promise<void>(resolve => { release = resolve }); return Buffer.from('slow') })
+        vi.mocked(readFile).mockImplementation((path, options) => {
+            if (String(path) !== join(readRoot, 'notes.md')) return fs.readFile(path, options)
+            signal = typeof options === 'object' && options ? options.signal ?? undefined : undefined
+            return slow()
+        })
+        vi.useFakeTimers()
+        const result = read('notes.md')
+        await started
+        try {
+            await vi.advanceTimersByTimeAsync(5000)
+            expect(await result).toMatchObject({ success: true, content: Buffer.from('fallback').toString('base64') })
+            expect(signal?.aborted).toBe(true)
+            expect(await read('notes.md')).toMatchObject({ success: true })
+            expect(slow).toHaveBeenCalledOnce()
+        } finally { release(); await result }
     })
 
     it('waits for healthy concurrent optional reads instead of skipping the root', async () => {
@@ -557,7 +617,7 @@ describe('file RPC handlers', () => {
         expect(response.success).toBe(false)
         expect(response.error).toContain('not a regular file')
         expect(response.error).toContain(`Tried: ${JSON.stringify(join(rootDir, 'notes.md'))}, ${JSON.stringify(pipePath)}, ${JSON.stringify(filePath)}`)
-        expect(readFile).not.toHaveBeenCalledWith(pipeCanonical)
+        expect(readFile).not.toHaveBeenCalledWith(pipeCanonical, expect.anything())
         expect(open).not.toHaveBeenCalledWith(pipeCanonical, expect.anything())
     })
 
@@ -706,7 +766,7 @@ describe('file RPC handlers', () => {
 
         expect(await read('notes.md', maxBytes)).toMatchObject({ success: true, content: Buffer.from('allowed').toString('base64') })
         if (maxBytes === undefined) {
-            expect(readFile).toHaveBeenCalledWith(deniedCanonical)
+            expect(readFile).toHaveBeenCalledWith(deniedCanonical, { signal: expect.any(AbortSignal) })
         } else {
             expect(open).toHaveBeenCalledWith(deniedCanonical, expect.anything())
         }
