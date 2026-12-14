@@ -6,7 +6,7 @@ import { I18nProvider } from '@/lib/i18n-context'
 import { useAppContext } from '@/lib/app-context'
 import { getAskUserQuestionDraft, saveAskUserQuestionDraft } from '@/lib/ask-user-question-drafts'
 import { queryClient } from '@/lib/query-client'
-import { readLastIdentityKey, readLastIdentityRevision, writeLastIdentityKey } from '@/lib/identity-switch'
+import { credentialIdentityStorageKey, readCredentialIdentity, readLastIdentityKey, readLastIdentityRevision, writeCredentialIdentity, writeLastIdentityKey } from '@/lib/identity-switch'
 
 const reloadMocks = vi.hoisted(() => ({ reload: vi.fn(), lastApi: null as ReturnType<typeof useAppContext>['api'] | null }))
 
@@ -57,6 +57,7 @@ function fakeJwt(sub: string, expOffsetSeconds = 3600): string {
     })}.signature`
 }
 
+const ACCESS_RECORD_KEY = credentialIdentityStorageKey(HUB, 'access')
 const ALICE_KEY = JSON.stringify(['cloudflareAccess', 'default', 'alice-sub', 'alice@example.com', '1'])
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -300,8 +301,8 @@ describe('App — identity change reloads instead of rewriting outgoing state', 
         await waitFor(() => expect(screen.getAllByTestId('shell')).toHaveLength(2))
         await act(async () => {
             window.dispatchEvent(new StorageEvent('storage', {
-                key: `hapi:last-identity:${HUB}`,
-                newValue: localStorage.getItem(`hapi:last-identity:${HUB}`),
+                key: ACCESS_RECORD_KEY,
+                newValue: localStorage.getItem(ACCESS_RECORD_KEY),
                 storageArea: localStorage,
             }))
             window.dispatchEvent(new Event('focus'))
@@ -335,8 +336,8 @@ describe('App — identity change reloads instead of rewriting outgoing state', 
         // Deliver the cross-tab storage notification to the open tabs.
         await act(async () => {
             window.dispatchEvent(new StorageEvent('storage', {
-                key: `hapi:last-identity:${HUB}`,
-                newValue: localStorage.getItem(`hapi:last-identity:${HUB}`),
+                key: ACCESS_RECORD_KEY,
+                newValue: localStorage.getItem(ACCESS_RECORD_KEY),
                 storageArea: localStorage,
             }))
         })
@@ -351,8 +352,8 @@ describe('App — identity change reloads instead of rewriting outgoing state', 
         // Further storage/focus events must not loop or reload Tab B.
         await act(async () => {
             window.dispatchEvent(new StorageEvent('storage', {
-                key: `hapi:last-identity:${HUB}`,
-                newValue: localStorage.getItem(`hapi:last-identity:${HUB}`),
+                key: ACCESS_RECORD_KEY,
+                newValue: localStorage.getItem(ACCESS_RECORD_KEY),
                 storageArea: localStorage,
             }))
             window.dispatchEvent(new Event('focus'))
@@ -432,8 +433,8 @@ describe('App — identity change reloads instead of rewriting outgoing state', 
         // Deliver the cross-tab storage event for the verified switch signal.
         await act(async () => {
             window.dispatchEvent(new StorageEvent('storage', {
-                key: `hapi:identity-switch:${HUB}`,
-                newValue: localStorage.getItem(`hapi:identity-switch:${HUB}`),
+                key: ACCESS_RECORD_KEY,
+                newValue: localStorage.getItem(ACCESS_RECORD_KEY),
                 storageArea: localStorage,
             }))
         })
@@ -447,8 +448,8 @@ describe('App — identity change reloads instead of rewriting outgoing state', 
         // Subsequent storage/focus events must not loop.
         await act(async () => {
             window.dispatchEvent(new StorageEvent('storage', {
-                key: `hapi:identity-switch:${HUB}`,
-                newValue: localStorage.getItem(`hapi:identity-switch:${HUB}`),
+                key: ACCESS_RECORD_KEY,
+                newValue: localStorage.getItem(ACCESS_RECORD_KEY),
                 storageArea: localStorage,
             }))
             window.dispatchEvent(new Event('focus'))
@@ -459,7 +460,9 @@ describe('App — identity change reloads instead of rewriting outgoing state', 
     it.each([
         [403, 'Access denied', true],
         [403, 'Access denied', false],
+        [401, 'Invalid Cloudflare Access assertion', true],
         [401, 'Invalid Cloudflare Access assertion', false],
+        [404, 'Cloudflare Access disabled', true],
         [404, 'Cloudflare Access disabled', false],
     ] as const)('retires sibling views on %i %s (fresh tab %s)', async (status, error, fresh) => {
         let rejected = false
@@ -479,7 +482,7 @@ describe('App — identity change reloads instead of rewriting outgoing state', 
 
         renderApp()
         await screen.findByTestId('shell')
-        const outgoing = readLastIdentityKey(HUB)
+        expect(readCredentialIdentity(HUB, 'access')).toBe(readLastIdentityKey(HUB))
         const revision = readLastIdentityRevision(HUB)
         const siblingApi = reloadMocks.lastApi!
         rejected = fresh
@@ -494,14 +497,12 @@ describe('App — identity change reloads instead of rewriting outgoing state', 
         const cleared = readLastIdentityRevision(HUB)
         expect(cleared).toBeGreaterThan(revision!)
         await act(async () => {
-            window.dispatchEvent(new StorageEvent('storage', { key: `hapi:identity-switch:${HUB}` }))
+            window.dispatchEvent(new StorageEvent('storage', { key: ACCESS_RECORD_KEY }))
         })
         expect(screen.queryByTestId('shell')).not.toBeInTheDocument()
         expect(reloadMocks.reload).toHaveBeenCalledTimes(1)
         expect(readLastIdentityRevision(HUB)).toBe(cleared)
-        expect(JSON.parse(localStorage.getItem(`hapi:identity-switch:${HUB}`)!)).toEqual({
-            outgoing, incoming: null, revision: cleared,
-        })
+        expect(readCredentialIdentity(HUB, 'access')).toBeNull()
         const before = exchanges
         await act(async () => {
             window.dispatchEvent(new Event('focus'))
@@ -512,7 +513,7 @@ describe('App — identity change reloads instead of rewriting outgoing state', 
         expect(screen.queryByTestId('shell')).not.toBeInTheDocument()
     })
 
-    it('preserves the retirement signal when a second denial arrives before the sibling wakes', async () => {
+    it('keeps the rejection recorded when a second denial arrives before the sibling wakes', async () => {
         const activeJwt = { current: fakeJwt('alice') }
         stubFetch(activeJwt, { rejectNextSessions: false })
         renderApp()
@@ -550,13 +551,15 @@ describe('App — identity change reloads instead of rewriting outgoing state', 
         const alice = readLastIdentityKey(HUB)!
         refresh = true
         await act(async () => { screen.getByRole('button', { name: 'Fetch Sessions' }).click() })
+        // Another tab validates the same account again before the denial lands.
         writeLastIdentityKey(HUB, alice)
+        writeCredentialIdentity(HUB, 'access', alice)
         const revision = readLastIdentityRevision(HUB)
         await act(async () => { finish(jsonResponse({ error: 'Access denied' }, 403)) })
         await screen.findByRole('button', { name: 'Retry' })
         expect(readLastIdentityKey(HUB)).toBe(alice)
         expect(readLastIdentityRevision(HUB)).toBe(revision)
-        expect(localStorage.getItem(`hapi:identity-switch:${HUB}`)).toBeNull()
+        expect(readCredentialIdentity(HUB, 'access')).toBe(alice)
     })
 
     it('publishes an explicit logout for the account that was recovering without retiring it on the network error', async () => {
@@ -624,10 +627,11 @@ describe('App — identity change reloads instead of rewriting outgoing state', 
 
         activeJwt.current = bobToken
         writeLastIdentityKey(HUB, bobMarker)
+        writeCredentialIdentity(HUB, 'access', bobMarker)
         await act(async () => {
             window.dispatchEvent(new StorageEvent('storage', {
-                key: `hapi:last-identity:${HUB}`,
-                newValue: localStorage.getItem(`hapi:last-identity:${HUB}`),
+                key: ACCESS_RECORD_KEY,
+                newValue: localStorage.getItem(ACCESS_RECORD_KEY),
                 storageArea: localStorage,
             }))
         })

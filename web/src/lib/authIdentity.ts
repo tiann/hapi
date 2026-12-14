@@ -47,15 +47,6 @@ export function decodeJwtIdentityKey(token: string): string | null {
     return JSON.stringify([authMethod, ns, sub, email, uid])
 }
 
-export function isAccessIdentityKey(key: string): boolean {
-    try {
-        const identity: unknown = JSON.parse(key)
-        return Array.isArray(identity) && identity[0] === 'cloudflareAccess'
-    } catch {
-        return false
-    }
-}
-
 export function crossesIdentity(previousKey: string | null, nextKey: string | null): boolean {
     return previousKey !== nextKey
 }

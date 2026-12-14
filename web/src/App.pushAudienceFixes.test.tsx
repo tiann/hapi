@@ -261,12 +261,13 @@ describe('App — push audience clearing only on proven identity change', () => 
     })
 
     it('clears the previous push audience on a definitive Hub 403 Access denied unless a newer account replaced it', async () => {
-        const { readLastIdentityKey, writeLastIdentityKey } = await import('@/lib/identity-switch')
+        const { readLastIdentityKey, writeCredentialIdentity, writeLastIdentityKey } = await import('@/lib/identity-switch')
         const aliceMarker = JSON.stringify(['cloudflareAccess', 'default', 'alice-sub', 'alice@example.com', '1'])
         const bobMarker = JSON.stringify(['cloudflareAccess', 'work', 'bob-sub', 'bob@example.com', '1'])
 
         // Part 1: Fresh tab gets Hub-issued 403 Access denied while Alice's marker is still current.
         writeLastIdentityKey(window.location.origin, aliceMarker)
+        writeCredentialIdentity(window.location.origin, 'access', aliceMarker)
         vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
             const path = new URL(String(input), window.location.href).pathname
             if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
@@ -282,6 +283,7 @@ describe('App — push audience clearing only on proven identity change', () => 
         cleanup()
         pushAudienceMocks.post.mockReset()
         writeLastIdentityKey(window.location.origin, aliceMarker)
+        writeCredentialIdentity(window.location.origin, 'access', aliceMarker)
         let finishExchange!: (res: Response) => void
         const pendingExchange = new Promise<Response>((resolve) => { finishExchange = resolve })
         vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
@@ -297,6 +299,7 @@ describe('App — push audience clearing only on proven identity change', () => 
 
         // Sibling tab signs in as Bob before the 403 response returns.
         writeLastIdentityKey(window.location.origin, bobMarker)
+        writeCredentialIdentity(window.location.origin, 'access', bobMarker)
         await act(async () => {
             finishExchange(jsonResponse({ error: 'Access denied' }, 403))
             await pendingExchange
@@ -308,7 +311,7 @@ describe('App — push audience clearing only on proven identity change', () => 
     })
 
     it('clears another tab audience when a previously authenticated tab receives a Hub 403 Access denied', async () => {
-        const { readLastIdentityKey, writeLastIdentityKey } = await import('@/lib/identity-switch')
+        const { readLastIdentityKey, writeCredentialIdentity, writeLastIdentityKey } = await import('@/lib/identity-switch')
         const state = { rejectNextSessions: false, denied: false }
         vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
             const path = new URL(String(input), window.location.href).pathname
@@ -333,6 +336,7 @@ describe('App — push audience clearing only on proven identity change', () => 
         // Bob takes over in another tab, then an unlisted account triggers 403 in Alice's tab.
         const bobMarker = JSON.stringify(['cloudflareAccess', 'work', 'bob-sub', 'bob@example.com', '1'])
         writeLastIdentityKey(window.location.origin, bobMarker)
+        writeCredentialIdentity(window.location.origin, 'access', bobMarker)
         pushAudienceMocks.post.mockClear()
 
         state.denied = true

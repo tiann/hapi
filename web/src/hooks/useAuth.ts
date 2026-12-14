@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AuthProxyRedirectError } from '@/api/authProxy'
 import { ApiClient, ApiError } from '@/api/client'
 import { crossesIdentity, decodeJwtExpMs, decodeJwtIdentityKey, isCloudflareToken } from '@/lib/authIdentity'
-import { readLastIdentityKey, readLastIdentityRevision } from '@/lib/identity-switch'
+import { readCredentialRecord, readLastIdentityKey, readLastIdentityRevision, sharedCredentialOf } from '@/lib/identity-switch'
 import type { AuthResponse } from '@/types/api'
 import { isAuthRejectionStatus, TELEGRAM_AUTH_DISABLED_MESSAGE, type AuthConnectionFailure } from '@/lib/authConnection'
 
@@ -50,6 +50,11 @@ function classifyAuthError(error: unknown): AuthErrorKind {
     return 'transient'
 }
 
+/** A refusal of the credential itself: 401/403 (and 404 once Access is disabled), not a gateway 400 or a proxy page. */
+function isHubCredentialRefusal(error: unknown): boolean {
+    return error instanceof ApiError && (error.status === 401 || error.status === 403 || error.status === 404)
+}
+
 function getTransientRetryDelayMs(attempt: number, hasToken: boolean): number {
     if (hasToken) {
         return Math.min(15_000, 5_000 * (2 ** Math.min(attempt - 1, 2)))
@@ -74,16 +79,30 @@ function rememberAccessToken(baseUrl: string, accessToken: string): void {
     }
 }
 
+/** Shared sign-in state read when an exchange starts, so a late answer never overrides a newer one. */
 export type ExchangeSnapshot = {
     baseUrl: string
     identity: string | null | undefined
     revision: number | undefined
+    /** The credential record as stored, or null when the source has none. */
+    credentialRecord: string | null
+}
+
+function takeExchangeSnapshot(baseUrl: string, source: AuthSource): ExchangeSnapshot {
+    const credential = sharedCredentialOf(source.type)
+    return {
+        baseUrl,
+        identity: readLastIdentityKey(baseUrl),
+        revision: readLastIdentityRevision(baseUrl),
+        credentialRecord: credential ? readCredentialRecord(baseUrl, credential) : null,
+    }
 }
 
 export type SessionRetirement =
     | { reason: 'switch'; incoming: string | null }
     | { reason: 'sibling' | 'logout' | 'disputed' }
-    | { reason: 'rejected'; error: Error | string; denied: boolean; snapshot: ExchangeSnapshot }
+    /** `hubAnswer` is true only when the hub (or the Access edge in front of it) refused the credential; local expiry and proxy responses are not answers. */
+    | { reason: 'rejected'; error: Error | string; snapshot: ExchangeSnapshot; hubAnswer: boolean }
     | { reason: 'unbound'; snapshot: ExchangeSnapshot }
 
 export function useAuth(
@@ -101,6 +120,8 @@ export function useAuth(
     error: string | null
     errorStatus: number | null
     exchangeSnapshot: ExchangeSnapshot | null
+    /** The credential record read when the exchange behind the token started. */
+    exchangeCredentialRecord: string | null
     needsBinding: boolean
     connectionError: AuthConnectionFailure | null
     retryConnection: () => void
@@ -115,6 +136,8 @@ export function useAuth(
         authSource: AuthSource
         baseUrl: string
         exchangeSnapshot: ExchangeSnapshot | null
+        /** The credential record as it was when the exchange behind this session started. */
+        credentialRecord: string | null
     } | null>(null)
     const [connectionFailure, setConnectionFailure] = useState<{ source: AuthSource; baseUrl: string; failure: AuthConnectionFailure } | null>(null)
     const connectionError = connectionFailure?.source === authSource && connectionFailure.baseUrl === baseUrl ? connectionFailure.failure : null
@@ -146,6 +169,7 @@ export function useAuth(
     const token = isCurrentSession ? session.token : null
     const user = isCurrentSession ? session.user : null
     const exchangeSnapshot = isCurrentSession ? session.exchangeSnapshot : null
+    const exchangeCredentialRecord = isCurrentSession ? session.credentialRecord : null
 
     // Stable reference for auth source to use in effects
     const authSourceRef = useRef(authSource)
@@ -185,6 +209,7 @@ export function useAuth(
         auth: AuthResponse,
         source: AuthSource,
         snapshot: ExchangeSnapshot | null = null,
+        credentialRecord: string | null = null,
     ): boolean => {
         if (retirementRef.current) {
             return false
@@ -202,7 +227,7 @@ export function useAuth(
             activeIdentityRef.current = { key: nextIdentity }
         }
         tokenRef.current = auth.token
-        setSession({ token: auth.token, user: auth.user, authSource: source, baseUrl, exchangeSnapshot: snapshot })
+        setSession({ token: auth.token, user: auth.user, authSource: source, baseUrl, exchangeSnapshot: snapshot, credentialRecord })
         setError(null)
         setConnectionFailure(null)
         setNeedsBinding(false)
@@ -250,8 +275,9 @@ export function useAuth(
             authAbortRef.current = controller
             let timedOut = false
             const timeout = setTimeout(() => { timedOut = true; controller.abort() }, AUTH_REQUEST_TIMEOUT_MS)
-            let startIdentity = readLastIdentityKey(baseUrl)
-            let startRevision = readLastIdentityRevision(baseUrl)
+            const exchangeStart = takeExchangeSnapshot(baseUrl, currentSource)
+            let startIdentity = exchangeStart.identity
+            let startRevision = exchangeStart.revision
             try {
                 const client = new ApiClient('', { baseUrl })
                 let auth = await authenticateWith(client, currentSource, controller.signal)
@@ -296,9 +322,9 @@ export function useAuth(
                 nextTransientRetryAtRef.current = 0
                 lastErrorKindRef.current = null
                 const snapshot = currentSource.type === 'cloudflareAccess'
-                    ? { baseUrl, identity: startIdentity, revision: startRevision }
+                    ? { ...exchangeStart, identity: startIdentity, revision: startRevision }
                     : null
-                const applied = applyAuthenticatedSession(auth, currentSource, snapshot)
+                const applied = applyAuthenticatedSession(auth, currentSource, snapshot, exchangeStart.credentialRecord)
                 setTransientRetryTick(0)
                 return applied ? auth.token : null
             } catch (error) {
@@ -313,7 +339,7 @@ export function useAuth(
                 const kind = controller.signal.aborted ? 'transient' : terminal ? 'rejected' : classifyAuthError(error)
                 lastErrorKindRef.current = kind
 
-                const snapshot = { baseUrl, identity: startIdentity, revision: startRevision }
+                const snapshot = { ...exchangeStart, identity: startIdentity, revision: startRevision }
                 if (currentSource.type === 'telegram' && kind === 'not_bound') {
                     if (hadToken) {
                         retireSession({ reason: 'unbound', snapshot })
@@ -327,25 +353,21 @@ export function useAuth(
                 }
 
                 if (kind === 'rejected') {
-                    const denied = currentSource.type === 'cloudflareAccess'
-                        && error instanceof ApiError && error.status === 403 && error.code === 'Access denied'
-                    // Only the Hub's specific Access denial proves a browser
-                    // identity change even when this tab never held a session.
+                    // The hub's answer for this credential is final whether or
+                    // not this tab held a session: every tab signed in through
+                    // the same credential has to follow it.
                     const showHubError = options?.hardFail || currentSource.type === 'cloudflareAccess'
                         || isCloudflareToken(currentToken ?? '')
-                    if (!hadToken && !denied) {
-                        transientFailureCountRef.current = 0
-                        nextTransientRetryAtRef.current = 0
-                        setNeedsBinding(false)
-                        setError(error instanceof Error ? (showHubError ? error : error.message) : 'Auth failed')
-                        return null
-                    }
                     const expired = currentSource.type === 'telegram'
                         ? 'Session expired. Reopen the Mini App from Telegram.'
                         : 'Session expired. Please login again.'
+                    const hubError = error instanceof Error ? error : 'Auth failed'
                     retireSession({
-                        reason: 'rejected', denied, snapshot,
-                        error: showHubError ? (error instanceof Error ? error : 'Auth failed') : expired,
+                        reason: 'rejected', snapshot,
+                        hubAnswer: isHubCredentialRefusal(error),
+                        error: showHubError ? hubError
+                            : hadToken ? expired
+                            : error instanceof Error ? error.message : 'Auth failed',
                     })
                     return null
                 }
@@ -357,12 +379,7 @@ export function useAuth(
                     const isExpired = expMs !== null ? Date.now() >= expMs : false
                     const message = error instanceof Error ? error.message : 'Auth failed'
                     if (hadToken && (isExpired || options?.hardFail)) {
-                        retireSession({
-                            reason: 'rejected',
-                            denied: false,
-                            snapshot: { baseUrl, identity: startIdentity, revision: startRevision },
-                            error: message,
-                        })
+                        retireSession({ reason: 'rejected', snapshot, error: message, hubAnswer: false })
                     } else if (!hadToken) {
                         tokenRef.current = null
                         setSession(null)
@@ -571,12 +588,8 @@ export function useAuth(
                 if (Date.now() >= expMs && tokenRef.current === token) {
                     retireSession({
                         reason: 'rejected',
-                        denied: false,
-                        snapshot: {
-                            baseUrl,
-                            identity: readLastIdentityKey(baseUrl),
-                            revision: readLastIdentityRevision(baseUrl),
-                        },
+                        hubAnswer: false,
+                        snapshot: takeExchangeSnapshot(baseUrl, authSource),
                         error: authSource.type === 'telegram'
                             ? 'Session expired. Reopen the Mini App from Telegram.'
                             : 'Session expired. Please login again.',
@@ -670,5 +683,5 @@ export function useAuth(
             void pending.then(retry, retry)
         } else retry()
     }, [refreshAuth])
-    return { token, user, api, isLoading, error, errorStatus, exchangeSnapshot, needsBinding, connectionError, retryConnection, retireSession, bind, retry, handleSseClosed }
+    return { token, user, api, isLoading, error, errorStatus, exchangeSnapshot, exchangeCredentialRecord, needsBinding, connectionError, retryConnection, retireSession, bind, retry, handleSseClosed }
 }

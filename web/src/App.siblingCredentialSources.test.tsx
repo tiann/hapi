@@ -4,7 +4,7 @@ import { act, cleanup, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
 import { useAppContext } from '@/lib/app-context'
-import { readLastIdentityKey, writeIdentitySwitchSignal, writeLastIdentityKey } from '@/lib/identity-switch'
+import { readCredentialIdentity, readLastIdentityKey, writeCredentialIdentity, writeLastIdentityKey } from '@/lib/identity-switch'
 
 const reloadMocks = vi.hoisted(() => ({ reload: vi.fn() }))
 const audienceMocks = vi.hoisted(() => ({ post: vi.fn() }))
@@ -56,6 +56,7 @@ function jwt(claims: Record<string, unknown>): string {
 }
 
 const TELEGRAM_TOKEN = jwt({ uid: 7, ns: 'default' })
+const STORED_TOKEN = jwt({ uid: 3, ns: 'work' })
 const ACCESS_TOKEN = jwt({
     uid: 1, ns: 'default', authMethod: 'cloudflareAccess',
     cfAccessSub: 'alice-sub', cfAccessEmail: 'alice@example.com'
@@ -65,10 +66,11 @@ function jsonResponse(body: unknown, status = 200): Response {
     return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 }
 
-type TabKind = 'telegram' | 'access'
+type TabKind = 'telegram' | 'access' | 'token'
 type Tab = { kind: TabKind; unmount: () => void; container: HTMLElement }
 
-const state = { denied: false, rejectNextSessions: false }
+type AccessAnswer = 'ok' | 'denied' | 'edge-redirect' | 'hub-401' | 'disabled' | 'gateway-400'
+const state: { access: AccessAnswer; rejectNextSessions: boolean; tokenRevoked: boolean; gate: Promise<void> | null; held: number } = { access: 'ok', rejectNextSessions: false, tokenRevoked: false, gate: null, held: 0 }
 
 describe('App - sibling tabs that authenticate with different credentials', () => {
     const tabs: Tab[] = []
@@ -79,20 +81,48 @@ describe('App - sibling tabs that authenticate with different credentials', () =
         sessionStorage.clear()
         reloadMocks.reload.mockReset()
         audienceMocks.post.mockReset()
-        state.denied = false
+        state.access = 'ok'
+        state.tokenRevoked = false
         state.rejectNextSessions = false
+        state.gate = null
+        state.held = 0
         tabs.length = 0
         vi.stubGlobal('matchMedia', vi.fn(() => ({
             matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn()
         })))
-        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
             const path = new URL(String(input), window.location.href).pathname
             if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
             if (path === '/api/auth/cloudflare') {
-                if (state.denied) return jsonResponse({ error: 'Access denied' }, 403)
+                // The answer is decided when the request is made; a held
+                // request delivers it later.
+                const answer = state.access
+                if (state.gate) {
+                    const gate = state.gate
+                    state.gate = null
+                    state.held += 1
+                    await gate
+                }
+                if (answer === 'gateway-400') return jsonResponse({ error: 'Bad request' }, 400)
+                if (answer === 'denied') return jsonResponse({ error: 'Access denied' }, 403)
+                if (answer === 'hub-401') return jsonResponse({ error: 'Invalid Cloudflare Access assertion' }, 401)
+                if (answer === 'disabled') return jsonResponse({ error: 'Not Found' }, 404)
+                if (answer === 'edge-redirect') {
+                    // An Access edge that no longer has a session answers with a
+                    // cross-origin redirect, which fetch reports as opaque.
+                    const redirect = new Response(null)
+                    Object.defineProperty(redirect, 'type', { value: 'opaqueredirect' })
+                    return redirect
+                }
                 return jsonResponse({ token: ACCESS_TOKEN, user: { id: 1, firstName: 'Web User' } })
             }
-            if (path === '/api/auth') return jsonResponse({ token: TELEGRAM_TOKEN, user: { id: 7, firstName: 'Telegram User' } })
+            if (path === '/api/auth') {
+                if (!String(init?.body).includes('accessToken')) {
+                    return jsonResponse({ token: TELEGRAM_TOKEN, user: { id: 7, firstName: 'Telegram User' } })
+                }
+                if (state.tokenRevoked) return jsonResponse({ error: 'Invalid access token' }, 401)
+                return jsonResponse({ token: STORED_TOKEN, user: { id: 3, firstName: 'Token User' } })
+            }
             if (path === '/api/sessions') {
                 if (state.rejectNextSessions) {
                     state.rejectNextSessions = false
@@ -113,8 +143,9 @@ describe('App - sibling tabs that authenticate with different credentials', () =
 
     // One document boot of a tab: the launch URL decides the credential, the
     // way a Telegram launch carries initData and a plain tab uses Access.
-    async function boot(kind: TabKind): Promise<Tab> {
+    function open(kind: TabKind): Tab {
         window.history.replaceState(null, '', kind === 'telegram' ? '/?initData=tg-init-data' : '/')
+        if (kind === 'token') localStorage.setItem(`hapi_access_token::${HUB}`, 'stored-cli-token')
         const container = document.createElement('div')
         document.body.appendChild(container)
         const view = render(
@@ -127,17 +158,19 @@ describe('App - sibling tabs that authenticate with different credentials', () =
         )
         const tab = { kind, container, unmount: () => { view.unmount(); container.remove() } }
         tabs.push(tab)
-        await waitFor(() => expect(container.querySelector('[data-testid="shell"]')).not.toBeNull())
+        return tab
+    }
+
+    async function boot(kind: TabKind): Promise<Tab> {
+        const tab = open(kind)
+        await waitFor(() => expect(tab.container.querySelector('[data-testid="shell"]')).not.toBeNull())
         return tab
     }
 
     async function deliverStorageChange() {
         await act(async () => {
-            window.dispatchEvent(new StorageEvent('storage', {
-                key: `hapi:last-identity:${HUB}`,
-                newValue: localStorage.getItem(`hapi:last-identity:${HUB}`),
-                storageArea: localStorage,
-            }))
+            // A keyless storage event is what every tab sees for any change.
+            window.dispatchEvent(new StorageEvent('storage', { key: null, storageArea: localStorage }))
             window.dispatchEvent(new Event('focus'))
         })
     }
@@ -166,19 +199,12 @@ describe('App - sibling tabs that authenticate with different credentials', () =
         expect(readLastIdentityKey(HUB)).not.toBeUndefined()
     })
 
-    it('still retires a Telegram tab when its own identity is explicitly revoked', async () => {
-        await boot('telegram')
-        const outgoing = readLastIdentityKey(HUB)
-        expect(typeof outgoing).toBe('string')
-
-        writeLastIdentityKey(HUB, null)
-        writeIdentitySwitchSignal(HUB, outgoing as string, null)
-        await deliverStorageChange()
-
-        await waitFor(() => expect(reloadMocks.reload).toHaveBeenCalledTimes(1))
-    })
-
-    it('retires a sibling Access tab on a Hub denial while a Telegram tab owns the shared marker', async () => {
+    it.each<[string, AccessAnswer]>([
+        ['a Hub denial', 'denied'],
+        ['an Access edge sign-out redirect', 'edge-redirect'],
+        ['a Hub rejection of the assertion', 'hub-401'],
+        ['Access being disabled on the Hub', 'disabled'],
+    ])('retires a sibling Access tab on %s while a Telegram tab owns the shared marker', async (_label, answer) => {
         const accessA = await boot('access')
         const accessB = await boot('access')
         const telegram = await boot('telegram')
@@ -188,7 +214,7 @@ describe('App - sibling tabs that authenticate with different credentials', () =
         expect(reloadMocks.reload).not.toHaveBeenCalled()
         audienceMocks.post.mockClear()
 
-        state.denied = true
+        state.access = answer
         state.rejectNextSessions = true
         await act(async () => {
             accessA.container.querySelector<HTMLButtonElement>('button')!.click()
@@ -203,5 +229,167 @@ describe('App - sibling tabs that authenticate with different credentials', () =
         expect(readLastIdentityKey(HUB)).toBe(telegramMarker)
         expect(audienceMocks.post.mock.calls.some(([audience]) => audience === null)).toBe(false)
         expect(accessB.container.querySelector('[data-testid="shell"]')).toBeNull()
+    })
+
+    it.each<[string, AccessAnswer]>([
+        ['a Hub denial', 'denied'],
+        ['an Access edge sign-out redirect', 'edge-redirect'],
+        ['a Hub rejection of the assertion', 'hub-401'],
+    ])('retires an open Access tab when a newly opened tab meets %s', async (_label, answer) => {
+        const open1 = await boot('access')
+        const telegram = await boot('telegram')
+        await deliverStorageChange()
+        expect(reloadMocks.reload).not.toHaveBeenCalled()
+
+        // The new tab never held a session; its exchange is the first to see
+        // that the browser's Access session no longer signs in.
+        state.access = answer
+        const fresh = open('access')
+        await waitFor(() => expect(fresh.container.textContent).toMatch(/Cloudflare Access|Access denied|Auth failed/))
+        expect(fresh.container.querySelector('[data-testid="shell"]')).toBeNull()
+        await deliverStorageChange()
+
+        await waitFor(() => expect(reloadMocks.reload).toHaveBeenCalledTimes(1))
+        expect(open1.container.querySelector('[data-testid="shell"]')).toBeNull()
+        expect(telegram.container.querySelector('[data-testid="shell"]')).toHaveAttribute('data-token', TELEGRAM_TOKEN)
+    })
+
+    it('keeps a re-validated Access tab open after a sibling recorded a rejection that did not hold', async () => {
+        const accessA = await boot('access')
+        let accessB = await boot('access')
+
+        state.access = 'hub-401'
+        state.rejectNextSessions = true
+        await act(async () => {
+            accessA.container.querySelector<HTMLButtonElement>('button')!.click()
+        })
+        await waitFor(() => expect(accessA.container.querySelector('[data-testid="shell"]')).toBeNull())
+        await deliverStorageChange()
+        await waitFor(() => expect(reloadMocks.reload).toHaveBeenCalledTimes(1))
+
+        // The reload asks the hub again; this time the session is accepted.
+        state.access = 'ok'
+        accessB.unmount()
+        accessB = await boot('access')
+        await deliverStorageChange()
+
+        expect(reloadMocks.reload).toHaveBeenCalledTimes(1)
+        expect(accessB.container.querySelector('[data-testid="shell"]')).toHaveAttribute('data-token', ACCESS_TOKEN)
+    })
+
+    it('does not reload a stored-token tab when a Telegram tab signs in beside it', async () => {
+        const token = await boot('token')
+        const telegram = await boot('telegram')
+        await deliverStorageChange()
+
+        expect(reloadMocks.reload).not.toHaveBeenCalled()
+        expect(token.container.querySelector('[data-testid="shell"]')).toHaveAttribute('data-token', STORED_TOKEN)
+        expect(telegram.container.querySelector('[data-testid="shell"]')).toHaveAttribute('data-token', TELEGRAM_TOKEN)
+    })
+
+    it('keeps an open stored-token tab when a new tab\'s unvalidated token is rejected', async () => {
+        const telegram = await boot('telegram')
+        const open1 = await boot('token')
+        // The open token tab owns the shared marker and the push audience.
+        const marker = readLastIdentityKey(HUB)
+        expect(typeof marker).toBe('string')
+        audienceMocks.post.mockClear()
+
+        // A bad link or a mistyped token never held a session; the hub's
+        // refusal of it says nothing about the sign-in the other tab holds.
+        state.tokenRevoked = true
+        const fresh = open('token')
+        await waitFor(() => expect(fresh.container.textContent).toMatch(/Invalid access token/))
+        await deliverStorageChange()
+
+        expect(reloadMocks.reload).not.toHaveBeenCalled()
+        expect(open1.container.querySelector('[data-testid="shell"]')).toHaveAttribute('data-token', STORED_TOKEN)
+        expect(telegram.container.querySelector('[data-testid="shell"]')).toHaveAttribute('data-token', TELEGRAM_TOKEN)
+        expect(readLastIdentityKey(HUB)).toBe(marker)
+        expect(audienceMocks.post.mock.calls.some(([audience]) => audience === null)).toBe(false)
+    })
+
+    it('leaves the shared marker and push audience of a sibling account alone when a tab retires without a Hub answer', async () => {
+        const accessA = await boot('access')
+        await deliverStorageChange()
+
+        // Another tab signed in as a different account now owns the record and the marker.
+        writeCredentialIdentity(HUB, 'access', 'other-account')
+        writeLastIdentityKey(HUB, 'other-account')
+        audienceMocks.post.mockClear()
+
+        state.access = 'gateway-400'
+        state.rejectNextSessions = true
+        await act(async () => {
+            accessA.container.querySelector<HTMLButtonElement>('button')!.click()
+        })
+        await waitFor(() => expect(accessA.container.querySelector('[data-testid="shell"]')).toBeNull())
+
+        expect(readCredentialIdentity(HUB, 'access')).toBe('other-account')
+        expect(readLastIdentityKey(HUB)).toBe('other-account')
+        expect(audienceMocks.post.mock.calls.some(([audience]) => audience === null)).toBe(false)
+    })
+
+    it('retires a stored-token sibling when a validated stored-token tab is refused by the hub', async () => {
+        const tokenA = await boot('token')
+        const tokenB = await boot('token')
+        const telegram = await boot('telegram')
+
+        state.tokenRevoked = true
+        state.rejectNextSessions = true
+        await act(async () => {
+            tokenA.container.querySelector<HTMLButtonElement>('button')!.click()
+        })
+        await waitFor(() => expect(tokenA.container.querySelector('[data-testid="shell"]')).toBeNull())
+        await deliverStorageChange()
+
+        await waitFor(() => expect(reloadMocks.reload).toHaveBeenCalledTimes(1))
+        expect(tokenB.container.querySelector('[data-testid="shell"]')).toBeNull()
+        expect(telegram.container.querySelector('[data-testid="shell"]')).toHaveAttribute('data-token', TELEGRAM_TOKEN)
+    })
+
+    it('does not retire a sibling Access tab when the refusal is a gateway 400 rather than the hub\'s answer', async () => {
+        const accessA = await boot('access')
+        const accessB = await boot('access')
+        await deliverStorageChange()
+
+        state.access = 'gateway-400'
+        state.rejectNextSessions = true
+        await act(async () => {
+            accessA.container.querySelector<HTMLButtonElement>('button')!.click()
+        })
+        await waitFor(() => expect(accessA.container.querySelector('[data-testid="shell"]')).toBeNull())
+        await deliverStorageChange()
+
+        expect(reloadMocks.reload).not.toHaveBeenCalled()
+        expect(readCredentialIdentity(HUB, 'access')).not.toBeNull()
+        expect(accessB.container.querySelector('[data-testid="shell"]')).toHaveAttribute('data-token', ACCESS_TOKEN)
+    })
+
+    it('does not let a validation that began before a sibling\'s refusal record the identity again', async () => {
+        const accessA = await boot('access')
+        await boot('telegram')
+        await deliverStorageChange()
+
+        // A second Access tab starts validating, and its answer is held back.
+        let release: () => void = () => {}
+        state.gate = new Promise<void>((resolve) => { release = resolve })
+        const late = open('access')
+        await waitFor(() => expect(state.held).toBe(1))
+
+        // Meanwhile the Hub refuses the Access session in the first tab.
+        state.access = 'hub-401'
+        state.rejectNextSessions = true
+        await act(async () => {
+            accessA.container.querySelector<HTMLButtonElement>('button')!.click()
+        })
+        await waitFor(() => expect(accessA.container.querySelector('[data-testid="shell"]')).toBeNull())
+        expect(readCredentialIdentity(HUB, 'access')).toBeNull()
+
+        await act(async () => { release() })
+        // The late tab follows the refusal instead of undoing it.
+        await waitFor(() => expect(reloadMocks.reload).toHaveBeenCalledTimes(1))
+        expect(readCredentialIdentity(HUB, 'access')).toBeNull()
+        expect(late.container.querySelector('[data-testid="shell"]')).toBeNull()
     })
 })

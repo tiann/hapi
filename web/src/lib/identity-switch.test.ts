@@ -5,7 +5,11 @@ import { getAskUserQuestionDraft, saveAskUserQuestionDraft } from '@/lib/ask-use
 import { getQueuedEditRecovery, saveQueuedEditRecovery } from '@/lib/queued-edit-recovery'
 import {
     identityChangeNeedsReload,
+    readCredentialIdentity,
+    readCredentialRecord,
     reconcileIdentityOnBoot,
+    sharedCredentialOf,
+    writeCredentialIdentity,
     readLastIdentityKey,
     readTabIdentityKey,
     writeLastIdentityKey,
@@ -131,5 +135,44 @@ describe('identity switch boot reconciliation', () => {
         reconcileIdentityOnBoot(HUB, BOB, queryClient)
 
         expect(identityChangeNeedsReload(HUB, BOB)).toBe(false)
+    })
+})
+
+describe('credential record', () => {
+    beforeEach(() => {
+        localStorage.clear()
+    })
+
+    it('groups sign-ins by the place their tabs read them from', () => {
+        expect(sharedCredentialOf('cloudflareAccess')).toBe('access')
+        expect(sharedCredentialOf('accessToken')).toBe('stored')
+        expect(sharedCredentialOf('passkey')).toBe('stored')
+        expect(sharedCredentialOf('telegram')).toBeNull()
+        expect(sharedCredentialOf(undefined)).toBeNull()
+    })
+
+    it('keeps one answer per hub and credential', () => {
+        expect(readCredentialIdentity(HUB, 'access')).toBeUndefined()
+
+        writeCredentialIdentity(HUB, 'access', ALICE)
+        writeCredentialIdentity(HUB, 'stored', null)
+
+        expect(readCredentialIdentity(HUB, 'access')).toBe(ALICE)
+        expect(readCredentialIdentity(HUB, 'stored')).toBeNull()
+        expect(readCredentialIdentity('http://other.test', 'access')).toBeUndefined()
+    })
+
+    it('changes the stored record on every answer, including a repeated one', () => {
+        writeCredentialIdentity(HUB, 'access', ALICE)
+        const first = readCredentialRecord(HUB, 'access')
+        writeCredentialIdentity(HUB, 'access', ALICE)
+
+        expect(readCredentialRecord(HUB, 'access')).not.toBe(first)
+        expect(readCredentialIdentity(HUB, 'access')).toBe(ALICE)
+    })
+
+    it('treats a malformed record as no answer', () => {
+        localStorage.setItem(`hapi:credential-identity:access:${HUB}`, 'not json')
+        expect(readCredentialIdentity(HUB, 'access')).toBeUndefined()
     })
 })

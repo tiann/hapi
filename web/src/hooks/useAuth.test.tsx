@@ -274,9 +274,10 @@ describe('useAuth — Cloudflare revocation, transient errors, and retry', () =>
             .mockResolvedValueOnce({ token: jwt, user: { id: 'u1' } })
             .mockRejectedValueOnce(new MockError('Auth failed: HTTP 401', 401))
 
+        const onRetire = vi.fn()
         try {
             const authSource = { type: 'cloudflareAccess' as const }
-            const { result } = renderHook(() => useAuth(authSource, 'http://hub.test'))
+            const { result } = renderHook(() => useAuth(authSource, 'http://hub.test', { onRetire }))
 
             await waitFor(() => expect(result.current.token).toBe(jwt))
             const api1 = result.current.api as unknown as ApiWithOptions
@@ -289,6 +290,29 @@ describe('useAuth — Cloudflare revocation, transient errors, and retry', () =>
             expect(result.current.user).toBeNull()
             expect(result.current.api).toBeNull()
             expect(result.current.error).toBe('Auth failed: HTTP 401')
+            expect(onRetire.mock.calls[0][0]).toMatchObject({ reason: 'rejected', hubAnswer: true })
+        } finally {
+            spy.mockRestore()
+        }
+    })
+
+    it('retires the tab on a gateway 400 without presenting it as the hub refusing the credential', async () => {
+        const { MockApiClient: MockClient, MockApiError: MockError } = h
+        const exp = Math.floor(Date.now() / 1000) + 3600
+        const jwt = fakeJwt({ uid: 1, ns: 'default', authMethod: 'cloudflareAccess', cfAccessSub: 'sub-1', cfAccessEmail: 'alice@example.com', exp })
+        const spy = vi.spyOn(MockClient.prototype, 'authenticateWithCloudflare')
+            .mockResolvedValueOnce({ token: jwt, user: { id: 'u1' } })
+            .mockRejectedValueOnce(new MockError('Auth failed: HTTP 400', 400))
+        const onRetire = vi.fn()
+        try {
+            const authSource = { type: 'cloudflareAccess' as const }
+            const { result } = renderHook(() => useAuth(authSource, 'http://hub.test', { onRetire }))
+            await waitFor(() => expect(result.current.token).toBe(jwt))
+            const api1 = result.current.api as unknown as ApiWithOptions
+            await act(async () => { await api1.options?.onUnauthorized?.() })
+
+            expect(result.current.token).toBeNull()
+            expect(onRetire.mock.calls[0][0]).toMatchObject({ reason: 'rejected', hubAnswer: false })
         } finally {
             spy.mockRestore()
         }
@@ -384,7 +408,7 @@ describe('useAuth — Cloudflare revocation, transient errors, and retry', () =>
             expect(result.current.token).toBeNull()
             expect(result.current.error).toBe('Session expired. Please login again.')
             expect(onRetire).toHaveBeenCalledOnce()
-            expect(onRetire.mock.calls[0][0]).toMatchObject({ reason: 'rejected', denied: false })
+            expect(onRetire.mock.calls[0][0]).toMatchObject({ reason: 'rejected', hubAnswer: false })
             spy.mockRestore()
         } finally {
             vi.useRealTimers()
@@ -798,7 +822,7 @@ describe('useAuth — weak-network and JWT expiry resilience', () => {
         expect(result.current.token).toBeNull()
         expect(result.current.error).toBe(AUTH_PROXY_REDIRECT_MESSAGE)
         expect(onRetire).toHaveBeenCalledOnce()
-        expect(onRetire.mock.calls[0][0]).toMatchObject({ reason: 'rejected', denied: false })
+        expect(onRetire.mock.calls[0][0]).toMatchObject({ reason: 'rejected', hubAnswer: false })
     })
 
     it('refreshes via handleSseClosed immediately when JWT is expiring and respects 15s cooldown otherwise', async () => {

@@ -6,32 +6,14 @@ import { clearAuthenticatedApiCaches } from '@/lib/swCachePolicy'
 
 const MARKER_PREFIX = 'hapi:last-identity:'
 const REVISION_PREFIX = 'hapi:last-identity-rev:'
-const SWITCH_PREFIX = 'hapi:identity-switch:'
+const CREDENTIAL_PREFIX = 'hapi:credential-identity:'
 
 function markerKey(baseUrl: string): string {
     return `${MARKER_PREFIX}${baseUrl}`
 }
 
-export function lastIdentityStorageKey(baseUrl: string): string {
-    return markerKey(baseUrl)
-}
-
 function revisionKey(baseUrl: string): string {
     return `${REVISION_PREFIX}${baseUrl}`
-}
-
-function switchKey(baseUrl: string): string {
-    return `${SWITCH_PREFIX}${baseUrl}`
-}
-
-export function identitySwitchStorageKey(baseUrl: string): string {
-    return switchKey(baseUrl)
-}
-
-export type IdentitySwitchSignal = {
-    outgoing: string
-    incoming: string | null
-    revision: number
 }
 
 function readShared(key: string): string | null {
@@ -73,42 +55,68 @@ function writeShared(baseUrl: string, identityKey: string | null): void {
         localStorage.setItem(markerKey(baseUrl), JSON.stringify(identityKey))
         const nextRevision = Math.max((readLastIdentityRevision(baseUrl) ?? 0) + 1, Date.now())
         localStorage.setItem(revisionKey(baseUrl), String(nextRevision))
-        localStorage.removeItem(switchKey(baseUrl))
     } catch {
         // Storage errors are non-fatal: the current document still reloads.
     }
 }
 
-export function writeIdentitySwitchSignal(baseUrl: string, outgoing: string, incoming: string | null): void {
+/**
+ * A sign-in that several tabs read from one place: Access tabs share the
+ * browser's Access session, and token and passkey tabs share this browser's
+ * stored sign-in. A Telegram launch belongs to its own tab.
+ */
+export type SharedCredential = 'access' | 'stored'
+
+export function sharedCredentialOf(
+    sourceType: 'telegram' | 'accessToken' | 'cloudflareAccess' | 'passkey' | undefined,
+): SharedCredential | null {
+    if (sourceType === 'cloudflareAccess') return 'access'
+    if (sourceType === 'accessToken' || sourceType === 'passkey') return 'stored'
+    return null
+}
+
+export function credentialIdentityStorageKey(baseUrl: string, credential: SharedCredential): string {
+    return `${CREDENTIAL_PREFIX}${credential}:${baseUrl}`
+}
+
+/**
+ * The credential record (localStorage, one per hub and shared credential)
+ * holds the last answer the hub gave for that credential: the identity it
+ * validated, or null once it was rejected or signed out. Every tab that
+ * signed in through the credential compares its own identity with the record,
+ * so one tab's outcome reaches all of them whichever tab owns the shared
+ * marker. Undefined means no tab has recorded an answer yet.
+ */
+export function readCredentialIdentity(baseUrl: string, credential: SharedCredential): string | null | undefined {
+    const raw = readCredentialRecord(baseUrl, credential)
+    if (raw === null) return undefined
     try {
-        const revision = readLastIdentityRevision(baseUrl)
-        if (revision === undefined) return
-        const payload: IdentitySwitchSignal = { outgoing, incoming, revision }
-        localStorage.setItem(switchKey(baseUrl), JSON.stringify(payload))
+        const parsed = JSON.parse(raw) as { identity?: unknown } | null
+        const identity = parsed && typeof parsed === 'object' ? parsed.identity : undefined
+        return identity === null || typeof identity === 'string' ? identity : undefined
     } catch {
-        // Storage errors are non-fatal: the current document still reloads.
+        return undefined
     }
 }
 
-export function readIdentitySwitchSignal(baseUrl: string): IdentitySwitchSignal | null {
-    const raw = readShared(switchKey(baseUrl))
-    if (raw === null) return null
+/** The stored record as written. Every write changes it, so comparing two reads tells whether an answer arrived in between. */
+export function readCredentialRecord(baseUrl: string, credential: SharedCredential): string | null {
+    return readShared(credentialIdentityStorageKey(baseUrl, credential))
+}
+
+export function writeCredentialIdentity(baseUrl: string, credential: SharedCredential, identityKey: string | null): void {
     try {
-        const parsed = JSON.parse(raw) as Partial<IdentitySwitchSignal> | null
-        if (
-            !parsed
-            || typeof parsed !== 'object'
-            || typeof parsed.outgoing !== 'string'
-            || (parsed.incoming !== null && typeof parsed.incoming !== 'string')
-            || typeof parsed.revision !== 'number'
-            || !Number.isSafeInteger(parsed.revision)
-            || parsed.revision <= 0
-        ) {
-            return null
+        const key = credentialIdentityStorageKey(baseUrl, credential)
+        let previous = 0
+        try {
+            const parsed = JSON.parse(localStorage.getItem(key) ?? 'null') as { rev?: unknown } | null
+            if (parsed && typeof parsed.rev === 'number' && Number.isSafeInteger(parsed.rev)) previous = parsed.rev
+        } catch {
+            // A malformed record is replaced.
         }
-        return { outgoing: parsed.outgoing, incoming: parsed.incoming, revision: parsed.revision }
+        localStorage.setItem(key, JSON.stringify({ identity: identityKey, rev: previous + 1 }))
     } catch {
-        return null
+        // Storage errors are non-fatal: each tab still learns the outcome from the hub.
     }
 }
 
