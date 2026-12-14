@@ -62,6 +62,7 @@ function expectMovedAttachments(
         sourceSessionId,
         targetSessionId,
         expect.any(Function),
+        '',
     )
     const resolve = mocks.moveDraftAttachments.mock.calls.find(
         (call) => call[0] === sourceSessionId && call[1] === targetSessionId,
@@ -113,9 +114,9 @@ describe('transferComposerDraft', () => {
 
         await transferComposerDraft('old-live', 'new-live')
 
-        expect(mocks.saveDraft).toHaveBeenCalledWith('new-live', 'latest text')
+        expect(mocks.saveDraft).toHaveBeenCalledWith('new-live', 'latest text', '')
         expectMovedAttachments('old-live', 'new-live', [{ id: 'a1', file }])
-        expect(mocks.clearDraft).toHaveBeenCalledWith('old-live')
+        expect(mocks.clearDraft).toHaveBeenCalledWith('old-live', '')
         expect(mocks.saveDraftAttachments).not.toHaveBeenCalled()
         expect(mocks.getDraftAttachments).not.toHaveBeenCalled()
         expect(composerDraftWasHandedOff('old-live')).toBe(true)
@@ -134,7 +135,7 @@ describe('transferComposerDraft', () => {
 
         await transferComposerDraft('old-stored', 'new-stored')
 
-        expect(mocks.saveDraft).toHaveBeenCalledWith('new-stored', 'persisted text')
+        expect(mocks.saveDraft).toHaveBeenCalledWith('new-stored', 'persisted text', '')
         expectMovedAttachments('old-stored', 'new-stored', [{
             id: 'uploaded-1',
             file,
@@ -142,7 +143,7 @@ describe('transferComposerDraft', () => {
             previewUrl: undefined,
             uploadSessionId: undefined,
         }])
-        expect(mocks.clearDraft).toHaveBeenCalledWith('old-stored')
+        expect(mocks.clearDraft).toHaveBeenCalledWith('old-stored', '')
     })
 
     it('does not resurrect persisted text when the live composer is empty', async () => {
@@ -151,7 +152,7 @@ describe('transferComposerDraft', () => {
 
         await transferComposerDraft('old-empty', 'new-empty')
 
-        expect(mocks.saveDraft).toHaveBeenCalledWith('new-empty', '')
+        expect(mocks.saveDraft).toHaveBeenCalledWith('new-empty', '', '')
         expectMovedAttachments('old-empty', 'new-empty', [])
     })
 
@@ -169,7 +170,7 @@ describe('transferComposerDraft', () => {
 
         await transferComposerDraft('old-empty', 'new-empty')
 
-        expect(mocks.saveDraft).toHaveBeenCalledWith('new-empty', 'typed while inactive')
+        expect(mocks.saveDraft).toHaveBeenCalledWith('new-empty', 'typed while inactive', '')
         expectMovedAttachments('old-empty', 'new-empty', [{
             id: 'kept-1',
             file,
@@ -220,7 +221,7 @@ describe('transferComposerDraft', () => {
 
         await transferComposerDraft('old-stored', 'new-stored')
 
-        expect(mocks.saveDraft).toHaveBeenCalledWith('new-stored', 'source text')
+        expect(mocks.saveDraft).toHaveBeenCalledWith('new-stored', 'source text', '')
         expectMovedAttachments('old-stored', 'new-stored', [{
             id: 'source-1',
             file: sourceFile,
@@ -425,7 +426,7 @@ describe('handoffComposerDraft', () => {
         releaseDrain()
         await transfer
 
-        expect(mocks.saveDraft).toHaveBeenCalledWith('target-a', 'typed during wait')
+        expect(mocks.saveDraft).toHaveBeenCalledWith('target-a', 'typed during wait', '')
         expect(composerDraftWasHandedOff('source-a')).toBe(true)
     })
 
@@ -456,7 +457,7 @@ describe('handoffComposerDraft', () => {
         releaseDrain()
         await transfer
 
-        expect(mocks.saveDraft).toHaveBeenCalledWith('target-a', 'submitted hello')
+        expect(mocks.saveDraft).toHaveBeenCalledWith('target-a', 'submitted hello', '')
         expect(composerDraftWasHandedOff('source-a')).toBe(true)
     })
 
@@ -479,7 +480,7 @@ describe('handoffComposerDraft', () => {
         targetDraft = 'latest destination'
         releaseDrain()
         await transfer
-        expect(mocks.saveDraft).toHaveBeenCalledWith('target-a', 'latest destination source follow-up')
+        expect(mocks.saveDraft).toHaveBeenCalledWith('target-a', 'latest destination source follow-up', '')
     })
 
     it('applies textOverride on same-id resume when attachments stay put', async () => {
@@ -490,7 +491,7 @@ describe('handoffComposerDraft', () => {
             [],
             { textOverride: 'submitted hello' },
         )
-        expect(mocks.saveDraft).toHaveBeenCalledWith('session-same', 'submitted hello')
+        expect(mocks.saveDraft).toHaveBeenCalledWith('session-same', 'submitted hello', '')
         expect(mocks.moveDraftAttachments).not.toHaveBeenCalled()
     })
 
@@ -525,7 +526,7 @@ describe('handoffComposerDraft', () => {
         releaseDrain()
         await transfer
 
-        expect(mocks.saveDraft).toHaveBeenCalledWith('target-a', 'typed during wait')
+        expect(mocks.saveDraft).toHaveBeenCalledWith('target-a', 'typed during wait', '')
         expect(movedDuringDrain).toEqual([
             expect.objectContaining({ id: 'stored-1', file: stored }),
         ])
@@ -631,7 +632,7 @@ describe('handoffComposerDraft', () => {
         expect(composerDraftWasHandedOff('source-a')).toBe(false)
         // Text is independently recoverable under the resumed id even when
         // attachment storage fails closed.
-        expect(mocks.saveDraft).toHaveBeenCalledWith('target-a', 'typed')
+        expect(mocks.saveDraft).toHaveBeenCalledWith('target-a', 'typed', '')
     })
 
     it('still leaves target text after navigate when attachment read fails', async () => {
@@ -644,7 +645,7 @@ describe('handoffComposerDraft', () => {
         await transferComposerDraftThenNavigate('source-a', 'target-a', navigate)
 
         expect(navigate).toHaveBeenCalledOnce()
-        expect(mocks.saveDraft).toHaveBeenCalledWith('target-a', 'typed')
+        expect(mocks.saveDraft).toHaveBeenCalledWith('target-a', 'typed', '')
         expect(mocks.moveDraftAttachments).not.toHaveBeenCalled()
     })
 
@@ -663,7 +664,7 @@ describe('handoffComposerDraft', () => {
 
         expect(onNavigable).toHaveBeenCalledWith('target-a')
         expect(composerDraftWasHandedOff('source-a')).toBe(false)
-        expect(mocks.saveDraft).toHaveBeenCalledWith('target-a', 'typed')
+        expect(mocks.saveDraft).toHaveBeenCalledWith('target-a', 'typed', '')
     })
 
     it('navigates after resume even when transferComposerDraftThenNavigate hits a move failure', async () => {
@@ -900,13 +901,14 @@ describe('persistInactiveComposerAttachments', () => {
             'new-pending',
             'new-pending',
             expect.any(Function),
+            '',
         )
         const corrective = mocks.moveDraftAttachments.mock.calls.find(
             (call) => call[0] === 'new-pending' && call[1] === 'new-pending',
         )?.[2] as (() => Array<{ id: string }>) | undefined
         expect(corrective?.().map((item) => item.id)).toEqual(['kept-1'])
         expect(composerDraftWasHandedOff('old-pending')).toBe(true)
-        expect(mocks.clearDraft).toHaveBeenCalledWith('old-pending')
+        expect(mocks.clearDraft).toHaveBeenCalledWith('old-pending', '')
     })
 
     it('does not mark a durable handoff when the corrective target write rejects', async () => {
@@ -938,7 +940,7 @@ describe('persistInactiveComposerAttachments', () => {
 
         expect(correctiveCalls).toBe(1)
         expect(composerDraftWasHandedOff('old-pending')).toBe(false)
-        expect(mocks.clearDraft).not.toHaveBeenCalledWith('old-pending')
+        expect(mocks.clearDraft).not.toHaveBeenCalledWith('old-pending', '')
     })
 
     it('repeats the corrective target write until late edits stabilize', async () => {
@@ -969,7 +971,7 @@ describe('persistInactiveComposerAttachments', () => {
         await transfer
 
         expect(correctiveCalls).toBeGreaterThanOrEqual(2)
-        expect(mocks.saveDraft).toHaveBeenCalledWith('new-pending', 'final typed')
+        expect(mocks.saveDraft).toHaveBeenCalledWith('new-pending', 'final typed', '')
         expect(composerDraftWasHandedOff('old-pending')).toBe(true)
     })
 

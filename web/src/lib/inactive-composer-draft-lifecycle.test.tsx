@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, waitFor } from '@testing-library/react'
 import { useEffect, useRef, useState, type ReactElement } from 'react'
+import * as attachmentDrafts from '@/lib/composer-attachment-drafts'
+import { setComposerDraftScope } from '@/lib/composerDraftScope'
 import { clearDraft, getDraft, saveDraft } from '@/lib/composer-drafts'
 import {
     clearDraftAttachments,
@@ -12,6 +14,7 @@ import { useComposerDraft } from '@/hooks/useComposerDraft'
 import {
     attachmentDraftRevision,
     clearComposerDraftSnapshot,
+    composerDraftWasHandedOff,
     persistInactiveComposerAttachments,
     resetInactiveComposerAttachmentVisibility,
     setComposerDraftSnapshot,
@@ -132,6 +135,32 @@ describe('inactive composer draft lifecycle', () => {
             clearComposerDraftSnapshot(sessionId)
         }
         sessionStorage.clear()
+    })
+
+    it('keeps resumed text and attachments together when sign-out interrupts the first move', async () => {
+        const move = attachmentDrafts.moveDraftAttachments
+        const first = vi.spyOn(attachmentDrafts, 'moveDraftAttachments').mockImplementationOnce(async (...args) => {
+            const result = await move(...args)
+            setComposerDraftScope('')
+            return result
+        })
+        try {
+            setComposerDraftScope('alice')
+            saveDraft('session-source', 'private text')
+            saveDraftAttachments('session-source', [{ id: 'file', file: new File(['data'], 'private.txt') }])
+            await transferComposerDraft('session-source', 'session-reopened')
+            expect(composerDraftWasHandedOff('session-source')).toBe(false)
+            expect(getDraft('session-reopened')).toBe('')
+            expect(await getDraftAttachments('session-reopened')).toEqual([])
+            setComposerDraftScope('alice')
+            expect(composerDraftWasHandedOff('session-source')).toBe(true)
+            expect(getDraft('session-source')).toBe('')
+            expect(getDraft('session-reopened')).toBe('private text')
+            expect((await getDraftAttachments('session-reopened')).map(file => file.name)).toEqual(['private.txt'])
+        } finally {
+            first.mockRestore()
+            setComposerDraftScope('')
+        }
     })
 
     async function flushRAF() {

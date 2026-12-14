@@ -213,7 +213,7 @@ export function useComposerDraft(
         // Pin the outgoing identity while saving: a keyed remount for another
         // account must not turn this final save into the other account's draft.
         const persistNow = () => {
-            if (composerDraftWasHandedOff(sessionId)) return
+            if (composerDraftWasHandedOff(sessionId, scope)) return
             if (draftReadyRef.current) {
                 saveDraft(sessionId, composerTextRef.current, scope)
             }

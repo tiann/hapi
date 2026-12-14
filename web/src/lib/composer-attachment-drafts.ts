@@ -224,8 +224,8 @@ export async function moveDraftAttachments(
     sourceSessionId: string,
     targetSessionId: string,
     resolveAttachments: () => AttachmentDraftInput[],
+    scope = getComposerDraftScope(),
 ): Promise<AttachmentDraftInput[]> {
-    const scope = getComposerDraftScope()
     const sourceKey = scopedDraftKey(sourceSessionId, scope)
     const targetKey = scopedDraftKey(targetSessionId, scope)
     if (sourceSessionId === targetSessionId) {

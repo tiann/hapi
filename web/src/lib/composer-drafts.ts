@@ -102,9 +102,9 @@ function persist(): void {
     }
 }
 
-export function getDraft(sessionId: string): string {
+export function getDraft(sessionId: string, scope = getComposerDraftScope()): string {
     const drafts = hydrate()
-    return drafts[scopedDraftKey(sessionId)] ?? ''
+    return drafts[scopedDraftKey(sessionId, scope)] ?? ''
 }
 
 export function saveDraft(sessionId: string, text: string, scope = getComposerDraftScope()): void {
@@ -124,9 +124,6 @@ export function saveDraft(sessionId: string, text: string, scope = getComposerDr
     persist()
 }
 
-export function clearDraft(sessionId: string): void {
-    markDraftEdited(sessionId)
-    const drafts = hydrate()
-    delete drafts[scopedDraftKey(sessionId)]
-    persist()
+export function clearDraft(sessionId: string, scope = getComposerDraftScope()): void {
+    saveDraft(sessionId, '', scope)
 }
