@@ -335,11 +335,10 @@ export function SessionHeader(props: {
         if (queryClient.isMutating({ mutationKey: sessionReopenMutationKey(session.id), exact: true })) return
         setReopenError(null)
         try {
-            const result = await reopenSession()
-            if (result.sessionId && result.sessionId !== session.id) {
-                retargetSharePendingTransfer(session.id, result.sessionId)
-                await onSessionReopened?.(result.sessionId)
-            }
+            await reopenSession((targetId) => {
+                retargetSharePendingTransfer(session.id, targetId)
+                return onSessionReopened?.(targetId)
+            })
         } catch (error) {
             setReopenError(formatReopenError(error))
         }

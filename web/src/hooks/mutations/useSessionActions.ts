@@ -4,6 +4,7 @@ import { isPermissionModeAllowedForFlavor } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import type { CodexCollaborationMode, CopilotAgentMode, PermissionMode, SessionResponse, SessionsResponse } from '@/types/api'
 import type { ReopenSessionResponse } from '@hapi/protocol/apiTypes'
+import { useOptionalRemoveToast } from '@/lib/toast-context'
 import { queryKeys } from '@/lib/query-keys'
 import { clearMessageWindow } from '@/lib/message-window-store'
 import { isKnownFlavor } from '@hapi/protocol'
@@ -12,6 +13,9 @@ export const sessionModelMutationKey = (sessionId: string) => ['session-model', 
 export const sessionArchiveMutationKey = (sessionId: string | null) => ['session-archive', sessionId] as const
 export const sessionReopenMutationKey = (sessionId: string | null) => ['session-reopen', sessionId] as const
 export const sessionPinMutationKey = (sessionId: string | null) => ['session-pin', sessionId] as const
+
+export const archiveToastId = (sessionId: string) => `archive:${sessionId}`
+type ReopenHandoff = (targetId: string) => void | Promise<void>
 
 export function useSessionActions(
     api: ApiClient | null,
@@ -22,7 +26,7 @@ export function useSessionActions(
     abortSession: () => Promise<void>
     isAborting: boolean
     archiveSession: () => Promise<void>
-    reopenSession: () => Promise<ReopenSessionResponse>
+    reopenSession: (handoff?: ReopenHandoff) => Promise<ReopenSessionResponse>
     switchSession: () => Promise<void>
     setPermissionMode: (mode: PermissionMode) => Promise<void>
     setCollaborationMode: (mode: CodexCollaborationMode) => Promise<void>
@@ -44,6 +48,7 @@ export function useSessionActions(
     isPending: boolean
 } {
     const queryClient = useQueryClient()
+    const removeToast = useOptionalRemoveToast()
 
     const markSessionActiveInCache = (targetSessionId: string) => {
         // 中文注释：恢复/重开接口成功后，session-alive SSE 可能已经先到或稍后才到。
@@ -108,7 +113,7 @@ export function useSessionActions(
         onSuccess: () => void invalidateSession(),
     })
 
-    const reopenMutation = useMutation<ReopenSessionResponse, Error, void>({
+    const reopenMutation = useMutation<ReopenSessionResponse, Error, ReopenHandoff | undefined>({
         mutationKey: sessionReopenMutationKey(sessionId),
         mutationFn: async () => {
             if (!api || !sessionId) {
@@ -116,7 +121,8 @@ export function useSessionActions(
             }
             return await api.reopenSession(sessionId)
         },
-        onSuccess: (result) => {
+        onSuccess: (result, handoff) => {
+            if (sessionId) removeToast?.(archiveToastId(sessionId))
             void (async () => {
                 // When reopen merges into a different id, the source detail may
                 // already be gone. Invalidating it while still on the source
@@ -128,6 +134,8 @@ export function useSessionActions(
                 }
                 markSessionActiveInCache(result.sessionId)
             })()
+            // Keep the shared mutation pending until the replacement owns the draft.
+            if (result.sessionId !== sessionId) return handoff?.(result.sessionId)
         },
     })
 
@@ -346,7 +354,7 @@ export function useSessionActions(
         abortSession: abortMutation.mutateAsync,
         isAborting: abortMutation.isPending,
         archiveSession: archiveMutation.mutateAsync,
-        reopenSession: reopenMutation.mutateAsync,
+        reopenSession: (handoff) => reopenMutation.mutateAsync(handoff),
         switchSession: switchMutation.mutateAsync,
         setPermissionMode: permissionMutation.mutateAsync,
         setCollaborationMode: collaborationMutation.mutateAsync,

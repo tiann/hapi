@@ -16,7 +16,7 @@ import {
 import { useLongPress } from '@/hooks/useLongPress'
 import { useLowRateAnimation } from '@/hooks/useLowRateAnimation'
 import { usePlatform } from '@/hooks/usePlatform'
-import { sessionArchiveMutationKey, sessionPinMutationKey, sessionReopenMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
+import { archiveToastId, sessionArchiveMutationKey, sessionPinMutationKey, sessionReopenMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
 import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
@@ -178,7 +178,7 @@ import { useScratchlistSessionIds } from '@/hooks/queries/useScratchlistSessionI
 import { CalendarIcon, formatDateValue, parseLocalDate, SessionDateRangePicker } from '@/components/SessionDateFilter'
 import { UnblockReasonDialog } from '@/components/UnblockReasonDialog'
 import { Spinner } from '@/components/Spinner'
-import { transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
+import { composerDraftWasHandedOff, transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
 import { useAddToast } from '@/lib/toast-context'
 import {
     shedToolbarSlots,
@@ -2140,10 +2140,15 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
 
     const handleReopen = async () => {
         // An archive toast can outlive its row, so check the shared state at click time.
-        if (queryClient.isMutating(reopenFilter)) return
+        if (queryClient.isMutating(reopenFilter) || composerDraftWasHandedOff(s.id)) return
         let targetId: string
         try {
-            const result = await reopenSession()
+            const result = await reopenSession((id) => {
+                retargetSharePendingTransfer(s.id, id)
+                return transferComposerDraftThenNavigate(s.id, id, () => {
+                    if (props.getSelectedSessionId() === s.id) onSelect(id)
+                })
+            })
             targetId = result.sessionId
         } catch (error) {
             const uncertain = error instanceof TypeError || error instanceof SyntaxError
@@ -2157,25 +2162,16 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
             return
         }
 
-        const showResult = () => {
-            const currentId = props.getSelectedSessionId()
-            if (currentId === s.id && targetId !== s.id) onSelect(targetId)
-            addToast({
-                title: t('session.reopen.success'),
-                body: sessionName,
-                sessionId: '', url: '',
-                action: currentId === s.id || currentId === targetId ? undefined : {
-                    label: t('session.reopen.enter'),
-                    onClick: () => onSelect(targetId)
-                }
-            })
-        }
-        if (targetId === s.id) {
-            showResult()
-            return
-        }
-        retargetSharePendingTransfer(s.id, targetId)
-        await transferComposerDraftThenNavigate(s.id, targetId, showResult)
+        const currentId = props.getSelectedSessionId()
+        addToast({
+            title: t('session.reopen.success'),
+            body: sessionName,
+            sessionId: '', url: '',
+            action: currentId === s.id || currentId === targetId ? undefined : {
+                label: t('session.reopen.enter'),
+                onClick: () => onSelect(targetId)
+            }
+        })
     }
 
     const quickUnpinPending = useIsMutating({
@@ -2263,7 +2259,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     label: t('session.action.reopen'),
                     onClick: () => void handleReopen()
                 }
-            })
+            }, archiveToastId(s.id))
         } catch (error) {
             addToast({
                 title: t('dialog.archive.error'),
