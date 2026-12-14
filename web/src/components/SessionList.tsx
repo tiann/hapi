@@ -16,8 +16,11 @@ import {
 import { useLongPress } from '@/hooks/useLongPress'
 import { useLowRateAnimation } from '@/hooks/useLowRateAnimation'
 import { usePlatform } from '@/hooks/usePlatform'
-import { archiveToastId, sessionArchiveMutationKey, sessionPinMutationKey, sessionReopenMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
-import { useIsMutating, useQueryClient } from '@tanstack/react-query'
+import {
+    archiveToastId, sessionArchiveMutationKey, sessionPinMutationKey,
+    sessionReopenMutationKey, sessionReopenMutationPrefix, useSessionActions
+} from '@/hooks/mutations/useSessionActions'
+import { useIsMutating, useMutationState, useQueryClient } from '@tanstack/react-query'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
@@ -2028,6 +2031,16 @@ function GroupSummaryLine(props: {
     )
 }
 
+function ReopenProgress() {
+    const { t } = useTranslation()
+    return (
+        <span role="status" className="flex items-center gap-1 text-xs text-[var(--app-link)]">
+            <Spinner size="sm" label={null} className="text-current" />
+            {t('session.reopen.pending')}
+        </span>
+    )
+}
+
 const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const { t } = useTranslation()
     const addToast = useAddToast()
@@ -2436,12 +2449,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         trailingClassName={hasQuickAction ? 'session-row-trailing' : undefined}
                         showStoppedTime={showStoppedTime}
                     />
-                    {reopening ? (
-                        <span role="status" className="flex items-center gap-1 text-xs text-[var(--app-link)]">
-                            <Spinner size="sm" label={null} className="text-current" />
-                            {t('session.reopen.pending')}
-                        </span>
-                    ) : null}
+                    {reopening ? <ReopenProgress /> : null}
                 </button>
                 {githubPrAwarenessEnabled && primaryPrRef ? (
                     <div
@@ -3110,6 +3118,12 @@ export function SessionList(props: {
         () => new Map(props.sessions.map(session => [session.id, session])),
         [props.sessions]
     )
+    // A merge can remove the source row before the reopen request or draft handoff finishes.
+    const reopeningIds = useMutationState({
+        filters: { mutationKey: sessionReopenMutationPrefix, status: 'pending' },
+        select: mutation => mutation.options.mutationKey?.[1]
+    })
+    const reopeningWithoutRow = reopeningIds.some(id => typeof id === 'string' && !sessionsById.has(id))
     const visibleSessions = useMemo(
         () => {
             if (contentSearchActive) {
@@ -5192,6 +5206,7 @@ export function SessionList(props: {
             ) : singleMachineItem ? (
                 <MachineSummaryRow machine={singleMachineItem} />
             ) : null}
+            {reopeningWithoutRow ? <div className="px-3 py-1"><ReopenProgress /></div> : null}
             </div>
 
             <div className="relative flex min-h-0 flex-1 flex-col">

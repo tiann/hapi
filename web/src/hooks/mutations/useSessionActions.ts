@@ -11,7 +11,8 @@ import { isKnownFlavor } from '@hapi/protocol'
 
 export const sessionModelMutationKey = (sessionId: string) => ['session-model', sessionId] as const
 export const sessionArchiveMutationKey = (sessionId: string | null) => ['session-archive', sessionId] as const
-export const sessionReopenMutationKey = (sessionId: string | null) => ['session-reopen', sessionId] as const
+export const sessionReopenMutationPrefix = ['session-reopen'] as const
+export const sessionReopenMutationKey = (sessionId: string | null) => [...sessionReopenMutationPrefix, sessionId] as const
 export const sessionPinMutationKey = (sessionId: string | null) => ['session-pin', sessionId] as const
 
 export const archiveToastId = (sessionId: string) => `archive:${sessionId}`
