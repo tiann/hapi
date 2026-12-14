@@ -14,7 +14,6 @@ import { getDraft } from '@/lib/composer-drafts'
 // A background row can unmount and its mutation can expire before the next full resync.
 type Recovery = {
     onRedirect: (id: string) => void
-    readonly draftId: string
     onRemoved: (id: string) => void
     checkStatus: () => void
     cancel: () => void
@@ -29,14 +28,12 @@ export function clearReopenRecovery(client: QueryClient) {
 export function notifyReopenRedirect(client: QueryClient, id: string, targetId: string) {
     recoveries.get(client)?.forEach((record, source) => {
         if (source === id) record.onRedirect(targetId)
-        else if (record.draftId === id) record.onRemoved(id)
+        else record.onRemoved(id)
     })
 }
 
 export function notifyReopenRemoval(client: QueryClient, id: string) {
-    recoveries.get(client)?.forEach((record, source) => {
-        if (source === id || record.draftId === id) record.onRemoved(id)
-    })
+    recoveries.get(client)?.forEach(record => record.onRemoved(id))
 }
 
 export function recheckReopensAfterGap(client: QueryClient) {
@@ -83,16 +80,16 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
         const isCurrent = () => records.get(id) === record
         const queryKey = queryKeys.session(id)
         const checkedRemovals = new Set<string>()
+        let removedDuringRead: Set<string> | undefined
         let observedId = id
         let draftId = id
         let transfer = Promise.resolve()
-        let checking = false
         let redirectPending = false
         const onRedirect = (targetId: string) => {
-            if (targetId === observedId && (checking || retry !== undefined)) return
+            if (targetId === observedId && (removedDuringRead || retry !== undefined)) return
             observedId = targetId
             if (!dismissUnknown || targetId === draftId) return
-            if (checking) redirectPending = true
+            if (removedDuringRead) redirectPending = true
             else checkStatus()
         }
         // A proxy can fail before the merge, and SSE may miss the removal. Retry only reads.
@@ -109,7 +106,7 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
             clearTimeout(retry)
             retry = undefined
             if (!dismissUnknown || !isCurrent()) return
-            checking = true
+            removedDuringRead = new Set()
             redirectPending = false
             const read = ++revision
             try {
@@ -119,11 +116,17 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
                 if (read !== revision || !isCurrent()) return
                 const { session } = response
                 if (!session.id) throw new TypeError('Invalid session detail')
-                // A route read completed after this GET started. Resolve the conflict before moving anything.
+                // The replacement ID was unknown when its removal or redirect arrived.
+                if (removedDuringRead.has(session.id) && !checkedRemovals.has(session.id)) {
+                    checkedRemovals.add(session.id)
+                    checkStatus()
+                    return
+                }
                 if (redirectPending && observedId !== session.id) {
                     checkStatus()
                     return
                 }
+                if (checkedRemovals.has(session.id)) throw new Error('Reopen target was removed')
                 // Only a fresh Hub read selects the survivor. A route redirect can already be obsolete.
                 if (session.id !== id && session.id !== draftId) {
                     const from = draftId
@@ -132,7 +135,7 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
                     transfer = transfer.then(() => transferReopenDraft(from, session.id))
                 }
                 const meta = session.metadata
-                if (session.active && !checkedRemovals.has(session.id) && session.id === draftId && meta?.lifecycleState !== 'archived'
+                if (session.active && session.id === draftId && meta?.lifecycleState !== 'archived'
                     && !meta?.codexResumePending && !meta?.piResumeAttempt && !meta?.ptyResumeAttempt) {
                     // Publish before awaiting storage so later live updates win during the handoff.
                     for (const alias of new Set([id, observedId, session.id])) {
@@ -150,7 +153,7 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
             } catch {
                 // Keep the unknown result until a fresh detail read confirms activation.
             } finally {
-                if (read === revision) checking = false
+                if (read === revision) removedDuringRead = undefined
             }
             if (read !== revision || !isCurrent()) return
             if (redirectPending) {
@@ -165,12 +168,15 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
         }
         const onRemoved = (removedId: string) => {
             if (!dismissUnknown || checkedRemovals.has(removedId)) return
+            if (removedId !== id && removedId !== draftId) {
+                removedDuringRead?.add(removedId)
+                return
+            }
             checkedRemovals.add(removedId)
             if (removedId !== id) observedId = removedId
             checkStatus()
         }
         const record: Recovery = {
-            get draftId() { return draftId },
             onRedirect, onRemoved, checkStatus,
             cancel() {
                 clearTimeout(retry)
