@@ -5,7 +5,7 @@ import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import type { Session } from '@/types/api'
 import type { ApiClient } from '@/api/client'
 import { isTelegramApp } from '@/hooks/useTelegram'
-import { sessionArchiveMutationKey, sessionModelMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
+import { sessionArchiveMutationKey, sessionModelMutationKey, sessionReopenMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
@@ -291,6 +291,7 @@ export function SessionHeader(props: {
         session.metadata?.flavor ?? null
     )
     const isArchiving = useIsMutating({ mutationKey: sessionArchiveMutationKey(session.id), exact: true }) > 0
+    const isReopening = useIsMutating({ mutationKey: sessionReopenMutationKey(session.id), exact: true }) > 0
     const isPending = isActionPending || isArchiving
     const [reopenError, setReopenError] = useState<string | null>(null)
 
@@ -331,6 +332,7 @@ export function SessionHeader(props: {
     }
 
     const handleReopen = async () => {
+        if (queryClient.isMutating({ mutationKey: sessionReopenMutationKey(session.id), exact: true })) return
         setReopenError(null)
         try {
             const result = await reopenSession()
@@ -649,7 +651,7 @@ export function SessionHeader(props: {
                 onSyncPi={api && piSessionId && !session.active ? handleSyncPi : undefined}
                 onArchive={() => setArchiveOpen(true)}
                 onReopen={props.canReopen === false ? undefined : handleReopen}
-                reopenDisabledReason={props.reopenDisabledReason}
+                reopenDisabledReason={isReopening ? t('session.reopen.pending') : props.reopenDisabledReason}
                 reopenHint={props.reopenHint}
                 onDelete={() => setDeleteOpen(true)}
                 anchorPoint={menuAnchorPoint}

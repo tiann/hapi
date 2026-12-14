@@ -10,6 +10,7 @@ import { isKnownFlavor } from '@hapi/protocol'
 
 export const sessionModelMutationKey = (sessionId: string) => ['session-model', sessionId] as const
 export const sessionArchiveMutationKey = (sessionId: string | null) => ['session-archive', sessionId] as const
+export const sessionReopenMutationKey = (sessionId: string | null) => ['session-reopen', sessionId] as const
 export const sessionPinMutationKey = (sessionId: string | null) => ['session-pin', sessionId] as const
 
 export function useSessionActions(
@@ -108,6 +109,7 @@ export function useSessionActions(
     })
 
     const reopenMutation = useMutation<ReopenSessionResponse, Error, void>({
+        mutationKey: sessionReopenMutationKey(sessionId),
         mutationFn: async () => {
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')
