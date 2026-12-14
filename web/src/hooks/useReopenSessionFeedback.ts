@@ -79,7 +79,14 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
         let observedId = id
         let draftId = id
         let transfer = Promise.resolve()
-        const onRedirect = (targetId: string) => { observedId = targetId }
+        let checking = false
+        let redirectPending = false
+        const onRedirect = (targetId: string) => {
+            observedId = targetId
+            if (!dismissUnknown || targetId === draftId) return
+            if (checking) redirectPending = true
+            else void checkStatus()
+        }
         // A proxy can fail before the merge, and SSE may miss the removal. Retry only reads.
         // Cover the POST timeout, including the Hub's 60s Cursor ACP readiness wait.
         const delays = [1_000, 4_000, 15_000, 20_000, 25_000, 45_000, 70_000]
@@ -88,10 +95,12 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
         const checkStatus = async () => {
             clearTimeout(retry)
             if (!dismissUnknown || !isCurrent()) return
+            checking = true
             const read = ++revision
             try {
                 const response = await readSessionDetail(client, id, () =>
-                    api.getSession(id, { cache: 'no-store', signal: AbortSignal.timeout(10_000) }))
+                    api.getSession(id, { cache: 'no-store', signal: AbortSignal.timeout(10_000) }),
+                    { trackReplacement: true })
                 if (read !== revision || !isCurrent()) return
                 const { session } = response
                 if (!session.id) throw new TypeError('Invalid session detail')
@@ -120,8 +129,17 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
                 }
             } catch {
                 // Keep the unknown result until a fresh detail read confirms activation.
+            } finally {
+                if (read === revision) checking = false
             }
             if (read !== revision || !isCurrent()) return
+            if (redirectPending) {
+                redirectPending = false
+                if (observedId !== draftId) {
+                    void checkStatus()
+                    return
+                }
+            }
             const delay = delays.shift()
             if (delay !== undefined) retry = setTimeout(checkStatus, delay)
         }

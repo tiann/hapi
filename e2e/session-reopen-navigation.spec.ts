@@ -11,15 +11,17 @@ for (const scenario of [
     'other chat delayed merge after a lost response without SSE', 'other chat reordered projects',
     'header delayed merge after a lost response without SSE', 'other chat reconnect after a lost response without SSE',
     'header superseded merge before a lost response', 'header stale cache after a lost response without SSE',
+    'other chat late redirect after a lost response without SSE',
     'header slow attachments', 'other chat delayed merge after a lost response',
 ] as const) {
     test(`reopen preserves scroll and follows normal navigation for ${scenario}`, async ({ page }) => {
         const selected = !scenario.startsWith('other chat')
-        const withFiles = scenario.endsWith('attachments')
+        const withFiles = scenario.endsWith('attachments') || scenario.includes('late redirect')
         const slowUpload = scenario === 'header slow attachments'
         const grouped = scenario === 'other chat reordered projects'
         const reconnect = scenario.includes('reconnect')
-        const lateMerge = scenario.includes('delayed merge') || reconnect
+        const lateRedirect = scenario.includes('late redirect')
+        const lateMerge = scenario.includes('delayed merge') || reconnect || lateRedirect
         const slowMerge = lateMerge && !selected && scenario.endsWith('without SSE')
         const lostResponse = scenario.includes('lost response')
         const withoutSse = scenario.endsWith('without SSE')
@@ -201,7 +203,7 @@ for (const scenario of [
                 if (slowMerge) {
                     if (reconnect) await expect(row).toHaveCount(0)
                     const delays = [1000, 4000, 15000]
-                    if (reconnect) delays.push(20000, 25000, 45000, 70000)
+                    if (reconnect || lateRedirect) delays.push(20000, 25000, 45000, 70000)
                     for (const [index, delay] of delays.entries()) {
                         await page.clock.fastForward(delay + 100)
                         await expect.poll(() => recoveryReads).toBe(index + 2)
@@ -209,12 +211,13 @@ for (const scenario of [
                 }
             }
             if (reconnect) await page.clock.fastForward(310_000)
-            if (slowMerge && !reconnect) {
+            if (slowMerge && !reconnect && !lateRedirect) {
                 await page.clock.fastForward(20_100)
                 await expect.poll(() => recoveryReads).toBe(5)
             }
             reopened = true
             if (reconnect) await page.evaluate(() => window.dispatchEvent(new Event('test:resync')))
+            else if (lateRedirect) await row.click()
             else if (slowMerge) await page.clock.fastForward(25_100)
             if (!withoutSse) {
                 await page.evaluate(() => window.dispatchEvent(new Event('test:reopen')))
@@ -241,6 +244,14 @@ for (const scenario of [
         await expect(page.getByText('Session reopened', { exact: true })).toBeVisible()
         await expect(page.getByText('Reopen status unknown', { exact: true })).toHaveCount(0)
         if (!selected) await expect(page.getByRole('link', { name: 'Enter session', exact: true })).toBeVisible()
+        if (lateRedirect) {
+            await expect(page).toHaveURL(/\/sessions\/target$/)
+            await expect(composer).toHaveText('Draft before reopen')
+            await expect(page.getByText('source.txt', { exact: true })).toBeVisible()
+            expect(posts).toBe(1)
+            expect(recoveryReads).toBe(10)
+            return
+        }
         if (slowMerge) {
             const pending = await page.evaluate(() => sessionStorage.getItem('hapi.share.pendingTransferId'))
             expect(JSON.parse(pending!)).toEqual({ sessionId: 'target', transferId: 'fixture' })

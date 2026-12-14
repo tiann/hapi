@@ -6,7 +6,7 @@ import type { Session } from '@/types/api'
 import { observeSessionDetail, readSessionWithLiveUpdates } from '@/lib/sessionDetailRead'
 import { queryKeys } from '@/lib/query-keys'
 import { describe, expect, it, vi } from 'vitest'
-import { useSession, isSessionNotFoundError, SESSION_DETAIL_STALE_TIME_MS } from './useSession'
+import { readSessionDetail, useSession, isSessionNotFoundError, SESSION_DETAIL_STALE_TIME_MS } from './useSession'
 
 describe('isSessionNotFoundError', () => {
     it('matches hub 404 session responses', () => {
@@ -128,4 +128,14 @@ it('verifies a connected idle snapshot after a delayed queued-turn patch, even o
     const result = await readSessionWithLiveUpdates(client, 'idle', read)
     expect(read).toHaveBeenCalledTimes(2)
     expect(result.session).toMatchObject({ active: true, thinking: false, activeTurnStartedAt: null })
+})
+
+it('keeps the replacement disconnect when recovery reads the merged source', async () => {
+    const client = new QueryClient()
+    const result = await readSessionDetail(client, 'source', async () => {
+        observeSessionDetail(client, 'target', { active: false, activeAt: 20 })
+        observeSessionDetail(client, 'source', { active: true, activeAt: 30 })
+        return { session: { id: 'target', active: true, activeAt: 10, thinking: true } as Session }
+    }, { trackReplacement: true })
+    expect(result.session).toMatchObject({ id: 'target', active: false, activeAt: 20, thinking: false })
 })

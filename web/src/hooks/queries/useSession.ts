@@ -10,8 +10,11 @@ export function isSessionNotFoundError(error: unknown): boolean {
         && (error.message.includes('HTTP 404') || error.message.includes('Session not found'))
 }
 
-export async function readSessionDetail(queryClient: QueryClient, sessionId: string, read: () => Promise<SessionResponse>) {
-    const response = await readSessionWithLiveUpdates(queryClient, sessionId, read)
+export async function readSessionDetail(
+    queryClient: QueryClient, sessionId: string, read: () => Promise<SessionResponse>,
+    options?: { trackReplacement: boolean },
+) {
+    const response = await readSessionWithLiveUpdates(queryClient, sessionId, read, options?.trackReplacement)
     const current = queryClient.getQueryData<SessionResponse>(queryKeys.session(response.session.id))?.session
     return { ...response, session: { ...response.session,
         ...(current && current.metadataVersion > response.session.metadataVersion
