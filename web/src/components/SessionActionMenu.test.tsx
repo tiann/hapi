@@ -438,3 +438,35 @@ describe('SessionActionMenu - separate window action', () => {
         expect(screen.queryByRole('menuitem', { name: 'Open in separate window' })).toBeNull()
     })
 })
+
+describe('SessionActionMenu - icon sizing', () => {
+    it('declares a fixed size on the leading icon of every menu item', () => {
+        renderMenu({
+            readTarget: { id: 'icon-sizing', contentRevision: 3 },
+            canArchive: true,
+            onLinkPr: vi.fn(),
+            onForkSession: vi.fn(),
+            onSetPinMode: vi.fn(),
+            onExport: vi.fn(),
+            onSyncCodex: vi.fn(),
+            onSyncPi: vi.fn(),
+            onToggleTranslateInput: vi.fn(),
+        })
+
+        expect(screen.getByRole('menuitem', { name: 'Mark as read' })).toBeInTheDocument()
+
+        const items = [...screen.getAllByRole('menuitem'), ...screen.getAllByRole('menuitemcheckbox')]
+        expect(items.length).toBeGreaterThan(0)
+        const unsized = items
+            .filter(item => {
+                const icon = item.querySelector('svg')
+                if (!icon) return true
+                if (icon.getAttribute('width') && icon.getAttribute('height')) return false
+                const classes = icon.getAttribute('class')?.split(/\s+/) ?? []
+                const hasSize = (prefix: string) => classes.some(name => new RegExp(`^${prefix}(\\[|\\d)`).test(name))
+                return !(hasSize('h-') && hasSize('w-'))
+            })
+            .map(item => item.textContent ?? '')
+        expect(unsized).toEqual([])
+    })
+})

@@ -14,6 +14,7 @@ import { createAcpSessionTitleSync, registerAcpSessionTitleSync, type AcpSession
 import type { AgentMessage, FormElicitationRequest, FormElicitationResponse, McpServerStdio, PermissionRequest, PromptContent } from '@/agent/types';
 import { formatAcpImageEchoToken, type AcpAvailableCommand, type AcpSdkBackend } from '@/agent/backends/acp';
 import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport';
+import { toAcpMcpServers } from '@/agent/backends/acp/toAcpMcpServers';
 import { buildHapiMcpBridge, type HapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge';
 import type { HapiMcpToolApprovalResult, HapiMcpToolName } from '@/claude/utils/startHappyServer';
 import { isPeerToolsDisabled } from '@/modules/common/peerTools';
@@ -24,11 +25,13 @@ import {
     type ListSlashCommandsResponse,
     type SlashCommand
 } from '@/modules/common/slashCommands';
+import { reserveQueuedSteer } from '@/modules/common/remote/reserveQueuedSteer';
 import {
     RemoteLauncherBase,
     type RemoteLauncherDisplayContext,
     type RemoteLauncherExitReason
 } from '@/modules/common/remote/RemoteLauncherBase';
+import { waitForAcpShutdownSettlement } from '@/modules/common/remote/settleAcpLauncherShutdown';
 import type { SessionEffort, SessionModel } from '@/api/types';
 import type { AgySession } from './session';
 import { parseToolCallLifetimeId } from '@/agent/backends/acp/toolCallLifetimes';
@@ -73,11 +76,13 @@ type UsageMessage = Extract<AgentMessage, { type: 'usage' }>;
 
 const STEER_CANCEL_GRACE_MS = 3_000;
 const CANCEL_HARD_STOP_MS = 10_000;
-// Bound on how long a kill waits for the running turn to settle.
-const KILL_SETTLE_MS = 5_000;
 const PROMPT_SEND_POLL_MS = 50;
 const ECHO_BUFFER_LIMIT = 64 * 1024;
 const REACTIVE_POLL_MS = 350;
+// Cold web opens load only the latest 20 messages; re-emit an unchanged
+// context snapshot once enough persisted messages have followed it so the
+// composer meter stays inside the latest page on reopen.
+const CONTEXT_USAGE_REEMIT_AFTER_MESSAGES = 12;
 const REACTIVE_SETTLE_MS = 250;
 const REACTIVE_TOOL_PARK_MS = 1_500;
 const REACTIVE_SLOW_TOOL_PARK_MS = 10_000;
@@ -122,6 +127,25 @@ export function resolveAgyAcpModelId(
 // spans spent running tools or waiting for the user: the shared GenerationClock
 // (cli/src/agent/generationClock.ts) is fed the same session updates and
 // permission waits it always was.
+
+function hasProcessedUsage(usage: UsageMessage): boolean {
+    return usage.inputTokens > 0
+        || usage.outputTokens > 0
+        || (usage.totalTokens ?? 0) > 0
+        || (usage.thoughtTokens ?? 0) > 0
+        || (usage.cacheReadTokens ?? 0) > 0
+        || (usage.cacheCreationTokens ?? 0) > 0;
+}
+
+function hasContextFields(usage: UsageMessage): boolean {
+    return usage.contextTokens !== undefined || usage.contextWindow !== undefined;
+}
+
+function hasContextUsage(usage: UsageMessage): boolean {
+    return typeof usage.contextTokens === 'number'
+        && Number.isFinite(usage.contextTokens)
+        && usage.contextTokens >= 0;
+}
 
 /** The turn's response-footer record; the web reads `provider: 'agy'` summaries. */
 export function agyRoundSummary(
@@ -180,15 +204,6 @@ export function isAgyQuestionRequest(request: PermissionRequest): boolean {
 const AGY_SAFE_HAPI_MCP_TOOL_NAMES = new Set<string>(AGY_SAFE_HAPI_MCP_TOOLS);
 
 const DIRECT_HAPI_MCP_PREFIX = 'mcp__hapi__';
-
-function toAcpMcpServers(config: HapiMcpBridge['mcpServers']): McpServerStdio[] {
-    return Object.entries(config).map(([name, entry]) => ({
-        name,
-        command: entry.command,
-        args: entry.args,
-        env: Object.entries(entry.env ?? {}).map(([name, value]) => ({ name, value }))
-    }));
-}
 
 function isSafeAgyHapiMcpTool(toolName: string): boolean {
     if (!AGY_SAFE_HAPI_MCP_TOOL_NAMES.has(toolName)) return false;
@@ -349,7 +364,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private readonly buildMcpBridge: typeof buildHapiMcpBridge;
     private readonly steerCancelGraceMs: number;
     private readonly cancelHardStopMs: number;
-    private readonly killSettleMs: number;
+    private readonly killSettleMs?: number;
     private readonly brainDir: string;
     private readonly reactivePollMs: number;
     private readonly reactiveTimings: AgyReactiveTimingConfig;
@@ -410,6 +425,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     /** agy's own model at session start; the target of the "Default" selection. */
     private defaultModelId: string | null = null;
     private currentModelId: string | null = null;
+    private lastContextUsage: { contextTokens: number; contextWindow: number | undefined; model: string | null } | null = null;
+    private messagesSinceContextUsage = 0;
     private turnPermissionMode: PermissionMode | undefined = undefined;
     private turn: AgyTurn | null = null;
     // The turn whose handler still receives live wakeup updates between prompts.
@@ -449,7 +466,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         this.buildMcpBridge = opts.buildMcpBridge ?? buildHapiMcpBridge;
         this.steerCancelGraceMs = opts.steerCancelGraceMs ?? STEER_CANCEL_GRACE_MS;
         this.cancelHardStopMs = opts.cancelHardStopMs ?? CANCEL_HARD_STOP_MS;
-        this.killSettleMs = opts.killSettleMs ?? KILL_SETTLE_MS;
+        this.killSettleMs = opts.killSettleMs;
         this.brainDir = opts.brainDir ?? defaultAgyBrainDir();
         this.reactivePollMs = opts.reactivePollMs ?? REACTIVE_POLL_MS;
         this.reactiveTimings = {
@@ -1246,6 +1263,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             backend.setAvailableCommandsUpdateListener?.((_sessionId, commands) => {
                 this.recordAvailableCommands(commands);
             });
+            backend.setUsageUpdateListener?.((message) => {
+                if (this.backend !== backend) return;
+                this.forwardContextUsage(message);
+            });
             backend.setUserMessageChunkListener((text) => this.handleUserEcho(text));
             backend.onStderrError((error) => {
                 logger.debug('[agy-acp] stderr error', error);
@@ -1333,6 +1354,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 this.lastTranscriptStepIndex = -1;
                 this.pausedWakeupStepIndex = null;
                 this.lastTurnTranscriptState = null;
+                this.lastContextUsage = null;
+                this.messagesSinceContextUsage = 0;
             }
             this.acpSessionId = acpSessionId;
             const reportedCommands = backend.getAvailableCommands?.(acpSessionId) ?? [];
@@ -1355,6 +1378,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             // After a relaunch the resumed conversation reports the switched
             // model, not agy's default, so keep the first value.
             if (this.defaultModelId === null) this.defaultModelId = reported;
+            if (reported) session.adoptReportedModel(reported);
 
             void backend.refreshSessionInfo(acpSessionId, session.path);
         } catch (error) {
@@ -1425,6 +1449,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private async retireBackend(backend: AcpSdkBackend): Promise<void> {
         this.stopMcpBridge();
         backend.setAvailableCommandsUpdateListener?.(null);
+        backend.setUsageUpdateListener?.(null);
         backend.onPermissionRequest((request) => {
             void backend.respondToPermission(request.sessionId, request, { outcome: 'cancelled' });
         });
@@ -1715,9 +1740,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (this.turn === turn) this.turn = null;
             session.client.updateAgentState((state) => ({ ...state, steeringActive: false }));
             this.turnPermissionMode = undefined;
-            // agy's usage adds up every model call of a request, so it is not a
-            // context size: it goes to the response footer, not the context
-            // indicator (no token_count).
+            // agy's processed turn usage adds up every model call of a request,
+            // so it goes to the response footer; ACP context snapshots are
+            // forwarded separately as zero-token `token_count` events.
             if (turn.usage) {
                 // agy's own time: HAPI's waits before sending and for late
                 // output are not part of it.
@@ -1726,6 +1751,22 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     : null;
                 const generationMs = turn.generation.generationMs(turn.sentAt, turn.answeredAt);
                 session.sendAgentMessage(agyRoundSummary(turn.usage, durationMs, this.currentModelId, generationMs, turn.numTurns ?? turn.transcriptNumTurns ?? null));
+                this.messagesSinceContextUsage += 1;
+            }
+            if (
+                this.lastContextUsage
+                && this.lastContextUsage.model === this.currentModelId
+                && this.messagesSinceContextUsage >= CONTEXT_USAGE_REEMIT_AFTER_MESSAGES
+            ) {
+                this.forwardContextUsage({
+                    type: 'usage',
+                    inputTokens: 0,
+                    outputTokens: 0,
+                    contextTokens: this.lastContextUsage.contextTokens,
+                    ...(this.lastContextUsage.contextWindow !== undefined
+                        ? { contextWindow: this.lastContextUsage.contextWindow }
+                        : {})
+                });
             }
             session.onThinkingChange(false);
             await this.permissionHandler?.cancelAll('Prompt finished', { bridgeOwner: turn });
@@ -1891,19 +1932,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         if (this.permissionHandler?.hasPendingRequests()) {
             return { steered: false, error: 'Antigravity is waiting for your approval or answer; respond to it, then steer' };
         }
-        const taken = session.queue.takeByLocalId(localId);
-        if (!taken) return { steered: false, error: 'Message not in queue' };
-        if (taken.item.isolate) {
-            session.queue.restoreReservation(taken);
-            return { steered: false, error: 'Control commands cannot be steered' };
-        }
-        if (agyTurnConfigKey(taken.item.mode) !== turn.steerConfigKey) {
-            session.queue.restoreReservation(taken);
-            return { steered: false, error: 'Queued message mode differs from the active turn' };
-        }
-        if (!session.queue.beginReservationDispatch(taken)) {
-            return { steered: false, error: 'Steer cancelled' };
-        }
+        const reserved = reserveQueuedSteer(session.queue, localId, (item) => agyTurnConfigKey(item.mode) === turn.steerConfigKey);
+        if ('error' in reserved) return reserved;
+        const { reservation: taken } = reserved;
         if (!await session.client.setSteerDeliveryState([localId], 'dispatching')) {
             session.queue.markReservationIndeterminate(taken);
             session.client.emitSteerIndeterminate([localId]);
@@ -1984,7 +2015,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         // Answered after its turn ended: the turn's summary is already
                         // out, and a second one would read as another turn.
                         if (this.turn !== turn) return;
-                        turn.usage = addAgyUsage(turn.usage, usage);
+                        this.forwardContextUsage(usage);
+                        if (hasProcessedUsage(usage) || !hasContextFields(usage)) {
+                            turn.usage = addAgyUsage(turn.usage, usage);
+                        }
                     }
                 }
             );
@@ -2311,7 +2345,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private handleTurnUpdate(turn: AgyTurn, message: AgentMessage): void {
         switch (message.type) {
             case 'usage':
-                turn.usage = addAgyUsage(turn.usage, message);
+                this.forwardContextUsage(message);
+                if (hasProcessedUsage(message) || !hasContextFields(message)) {
+                    turn.usage = addAgyUsage(turn.usage, message);
+                }
                 return;
             case 'turn_complete':
                 turn.stopReason = message.stopReason;
@@ -2502,9 +2539,51 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         this.emitBackgroundTasksSnapshot();
     }
 
+    /**
+     * Forwards ACP `usage_update` context snapshots as zero-token `token_count`
+     * events so the composer status bar displays context window usage without
+     * double-counting processed tokens (which hub indexes from `round-summary`).
+     */
+    private forwardContextUsage(message: AgentMessage): void {
+        if (message.type !== 'usage' || !hasContextUsage(message)) return;
+        const contextTokens = message.contextTokens!;
+        const model = this.currentModelId;
+        const reportedWindow = typeof message.contextWindow === 'number'
+            && Number.isFinite(message.contextWindow)
+            && message.contextWindow > 0
+            ? message.contextWindow
+            : undefined;
+        // Reuse the last positive window for a used-only update on the same
+        // session and model so the composer does not drop the limit/percentage.
+        const contextWindow = reportedWindow
+            ?? (this.lastContextUsage?.model === model ? this.lastContextUsage.contextWindow : undefined);
+        const unchanged = this.lastContextUsage !== null
+            && this.lastContextUsage.contextTokens === contextTokens
+            && this.lastContextUsage.contextWindow === contextWindow
+            && this.lastContextUsage.model === model;
+        if (unchanged && this.messagesSinceContextUsage < CONTEXT_USAGE_REEMIT_AFTER_MESSAGES) {
+            return;
+        }
+        this.lastContextUsage = { contextTokens, contextWindow, model };
+        this.messagesSinceContextUsage = 0;
+        this.forwardAgentMessage({
+            type: 'usage',
+            inputTokens: 0,
+            outputTokens: 0,
+            contextTokens,
+            ...(contextWindow !== undefined ? { contextWindow } : {})
+        });
+    }
+
     private forwardAgentMessage(message: AgentMessage): void {
         const converted = convertAgentMessage(this.toCanonicalToolMessage(message), this.currentModelId);
-        if (converted) this.session.sendAgentMessage(converted);
+        if (converted) {
+            this.session.sendAgentMessage(converted);
+            const isLiveSnapshot = (message.type === 'text' || message.type === 'reasoning') && message.live === true;
+            if (converted.type !== 'token_count' && !isLiveSnapshot) {
+                this.messagesSinceContextUsage += 1;
+            }
+        }
 
         switch (message.type) {
             case 'text':
@@ -2710,12 +2789,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         // returns, so the turn must put its prompt back or confirm it first;
         // a stuck agy only delays that by the bound.
         if (turnSettled) {
-            let timer: ReturnType<typeof setTimeout> | undefined;
-            await Promise.race([
-                turnSettled,
-                new Promise<void>((resolve) => { timer = setTimeout(resolve, this.killSettleMs); })
-            ]);
-            clearTimeout(timer);
+            await waitForAcpShutdownSettlement(turnSettled, this.killSettleMs);
         }
     }
 
@@ -2730,6 +2804,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         this.permissionHandler = null;
         const backend = this.backend;
         this.backend = null;
+        backend?.setUsageUpdateListener?.(null);
         try {
             await this.disconnectBackend(backend);
         } finally {

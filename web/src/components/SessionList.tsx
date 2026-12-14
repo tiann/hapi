@@ -148,6 +148,7 @@ import { useSessionRowTooltipIds } from '@/components/HoverTooltip'
 import { formatReopenError } from '@/lib/reopenError'
 import { resolveCursorReopenGate } from '@/lib/sessionResume'
 import { getSessionTitle, hasSessionTitleSignal } from '@/lib/sessionTitle'
+import { isMentionableSession, SESSION_MENTION_DRAG_MIME } from '@/lib/sessionReference'
 import { getWorktreeSessionLabel } from '@/lib/sessionWorktreeLabel'
 import {
     disambiguateProjectGroupTitles,
@@ -169,6 +170,7 @@ import { SessionRowSummary } from '@/components/SessionRowSummary'
 import {
     DEFAULT_PR_CHIP_DISPLAY,
     getPrimaryGithubPrRef,
+    isMachineScopedNativeIdField,
     resolveGithubPrChipDisplay
 } from '@hapi/protocol'
 import { formatGithubPrChipDetailParts, SessionPrChip } from '@/components/SessionPrChip'
@@ -635,19 +637,20 @@ type MachineGroup = {
 export const UNKNOWN_MACHINE_ID = '__unknown__'
 export const GROUP_SESSION_PREVIEW_LIMIT = DEFAULT_SESSION_PREVIEW_LIMIT
 
-const MACHINE_LOCAL_AGENT_FLAVORS = new Set(['codex', 'claude', 'pi', 'opencode'])
-
 export function getSessionDedupKey(session: SessionSummary): string | null {
-    const agentId = session.metadata?.agentSessionId?.trim()
-    if (!agentId) return null
-    // Scope by flavor: agentSessionId is flattened from native ids and can retain a
-    // stale cross-flavor value (codexSessionId ?? claudeSessionId ?? ...).
-    const flavor = session.metadata?.flavor ?? 'unknown'
+    // Collapse rows by the raw native id identity the hub resolved from full
+    // metadata, compared exactly as the hub compares it: by field (not the
+    // display flavor), raw value, machine and runtime binding. DSH rows carry
+    // no such identity: the hub merges confirmed DSH duplicates itself, and
+    // the list shows both rows until it does.
+    const identity = session.metadata?.nativeIdDedup
+    if (!identity) return null
     // These native ids live in one machine's local store, and the hub keeps
     // sessions recorded on different machines apart: hiding one behind the
     // other would make an imported session look deleted.
-    const machineId = MACHINE_LOCAL_AGENT_FLAVORS.has(flavor) ? session.metadata?.machineId : undefined
-    return machineId ? `${flavor}:${machineId}:${agentId}` : `${flavor}:${agentId}`
+    if (isMachineScopedNativeIdField(identity.field) && identity.machineId === null) return null
+    // Serialized as a tuple: machine and native ids may contain any delimiter.
+    return JSON.stringify([identity.field, identity.machineId, identity.value, identity.bindingId])
 }
 
 export function deduplicateSessionsByAgentId(sessions: SessionSummary[], selectedSessionId?: string | null): SessionSummary[] {
@@ -680,14 +683,17 @@ export function deduplicateSessionsByAgentId(sessions: SessionSummary[], selecte
             if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1
             return b.updatedAt - a.updatedAt
         })
-        const winner = group[0]!
+        // A preferred inactive row the sidebar would hide as an empty stub must
+        // not hide a visible member of its group: the hub keeps both rows, and
+        // the list would otherwise show neither.
+        const winner = group.find(session => shouldShowSessionInSidebar(session, selectedSessionId)) ?? group[0]!
         result.push(winner)
-        // Hub skips merge when two rows stay active — keep job-bearing losers so the
-        // outliving meter is not hidden behind a jobless duplicate winner.
-        // A second live Claude row is a real process the hub will not merge;
-        // hiding it would leave no way to reach (or stop) it.
-        for (const duplicate of group.slice(1)) {
-            if (hasRunningAttachedJob(duplicate) || (duplicate.active && duplicate.metadata?.flavor === 'claude')) {
+        // The hub skips merge when two rows stay active, so no live member may
+        // disappear behind its group's preferred row. Keep job-bearing losers
+        // too: their outliving meter must remain reachable.
+        for (const duplicate of group) {
+            if (duplicate === winner) continue
+            if (duplicate.active || hasRunningAttachedJob(duplicate)) {
                 result.push(duplicate)
             }
         }
@@ -1391,17 +1397,43 @@ export function getVisibleSessionPreview(
         requiredIds.add(options.selectedSessionId)
     }
 
-    const visible: SessionSummary[] = sessions.filter((session, index) => {
+    return sessions.filter((session, index) => {
         return index < limit || requiredIds.has(session.id)
     })
+}
 
-    for (let index = visible.length - 1; visible.length > limit && index >= 0; index -= 1) {
-        const session = visible[index]
-        if (!session || requiredIds.has(session.id)) continue
-        visible.splice(index, 1)
+export function getExpandedSessionPreviewLimit(
+    sessions: SessionSummary[],
+    visibleSessions: SessionSummary[],
+    currentLimit: number,
+    step: number
+): number {
+    if (visibleSessions.length === sessions.length) return currentLimit
+    const visibleIds = new Set(visibleSessions.map(session => session.id))
+    let nextLimit = currentLimit
+    let revealedCount = 0
+    while (nextLimit < sessions.length && revealedCount < step) {
+        if (!visibleIds.has(sessions[nextLimit]!.id)) revealedCount += 1
+        nextLimit += 1
     }
+    return nextLimit
+}
 
-    return visible
+export function getCollapsedSessionPreviewLimit(
+    sessions: SessionSummary[],
+    requiredSessions: SessionSummary[],
+    currentLimit: number,
+    step: number
+): number {
+    const floor = Math.max(1, step)
+    const requiredIds = new Set(requiredSessions.map(session => session.id))
+    let previousLimit = Math.min(currentLimit, sessions.length)
+    let hiddenCount = 0
+    while (previousLimit > floor && hiddenCount < floor) {
+        previousLimit -= 1
+        if (!requiredIds.has(sessions[previousLimit]!.id)) hiddenCount += 1
+    }
+    return previousLimit
 }
 
 export function shouldShowPinnedDivider(sessions: SessionSummary[], index: number): boolean {
@@ -2022,7 +2054,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         groupMembers,
         onToggleGroup
     } = props
-    const { haptic } = usePlatform()
+    const { haptic, isTouch } = usePlatform()
     const [menuOpen, setMenuOpen] = useState(false)
     const [menuAnchorPoint, setMenuAnchorPoint] = useState<{ x: number; y: number }>({ x: 0, y: 0 })
     const [renameOpen, setRenameOpen] = useState(false)
@@ -2335,6 +2367,12 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     onPointerDownCapture={(event) => {
                         pendingRequestPressedRef.current = event.target instanceof Element
                             && event.target.closest('[data-session-pending-request-id]') !== null
+                    }}
+                    draggable={!isTouch && isMentionableSession(s)}
+                    onDragStart={(event) => {
+                        // Native drag swallows mouseup; stop the long-press menu.
+                        longPressHandlers.onMouseLeave(event)
+                        event.dataTransfer.setData(SESSION_MENTION_DRAG_MIME, JSON.stringify({ id: s.id, title: sessionName }))
                     }}
                     data-session-scroll-anchor
                     data-session-id={s.id}
@@ -3395,6 +3433,8 @@ export function SessionList(props: {
     const topLevelSessions = sessionGroupLayout.topLevel
     // Whole groups, for actions that reach members the list is not showing.
     const allGroupMembersByLeader = useMemo(() => collectGroupMembers(props.sessions), [props.sessions])
+    // Members the current filters show, nested here or pinned elsewhere.
+    const shownGroupMembersByLeader = useMemo(() => collectGroupMembers(machineFilteredSessions), [machineFilteredSessions])
     const groupMembersByLeader = sessionGroupLayout.membersByLeader
     // Folders track the selected row; for a selected member that is its leader.
     const folderSelectedId = (selectedSessionId ? sessionGroupLayout.leaderIdByMember.get(selectedSessionId) : undefined)
@@ -3679,38 +3719,36 @@ export function SessionList(props: {
 
     const showMoreSessions = (group: SessionGroup) => {
         setSessionVisibleCounts(prev => {
-            const next = new Map(prev)
             const currentLimit = Math.min(
                 prev.get(group.key) ?? sessionPreviewLimit,
                 group.sessions.length
             )
-            const currentVisibleCount = getVisibleSessionPreview(group.sessions, {
+            const visibleSessions = getVisibleSessionPreview(group.sessions, {
                 selectedSessionId: folderSelectedId,
                 limit: currentLimit,
                 isUnread: rowPreviewIsUnread,
                 isRequired: rowHasWaitingMember
-            }).length
-            next.set(group.key, getNextSessionVisibleCount(
-                Math.max(currentLimit, currentVisibleCount),
-                sessionPreviewLimit,
-                group.sessions.length
-            ))
+            })
+            const nextLimit = getExpandedSessionPreviewLimit(
+                group.sessions,
+                visibleSessions,
+                currentLimit,
+                sessionPreviewLimit
+            )
+            if (nextLimit === currentLimit) return prev
+            const next = new Map(prev)
+            next.set(group.key, nextLimit)
             return next
         })
     }
 
-    const showFewerSessions = (group: SessionGroup) => {
+    const showFewerSessions = (group: SessionGroup, previousLimit: number) => {
         setSessionVisibleCounts(prev => {
             const next = new Map(prev)
-            const current = Math.min(
-                prev.get(group.key) ?? sessionPreviewLimit,
-                group.sessions.length
-            )
-            const previous = getPreviousSessionVisibleCount(current, sessionPreviewLimit)
-            if (previous <= sessionPreviewLimit) {
+            if (previousLimit <= sessionPreviewLimit) {
                 next.delete(group.key)
             } else {
-                next.set(group.key, previous)
+                next.set(group.key, previousLimit)
             }
             return next
         })
@@ -3848,7 +3886,7 @@ export function SessionList(props: {
                     event.stopPropagation()
                     onNew()
                 }}
-                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--app-hint)] opacity-0 transition-opacity duration-150 group-hover/project:opacity-100 focus-visible:opacity-100 hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-link)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
+                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--app-hint)] opacity-70 [@media(hover:hover)_and_(pointer:fine)]:opacity-0 transition-opacity duration-150 group-hover/project:opacity-100 focus-visible:opacity-100 hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-link)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
                 title={t('sessions.group.new')}
                 aria-label={t('sessions.group.new')}
             >
@@ -3935,11 +3973,13 @@ export function SessionList(props: {
             .filter((member) => !blockedSectionIds.has(member.id))
         const allMembers = allGroupMembersByLeader.get(leader.id) ?? []
         if (members.length === 0) {
-            // Every member is pinned elsewhere, filtered out, or blocked and
-            // floated to its own section. The leader still leads a group, so
-            // the count and the group action stay.
-            return allMembers.length === 0 ? {} : {
-                groupSummary: { memberCount: allMembers.length, waiting: 0, working: 0, unread: 0, open: null },
+            if (allMembers.length === 0) return {}
+            // Nothing is nested here. Members shown elsewhere (pinned or
+            // Blocked) still count; members the filters hide do not. The
+            // group action stays either way.
+            const shownCount = shownGroupMembersByLeader.get(leader.id)?.length ?? 0
+            return shownCount === 0 ? { groupMembers: allMembers } : {
+                groupSummary: { memberCount: shownCount, waiting: 0, working: 0, unread: 0, open: null },
                 groupMembers: allMembers,
             }
         }
@@ -4034,7 +4074,15 @@ export function SessionList(props: {
             getGroupVisibleCount(group),
             group.sessions.length
         )
-        const previousLimit = getPreviousSessionVisibleCount(currentLimit, sessionPreviewLimit)
+        const requiredSessions = getVisibleSessionPreview(group.sessions, {
+            selectedSessionId: folderSelectedId,
+            limit: 0,
+            isUnread: rowPreviewIsUnread,
+            isRequired: rowHasWaitingMember
+        })
+        const previousLimit = getCollapsedSessionPreviewLimit(
+            group.sessions, requiredSessions, currentLimit, sessionPreviewLimit
+        )
         const previousGroupSessions = getVisibleSessionPreview(group.sessions, {
             selectedSessionId: folderSelectedId,
             limit: previousLimit,
@@ -4144,7 +4192,7 @@ export function SessionList(props: {
                                 {canShowFewerSessions ? (
                                     <button
                                         type="button"
-                                        onClick={() => showFewerSessions(group)}
+                                        onClick={() => showFewerSessions(group, previousLimit)}
                                         className="flex min-w-0 flex-1 items-center justify-center gap-1 rounded-md border border-dashed border-[var(--app-border)] px-2 py-1 text-center text-xs text-[var(--app-hint)] transition-colors hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)]"
                                     >
                                         <SessionPreviewArrowIcon direction="up" className="h-3 w-3 shrink-0" />
@@ -4286,13 +4334,7 @@ export function SessionList(props: {
             const targetIndex = targetGroup.sessions.findIndex((session) => session.id === revealId)
             if (targetIndex >= 0 && !getVisibleGroupSessions(targetGroup).some((session) => session.id === revealId)) {
                 expanding = true
-                let neededLimit = targetIndex + 1
-                for (let i = targetIndex + 1; i < targetGroup.sessions.length; i += 1) {
-                    const s = targetGroup.sessions[i]!
-                    if (s.id === folderSelectedId || (s.active && s.pendingRequestsCount > 0) || rowHasWaitingMember(s) || rowPreviewIsUnread?.(s)) {
-                        neededLimit += 1
-                    }
-                }
+                const neededLimit = targetIndex + 1
                 setSessionVisibleCounts((prev) => {
                     if (neededLimit <= (prev.get(targetGroup.key) ?? sessionPreviewLimit)) return prev
                     const next = new Map(prev)

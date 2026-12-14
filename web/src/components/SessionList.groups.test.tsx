@@ -313,6 +313,25 @@ describe('SessionList session groups', () => {
         expect(pinned.getByRole('button', { name: /1 member\b/ })).toBeInTheDocument()
         expect(within(screen.getByTestId('blocked-section')).getByRole('button', { name: /Update docs/ })).toBeInTheDocument()
     })
+
+    it('counts only the members the current filter shows', () => {
+        localStorage.setItem('hapi-session-list-status', 'active')
+        const archived = (session: SessionSummary): SessionSummary => ({
+            ...session,
+            active: false,
+            metadata: { ...session.metadata!, lifecycleState: 'archived' },
+        })
+        const [leader, memberA, memberB] = groupSessions() as [SessionSummary, SessionSummary, SessionSummary]
+
+        // Every member archived: no count for rows the Active view cannot show.
+        const view = renderList([leader, archived(memberA), archived(memberB)])
+        expect(screen.getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
+        expect(screen.queryByTestId('session-group-summary')).not.toBeInTheDocument()
+        view.unmount()
+
+        renderList([leader, memberA, archived(memberB)])
+        expect(screen.getByRole('button', { name: /1 member\b/ })).toBeInTheDocument()
+    })
 })
 
 function openLeaderMenu() {
@@ -591,5 +610,24 @@ describe('SessionList dissolve group', () => {
         openLeaderMenu()
         expect(screen.getByRole('menu')).toBeInTheDocument()
         expect(screen.queryByRole('menuitem', { name: 'Dissolve group' })).not.toBeInTheDocument()
+    })
+})
+
+describe('SessionList session drag', () => {
+    it('lets a session with a conversation be dragged as a mention', () => {
+        renderList([
+            makeSession({ id: 'chat', hasConversationContent: true, metadata: { path: PROJECT_PATH, name: 'Fix login' } }),
+            makeSession({ id: 'empty', active: true, metadata: { path: PROJECT_PATH, name: 'Empty stub' } }),
+        ])
+        expect(screen.getByRole('button', { name: /Empty stub/ })).toHaveAttribute('draggable', 'false')
+
+        const row = screen.getByRole('button', { name: /Fix login/ })
+        expect(row).toHaveAttribute('draggable', 'true')
+        const setData = vi.fn()
+        fireEvent.dragStart(row, { dataTransfer: { setData } })
+        expect(setData).toHaveBeenCalledWith(
+            'application/x-hapi-session-mention',
+            JSON.stringify({ id: 'chat', title: 'Fix login' })
+        )
     })
 })
