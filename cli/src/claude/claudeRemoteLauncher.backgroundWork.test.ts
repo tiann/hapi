@@ -222,6 +222,66 @@ describe('claudeRemoteLauncher background work', () => {
         expect(client.wireEvents.at(-1)!.payload.message.content).toContain('<task-notification>')
     })
 
+    it('hides Claude automatic reply to a notice folded into a completion', async () => {
+        const client = createClientStub()
+        const queue = new MessageQueue2<EnhancedMode>((mode) => JSON.stringify(mode))
+        const session = createSession(client, queue)
+        queue.push('Run background command', DEFAULT_MODE, 'u-1')
+
+        harness.runScript = async (opts) => {
+            await opts.nextMessage()
+            opts.onSessionFound('sess-1')
+            opts.onMessage({
+                type: 'assistant',
+                message: {
+                    role: 'assistant',
+                    content: [{
+                        type: 'tool_use',
+                        id: 'toolu-bg-1',
+                        name: 'Bash',
+                        input: { command: 'true', run_in_background: true }
+                    }]
+                }
+            })
+            opts.onMessage({
+                type: 'user',
+                message: {
+                    role: 'user',
+                    content: [{
+                        type: 'tool_result',
+                        tool_use_id: 'toolu-bg-1',
+                        content: 'Command running in background with ID: bash_1'
+                    }]
+                }
+            })
+            opts.onMessage({
+                type: 'user',
+                message: {
+                    role: 'user',
+                    content: '<task-notification><task-id>bash_1</task-id><tool-use-id>toolu-bg-1</tool-use-id><status>completed</status><summary>Background command "true" completed (exit code 0)</summary></task-notification>'
+                }
+            })
+            opts.onMessage({
+                type: 'assistant',
+                message: { role: 'assistant', content: [{ type: 'text', text: 'No response requested.' }] }
+            })
+            opts.onMessage({
+                type: 'assistant',
+                message: { role: 'assistant', content: [{ type: 'text', text: 'Next step' }] }
+            })
+            await opts.onReady()
+            client.rpcHandlers.get(RPC_METHODS.Switch)?.()
+        }
+
+        await claudeRemoteLauncher(session as any)
+        session.stopKeepAlive()
+
+        const texts = client.wireEvents
+            .filter((e) => e.channel === 'claude' && e.payload.type === 'assistant')
+            .flatMap((e) => e.payload.message.content.filter((c: any) => c.type === 'text').map((c: any) => c.text))
+        expect(texts).toEqual(['Next step'])
+    })
+
     it('resets tracked background bindings when a new session starts', async () => {
         const client = createClientStub()
         const queue = new MessageQueue2<EnhancedMode>((mode) => JSON.stringify(mode))

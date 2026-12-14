@@ -309,6 +309,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
         let planModeToolCalls = new Set<string>();
         let ongoingToolCalls = new Map<string, { parentToolCallId: string | null }>();
         const backgroundWork = new ClaudeBackgroundWorkTracker();
+        const handledNoticeUuids = new Set<string>();
 
         function onMessage(message: SDKMessage) {
             formatClaudeMessageForInk(message, messageBuffer);
@@ -403,12 +404,23 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     }
                     // The structured completion is the only rendering of this
                     // notification. Forwarding the raw notice would add a second
-                    // agent event for the same exit.
+                    // agent event for the same exit. Converting it keeps the uuid
+                    // chain, so Claude's automatic reply can be recognised below.
+                    const notice = sdkToLogConverter.convert(msg);
+                    if (notice?.uuid) handledNoticeUuids.add(notice.uuid);
                     return;
                 }
             }
 
             let logMessage = sdkToLogConverter.convert(msg);
+            if (logMessage?.type === 'assistant' && logMessage.parentUuid
+                && handledNoticeUuids.has(logMessage.parentUuid)) {
+                const reply = logMessage.message?.content;
+                if (Array.isArray(reply) && reply.length === 1 && reply[0].type === 'text'
+                    && /^No response requested\.?$/.test(reply[0].text.trim())) {
+                    return;
+                }
+            }
             if (logMessage) {
                 logMessage = backgroundWork.annotateLaunch(logMessage).logMessage;
                 logMessage = backgroundWork.withSnapshotCallIds(logMessage);
