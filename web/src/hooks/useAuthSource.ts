@@ -124,8 +124,9 @@ export function useAuthSource(baseUrl: string): {
 
         // Check if we're in a Telegram environment before polling
         if (ignoreLaunchCredentialsRef.current || !isTelegramEnvironment()) {
-            // Plain browser: try Cloudflare Access silently; a failure falls back to the login prompt
-            if (!ignoreLaunchCredentialsRef.current) {
+            // Plain browser: try Cloudflare Access silently on the page's own origin (the only one that
+            // receives the Access cookie); a failure falls back to the login prompt
+            if (!ignoreLaunchCredentialsRef.current && baseUrl === window.location.origin) {
                 setAuthSource({ type: 'cloudflareAccess' })
             }
             setIsLoading(false)
@@ -157,7 +158,7 @@ export function useAuthSource(baseUrl: string): {
         return () => {
             clearInterval(interval)
         }
-    }, [accessTokenKey, passkeySessionKey])
+    }, [accessTokenKey, passkeySessionKey, baseUrl])
 
     const setAccessToken = useCallback((token: string) => {
         storeAccessToken(accessTokenKey, token)
