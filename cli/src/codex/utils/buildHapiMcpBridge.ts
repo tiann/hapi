@@ -5,7 +5,12 @@
  * bridge server and generating the MCP server configuration that Codex needs.
  */
 
-import { startHappyServer, type HapiMcpToolName } from '@/claude/utils/startHappyServer';
+import {
+    startHappyServer,
+    type HapiMcpToolAuthorizer,
+    type HapiMcpToolCallScope,
+    type HapiMcpToolName
+} from '@/claude/utils/startHappyServer';
 import { getHappyCliCommand } from '@/utils/spawnHappyCLI';
 import type { ApiSessionClient } from '@/api/apiSession';
 import { exportHapiSessionEnv } from '@/agent/hapiSessionEnv';
@@ -24,6 +29,7 @@ export interface McpServerToolConfig {
 export interface McpServerEntry extends CodexMcpServerConfig {
     command: string;
     args: string[];
+    env?: Record<string, string>;
     tools?: Record<string, McpServerToolConfig>;
 }
 
@@ -39,6 +45,7 @@ export interface HapiMcpBridge {
     /** The running server instance */
     server: {
         url: string;
+        toolNames?: readonly HapiMcpToolName[];
         stop: () => void;
     };
     /** MCP server config to pass to Codex (works for both CLI and SDK) */
@@ -59,6 +66,9 @@ export interface HapiMcpBridgeOptions {
     };
     /** Optional subset of HAPI MCP tools to register and expose to the agent. */
     enabledTools?: readonly HapiMcpToolName[];
+    /** Optional server-side authorization gate evaluated before executing a tool call. */
+    authorizeToolCall?: HapiMcpToolAuthorizer;
+    captureToolCallScope?: () => HapiMcpToolCallScope;
 }
 
 /**
@@ -93,7 +103,9 @@ export async function buildHapiMcpBridge(
         onChangeTitle: options.onChangeTitle,
         workingDirectory: options.workingDirectory ?? options.skillLookup?.workingDirectory,
         skillLookup: options.skillLookup,
-        ...(options.enabledTools ? { enabledTools: options.enabledTools } : {})
+        ...(options.enabledTools ? { enabledTools: options.enabledTools } : {}),
+        ...(options.captureToolCallScope ? { captureToolCallScope: options.captureToolCallScope } : {}),
+        ...(options.authorizeToolCall ? { authorizeToolCall: options.authorizeToolCall } : {})
     });
     // Stamp the hub row id so orphanReap can find MCP helpers after the agent
     // root dies without a full tree kill (#2003 / #1911 follow-up).
@@ -159,12 +171,14 @@ export async function buildHapiMcpBridge(
     return {
         server: {
             url: happyServer.url,
+            toolNames: happyServer.toolNames,
             stop: happyServer.stop
         },
         mcpServers: {
             hapi: {
                 command: bridgeCommand.command,
                 args: bridgeCommand.args,
+                ...(happyServer.authToken ? { env: { HAPI_HTTP_MCP_TOKEN: happyServer.authToken } } : {}),
                 tools
             }
         }

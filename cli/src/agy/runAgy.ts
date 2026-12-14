@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { logger } from '@/ui/logger';
 import { agyLoop } from './loop';
 import { MessageQueue2 } from '@/utils/MessageQueue2';
+import { PEER_MESSAGE_LOCAL_ID_PREFIX } from '@/modules/pingPeer/pingPeer';
 import { hashObject } from '@/utils/deterministicJson';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import type { AgentState } from '@/api/types';
@@ -67,6 +68,7 @@ export async function runAgy(opts: {
     const { api, session } = bootstrap;
 
     const messageQueue = new MessageQueue2<AgyMode>((mode) => hashObject({
+        automated: mode.automated,
         permissionMode: mode.permissionMode,
         model: mode.model,
         effort: mode.effort,
@@ -162,6 +164,8 @@ export async function runAgy(opts: {
             // Snapshot config when buffered/new messages enter the queue, so a
             // later model or effort switch cannot change an already queued turn.
             const mode: AgyMode = {
+                ...(message.meta?.sentFrom === 'hapi-system' || localId?.startsWith(PEER_MESSAGE_LOCAL_ID_PREFIX)
+                    ? { automated: true } : {}),
                 permissionMode: currentPermissionMode,
                 model: sessionModel,
                 effort: sessionEffort,

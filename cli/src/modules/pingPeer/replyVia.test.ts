@@ -53,6 +53,18 @@ describe('settlePeerReply', () => {
     }
     const hubNote = { mode: 'hub', forwarded: false, note: '; the hub will post its reply here when its turn ends' }
 
+    it.each([refused(403), unknownOutcome()])('stops before fallback or retry on %s', async (failure) => {
+        const controller = new AbortController()
+        const { base, forward, registerReceipt } = harness({ flavorSupported: true })
+        registerReceipt.mockImplementationOnce(async () => {
+            controller.abort()
+            throw failure
+        })
+        await expect(settlePeerReply({ ...base, signal: controller.signal })).rejects.toBe(controller.signal.reason)
+        expect(registerReceipt).toHaveBeenCalledOnce()
+        expect(forward).not.toHaveBeenCalled()
+    })
+
     it("replyVia 'hub' registers a receipt and does not forward in-process, for any flavor", async () => {
         const h = harness()
         const result = await settlePeerReply(h.base)

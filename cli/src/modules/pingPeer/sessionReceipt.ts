@@ -38,6 +38,7 @@ export class SessionReceiptError extends Error {
 }
 
 export type RegisterReceiptOptions = {
+    signal?: AbortSignal
     /** The session the reply is posted back into. */
     parentSessionId: string
     /** `PingPeerResult.localId` of the message this receipt is the answer to. */
@@ -100,13 +101,19 @@ export async function registerSessionReceipt(childSessionId: string, options: Re
     } catch (error) {
         throw new SessionReceiptError('auth_failed', error instanceof Error ? error.message : String(error))
     }
+    options.signal?.throwIfAborted()
     let status = 0
     let data: unknown
     try {
         const response = await http.post(
             `${apiUrl}/api/sessions/${encodeURIComponent(child)}/receipts`,
             body.data,
-            { headers: buildHubRequestHeaders({ Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' }), timeout: 15_000, validateStatus: () => true }
+            {
+                signal: options.signal,
+                headers: buildHubRequestHeaders({ Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' }),
+                timeout: 15_000,
+                validateStatus: () => true
+            }
         )
         status = response.status
         data = response.data

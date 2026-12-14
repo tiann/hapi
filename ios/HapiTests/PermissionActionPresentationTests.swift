@@ -149,6 +149,7 @@ final class PermissionActionPresentationTests: XCTestCase {
     }
 
     func testFlavorAndToolGatesRetainTheirExistingPermissionSemantics() {
+        XCTAssertFalse(PermissionActionOptions(flavor: "agy", toolName: "mcp__hapi__ping_peer", allowForSession: false).canAllowForSession)
         for (flavor, tool, deny, session, edits) in [
             ("claude", "Bash", PermissionAction.deny, true, false),
             ("claude", "Edit", .deny, false, true),

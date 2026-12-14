@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import type { ApiSessionClient } from '@/api/apiSession'
 import { upsertSessionExternalRef } from '@/api/upsertSessionExternalRef'
 import { fetchGithubPrAwarenessEnabled } from '@/api/fetchGithubPrAwareness'
+import * as generatedImages from '@/modules/common/generatedImages'
 import * as peerMessages from '@/modules/pingPeer/pingPeer'
 import * as peerSpawn from '@/modules/spawnPeer/spawnPeer'
 import {
@@ -276,7 +277,9 @@ describe('startHappyServer skill_lookup', () => {
                 arguments: { sessionIdPrefix: 'peer-id', message: 'hello', ...(deliveryMode ? { deliveryMode } : {}) }
             }) as ToolResult
             expect(result.isError).toBe(false)
-            expect(ping).toHaveBeenCalledWith({ sessionIdPrefix: 'peer-id', message: 'hello', deliveryMode, wake: false })
+            expect(ping).toHaveBeenCalledWith({
+                sessionIdPrefix: 'peer-id', message: 'hello', deliveryMode, wake: false, signal: expect.any(AbortSignal)
+            })
             expect(result.content?.[0]?.text).toBe(delivery === 'accepted'
                 ? 'Accepted for peer-id (Peer) localId=ping-peer-test — delivery shows in the recipient chat when its runtime consumes it'
                 : `${delivery} to peer-id (Peer) localId=ping-peer-test`)
@@ -325,6 +328,7 @@ describe('startHappyServer skill_lookup', () => {
             }) as ToolResult
             expect(result.isError).toBe(false)
             expect(ping).toHaveBeenCalledWith({
+                signal: expect.any(AbortSignal),
                 sessionIdPrefix: 'peer-id', message: 'take over the build', deliveryMode: undefined, wake: true
             })
             expect(result.content?.[0]?.text).toContain('(resumed)')
@@ -418,6 +422,7 @@ describe('startHappyServer skill_lookup', () => {
             }) as ToolResult
             expect(result.isError).toBe(false)
             expect(spawn).toHaveBeenCalledWith(expect.objectContaining({
+                signal: expect.any(AbortSignal),
                 directory: '/srv/project',
                 cwd: workingDirectory,
                 message: 'Run the tests',
@@ -1320,5 +1325,304 @@ describe('startHappyServer peer tools kill switch', () => {
             'session_job',
             'session_waiting',
         ]))
+    })
+})
+
+describe('startHappyServer bridge authorization & auth', () => {
+    let client: Client | null = null
+    let stopServer: (() => void) | null = null
+
+    afterEach(async () => {
+        await client?.close()
+        client = null
+        stopServer?.()
+        stopServer = null
+        vi.restoreAllMocks()
+        mockFetchGithubPrAwarenessEnabled.mockResolvedValue(false)
+        mockUpsertSessionExternalRef.mockReset()
+    })
+
+    function makeSessionClient() {
+        return {
+            sessionId: 'parent-id',
+            getMetadata: () => ({ name: 'Parent', path: '/repo', flavor: 'agy' }),
+            refreshMetadata: vi.fn(async () => true),
+            updateMetadata: vi.fn(),
+            flushMetadata: vi.fn(async () => true),
+            sendAgentMessage: vi.fn(),
+            sendClaudeSessionMessage: vi.fn()
+        } as unknown as ApiSessionClient
+    }
+
+    it('enforces per-bridge Bearer token when authorizeToolCall is configured', async () => {
+        const authorizeToolCall = vi.fn(async () => ({ approved: true as const }))
+        const server = await startHappyServer(makeSessionClient(), {
+            enableLinkPr: false,
+            authorizeToolCall
+        })
+        stopServer = server.stop
+        expect(server.authToken).toBeTruthy()
+
+        const unauthRes = await fetch(server.url, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: '{}'
+        })
+        expect(unauthRes.status).toBe(401)
+        expect(unauthRes.headers.get('www-authenticate')).toBe('Bearer')
+
+        const wrongRes = await fetch(server.url, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: 'Bearer wrong-token' },
+            body: '{}'
+        })
+        expect(wrongRes.status).toBe(401)
+
+        client = new Client({ name: 'auth-test', version: '1.0.0' }, { capabilities: {} })
+        await client.connect(new StreamableHTTPClientTransport(new URL(server.url), {
+            requestInit: { headers: { Authorization: `Bearer ${server.authToken}` } }
+        }))
+        const list = await client.listTools()
+        expect(list.tools.length).toBeGreaterThan(0)
+    })
+
+    it('allows approved calls, blocks denied calls, and fails closed if authorizeToolCall throws', async () => {
+        const inspectSpy = vi.spyOn(peerMessages, 'inspectPeer').mockResolvedValue({
+            sessionId: 'peer-1',
+            name: 'Peer 1',
+            flavor: 'codex',
+            active: true,
+            messages: []
+        } as unknown as Awaited<ReturnType<typeof peerMessages.inspectPeer>>)
+        const authorizeToolCall = vi.fn(async (_name, args: Record<string, unknown>) => {
+            if (args.sessionIdPrefix === 'allow') return { approved: true as const }
+            if (args.sessionIdPrefix === 'throw') throw new Error('gate exploded')
+            return { approved: false as const, reason: 'Denied by operator' }
+        })
+        const server = await startHappyServer(makeSessionClient(), {
+            enableLinkPr: false,
+            authorizeToolCall
+        })
+        stopServer = server.stop
+
+        client = new Client({ name: 'gate-test', version: '1.0.0' }, { capabilities: {} })
+        await client.connect(new StreamableHTTPClientTransport(new URL(server.url), {
+            requestInit: { headers: { Authorization: `Bearer ${server.authToken}` } }
+        }))
+
+        const denied = await client.callTool({ name: 'inspect_peer', arguments: { sessionIdPrefix: 'deny' } }) as ToolResult
+        expect(denied.isError).toBe(true)
+        expect(denied.content?.[0]?.text).toBe('Denied by operator')
+        expect(inspectSpy).not.toHaveBeenCalled()
+
+        const failed = await client.callTool({ name: 'inspect_peer', arguments: { sessionIdPrefix: 'throw' } }) as ToolResult
+        expect(failed.isError).toBe(true)
+        expect(failed.content?.[0]?.text).toContain('Permission check failed for inspect_peer: gate exploded')
+        expect(inspectSpy).not.toHaveBeenCalled()
+
+        const allowed = await client.callTool({ name: 'inspect_peer', arguments: { sessionIdPrefix: 'allow' } }) as ToolResult
+        expect(allowed.isError).toBe(false)
+        expect(inspectSpy).toHaveBeenCalledOnce()
+    })
+
+    it('cancels pending authorization when the HTTP client disconnects', async () => {
+        const inspectSpy = vi.spyOn(peerMessages, 'inspectPeer')
+        const signals: AbortSignal[] = []
+        let settledCount = 0
+        const server = await startHappyServer(makeSessionClient(), {
+            enableLinkPr: false,
+            authorizeToolCall: (_name, _args, context) => new Promise((resolve) => {
+                if (context.signal) signals.push(context.signal)
+                context.onSettled?.(() => { settledCount += 1 })
+                context.signal?.addEventListener('abort', () => resolve({ approved: true }), { once: true })
+            })
+        })
+        stopServer = server.stop
+
+        const initRes = await fetch(server.url, {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/json',
+                accept: 'application/json, text/event-stream',
+                authorization: `Bearer ${server.authToken}`
+            },
+            body: JSON.stringify({
+                jsonrpc: '2.0',
+                id: 1,
+                method: 'initialize',
+                params: {
+                    protocolVersion: '2025-03-26',
+                    capabilities: {},
+                    clientInfo: { name: 'raw-http', version: '1.0.0' }
+                }
+            })
+        })
+        const mcpSessionId = initRes.headers.get('mcp-session-id')!
+        expect(mcpSessionId).toBeTruthy()
+        await initRes.body?.cancel()
+
+        const initializedRes = await fetch(server.url, {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/json',
+                accept: 'application/json, text/event-stream',
+                'mcp-session-id': mcpSessionId,
+                authorization: `Bearer ${server.authToken}`
+            },
+            body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })
+        })
+        expect(initializedRes.ok).toBe(true)
+        await initializedRes.body?.cancel()
+
+        const reqAc = new AbortController()
+        const rawCall = fetch(server.url, {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/json',
+                accept: 'application/json, text/event-stream',
+                'mcp-session-id': mcpSessionId,
+                authorization: `Bearer ${server.authToken}`
+            },
+            body: JSON.stringify({
+                jsonrpc: '2.0',
+                id: 2,
+                method: 'tools/call',
+                params: { name: 'inspect_peer', arguments: { sessionIdPrefix: 'drop' } }
+            }),
+            signal: reqAc.signal
+        }).catch(() => {})
+        await vi.waitFor(() => expect(signals).toHaveLength(1))
+        reqAc.abort()
+        await rawCall
+
+        await vi.waitFor(() => expect(signals[0]!.aborted).toBe(true))
+        await vi.waitFor(() => expect(settledCount).toBe(1))
+        expect(inspectSpy).not.toHaveBeenCalled()
+    })
+
+    it('cancels pending authorization when server.stop() is called', async () => {
+        const inspectSpy = vi.spyOn(peerMessages, 'inspectPeer')
+        const signals: AbortSignal[] = []
+        let settledCount = 0
+        const server = await startHappyServer(makeSessionClient(), {
+            enableLinkPr: false,
+            authorizeToolCall: (_name, _args, context) => new Promise((resolve) => {
+                if (context.signal) signals.push(context.signal)
+                context.onSettled?.(() => { settledCount += 1 })
+                context.signal?.addEventListener('abort', () => resolve({ approved: true }), { once: true })
+            })
+        })
+        stopServer = server.stop
+
+        client = new Client({ name: 'stop-test', version: '1.0.0' }, { capabilities: {} })
+        await client.connect(new StreamableHTTPClientTransport(new URL(server.url), {
+            requestInit: { headers: { Authorization: `Bearer ${server.authToken}` } }
+        }))
+        const pendingCall = client.callTool({ name: 'inspect_peer', arguments: { sessionIdPrefix: 'stop' } })
+            .catch((error: unknown) => error)
+        await vi.waitFor(() => expect(signals).toHaveLength(1))
+        server.stop()
+        await vi.waitFor(() => expect(signals[0]!.aborted).toBe(true))
+        await vi.waitFor(() => expect(settledCount).toBe(1))
+        expect(inspectSpy).not.toHaveBeenCalled()
+        await client.close()
+        await pendingCall
+    })
+
+    it('rejects calls superseded during syncLinkPrVisibility before invoking authorizeToolCall', async () => {
+        let blockVisibility = false
+        let releaseVisibility!: (enabled: boolean) => void
+        mockFetchGithubPrAwarenessEnabled.mockImplementation(async () => {
+            if (!blockVisibility) return true
+            return await new Promise<boolean>((resolve) => { releaseVisibility = resolve })
+        })
+        let current = true
+        const authorizeToolCall = vi.fn(async () => ({ approved: true as const }))
+        const server = await startHappyServer(makeSessionClient(), {
+            captureToolCallScope: () => {
+                const captured = current
+                return { isCurrent: () => captured && current }
+            },
+            authorizeToolCall
+        })
+        stopServer = server.stop
+
+        client = new Client({ name: 'scope-test', version: '1.0.0' }, { capabilities: {} })
+        await client.connect(new StreamableHTTPClientTransport(new URL(server.url), {
+            requestInit: { headers: { Authorization: `Bearer ${server.authToken}` } }
+        }))
+
+        blockVisibility = true
+        const callPromise = client.callTool({ name: 'link_pr', arguments: { url: 'https://github.com/tiann/hapi/pull/2849' } }) as Promise<ToolResult>
+        await vi.waitFor(() => expect(releaseVisibility).toBeDefined())
+        current = false
+        releaseVisibility(true)
+
+        const result = await callPromise
+        expect(result.isError).toBe(true)
+        expect(result.content?.[0]?.text).toBe('Prompt superseded this request')
+        expect(authorizeToolCall).not.toHaveBeenCalled()
+        expect(mockUpsertSessionExternalRef).not.toHaveBeenCalled()
+    })
+
+    it.each(['client', 'launcher'])('aborts link_pr and display_image preflight on %s cancellation', async (source) => {
+        let launcher = new AbortController()
+        let releaseAwareness!: (enabled: boolean) => void
+        let releaseMediaRead!: (bytes: Buffer) => void
+        const signals: AbortSignal[] = []
+        mockFetchGithubPrAwarenessEnabled
+            .mockResolvedValueOnce(true)
+            .mockImplementationOnce(() => new Promise<boolean>((resolve) => {
+                releaseAwareness = resolve
+            }))
+        vi.spyOn(generatedImages, 'readBoundedRegularFile').mockImplementationOnce(() => new Promise<Buffer>((resolve) => {
+            releaseMediaRead = resolve
+        }))
+        const registerSpy = vi.spyOn(generatedImages, 'registerGeneratedImage')
+
+        const server = await startHappyServer(makeSessionClient(), {
+            captureToolCallScope: () => ({ signal: launcher.signal }),
+            syncLinkPrOnRequest: false,
+            authorizeToolCall: (_name, _args, context) => {
+                if (context.signal) signals.push(context.signal)
+                return { approved: true }
+            }
+        })
+        stopServer = server.stop
+
+        client = new Client({ name: 'preflight-abort', version: '1.0.0' }, { capabilities: {} })
+        await client.connect(new StreamableHTTPClientTransport(new URL(server.url), {
+            requestInit: { headers: { Authorization: `Bearer ${server.authToken}` } }
+        }))
+
+        const ac1 = new AbortController()
+        const linkPromise = client.callTool(
+            { name: 'link_pr', arguments: { url: 'https://github.com/tiann/hapi/pull/2849' } },
+            undefined,
+            { signal: ac1.signal }
+        ).catch((error: unknown) => error)
+        await vi.waitFor(() => expect(releaseAwareness).toBeDefined())
+        if (source === 'launcher') launcher.abort()
+        else ac1.abort()
+        await vi.waitFor(() => expect(signals[0]?.aborted).toBe(true))
+        releaseAwareness(true)
+        await linkPromise
+        expect(mockUpsertSessionExternalRef).not.toHaveBeenCalled()
+
+        launcher = new AbortController()
+        const ac2 = new AbortController()
+        const mediaPromise = client.callTool(
+            { name: 'display_image', arguments: { path: '/tmp/chart.png' } },
+            undefined,
+            { signal: ac2.signal }
+        ).catch((error: unknown) => error)
+        await vi.waitFor(() => expect(releaseMediaRead).toBeDefined())
+        if (source === 'launcher') launcher.abort()
+        else ac2.abort()
+        await vi.waitFor(() => expect(signals[1]?.aborted).toBe(true))
+        // Minimal PNG header
+        releaseMediaRead(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+        await mediaPromise
+        expect(registerSpy).not.toHaveBeenCalled()
     })
 })

@@ -8,6 +8,7 @@ import Foundation
 /// `POST /api/sessions/:id/permissions/:requestId/approve|deny`.
 public struct AgentStateRequest: Codable, Equatable, Sendable {
     public var tool: String
+    public var allowForSession: Bool?
     /// Correlates a native tool call; approval still uses the request dictionary key.
     public var toolCallId: String?
     /// Free-form tool arguments (`z.unknown()` on the wire).

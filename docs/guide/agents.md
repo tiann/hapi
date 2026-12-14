@@ -469,11 +469,32 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
 
   Remote-only — there is no local terminal input path or PTY/TUI wrapper. MCP
   servers are loaded natively from `~/.gemini/config/mcp_config.json` or
-  workspace `.agents/mcp_config.json`, and over ACP HAPI attaches its own
-  narrowed MCP bridge exposing self-session tools (`change_title`, `session_job`,
-  `skill_lookup`). System prompt instructions (`_meta.antigravity.systemPrompt.append`),
-  inline image prompts (`promptCapabilities.image` with `@path` fallback), and
-  Antigravity manifest/plugin skill discovery are applied automatically when supported.
+  workspace `.agents/mcp_config.json`, and over ACP HAPI attaches its full MCP
+  bridge (self-session tools `change_title`, `session_job`, `session_waiting`,
+  `skill_lookup`, peer tools `list_peers` / `inspect_peer` / `ping_peer` /
+  `spawn_peer` unless `HAPI_DISABLE_PEER_TOOLS=1`, `link_pr` when GitHub PR
+  awareness is enabled in **Settings → General**, and inline media tools
+  `display_image` / `display_video` / `display_media`). Each bridge
+  authenticates its stdio helper with a per-bridge token. Sensitive HAPI MCP
+  tools (`inspect_peer`, `ping_peer`, `spawn_peer`, `link_pr`, `display_*`) are
+  gated at the bridge itself. Because MCP tool calls do not carry per-call
+  origin metadata, auto-approval is scoped to an active foreground ACP
+  `session/prompt` (or steer) window. Within that window, the turn and live
+  session modes must match for automatic approval. In `always-proceed`,
+  sensitive calls then proceed automatically. In `request-review`, `acceptEdits`,
+  or `plan`, they prompt unless you chose **Allow for Session** for the same
+  tool in that mode. Outside the window (standalone background wakeups,
+  pre-dispatch setup, post-answer drain), sensitive calls always prompt.
+  Hub job notifications and peer messages do not open this window. A user
+  steer opens it from dispatch until the steer is answered, even during a wakeup.
+  If `agy` folds a `SYSTEM_MESSAGE` wakeup into an already-open
+  foreground `session/prompt` before it returns, calls in that shared window
+  follow the foreground request's policy (matching `agy`'s native ACP tool
+  permissions). Bridge and ACP approvals stay independent, so future `agy`
+  versions that also request ACP permission may display both. System prompt
+  instructions (`_meta.antigravity.systemPrompt.append`), inline image prompts
+  (`promptCapabilities.image` with `@path` fallback), and Antigravity
+  manifest/plugin skill discovery are applied automatically when supported.
   [Google Antigravity](https://antigravity.google)
 
   On ACP, HAPI offers agy's own slash commands in the `/` menu, including

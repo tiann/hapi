@@ -314,6 +314,23 @@ describe('spawnPeer', () => {
         })).rejects.toMatchObject({ code: 'bad_args' })
     })
 
+    it('skips spawn when stopped while reading hub defaults', async () => {
+        const controller = new AbortController()
+        const http = createHttpMock({
+            post: () => ({ status: 200, data: { token: 'jwt' } }),
+            get: (url) => {
+                if (url.endsWith('/api/hub-settings')) controller.abort()
+                return { status: 200, data: { peerSpawnDefaults: STOCK_RESOLVED_HUB_DEFAULTS } }
+            }
+        })
+        const outcome = await spawnPeer({
+            directory: '/tmp/project', message: 'do the work', machineId: MACHINE_ID,
+            accessToken: 'tok', apiUrl: 'http://hub.test', http: http as never, signal: controller.signal
+        }).catch((error: unknown) => error)
+        expect(http.post.mock.calls.map(([url]) => url)).toEqual(['http://hub.test/api/auth'])
+        expect(outcome).toBe(controller.signal.reason)
+    })
+
     it('aborts when hub spawn defaults cannot be loaded', async () => {
         const http = createHttpMock({
             post: (url) => {
@@ -455,7 +472,7 @@ it('resolves relative directory against cwd (MCP session working directory)', as
             hubPeerSpawnDefaults: null
         })
 
-        expect(spawnedBody?.directory).toBe('/repo-b')
+        expect(spawnedBody?.directory).toBe(resolve('/repo-b'))
     })
 
     it('rejects a Claude-illegal permissionMode when agent is omitted (hub default Claude)', async () => {

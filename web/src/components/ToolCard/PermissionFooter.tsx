@@ -155,7 +155,7 @@ export function PermissionFooter(props: {
         || toolName === 'ExitPlanMode'
         || toolName === 'CursorCreatePlan'
 
-    const canAllowForSession = !decision && isPending && !hideAllowForSession
+    const canAllowForSession = !decision && isPending && !hideAllowForSession && permission.allowForSession !== false
     const canAllowAllEdits = allowTools && isPending && isEditTool
 
     const approve = async () => {

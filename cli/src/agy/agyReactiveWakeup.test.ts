@@ -29,6 +29,7 @@ import {
 } from './agyReactiveWakeup';
 
 const wakeupMcpBridgeHarness = vi.hoisted(() => ({
+    calls: [] as Array<{ options: Record<string, unknown> }>,
     stop: vi.fn(),
     mcpServers: {
         hapi: {
@@ -39,13 +40,16 @@ const wakeupMcpBridgeHarness = vi.hoisted(() => ({
 }));
 
 vi.mock('@/codex/utils/buildHapiMcpBridge', () => ({
-    buildHapiMcpBridge: vi.fn(async () => ({
-        server: {
-            url: 'http://127.0.0.1:0/mcp',
-            stop: wakeupMcpBridgeHarness.stop
-        },
-        mcpServers: wakeupMcpBridgeHarness.mcpServers
-    }))
+    buildHapiMcpBridge: vi.fn(async (_client: unknown, options: Record<string, unknown>) => {
+        wakeupMcpBridgeHarness.calls.push({ options });
+        return {
+            server: {
+                url: 'http://127.0.0.1:0/mcp',
+                stop: wakeupMcpBridgeHarness.stop
+            },
+            mcpServers: wakeupMcpBridgeHarness.mcpServers
+        };
+    })
 }));
 
 vi.mock('node:fs', async (load) => {
@@ -5676,6 +5680,56 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
             h.append(bgRows(10, 'sleep 9', `${acp}/task-9`));
             await vi.waitFor(() => expect(h.bgEntries().some((e) => e.callId.startsWith('call-w-3#'))).toBe(true));
             expect(h.bgEntries().find((e) => e.callId.startsWith('call-w-3#'))?.taskId).toBeUndefined();
+            await h.finish();
+        });
+
+        it('defers parked_on_tool reattachment while an autonomous bridge approval is pending', async () => {
+            const acp = 'conv-live-bridge-defer';
+            const h = startLive(acp, () => { turnRows(acp); }, { reactiveToolParkMs: 30 });
+            h.queue.push('start', { permissionMode: 'always-proceed' }, 'msg-1');
+            await h.ready();
+            const promptCallsBefore = h.requests.filter((m) => m === 'session/prompt').length;
+
+            const authorize = wakeupMcpBridgeHarness.calls.at(-1)!.options.authorizeToolCall as (
+                toolName: string,
+                args: Record<string, unknown>,
+                ctx: { signal?: AbortSignal }
+            ) => Promise<{ approved: boolean; reason?: string }>;
+            const approvalPromise = authorize('ping_peer', { sessionIdPrefix: 'peer', message: 'hi' }, {});
+
+            let pendingId: string | undefined;
+            await vi.waitFor(() => {
+                type StateSnapshot = { requests?: Record<string, { tool?: string }> };
+                const state = h.client.updateAgentState.mock.calls.reduce<StateSnapshot>(
+                    (acc, [fn]) => (fn as (s: StateSnapshot) => StateSnapshot)(acc),
+                    {}
+                );
+                pendingId = Object.entries(state.requests ?? {}).find(([, req]) => req.tool === 'mcp__hapi__ping_peer')?.[0];
+                expect(pendingId).toBeDefined();
+            });
+
+            h.append(wakeup(2, 'waiting on bridge', [
+                {
+                    step_index: 3,
+                    source: 'MODEL',
+                    type: 'PLANNER_RESPONSE',
+                    status: 'DONE',
+                    tool_calls: [{ name: 'call_mcp_tool', args: { ServerName: 'hapi', ToolName: 'ping_peer', Arguments: {} } }]
+                }
+            ], false));
+
+            await new Promise((r) => setTimeout(r, 90));
+            expect(h.requests.filter((m) => m === 'session/prompt').length).toBe(promptCallsBefore);
+
+            const permRpc = h.client.rpcHandlerManager.handlers.get(RPC_METHODS.Permission) as (p: unknown) => Promise<void>;
+            await permRpc({ id: pendingId, approved: false, decision: 'denied' });
+            await expect(approvalPromise).resolves.toMatchObject({ approved: false });
+
+            h.notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done.' } });
+            h.append([
+                { step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Done.' }
+            ]);
+            await vi.waitFor(() => expect(h.texts()).toContain('Done.'));
             await h.finish();
         });
     });

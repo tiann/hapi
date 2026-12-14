@@ -75,6 +75,25 @@ describe('pingPeer', () => {
         sleepCalls = []
     })
 
+    it.each([true, false])('skips peer writes when stopped during lookup (active=%s)', async (active) => {
+        const controller = new AbortController()
+        const sessionId = 'dddddddd-1111-1111-1111-111111111111'
+        const http = createHttpMock({
+            post: () => ({ status: 200, data: { token: 'jwt', ok: true } }),
+            get: () => {
+                controller.abort()
+                return { status: 200, data: { session: { id: sessionId, active } } }
+            }
+        })
+        const result = pingPeer({
+            sessionId, wake: true, message: 'hello', accessToken: 'tok', apiUrl: 'http://hub.test',
+            http: http as never, signal: controller.signal, waitActiveSecs: 1
+        }).catch((error: unknown) => error)
+        const outcome = await result
+        expect(http.post.mock.calls.map(([url]) => url)).toEqual(['http://hub.test/api/auth'])
+        expect(outcome).toBe(controller.signal.reason)
+    })
+
     it('sends to an already-active session without resume', async () => {
         const sessionId = '05d9f0f2-9273-4137-933c-07459a1146a2'
         const http = createHttpMock({
