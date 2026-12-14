@@ -97,7 +97,7 @@ export function useAuth(
     connectionError: AuthConnectionFailure | null
     retryConnection: () => void
     cancelRecovery: () => void
-    retireSession: (message?: string | null) => void
+    retireSession: (message?: string | null, options?: { permanent?: boolean }) => void
     bind: (accessToken: string) => Promise<void>
     retry: () => Promise<string | null>
     handleSseClosed: () => void
@@ -127,6 +127,7 @@ export function useAuth(
     const nextTransientRetryAtRef = useRef<number>(0)
     const lastErrorKindRef = useRef<AuthErrorKind | null>(null)
     const activeIdentityRef = useRef<{ key: string | null }>({ key: null })
+    const retiredPermanentlyRef = useRef(false)
     const onIdentityChangeRef = useRef(options?.onIdentityChange)
     onIdentityChangeRef.current = options?.onIdentityChange
 
@@ -148,6 +149,9 @@ export function useAuth(
         source: AuthSource,
         snapshot: AccessDeniedSnapshot | null = null,
     ): boolean => {
+        if (retiredPermanentlyRef.current) {
+            return false
+        }
         const nextIdentity = decodeJwtIdentityKey(auth.token)
         const previousIdentity = activeIdentityRef.current.key
         // Replace the identity handle before exposing the new token. Any proven
@@ -157,6 +161,7 @@ export function useAuth(
             activeIdentityRef.current = { key: nextIdentity }
         }
         if (previousIdentity !== null && identityChanged && onIdentityChangeRef.current?.(nextIdentity) === true) {
+            retiredPermanentlyRef.current = true
             authEpochRef.current += 1
             authAbortRef.current?.abort()
             authAbortRef.current = null
@@ -187,6 +192,9 @@ export function useAuth(
         force?: boolean
         expectedEpoch?: number
     }): Promise<string | null> => {
+        if (retiredPermanentlyRef.current) {
+            return null
+        }
         const epoch = authEpochRef.current
         if (options?.expectedEpoch !== undefined && options.expectedEpoch !== epoch) {
             return null
@@ -225,7 +233,7 @@ export function useAuth(
                 const client = new ApiClient('', { baseUrl })
                 let auth = await authenticateWith(client, currentSource, controller.signal)
                 if (controller.signal.aborted) throw controller.signal.reason
-                if (authEpochRef.current !== epoch) {
+                if (authEpochRef.current !== epoch || retiredPermanentlyRef.current) {
                     return null
                 }
                 if (currentSource.type === 'cloudflareAccess') {
@@ -245,7 +253,7 @@ export function useAuth(
                         startRevision = currentRev
                         auth = await authenticateWith(client, currentSource, controller.signal)
                         if (controller.signal.aborted) throw controller.signal.reason
-                        if (authEpochRef.current !== epoch) {
+                        if (authEpochRef.current !== epoch || retiredPermanentlyRef.current) {
                             return null
                         }
                     }
@@ -274,7 +282,7 @@ export function useAuth(
                 setTransientRetryTick(0)
                 return applied ? auth.token : null
             } catch (error) {
-                if (authEpochRef.current !== epoch) {
+                if (authEpochRef.current !== epoch || retiredPermanentlyRef.current) {
                     return null
                 }
                 if (controller.signal.aborted && !timedOut) return tokenRef.current
@@ -376,6 +384,9 @@ export function useAuth(
     }, [baseUrl, applyAuthenticatedSession])
 
     const bind = useCallback(async (accessToken: string) => {
+        if (retiredPermanentlyRef.current) {
+            return
+        }
         const currentSource = authSourceRef.current
         if (!currentSource || currentSource.type !== 'telegram') {
             setError('Binding is only supported in Telegram.')
@@ -415,7 +426,7 @@ export function useAuth(
     }, [baseUrl, applyAuthenticatedSession])
 
     const retry = useCallback(async (): Promise<string | null> => {
-        if (!authSourceRef.current) {
+        if (retiredPermanentlyRef.current || !authSourceRef.current) {
             return null
         }
         setIsLoading(true)
@@ -468,7 +479,7 @@ export function useAuth(
         setConnectionFailure(null)
         setNeedsBinding(false)
 
-        if (!authSource) {
+        if (!authSource || retiredPermanentlyRef.current) {
             setIsLoading(false)
             return () => {
                 authEpochRef.current += 1
@@ -494,7 +505,7 @@ export function useAuth(
     }, [authSource, baseUrl, refreshAuth])
 
     useEffect(() => {
-        if (!authSource) {
+        if (!authSource || retiredPermanentlyRef.current) {
             return
         }
 
@@ -605,7 +616,7 @@ export function useAuth(
     }, [authSource, refreshAuth])
 
     const handleSseClosed = useCallback(() => {
-        if (!authSourceRef.current || !tokenRef.current) {
+        if (retiredPermanentlyRef.current || !authSourceRef.current || !tokenRef.current) {
             return
         }
         const now = Date.now()
@@ -627,6 +638,7 @@ export function useAuth(
     }, [refreshAuth])
 
     const retryConnection = useCallback(() => {
+        if (retiredPermanentlyRef.current) return
         const epoch = authEpochRef.current
         const retry = () => { void refreshAuth({ force: true, expectedEpoch: epoch }) }
         const pending = refreshPromiseRef.current
@@ -641,7 +653,10 @@ export function useAuth(
         authAbortRef.current = null
         refreshPromiseRef.current = null
     }, [])
-    const retireSession = useCallback((message: string | null = AUTH_FAILED_MESSAGE) => {
+    const retireSession = useCallback((message: string | null = AUTH_FAILED_MESSAGE, options?: { permanent?: boolean }) => {
+        if (options?.permanent) {
+            retiredPermanentlyRef.current = true
+        }
         authEpochRef.current += 1
         authAbortRef.current?.abort()
         authAbortRef.current = null

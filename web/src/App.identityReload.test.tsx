@@ -455,4 +455,91 @@ describe('App — identity change reloads instead of rewriting outgoing state', 
         })
         expect(reloadMocks.reload).toHaveBeenCalledTimes(2)
     })
+
+    it('keeps a retired tab from re-authenticating on online or focus events after a canceled reload', async () => {
+        const aliceToken = fakeJwt('alice')
+        const bobToken = fakeJwt('bob')
+        const bobMarker = JSON.stringify(['cloudflareAccess', 'work', 'bob', 'bob@example.com', '1'])
+        const activeJwt = { current: aliceToken }
+        const state = { rejectNextSessions: false }
+        let cfAuthCalls = 0
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const path = new URL(String(input), window.location.href).pathname
+            if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
+            if (path === '/api/auth/cloudflare') {
+                cfAuthCalls += 1
+                return jsonResponse({ token: activeJwt.current, user: { id: 1, firstName: 'Web User' } })
+            }
+            if (path === '/api/sessions') {
+                if (state.rejectNextSessions) {
+                    state.rejectNextSessions = false
+                    return jsonResponse({ error: 'Invalid token' }, 401)
+                }
+                return jsonResponse({ sessions: [] })
+            }
+            if (path === '/health') return jsonResponse({ status: 'ok', protocolVersion: 1, capabilities: {} })
+            return jsonResponse({ error: 'Not Found' }, 404)
+        }))
+
+        // 1. Sibling switch with canceled reload followed by online/focus events.
+        const tabA = render(
+            <I18nProvider>
+                <QueryClientProvider client={new QueryClient()}>
+                    <App />
+                </QueryClientProvider>
+            </I18nProvider>,
+        )
+        await waitFor(() => expect(screen.getByTestId('shell')).toHaveAttribute('data-token', aliceToken))
+        expect(cfAuthCalls).toBe(1)
+
+        activeJwt.current = bobToken
+        writeLastIdentityKey(HUB, bobMarker)
+        await act(async () => {
+            window.dispatchEvent(new StorageEvent('storage', {
+                key: `hapi:last-identity:${HUB}`,
+                newValue: localStorage.getItem(`hapi:last-identity:${HUB}`),
+                storageArea: localStorage,
+            }))
+        })
+        await waitFor(() => expect(reloadMocks.reload).toHaveBeenCalledTimes(1))
+        expect(screen.queryByTestId('shell')).not.toBeInTheDocument()
+
+        await act(async () => {
+            window.dispatchEvent(new Event('online'))
+            window.dispatchEvent(new Event('focus'))
+            document.dispatchEvent(new Event('visibilitychange'))
+            await new Promise((resolve) => setTimeout(resolve, 25))
+        })
+        expect(cfAuthCalls).toBe(1)
+        tabA.unmount()
+
+        // 2. In-tab switch with canceled reload followed by online/focus events.
+        localStorage.clear()
+        localStorage.setItem('hapi-lang', 'en')
+        sessionStorage.clear()
+        activeJwt.current = aliceToken
+        render(
+            <I18nProvider>
+                <QueryClientProvider client={new QueryClient()}>
+                    <App />
+                </QueryClientProvider>
+            </I18nProvider>,
+        )
+        await waitFor(() => expect(screen.getByTestId('shell')).toHaveAttribute('data-token', aliceToken))
+        expect(cfAuthCalls).toBe(2)
+
+        activeJwt.current = bobToken
+        state.rejectNextSessions = true
+        await act(async () => { screen.getByRole('button', { name: 'Fetch Sessions' }).click() })
+        await waitFor(() => expect(reloadMocks.reload).toHaveBeenCalledTimes(2))
+        expect(cfAuthCalls).toBe(3)
+
+        await act(async () => {
+            window.dispatchEvent(new Event('online'))
+            window.dispatchEvent(new Event('focus'))
+            document.dispatchEvent(new Event('visibilitychange'))
+            await new Promise((resolve) => setTimeout(resolve, 25))
+        })
+        expect(cfAuthCalls).toBe(3)
+    })
 })

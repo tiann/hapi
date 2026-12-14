@@ -442,7 +442,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
             }
             if (!nextIdentity) return
             if (handleIdentityChange(nextIdentity)) {
-                retireSession(null)
+                retireSession(null, { permanent: true })
             }
         }
         checkSiblingSwitch()
