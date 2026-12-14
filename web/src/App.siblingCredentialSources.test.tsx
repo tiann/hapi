@@ -7,6 +7,12 @@ import { useAppContext } from '@/lib/app-context'
 import { readLastIdentityKey, writeIdentitySwitchSignal, writeLastIdentityKey } from '@/lib/identity-switch'
 
 const reloadMocks = vi.hoisted(() => ({ reload: vi.fn() }))
+const audienceMocks = vi.hoisted(() => ({ post: vi.fn() }))
+
+vi.mock('@/lib/pushAudience', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/lib/pushAudience')>()
+    return { ...actual, postPushAudience: audienceMocks.post }
+})
 
 vi.mock('@/lib/identity-switch', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/lib/identity-switch')>()
@@ -15,8 +21,12 @@ vi.mock('@/lib/identity-switch', async (importOriginal) => {
 
 vi.mock('@tanstack/react-router', () => ({
     Outlet: () => {
-        const { token } = useAppContext()
-        return <div data-testid="shell" data-token={token} />
+        const { token, api } = useAppContext()
+        return (
+            <div data-testid="shell" data-token={token}>
+                <button type="button" onClick={() => void api.getSessions().catch(() => {})}>Fetch Sessions</button>
+            </div>
+        )
     },
     useLocation: ({ select }: { select: (loc: { pathname: string }) => unknown }) => select({ pathname: '/sessions' }),
     useMatchRoute: () => () => false,
@@ -58,6 +68,8 @@ function jsonResponse(body: unknown, status = 200): Response {
 type TabKind = 'telegram' | 'access'
 type Tab = { kind: TabKind; unmount: () => void; container: HTMLElement }
 
+const state = { denied: false, rejectNextSessions: false }
+
 describe('App - sibling tabs that authenticate with different credentials', () => {
     const tabs: Tab[] = []
 
@@ -66,6 +78,9 @@ describe('App - sibling tabs that authenticate with different credentials', () =
         localStorage.setItem('hapi-lang', 'en')
         sessionStorage.clear()
         reloadMocks.reload.mockReset()
+        audienceMocks.post.mockReset()
+        state.denied = false
+        state.rejectNextSessions = false
         tabs.length = 0
         vi.stubGlobal('matchMedia', vi.fn(() => ({
             matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn()
@@ -73,9 +88,18 @@ describe('App - sibling tabs that authenticate with different credentials', () =
         vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
             const path = new URL(String(input), window.location.href).pathname
             if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
-            if (path === '/api/auth/cloudflare') return jsonResponse({ token: ACCESS_TOKEN, user: { id: 1, firstName: 'Web User' } })
+            if (path === '/api/auth/cloudflare') {
+                if (state.denied) return jsonResponse({ error: 'Access denied' }, 403)
+                return jsonResponse({ token: ACCESS_TOKEN, user: { id: 1, firstName: 'Web User' } })
+            }
             if (path === '/api/auth') return jsonResponse({ token: TELEGRAM_TOKEN, user: { id: 7, firstName: 'Telegram User' } })
-            if (path === '/api/sessions') return jsonResponse({ sessions: [] })
+            if (path === '/api/sessions') {
+                if (state.rejectNextSessions) {
+                    state.rejectNextSessions = false
+                    return jsonResponse({ error: 'Invalid token' }, 401)
+                }
+                return jsonResponse({ sessions: [] })
+            }
             if (path === '/health') return jsonResponse({ status: 'ok', protocolVersion: 1, capabilities: {} })
             return jsonResponse({ error: 'Not Found' }, 404)
         }))
@@ -152,5 +176,32 @@ describe('App - sibling tabs that authenticate with different credentials', () =
         await deliverStorageChange()
 
         await waitFor(() => expect(reloadMocks.reload).toHaveBeenCalledTimes(1))
+    })
+
+    it('retires a sibling Access tab on a Hub denial while a Telegram tab owns the shared marker', async () => {
+        const accessA = await boot('access')
+        const accessB = await boot('access')
+        const telegram = await boot('telegram')
+        const telegramMarker = readLastIdentityKey(HUB)
+        expect(typeof telegramMarker).toBe('string')
+        await deliverStorageChange()
+        expect(reloadMocks.reload).not.toHaveBeenCalled()
+        audienceMocks.post.mockClear()
+
+        state.denied = true
+        state.rejectNextSessions = true
+        await act(async () => {
+            accessA.container.querySelector<HTMLButtonElement>('button')!.click()
+        })
+        await waitFor(() => expect(accessA.container.querySelector('[data-testid="shell"]')).toBeNull())
+        await deliverStorageChange()
+
+        // The other Access tab holds the outgoing account and must retire.
+        await waitFor(() => expect(reloadMocks.reload).toHaveBeenCalledTimes(1))
+        // The Telegram tab and the shared state it owns are untouched.
+        expect(telegram.container.querySelector('[data-testid="shell"]')).toHaveAttribute('data-token', TELEGRAM_TOKEN)
+        expect(readLastIdentityKey(HUB)).toBe(telegramMarker)
+        expect(audienceMocks.post.mock.calls.some(([audience]) => audience === null)).toBe(false)
+        expect(accessB.container.querySelector('[data-testid="shell"]')).toBeNull()
     })
 })

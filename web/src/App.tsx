@@ -94,7 +94,16 @@ function publishRetirement(baseUrl: string, event: SessionRetirement, validated:
     if (typeof shared === 'string') {
         if (denied && isAccessIdentityKey(shared)) outgoing = shared
         if (event.reason === 'logout' && !validated && !isAccessIdentityKey(shared)) outgoing = shared
-        if (shared !== outgoing) return false
+        if (shared !== outgoing) {
+            // Another credential owns the shared marker and audience, so
+            // neither is touched. The denied account's other tabs still
+            // need to retire, and they match on the account alone.
+            if (denied && outgoing && isAccessIdentityKey(outgoing)
+                && readIdentitySwitchSignal(baseUrl)?.revision !== readLastIdentityRevision(baseUrl)) {
+                writeIdentitySwitchSignal(baseUrl, outgoing, null)
+            }
+            return false
+        }
     }
     if (!outgoing && !denied) return false
     writeLastIdentityKey(baseUrl, null)
@@ -403,12 +412,16 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         const checkSiblingSwitch = () => {
             if (identityChangeDetectedRef.current) return
             const sharedIdentity = readLastIdentityKey(baseUrl)
+            const signal = readIdentitySwitchSignal(baseUrl)
+            const signalNamesThisTab = signal !== null && signal.outgoing === currentIdentity
+                && signal.incoming !== currentIdentity && signal.revision === readLastIdentityRevision(baseUrl)
             if (sharedIdentity === null) {
-                const signal = readIdentitySwitchSignal(baseUrl)
-                if (!signal || signal.outgoing !== currentIdentity || signal.incoming === currentIdentity
-                    || signal.revision !== readLastIdentityRevision(baseUrl)) return
+                if (!signalNamesThisTab) return
             } else if (sharedIdentity === undefined || sharedIdentity === currentIdentity) {
                 return
+            } else if (signalNamesThisTab) {
+                // The marker belongs to another sign-in; the signal alone
+                // says this tab's account was retired.
             } else if (!siblingSharesCredential(sharedIdentity)) {
                 // This tab's credential is not the one the sibling changed, so a
                 // reload would not pick up the sibling's identity: the tab would
