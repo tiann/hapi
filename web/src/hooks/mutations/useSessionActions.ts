@@ -116,6 +116,7 @@ export function useSessionActions(
 
     const reopenMutation = useMutation<ReopenSessionResponse, Error, ReopenHandoff | undefined>({
         mutationKey: sessionReopenMutationKey(sessionId),
+        networkMode: 'always',
         mutationFn: async () => {
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')
