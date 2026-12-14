@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getTelegramWebApp, isTelegramEnvironment } from './useTelegram'
 import type { AuthSource } from './useAuth'
+import { readCredentialRecord, recordCredentialRefusal } from '@/lib/identity-switch'
 
 const ACCESS_TOKEN_PREFIX = 'hapi_access_token::'
 const PASSKEY_SESSION_PREFIX = 'hapi_passkey_session::'
@@ -64,7 +65,7 @@ function clearStoredAccessToken(key: string): void {
     }
 }
 
-type CloudflareDiscovery = boolean | 'error' | 'redirected'
+type CloudflareDiscovery = boolean | 'error' | 'redirected' | 'disabled'
 
 const CLOUDFLARE_DISCOVERY_TIMEOUT_MS = 5000
 
@@ -80,7 +81,8 @@ function isSameOriginHub(baseUrl: string): boolean {
 /**
  * Discover whether the hub is reachable through a configured Cloudflare
  * Access edge. Only same-origin hub requests are eligible. A definitive
- * absence (404 or disabled capability) returns false; network failures and
+ * absence (404 or a body without the capability) returns false, and only an
+ * explicit `cloudflareAccess: false` returns 'disabled'; network failures and
  * timeouts return 'error' so callers can avoid treating them as sign-out. An
  * opaque redirect carries no capability answer from the hub, so it returns
  * 'redirected' instead of confirming Cloudflare Access.
@@ -98,8 +100,9 @@ async function discoverCloudflareAccess(baseUrl: string, timeoutMs: number): Pro
         // A 404 is an older hub without the capability, which is a definitive
         // answer. Other failures are transient and must not count as sign-out.
         if (!response.ok) return response.status === 404 ? false : 'error'
-        const data = await response.json() as { cloudflareAccess?: unknown }
-        return data.cloudflareAccess === true
+        const data = await response.json() as { cloudflareAccess?: unknown } | null
+        if (data?.cloudflareAccess === false) return 'disabled'
+        return data?.cloudflareAccess === true
     } catch {
         return 'error'
     } finally {
@@ -277,10 +280,15 @@ export function useAuthSource(baseUrl: string): {
         }
 
         let discoveryDone = false
+        const accessRecordAtStart = readCredentialRecord(baseUrl, 'access')
         const finishDiscovery = (available: CloudflareDiscovery) => {
             if (cancelled || discoveryDone || committed) return
             discoveryDone = true
             if (discoveryTimer) clearTimeout(discoveryTimer)
+            // The hub explicitly says Access is off (a 404 or a loose body
+            // proves nothing about the Access session): tabs still signed in through the
+            // Access session must follow, while this tab offers manual login.
+            if (available === 'disabled') recordCredentialRefusal(baseUrl, 'access', accessRecordAtStart)
             // A failed discovery is not proof of sign-out: another tab may
             // still hold a valid audience for this hub.
             if (available === 'error' || available === 'redirected') setDiscoveryFailed(true)
@@ -288,7 +296,7 @@ export function useAuthSource(baseUrl: string): {
             // lets the browser follow it, and the next discovery either
             // confirms the capability or shows the manual login.
             if (available === 'redirected' && !ignoreLaunchCredentialsRef.current) setDiscoveryRedirected(true)
-            if (available === false || available === 'error' || available === 'redirected'
+            if (available === false || available === 'disabled' || available === 'error' || available === 'redirected'
                 || ignoreLaunchCredentialsRef.current) {
                 afterDiscovery()
                 return

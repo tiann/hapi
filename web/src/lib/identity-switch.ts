@@ -120,6 +120,23 @@ export function writeCredentialIdentity(baseUrl: string, credential: SharedCrede
     }
 }
 
+/**
+ * Records the hub's refusal of a shared credential that some tab still holds
+ * an identity for, so every such tab retires. `observedRecord` is the record
+ * the caller read before it asked the hub: a record written since is a newer
+ * answer and is left alone. A marker owned by the refused identity is cleared
+ * with it. Returns whether a refusal was recorded.
+ */
+export function recordCredentialRefusal(baseUrl: string, credential: SharedCredential, observedRecord: string | null): boolean {
+    if (readCredentialRecord(baseUrl, credential) !== observedRecord) return false
+    const identity = readCredentialIdentity(baseUrl, credential)
+    if (typeof identity !== 'string') return false
+    writeCredentialIdentity(baseUrl, credential, null)
+    if (readLastIdentityKey(baseUrl) === identity) writeLastIdentityKey(baseUrl, null)
+    void clearAuthenticatedApiCaches()
+    return true
+}
+
 export function writeTabIdentityKey(baseUrl: string, identityKey: string | null): void {
     try {
         sessionStorage.setItem(markerKey(baseUrl), JSON.stringify(identityKey))

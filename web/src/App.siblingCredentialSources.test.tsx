@@ -9,6 +9,11 @@ import { readCredentialIdentity, readLastIdentityKey, writeCredentialIdentity, w
 const reloadMocks = vi.hoisted(() => ({ reload: vi.fn() }))
 const audienceMocks = vi.hoisted(() => ({ post: vi.fn() }))
 const routerMocks = vi.hoisted(() => ({ push: vi.fn() }))
+const cacheMocks = vi.hoisted(() => ({ clear: vi.fn(async () => {}) }))
+vi.mock('@/lib/swCachePolicy', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/lib/swCachePolicy')>()
+    return { ...actual, clearAuthenticatedApiCaches: cacheMocks.clear }
+})
 
 vi.mock('@/lib/pushAudience', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/lib/pushAudience')>()
@@ -71,7 +76,8 @@ type TabKind = 'telegram' | 'access' | 'token'
 type Tab = { kind: TabKind; unmount: () => void; container: HTMLElement }
 
 type AccessAnswer = 'ok' | 'denied' | 'edge-redirect' | 'hub-401' | 'disabled' | 'gateway-400'
-const state: { access: AccessAnswer; rejectNextSessions: boolean; tokenRevoked: boolean; gate: Promise<void> | null; held: number } = { access: 'ok', rejectNextSessions: false, tokenRevoked: false, gate: null, held: 0 }
+type MethodsAnswer = 'on' | 'off' | 'not-found' | 'empty' | 'server-error'
+const state: { methods: MethodsAnswer; access: AccessAnswer; rejectNextSessions: boolean; tokenRevoked: boolean; gate: Promise<void> | null; held: number } = { methods: 'on' as MethodsAnswer, access: 'ok', rejectNextSessions: false, tokenRevoked: false, gate: null, held: 0 }
 
 describe('App - sibling tabs that authenticate with different credentials', () => {
     const tabs: Tab[] = []
@@ -83,6 +89,8 @@ describe('App - sibling tabs that authenticate with different credentials', () =
         reloadMocks.reload.mockReset()
         audienceMocks.post.mockReset()
         routerMocks.push.mockReset()
+        state.methods = 'on'
+        cacheMocks.clear.mockClear()
         state.access = 'ok'
         state.tokenRevoked = false
         state.rejectNextSessions = false
@@ -94,7 +102,12 @@ describe('App - sibling tabs that authenticate with different credentials', () =
         })))
         vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
             const path = new URL(String(input), window.location.href).pathname
-            if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
+            if (path === '/api/auth/methods') {
+                if (state.methods === 'not-found') return jsonResponse({ error: 'Not Found' }, 404)
+                if (state.methods === 'server-error') return jsonResponse({ error: 'Bad Gateway' }, 502)
+                if (state.methods === 'empty') return jsonResponse({})
+                return jsonResponse({ cloudflareAccess: state.methods === 'on' })
+            }
             if (path === '/api/auth/cloudflare') {
                 // The answer is decided when the request is made; a held
                 // request delivers it later.
@@ -394,6 +407,62 @@ describe('App - sibling tabs that authenticate with different credentials', () =
         expect(readCredentialIdentity(HUB, 'access')).toBeNull()
         expect(late.container.querySelector('[data-testid="shell"]')).toBeNull()
     })
+
+    it('retires an open Access tab when the hub says Access is off', async () => {
+        const accessA = await boot('access')
+        await deliverStorageChange()
+        const marker = readLastIdentityKey(HUB)
+        expect(typeof marker).toBe('string')
+        expect(readCredentialIdentity(HUB, 'access')).toEqual(expect.any(String))
+        audienceMocks.post.mockClear()
+        cacheMocks.clear.mockClear()
+
+        // A new tab learns from the hub that Access is off and offers manual login.
+        state.methods = 'off'
+        const fresh = open('access')
+        await waitFor(() => expect(readCredentialIdentity(HUB, 'access')).toBeNull())
+        expect(fresh.container.querySelector('[data-testid="shell"]')).toBeNull()
+        // The refused account's marker goes with the refusal, and its cached
+        // API answers are dropped.
+        expect(readLastIdentityKey(HUB)).toBeNull()
+        expect(cacheMocks.clear).toHaveBeenCalled()
+        await deliverStorageChange()
+
+        await waitFor(() => expect(reloadMocks.reload).toHaveBeenCalledTimes(1))
+        expect(accessA.container.querySelector('[data-testid="shell"]')).toBeNull()
+        expect(audienceMocks.post.mock.calls.some(([audience]) => audience !== null)).toBe(false)
+    })
+
+    it.each(['not-found', 'empty', 'server-error'] as const)(
+        'leaves open Access tabs alone when discovery answers %s rather than an explicit disabled capability',
+        async (answer) => {
+            const accessA = await boot('access')
+            await deliverStorageChange()
+            const marker = readLastIdentityKey(HUB)
+            const record = localStorage.getItem(`hapi:credential-identity:access:${HUB}`)
+            expect(record).not.toBeNull()
+            audienceMocks.post.mockClear()
+            cacheMocks.clear.mockClear()
+
+            state.methods = answer
+            const fresh = open('access')
+            await waitFor(() => expect(fresh.container.textContent).not.toBe(''))
+            await deliverStorageChange()
+
+            expect(localStorage.getItem(`hapi:credential-identity:access:${HUB}`)).toBe(record)
+            // A failed discovery is not proof of sign-out, so it also leaves
+            // the shared marker and audience to the tab that holds them. A
+            // 404 or loose body is a proven credential-less boot, which
+            // reconciles as signed out like any other.
+            if (answer === 'server-error') {
+                expect(readLastIdentityKey(HUB)).toBe(marker)
+                expect(audienceMocks.post.mock.calls.some(([audience]) => audience === null)).toBe(false)
+                expect(cacheMocks.clear).not.toHaveBeenCalled()
+            }
+            expect(reloadMocks.reload).not.toHaveBeenCalled()
+            expect(accessA.container.querySelector('[data-testid="shell"]')).toHaveAttribute('data-token', ACCESS_TOKEN)
+        },
+    )
 
     it('opens an Access notification only in the tab signed in as that account', async () => {
         const handlers = new Set<(event: MessageEvent<unknown>) => void>()
