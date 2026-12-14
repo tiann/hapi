@@ -158,6 +158,34 @@ describe('sidebar reopen', () => {
         fireEvent.click(screen.getByRole('menuitem', { name: 'Reopen' }))
     }
 
+    it('shows progress when Active only hides the session reopened from the archive toast', async () => {
+        localStorage.setItem('hapi-session-list-status', 'active')
+        try {
+            let finish!: () => void
+            const pending = new Promise<void>(resolve => { finish = resolve })
+            const { select, onSelect } = renderList([makeSession({ id: 'current' }), makeSession({ id: 'stopped' })], {
+                archiveSession: async () => {},
+                reopenSession: async () => {
+                    await pending
+                    return { ok: true, sessionId: 'stopped', resumed: true }
+                }
+            }, 'current')
+            const row = screen.getByText('Title stopped').closest<HTMLElement>('[data-session-row-id]')!
+            fireEvent.click(within(row).getByRole('button', { name: 'Archive' }))
+            await waitFor(() => expect(toasts[0]?.action?.label).toBe('Reopen'))
+            select('current', rows)
+            expect(screen.queryByText('Title stopped')).toBeNull()
+            await act(async () => toasts[0]?.action?.onClick())
+            expect(await screen.findByText('Reopening…')).toBeInTheDocument()
+            finish()
+            await waitFor(() => expect(toasts[0]?.action?.label).toBe('Enter session'))
+            await waitFor(() => expect(screen.queryByText('Reopening…')).toBeNull())
+            expect(onSelect).not.toHaveBeenCalled()
+        } finally {
+            localStorage.removeItem('hapi-session-list-status')
+        }
+    })
+
     it('retires the archive action when a row reopen transfers the draft', async () => {
         const reopenSession = vi.fn(async () => ({ ok: true as const, sessionId: 'live', resumed: true }))
         const { select } = renderList([makeSession({ id: 'current' }), makeSession({ id: 'stopped' })], {
@@ -205,6 +233,8 @@ describe('sidebar reopen', () => {
         const { onSelect } = renderList(rows, { reopenSession }, 'current')
         reopenFromMenu()
         expect(await screen.findByText('Reopening…')).toBeInTheDocument()
+        const row = screen.getByText('Title stopped').closest<HTMLElement>('[data-session-row-id]')!
+        expect(within(row).getByRole('status', { name: 'Reopening…' })).toBeInTheDocument()
         fireEvent.contextMenu(screen.getByText('Title stopped'))
         const repeat = screen.getByRole('menuitem', { name: /Reopen/ })
         expect(repeat).toHaveAttribute('aria-disabled', 'true')

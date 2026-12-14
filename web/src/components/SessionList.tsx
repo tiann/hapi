@@ -20,7 +20,7 @@ import {
     archiveToastId, sessionArchiveMutationKey, sessionPinMutationKey,
     sessionReopenMutationKey, sessionReopenMutationPrefix, useSessionActions
 } from '@/hooks/mutations/useSessionActions'
-import { useIsMutating, useMutationState, useQueryClient } from '@tanstack/react-query'
+import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
@@ -2031,16 +2031,6 @@ function GroupSummaryLine(props: {
     )
 }
 
-function ReopenProgress() {
-    const { t } = useTranslation()
-    return (
-        <span role="status" className="flex items-center gap-1 text-xs text-[var(--app-link)]">
-            <Spinner size="sm" label={null} className="text-current" />
-            {t('session.reopen.pending')}
-        </span>
-    )
-}
-
 const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const { t } = useTranslation()
     const addToast = useAddToast()
@@ -2449,7 +2439,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         trailingClassName={hasQuickAction ? 'session-row-trailing' : undefined}
                         showStoppedTime={showStoppedTime}
                     />
-                    {reopening ? <ReopenProgress /> : null}
+                    {reopening ? <Spinner size="sm" label={t('session.reopen.pending')} className="text-[var(--app-link)]" /> : null}
                 </button>
                 {githubPrAwarenessEnabled && primaryPrRef ? (
                     <div
@@ -3118,12 +3108,6 @@ export function SessionList(props: {
         () => new Map(props.sessions.map(session => [session.id, session])),
         [props.sessions]
     )
-    // A merge can remove the source row before the reopen request or draft handoff finishes.
-    const reopeningIds = useMutationState({
-        filters: { mutationKey: sessionReopenMutationPrefix, status: 'pending' },
-        select: mutation => mutation.options.mutationKey?.[1]
-    })
-    const reopeningWithoutRow = reopeningIds.some(id => typeof id === 'string' && !sessionsById.has(id))
     const visibleSessions = useMemo(
         () => {
             if (contentSearchActive) {
@@ -4442,6 +4426,8 @@ export function SessionList(props: {
         if (!showSearch) setSearchExpanded(false)
     }, [showSearch])
 
+    // Filters, collapsed groups and merges can hide the source row during a reopen.
+    const reopening = useIsMutating({ mutationKey: sessionReopenMutationPrefix }) > 0
     const showHeaderRow = showSearch || renderHeader || Boolean(props.headerActions) || Boolean(props.toolbarExtras?.length)
     const sessionListRef = useRef<HTMLDivElement>(null)
 
@@ -5206,7 +5192,11 @@ export function SessionList(props: {
             ) : singleMachineItem ? (
                 <MachineSummaryRow machine={singleMachineItem} />
             ) : null}
-            {reopeningWithoutRow ? <div className="px-3 py-1"><ReopenProgress /></div> : null}
+            {reopening ? (
+                <div role="status" className="px-3 py-1 text-xs text-[var(--app-link)]">
+                    {t('session.reopen.pending')}
+                </div>
+            ) : null}
             </div>
 
             <div className="relative flex min-h-0 flex-1 flex-col">
