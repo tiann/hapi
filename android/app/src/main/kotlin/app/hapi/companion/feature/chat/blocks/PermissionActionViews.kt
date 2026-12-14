@@ -114,7 +114,7 @@ private fun PermissionActionsRow(
     }
     val resolving = override == PermissionRowOverride.Resolving
     val codex = isCodexUx(flavor, tool.name)
-    val canAllowForSession = !codex && tool.name !in HIDE_ALLOW_FOR_SESSION
+    val canAllowForSession = tool.permission?.allowForSession != false && (codex || tool.name !in HIDE_ALLOW_FOR_SESSION)
     val canAllowAllEdits = flavor == "claude" && tool.name in EDIT_TOOLS
     var overflowOpen by remember { mutableStateOf(false) }
 
@@ -144,7 +144,7 @@ private fun PermissionActionsRow(
         ) {
             Text(stringResource(if (codex) R.string.chat_perm_abort else R.string.chat_perm_deny))
         }
-        if (codex || canAllowForSession || canAllowAllEdits) {
+        if (canAllowForSession || canAllowAllEdits) {
             Box {
                 IconButton(onClick = { overflowOpen = true }, enabled = !resolving) {
                     Icon(
@@ -154,7 +154,7 @@ private fun PermissionActionsRow(
                     )
                 }
                 DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
-                    if (codex || canAllowForSession) {
+                    if (canAllowForSession) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.chat_perm_allow_for_session)) },
                             onClick = {

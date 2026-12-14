@@ -485,6 +485,8 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
   or `plan`, they prompt unless you chose **Allow for Session** for the same
   tool in that mode. Outside the window (standalone background wakeups,
   pre-dispatch setup, post-answer drain), sensitive calls always prompt.
+  Hub job notifications and peer messages do not open this window. A user
+  steer opens it from dispatch until the steer is answered, even during a wakeup.
   If `agy` folds a `SYSTEM_MESSAGE` wakeup into an already-open
   foreground `session/prompt` before it returns, calls in that shared window
   follow the foreground request's policy (matching `agy`'s native ACP tool

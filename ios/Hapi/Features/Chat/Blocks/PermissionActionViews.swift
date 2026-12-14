@@ -45,7 +45,7 @@ struct PermissionApprovalView: View {
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             if override != .alreadyHandled {
                 PermissionActionsRow(
-                    options: PermissionActionOptions(flavor: interactions.flavor, toolName: tool.name),
+                    options: PermissionActionOptions(flavor: interactions.flavor, toolName: tool.name, allowForSession: tool.permission?.allowForSession),
                     requestId: requestId,
                     resolving: override == .resolving
                 ) { action in
@@ -102,10 +102,10 @@ struct PermissionActionOptions: Equatable {
 
     var hasMore: Bool { canAllowForSession || canAllowAllEdits }
 
-    init(flavor: String?, toolName: String) {
+    init(flavor: String?, toolName: String, allowForSession: Bool? = nil) {
         let codex = isCodexPermissionUX(flavor: flavor, toolName: toolName)
         denyAction = codex ? .abort : .deny
-        canAllowForSession = codex || !PermissionGates.hideAllowForSession.contains(toolName)
+        canAllowForSession = allowForSession != false && (codex || !PermissionGates.hideAllowForSession.contains(toolName))
         canAllowAllEdits = flavor == "claude" && PermissionGates.editTools.contains(toolName)
     }
 }

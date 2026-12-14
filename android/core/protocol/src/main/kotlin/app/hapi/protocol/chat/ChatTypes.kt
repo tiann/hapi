@@ -388,9 +388,11 @@ data class ToolPermission(
     val createdAt: Long? = null,
     val completedAt: Long? = null,
     val presence: Set<String>,
+    val allowForSession: Boolean? = null,
 ) {
     /** `{ ...this, ...seed }`. */
     fun mergedWith(seed: ToolPermission): ToolPermission = ToolPermission(
+        allowForSession = seed.allowForSession ?: allowForSession,
         id = if ("id" in seed.presence) seed.id else id,
         status = if ("status" in seed.presence) seed.status else status,
         reason = if ("reason" in seed.presence) seed.reason else reason,

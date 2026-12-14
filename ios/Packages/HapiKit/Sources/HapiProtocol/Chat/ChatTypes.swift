@@ -316,6 +316,7 @@ public struct ToolPermission: Equatable, Sendable {
 
     public var id: String
     public var status: ToolPermissionStatus
+    public var allowForSession: Bool?
     public var reason: String?
     public var mode: String?
     public var allowedTools: [String]?
@@ -331,6 +332,7 @@ public struct ToolPermission: Equatable, Sendable {
     public init(
         id: String,
         status: ToolPermissionStatus,
+        allowForSession: Bool? = nil,
         reason: String? = nil,
         mode: String? = nil,
         allowedTools: [String]? = nil,
@@ -343,6 +345,7 @@ public struct ToolPermission: Equatable, Sendable {
     ) {
         self.id = id
         self.status = status
+        self.allowForSession = allowForSession
         self.reason = reason
         self.mode = mode
         self.allowedTools = allowedTools
@@ -360,6 +363,7 @@ public struct ToolPermission: Equatable, Sendable {
     public static func spreading(_ base: ToolPermission?, with seed: ToolPermission) -> ToolPermission {
         guard let base else { return seed }
         var merged = seed
+        merged.allowForSession = seed.allowForSession ?? base.allowForSession
         if !seed.presentKeys.contains(.reason) { merged.reason = base.reason }
         if !seed.presentKeys.contains(.mode) { merged.mode = base.mode }
         if !seed.presentKeys.contains(.decision) { merged.decision = base.decision }

@@ -211,6 +211,23 @@ describe('runAgy model and effort config', () => {
         await runAgy({ model: 'gemini-4-argon-medium', workingDirectory: '/tmp' })
     })
 
+    it.each([
+        ['hapi-system', 'hapi-job-wake:job'],
+        ['webapp', 'ping-peer-reply']
+    ])('keeps %s automation separate from operator messages', async (sentFrom, localId) => {
+        mocks.loop.mockImplementation(async ({ messageQueue }: { messageQueue: MessageQueue2<AgyMode> }) => {
+            const send = mocks.onUserMessage.mock.calls[0]![0]
+            send({ content: { text: 'wake' }, meta: { sentFrom } }, localId)
+            send({ content: { text: 'user' }, meta: { sentFrom: 'webapp' } }, 'user-id')
+            const wake = await messageQueue.waitForMessagesAndGetAsString()
+            expect(wake?.message).toBe('wake')
+            expect(wake?.mode.automated).toBe(true)
+            const user = await messageQueue.waitForMessagesAndGetAsString()
+            expect(user?.mode.automated).toBeUndefined()
+        })
+        await runAgy({ permissionMode: 'always-proceed', workingDirectory: '/tmp' })
+    })
+
     it('enqueues /swarm board as an isolated control message while leaving /swarm tasks mergeable', async () => {
         mocks.loop.mockImplementation(async ({ messageQueue }: { messageQueue: MessageQueue2<AgyMode> }) => {
             const send = mocks.onUserMessage.mock.calls[0]![0]

@@ -294,7 +294,7 @@ function promptTextForEcho(prompt: PromptContent[]): string {
 }
 
 type AgyTurn = {
-    internalWakeup: boolean;
+    foregroundPrompt: boolean;
     modeHash: string;
     steerConfigKey: string;
     aborted: boolean;
@@ -810,7 +810,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const turn = this.turn;
         if (!turn || turn.aborted || turn.sentAt === null) return null;
         if (turn.dispatchedSteers.size > 0) return turn;
-        return !turn.internalWakeup && this.backend?.isPromptRequestInFlight() ? turn : null;
+        return turn.foregroundPrompt && this.backend?.isPromptRequestInFlight() ? turn : null;
     }
 
     private currentForegroundGrantScope(): string | null {
@@ -1529,7 +1529,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (!internalWakeup) this.restorePrompt(turn, message);
         };
         const turn: AgyTurn = {
-            internalWakeup,
+            foregroundPrompt: !internalWakeup && !mode.automated,
             modeHash,
             steerConfigKey: agyTurnConfigKey(mode),
             aborted: false,
@@ -1686,7 +1686,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     timing: {
                         onSent: () => {
                             turn.sentAt = Date.now();
-                            if (!internalWakeup && !turn.aborted) {
+                            if (turn.foregroundPrompt && !turn.aborted) {
                                 this.bridgeEpoch++;
                                 this.permissionHandler?.cancelBridgeApprovals('Prompt preempted wakeup');
                             }
@@ -2072,7 +2072,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
 
         try {
             await steer.dispatched;
-            if (turn.steerAnswers.has(steerAnswer)) turn.dispatchedSteers.add(steerAnswer);
+            if (!taken.item.mode.automated && turn.steerAnswers.has(steerAnswer)) turn.dispatchedSteers.add(steerAnswer);
         } catch (error) {
             if (isAcpIndeterminateError(error)) {
                 markIndeterminate();

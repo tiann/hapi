@@ -4086,6 +4086,35 @@ describe('AgyAcpRemoteLauncher bridge authorization gate', () => {
         await run;
     });
 
+    it('requires approval during an automated prompt and an automated steer in always-proceed', async () => {
+        const { session, queue, client } = makeSession();
+        session.setPermissionMode('always-proceed');
+        const mode = { permissionMode: 'always-proceed', automated: true } as const;
+        const backend = new FakeAgyBackend();
+        let release!: () => void;
+        backend.promptScripts.push(async () => {
+            await new Promise<void>((resolve) => { release = resolve; });
+        });
+        queue.push('job wake', mode, 'job');
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(backend.promptInFlight).toBe(true));
+        const requireApproval = async () => {
+            const pending = latestBridgeAuthorizer()('inspect_peer', { sessionIdPrefix: 'peer' }, {});
+            const id = await waitForPendingBridgeRequest(client, 'inspect_peer');
+            await answerPermission(client, id, 'denied');
+            await expect(pending).resolves.toMatchObject({ approved: false });
+        };
+        await requireApproval();
+        queue.push('peer reply', mode, 'peer');
+        await expect(client.rpcHandlerManager.handlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'peer' }))
+            .resolves.toEqual({ steered: true });
+        await requireApproval();
+        backend.steerCompletions[0]!.resolve('end_turn');
+        release();
+        queue.close();
+        await run;
+    });
+
     it('always prompts during autonomous idle calls even in always-proceed or after a foreground session grant', async () => {
         const { session, queue, client } = makeSession();
         session.setPermissionMode('always-proceed');

@@ -18,6 +18,7 @@ export type AgyImageAttachment = {
  * (and two prompts around the switch could be merged into one B turn).
  */
 export interface AgyMode {
+    automated?: boolean;
     permissionMode: PermissionMode;
     model?: SessionModel;
     effort?: SessionEffort;
