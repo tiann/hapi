@@ -41,15 +41,19 @@ function punctuationBoundary(url: string, isClosingEmphasis: (closing: string, e
         if (i >= hostnameStart && i < hostnameEnd && /[。．｡]/u.test(url[i])) {
             const labels = url.slice(hostnameStart, i).split(/[.。．｡]/u)
             const ipv4 = labels.length === 4 && labels.every((label) => /^\d{1,3}$/.test(label) && Number(label) <= 255)
-            if (!ipv4 || !/^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(url.slice(i + 1))) continue
+            const hostnameSuffix = url.slice(i + 1, hostnameEnd)
+            const hasUrlContinuation = /[.。．｡]/u.test(hostnameSuffix) || /^[/:?#]/.test(url.slice(hostnameEnd))
+            if (!ipv4 || hasUrlContinuation || !/^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(url.slice(i + 1))) continue
         }
         const closer = BRACKET_PAIRS[url[i]]
         if (closer) {
-            let depth = 1
+            const stack = [closer]
             let end = i + 1
             for (; end < url.length; end++) {
-                if (url[end] === url[i]) depth++
-                if (url[end] === closer && --depth === 0) break
+                const nestedCloser = BRACKET_PAIRS[url[end]]
+                if (nestedCloser) stack.push(nestedCloser)
+                else if (url[end] === stack[stack.length - 1]) stack.pop()
+                if (stack.length === 0 && !BRACKET_PAIRS[url[end + 1]]) break
             }
             const continuation = url.slice(end + 1)
             const inQuery = url.slice(0, i).includes('?') && !url.slice(0, i).includes('#')
@@ -57,7 +61,7 @@ function punctuationBoundary(url: string, isClosingEmphasis: (closing: string, e
             const afterClosing = closing ? continuation.slice(closing.length).replace(/^[.,:;!?'"]+/, '') : ''
             const closesEmphasis = closing && (afterClosing === '' || CJK_PUNCT.test(afterClosing[0]))
                 && isClosingEmphasis(closing, end + 1 + closing.length)
-            if (depth === 0 && (/^(?:[/?#]|(?:[-_－][\p{L}\p{N}._－-]+)?\.[\p{L}\p{N}]|[-_－][\p{L}\p{N}])/u.test(continuation)
+            if (stack.length === 0 && (/^(?:[/?#]|(?:[-_－][\p{L}\p{N}._－-]+)?\.[\p{L}\p{N}]|[-_－][\p{L}\p{N}])/u.test(continuation)
                 || (inQuery && /^(?:$|&[\p{L}\p{N}._~-]+=|[、。，．；：！？　…｡､])/u.test(continuation))
                 || closesEmphasis)) {
                 i = end

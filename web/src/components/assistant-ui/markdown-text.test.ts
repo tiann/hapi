@@ -131,6 +131,13 @@ describe('MARKDOWN_PLUGINS — CJK autolink boundaries', () => {
         expect(render(`${url}，后续`)).toBe(`<p><a href="${encodeURI(url)}">${url}</a>，后续</p>`)
     })
 
+    it.each(['。', '．', '｡'])('preserves a DNS name with an IPv4 prefix and %s', (separator) => {
+        for (const suffix of ['社内.example/docs', '社内/docs', '社内?mode=1', '社内:443/docs']) {
+            const url = `https://192.0.2.10${separator}${suffix}`
+            expect(render(`${url}，`)).toBe(`<p><a href="${encodeURI(url)}">${url}</a>，</p>`)
+        }
+    })
+
     it.each(['。', '．', '｡'])('ends an IPv4 link before %s and following prose', (separator) => {
         for (const hostname of ['192.0.2.10', `192${separator}0${separator}2${separator}10`]) {
             const url = `http://${hostname}`
@@ -156,6 +163,9 @@ describe('MARKDOWN_PLUGINS — CJK autolink boundaries', () => {
 
     it.each([
         'https://example.com/資料（改訂版）.pdf',
+        'https://example.com/files/設計書（改訂版）（日本語）.pdf',
+        'https://example.com/files/設計書（改訂版）【日本語】.pdf',
+        'https://example.com/files/設計書（改訂版）【日本語】－最終.pdf',
         'https://example.com/資料（改訂版）-final.pdf',
         'https://example.com/files/資料（改訂版）－最終.pdf',
         'https://example.com/releases/build（arm64）－v2',
