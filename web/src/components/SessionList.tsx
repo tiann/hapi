@@ -2695,6 +2695,18 @@ function PullRefreshIcon(props: { rotation: number }) {
     )
 }
 
+// Reopen can outlive the source row and the sidebar can be hidden while switching chats.
+export function ReopenStatus({ className }: { className?: string }) {
+    const { t } = useTranslation()
+    const reopening = useIsMutating({ mutationKey: sessionReopenMutationPrefix }) > 0
+    if (!reopening) return null
+    return (
+        <div role="status" className={cn('shrink-0 px-3 py-1 text-xs text-[var(--app-link)]', className)}>
+            {t('session.reopen.pending')}
+        </div>
+    )
+}
+
 export function SessionList(props: {
     sessions: SessionSummary[]
     onSelect: (sessionId: string, targetMessageId?: string, targetMessageQuery?: string, pendingRequestId?: string) => void
@@ -4426,8 +4438,6 @@ export function SessionList(props: {
         if (!showSearch) setSearchExpanded(false)
     }, [showSearch])
 
-    // Filters, collapsed groups and merges can hide the source row during a reopen.
-    const reopening = useIsMutating({ mutationKey: sessionReopenMutationPrefix }) > 0
     const showHeaderRow = showSearch || renderHeader || Boolean(props.headerActions) || Boolean(props.toolbarExtras?.length)
     const sessionListRef = useRef<HTMLDivElement>(null)
 
@@ -5192,11 +5202,7 @@ export function SessionList(props: {
             ) : singleMachineItem ? (
                 <MachineSummaryRow machine={singleMachineItem} />
             ) : null}
-            {reopening ? (
-                <div role="status" className="px-3 py-1 text-xs text-[var(--app-link)]">
-                    {t('session.reopen.pending')}
-                </div>
-            ) : null}
+            <ReopenStatus />
             </div>
 
             <div className="relative flex min-h-0 flex-1 flex-col">

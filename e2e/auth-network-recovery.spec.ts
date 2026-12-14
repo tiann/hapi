@@ -10,6 +10,7 @@ const stalledAuth = new Set<ServerResponse>()
 let authAttempts = 0
 let closeGlobalOnce = false
 let skewedRunner = false
+let delayedReopen: Promise<void> | undefined
 const now = Date.now()
 // Keep the project group open: inactive-only folders start collapsed and, since
 // #2564, no longer peek unread rows. These cases navigate the rows directly.
@@ -52,6 +53,10 @@ test.beforeAll(async () => {
             streams.add(res)
             const timer = setInterval(() => res.write('data: {"type":"heartbeat"}\n\n'), 1000)
             res.on('close', () => { clearInterval(timer); streams.delete(res) }); return
+        }
+        if (path === '/api/sessions/network-chat-B/reopen' && delayedReopen) {
+            void delayedReopen.then(() => json({ ok: true, resumed: true, sessionId: 'network-chat-B' }))
+            return
         }
         if (path === '/api/sessions') { json({ sessions }); return }
         if (path === '/api/features') { json({ githubPrAwareness: { enabled: false, source: 'default' } }); return }
@@ -268,6 +273,34 @@ test('restored sign-in shows connection recovery, identifies offline, and reconn
     await context.setOffline(false)
     await expect(page.getByText('Offline fixture A', { exact: true })).toBeVisible()
     await expect(page.getByText('Reconnecting to hub', { exact: true })).toHaveCount(0)
+})
+
+test('a pending reopen stays visible when a narrow screen switches to another chat', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    let finish!: () => void
+    delayedReopen = new Promise<void>(resolve => { finish = resolve })
+    sessions[1]!.active = false
+    const progress = page.getByText('Reopening…', { exact: true }).filter({ visible: true })
+    try {
+        await page.goto('/sessions')
+        await page.getByText('Offline fixture B', { exact: true }).click({ button: 'right' })
+        await page.getByRole('menuitem', { name: 'Reopen' }).click()
+        await expect(progress).toBeVisible()
+        await page.getByText('Offline fixture A', { exact: true }).click()
+        await expect(page.getByText('Cached message A', { exact: true })).toBeVisible()
+        await expect(progress).toBeVisible()
+        await page.setViewportSize({ width: 1200, height: 844 })
+        await expect(progress).toHaveCount(1)
+        await page.setViewportSize({ width: 390, height: 844 })
+        await expect(progress).toBeInViewport()
+    } finally {
+        sessions[1]!.active = true
+        delayedReopen = undefined
+        finish()
+    }
+    await expect(page.getByRole('button', { name: 'Enter session' })).toBeVisible()
+    await expect(progress).toHaveCount(0)
+    await expect(page).toHaveURL(/\/sessions\/network-chat-A$/)
 })
 
 test('cached chats remain navigable during a server outage and recover without reload', async ({ page, context }) => {

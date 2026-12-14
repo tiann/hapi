@@ -23,7 +23,7 @@ import {
 } from '@/lib/sessionNavigation'
 import { App } from '@/App'
 import { SessionChat } from '@/components/SessionChat'
-import { SessionList } from '@/components/SessionList'
+import { ReopenStatus, SessionList } from '@/components/SessionList'
 import { SidebarShowButton } from '@/components/SidebarToggle'
 import { NewSession } from '@/components/NewSession'
 import { WorkspaceBrowser } from '@/components/WorkspaceBrowser'
@@ -394,6 +394,9 @@ function SessionsPage() {
                 <div className="flex-1 min-h-0">
                     <Outlet />
                 </div>
+                {!isSessionsIndex && (
+                    <ReopenStatus className={`pb-[calc(env(safe-area-inset-bottom)+0.25rem)] ${shouldShowSidebar ? 'split:hidden' : ''}`} />
+                )}
             </div>
             </div>
             <NativeAppPromoSheet enabled={isSessionsIndex} />
