@@ -1657,6 +1657,66 @@ describe('SessionList collapse behavior', () => {
         expect(panel?.getAttribute('data-open')).toBe('true')
     })
 
+    it.each([false, true])('reveals a filtered pinned blocker without changing the saved fold=%s', (collapsed) => {
+        const sessions = [
+            makeSession({
+                id: 'global-pin-match',
+                globalPinned: true,
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+                updatedAt: 100,
+                metadata: { path: '/work/hapi', name: 'Matching pinned task', flavor: 'unknown' },
+            }),
+        ]
+        renderWithProviders(
+            <SessionList
+                sessions={sessions}
+                selectedSessionId={null}
+                onSelect={vi.fn()}
+                onNewSession={vi.fn()}
+                onRefresh={vi.fn()}
+                isLoading={false}
+                api={null}
+            />
+        )
+
+        const header = screen.getByTitle('Pinned sessions')
+        const panel = header.nextElementSibling
+        expect(panel?.getAttribute('data-open')).toBe('true')
+
+        if (collapsed) {
+            fireEvent.click(header)
+            fireEvent.transitionEnd(panel!)
+        }
+        fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+        fireEvent.change(screen.getByPlaceholderText(SEARCH_PLACEHOLDER), {
+            target: { value: 'Matching' },
+        })
+        expect(panel?.getAttribute('data-open')).toBe('true')
+        expect(screen.getByRole('button', { name: /Matching pinned task/ })).toBeInTheDocument()
+
+        fireEvent.click(header)
+        expect(panel?.getAttribute('data-open')).toBeNull()
+        expect(header.getAttribute('aria-expanded')).toBe('false')
+        fireEvent.transitionEnd(panel!)
+        expect(screen.queryByRole('button', { name: /Matching pinned task/ })).toBeNull()
+
+        Element.prototype.scrollIntoView = vi.fn()
+        fireEvent.click(screen.getByTestId('blocked-jump-pill'), { detail: 0 })
+        expect(header.getAttribute('aria-expanded')).toBe('true')
+        expect(document.activeElement).toBe(document.querySelector('[data-session-id="global-pin-match"]'))
+        fireEvent.click(screen.getByRole('button', { name: `${SEARCH_LABEL}: Matching` }))
+        expect(screen.getByPlaceholderText(SEARCH_PLACEHOLDER)).toHaveValue('Matching')
+
+        fireEvent.change(screen.getByPlaceholderText(SEARCH_PLACEHOLDER), {
+            target: { value: '' },
+        })
+        expect(header.getAttribute('aria-expanded')).toBe(String(!collapsed))
+        fireEvent.transitionEnd(panel!)
+        expect(Boolean(screen.queryByRole('button', { name: /Matching pinned task/ }))).toBe(!collapsed)
+        fireEvent.change(screen.getByPlaceholderText(SEARCH_PLACEHOLDER), { target: { value: 'Matching' } })
+        expect(panel?.getAttribute('data-open')).toBe('true')
+    })
+
     it('reveals collapsed global pins in Unread only and resets overrides when filtering ends', () => {
         const sessions = [makeSession({
             id: 'unread-global-pin',

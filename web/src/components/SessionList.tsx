@@ -4657,7 +4657,11 @@ export function SessionList(props: {
         // Blocked one — expand both or the jump lands on a zero-height row
         // inside a collapsed panel and appears to do nothing.
         setBlockedSectionCollapsed(false)
-        setPinnedSectionCollapsed(false)
+        if (isFiltering && renderedIds.has(target.id)) {
+            setFilterPinnedSectionCollapsed(false)
+        } else {
+            setPinnedSectionCollapsed(false)
+        }
         setPendingBlockedScrollId(target.id)
     }
 
