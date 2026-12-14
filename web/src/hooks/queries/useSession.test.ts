@@ -154,3 +154,15 @@ it('preserves a newer permission request received while verifying a merged reope
     }, { trackReplacement: true })
     expect(result.session).toMatchObject({ agentStateVersion: 2, agentState: { requests: { pending: request } } })
 })
+
+it('keeps the latest permission patch before the replacement has a cached detail', async () => {
+    const client = new QueryClient()
+    const request = { tool: 'Read', arguments: { path: 'README.md' } }
+    const result = await readSessionDetail(client, 'source', async () => {
+        observeSessionDetail(client, 'target', { agentState: { version: 3, value: { requests: { pending: request } } } })
+        observeSessionDetail(client, 'target', { agentState: { version: 2, value: null } })
+        observeSessionDetail(client, 'source', { agentState: { version: 4, value: null } })
+        return { session: { id: 'target', active: true, agentStateVersion: 1, agentState: null } as Session }
+    }, { trackReplacement: true })
+    expect(result.session).toMatchObject({ agentStateVersion: 3, agentState: { requests: { pending: request } } })
+})

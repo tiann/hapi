@@ -13,18 +13,20 @@ for (const scenario of [
     'header superseded merge before a lost response', 'header stale cache after a lost response without SSE',
     'other chat late redirect after a lost response without SSE',
     'other chat late redirect with failed verification after a lost response without SSE',
+    'other chat late removal with failed verification after a lost response',
     'header slow attachments', 'other chat delayed merge after a lost response',
 ] as const) {
     test(`reopen preserves scroll and follows normal navigation for ${scenario}`, async ({ page }) => {
         const selected = !scenario.startsWith('other chat')
-        const withFiles = scenario.endsWith('attachments') || scenario.includes('late redirect')
+        const lateRemoval = scenario.includes('late removal')
+        const withFiles = scenario.endsWith('attachments') || scenario.includes('late redirect') || lateRemoval
         const slowUpload = scenario === 'header slow attachments'
         const grouped = scenario === 'other chat reordered projects'
         const reconnect = scenario.includes('reconnect')
         const lateRedirect = scenario.includes('late redirect')
         const failedVerification = scenario.includes('failed verification')
-        const lateMerge = scenario.includes('delayed merge') || reconnect || lateRedirect
-        const slowMerge = lateMerge && !selected && scenario.endsWith('without SSE')
+        const lateMerge = scenario.includes('delayed merge') || reconnect || lateRedirect || lateRemoval
+        const slowMerge = lateRemoval || (lateMerge && !selected && scenario.endsWith('without SSE'))
         const lostResponse = scenario.includes('lost response')
         const withoutSse = scenario.endsWith('without SSE')
         const editTarget = scenario.endsWith('with new edits')
@@ -131,7 +133,7 @@ for (const scenario of [
             }
             if (path === `/api/sessions/${id}`) {
                 if (id === source.id && posts > 0) recoveryReads++
-                if (failedVerification && id === source.id && recoveryReads === 10) {
+                if (failedVerification && id === source.id && recoveryReads === (lateRemoval ? 9 : 10)) {
                     return route.fulfill({ status: 502, json: { error: 'Bad Gateway' } })
                 }
                 if (staleCache && id === source.id && !route.request().headers()['x-fixture-fresh']) {
@@ -208,7 +210,7 @@ for (const scenario of [
                 if (slowMerge) {
                     if (reconnect) await expect(row).toHaveCount(0)
                     const delays = [1000, 4000, 15000]
-                    if (reconnect || lateRedirect) delays.push(20000, 25000, 45000, 70000)
+                    if (reconnect || lateRedirect || lateRemoval) delays.push(20000, 25000, 45000, 70000)
                     for (const [index, delay] of delays.entries()) {
                         await page.clock.fastForward(delay + 100)
                         await expect.poll(() => recoveryReads).toBe(index + 2)
@@ -216,7 +218,7 @@ for (const scenario of [
                 }
             }
             if (reconnect) await page.clock.fastForward(310_000)
-            if (slowMerge && !reconnect && !lateRedirect) {
+            if (slowMerge && !reconnect && !lateRedirect && !lateRemoval) {
                 await page.clock.fastForward(20_100)
                 await expect.poll(() => recoveryReads).toBe(5)
             }
@@ -230,10 +232,14 @@ for (const scenario of [
                     await page.clock.fastForward(1100)
                 }
             }
-            else if (slowMerge) await page.clock.fastForward(25_100)
+            else if (slowMerge && !lateRemoval) await page.clock.fastForward(25_100)
             if (!withoutSse) {
                 await page.evaluate(() => window.dispatchEvent(new Event('test:reopen')))
                 if (!sameId) await expect(row).toHaveCount(0)
+                if (lateRemoval) {
+                    await expect.poll(() => recoveryReads).toBe(9)
+                    await page.clock.fastForward(1100)
+                }
                 if (selected && !sameId && (!lostResponse || redirectFirst)) {
                     await expect(page).toHaveURL(superseded ? /\/sessions\/intermediate$/ : /\/sessions\/target$/)
                     firstMerge = false
@@ -294,7 +300,8 @@ for (const scenario of [
                 }
             }
             await expect(composer).toHaveText(editTarget ? 'New edit Draft before reopen' : 'Draft before reopen', { useInnerText: true })
-            if (slowMerge) expect(recoveryReads).toBe(reconnect ? 9 : 6)
+            if (lateRemoval) expect(recoveryReads).toBe(10)
+            else if (slowMerge) expect(recoveryReads).toBe(reconnect ? 9 : 6)
             else if (lateMerge && !selected) expect(recoveryReads).toBe(2)
         }
         if (!selected && !lostResponse) {

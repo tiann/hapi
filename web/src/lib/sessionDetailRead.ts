@@ -6,7 +6,7 @@ import type { Session, SessionPatch } from '@/types/api'
 const keys = ['active', 'activeAt', 'thinking', 'thinkingAt', 'activeTurnStartedAt',
     'backgroundTaskCount', 'backgroundTasks', 'derivedToolWork'] as const
 type LivePatch = Partial<Pick<Session, typeof keys[number]>>
-type Observer = (id: string, patch: LivePatch) => void
+type Observer = (id: string, patch: SessionPatch | Session) => void
 const pending = new WeakMap<QueryClient, Set<Observer>>()
 
 export function observeSessionDetail(client: QueryClient, id: string, patch: SessionPatch | Session): void {
@@ -22,8 +22,15 @@ export async function readSessionWithLiveUpdates<T extends { session: Session }>
     // separately for each session observed during this request.
     type Fields = Map<typeof keys[number], { at?: number; fields: LivePatch }>
     const updates = new Map<string, Fields>()
+    const agentStates = new Map<string, NonNullable<SessionPatch['agentState']>>()
     const observe: Observer = (sessionId, patch) => {
         if (!trackReplacement && sessionId !== id) return
+        if (trackReplacement) {
+            const state = 'agentStateVersion' in patch
+                ? { version: patch.agentStateVersion, value: patch.agentState }
+                : patch.agentState
+            if (state && state.version > (agentStates.get(sessionId)?.version ?? -1)) agentStates.set(sessionId, state)
+        }
         const seen: Fields = updates.get(sessionId) ?? new Map()
         updates.set(sessionId, seen)
         for (const key of keys) {
@@ -50,6 +57,11 @@ export async function readSessionWithLiveUpdates<T extends { session: Session }>
             updates.clear()
             result = await read()
             seen = updates.get(trackReplacement ? result.session.id : id)
+        }
+        // A permission patch may have arrived before the replacement had a cache entry.
+        const state = agentStates.get(result.session.id)
+        if (state && state.version > result.session.agentStateVersion) {
+            result = { ...result, session: { ...result.session, agentState: state.value, agentStateVersion: state.version } }
         }
         if (!seen?.size) return result
         const session = { ...result.session }

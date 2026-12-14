@@ -85,17 +85,20 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
             if (targetId === observedId && (checking || retry !== undefined)) return
             observedId = targetId
             if (!dismissUnknown || targetId === draftId) return
-            // A late route redirect may be the first sign of a merge after polling ended.
-            if (delays.length === 0) delays.push(1_000, 4_000)
             if (checking) redirectPending = true
-            else void checkStatus()
+            else checkStatus()
         }
         // A proxy can fail before the merge, and SSE may miss the removal. Retry only reads.
         // Cover the POST timeout, including the Hub's 60s Cursor ACP readiness wait.
         const delays = [1_000, 4_000, 15_000, 20_000, 25_000, 45_000, 70_000]
         let retry: ReturnType<typeof setTimeout> | undefined
         let revision = 0
-        const checkStatus = async () => {
+        // New evidence after polling ends gets two retries. Timers never refill the schedule.
+        const checkStatus = () => {
+            if (delays.length === 0) delays.push(1_000, 4_000)
+            void verifyStatus()
+        }
+        const verifyStatus = async () => {
             clearTimeout(retry)
             retry = undefined
             if (!dismissUnknown || !isCurrent()) return
@@ -140,18 +143,18 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
             if (redirectPending) {
                 redirectPending = false
                 if (observedId !== draftId) {
-                    void checkStatus()
+                    checkStatus()
                     return
                 }
             }
             const delay = delays.shift()
-            if (delay !== undefined) retry = setTimeout(checkStatus, delay)
+            if (delay !== undefined) retry = setTimeout(verifyStatus, delay)
         }
         let checkedRemoval = false
         const onRemoved = () => {
             if (!dismissUnknown || checkedRemoval) return
             checkedRemoval = true
-            void checkStatus()
+            checkStatus()
         }
         const record: Recovery = {
             onRedirect, onRemoved, checkStatus,
@@ -182,7 +185,7 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
             if (error instanceof ApiError && error.code === 'resume_failed') body = `${detail} · ${body}`
             dismissUnknown = addToast({ title: t('dialog.reopen.unconfirmed'), body: `${title} · ${body}`, sessionId: '', url: '' })
             void client.invalidateQueries({ queryKey: queryKeys.sessions, exact: true })
-            void checkStatus()
+            checkStatus()
         } finally {
             if (!dismissUnknown && isCurrent()) record.cancel()
             dismiss()
