@@ -76,7 +76,7 @@ describe('useSessionActions - reopenSession', () => {
             response = await result.current.reopenSession()
         })
 
-        expect(reopen).toHaveBeenCalledWith('session-A')
+        expect(reopen).toHaveBeenCalledWith('session-A', { signal: expect.any(AbortSignal) })
         // The mutation must propagate the response so the UI can navigate to the
         // possibly-new spawn id when resumeSession merges the row.
         expect(response).toEqual({ ok: true, sessionId: 'session-A-spawned', resumed: true })

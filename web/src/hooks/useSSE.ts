@@ -26,6 +26,7 @@ import type {
     SyncEvent
 } from '@/types/api'
 import { observeSessionDetail } from '@/lib/sessionDetailRead'
+import { notifyReopenRemoval } from '@/hooks/useReopenSessionFeedback'
 import { queryKeys } from '@/lib/query-keys'
 import { applyAgyCatalogAnnouncement } from '@/lib/agyCatalogAnnouncement'
 import { clearMessageWindow, getMessageWindowState, ingestIncomingMessages, markMessagesConsumed, markMessagesIndeterminate, markMessagesDispatching, markMessagesRequeued, removeOptimisticMessage, updateMessageStatus } from '@/lib/message-window-store'
@@ -987,6 +988,7 @@ export function useSSE(options: {
 
             if (event.type === 'session-added' || event.type === 'session-updated' || event.type === 'session-removed') {
                 if (event.type === 'session-removed') {
+                    notifyReopenRemoval(queryClient, event.sessionId)
                     removeSessionSummary(event.sessionId)
                     void queryClient.removeQueries({ queryKey: queryKeys.session(event.sessionId) })
                     clearMessageWindow(event.sessionId)

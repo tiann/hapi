@@ -10,13 +10,11 @@ import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
 import { LinkPrDialog } from '@/components/LinkPrDialog'
-import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ArchiveSessionDialog } from '@/components/ArchiveSessionDialog'
 import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
 import { useScratchlistCount } from '@/lib/use-scratchlist-count'
-import { formatReopenError } from '@/lib/reopenError'
+import { useReopenSessionFeedback } from '@/hooks/useReopenSessionFeedback'
 import { formatReasoningLabel, getReasoningEffortForFlavor } from '@/lib/codexStatusLabels'
-import { retargetSharePendingTransfer } from '@/lib/sharePendingState'
 import { getSessionModelLabel } from '@/lib/sessionModelLabel'
 import { useTranslation } from '@/lib/use-translation'
 import { AgentFlavorIcon } from '@/components/AgentFlavorIcon'
@@ -292,7 +290,7 @@ export function SessionHeader(props: {
     )
     const isArchiving = useIsMutating({ mutationKey: sessionArchiveMutationKey(session.id), exact: true }) > 0
     const isPending = isActionPending || isArchiving
-    const [reopenError, setReopenError] = useState<string | null>(null)
+    const reopenWithFeedback = useReopenSessionFeedback(api, session.id, title, reopenSession)
 
     const handleSetPinMode = async (mode: 'none' | 'project' | 'global') => {
         try {
@@ -330,18 +328,7 @@ export function SessionHeader(props: {
         onSessionDeleted?.()
     }
 
-    const handleReopen = async () => {
-        setReopenError(null)
-        try {
-            const result = await reopenSession()
-            if (result.sessionId && result.sessionId !== session.id) {
-                retargetSharePendingTransfer(session.id, result.sessionId)
-                await onSessionReopened?.(result.sessionId)
-            }
-        } catch (error) {
-            setReopenError(formatReopenError(error))
-        }
-    }
+    const handleReopen = () => reopenWithFeedback({ onReplacement: targetId => onSessionReopened?.(targetId) })
 
     const handleSyncCodex = async () => {
         if (!api || !codexSessionId || isSyncingCodex || session.active) return
@@ -656,20 +643,6 @@ export function SessionHeader(props: {
                 menuId={menuId}
             />
 
-            {reopenError ? (
-                <ConfirmDialog
-                    isOpen={true}
-                    onClose={() => setReopenError(null)}
-                    title={t('dialog.reopen.errorTitle')}
-                    description={reopenError}
-                    confirmLabel={t('dialog.reopen.dismiss')}
-                    confirmingLabel={t('dialog.reopen.dismiss')}
-                    onConfirm={async () => setReopenError(null)}
-                    isPending={false}
-                    centerTitle
-                />
-            ) : null}
-
             <RenameSessionDialog
                 isOpen={renameOpen}
                 onClose={() => setRenameOpen(false)}
@@ -705,7 +678,7 @@ export function SessionHeader(props: {
                 sessionName={title}
                 active={session.active}
                 onConfirm={archiveSession}
-                isPending={isPending}
+                isPending={isArchiving}
             />
 
             <DeleteSessionDialog

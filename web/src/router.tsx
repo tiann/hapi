@@ -60,6 +60,7 @@ import { useTranslation } from '@/lib/use-translation'
 import { seedMessageWindowFromSession, syncTailMessages } from '@/lib/message-window-store'
 import { clearDraftsAfterSend } from '@/lib/clearDraftsAfterSend'
 import { transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
+import { notifyReopenRedirect } from '@/hooks/useReopenSessionFeedback'
 import { getDraftAttachments } from '@/lib/composer-attachment-drafts'
 import { refreshSessionDetailPreservingActive } from '@/lib/session-detail-optimistic'
 import { inactiveSessionCanResume, resolveCursorReopenGate } from '@/lib/sessionResume'
@@ -1042,6 +1043,7 @@ function SessionPage() {
 
 function SessionDetailRoute() {
     const { api } = useAppContext()
+    const queryClient = useQueryClient()
     const pathname = useLocation({ select: location => location.pathname })
     const { sessionId } = useParams({ from: '/sessions/$sessionId' })
     const navigate = useNavigate()
@@ -1099,6 +1101,7 @@ function SessionDetailRoute() {
     const mergedRedirectId = getMergedSessionRedirectId(sessionId, session)
     useEffect(() => {
         if (!mergedRedirectId) return
+        notifyReopenRedirect(queryClient, sessionId, mergedRedirectId)
         prepareFollowSupersedingSession(sessionId, mergedRedirectId)
         navigate({
             to: '/sessions/$sessionId',
@@ -1106,7 +1109,7 @@ function SessionDetailRoute() {
             replace: true,
             ...PRESERVE_SESSION_SIDEBAR_SCROLL,
         })
-    }, [navigate, mergedRedirectId, sessionId])
+    }, [navigate, mergedRedirectId, sessionId, queryClient])
 
     useEffect(() => {
         if (!sessionNotFound) {

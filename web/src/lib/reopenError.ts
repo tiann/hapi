@@ -1,5 +1,12 @@
 import { ApiError } from '@/api/client'
 
+export function isReopenOutcomeUnknown(error: unknown): boolean {
+    return error instanceof TypeError || error instanceof SyntaxError
+        || (error instanceof Error && error.name === 'TimeoutError')
+        || (error instanceof ApiError && error.code !== 'no_machine_online'
+            && (error.status === 408 || error.status >= 500))
+}
+
 /**
  * Extract a human-readable message from a Reopen failure.
  *

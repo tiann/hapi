@@ -8,7 +8,11 @@ import {
 } from '@/lib/composer-attachment-drafts'
 import { persistInactiveComposerAttachments, composerDraftWasHandedOff } from '@/lib/composer-draft-transfer'
 
-const liveComposers = new Map<string, { getText: () => string; setText: (text: string) => void }>()
+const liveComposers = new Map<string, {
+    getText: () => string
+    setText: (text: string) => void
+    restoreAttachments: () => void
+}>()
 
 export function getLiveComposerDraft(sessionId: string) {
     return liveComposers.get(sessionId)
@@ -55,9 +59,11 @@ export function useComposerDraft(
     composerTextRef.current = composerText
     const setTextRef = useRef(setText)
     setTextRef.current = setText
+    const restoreAttachmentsRef = useRef<(() => void) | null>(null)
     useEffect(() => {
         if (!sessionId) return
         const composer = {
+            restoreAttachments: () => restoreAttachmentsRef.current?.(),
             getText: () => draftReadyRef.current ? composerTextRef.current : (composerTextRef.current || getDraft(sessionId)),
             setText: (text: string) => {
                 composerTextRef.current = text
@@ -71,6 +77,10 @@ export function useComposerDraft(
     }, [sessionId])
     const attachmentsRef = useRef(attachments)
     attachmentsRef.current = attachments
+    const seenFileIds = useRef(new Set<string>())
+    useEffect(() => {
+        for (const item of attachments) seenFileIds.current.add(item.id)
+    }, [sessionId, canRestoreAttachments, attachments])
 
     const draftReadyRef = useRef(false)
     const attachmentsReadyRef = useRef(false)
@@ -102,6 +112,8 @@ export function useComposerDraft(
         })
 
         let disposed = false
+        // A page hide or unmount can persist a partial list while files are still being added.
+        const pendingFiles = new Map<string, AttachmentDraftInput>()
         const frame = requestAnimationFrame(() => {
             const draft = getDraft(sessionId)
             const restoreText = Boolean(draft && !composerTextRef.current)
@@ -143,7 +155,14 @@ export function useComposerDraft(
                 return
             }
 
-            void getDraftAttachments(sessionId).then(async (files) => {
+            let restoring = restoreAttachments()
+            restoreAttachmentsRef.current = () => {
+                restoring = restoreAttachments(restoring)
+            }
+        })
+
+        const restoreAttachments = (previous?: Promise<void>) => {
+            return getDraftAttachments(sessionId).then(async (files) => {
                 // The promise belongs to this session's effect. A later keyed
                 // session can already be hydrating when it settles, so never
                 // publish old status or rehydrate old files after disposal.
@@ -151,19 +170,22 @@ export function useComposerDraft(
                 // Same-id resume can flip inactive→active with a newly visible
                 // pick already in the adapter. Restore only missing stored ids
                 // instead of skipping the whole draft when anything is visible.
-                const visibleIds = new Set(attachmentsRef.current.map((item) => item.id))
                 const filesToRestore = files.filter((file) => {
-                    const id = getRestoredUploadMetadata(file)?.id
-                    return !id || !visibleIds.has(id)
+                    const metadata = getRestoredUploadMetadata(file)
+                    if (metadata && (seenFileIds.current.has(metadata.id) || pendingFiles.has(metadata.id))) return false
+                    if (metadata) pendingFiles.set(metadata.id, { ...metadata, file })
+                    return true
                 })
+                // Protect queued files on unmount before waiting for an earlier upload.
+                if (previous) await previous
+                if (disposed) return
                 // Text is already known to be restored; attachment presence by
                 // itself is not. An upload can fail, so only successful adds
                 // contribute to restoredAny in the final completion update.
                 setHydration((current) => current.sessionId === sessionId
                     ? {
-                        sessionId,
+                        ...current,
                         complete: false,
-                        restoredAny: restoreText || current.restoredAny,
                         hasStoredAttachments: files.length > 0,
                     }
                     : current)
@@ -173,6 +195,8 @@ export function useComposerDraft(
                         if (disposed) break
                         try {
                             await addAttachment(file)
+                            const id = getRestoredUploadMetadata(file)?.id
+                            if (id) pendingFiles.delete(id)
                             restoredAttachment = true
                         } catch {
                             // Continue restoring remaining files; one failed
@@ -197,7 +221,7 @@ export function useComposerDraft(
                         : current)
                 }
             })
-        })
+        }
 
         // Cross-session resume already moved this draft; do not recreate the
         // obsolete source id after the route change unmounts the composer.
@@ -206,8 +230,11 @@ export function useComposerDraft(
             if (draftReadyRef.current) {
                 saveDraft(sessionId, composerTextRef.current)
             }
-            if (canRestoreAttachments && (attachmentsRef.current.length > 0 || attachmentsReadyRef.current)) {
-                saveDraftAttachments(sessionId, [...attachmentsRef.current])
+            if (canRestoreAttachments && (attachmentsRef.current.length > 0 || pendingFiles.size > 0 || attachmentsReadyRef.current)) {
+                const files = new Map(pendingFiles)
+                for (const id of seenFileIds.current) files.delete(id)
+                for (const item of attachmentsRef.current) files.set(item.id, item)
+                saveDraftAttachments(sessionId, [...files.values()])
             } else if (!canRestoreAttachments && attachmentsRef.current.length > 0) {
                 // Merge visible pending picks into IndexedDB; do not replace the
                 // hidden stored list with only the incomplete visible set.
@@ -233,9 +260,11 @@ export function useComposerDraft(
 
         return () => {
             disposed = true
+            restoreAttachmentsRef.current = null
             cancelAnimationFrame(frame)
             document.removeEventListener('visibilitychange', handleVisibilityChange)
             persistNow()
+            seenFileIds.current.clear()
             draftReadyRef.current = false
             attachmentsReadyRef.current = false
         }

@@ -22,9 +22,10 @@ export type ToastProps = React.HTMLAttributes<HTMLDivElement> &
     body: string
     onClose?: () => void
     action?: { label: string; onClick: () => void }
+    actionLink?: React.ReactNode
 }
 
-export function Toast({ title, body, onClose, action, className, variant, ...props }: ToastProps) {
+export function Toast({ title, body, onClose, action, actionLink, className, variant, ...props }: ToastProps) {
     const handleClose = (event: React.MouseEvent<HTMLButtonElement>) => {
         event.stopPropagation()
         onClose?.()
@@ -41,7 +42,7 @@ export function Toast({ title, body, onClose, action, className, variant, ...pro
                     <div className="text-sm font-semibold leading-5">{title}</div>
                     <div className="mt-1 text-xs text-[var(--app-hint)]">{body}</div>
                 </div>
-                {action ? (
+                {actionLink ?? (action ? (
                     <button
                         type="button"
                         className="shrink-0 rounded-md px-2 py-1 text-xs font-semibold text-[var(--app-link)] hover:bg-[var(--app-subtle-bg)]"
@@ -49,7 +50,7 @@ export function Toast({ title, body, onClose, action, className, variant, ...pro
                     >
                         {action.label}
                     </button>
-                ) : null}
+                ) : null)}
                 {onClose ? (
                     <button
                         type="button"

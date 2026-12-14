@@ -101,7 +101,8 @@ import { useTranslation } from '@/lib/use-translation'
 import { useOptionalAddToast } from '@/lib/toast-context'
 import { useSessionInputTranslation } from '@/hooks/useSessionInputTranslation'
 import type { SendMessageAcceptance } from '@/hooks/mutations/useSendMessage'
-import { handoffComposerDraft, transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
+import { transferReopenDraft } from '@/hooks/useReopenSessionFeedback'
+import { handoffComposerDraft } from '@/lib/composer-draft-transfer'
 import { SessionHeader } from '@/components/SessionHeader'
 import { CursorMigrationBanner } from '@/components/CursorMigrationBanner'
 import { ModelErrorBanner, hasActiveModelError, isBridgeSettling, shouldKeepPendingBridge, visibleBridgeFailureReason } from '@/components/ModelErrorBanner'
@@ -2345,17 +2346,14 @@ function SessionChatInner(props: SessionChatProps) {
                 reopenDisabledReason={props.reopenDisabledReason}
                 reopenHint={props.reopenHint}
                 onSessionDeleted={props.onBack}
-                onSessionReopened={async (newSessionId) => {
-                    await transferComposerDraftThenNavigate(
-                        props.session.id,
-                        newSessionId,
-                        () => navigate({
-                            to: '/sessions/$sessionId',
-                            params: { sessionId: newSessionId },
-                            replace: true,
-                            ...PRESERVE_SESSION_SIDEBAR_SCROLL,
-                        }),
-                    )
+                onSessionReopened={async newSessionId => {
+                    await transferReopenDraft(props.session.id, newSessionId)
+                    await navigate({
+                        to: '/sessions/$sessionId',
+                        params: { sessionId: newSessionId },
+                        replace: true,
+                        ...PRESERVE_SESSION_SIDEBAR_SCROLL,
+                    })
                 }}
             />
 

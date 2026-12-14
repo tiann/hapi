@@ -1,0 +1,203 @@
+import { expect, test } from '@playwright/test'
+
+test.use({ serviceWorkers: 'block', viewport: { width: 1440, height: 900 } })
+
+for (const scenario of [
+    'other chat', 'same ID', 'merged chat', 'merged chat with new edits', 'merged chat without SSE',
+    'header merge', 'header merge with new edits', 'header merge before a lost response',
+    'merged chat after a lost response', 'merged chat after a lost response without SSE',
+    'sidebar attachments', 'header attachments',
+    'other chat after a lost response', 'other chat after a lost response without SSE',
+    'header slow attachments', 'other chat delayed merge after a lost response',
+] as const) {
+    test(`reopen preserves scroll and follows normal navigation for ${scenario}`, async ({ page }) => {
+        const selected = !scenario.startsWith('other chat')
+        const withFiles = scenario.endsWith('attachments')
+        const slowUpload = scenario === 'header slow attachments'
+        const lateMerge = scenario === 'other chat delayed merge after a lost response'
+        const lostResponse = scenario.includes('lost response')
+        const withoutSse = scenario.endsWith('without SSE')
+        const editTarget = scenario.endsWith('with new edits')
+        const fromHeader = scenario.startsWith('header')
+        const redirectFirst = scenario === 'header merge before a lost response'
+        const sameId = scenario === 'same ID'
+        const now = Date.now()
+        const source = {
+            id: 'source', namespace: 'default', seq: 1, createdAt: now, updatedAt: now, active: false,
+            activeAt: now, metadataVersion: 1, agentStateVersion: 1, agentState: null, thinking: false,
+            thinkingAt: 0, hasConversationContent: true, lastUserMessageAt: now - 24,
+            metadata: { name: 'Archived chat', path: '/fixture', host: 'fixture', flavor: 'claude', lifecycleState: 'archived' },
+            pendingRequests: [], pendingRequestKinds: [], pendingRequestsCount: 0,
+        }
+        const target = { ...source, id: sameId ? source.id : 'target', active: true,
+            metadata: { ...source.metadata, name: 'Reopened chat', lifecycleState: 'running' } }
+        const other = { ...target, id: 'other', metadata: { ...target.metadata, name: 'Other chat' } }
+        const rows = Array.from({ length: 45 }, (_, i) => ({ ...source, id: `row-${i}`,
+            lastUserMessageAt: now - i - 1, metadata: { ...source.metadata, name: `Neighbor ${i}` } }))
+        const current = selected ? source : other
+        let reopened = false
+        let posts = 0
+        let finish!: () => void
+        const response = new Promise<void>(resolve => { finish = resolve })
+        let releaseUpload!: () => void
+        const upload = new Promise<void>(resolve => { releaseUpload = resolve })
+        let recoveryReads = 0
+        const payload = Buffer.from(JSON.stringify({ ns: 'default', exp: Math.floor(now / 1000) + 3600 })).toString('base64url')
+        await page.addInitScript(target => {
+            localStorage.setItem(`hapi_access_token::${location.origin}`, 'fixture-credential')
+            localStorage.setItem('hapi-lang', 'en')
+            localStorage.setItem('hapi-session-preview-limit', '50')
+            class FixtureEvents {
+                static readonly OPEN = 1
+                readyState = FixtureEvents.OPEN
+                onopen: (() => void) | null = null
+                onmessage: ((event: MessageEvent<string>) => void) | null = null
+                private receive = () => {
+                    for (const data of target.id === 'source' ? [
+                        { type: 'session-updated', sessionId: target.id, namespace: 'default', data: target },
+                    ] : [
+                        { type: 'session-removed', sessionId: 'source', namespace: 'default' },
+                        { type: 'session-added', sessionId: target.id, namespace: 'default', data: target },
+                    ]) this.onmessage?.(new MessageEvent('message', { data: JSON.stringify(data) }))
+                }
+                constructor() {
+                    window.addEventListener('test:reopen', this.receive)
+                    queueMicrotask(() => this.onopen?.())
+                }
+                close() { window.removeEventListener('test:reopen', this.receive) }
+            }
+            window.EventSource = FixtureEvents as unknown as typeof EventSource
+        }, target)
+        await page.route(url => url.pathname.startsWith('/api/'), async route => {
+            const { pathname: path } = new URL(route.request().url())
+            if (path === '/api/auth') return route.fulfill({ json: { token: `fixture.${payload}.signature`, user: { id: 'fixture' } } })
+            if (path === '/api/sessions') return route.fulfill({ json: { sessions: [reopened ? target : source, other, ...rows] } })
+            if (path === '/api/sessions/source/reopen') {
+                posts += 1
+                await response
+                if (lostResponse) return route.fulfill({ status: 502, json: { error: 'Bad Gateway' } })
+                return route.fulfill({ json: { ok: true, resumed: true, sessionId: target.id } })
+            }
+            const id = path.split('/')[3]
+            if (path.endsWith('/upload')) {
+                if (slowUpload && route.request().postDataJSON().filename === 'target.txt') await upload
+                return route.fulfill({ json: { success: true, path: `/uploads/${route.request().postDataJSON().filename}` } })
+            }
+            if (path.endsWith('/messages')) {
+                const messages = Array.from({ length: 24 }, (_, i) => ({ id: `${id}-${i}`, seq: i + 1,
+                    localId: null, createdAt: now + i, invokedAt: now + i,
+                    content: { role: 'user', content: { type: 'text', text: `Transcript ${id} ${i + 1}` } } }))
+                return route.fulfill({ json: { messages, page: { direction: 'latest', epoch: 1, hasMore: false, snapshotHeadSeq: 24 } } })
+            }
+            if (path === `/api/sessions/${id}`) {
+                if (id === source.id && posts > 0) recoveryReads++
+                const session = id === source.id ? (reopened ? target : source) : id === target.id ? target : other
+                return route.fulfill({ json: { session } })
+            }
+            if (path === '/api/features') return route.fulfill({ json: { githubPrAwareness: { enabled: false, source: 'default' } } })
+            return route.fulfill({ json: { machines: [], entries: [] } })
+        })
+
+        if (withFiles) {
+            await page.goto('/sessions/other')
+            await page.evaluate(sessionIds => new Promise<void>((resolve, reject) => {
+                const request = indexedDB.open('hapi-composer-drafts', 1)
+                request.onupgradeneeded = () => request.result.createObjectStore('attachments', { keyPath: 'sessionId' })
+                request.onerror = () => reject(request.error)
+                request.onsuccess = () => {
+                    const db = request.result
+                    const tx = db.transaction('attachments', 'readwrite')
+                    for (const sessionId of sessionIds) {
+                        const file = new File([sessionId], `${sessionId}.txt`, { type: 'text/plain' })
+                        tx.objectStore('attachments').put({ sessionId, updatedAt: Date.now(), files: [
+                            { id: sessionId, name: file.name, type: file.type, lastModified: file.lastModified, blob: file },
+                        ] })
+                    }
+                    tx.oncomplete = () => { db.close(); resolve() }
+                    tx.onabort = () => reject(tx.error)
+                }
+            }), fromHeader ? ['source', 'target'] : ['source'])
+        }
+        await page.goto(`/sessions/${source.id}`)
+        const composer = page.getByTestId('rich-composer-input')
+        await composer.fill('Draft before reopen')
+        if (!selected) await page.getByRole('button', { name: /Other chat/ }).click()
+        const transcript = page.getByText(`Transcript ${current.id} 24`, { exact: true })
+        await expect(transcript).toBeVisible()
+        const row = page.locator('.session-list-item[data-session-id="source"]')
+        await row.evaluate(element => element.scrollIntoView({ block: 'center' }))
+        const sidebar = page.locator('.session-list-scrollbar-left')
+        const anchor = page.getByRole('button', { name: /Neighbor 17\b/ })
+        const before = (await anchor.boundingBox())!.y
+        expect(await sidebar.evaluate(element => element.scrollTop)).toBeGreaterThan(0)
+        if (fromHeader) await page.getByTitle('More actions', { exact: true }).last().click()
+        else await row.click({ button: 'right' })
+        await page.getByRole('menuitem', { name: 'Reopen', exact: true }).click()
+        await expect.poll(() => posts).toBe(1)
+        try {
+            await expect(page.getByText('Reopening…', { exact: true })).toBeVisible()
+            if (lostResponse && !redirectFirst) {
+                reopened = withoutSse || (!selected && !lateMerge)
+                finish()
+                await expect(page.getByText('Reopen status unknown', { exact: true })).toBeVisible()
+                if (lateMerge) await expect.poll(() => recoveryReads).toBe(1)
+            }
+            reopened = true
+            if (!withoutSse) {
+                await page.evaluate(() => window.dispatchEvent(new Event('test:reopen')))
+                if (!sameId) await expect(row).toHaveCount(0)
+                if (selected && !sameId && (!lostResponse || redirectFirst)) {
+                    await expect(page).toHaveURL(/\/sessions\/target$/)
+                    await expect(composer).toBeVisible()
+                    if (withFiles && fromHeader) {
+                        await expect(page.getByText('target.txt', { exact: true })).toBeVisible()
+                        await composer.evaluate(input => {
+                            const clipboardData = new DataTransfer()
+                            clipboardData.items.add(new File(['new'], 'new.txt', { type: 'text/plain' }))
+                            input.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
+                        })
+                        await expect(page.getByText('new.txt', { exact: true })).toBeVisible()
+                    }
+                    if (editTarget) await composer.fill('New edit')
+                }
+            }
+        } finally {
+            finish()
+        }
+        if (redirectFirst) await expect(page.getByText('Reopen status unknown', { exact: true })).toBeVisible()
+        if (!lostResponse) await expect(page.getByText('Session reopened', { exact: true })).toBeVisible()
+        const expectedId = selected ? target.id : other.id
+        await expect(page).toHaveURL(new RegExp(`/sessions/${expectedId}$`))
+        await expect(page.getByText(`Transcript ${expectedId} 24`, { exact: true })).toBeVisible()
+        await expect(composer).toBeVisible()
+        if (selected) {
+            await expect(composer).toHaveText(editTarget ? 'New edit Draft before reopen' : 'Draft before reopen', { useInnerText: true })
+        }
+        await expect(row).toHaveCount(sameId ? 1 : 0)
+        await expect(page.getByRole('button', { name: /Reopened chat/ })).toBeVisible()
+        expect(posts).toBe(1)
+        await expect.poll(async () => Math.abs((await anchor.boundingBox())!.y - before)).toBeLessThan(3)
+        if (editTarget || fromHeader || lostResponse || withFiles) {
+            if (selected) await page.getByRole('button', { name: /Other chat/ }).click()
+            await expect(page).toHaveURL(/\/sessions\/other$/)
+            releaseUpload()
+            await page.getByRole('button', { name: /Reopened chat/ }).click()
+            await expect(page).toHaveURL(/\/sessions\/target$/)
+            if (withFiles) {
+                await page.reload()
+                await expect(page.getByText('source.txt', { exact: true })).toBeVisible()
+                if (fromHeader) {
+                    await expect(page.getByText('target.txt', { exact: true })).toBeVisible()
+                    await expect(page.getByText('new.txt', { exact: true })).toBeVisible()
+                }
+            }
+            await expect(composer).toHaveText(editTarget ? 'New edit Draft before reopen' : 'Draft before reopen', { useInnerText: true })
+            if (lateMerge) expect(recoveryReads).toBe(2)
+        }
+        if (!selected && !lostResponse) {
+            await page.getByRole('link', { name: 'Enter session', exact: true }).click()
+            await expect(page).toHaveURL(/\/sessions\/target$/)
+            await expect(page.getByText('Transcript target 24', { exact: true })).toBeVisible()
+        }
+    })
+}

@@ -263,6 +263,27 @@ describe('useComposerDraft', () => {
         expect(addAttachment).not.toHaveBeenCalled()
     })
 
+    it('keeps a queued transfer but does not restore a removed upload on unmount', async () => {
+        const uploading = new File(['target'], 'target.txt')
+        const queued = new File(['source'], 'source.txt')
+        mockGetRestoredUploadMetadata.mockImplementation(file => ({ id: file.name }))
+        mockGetDraftAttachments.mockResolvedValueOnce([uploading]).mockResolvedValue([uploading, queued])
+        let finish!: () => void
+        const upload = new Promise<void>(resolve => { finish = resolve })
+        const add = vi.fn(() => upload)
+        const { rerender, unmount } = renderHook((visible: boolean) => useComposerDraft(
+            'target', '', visible ? [{ id: uploading.name, file: uploading }] : [], true, vi.fn(), add,
+        ), { initialProps: false })
+        await act(flushRAF)
+        rerender(true)
+        await act(async () => getLiveComposerDraft('target')?.restoreAttachments())
+        rerender(false)
+        unmount()
+        finish()
+        expect(mockSaveDraftAttachments).toHaveBeenCalledWith('target', [{ id: queued.name, file: queued }])
+        expect(add).toHaveBeenCalledTimes(1)
+    })
+
     it('restores a stored sibling when a different attachment is already visible', async () => {
         const current = new File(['current'], 'current.png', { type: 'image/png' })
         const saved = new File(['saved'], 'saved.png', { type: 'image/png' })

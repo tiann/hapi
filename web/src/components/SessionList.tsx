@@ -145,7 +145,7 @@ import {
     useSessionLastSeenVersion
 } from '@/lib/sessionLastSeen'
 import { useSessionRowTooltipIds } from '@/components/HoverTooltip'
-import { formatReopenError } from '@/lib/reopenError'
+import { transferReopenDraft, useReopenSessionFeedback } from '@/hooks/useReopenSessionFeedback'
 import { resolveCursorReopenGate } from '@/lib/sessionResume'
 import { getSessionTitle, hasSessionTitleSignal } from '@/lib/sessionTitle'
 import { isMentionableSession, SESSION_MENTION_DRAG_MIME } from '@/lib/sessionReference'
@@ -155,7 +155,6 @@ import {
     getSessionProjectLabel,
     getSessionProjectPath
 } from '@/lib/sessionProjectLabel'
-import { retargetSharePendingTransfer } from '@/lib/sharePendingState'
 import type { Machine } from '@/types/api'
 import { getMachinePlatform, presentMachineHealth } from '@/lib/machineHealth'
 import { MachineFilterBar, MachineSummaryRow } from '@/components/MachineFilterBar'
@@ -178,7 +177,6 @@ import { useScratchlistSessionIds } from '@/hooks/queries/useScratchlistSessionI
 import { CalendarIcon, formatDateValue, parseLocalDate, SessionDateRangePicker } from '@/components/SessionDateFilter'
 import { UnblockReasonDialog } from '@/components/UnblockReasonDialog'
 import { Spinner } from '@/components/Spinner'
-import { transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
 import { useAddToast } from '@/lib/toast-context'
 import {
     shedToolbarSlots,
@@ -2110,12 +2108,12 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         s.id,
         s.metadata?.flavor ?? null
     )
-    const [reopenError, setReopenError] = useState<string | null>(null)
+    const reopenWithFeedback = useReopenSessionFeedback(api, s.id, getSessionTitle(s), reopenSession)
     const holdPanel = useContext(CollapsiblePanelHoldContext)
     // `unblockOpen` belongs here with the other dialogs: without it, a row
     // revealed by the jump exemption unmounted two seconds later and took the
     // open Mark-unblocked dialog with it, mid-entry.
-    const overlayOpen = menuOpen || renameOpen || linkPrOpen || exportOpen || archiveOpen || dissolveOpen || forkFlowOpen || unblockOpen || reopenError !== null
+    const overlayOpen = menuOpen || renameOpen || linkPrOpen || exportOpen || archiveOpen || dissolveOpen || forkFlowOpen || unblockOpen
     useEffect(() => {
         if (!overlayOpen || !holdPanel) return
         holdPanel(true)
@@ -2135,24 +2133,10 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         }
     }
 
-    const handleReopen = async (onError: (message: string) => void = setReopenError) => {
-        setReopenError(null)
-        try {
-            const result = await reopenSession()
-            // resumeSession may merge the row into a freshly-spawned sessionId.
-            // Follow it so the operator lands on the live session.
-            if (result.sessionId && result.sessionId !== s.id) {
-                retargetSharePendingTransfer(s.id, result.sessionId)
-                await transferComposerDraftThenNavigate(
-                    s.id,
-                    result.sessionId,
-                    () => onSelect(result.sessionId),
-                )
-            }
-        } catch (error) {
-            onError(formatReopenError(error))
-        }
-    }
+    const handleReopen = () => reopenWithFeedback({
+        fromSidebar: true,
+        onReplacement: targetId => transferReopenDraft(s.id, targetId),
+    })
 
     const quickUnpinPending = useIsMutating({
         mutationKey: sessionPinMutationKey(s.id),
@@ -2233,24 +2217,21 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
             addToast({
                 title: t('session.archived.title'),
                 body: getSessionTitle(s),
-                sessionId: s.id,
-                url: `/sessions/${s.id}`,
+                sessionId: '',
+                url: '',
                 action: {
                     label: t('session.action.reopen'),
-                    onClick: () => void handleReopen((message) => addToast({
-                        title: t('dialog.reopen.errorTitle'),
-                        body: message,
-                        sessionId: s.id,
-                        url: `/sessions/${s.id}`
-                    }))
+                    onClick: () => void handleReopen()
                 }
             })
         } catch (error) {
+            const message = error instanceof Error && error.message ? error.message : t('dialog.error.default')
             addToast({
                 title: t('dialog.archive.error'),
-                body: error instanceof Error ? error.message : t('dialog.error.default'),
+                body: `${getSessionTitle(s)} · ${message}`,
                 sessionId: s.id,
-                url: `/sessions/${s.id}`
+                sessionLinkLabel: t('session.action.view'),
+                url: '',
             })
         }
     }
@@ -2569,20 +2550,6 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 />
             ) : null}
 
-            {reopenError ? (
-                <ConfirmDialog
-                    isOpen={true}
-                    onClose={() => setReopenError(null)}
-                    title={t('dialog.reopen.errorTitle')}
-                    description={reopenError}
-                    confirmLabel={t('dialog.reopen.dismiss')}
-                    confirmingLabel={t('dialog.reopen.dismiss')}
-                    onConfirm={async () => setReopenError(null)}
-                    isPending={false}
-                    centerTitle
-                />
-            ) : null}
-
             {renameOpen ? (
                 <RenameSessionDialog
                     isOpen={true}
@@ -2623,7 +2590,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     sessionName={sessionName}
                     active={s.active}
                     onConfirm={archiveSession}
-                    isPending={isPending}
+                    isPending={quickArchivePending}
                 />
             ) : null}
 
