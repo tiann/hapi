@@ -96,6 +96,27 @@ describe('App — push audience waits for proven boot states', () => {
         vi.unstubAllGlobals()
     })
 
+    it('mounts Telegram when Access discovery fails after Telegram selection but before its exchange settles', async () => {
+        stubTelegramEnvironment()
+        let failDiscovery!: (error: Error) => void
+        let finishTelegram!: (response: Response) => void
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const path = new URL(String(input), HUB).pathname
+            if (path === '/api/auth/methods') {
+                window.history.pushState({}, '', '/?tgWebAppData=late-init-data')
+                return new Promise<Response>((_, reject) => { failDiscovery = reject })
+            }
+            if (path === '/api/auth') return new Promise<Response>((resolve) => { finishTelegram = resolve })
+            return jsonResponse({ sessions: [] })
+        }))
+        renderApp()
+        await waitFor(() => expect(finishTelegram).toBeTypeOf('function'))
+        await act(async () => { failDiscovery(new TypeError('Network request failed')) })
+        const token = `header.${btoa(JSON.stringify({ uid: 2, ns: 'work', authMethod: 'telegram' }))}.signature`
+        await act(async () => { finishTelegram(jsonResponse({ token, user: { id: 2, firstName: 'User' } })) })
+        expect(screen.getByTestId('shell')).toHaveAttribute('data-token', token)
+    })
+
     it('clears the audience once a delayed Telegram not_bound supersedes a failed discovery', async () => {
         stubTelegramEnvironment()
         vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {

@@ -271,7 +271,7 @@ export function useAuthSource(baseUrl: string): {
 
         let discoveryDone = false
         const finishDiscovery = (available: CloudflareDiscovery) => {
-            if (cancelled || discoveryDone) return
+            if (cancelled || discoveryDone || committed) return
             discoveryDone = true
             if (discoveryTimer) clearTimeout(discoveryTimer)
             // A failed discovery is not proof of sign-out: another tab may
