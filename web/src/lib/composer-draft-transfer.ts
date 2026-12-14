@@ -64,8 +64,8 @@ export function setComposerDraftSnapshot(
     completedHandoffs.delete(key)
     // Keep the in-memory fast path bounded because snapshots retain File blobs.
     if (!liveSnapshots.has(key) && liveSnapshots.size >= MAX_LIVE_SNAPSHOTS) {
-        const oldestSessionId = liveSnapshots.keys().next().value
-        if (oldestSessionId) liveSnapshots.delete(oldestSessionId)
+        const oldestKey = liveSnapshots.keys().next().value
+        if (oldestKey) liveSnapshots.delete(oldestKey)
     }
     liveSnapshots.set(key, { text, attachments: [...attachments] })
 }
