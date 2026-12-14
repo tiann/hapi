@@ -13,11 +13,11 @@ export class PushStore {
         this.lastEnrollmentAt = row.latest ?? 0
     }
 
-    // The route reserves a time at handler entry, before it awaits the request
-    // body. A request whose body arrives late therefore keeps the position of
-    // when its handler started, not of when it commits. Reservations are
-    // strictly increasing, so same-millisecond requests still get distinct,
-    // ordered times.
+    // The enrollment route reserves a time when the request reaches the hub,
+    // before authentication or body parsing can delay it. A slow request
+    // therefore keeps its arrival position, not the position of when it
+    // commits. Reservations are strictly increasing, so same-millisecond
+    // requests still get distinct, ordered times.
     reserveEnrollmentTime(): number {
         this.lastEnrollmentAt = Math.max(Date.now(), this.lastEnrollmentAt + 1)
         return this.lastEnrollmentAt

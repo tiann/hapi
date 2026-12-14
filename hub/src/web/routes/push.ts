@@ -1,4 +1,4 @@
-import { Hono } from 'hono'
+import { Hono, type MiddlewareHandler } from 'hono'
 import { z } from 'zod'
 import type { Store } from '../../store'
 import type { WebAppEnv } from '../middleware/auth'
@@ -15,6 +15,22 @@ const unsubscribeSchema = z.object({
     endpoint: z.string().min(1)
 })
 
+/**
+ * Reserves the ordering value of a push enrollment POST at the moment the
+ * request reaches the hub. Register it before the auth middleware: JWT and
+ * Access assertion verification are awaited, so a value reserved after them
+ * would follow verification latency rather than arrival order. Competing
+ * enrollments of one endpoint are then resolved by arrival order (the later
+ * arrival wins, the earlier one gets 409), whatever order they finish
+ * authenticating in.
+ */
+export function createPushEnrollmentOrdering(store: Store): MiddlewareHandler<WebAppEnv> {
+    return async (c, next) => {
+        if (c.req.method === 'POST') c.set('pushEnrollmentAt', store.push.reserveEnrollmentTime())
+        await next()
+    }
+}
+
 export function createPushRoutes(store: Store, vapidPublicKey: string): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 
@@ -23,7 +39,9 @@ export function createPushRoutes(store: Store, vapidPublicKey: string): Hono<Web
     })
 
     app.post('/push/subscribe', async (c) => {
-        const enrolledAt = store.push.reserveEnrollmentTime()
+        // Reserved on arrival by createPushEnrollmentOrdering; routes mounted
+        // without it order by the moment this handler starts.
+        const enrolledAt = c.get('pushEnrollmentAt') ?? store.push.reserveEnrollmentTime()
         const json = await c.req.json().catch(() => null)
         const parsed = subscriptionSchema.safeParse(json)
         if (!parsed.success) {

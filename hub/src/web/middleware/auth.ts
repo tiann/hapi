@@ -10,6 +10,8 @@ export type WebAppEnv = {
         authMethod: WebAuthMethod
         /** Verified Access identity, set only for Access-derived sessions. */
         accessIdentity?: WebAccessIdentity
+        /** Ordering value reserved for a push enrollment when its request arrived. */
+        pushEnrollmentAt?: number
     }
 }
 

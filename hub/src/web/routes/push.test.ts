@@ -5,7 +5,7 @@ import type { CloudflareAccessConfig } from '../../config/cloudflareAccess'
 import { Store } from '../../store'
 import { createCloudflareAccessVerifier, type CloudflareAccessVerifier } from '../cloudflareAccess'
 import { createAuthMiddleware, type WebAppEnv } from '../middleware/auth'
-import { createPushRoutes } from './push'
+import { createPushEnrollmentOrdering, createPushRoutes } from './push'
 
 const JWT_SECRET = new TextEncoder().encode('test-secret')
 
@@ -79,6 +79,39 @@ describe('push routes with Access identity binding', () => {
                     return json()
                 }
             }
+            await next()
+        })
+        app.route('/api', createPushRoutes(store, 'test-vapid-public-key'))
+        const subscribe = (namespace: string) => app.request('/api/push/subscribe', {
+            method: 'POST', headers: { 'x-test-namespace': namespace }, body: JSON.stringify(SUBSCRIBE_BODY)
+        })
+        try {
+            const delayed = subscribe('old')
+            expect((await subscribe('current')).status).toBe(200)
+            release()
+            expect((await delayed).status).toBe(409)
+            expect(store.push.getPushSubscriptionsByNamespace('current')).toHaveLength(1)
+            expect(store.push.getPushSubscriptionsByNamespace('old')).toHaveLength(0)
+        } finally {
+            release()
+            store.close()
+        }
+    })
+
+    test('orders an enrollment by arrival even when its authentication finishes later', async () => {
+        const store = new Store(':memory:')
+        const app = new Hono<WebAppEnv>()
+        let release!: () => void
+        const pendingAuth = new Promise<void>((resolve) => { release = resolve })
+        app.use('/api/push/subscribe', createPushEnrollmentOrdering(store))
+        app.use('/api/*', async (c, next) => {
+            const namespace = c.req.header('x-test-namespace')!
+            // Verification of the outgoing account is slow (JWT/Access
+            // assertion lookup); the incoming account's is not.
+            if (namespace === 'old') await pendingAuth
+            c.set('namespace', namespace)
+            c.set('authMethod', 'cloudflareAccess')
+            c.set('accessIdentity', { subject: namespace, email: `${namespace}@example.com` })
             await next()
         })
         app.route('/api', createPushRoutes(store, 'test-vapid-public-key'))

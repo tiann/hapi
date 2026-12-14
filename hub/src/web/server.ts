@@ -38,7 +38,7 @@ import { createCodexDesktopRoutes } from './routes/codexDesktop'
 import { createLocalSessionRoutes } from './routes/localSessions/createLocalSessionRoutes'
 import { PI_LOCAL_SESSION_SOURCE, OPENCODE_LOCAL_SESSION_SOURCE, CLAUDE_LOCAL_SESSION_SOURCE } from './routes/localSessions/sources'
 import { createCursorLocalSessionRoutes } from './routes/cursorLocalSessions'
-import { createPushRoutes } from './routes/push'
+import { createPushEnrollmentOrdering, createPushRoutes } from './routes/push'
 import { createDevicesRoutes } from './routes/devices'
 import { createVoiceRoutes } from './routes/voice'
 import { createHubSettingsRoutes } from './routes/hubSettings'
@@ -430,6 +430,8 @@ export function createWebApp(options: {
     }
     app.route('/api', createPasskeyLoginRoutes(passkeyDeps))
 
+    // Ordered by arrival, before authentication can delay the request.
+    app.use('/api/push/subscribe', createPushEnrollmentOrdering(options.store))
     app.use('/api/*', createAuthMiddleware(options.jwtSecret))
     app.route('/api', createFeaturesRoutes())
     app.route('/api', createPasskeyManagementRoutes(passkeyDeps))

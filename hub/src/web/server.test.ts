@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn, test } from 'bun:test'
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -429,6 +429,35 @@ function buildApp(mode: 'embeddedAssetMap' | 'distDir') {
         distDir: mode === 'distDir' ? distDir : undefined
     })
 }
+
+describe('push enrollment ordering in the production app', () => {
+    it('reserves the ordering value before authentication runs for POST /api/push/subscribe', async () => {
+        const store = newStore()
+        const reserve = spyOn(store.push, 'reserveEnrollmentTime')
+        const app = createWebApp({
+            getSyncEngine: () => null,
+            getSseManager: () => null,
+            getVisibilityTracker: () => null,
+            jwtSecret: JWT_SECRET,
+            store,
+            vapidPublicKey: 'test-vapid-public-key',
+            embeddedAssetMap: null
+        })
+
+        // Authentication rejects this request, so a reservation can only come
+        // from middleware that runs ahead of it.
+        const res = await app.request('/api/push/subscribe', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: '{}'
+        })
+        expect(res.status).toBe(401)
+        expect(reserve).toHaveBeenCalledTimes(1)
+
+        await app.request('/api/push/vapid-public-key')
+        expect(reserve).toHaveBeenCalledTimes(1)
+    })
+})
 
 describe.each(['embeddedAssetMap', 'distDir'] as const)('web static asset serving (%s)', (mode) => {
     it('gzips HTML, JS, CSS, manifest, sw.js, and SPA fallback when client accepts gzip', async () => {
