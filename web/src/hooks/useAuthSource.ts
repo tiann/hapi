@@ -124,7 +124,10 @@ export function useAuthSource(baseUrl: string): {
 
         // Check if we're in a Telegram environment before polling
         if (ignoreLaunchCredentialsRef.current || !isTelegramEnvironment()) {
-            // Plain browser - show login prompt immediately
+            // Plain browser: try Cloudflare Access silently; a failure falls back to the login prompt
+            if (!ignoreLaunchCredentialsRef.current) {
+                setAuthSource({ type: 'cloudflareAccess' })
+            }
             setIsLoading(false)
             return
         }

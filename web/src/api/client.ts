@@ -363,7 +363,7 @@ export class ApiClient {
     }
 
     async authenticate(
-        auth: { initData: string } | { accessToken: string } | { passkeySession: string },
+        auth: { initData: string } | { accessToken: string } | { passkeySession: string } | { cloudflareAccess: true },
         options?: { signal?: AbortSignal }
     ): Promise<AuthResponse> {
         const res = await fetchThroughAuthProxy(this.buildUrl('/api/auth'), {
