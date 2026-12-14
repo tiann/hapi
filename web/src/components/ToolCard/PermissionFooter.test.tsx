@@ -33,6 +33,7 @@ function makeTool(name = 'Bash', input: unknown = { command: 'ls -la' }): ChatTo
 }
 
 function renderFooter(options: {
+    allowForSession?: boolean
     flavor?: string | null
     metadata?: SessionMetadataSummary | null
     name?: string
@@ -43,12 +44,14 @@ function renderFooter(options: {
     const metadata = options.metadata === undefined
         ? ({ path: '/tmp/project', host: 'localhost', flavor: options.flavor } as SessionMetadataSummary)
         : options.metadata
+    const tool = makeTool(options.name, options.input)
+    if (tool.permission) tool.permission.allowForSession = options.allowForSession
     const rendered = render(
         <PermissionFooter
             api={{ approvePermission, denyPermission } as unknown as ApiClient}
             sessionId="session-1"
             metadata={metadata}
-            tool={makeTool(options.name, options.input)}
+            tool={tool}
             disabled={false}
             onDone={vi.fn()}
         />
@@ -62,6 +65,11 @@ function buttonLabels(): string[] {
 
 describe('PermissionFooter', () => {
     describe('buttons by session flavor', () => {
+        it('hides the session grant on one-time agy bridge requests', () => {
+            renderFooter({ flavor: 'agy', name: 'mcp__hapi__ping_peer', allowForSession: false })
+            expect(buttonLabels()).toEqual(['tool.allow', 'tool.deny'])
+        })
+
         it.each(['codex', 'copilot', 'cursor', 'gemini', 'grok', 'kimi', 'opencode'])(
             '%s offers yes / yes-for-session / abort',
             (flavor) => {

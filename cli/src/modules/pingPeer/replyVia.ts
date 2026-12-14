@@ -51,6 +51,7 @@ export type PeerReplyTask = {
 }
 
 export type SettlePeerReplyOptions = {
+    signal?: AbortSignal
     via: PeerReplyVia
     task: PeerReplyTask
     /** The session the reply is posted into; required for both modes. */
@@ -70,7 +71,7 @@ export type SettlePeerReplyOptions = {
     flavorSupported: boolean
     /** Perform the in-process watch. Resolve when it has *started* (MCP) or *finished* (shell). */
     forward: (task: { peerSessionId: string; taskLocalId: string; callerSessionId: string }) => Promise<void>
-    registerReceipt: (childSessionId: string, receipt: { parentSessionId: string; taskLocalId: string }) => Promise<unknown>
+    registerReceipt: (childSessionId: string, receipt: { parentSessionId: string; taskLocalId: string; signal?: AbortSignal }) => Promise<unknown>
 }
 
 export type SettlePeerReplyResult = {
@@ -100,11 +101,12 @@ export async function settlePeerReply(options: SettlePeerReplyOptions): Promise<
     }
 
     if (options.via === 'hub') {
-        const receipt = { parentSessionId: callerSessionId, taskLocalId: task.localId }
+        const receipt = { parentSessionId: callerSessionId, taskLocalId: task.localId, signal: options.signal }
         let refusal: unknown
         try {
             return registered(await options.registerReceipt(task.sessionId, receipt))
         } catch (error) {
+            options.signal?.throwIfAborted()
             // A timeout, network error or 5xx leaves the outcome unknown: the
             // first request may have been registered. Ask once more (the hub
             // answers a repeated registration with the first receipt). If

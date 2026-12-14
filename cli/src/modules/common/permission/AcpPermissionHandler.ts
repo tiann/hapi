@@ -63,6 +63,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
     private readonly userQuestions = new Map<string, (answer: UserAnswer) => void>()
     private readonly bridgeApprovals = new Map<string, {
         resolve: (answer: BridgeApprovalAnswer) => void
+        grantForSession?: () => boolean
         onAbort?: () => Promise<void> | void
         cleanupSignal?: () => void
         owner?: object
@@ -191,6 +192,8 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         input: unknown,
         options?: {
             signal?: AbortSignal
+            grantForSession?: () => boolean
+            allowForSession?: boolean
             toolCallId?: string
             onAbort?: () => Promise<void> | void
             owner?: object
@@ -229,13 +232,14 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             }
             this.bridgeApprovals.set(id, {
                 resolve,
+                grantForSession: options?.grantForSession,
                 onAbort: options?.onAbort,
                 owner: options?.owner,
                 cleanupSignal
             })
             this.usedIds.add(id)
             this.startUserWait(id)
-            this.addPendingRequest(id, toolName, input, { resolve: () => {}, reject: () => {} }, options?.toolCallId)
+            this.addPendingRequest(id, toolName, input, { resolve: () => {}, reject: () => {} }, options?.toolCallId, options?.allowForSession)
         })
     }
 
@@ -273,7 +277,9 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         if (bridgeApproval) {
             this.bridgeApprovals.delete(response.id)
             bridgeApproval.cleanupSignal?.()
-            const decision = response.decision ?? (response.approved ? 'approved' : 'denied')
+            const requested = response.decision ?? (response.approved ? 'approved' : 'denied')
+            const decision = requested === 'approved_for_session' && bridgeApproval.grantForSession?.() === false
+                ? 'approved' : requested
             const approved = decision === 'approved' || decision === 'approved_for_session'
             const answer: BridgeApprovalAnswer = {
                 approved,

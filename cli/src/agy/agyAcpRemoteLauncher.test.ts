@@ -361,7 +361,7 @@ function launch(
             return backend as unknown as AcpSdkBackend;
         }
     });
-    return { run: launcher.launch(), created };
+    return { run: launcher.launch(), created, launcher };
 }
 
 function steeringStates(client: ReturnType<typeof makeClient>): boolean[] {
@@ -371,7 +371,10 @@ function steeringStates(client: ReturnType<typeof makeClient>): boolean[] {
         .map((state) => state.steeringActive === true);
 }
 
-function agentState(client: ReturnType<typeof makeClient>): { requests?: Record<string, unknown> } {
+function agentState(client: ReturnType<typeof makeClient>): {
+    requests?: Record<string, unknown>
+    completedRequests?: Record<string, { decision?: string }>
+} {
     return client.updateAgentState.mock.calls
         .reduce((state, [update]) => (update as (s: object) => object)(state), {} as object);
 }
@@ -3965,7 +3968,7 @@ describe('AgyAcpRemoteLauncher bridge authorization gate', () => {
         }
     });
 
-    it('opens the foreground window only after a late steer dispatches', async () => {
+    it.each([false, true])('opens the foreground window only after a late steer dispatches (internal=%s)', async (internal) => {
         const { session, queue, client } = makeSession();
         const mode = { permissionMode: 'always-proceed' } as const;
         session.setPermissionMode(mode.permissionMode);
@@ -3973,8 +3976,14 @@ describe('AgyAcpRemoteLauncher bridge authorization gate', () => {
         backend.postResponseDrainMs = 300;
         let dispatch!: () => void;
         backend.steerDispatchGate = new Promise<void>((resolve) => { dispatch = resolve; });
+        const { run, launcher } = launch(session, [backend]);
+        await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
+        if (internal) {
+            const runTurn = launcher['runTurn'].bind(launcher);
+            launcher['runTurn'] = (message, turnMode, hash, ids) =>
+                runTurn(message, turnMode, hash, ids, { internalWakeup: true });
+        }
         queue.push('first', mode, 'first');
-        const { run } = launch(session, [backend]);
         await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
         await vi.waitFor(() => expect(backend.promptInFlight).toBe(false));
         queue.push('late', mode, 'late');
@@ -3988,6 +3997,12 @@ describe('AgyAcpRemoteLauncher bridge authorization gate', () => {
         dispatch();
         await expect(steering).resolves.toEqual({ steered: true });
         await expect(inspect()).resolves.toEqual({ approved: true });
+        backend.steerCompletions[0]!.answer();
+        await vi.waitFor(() => expect(launcher['turn']?.dispatchedSteers.size).toBe(0));
+        const afterAnswer = inspect();
+        const afterId = await waitForPendingBridgeRequest(client, 'inspect_peer');
+        await answerPermission(client, afterId, 'denied');
+        await expect(afterAnswer).resolves.toMatchObject({ approved: false });
         backend.steerCompletions[0]!.resolve('end_turn');
         queue.close();
         await run;
@@ -4081,8 +4096,10 @@ describe('AgyAcpRemoteLauncher bridge authorization gate', () => {
         const authorize = latestBridgeAuthorizer();
         const idleCall = authorize('ping_peer', { sessionIdPrefix: 'p', message: 'wake' }, {});
         const reqId = await waitForPendingBridgeRequest(client, 'ping_peer');
+        expect(agentState(client).requests?.[reqId]).toMatchObject({ allowForSession: false });
         await answerPermission(client, reqId, 'approved_for_session');
         await expect(idleCall).resolves.toEqual({ approved: true });
+        expect(agentState(client).completedRequests?.[reqId]?.decision).toBe('approved');
 
         // A second autonomous call still prompts (session grants are foreground-only).
         const secondIdle = authorize('ping_peer', { sessionIdPrefix: 'p', message: 'wake2' }, {});

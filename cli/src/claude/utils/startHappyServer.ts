@@ -381,11 +381,14 @@ function createHapiMcpServer(
      */
     const settleReply = async (
         args: { waitForReply?: boolean; replyVia?: PeerReplyVia },
-        task: { sessionId: string; localId?: string; flavor?: string | null }
+        task: { sessionId: string; localId?: string; flavor?: string | null },
+        signal?: AbortSignal
     ): Promise<string> => {
+        signal?.throwIfAborted();
         const via = resolveReplyVia({ replyVia: args.replyVia, waitForReply: args.waitForReply });
         if (!via) return '';
         const settled = await settlePeerReply({
+            signal,
             via,
             task,
             callerSessionId: client.sessionId,
@@ -752,8 +755,7 @@ function createHapiMcpServer(
                     deliveryMode: args.deliveryMode,
                     wake: args.wake === true,
                 });
-                extra?.signal?.throwIfAborted();
-                const replyNote = await settleReply(args, result);
+                const replyNote = await settleReply(args, result, extra?.signal);
                 return {
                     content: [
                         {
@@ -828,12 +830,11 @@ function createHapiMcpServer(
                     },
                     requireParent: true,
                 });
-                extra?.signal?.throwIfAborted();
                 return {
                     content: [
                         {
                             type: 'text' as const,
-                            text: `Spawned ${result.sessionId} (${result.name})${await settleReply(args, result)}`,
+                            text: `Spawned ${result.sessionId} (${result.name})${await settleReply(args, result, extra?.signal)}`,
                         },
                     ],
                     isError: false,

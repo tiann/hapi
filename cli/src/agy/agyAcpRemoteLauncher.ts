@@ -808,8 +808,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
 
     private activeForegroundTurn(): AgyTurn | null {
         const turn = this.turn;
-        if (!turn || turn.internalWakeup || turn.aborted || turn.sentAt === null) return null;
-        return this.backend?.isPromptRequestInFlight() || turn.dispatchedSteers.size > 0 ? turn : null;
+        if (!turn || turn.aborted || turn.sentAt === null) return null;
+        if (turn.dispatchedSteers.size > 0) return turn;
+        return !turn.internalWakeup && this.backend?.isPromptRequestInFlight() ? turn : null;
     }
 
     private currentForegroundGrantScope(): string | null {
@@ -872,6 +873,14 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 {
                     signal: context.signal,
                     owner: activeTurn ?? undefined,
+                    grantForSession: () => {
+                        if (!grantScope || epoch !== this.bridgeEpoch || this.turn !== activeTurn
+                            || this.currentForegroundGrantScope() !== grantScope || !this.backend?.isTransportAlive()
+                            || this.shouldExit || this.backendLost || context.signal?.aborted) return false;
+                        this.sessionApprovedBridgeTools.add(`${grantScope}:${toolName}`);
+                        return true;
+                    },
+                    allowForSession: !!grantScope,
                     onAbort: () => (!context.signal?.aborted && epoch === this.bridgeEpoch && (!activeTurn || this.turn === activeTurn)
                         ? this.cancelActiveTurn()
                         : undefined)
@@ -884,9 +893,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 return { approved: false, reason: 'Prompt preempted wakeup' };
             }
             if (answer.approved) {
-                if (answer.decision === 'approved_for_session' && grantScope && this.currentForegroundGrantScope() === grantScope) {
-                    this.sessionApprovedBridgeTools.add(`${grantScope}:${toolName}`);
-                }
                 return { approved: true };
             }
             return {
