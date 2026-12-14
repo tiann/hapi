@@ -388,6 +388,18 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         if (currentIdentity === null) return
         const storageKey = lastIdentityStorageKey(baseUrl)
         const switchStorageKey = identitySwitchStorageKey(baseUrl)
+        // A sibling's identity change can only reach this tab's credential when
+        // both tabs read it from the same place: Access tabs share the
+        // browser's Access cookie, stored-token and passkey tabs share this
+        // browser's storage. A Telegram tab's credential is its own launch
+        // URL, which no other tab can change.
+        const siblingSharesCredential = (sharedIdentity: string): boolean => {
+            const currentIsAccess = isAccessIdentityKey(currentIdentity)
+            if (currentIsAccess || isAccessIdentityKey(sharedIdentity)) {
+                return currentIsAccess && isAccessIdentityKey(sharedIdentity)
+            }
+            return authSource?.type !== 'telegram'
+        }
         const checkSiblingSwitch = () => {
             if (identityChangeDetectedRef.current) return
             const sharedIdentity = readLastIdentityKey(baseUrl)
@@ -396,6 +408,13 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
                 if (!signal || signal.outgoing !== currentIdentity || signal.incoming === currentIdentity
                     || signal.revision !== readLastIdentityRevision(baseUrl)) return
             } else if (sharedIdentity === undefined || sharedIdentity === currentIdentity) {
+                return
+            } else if (!siblingSharesCredential(sharedIdentity)) {
+                // This tab's credential is not the one the sibling changed, so a
+                // reload would not pick up the sibling's identity: the tab would
+                // boot from its own credential again. Skipping it also keeps
+                // two tabs with independent credentials from rewriting the
+                // shared marker and reloading each other indefinitely.
                 return
             }
             retireSession({ reason: 'sibling' })
@@ -418,7 +437,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
             window.removeEventListener('focus', checkSiblingSwitch)
             document.removeEventListener('visibilitychange', onVisibilityChange)
         }
-    }, [baseUrl, bootReady, identityChangeReloading, retireSession, token])
+    }, [authSource?.type, baseUrl, bootReady, identityChangeReloading, retireSession, token])
     const isOnline = useOnlineStatus()
     const connectionMessage = connectionError ? authConnectionMessage(connectionError, isOnline) : null
     const [titleSuggestionAvailable, setTitleSuggestionAvailable] = useState(false)
