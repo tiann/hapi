@@ -367,6 +367,9 @@ describe('App - sibling tabs that authenticate with different credentials', () =
         const accessA = await boot('access')
         const accessB = await boot('access')
         await deliverStorageChange()
+        const marker = readLastIdentityKey(HUB)
+        expect(typeof marker).toBe('string')
+        audienceMocks.post.mockClear()
 
         state.access = 'gateway-400'
         state.rejectNextSessions = true
@@ -379,6 +382,10 @@ describe('App - sibling tabs that authenticate with different credentials', () =
         expect(reloadMocks.reload).not.toHaveBeenCalled()
         expect(readCredentialIdentity(HUB, 'access')).not.toBeNull()
         expect(accessB.container.querySelector('[data-testid="shell"]')).toHaveAttribute('data-token', ACCESS_TOKEN)
+        // Both tabs hold the same account: the tab-local failure leaves the
+        // shared marker and the push audience to the healthy tab.
+        expect(readLastIdentityKey(HUB)).toBe(marker)
+        expect(audienceMocks.post.mock.calls.some(([audience]) => audience === null)).toBe(false)
     })
 
     it('does not let a validation that began before a sibling\'s refusal record the identity again', async () => {

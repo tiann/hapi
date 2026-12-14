@@ -101,6 +101,9 @@ function publishRetirement(
     // about the sign-in other tabs hold.
     const recordsAnswer = event.reason !== 'rejected'
         || (event.hubAnswer && (validated !== null || sourceType !== 'accessToken'))
+    // A tab-local outcome changes no shared state: the marker and the push
+    // audience belong to every tab holding the same account.
+    if (!recordsAnswer) return false
 
     const retired = new Set<string>()
     if (validated) retired.add(validated)
@@ -109,8 +112,7 @@ function publishRetirement(
     for (const shared of credentials) {
         if (!shared) continue
         // An answer recorded after this exchange started is newer than its outcome.
-        if (recordsAnswer && snapshot && shared === credential && snapshot.credentialRecord !== readCredentialRecord(baseUrl, shared)) return false
-        if (!recordsAnswer) continue
+        if (snapshot && shared === credential && snapshot.credentialRecord !== readCredentialRecord(baseUrl, shared)) return false
         const recorded = readCredentialIdentity(baseUrl, shared)
         if (recorded) retired.add(recorded)
         const next = event.reason === 'switch' ? event.incoming : null
