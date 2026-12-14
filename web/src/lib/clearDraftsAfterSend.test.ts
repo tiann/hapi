@@ -21,25 +21,33 @@ describe('clearDraftsAfterSend', () => {
 
     it('clears the sent session draft', () => {
         clearDraftsAfterSend('session-A', 'session-A')
-        expect(mockClearDraft).toHaveBeenCalledWith('session-A')
+        expect(mockClearDraft).toHaveBeenCalledWith('session-A', undefined)
         expect(mockClearDraft).toHaveBeenCalledTimes(1)
-        expect(mockClearDraftAttachments).toHaveBeenCalledWith('session-A')
+        expect(mockClearDraftAttachments).toHaveBeenCalledWith('session-A', undefined)
     })
 
     it('clears both drafts when session was resolved to a different ID', () => {
         clearDraftsAfterSend('resolved-B', 'session-A')
-        expect(mockClearDraft).toHaveBeenCalledWith('resolved-B')
-        expect(mockClearDraft).toHaveBeenCalledWith('session-A')
+        expect(mockClearDraft).toHaveBeenCalledWith('resolved-B', undefined)
+        expect(mockClearDraft).toHaveBeenCalledWith('session-A', undefined)
         expect(mockClearDraft).toHaveBeenCalledTimes(2)
-        expect(mockClearDraftAttachments).toHaveBeenCalledWith('resolved-B')
-        expect(mockClearDraftAttachments).toHaveBeenCalledWith('session-A')
+        expect(mockClearDraftAttachments).toHaveBeenCalledWith('resolved-B', undefined)
+        expect(mockClearDraftAttachments).toHaveBeenCalledWith('session-A', undefined)
         expect(mockClearDraftAttachments).toHaveBeenCalledTimes(2)
     })
 
     it('only clears sent session when route session is null', () => {
         clearDraftsAfterSend('session-A', null)
-        expect(mockClearDraft).toHaveBeenCalledWith('session-A')
+        expect(mockClearDraft).toHaveBeenCalledWith('session-A', undefined)
         expect(mockClearDraft).toHaveBeenCalledTimes(1)
-        expect(mockClearDraftAttachments).toHaveBeenCalledWith('session-A')
+        expect(mockClearDraftAttachments).toHaveBeenCalledWith('session-A', undefined)
+    })
+
+    it('clears text and attachments in the scope that initiated the send', () => {
+        clearDraftsAfterSend('resolved-B', 'session-A', 'scope-alice')
+        for (const id of ['resolved-B', 'session-A']) {
+            expect(mockClearDraft).toHaveBeenCalledWith(id, 'scope-alice')
+            expect(mockClearDraftAttachments).toHaveBeenCalledWith(id, 'scope-alice')
+        }
     })
 })

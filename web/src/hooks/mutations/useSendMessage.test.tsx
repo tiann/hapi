@@ -63,7 +63,7 @@ describe('useSendMessage', () => {
         })
 
         await waitFor(() => {
-            expect(onSuccess).toHaveBeenCalledWith('session-A')
+            expect(onSuccess).toHaveBeenCalledWith('session-A', expect.anything())
         })
     })
 
@@ -138,6 +138,67 @@ describe('useSendMessage', () => {
         )
     })
 
+    it('reports the initiating draft scope and source session even after the ambient scope changed', async () => {
+        const previousScope = getComposerDraftScope()
+        try {
+            setComposerDraftScope('scope-alice')
+            const gate = deferred<void>()
+            const onSuccess = vi.fn()
+            const api = createMockApi(() => gate.promise)
+            const { result } = renderHook(
+                () => useSendMessage(api, 'session-original', { onSuccess }),
+                { wrapper: createWrapper() },
+            )
+
+            act(() => { result.current.sendMessage('hello') })
+            setComposerDraftScope('signed-out')
+            await act(async () => { gate.resolve() })
+
+            await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1))
+            expect(onSuccess).toHaveBeenCalledWith('session-original', {
+                draftScope: 'scope-alice',
+                sourceSessionId: 'session-original',
+            })
+        } finally {
+            setComposerDraftScope(previousScope)
+        }
+    })
+
+    it('keeps the retrying account scope when the ambient scope changes before the response', async () => {
+        const previousScope = getComposerDraftScope()
+        try {
+            setComposerDraftScope('scope-alice')
+            const gate = deferred<void>()
+            const onSuccess = vi.fn()
+            const api = createMockApi(() => gate.promise)
+            const { getMessageWindowState } = await import('@/lib/message-window-store')
+            vi.mocked(getMessageWindowState).mockReturnValue({
+                messages: [{
+                    id: 'local-1', seq: null, localId: 'local-1',
+                    content: { role: 'user', content: { type: 'text', text: 'again' } },
+                    createdAt: 1, invokedAt: null, scheduledAt: null, status: 'failed', originalText: 'again',
+                }],
+            } as unknown as ReturnType<typeof getMessageWindowState>)
+            const { result } = renderHook(
+                () => useSendMessage(api, 'session-original', { onSuccess }),
+                { wrapper: createWrapper() },
+            )
+
+            act(() => { result.current.retryMessage('local-1') })
+            setComposerDraftScope('signed-out')
+            await act(async () => { gate.resolve() })
+
+            await waitFor(() => expect(onSuccess).toHaveBeenCalledWith('session-original', {
+                draftScope: 'scope-alice',
+                sourceSessionId: 'session-original',
+            }))
+        } finally {
+            setComposerDraftScope(previousScope)
+            const { getMessageWindowState } = await import('@/lib/message-window-store')
+            vi.mocked(getMessageWindowState).mockReturnValue({ messages: [] } as unknown as ReturnType<typeof getMessageWindowState>)
+        }
+    })
+
     it('calls onSuccess with resolved session ID, not the original', async () => {
         const onSuccess = vi.fn()
         const api = createMockApi()
@@ -156,7 +217,7 @@ describe('useSendMessage', () => {
         })
 
         await waitFor(() => {
-            expect(onSuccess).toHaveBeenCalledWith('session-resolved')
+            expect(onSuccess).toHaveBeenCalledWith('session-resolved', expect.anything())
         })
     })
 
@@ -305,7 +366,7 @@ describe('useSendMessage', () => {
             })
 
             await waitFor(() => {
-                expect(onSuccess).toHaveBeenCalledWith('session-A')
+                expect(onSuccess).toHaveBeenCalledWith('session-A', expect.anything())
             })
             expect(onError).not.toHaveBeenCalled()
         })

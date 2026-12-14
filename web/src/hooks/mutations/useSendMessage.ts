@@ -22,6 +22,8 @@ type SendMessageInput = {
     attachments?: AttachmentMetadata[]
     scheduledAt?: number | null
     deliveryMode?: MessageDeliveryMode
+    draftScope: string
+    sourceSessionId: string
 }
 
 export type SendMessageAcceptance = {
@@ -92,6 +94,13 @@ export type SessionResolvedContext = {
     draftScope: string
 }
 
+export type SendOrigin = {
+    /** Draft scope of the account that started the send. */
+    draftScope: string
+    /** Session the send was started from, before any resume swapped the id. */
+    sourceSessionId: string
+}
+
 type UseSendMessageOptions = {
     resolveSessionId?: (sessionId: string) => Promise<ResolvedSession>
     onSessionResolved?: (
@@ -99,7 +108,7 @@ type UseSendMessageOptions = {
         context: SessionResolvedContext,
     ) => void | Promise<void | SessionResolution>
     onBlocked?: (reason: BlockedReason) => void
-    onSuccess?: (sessionId: string) => void
+    onSuccess?: (sessionId: string, origin: SendOrigin) => void
     onError?: (info: SendErrorInfo) => void
     isSessionThinking?: boolean
 }
@@ -233,7 +242,10 @@ export function useSendMessage(
                 context?.successStatus ?? 'sent'
             )
             haptic.notification('success')
-            options?.onSuccess?.(input.sessionId)
+            options?.onSuccess?.(input.sessionId, {
+                draftScope: input.draftScope,
+                sourceSessionId: input.sourceSessionId,
+            })
         },
         onError: (error, input) => {
             // Attachment sends keep the legacy failed-bubble UX: the
@@ -290,11 +302,12 @@ export function useSendMessage(
         }
         const localId = makeClientSideId('local')
         const createdAt = Date.now()
+        // The ambient scope can change to signed out while the resume or the
+        // send is pending, so the initiating account's scope is fixed here.
+        const draftScope = getComposerDraftScope()
         let targetSessionId = sessionId
         let sendAttachments = attachments
         if (options?.resolveSessionId) {
-            // The ambient scope can change to signed out while the resume is pending.
-            const draftScope = getComposerDraftScope()
             resolveGuardRef.current = true
             setIsResolving(true)
             try {
@@ -351,6 +364,8 @@ export function useSendMessage(
             attachments: sendAttachments,
             scheduledAt,
             deliveryMode,
+            draftScope,
+            sourceSessionId: sessionId,
         })
         return { attemptId: localId }
     }
@@ -384,6 +399,8 @@ export function useSendMessage(
             attachments: getMessageAttachments(message),
             scheduledAt: message.scheduledAt ?? null,
             deliveryMode: getRetryDeliveryMode(getMessageDeliveryMode(message)),
+            draftScope: getComposerDraftScope(),
+            sourceSessionId: sessionId,
         })
         return true
     }

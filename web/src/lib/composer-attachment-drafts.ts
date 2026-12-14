@@ -316,8 +316,8 @@ export async function moveDraftAttachments(
     }
 }
 
-export function clearDraftAttachments(sessionId: string): void {
-    saveDraftAttachments(sessionId, [])
+export function clearDraftAttachments(sessionId: string, scope?: string): void {
+    saveDraftAttachments(sessionId, [], scope)
 }
 
 export function getRestoredUploadMetadata(file: File): RestoredUploadMetadata | undefined {
