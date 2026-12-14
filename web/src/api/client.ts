@@ -671,8 +671,8 @@ export class ApiClient {
         })
     }
 
-    async getSession(sessionId: string): Promise<SessionResponse> {
-        return await this.request<SessionResponse>(`/api/sessions/${encodeURIComponent(sessionId)}`)
+    async getSession(sessionId: string, options?: Pick<RequestInit, 'cache' | 'signal'>): Promise<SessionResponse> {
+        return await this.request<SessionResponse>(`/api/sessions/${encodeURIComponent(sessionId)}`, options)
     }
 
     async getSessionExport(

@@ -36,6 +36,7 @@ const inactiveVisibleIds = new Map<string, Set<string>>()
 const inactivePersistQueue = new Map<string, Promise<AttachmentDraftInput[]>>()
 /** In-flight cross-session transfers: inactive persist must not recreate the source row. */
 type PendingTransfer = {
+    incoming?: AttachmentDraftInput[]
     targetSessionId: string
     /** Attachment-aware revision recorded during the move (never invent empty from keystrokes). */
     latest?: { text: string; attachments: AttachmentDraftInput[] }
@@ -43,6 +44,15 @@ type PendingTransfer = {
     latestText?: string
 }
 const pendingTransfers = new Map<string, PendingTransfer>()
+
+/** A destination can unmount after the move starts but before its composer restores the files. */
+export function incomingDraftAttachments(sessionId: string): AttachmentDraftInput[] {
+    const files: AttachmentDraftInput[] = []
+    for (const transfer of pendingTransfers.values()) {
+        if (transfer.targetSessionId === sessionId && transfer.incoming) files.push(...transfer.incoming)
+    }
+    return files
+}
 
 function samplePendingTransferText(sessionId: string, fallback: string): string {
     const pending = pendingTransfers.get(sessionId)
@@ -410,6 +420,8 @@ export async function transferComposerDraft(
                     uploadSessionId: undefined,
                 }))
             const moved = mergeAttachmentsById(normalizedBase, normalizedPending)
+            const transfer = pendingTransfers.get(sourceSessionId)
+            if (transfer && options?.preserveTargetAttachments) transfer.incoming = moved
             return options?.preserveTargetAttachments
                 ? mergeAttachmentsById(liveSnapshots.get(targetSessionId)?.attachments ?? targetAttachments, moved)
                 : moved

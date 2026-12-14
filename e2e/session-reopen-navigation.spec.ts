@@ -8,13 +8,14 @@ for (const scenario of [
     'merged chat after a lost response', 'merged chat after a lost response without SSE',
     'sidebar attachments', 'header attachments',
     'other chat after a lost response', 'other chat after a lost response without SSE',
+    'other chat delayed merge after a lost response without SSE',
     'header slow attachments', 'other chat delayed merge after a lost response',
 ] as const) {
     test(`reopen preserves scroll and follows normal navigation for ${scenario}`, async ({ page }) => {
         const selected = !scenario.startsWith('other chat')
         const withFiles = scenario.endsWith('attachments')
         const slowUpload = scenario === 'header slow attachments'
-        const lateMerge = scenario === 'other chat delayed merge after a lost response'
+        const lateMerge = scenario.startsWith('other chat delayed merge')
         const lostResponse = scenario.includes('lost response')
         const withoutSse = scenario.endsWith('without SSE')
         const editTarget = scenario.endsWith('with new edits')
@@ -137,9 +138,9 @@ for (const scenario of [
         try {
             await expect(page.getByText('Reopening…', { exact: true })).toBeVisible()
             if (lostResponse && !redirectFirst) {
-                reopened = withoutSse || (!selected && !lateMerge)
+                reopened = !lateMerge && (withoutSse || !selected)
                 finish()
-                await expect(page.getByText('Reopen status unknown', { exact: true })).toBeVisible()
+                if (!reopened) await expect(page.getByText('Reopen status unknown', { exact: true })).toBeVisible()
                 if (lateMerge) await expect.poll(() => recoveryReads).toBe(1)
             }
             reopened = true
@@ -164,8 +165,9 @@ for (const scenario of [
         } finally {
             finish()
         }
-        if (redirectFirst) await expect(page.getByText('Reopen status unknown', { exact: true })).toBeVisible()
-        if (!lostResponse) await expect(page.getByText('Session reopened', { exact: true })).toBeVisible()
+        await expect(page.getByText('Session reopened', { exact: true })).toBeVisible()
+        await expect(page.getByText('Reopen status unknown', { exact: true })).toHaveCount(0)
+        if (!selected) await expect(page.getByRole('link', { name: 'Enter session', exact: true })).toBeVisible()
         const expectedId = selected ? target.id : other.id
         await expect(page).toHaveURL(new RegExp(`/sessions/${expectedId}$`))
         await expect(page.getByText(`Transcript ${expectedId} 24`, { exact: true })).toBeVisible()

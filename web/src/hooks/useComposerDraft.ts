@@ -6,7 +6,7 @@ import {
     saveDraftAttachments,
     type AttachmentDraftInput,
 } from '@/lib/composer-attachment-drafts'
-import { persistInactiveComposerAttachments, composerDraftWasHandedOff } from '@/lib/composer-draft-transfer'
+import { incomingDraftAttachments, persistInactiveComposerAttachments, composerDraftWasHandedOff } from '@/lib/composer-draft-transfer'
 
 const liveComposers = new Map<string, {
     getText: () => string
@@ -232,6 +232,7 @@ export function useComposerDraft(
             }
             if (canRestoreAttachments && (attachmentsRef.current.length > 0 || pendingFiles.size > 0 || attachmentsReadyRef.current)) {
                 const files = new Map(pendingFiles)
+                for (const item of incomingDraftAttachments(sessionId)) files.set(item.id, item)
                 for (const id of seenFileIds.current) files.delete(id)
                 for (const item of attachmentsRef.current) files.set(item.id, item)
                 saveDraftAttachments(sessionId, [...files.values()])

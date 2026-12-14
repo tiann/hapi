@@ -7,15 +7,18 @@ vi.mock('@/lib/composer-drafts', () => ({
     getDraft: vi.fn(() => ''),
     saveDraft: vi.fn(),
     markDraftEdited: vi.fn(),
+    clearDraft: vi.fn(),
 }))
 vi.mock('@/lib/composer-attachment-drafts', () => ({
     getDraftAttachments: vi.fn(async () => []),
     getRestoredUploadMetadata: vi.fn(() => undefined),
     saveDraftAttachments: vi.fn(),
+    moveDraftAttachments: vi.fn(),
 }))
 
 import { getDraft, saveDraft } from '@/lib/composer-drafts'
-import { getDraftAttachments, getRestoredUploadMetadata, saveDraftAttachments } from '@/lib/composer-attachment-drafts'
+import { transferComposerDraft, setComposerDraftSnapshot } from '@/lib/composer-draft-transfer'
+import { moveDraftAttachments, getDraftAttachments, getRestoredUploadMetadata, saveDraftAttachments } from '@/lib/composer-attachment-drafts'
 import { getLiveComposerDraft, useComposerDraft } from './useComposerDraft'
 
 const mockGetDraft = vi.mocked(getDraft)
@@ -261,6 +264,28 @@ describe('useComposerDraft', () => {
         await act(async () => flushRAF())
 
         expect(addAttachment).not.toHaveBeenCalled()
+    })
+
+    it('preserves unseen incoming files when the hydrated destination unmounts during the final write', async () => {
+        const incoming = { id: 'incoming', file: new File(['incoming'], 'incoming.txt') }
+        const local = { id: 'local', file: new File(['local'], 'local.txt') }
+        const { unmount } = renderHook(() => useComposerDraft('destination', '', [local], true, vi.fn(), vi.fn()))
+        await act(flushRAF)
+        setComposerDraftSnapshot('original', '', [incoming])
+        setComposerDraftSnapshot('destination', '', [local])
+        vi.mocked(moveDraftAttachments).mockImplementation(async (source, target, resolve) => {
+            const files = resolve()
+            if (source === target) unmount()
+            return files
+        })
+        await transferComposerDraft('original', 'destination', [], { preserveTargetAttachments: true })
+        const saved = mockSaveDraftAttachments.mock.lastCall![1]
+        expect(saved.map(item => item.id).sort()).toEqual(['incoming', 'local'])
+        mockGetDraftAttachments.mockResolvedValue(saved.map(item => item.file))
+        const add = vi.fn()
+        renderHook(() => useComposerDraft('destination', '', [], true, vi.fn(), add))
+        await act(flushRAF)
+        expect(add).toHaveBeenCalledWith(incoming.file)
     })
 
     it('keeps a queued transfer but does not restore a removed upload on unmount', async () => {

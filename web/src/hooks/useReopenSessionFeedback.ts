@@ -51,29 +51,55 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
         const { fromSidebar, onReplacement } = options
         const dismiss = addToast({ title: t('dialog.reopen.pending'), body: title, sessionId: '', url: '' }, null)
         if (!dismiss) return
-        // The detail redirect can arrive before or after a lost POST response.
+        const showSuccess = (sessionId: string) => addToast({
+            title: t('session.reopened.title'), body: title, url: '',
+            sessionId: fromSidebar ? sessionId : '',
+            sessionLinkLabel: fromSidebar ? t('session.action.enter') : undefined,
+        })
+        let dismissUnknown: (() => void) | undefined
         let redirectedId: string | undefined
-        let uncertain = false
+        let transfer: Promise<void> | undefined
         const onRedirect = (targetId: string) => {
-            if (redirectedId) return
-            redirectedId = targetId
-            if (uncertain) void transferReopenDraft(id, targetId)
+            redirectedId ??= targetId
+            if (dismissUnknown) transfer ??= transferReopenDraft(id, redirectedId)
         }
         const queryKey = queryKeys.session(id)
-        const hasActiveDetail = () => client.getQueryCache().find({ queryKey, exact: true })?.isActive()
-        const checkRedirect = async () => {
+        const isCurrent = () => latestReopen(client, id)?.onRedirect === onRedirect
+        // A proxy can fail before the merge, and SSE may miss the removal. Retry only reads.
+        const delays = [1000, 4000, 15000]
+        let retry: ReturnType<typeof setTimeout> | undefined
+        let revision = 0
+        const checkStatus = async () => {
+            clearTimeout(retry)
+            if (!dismissUnknown || !isCurrent()) return
+            const read = ++revision
             try {
-                const { session } = await api.getSession(id)
+                const { session } = await api.getSession(id, { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
+                if (read !== revision || !isCurrent()) return
                 if (session.id && session.id !== id) onRedirect(session.id)
+                const meta = session.metadata
+                if (session.active && session.id === (redirectedId ?? id) && meta?.lifecycleState !== 'archived'
+                    && !meta?.codexResumePending && !meta?.piResumeAttempt && !meta?.ptyResumeAttempt) {
+                    await transfer
+                    if (read !== revision || !isCurrent()) return
+                    dismissUnknown()
+                    dismissUnknown = undefined
+                    showSuccess(session.id)
+                    void client.invalidateQueries({ queryKey: queryKeys.sessions, exact: true })
+                    return
+                }
             } catch {
-                // Without a confirmed redirect the draft stays under its original ID.
+                // Keep the unknown result until a fresh detail read confirms activation.
             }
+            if (read !== revision) return
+            const delay = delays.shift()
+            if (delay !== undefined) retry = setTimeout(checkStatus, delay)
         }
         let checkedRemoval = false
         const onRemoved = () => {
-            if (!uncertain || redirectedId || checkedRemoval || hasActiveDetail()) return
+            if (!dismissUnknown || redirectedId || checkedRemoval) return
             checkedRemoval = true
-            void checkRedirect()
+            void checkStatus()
         }
         try {
             const result = await reopen({ onRedirect, onRemoved })
@@ -82,28 +108,20 @@ export function useReopenSessionFeedback(api: ApiClient | null, id: string, titl
                 await onReplacement(result.sessionId)
                 if (fromSidebar) void client.invalidateQueries({ queryKey: queryKeys.session(id), exact: true })
             }
-            addToast({ title: t('session.reopened.title'), body: title, url: '',
-                sessionId: fromSidebar ? result.sessionId : '',
-                sessionLinkLabel: fromSidebar ? t('session.action.enter') : undefined,
-            })
+            showSuccess(result.sessionId)
         } catch (error) {
-            uncertain = isReopenOutcomeUnknown(error)
             const detail = formatReopenError(error)
-            let body = detail
-            if (uncertain) {
-                if (redirectedId) void transferReopenDraft(id, redirectedId)
-                void client.invalidateQueries({ queryKey: queryKeys.sessions, exact: true })
-                if (hasActiveDetail()) {
-                    void client.invalidateQueries({ queryKey, exact: true })
-                } else if (!redirectedId) {
-                    void checkRedirect()
-                }
-                body = t('dialog.reopen.unconfirmedDescription')
-                if (error instanceof ApiError && error.code === 'resume_failed') body = `${detail} · ${body}`
+            if (!isReopenOutcomeUnknown(error)) {
+                addToast({ title: t('dialog.reopen.errorTitle'), body: `${title} · ${detail}`, sessionId: '', url: '' })
+                return
             }
-            addToast({ title: t(uncertain ? 'dialog.reopen.unconfirmed' : 'dialog.reopen.errorTitle'),
-                body: `${title} · ${body}`, sessionId: '', url: '',
-            })
+            let body = t('dialog.reopen.unconfirmedDescription')
+            if (error instanceof ApiError && error.code === 'resume_failed') body = `${detail} · ${body}`
+            dismissUnknown = addToast({ title: t('dialog.reopen.unconfirmed'), body: `${title} · ${body}`, sessionId: '', url: '' })
+            if (redirectedId) onRedirect(redirectedId)
+            void client.invalidateQueries({ queryKey: queryKeys.sessions, exact: true })
+            void client.invalidateQueries({ queryKey, exact: true })
+            void checkStatus()
         } finally {
             dismiss()
         }
