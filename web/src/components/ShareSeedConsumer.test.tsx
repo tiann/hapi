@@ -28,10 +28,10 @@ vi.mock('@/lib/shareTransfer', () => ({
     deleteShareTransfer,
 }))
 
-vi.mock('@/lib/composer-drafts', () => ({
-    getDraft: () => '',
-}))
+const { getDraft } = vi.hoisted(() => ({ getDraft: vi.fn((_sessionId: string, _scope?: string) => '') }))
+vi.mock('@/lib/composer-drafts', () => ({ getDraft }))
 
+import { setComposerDraftScope } from '@/lib/composerDraftScope'
 import { ShareSeedConsumer } from './ShareSeedConsumer'
 
 afterEach(() => {
@@ -40,6 +40,8 @@ afterEach(() => {
     addAttachment.mockReset()
     getShareTransfer.mockReset()
     deleteShareTransfer.mockReset()
+    getDraft.mockClear()
+    setComposerDraftScope('')
     try { window.sessionStorage.clear() } catch { /* noop */ }
 })
 
@@ -118,5 +120,20 @@ describe('ShareSeedConsumer', () => {
         expect(getShareTransfer).toHaveBeenCalledTimes(1)
         expect(setText).toHaveBeenCalledTimes(1)
         expect(window.sessionStorage.getItem(SHARE_PENDING_TRANSFER_KEY)).toBeNull()
+    })
+
+    it('reads the stored draft from the scope that received the share, not the one current after the load', async () => {
+        setComposerDraftScope('hub\u0000alice')
+        setSharePendingTransfer('xfer-scope', 'session-a')
+        let release: (payload: unknown) => void = () => {}
+        getShareTransfer.mockReturnValue(new Promise((resolve) => { release = resolve }))
+
+        render(<ShareSeedConsumer sessionId="session-a" sessionActive={true} />)
+        await waitFor(() => expect(getShareTransfer).toHaveBeenCalled())
+        setComposerDraftScope('hub\u0000bob')
+        release({ title: '', text: 'shared payload', url: '', files: [], createdAt: Date.now() })
+
+        await waitFor(() => expect(setText).toHaveBeenCalledWith('shared payload'))
+        expect(getDraft).toHaveBeenCalledWith('session-a', 'hub\u0000alice')
     })
 })

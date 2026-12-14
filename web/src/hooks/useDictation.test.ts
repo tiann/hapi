@@ -5,7 +5,7 @@ import { useComposerDraft } from './useComposerDraft'
 import type { ApiClient } from '@/api/client'
 import { clearDraft, getDraft, getDraftRevision, saveDraft } from '@/lib/composer-drafts'
 import { getDraftAttachments, saveDraftAttachments } from '@/lib/composer-attachment-drafts'
-import { appendTranscript, recoverFailedVoiceSend, useDictation } from './useDictation'
+import { appendTranscript, recoverFailedVoiceSend, transferVoiceDraftAfterSend, useDictation } from './useDictation'
 import { setComposerDraftScope } from '@/lib/composerDraftScope'
 
 describe('appendTranscript', () => {
@@ -47,6 +47,69 @@ describe('failed voice draft recovery', () => {
         unmount()
         expect(getDraft(sessionId)).toBe('original message voice transcript')
         clearDraft(sessionId)
+    })
+})
+
+describe('voice sends that finish after the account on screen changed', () => {
+    const alice = 'http://hub.test\u0000alice'
+    const bob = 'http://hub.test\u0000bob'
+
+    // The same session id opened by another account: its composer is live
+    // while a send that the first account started is still settling.
+    function mountComposer(sessionId: string, scope: string) {
+        return renderHook(() => {
+            const [text, setText] = useState('')
+            const hydration = useComposerDraft(sessionId, text, [], false, setText, async () => {}, scope)
+            return { text, setText, hydration }
+        })
+    }
+
+    afterEach(() => {
+        for (const scope of [alice, bob]) {
+            for (const sessionId of ['shared-session', 'shared-source', 'shared-target']) clearDraft(sessionId, scope)
+        }
+        setComposerDraftScope('')
+    })
+
+    it('recovers a failed send into the starting account without touching the other account\'s live composer', async () => {
+        const composer = mountComposer('shared-session', bob)
+        await waitFor(() => expect(composer.result.current.hydration.complete).toBe(true))
+        act(() => composer.result.current.setText('bob is typing'))
+
+        act(() => recoverFailedVoiceSend({
+            mounted: false,
+            getCurrentText: () => '',
+            onTextChange: vi.fn(),
+            recoverySessionId: 'shared-session',
+            initialText: '',
+            failedText: 'alice voice message',
+            draftAtStart: '',
+            draftRevisionAtStart: 0,
+            scope: alice,
+        }))
+
+        expect(composer.result.current.text).toBe('bob is typing')
+        expect(getDraft('shared-session', alice)).toBe('alice voice message')
+        composer.unmount()
+        expect(getDraft('shared-session', bob)).toBe('bob is typing')
+    })
+
+    it('moves a follow-up draft after a resumed send without reading or writing the other account\'s live composers', async () => {
+        saveDraft('shared-source', 'alice follow-up', alice)
+        const source = mountComposer('shared-source', bob)
+        const target = mountComposer('shared-target', bob)
+        await waitFor(() => expect(target.result.current.hydration.complete).toBe(true))
+        act(() => source.result.current.setText('bob source text'))
+        act(() => target.result.current.setText('bob target text'))
+
+        await act(() => transferVoiceDraftAfterSend('shared-source', 'shared-target', '', 0, undefined, alice))
+
+        expect(target.result.current.text).toBe('bob target text')
+        expect(getDraft('shared-target', alice)).toBe('alice follow-up')
+        source.unmount()
+        target.unmount()
+        expect(getDraft('shared-source', bob)).toBe('bob source text')
+        expect(getDraft('shared-target', bob)).toBe('bob target text')
     })
 })
 

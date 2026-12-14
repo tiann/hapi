@@ -3,6 +3,7 @@ import { useAui, useAuiState } from '@assistant-ui/react'
 import { consumeSharePendingTransfer } from '@/lib/sharePendingState'
 import { deleteShareTransfer, getShareTransfer } from '@/lib/shareTransfer'
 import { getDraft } from '@/lib/composer-drafts'
+import { getComposerDraftScope } from '@/lib/composerDraftScope'
 
 /**
  * Consumes a pending Web Share Target transfer once the assistant runtime
@@ -46,6 +47,9 @@ export function ShareSeedConsumer(props: { sessionId: string; sessionActive: boo
         const transferId = consumeSharePendingTransfer(props.sessionId)
         if (!transferId) return
         consumedRef.current = true
+        // The stored draft belongs to the account that received the share,
+        // not to whichever account is current once the transfer has loaded.
+        const scope = getComposerDraftScope()
 
         void (async () => {
             try {
@@ -58,7 +62,7 @@ export function ShareSeedConsumer(props: { sessionId: string; sessionActive: boo
                 if (seedText.length > 0) {
                     const existingText = composerTextRef.current.trim().length > 0
                         ? composerTextRef.current
-                        : getDraft(props.sessionId)
+                        : getDraft(props.sessionId, scope)
                     const nextText = [existingText.trim(), seedText]
                         .filter((part) => part.length > 0)
                         .join('\n\n')

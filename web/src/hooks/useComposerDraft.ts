@@ -7,13 +7,19 @@ import {
     type AttachmentDraftInput,
 } from '@/lib/composer-attachment-drafts'
 import { persistInactiveComposerAttachments, composerDraftWasHandedOff } from '@/lib/composer-draft-transfer'
-import { composerDraftIdentityScope, setComposerDraftScope } from '@/lib/composerDraftScope'
+import { composerDraftIdentityScope, scopedDraftKey, setComposerDraftScope } from '@/lib/composerDraftScope'
 import { useOptionalAppContext } from '@/lib/app-context'
 
 const liveComposers = new Map<string, { getText: () => string; setText: (text: string) => void }>()
 
-export function getLiveComposerDraft(sessionId: string) {
-    return liveComposers.get(sessionId)
+/**
+ * A mounted composer is registered under the draft scope it was mounted for,
+ * like its persisted draft. The scope is required: work that outlives the
+ * view that started it passes the scope it captured, so it can only reach a
+ * composer of the same hub and account.
+ */
+export function getLiveComposerDraft(sessionId: string, scope: string) {
+    return liveComposers.get(scopedDraftKey(sessionId, scope))
 }
 
 export type ComposerDraftHydration = {
@@ -64,17 +70,18 @@ export function useComposerDraft(
     useEffect(() => {
         if (!sessionId) return
         const composer = {
-            getText: () => draftReadyRef.current ? composerTextRef.current : (composerTextRef.current || getDraft(sessionId)),
+            getText: () => draftReadyRef.current ? composerTextRef.current : (composerTextRef.current || getDraft(sessionId, scope)),
             setText: (text: string) => {
                 composerTextRef.current = text
                 setTextRef.current(text)
             },
         }
-        liveComposers.set(sessionId, composer)
+        const key = scopedDraftKey(sessionId, scope)
+        liveComposers.set(key, composer)
         return () => {
-            if (liveComposers.get(sessionId) === composer) liveComposers.delete(sessionId)
+            if (liveComposers.get(key) === composer) liveComposers.delete(key)
         }
-    }, [sessionId])
+    }, [sessionId, scope])
     const attachmentsRef = useRef(attachments)
     attachmentsRef.current = attachments
 
@@ -112,7 +119,7 @@ export function useComposerDraft(
 
         let disposed = false
         const frame = requestAnimationFrame(() => {
-            const draft = getDraft(sessionId)
+            const draft = getDraft(sessionId, scope)
             const restoreText = Boolean(draft && !composerTextRef.current)
             if (restoreText) {
                 // Mark before the external composer store gets its render so a

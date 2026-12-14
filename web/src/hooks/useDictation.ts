@@ -36,14 +36,14 @@ export function transferVoiceDraftAfterSend(
     scope: string = getComposerDraftScope(),
 ): Promise<void> {
     return transferComposerDraftThenNavigate(sourceSessionId, targetSessionId, () => {
-        getLiveComposerDraft(targetSessionId)?.setText(getDraft(targetSessionId, scope))
+        getLiveComposerDraft(targetSessionId, scope)?.setText(getDraft(targetSessionId, scope))
         onResolved?.(targetSessionId)
     }, [], { scope, preserveTargetAttachments: true, textOverride: (sampledSource) => {
-        const sourceDraft = getLiveComposerDraft(sourceSessionId)?.getText() ?? sampledSource
+        const sourceDraft = getLiveComposerDraft(sourceSessionId, scope)?.getText() ?? sampledSource
         const followUp = sourceDraft === draftAtStart && draftRevisionUnchanged(sourceSessionId, draftRevisionAtStart, scope) ? '' : sourceDraft
         return targetSessionId === sourceSessionId
             ? followUp
-            : appendTranscript(getLiveComposerDraft(targetSessionId)?.getText() ?? getDraft(targetSessionId, scope), followUp)
+            : appendTranscript(getLiveComposerDraft(targetSessionId, scope)?.getText() ?? getDraft(targetSessionId, scope), followUp)
     } })
 }
 
@@ -92,7 +92,7 @@ export function recoverFailedVoiceSend(args: {
     scope?: string
 }): void {
     const scope = args.scope ?? getComposerDraftScope()
-    const target = getLiveComposerDraft(args.recoverySessionId)
+    const target = getLiveComposerDraft(args.recoverySessionId, scope)
     const liveReplacement = target?.getText() ?? (args.mounted ? args.getCurrentText() : undefined)
     const replaceLiveText = target?.setText ?? (args.mounted ? args.onTextChange : undefined)
     const sourceSessionId = args.sourceSessionId !== args.recoverySessionId
@@ -105,7 +105,7 @@ export function recoverFailedVoiceSend(args: {
         : persistedDraft !== args.draftAtStart || edited ? persistedDraft : ''
     if (sourceSessionId) {
         replacement = target?.getText() ?? persistedDraft
-        const sourceDraft = getLiveComposerDraft(sourceSessionId)?.getText()
+        const sourceDraft = getLiveComposerDraft(sourceSessionId, scope)?.getText()
             ?? (args.mounted ? args.getCurrentText() : getDraft(sourceSessionId, scope))
         if (sourceDraft && ((sourceDraft !== args.sourceDraftAtStart && sourceDraft !== args.initialText)
             || !draftRevisionUnchanged(sourceSessionId, args.draftRevisionAtStart, scope))) {
