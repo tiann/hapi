@@ -346,13 +346,15 @@ async function resumeSession(
     apiUrl: string,
     jwt: string,
     sessionId: string,
-    http: AxiosInstance
+    http: AxiosInstance,
+    signal?: AbortSignal
 ): Promise<void> {
     // Transport errors (e.g. the 30s timeout) carry no phase; name it and say nothing was sent.
     const response = await http.post(
         `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/resume`,
         {},
         {
+            signal,
             headers: authHeaders(jwt),
             timeout: 30_000,
             validateStatus: () => true
@@ -456,6 +458,7 @@ async function sendMessage(
         `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/messages`,
         deliveryMode === 'default' ? { text: message, localId, deliveryMode } : { text: message, localId },
         {
+            signal,
             headers: authHeaders(jwt),
             timeout: 30_000,
             validateStatus: () => true
@@ -475,7 +478,7 @@ async function sendMessage(
             const steer = await http.post(
                 `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(localId)}/steer`,
                 {},
-                { headers: authHeaders(jwt), timeout: 30_000, validateStatus: () => true }
+                { signal, headers: authHeaders(jwt), timeout: 30_000, validateStatus: () => true }
             )
             if (steer.status >= 200 && steer.status < 300) {
                 if (steer.data?.status === 'steered') return { delivery: 'steered' }
@@ -772,7 +775,7 @@ export async function pingPeer(options: PingPeerOptions): Promise<PingPeerResult
         }
         onProgress?.(progressMessage)
         options.signal?.throwIfAborted()
-        await resumeSession(apiUrl, jwt, matched.id, http)
+        await resumeSession(apiUrl, jwt, matched.id, http, options.signal)
         resumed = true
         await waitUntilActive(apiUrl, jwt, matched.id, waitActiveSecs, http, sleep, now, onProgress)
         onProgress?.('session active')

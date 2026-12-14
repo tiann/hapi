@@ -1,3 +1,6 @@
+import { Agent, createServer, type ServerResponse } from 'node:http'
+import { once } from 'node:events'
+import axios from 'axios'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isReceiptRejection, registerSessionReceipt, SessionReceiptError } from './sessionReceipt'
 
@@ -37,6 +40,46 @@ describe('registerSessionReceipt', () => {
         const result = registerSessionReceipt('child-1', { ...options, http: http as never, signal: controller.signal })
         await expect(result).rejects.toBe(controller.signal.reason)
         expect(http.post.mock.calls.map(([url]) => url)).toEqual(['http://hub.test/api/auth'])
+    })
+
+    it('cancels a receipt waiting for a connection before it reaches the hub', async () => {
+        const controller = new AbortController()
+        const agent = new Agent({ maxSockets: 1, keepAlive: true })
+        const paths: string[] = []
+        let held!: ServerResponse
+        const server = createServer((request, response) => {
+            paths.push(request.url!)
+            if (request.url === '/hold') held = response
+            else response.end('{}')
+        })
+        server.listen(0, '127.0.0.1')
+        await once(server, 'listening')
+        try {
+            const address = server.address()
+            if (!address || typeof address === 'string') throw new Error('Missing test server port')
+            const apiUrl = `http://127.0.0.1:${address.port}`
+            const http = axios.create({ httpAgent: agent, proxy: false })
+            http.interceptors.request.use((config) => {
+                if (config.url?.endsWith('/api/auth')) {
+                    config.adapter = async () => ({ config, status: 200, statusText: 'OK', headers: {}, data: { token: 'jwt' } })
+                }
+                return config
+            })
+            const blocker = http.get(`${apiUrl}/hold`)
+            await vi.waitFor(() => expect(held).toBeDefined())
+            const outcome = registerSessionReceipt('child-1', { ...options, apiUrl, http, signal: controller.signal })
+                .catch((error: unknown) => error)
+            await vi.waitFor(() => expect(Object.keys(agent.requests)).toHaveLength(1))
+            controller.abort()
+            held.end()
+            await blocker
+            await outcome
+            await http.get(`${apiUrl}/done`)
+            expect(paths).toEqual(['/hold', '/done'])
+        } finally {
+            agent.destroy()
+            server.close()
+        }
     })
 
     it('posts a turn_end receipt for the delivered message into the session the reply goes to', async () => {

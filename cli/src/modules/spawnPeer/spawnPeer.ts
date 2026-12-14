@@ -639,6 +639,7 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
         `${apiUrl}/api/machines/${encodeURIComponent(machineId)}/spawn`,
         spawnBody,
         {
+            signal: options.signal,
             headers: authHeaders(jwt),
             timeout: 60_000,
             validateStatus: () => true
@@ -667,6 +668,7 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
                 `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}`,
                 { name: requestedName },
                 {
+                    signal: options.signal,
                     headers: authHeaders(jwt),
                     timeout: 10_000,
                     validateStatus: () => true

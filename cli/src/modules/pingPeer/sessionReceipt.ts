@@ -108,7 +108,12 @@ export async function registerSessionReceipt(childSessionId: string, options: Re
         const response = await http.post(
             `${apiUrl}/api/sessions/${encodeURIComponent(child)}/receipts`,
             body.data,
-            { headers: buildHubRequestHeaders({ Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' }), timeout: 15_000, validateStatus: () => true }
+            {
+                signal: options.signal,
+                headers: buildHubRequestHeaders({ Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' }),
+                timeout: 15_000,
+                validateStatus: () => true
+            }
         )
         status = response.status
         data = response.data

@@ -4086,6 +4086,43 @@ describe('AgyAcpRemoteLauncher bridge authorization gate', () => {
         await run;
     });
 
+    it.each([true, false])('keeps a grant only on successful resume of the same conversation (resume=%s)', async (resume) => {
+        const { session, queue, client } = makeSession();
+        const first = new FakeAgyBackend();
+        const second = new FakeAgyBackend();
+        if (!resume) {
+            vi.mocked(probeAgySignIn).mockResolvedValueOnce('inconclusive');
+            second.resumeError = new Error('conversation not found');
+        }
+        let crash!: () => void;
+        let finish!: () => void;
+        first.promptScripts.push(async () => {
+            await new Promise<void>((resolve) => { crash = resolve; });
+            first.alive = false;
+            throw new Error('acp crashed');
+        });
+        second.promptScripts.push(async () => {
+            await new Promise<void>((resolve) => { finish = resolve; });
+        });
+        const { run } = launch(session, [first, second]);
+        const inspect = () => latestBridgeAuthorizer()('inspect_peer', { sessionIdPrefix: 'peer' }, {});
+        queue.push('first', REVIEW, 'first');
+        await vi.waitFor(() => expect(crash).toBeDefined());
+        const pending = inspect();
+        await answerPermission(client, await waitForPendingBridgeRequest(client, 'inspect_peer'), 'approved_for_session');
+        await expect(pending).resolves.toEqual({ approved: true });
+        crash();
+        await vi.waitFor(() => expect(first.alive).toBe(false));
+        queue.push('again', REVIEW, 'again');
+        await vi.waitFor(() => expect(finish).toBeDefined());
+        const next = inspect();
+        if (!resume) await answerPermission(client, await waitForPendingBridgeRequest(client, 'inspect_peer'), 'denied');
+        await expect(next).resolves.toMatchObject({ approved: resume });
+        finish();
+        queue.close();
+        await run;
+    });
+
     it('requires approval during an automated prompt and an automated steer in always-proceed', async () => {
         const { session, queue, client } = makeSession();
         session.setPermissionMode('always-proceed');

@@ -1340,6 +1340,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (this.shouldExit || signal.aborted) {
                 throw new Error('ACP start aborted');
             }
+            if (!acpSessionId || acpSessionId !== this.acpSessionId) {
+                this.sessionApprovedBridgeTools.clear();
+            }
             if (!acpSessionId) {
                 acpSessionId = await backend.newSession({
                     cwd: session.path,
@@ -2764,7 +2767,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
      */
     private stopMcpBridge(): void {
         this.bridgeEpoch++;
-        this.sessionApprovedBridgeTools.clear();
         const server = this.happyServer;
         if (!server) {
             this.wakeOnBridgeIdle?.();
@@ -2800,6 +2802,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     protected async cleanup(): Promise<void> {
+        this.sessionApprovedBridgeTools.clear();
         this.clearAbortHandlers(this.session.client.rpcHandlerManager);
         this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.SteerQueuedMessage, async () => ({
             steered: false,
