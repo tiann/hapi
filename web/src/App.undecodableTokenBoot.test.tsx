@@ -20,7 +20,7 @@ vi.mock('@/hooks/useAuth', () => ({
         connectionError: null,
         retry: vi.fn(),
         retryConnection: vi.fn(),
-        cancelRecovery: vi.fn(),
+        retireSession: vi.fn(),
         bind: vi.fn(),
         handleSseClosed: vi.fn(),
     })

@@ -388,6 +388,25 @@ describe('useAuth — Cloudflare revocation, transient errors, and retry', () =>
         }
     })
 
+    it('never revives a rejected client when the same Access account explicitly signs back in', async () => {
+        const token = fakeJwt({ uid: 1, ns: 'work', authMethod: 'cloudflareAccess' })
+        h.setAuthenticateImpl(async (count) => {
+            if (count === 2) throw new h.MockApiError('Access denied', 403, 'Access denied')
+            return { token, user: { id: 'u1' } }
+        })
+        const source = { type: 'cloudflareAccess' as const }
+        const { result } = renderHook(() => useAuth(source, 'http://hub.test'))
+        await waitFor(() => expect(result.current.api).not.toBeNull())
+        const old = result.current.api as unknown as ApiWithOptions
+        await act(async () => { await old.options?.onUnauthorized?.() })
+        expect(result.current.token).toBeNull()
+        await act(async () => { await result.current.retry() })
+        expect(result.current.token).toBe(token)
+        expect(old.options?.getToken?.()).toBeNull()
+        expect(await old.options?.onUnauthorized?.()).toBeNull()
+        expect(h.getAuthCount()).toBe(3)
+    })
+
     it('supports retry() after an initial Cloudflare failure and recovers when exchange succeeds', async () => {
         const { MockApiClient: MockClient, MockApiError: MockError } = h
         const exp = Math.floor(Date.now() / 1000) + 3600
@@ -1107,7 +1126,7 @@ it('aborts an abandoned recovery and ignores its late credential response', asyn
     const source = { type: 'accessToken' as const, token: 'fixture' }
     const { result, rerender, unmount } = renderHook(({ enabled }) => useAuth(enabled ? source : null, 'https://hub.test'), { initialProps: { enabled: true } })
     await flushMicrotasks()
-    act(() => { result.current.cancelRecovery(); rerender({ enabled: false }) })
+    act(() => { result.current.retireSession({ reason: 'logout' }); rerender({ enabled: false }) })
     expect(signal?.aborted).toBe(true)
     await act(async () => { finish({ token: 'late', user: { id: 'u1' } }); await vi.advanceTimersByTimeAsync(30_000) })
     expect(result.current.token).toBeNull()
@@ -1117,6 +1136,23 @@ it('aborts an abandoned recovery and ignores its late credential response', asyn
 })
 
 describe('useAuth — Telegram first-time binding', () => {
+    it('retires a bound Telegram client when the hub removes the binding', async () => {
+        h.setAuthenticateImpl(async (count) => {
+            if (count === 1) return { token: fakeJwt({ uid: 1, ns: 'work' }), user: { id: 'u1' } }
+            throw new h.MockApiError('not_bound', 401, 'not_bound')
+        })
+        const source = { type: 'telegram' as const, initData: 'init-data' }
+        const onRetire = vi.fn()
+        const { result } = renderHook(() => useAuth(source, 'http://hub.test', { onRetire }))
+        await waitFor(() => expect(result.current.api).not.toBeNull())
+        const api = result.current.api as unknown as ApiWithOptions
+        await act(async () => { await api.options?.onUnauthorized?.() })
+        expect(result.current.needsBinding).toBe(true)
+        expect(onRetire).toHaveBeenCalledOnce()
+        await act(async () => { await api.options?.onUnauthorized?.() })
+        expect(h.getAuthCount()).toBe(2)
+    })
+
     it('opens the binding form when the hub returns 401 not_bound', async () => {
         h.setAuthenticateImpl(async () => {
             throw new h.MockApiError('not_bound', 401, 'not_bound')

@@ -5,7 +5,7 @@ import { getTelegramWebApp, isTelegramApp } from '@/hooks/useTelegram'
 import { initializeChatSurfaceColors } from '@/hooks/useChatSurfaceColors'
 import { initializeTheme } from '@/hooks/useTheme'
 import { initializeThemeColors } from '@/hooks/useThemeColors'
-import { AUTH_FAILED_MESSAGE, useAuth } from '@/hooks/useAuth'
+import { AUTH_FAILED_MESSAGE, useAuth, type SessionRetirement } from '@/hooks/useAuth'
 import { useOnlineStatus } from '@/hooks/useOnlineStatus'
 import { authConnectionMessage } from '@/lib/authConnection'
 import { useAuthSource } from '@/hooks/useAuthSource'
@@ -23,7 +23,7 @@ import { refreshAllAgyCatalogs } from '@/lib/agyCatalogAnnouncement'
 import { AppContextProvider } from '@/lib/app-context'
 import { clearMessageWindow, recoverWindowAfterGapResume, rewindMessageWindow, syncTailMessages } from '@/lib/message-window-store'
 import { clearAuthenticatedApiCaches } from '@/lib/swCachePolicy'
-import { decodeJwtIdentityKey } from '@/lib/authIdentity'
+import { decodeJwtIdentityKey, isAccessIdentityKey } from '@/lib/authIdentity'
 import {
     clearTransientIdentityStores,
     identityChangeNeedsReload,
@@ -75,6 +75,33 @@ const PUSH_ENROLL_MAX_ATTEMPTS = 5
 const PUSH_ENROLL_RETRY_BASE_MS = 2_000
 const PUSH_ENROLL_RETRY_MAX_MS = 30_000
 
+// Only the owner can advance the shared revision. An Access denial also
+// identifies the outgoing Access account in a newly opened tab, while a
+// manual logout removes the browser's stored non-Access credentials.
+function publishRetirement(baseUrl: string, event: SessionRetirement, validated: string | null): boolean {
+    if (event.reason === 'sibling' || event.reason === 'disputed') return false
+    const shared = readLastIdentityKey(baseUrl)
+    if ('snapshot' in event) {
+        const { snapshot } = event
+        if (snapshot.baseUrl !== baseUrl || snapshot.identity !== shared
+            || snapshot.revision !== readLastIdentityRevision(baseUrl)) return false
+    }
+    // A second rejection must not erase a signal a sleeping tab still needs.
+    if (shared === null && readIdentitySwitchSignal(baseUrl)) return false
+
+    const denied = event.reason === 'rejected' && event.denied
+    let outgoing = validated
+    if (typeof shared === 'string') {
+        if (denied && isAccessIdentityKey(shared)) outgoing = shared
+        if (event.reason === 'logout' && !validated && !isAccessIdentityKey(shared)) outgoing = shared
+        if (shared !== outgoing) return false
+    }
+    if (!outgoing && !denied) return false
+    writeLastIdentityKey(baseUrl, null)
+    if (outgoing) writeIdentitySwitchSignal(baseUrl, outgoing, event.reason === 'switch' ? event.incoming : null)
+    return true
+}
+
 function withPwaBanner(content: ReactNode) {
     return (
         <>
@@ -112,7 +139,6 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     const pushEnrollDelayRef = useRef(PUSH_ENROLL_RETRY_BASE_MS)
     const pushEnrollGenerationRef = useRef(0)
     const hadTokenRef = useRef(false)
-    const everHadTokenRef = useRef(false)
     const bootReconciledRef = useRef(false)
     const identityChangeDetectedRef = useRef(false)
     const lastValidatedIdentityRef = useRef<string | null>(null)
@@ -167,48 +193,33 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         if (!shouldPost()) return
         postPushAudience(audience, { revision, shouldPost })
     }, [baseUrl])
-    const handleIdentityChange = useCallback((nextIdentity?: string | null): boolean => {
-        if (identityChangeDetectedRef.current) return true
-        if (!bootReconciledRef.current && lastValidatedIdentityRef.current === null) return false
-        const outgoingIdentity = lastValidatedIdentityRef.current
-        const tabNeedsReload = identityChangeNeedsReload(baseUrl, nextIdentity ?? null)
-            || (outgoingIdentity !== null && typeof nextIdentity === 'string' && outgoingIdentity !== nextIdentity)
-        if (!tabNeedsReload) return false
-        // Retire in-flight enrollment work and advance the shared marker to a
-        // cleared revision before leaving this document (preserving any newer
-        // validated identity), so a sibling tab cannot repost the old audience.
+    const handleRetirement = useCallback((event: SessionRetirement) => {
         resetPushEnrollment()
-        if (outgoingIdentity !== null) {
-            const shared = readLastIdentityKey(baseUrl)
-            if (
-                shared === outgoingIdentity
-                || shared === undefined
-                || (shared === null && !readIdentitySwitchSignal(baseUrl))
-            ) {
-                writeLastIdentityKey(baseUrl, null)
-                if (typeof nextIdentity === 'string' && nextIdentity !== outgoingIdentity) {
-                    writeIdentitySwitchSignal(baseUrl, outgoingIdentity, nextIdentity)
-                }
-                clearAudienceForBoot()
-            }
+        setBootReady(false)
+        const reload = event.reason === 'switch' || event.reason === 'sibling'
+        if (reload) {
+            identityChangeDetectedRef.current = true
+            setIdentityChangeReloading(true)
+        } else {
+            writeTabIdentityKey(baseUrl, null)
         }
-        identityChangeDetectedRef.current = true
-        setIdentityChangeReloading(true)
-        reloadForIdentityChange()
-        return true
+
+        if (publishRetirement(baseUrl, event, lastValidatedIdentityRef.current)) clearAudienceForBoot()
+        if (reload) reloadForIdentityChange()
     }, [baseUrl, clearAudienceForBoot, resetPushEnrollment])
     const { authSource, isLoading: isAuthSourceLoading, signedOut, discoveryFailed, setAccessToken, setPasskeySession, clearAuth } = useAuthSource(baseUrl)
     // The hub rejects passkey registration for Cloudflare Access sessions (HTTP 403).
     const passkeyRegistrationAllowed = authSource?.type !== 'cloudflareAccess'
-    const { token, api, isLoading: isAuthLoading, error: authError, errorStatus: authErrorStatus, accessDeniedSnapshot, exchangeSnapshot, needsBinding, retry: retryAuth, connectionError, retryConnection, cancelRecovery, retireSession, bind, handleSseClosed } = useAuth(authSource, baseUrl, {
-        onIdentityChange: handleIdentityChange
+    const { token, api, isLoading: isAuthLoading, error: authError, errorStatus: authErrorStatus, exchangeSnapshot, needsBinding, retry: retryAuth, connectionError, retryConnection, retireSession, bind, handleSseClosed } = useAuth(authSource, baseUrl, {
+        onIdentityChange: (nextIdentity) => bootReconciledRef.current && (
+            identityChangeNeedsReload(baseUrl, nextIdentity)
+            || (lastValidatedIdentityRef.current !== null && lastValidatedIdentityRef.current !== nextIdentity)
+        ),
+        onRetire: handleRetirement,
     })
     useEffect(() => {
         if (token && bootReady) {
             hadTokenRef.current = true
-            // A later settled error is proof of sign-out only if this tab once
-            // held a validated token; an initial or un-reconciled exchange proves nothing.
-            everHadTokenRef.current = true
             return
         }
         if (!token && hadTokenRef.current) {
@@ -226,30 +237,12 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     // boot identity here. A detected switch skips this because that document
     // is being replaced by reload().
     useEffect(() => {
-        if (identityChangeDetectedRef.current) {
-            if (!bootReady || isAuthSourceLoading || isAuthLoading || discoveryFailed) return
-            if (!token) {
-                const hasProvenIdentity = needsBinding || signedOut
-                    || (Boolean(authError) && everHadTokenRef.current) || !authSource
-                if (!hasProvenIdentity) return
-                const lastValidated = lastValidatedIdentityRef.current
-                if (lastValidated !== null && readLastIdentityKey(baseUrl) === lastValidated) {
-                    writeLastIdentityKey(baseUrl, null)
-                }
-                writeTabIdentityKey(baseUrl, null)
-                setBootReady(false)
-            }
-            return
-        }
+        if (identityChangeDetectedRef.current) return
         if (isAuthSourceLoading || isAuthLoading) return
         if (discoveryFailed) return
-        if (authSource?.type === 'cloudflareAccess' && !token && !authError) return
-        // Without a proven identity (token, binding screen, explicit sign-out,
-        // or a rejection after this tab held a token) the boot cannot say the
-        // marker is stale, so clearing waits for a settled state that can.
-        const hasProvenIdentity = Boolean(token) || needsBinding || signedOut
-            || (Boolean(authError) && everHadTokenRef.current) || !authSource
-        if (!hasProvenIdentity) return
+        // Explicit logout and terminal rejections already retired synchronously.
+        // An exchange error alone never proves sign-out.
+        if (!token && (signedOut || (authSource && !needsBinding))) return
         const currentIdentity = token ? decodeJwtIdentityKey(token) : null
         // Recheck the Access exchange snapshot right before committing the
         // boot identity: if another tab took ownership between useAuth's check
@@ -271,7 +264,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
                 // session: retire it so the stale account never mounts and the
                 // user gets the retryable sign-in prompt without touching the
                 // newer shared marker or push audience.
-                retireSession()
+                retireSession({ reason: 'disputed' })
                 return
             }
         }
@@ -295,17 +288,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
             }
             return
         }
-        if (!token) {
-            if (bootReady) {
-                const lastValidated = lastValidatedIdentityRef.current
-                if (lastValidated !== null && readLastIdentityKey(baseUrl) === lastValidated) {
-                    writeLastIdentityKey(baseUrl, null)
-                }
-                writeTabIdentityKey(baseUrl, null)
-                setBootReady(false)
-            }
-            return
-        }
+        if (!token) return
         if (bootReady) {
             // A token whose identity was unknown on a previous boot pass opened
             // the gate without recording a validated identity; the first
@@ -335,7 +318,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         reconcileIdentityOnBoot(baseUrl, currentIdentity, queryClient, clearAudienceForBoot)
         lastValidatedIdentityRef.current = currentIdentity
         setBootReady(true)
-    }, [baseUrl, token, isAuthSourceLoading, isAuthLoading, discoveryFailed, needsBinding, signedOut, authSource, authError, exchangeSnapshot, retryAuth, retireSession, revalidationTick, queryClient, clearAudienceForBoot, bootReady])
+    }, [baseUrl, token, isAuthSourceLoading, isAuthLoading, discoveryFailed, needsBinding, signedOut, authSource, exchangeSnapshot, retryAuth, retireSession, revalidationTick, queryClient, clearAudienceForBoot, bootReady])
 
     // Draft helpers without a mounted composer (file/terminal composers,
     // dictation, send cleanup) use the same partition as the chat composer.
@@ -351,11 +334,10 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     // discovering Access, or whose discovery failed, must not say "signed out"
     // and delete it: that would strip the first tab's tagged notifications to
     // generic ones with no repost. Only proven sign-out states may clear.
-    const accessDiscoveryPending = authSource?.type === 'cloudflareAccess' && !token && !authError
-    const audienceProvenSignedOut = needsBinding || signedOut || (Boolean(authError) && everHadTokenRef.current)
+    const audienceProvenSignedOut = needsBinding || signedOut
     const pushAudienceSettled = !identityChangeReloading && !isAuthSourceLoading && !isAuthLoading
-        && !accessDiscoveryPending && !discoveryFailed
-        && (Boolean(token) || audienceProvenSignedOut || !authSource)
+        && !discoveryFailed
+        && (token ? bootReady : audienceProvenSignedOut || !authSource)
     // Keep the service worker's stored audience in step with the app's active
     // identity: set on sign-in, replaced on an identity switch, cleared on
     // proven sign-out. Re-posting the same audience is cheap and repairs the
@@ -377,22 +359,6 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         lastPostedPushAudienceRef.current = dedupeKey
         postCheckedPushAudience(audience, currentIdentity)
     }, [token, pushAudienceSettled, baseUrl, postCheckedPushAudience])
-    // A Hub-issued 403 Access denied proves a verified, unlisted Access account
-    // is now in this browser. Clear the previous audience if no newer account
-    // has replaced the shared marker since this exchange started.
-    useEffect(() => {
-        if (identityChangeReloading || token || isAuthSourceLoading || isAuthLoading || discoveryFailed) return
-        if (!accessDeniedSnapshot || accessDeniedSnapshot.baseUrl !== baseUrl) return
-        if (
-            readLastIdentityKey(baseUrl) !== accessDeniedSnapshot.identity
-            || readLastIdentityRevision(baseUrl) !== accessDeniedSnapshot.revision
-        ) {
-            return
-        }
-        writeLastIdentityKey(baseUrl, null)
-        writeTabIdentityKey(baseUrl, null)
-        clearAudienceForBoot()
-    }, [accessDeniedSnapshot, baseUrl, clearAudienceForBoot, discoveryFailed, identityChangeReloading, isAuthLoading, isAuthSourceLoading, token])
     // A record deleted while this tab is idle is repaired as soon as the tab
     // is seen again, without waiting for the next token refresh.
     useEffect(() => {
@@ -413,8 +379,8 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
             document.removeEventListener('visibilitychange', onVisibilityChange)
         }
     }, [token, pushAudienceSettled, baseUrl, postCheckedPushAudience])
-    // Hide the outgoing account's view and reload when a sibling window
-    // validates a different identity for the same hub. Listen for storage
+    // Retire on a different committed identity or a matching revocation
+    // while the shared marker is cleared. Listen for storage
     // updates on the shared marker key, with focus/visibility as a fallback.
     useEffect(() => {
         if (identityChangeReloading || !bootReady || !token) return
@@ -425,25 +391,14 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
         const checkSiblingSwitch = () => {
             if (identityChangeDetectedRef.current) return
             const sharedIdentity = readLastIdentityKey(baseUrl)
-            let nextIdentity: string | null = null
-            if (typeof sharedIdentity === 'string' && sharedIdentity !== currentIdentity) {
-                nextIdentity = sharedIdentity
-            } else if (sharedIdentity === null) {
+            if (sharedIdentity === null) {
                 const signal = readIdentitySwitchSignal(baseUrl)
-                const currentRev = readLastIdentityRevision(baseUrl)
-                if (
-                    signal
-                    && signal.outgoing === currentIdentity
-                    && signal.incoming !== currentIdentity
-                    && (currentRev === undefined || signal.revision === currentRev)
-                ) {
-                    nextIdentity = signal.incoming
-                }
+                if (!signal || signal.outgoing !== currentIdentity || signal.incoming === currentIdentity
+                    || signal.revision !== readLastIdentityRevision(baseUrl)) return
+            } else if (sharedIdentity === undefined || sharedIdentity === currentIdentity) {
+                return
             }
-            if (!nextIdentity) return
-            if (handleIdentityChange(nextIdentity)) {
-                retireSession(null, { permanent: true })
-            }
+            retireSession({ reason: 'sibling' })
         }
         checkSiblingSwitch()
         if (identityChangeDetectedRef.current) return
@@ -463,7 +418,7 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
             window.removeEventListener('focus', checkSiblingSwitch)
             document.removeEventListener('visibilitychange', onVisibilityChange)
         }
-    }, [baseUrl, bootReady, handleIdentityChange, identityChangeReloading, retireSession, token])
+    }, [baseUrl, bootReady, identityChangeReloading, retireSession, token])
     const isOnline = useOnlineStatus()
     const connectionMessage = connectionError ? authConnectionMessage(connectionError, isOnline) : null
     const [titleSuggestionAvailable, setTitleSuggestionAvailable] = useState(false)
@@ -621,9 +576,9 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
             return
         }
         baseUrlRef.current = baseUrl
-        // Token history proves sign-out only for the hub that issued the
-        // token: this hub's first failed exchange must not count as one.
-        everHadTokenRef.current = false
+        lastValidatedIdentityRef.current = null
+        bootReconciledRef.current = false
+        setBootReady(false)
         clearUserCaches()
         onToastIdentityChange()
     }, [baseUrl, clearUserCaches, onToastIdentityChange])
@@ -654,10 +609,10 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
     useEffect(() => { if (token && api) clearSignInUrl() }, [token, api, clearSignInUrl])
     const abandonRecovery = useCallback(() => {
         if (authSource?.type === 'telegram' || isTelegramApp()) return
-        cancelRecovery()
+        retireSession({ reason: 'logout' })
         clearAuth()
         clearSignInUrl(true)
-    }, [authSource, cancelRecovery, clearSignInUrl, clearAuth])
+    }, [authSource, retireSession, clearSignInUrl, clearAuth])
 
     useEffect(() => {
         if (!api || !token) {

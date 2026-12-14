@@ -74,16 +74,25 @@ function rememberAccessToken(baseUrl: string, accessToken: string): void {
     }
 }
 
-export type AccessDeniedSnapshot = {
+export type ExchangeSnapshot = {
     baseUrl: string
     identity: string | null | undefined
     revision: number | undefined
 }
 
+export type SessionRetirement =
+    | { reason: 'switch'; incoming: string | null }
+    | { reason: 'sibling' | 'logout' | 'disputed' }
+    | { reason: 'rejected'; error: Error | string; denied: boolean; snapshot: ExchangeSnapshot }
+    | { reason: 'unbound'; snapshot: ExchangeSnapshot }
+
 export function useAuth(
     authSource: AuthSource | null,
     baseUrl: string,
-    options?: { onIdentityChange?: (nextIdentity: string | null) => boolean | void }
+    options?: {
+        onIdentityChange?: (nextIdentity: string | null) => boolean | void
+        onRetire?: (event: SessionRetirement) => void
+    }
 ): {
     token: string | null
     user: AuthResponse['user'] | null
@@ -91,13 +100,11 @@ export function useAuth(
     isLoading: boolean
     error: string | null
     errorStatus: number | null
-    accessDeniedSnapshot: AccessDeniedSnapshot | null
-    exchangeSnapshot: AccessDeniedSnapshot | null
+    exchangeSnapshot: ExchangeSnapshot | null
     needsBinding: boolean
     connectionError: AuthConnectionFailure | null
     retryConnection: () => void
-    cancelRecovery: () => void
-    retireSession: (message?: string | null, options?: { permanent?: boolean }) => void
+    retireSession: (event: SessionRetirement) => void
     bind: (accessToken: string) => Promise<void>
     retry: () => Promise<string | null>
     handleSseClosed: () => void
@@ -107,7 +114,7 @@ export function useAuth(
         user: AuthResponse['user']
         authSource: AuthSource
         baseUrl: string
-        exchangeSnapshot: AccessDeniedSnapshot | null
+        exchangeSnapshot: ExchangeSnapshot | null
     } | null>(null)
     const [connectionFailure, setConnectionFailure] = useState<{ source: AuthSource; baseUrl: string; failure: AuthConnectionFailure } | null>(null)
     const connectionError = connectionFailure?.source === authSource && connectionFailure.baseUrl === baseUrl ? connectionFailure.failure : null
@@ -115,7 +122,6 @@ export function useAuth(
     const [authError, setError] = useState<string | Error | null>(null)
     const error = authError instanceof Error ? authError.message : authError
     const errorStatus = authError instanceof ApiError ? authError.status : null
-    const [accessDeniedSnapshot, setAccessDeniedSnapshot] = useState<AccessDeniedSnapshot | null>(null)
     const [needsBinding, setNeedsBinding] = useState<boolean>(false)
     const [transientRetryTick, setTransientRetryTick] = useState<number>(0)
     const refreshPromiseRef = useRef<Promise<string | null> | null>(null)
@@ -127,7 +133,9 @@ export function useAuth(
     const nextTransientRetryAtRef = useRef<number>(0)
     const lastErrorKindRef = useRef<AuthErrorKind | null>(null)
     const activeIdentityRef = useRef<{ key: string | null }>({ key: null })
-    const retiredPermanentlyRef = useRef(false)
+    const retirementRef = useRef<'reload' | 'reauth' | null>(null)
+    const onRetireRef = useRef(options?.onRetire)
+    onRetireRef.current = options?.onRetire
     const onIdentityChangeRef = useRef(options?.onIdentityChange)
     onIdentityChangeRef.current = options?.onIdentityChange
 
@@ -144,12 +152,40 @@ export function useAuth(
     authSourceRef.current = authSource
     tokenRef.current = token
 
+    const cancelRecovery = useCallback(() => {
+        authEpochRef.current += 1
+        authAbortRef.current?.abort()
+        authAbortRef.current = null
+        refreshPromiseRef.current = null
+    }, [])
+
+    // Retire the entire epoch, including captured API clients and in-flight
+    // exchanges. Only an explicit sign-in can start a new epoch after rejection.
+    const retireSession = useCallback((event: SessionRetirement) => {
+        if (retirementRef.current) return
+        retirementRef.current = event.reason === 'switch' || event.reason === 'sibling' ? 'reload' : 'reauth'
+        cancelRecovery()
+        transientFailureCountRef.current = 0
+        nextTransientRetryAtRef.current = 0
+        lastErrorKindRef.current = null
+        // Keep the previous key to detect a different account on manual retry,
+        // but never reuse its client handle or an uncommitted boot identity.
+        activeIdentityRef.current = { key: event.reason === 'disputed' ? null : activeIdentityRef.current.key }
+        tokenRef.current = null
+        setSession(null)
+        setIsLoading(false)
+        setConnectionFailure(null)
+        setNeedsBinding(event.reason === 'unbound')
+        setError(event.reason === 'rejected' ? event.error : event.reason === 'disputed' ? AUTH_FAILED_MESSAGE : null)
+        onRetireRef.current?.(event)
+    }, [cancelRecovery])
+
     const applyAuthenticatedSession = useCallback((
         auth: AuthResponse,
         source: AuthSource,
-        snapshot: AccessDeniedSnapshot | null = null,
+        snapshot: ExchangeSnapshot | null = null,
     ): boolean => {
-        if (retiredPermanentlyRef.current) {
+        if (retirementRef.current) {
             return false
         }
         const nextIdentity = decodeJwtIdentityKey(auth.token)
@@ -157,34 +193,20 @@ export function useAuth(
         // Replace the identity handle before exposing the new token. Any proven
         // identity change is a boundary; same-identity refresh is not.
         const identityChanged = crossesIdentity(previousIdentity, nextIdentity)
+        if (previousIdentity !== null && identityChanged && onIdentityChangeRef.current?.(nextIdentity) === true) {
+            retireSession({ reason: 'switch', incoming: nextIdentity })
+            return false
+        }
         if (identityChanged) {
             activeIdentityRef.current = { key: nextIdentity }
-        }
-        if (previousIdentity !== null && identityChanged && onIdentityChangeRef.current?.(nextIdentity) === true) {
-            retiredPermanentlyRef.current = true
-            authEpochRef.current += 1
-            authAbortRef.current?.abort()
-            authAbortRef.current = null
-            refreshPromiseRef.current = null
-            // Keep the outgoing identity key on a fresh object so the old
-            // ApiClient stays retired and any later retry still crosses it.
-            activeIdentityRef.current = { key: previousIdentity }
-            tokenRef.current = null
-            setSession(null)
-            setError(null)
-            setAccessDeniedSnapshot(null)
-            setConnectionFailure(null)
-            setNeedsBinding(false)
-            return false
         }
         tokenRef.current = auth.token
         setSession({ token: auth.token, user: auth.user, authSource: source, baseUrl, exchangeSnapshot: snapshot })
         setError(null)
-        setAccessDeniedSnapshot(null)
         setConnectionFailure(null)
         setNeedsBinding(false)
         return true
-    }, [baseUrl])
+    }, [baseUrl, retireSession])
 
     const refreshAuth = useCallback(async (options?: {
         minTtlMs?: number
@@ -192,7 +214,7 @@ export function useAuth(
         force?: boolean
         expectedEpoch?: number
     }): Promise<string | null> => {
-        if (retiredPermanentlyRef.current) {
+        if (retirementRef.current) {
             return null
         }
         const epoch = authEpochRef.current
@@ -227,13 +249,13 @@ export function useAuth(
             authAbortRef.current = controller
             let timedOut = false
             const timeout = setTimeout(() => { timedOut = true; controller.abort() }, AUTH_REQUEST_TIMEOUT_MS)
-            let startIdentity = currentSource.type === 'cloudflareAccess' ? readLastIdentityKey(baseUrl) : undefined
-            let startRevision = currentSource.type === 'cloudflareAccess' ? readLastIdentityRevision(baseUrl) : undefined
+            let startIdentity = readLastIdentityKey(baseUrl)
+            let startRevision = readLastIdentityRevision(baseUrl)
             try {
                 const client = new ApiClient('', { baseUrl })
                 let auth = await authenticateWith(client, currentSource, controller.signal)
                 if (controller.signal.aborted) throw controller.signal.reason
-                if (authEpochRef.current !== epoch || retiredPermanentlyRef.current) {
+                if (authEpochRef.current !== epoch || retirementRef.current) {
                     return null
                 }
                 if (currentSource.type === 'cloudflareAccess') {
@@ -253,7 +275,7 @@ export function useAuth(
                         startRevision = currentRev
                         auth = await authenticateWith(client, currentSource, controller.signal)
                         if (controller.signal.aborted) throw controller.signal.reason
-                        if (authEpochRef.current !== epoch || retiredPermanentlyRef.current) {
+                        if (authEpochRef.current !== epoch || retirementRef.current) {
                             return null
                         }
                     }
@@ -265,10 +287,7 @@ export function useAuth(
                         && (finalShared !== startIdentity || finalRev !== startRevision)
                         && finalShared !== finalIdentity
                     ) {
-                        if (!tokenRef.current) {
-                            setConnectionFailure(null)
-                            setError(AUTH_FAILED_MESSAGE)
-                        }
+                        if (!tokenRef.current) retireSession({ reason: 'disputed' })
                         return null
                     }
                 }
@@ -282,7 +301,7 @@ export function useAuth(
                 setTransientRetryTick(0)
                 return applied ? auth.token : null
             } catch (error) {
-                if (authEpochRef.current !== epoch || retiredPermanentlyRef.current) {
+                if (authEpochRef.current !== epoch || retirementRef.current) {
                     return null
                 }
                 if (controller.signal.aborted && !timedOut) return tokenRef.current
@@ -293,43 +312,40 @@ export function useAuth(
                 const kind = controller.signal.aborted ? 'transient' : terminal ? 'rejected' : classifyAuthError(error)
                 lastErrorKindRef.current = kind
 
+                const snapshot = { baseUrl, identity: startIdentity, revision: startRevision }
                 if (currentSource.type === 'telegram' && kind === 'not_bound') {
-                    transientFailureCountRef.current = 0
-                    nextTransientRetryAtRef.current = 0
-                    tokenRef.current = null
-                    setSession(null)
-                    setError(null)
-                    setConnectionFailure(null)
-                    setNeedsBinding(true)
+                    if (hadToken) {
+                        retireSession({ reason: 'unbound', snapshot })
+                    } else {
+                        transientFailureCountRef.current = 0
+                        nextTransientRetryAtRef.current = 0
+                        setError(null)
+                        setNeedsBinding(true)
+                    }
                     return null
                 }
 
                 if (kind === 'rejected') {
-                    transientFailureCountRef.current = 0
-                    nextTransientRetryAtRef.current = 0
-                    tokenRef.current = null
-                    setSession(null)
-                    setNeedsBinding(false)
-                    setAccessDeniedSnapshot(
-                        currentSource.type === 'cloudflareAccess'
-                        && error instanceof ApiError
-                        && error.status === 403
-                        && error.code === 'Access denied'
-                            ? { baseUrl, identity: startIdentity, revision: startRevision }
-                            : null
-                    )
-                    // Cloudflare-derived sessions surface the hub's specific
-                    // rejection (revoked Access assertion, disabled config, ...)
-                    // instead of the generic expired-session copy.
-                    if (options?.hardFail || currentSource.type === 'cloudflareAccess' || isCloudflareToken(currentToken ?? '')) {
-                        setError(error instanceof Error ? error : 'Auth failed')
-                    } else if (hadToken) {
-                        setError(currentSource.type === 'telegram'
-                            ? 'Session expired. Reopen the Mini App from Telegram.'
-                            : 'Session expired. Please login again.')
-                    } else {
-                        setError(error instanceof Error ? error.message : 'Auth failed')
+                    const denied = currentSource.type === 'cloudflareAccess'
+                        && error instanceof ApiError && error.status === 403 && error.code === 'Access denied'
+                    // Only the Hub's specific Access denial proves a browser
+                    // identity change even when this tab never held a session.
+                    const showHubError = options?.hardFail || currentSource.type === 'cloudflareAccess'
+                        || isCloudflareToken(currentToken ?? '')
+                    if (!hadToken && !denied) {
+                        transientFailureCountRef.current = 0
+                        nextTransientRetryAtRef.current = 0
+                        setNeedsBinding(false)
+                        setError(error instanceof Error ? (showHubError ? error : error.message) : 'Auth failed')
+                        return null
                     }
+                    const expired = currentSource.type === 'telegram'
+                        ? 'Session expired. Reopen the Mini App from Telegram.'
+                        : 'Session expired. Please login again.'
+                    retireSession({
+                        reason: 'rejected', denied, snapshot,
+                        error: showHubError ? (error instanceof Error ? error : 'Auth failed') : expired,
+                    })
                     return null
                 }
 
@@ -381,18 +397,17 @@ export function useAuth(
                 refreshPromiseRef.current = null
             }
         }
-    }, [baseUrl, applyAuthenticatedSession])
+    }, [baseUrl, applyAuthenticatedSession, retireSession])
 
     const bind = useCallback(async (accessToken: string) => {
-        if (retiredPermanentlyRef.current) {
-            return
-        }
+        if (retirementRef.current === 'reload' || (retirementRef.current && !needsBinding)) return
         const currentSource = authSourceRef.current
         if (!currentSource || currentSource.type !== 'telegram') {
             setError('Binding is only supported in Telegram.')
             return
         }
 
+        retirementRef.current = null
         const epoch = authEpochRef.current
         setIsLoading(true)
         setError(null)
@@ -423,15 +438,15 @@ export function useAuth(
                 setIsLoading(false)
             }
         }
-    }, [baseUrl, applyAuthenticatedSession])
+    }, [baseUrl, applyAuthenticatedSession, needsBinding])
 
     const retry = useCallback(async (): Promise<string | null> => {
-        if (retiredPermanentlyRef.current || !authSourceRef.current) {
+        if (retirementRef.current === 'reload' || !authSourceRef.current) {
             return null
         }
+        retirementRef.current = null
         setIsLoading(true)
         setError(null)
-        setAccessDeniedSnapshot(null)
         setNeedsBinding(false)
         try {
             return await refreshAuth({ force: true })
@@ -461,13 +476,10 @@ export function useAuth(
     }, [baseUrl, refreshAuth, hasToken, clientIdentity])
 
     useEffect(() => {
-        authEpochRef.current += 1
-        authAbortRef.current?.abort()
-        authAbortRef.current = null
+        cancelRecovery()
         const epoch = authEpochRef.current
         authSourceRef.current = authSource
         tokenRef.current = null
-        refreshPromiseRef.current = null
         lastRefreshAttemptRef.current = 0
         transientFailureCountRef.current = 0
         nextTransientRetryAtRef.current = 0
@@ -475,18 +487,13 @@ export function useAuth(
         setTransientRetryTick(0)
         setSession(null)
         setError(null)
-        setAccessDeniedSnapshot(null)
         setConnectionFailure(null)
         setNeedsBinding(false)
 
-        if (!authSource || retiredPermanentlyRef.current) {
+        if (retirementRef.current === 'reauth') retirementRef.current = null
+        if (!authSource || retirementRef.current) {
             setIsLoading(false)
-            return () => {
-                authEpochRef.current += 1
-                authAbortRef.current?.abort()
-                authAbortRef.current = null
-                refreshPromiseRef.current = null
-            }
+            return cancelRecovery
         }
 
         setIsLoading(true)
@@ -496,16 +503,11 @@ export function useAuth(
             }
         })
 
-        return () => {
-            authEpochRef.current += 1
-            authAbortRef.current?.abort()
-            authAbortRef.current = null
-            refreshPromiseRef.current = null
-        }
-    }, [authSource, baseUrl, refreshAuth])
+        return cancelRecovery
+    }, [authSource, baseUrl, cancelRecovery, refreshAuth])
 
     useEffect(() => {
-        if (!authSource || retiredPermanentlyRef.current) {
+        if (!authSource || retirementRef.current) {
             return
         }
 
@@ -616,7 +618,7 @@ export function useAuth(
     }, [authSource, refreshAuth])
 
     const handleSseClosed = useCallback(() => {
-        if (retiredPermanentlyRef.current || !authSourceRef.current || !tokenRef.current) {
+        if (retirementRef.current || !authSourceRef.current || !tokenRef.current) {
             return
         }
         const now = Date.now()
@@ -638,7 +640,7 @@ export function useAuth(
     }, [refreshAuth])
 
     const retryConnection = useCallback(() => {
-        if (retiredPermanentlyRef.current) return
+        if (retirementRef.current) return
         const epoch = authEpochRef.current
         const retry = () => { void refreshAuth({ force: true, expectedEpoch: epoch }) }
         const pending = refreshPromiseRef.current
@@ -647,30 +649,5 @@ export function useAuth(
             void pending.then(retry, retry)
         } else retry()
     }, [refreshAuth])
-    const cancelRecovery = useCallback(() => {
-        authEpochRef.current += 1
-        authAbortRef.current?.abort()
-        authAbortRef.current = null
-        refreshPromiseRef.current = null
-    }, [])
-    const retireSession = useCallback((message: string | null = AUTH_FAILED_MESSAGE, options?: { permanent?: boolean }) => {
-        if (options?.permanent) {
-            retiredPermanentlyRef.current = true
-        }
-        authEpochRef.current += 1
-        authAbortRef.current?.abort()
-        authAbortRef.current = null
-        refreshPromiseRef.current = null
-        transientFailureCountRef.current = 0
-        nextTransientRetryAtRef.current = 0
-        lastErrorKindRef.current = null
-        activeIdentityRef.current = { key: null }
-        tokenRef.current = null
-        setSession(null)
-        setConnectionFailure(null)
-        setNeedsBinding(false)
-        setAccessDeniedSnapshot(null)
-        setError(message)
-    }, [])
-    return { token, user, api, isLoading, error, errorStatus, accessDeniedSnapshot, exchangeSnapshot, needsBinding, connectionError, retryConnection, cancelRecovery, retireSession, bind, retry, handleSseClosed }
+    return { token, user, api, isLoading, error, errorStatus, exchangeSnapshot, needsBinding, connectionError, retryConnection, retireSession, bind, retry, handleSseClosed }
 }

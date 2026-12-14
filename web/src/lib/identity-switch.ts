@@ -30,7 +30,7 @@ export function identitySwitchStorageKey(baseUrl: string): string {
 
 export type IdentitySwitchSignal = {
     outgoing: string
-    incoming: string
+    incoming: string | null
     revision: number
 }
 
@@ -79,7 +79,7 @@ function writeShared(baseUrl: string, identityKey: string | null): void {
     }
 }
 
-export function writeIdentitySwitchSignal(baseUrl: string, outgoing: string, incoming: string): void {
+export function writeIdentitySwitchSignal(baseUrl: string, outgoing: string, incoming: string | null): void {
     try {
         const revision = readLastIdentityRevision(baseUrl)
         if (revision === undefined) return
@@ -99,7 +99,7 @@ export function readIdentitySwitchSignal(baseUrl: string): IdentitySwitchSignal 
             !parsed
             || typeof parsed !== 'object'
             || typeof parsed.outgoing !== 'string'
-            || typeof parsed.incoming !== 'string'
+            || (parsed.incoming !== null && typeof parsed.incoming !== 'string')
             || typeof parsed.revision !== 'number'
             || !Number.isSafeInteger(parsed.revision)
             || parsed.revision <= 0

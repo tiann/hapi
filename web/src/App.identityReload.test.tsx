@@ -456,6 +456,136 @@ describe('App — identity change reloads instead of rewriting outgoing state', 
         expect(reloadMocks.reload).toHaveBeenCalledTimes(2)
     })
 
+    it.each([
+        [403, 'Access denied', true],
+        [403, 'Access denied', false],
+        [401, 'Invalid Cloudflare Access assertion', false],
+        [404, 'Cloudflare Access disabled', false],
+    ] as const)('retires sibling views on %i %s (fresh tab %s)', async (status, error, fresh) => {
+        let rejected = false
+        let exchanges = 0
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const path = new URL(String(input), HUB).pathname
+            if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
+            if (path === '/api/auth/cloudflare') {
+                exchanges++
+                return rejected
+                    ? jsonResponse({ error }, status)
+                    : jsonResponse({ token: fakeJwt('alice'), user: { id: 1, firstName: 'Alice' } })
+            }
+            if (path === '/api/sessions' && rejected) return jsonResponse({ error: 'Invalid token' }, 401)
+            return jsonResponse({ sessions: [] })
+        }))
+
+        renderApp()
+        await screen.findByTestId('shell')
+        const outgoing = readLastIdentityKey(HUB)
+        const revision = readLastIdentityRevision(HUB)
+        const siblingApi = reloadMocks.lastApi!
+        rejected = fresh
+        renderApp()
+        if (!fresh) {
+            await waitFor(() => expect(screen.getAllByTestId('shell')).toHaveLength(2))
+            rejected = true
+            await act(async () => { screen.getAllByRole('button', { name: 'Fetch Sessions' })[1].click() })
+        }
+        await screen.findByRole('button', { name: 'Retry' })
+        expect(readLastIdentityKey(HUB)).toBeNull()
+        const cleared = readLastIdentityRevision(HUB)
+        expect(cleared).toBeGreaterThan(revision!)
+        await act(async () => {
+            window.dispatchEvent(new StorageEvent('storage', { key: `hapi:identity-switch:${HUB}` }))
+        })
+        expect(screen.queryByTestId('shell')).not.toBeInTheDocument()
+        expect(reloadMocks.reload).toHaveBeenCalledTimes(1)
+        expect(readLastIdentityRevision(HUB)).toBe(cleared)
+        expect(JSON.parse(localStorage.getItem(`hapi:identity-switch:${HUB}`)!)).toEqual({
+            outgoing, incoming: null, revision: cleared,
+        })
+        const before = exchanges
+        await act(async () => {
+            window.dispatchEvent(new Event('focus'))
+            window.dispatchEvent(new Event('online'))
+            await siblingApi.getSessions().catch(() => {})
+        })
+        expect(exchanges).toBe(before)
+        expect(screen.queryByTestId('shell')).not.toBeInTheDocument()
+    })
+
+    it('preserves the retirement signal when a second denial arrives before the sibling wakes', async () => {
+        const activeJwt = { current: fakeJwt('alice') }
+        stubFetch(activeJwt, { rejectNextSessions: false })
+        renderApp()
+        await screen.findByTestId('shell')
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const path = new URL(String(input), HUB).pathname
+            if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
+            return jsonResponse({ error: 'Access denied' }, 403)
+        }))
+        const second = renderApp()
+        await screen.findByRole('button', { name: 'Retry' })
+        const revision = readLastIdentityRevision(HUB)
+        second.unmount()
+        renderApp()
+        await screen.findByRole('button', { name: 'Retry' })
+        await act(async () => { window.dispatchEvent(new Event('focus')) })
+        expect(screen.queryByTestId('shell')).not.toBeInTheDocument()
+        expect(readLastIdentityRevision(HUB)).toBe(revision)
+    })
+
+    it('keeps a newer revision of the same account when a delayed denial arrives', async () => {
+        let finish!: (response: Response) => void
+        let refresh = false
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const path = new URL(String(input), HUB).pathname
+            if (path === '/api/auth/methods') return jsonResponse({ cloudflareAccess: true })
+            if (path === '/api/auth/cloudflare') {
+                if (refresh) return new Promise<Response>((resolve) => { finish = resolve })
+                return jsonResponse({ token: fakeJwt('alice'), user: { id: 1, firstName: 'Alice' } })
+            }
+            return refresh ? jsonResponse({ error: 'Invalid token' }, 401) : jsonResponse({ sessions: [] })
+        }))
+        renderApp()
+        await screen.findByTestId('shell')
+        const alice = readLastIdentityKey(HUB)!
+        refresh = true
+        await act(async () => { screen.getByRole('button', { name: 'Fetch Sessions' }).click() })
+        writeLastIdentityKey(HUB, alice)
+        const revision = readLastIdentityRevision(HUB)
+        await act(async () => { finish(jsonResponse({ error: 'Access denied' }, 403)) })
+        await screen.findByRole('button', { name: 'Retry' })
+        expect(readLastIdentityKey(HUB)).toBe(alice)
+        expect(readLastIdentityRevision(HUB)).toBe(revision)
+        expect(localStorage.getItem(`hapi:identity-switch:${HUB}`)).toBeNull()
+    })
+
+    it('publishes an explicit logout for the account that was recovering without retiring it on the network error', async () => {
+        localStorage.setItem(`hapi_access_token::${HUB}`, 'fixture')
+        const token = `header.${btoa(JSON.stringify({ uid: 1, ns: 'default' }))}.signature`
+        let offline = false
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+            const path = new URL(String(input), HUB).pathname
+            if (path === '/api/auth') {
+                if (offline) throw new TypeError('Offline')
+                return jsonResponse({ token, user: { id: 1, firstName: 'Alice' } })
+            }
+            return jsonResponse({ sessions: [] })
+        }))
+        renderApp()
+        await screen.findByTestId('shell')
+        const revision = readLastIdentityRevision(HUB)
+        offline = true
+        renderApp()
+        const logout = await screen.findByRole('button', { name: 'Sign out and choose hub' })
+        expect(readLastIdentityRevision(HUB)).toBe(revision)
+        expect(screen.getByTestId('shell')).toBeInTheDocument()
+        await act(async () => { logout.click() })
+        await act(async () => { window.dispatchEvent(new Event('focus')) })
+        expect(screen.queryByTestId('shell')).not.toBeInTheDocument()
+        expect(readLastIdentityKey(HUB)).toBeNull()
+        expect(readLastIdentityRevision(HUB)).toBeGreaterThan(revision!)
+    })
+
     it('keeps a retired tab from re-authenticating on online or focus events after a canceled reload', async () => {
         const aliceToken = fakeJwt('alice')
         const bobToken = fakeJwt('bob')
