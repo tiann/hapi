@@ -52,7 +52,9 @@ describe('startHappyServer peer tools: replyVia', () => {
         const { mcp, server } = await connect()
         try {
             const result = await mcp.callTool({ name: 'ping_peer', arguments: { sessionIdPrefix: CHILD, message: 'hello', replyVia: 'hub' } }) as ToolResult
-            expect(register).toHaveBeenCalledWith(CHILD, { parentSessionId: HOME, taskLocalId: 'ping-peer-1' })
+            expect(register).toHaveBeenCalledWith(CHILD, {
+                parentSessionId: HOME, taskLocalId: 'ping-peer-1', signal: expect.any(AbortSignal)
+            })
             expect(forward).not.toHaveBeenCalled()
             expect(result.isError).toBe(false)
             expect(textOf(result)).toMatch(/^Accepted for child-1111-1111-1111-111111111111 \(Worker\) localId=ping-peer-1 .*; the hub will post its reply here when its turn ends$/)
