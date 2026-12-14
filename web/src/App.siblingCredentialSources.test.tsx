@@ -408,9 +408,14 @@ describe('App - sibling tabs that authenticate with different credentials', () =
         await waitFor(() => expect(accessA.container.querySelector('[data-testid="shell"]')).toBeNull())
         expect(readCredentialIdentity(HUB, 'access')).toBeNull()
 
+        const markerAfterRefusal = readLastIdentityKey(HUB)
+        audienceMocks.post.mockClear()
         await act(async () => { release() })
         // The late tab follows the refusal instead of undoing it.
         await waitFor(() => expect(reloadMocks.reload).toHaveBeenCalledTimes(1))
+        // It never took the marker, posted an audience or showed the account.
+        expect(readLastIdentityKey(HUB)).toBe(markerAfterRefusal)
+        expect(audienceMocks.post.mock.calls.some(([audience]) => audience !== null)).toBe(false)
         expect(readCredentialIdentity(HUB, 'access')).toBeNull()
         expect(late.container.querySelector('[data-testid="shell"]')).toBeNull()
     })

@@ -283,6 +283,18 @@ function AppInner({ onToastIdentityChange }: { onToastIdentityChange: () => void
             }
             setBootReady(true)
         }
+        // A record written after this exchange started is the hub's newer
+        // answer for the credential. When it refuses this session or names
+        // another account, this tab follows it before it reconciles caches,
+        // takes the shared marker, posts an audience or opens the gate.
+        if (token && !bootReady && sharedCredential && currentIdentity !== null
+            && readCredentialRecord(baseUrl, sharedCredential) !== exchangeCredentialRecord) {
+            const recorded = readCredentialIdentity(baseUrl, sharedCredential)
+            if (recorded !== undefined && recorded !== currentIdentity) {
+                retireSession({ reason: 'sibling' })
+                return
+            }
+        }
         // Recheck the Access exchange snapshot right before committing the
         // boot identity: if another tab took ownership between useAuth's check
         // and this effect commit, revalidate instead of overwriting it.
