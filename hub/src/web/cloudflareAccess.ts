@@ -1,4 +1,4 @@
-import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose'
+import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from 'jose'
 
 export type CloudflareAccessConfig = {
     teamDomain: string
@@ -43,7 +43,7 @@ function getKeys(config: CloudflareAccessConfig): JWTVerifyGetKey {
     return keys
 }
 
-export type CloudflareAccessResult = 'ok' | 'invalid' | 'forbidden'
+export type CloudflareAccessResult = 'ok' | 'invalid' | 'forbidden' | 'unavailable'
 
 export async function verifyCloudflareAccess(
     config: CloudflareAccessConfig,
@@ -55,13 +55,18 @@ export async function verifyCloudflareAccess(
     try {
         const { payload } = await jwtVerify(assertion, getKeys(config), {
             issuer: `https://${config.teamDomain}`,
-            audience: config.audience
+            audience: config.audience,
+            requiredClaims: ['exp']
         })
         const email = typeof payload.email === 'string' ? payload.email.toLowerCase() : null
         return email && config.allowedEmails.includes(email) ? 'ok' : 'forbidden'
     } catch (error) {
         const reason = error instanceof Error ? (error as { code?: string }).code ?? error.name : 'unknown'
         console.debug('[Hub] Cloudflare Access verification failed:', reason)
-        return 'invalid'
+        // Failing to fetch the signing keys says nothing about the assertion, so let clients retry.
+        const keyFetchFailed = !(error instanceof errors.JOSEError)
+            || error.code === 'ERR_JWKS_TIMEOUT'
+            || error.code === 'ERR_JOSE_GENERIC'
+        return keyFetchFailed ? 'unavailable' : 'invalid'
     }
 }

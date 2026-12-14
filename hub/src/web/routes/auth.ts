@@ -49,7 +49,7 @@ export function createAuthRoutes(
             }
             const result = await verifyCloudflareAccess(config, c.req.header('Cf-Access-Jwt-Assertion'))
             if (result !== 'ok') {
-                return c.json({ error: `cloudflare_access_${result}` }, result === 'forbidden' ? 403 : 401)
+                return c.json({ error: `cloudflare_access_${result}` }, result === 'forbidden' ? 403 : result === 'unavailable' ? 503 : 401)
             }
             userId = await getOrCreateOwnerId()
             firstName = 'Web User'

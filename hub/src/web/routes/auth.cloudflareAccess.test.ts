@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Hono } from 'hono'
-import { createLocalJWKSet, decodeJwt, exportJWK, generateKeyPair, SignJWT } from 'jose'
+import { createLocalJWKSet, decodeJwt, errors, exportJWK, generateKeyPair, SignJWT } from 'jose'
 import { createConfiguration, resetConfigurationForTests } from '../../configuration'
 import { Store } from '../../store'
 import type { WebAppEnv } from '../middleware/auth'
@@ -21,18 +21,18 @@ let config: CloudflareAccessConfig
 let privateKey: CryptoKey
 let otherKey: CryptoKey
 
-async function sign(options: { email?: string; aud?: string; iss?: string; exp?: string; key?: CryptoKey } = {}) {
-    return await new SignJWT({ email: options.email ?? 'me@example.com' })
+async function sign(options: { email?: string; aud?: string; iss?: string; exp?: string | null; key?: CryptoKey } = {}) {
+    const jwt = new SignJWT({ email: options.email ?? 'me@example.com' })
         .setProtectedHeader({ alg: 'RS256', kid: 'k1' })
         .setIssuer(options.iss ?? `https://${TEAM}`)
         .setAudience(options.aud ?? AUD)
-        .setExpirationTime(options.exp ?? '5m')
-        .sign(options.key ?? privateKey)
+    if (options.exp !== null) jwt.setExpirationTime(options.exp ?? '5m')
+    return await jwt.sign(options.key ?? privateKey)
 }
 
-function auth(assertion?: string, enabled = true) {
+function auth(assertion?: string, enabled = true, accessConfig: CloudflareAccessConfig = config) {
     const app = new Hono<WebAppEnv>()
-    app.route('/api', createAuthRoutes(JWT_SECRET, new Store(':memory:'), () => (enabled ? config : null)))
+    app.route('/api', createAuthRoutes(JWT_SECRET, new Store(':memory:'), () => (enabled ? accessConfig : null)))
     return app.request('/api/auth', {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...(assertion ? { 'Cf-Access-Jwt-Assertion': assertion } : {}) },
@@ -72,9 +72,18 @@ describe('POST /api/auth with Cloudflare Access', () => {
             await sign({ aud: 'other' }),
             await sign({ iss: 'https://evil.cloudflareaccess.com' }),
             await sign({ exp: '-1m' }),
+            await sign({ exp: null }),
             await sign({ key: otherKey })
         ]) {
             expect((await auth(assertion)).status).toBe(401)
+        }
+    })
+
+    it('answers 503, not 401, when the signing keys cannot be fetched', async () => {
+        const assertion = await sign()
+        for (const failure of [new errors.JWKSTimeout(), new TypeError('fetch failed')]) {
+            const keys = (async () => { throw failure }) as unknown as CloudflareAccessConfig['keys']
+            expect((await auth(assertion, true, { ...config, keys })).status).toBe(503)
         }
     })
 
