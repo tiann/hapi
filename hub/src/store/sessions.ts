@@ -735,12 +735,15 @@ function keepsAnsweredInput(entry: unknown): boolean {
     if (!isPlainObject(entry) || typeof entry.tool !== 'string') return false
     const tool = entry.tool.startsWith('functions.') ? entry.tool.slice('functions.'.length) : entry.tool
     if (tool === 'CursorCreatePlan' || tool === 'CursorAskQuestion') return true
+    // Codex approvals carry the approval reason, grant root, and requested permissions
+    // that the projected tool call does not reproduce.
+    if (tool === 'CodexBash' || tool === 'CodexPatch' || tool === 'CodexPermission') return true
     return tool === 'request_user_input' && isPlainObject(entry.arguments) && entry.arguments.isBlocking === false
 }
 
 // Clear copied tool inputs on answered requests while preserving the key as null
 // for schema compatibility. Pending requests, cross-turn async questions
-// (isBlocking: false), CursorCreatePlan, and CursorAskQuestion retain their arguments.
+// (isBlocking: false), CursorCreatePlan, CursorAskQuestion, and Codex approvals retain their arguments.
 export function compactAnsweredRequestInputs(agentState: unknown): unknown {
     if (!isPlainObject(agentState) || !isPlainObject(agentState.completedRequests)) return agentState
     const completed = agentState.completedRequests

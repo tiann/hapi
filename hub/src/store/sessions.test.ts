@@ -2226,4 +2226,20 @@ describe('answered request input compaction', () => {
         })
         store.close()
     })
+
+    it('keeps Codex approval arguments that the transcript projection does not reproduce', () => {
+        const store = makeStore()
+        const completedRequests = {
+            patch: { tool: 'CodexPatch', arguments: { message: 'needs write access', grantRoot: '/repo' }, status: 'approved' },
+            bash: { tool: 'CodexBash', arguments: { message: 'network', command: ['curl', 'x'], cwd: '/repo' }, status: 'approved' },
+            perm: { tool: 'CodexPermission', arguments: { message: 'why', cwd: '/repo', permissions: { network: true } }, status: 'approved' },
+            other: { tool: 'Bash', arguments: { command: 'ls' }, status: 'approved' }
+        }
+        const created = store.sessions.getOrCreateSession('codex-approvals', { path: '/tmp/p', host: 'h' }, { requests: {}, completedRequests }, 'default')
+        expect(created.agentState).toEqual({
+            requests: {},
+            completedRequests: { ...completedRequests, other: { ...completedRequests.other, arguments: null } }
+        })
+        store.close()
+    })
 })
