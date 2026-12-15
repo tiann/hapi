@@ -41,7 +41,7 @@ import { isRetryableConnectionError } from '@/utils/errorUtils';
 import { cleanupRunnerState, getInstalledCliMtimeMs, isRunnerRunningCurrentlyInstalledHappyVersion, stopRunner, waitForRunnerHandoff } from './controlClient';
 import { startRunnerControlServer } from './controlServer';
 import { createWorktree, removeWorktree, type WorktreeInfo } from './worktree';
-import { validateWorkspaceDirectory } from './validateWorkspaceDirectory';
+import { validateWorkspaceDirectory, resolveApprovedNewDirectoryCreation } from './validateWorkspaceDirectory';
 import { join } from 'path';
 import { buildMachineMetadata } from '@/agent/sessionFactory';
 import { resolveWorkspaceRoots } from '@/utils/workspaceRoot';
@@ -657,7 +657,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     const spawnSessionOnce = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
       logger.debugLargeJson('[RUNNER RUN] Spawning session', options);
 
-      const { directory, sessionId, machineId, approvedNewDirectoryCreation = true } = options;
+      const { directory, sessionId, machineId } = options;
+      const isResumeSpawn = options.existingSessionId !== undefined || options.resumeSessionId !== undefined;
+      const approvedNewDirectoryCreation = resolveApprovedNewDirectoryCreation(options);
       const agent = options.agent ?? 'claude';
       const availability = getAgentAvailability(agent);
       if (!availability.available) {
@@ -998,7 +1000,11 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           requestedHappySessionId: options.existingSessionId ?? options.reservedSessionId ?? options.sessionId,
           childProcess: happyProcess,
           directoryCreated,
-          message: directoryCreated ? `The path '${directory}' did not exist. We created a new folder and spawned a new session there.` : undefined
+          message: directoryCreated
+            ? (isResumeSpawn
+              ? `The path '${directory}' did not exist and was recreated as an empty folder for this resumed session. The original workspace (e.g. a git worktree) may have been removed.`
+              : `The path '${directory}' did not exist. We created a new folder and spawned a new session there.`)
+            : undefined
         };
 
         pidToTrackedSession.set(pid, trackedSession);
@@ -1039,7 +1045,17 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           if (errorAwaiter) {
             pidToErrorAwaiter.delete(pid);
             pidToAwaiter.delete(pid);
-            errorAwaiter(buildWebhookFailureMessage('process-error-before-webhook'));
+            // A spawn ENOENT is ambiguous between "binary not found" and "cwd
+            // not found" - Node names the command either way. Check the cwd
+            // directly so a workspace that vanished between validation and
+            // spawn (e.g. a worktree removed in that window) is reported by
+            // path, not confused for a missing agent executable.
+            const cwdMissing = (error as NodeJS.ErrnoException).code === 'ENOENT' && !existsSync(spawnDirectory);
+            errorAwaiter(
+              cwdMissing
+                ? `Workspace directory '${spawnDirectory}' does not exist. ${buildWebhookFailureMessage('process-error-before-webhook')}`
+                : buildWebhookFailureMessage('process-error-before-webhook')
+            );
           }
           // A ChildProcess error is not itself proof that the OS process exited.
           // Keep tracking a live PID so machine StopSession can still terminate it.

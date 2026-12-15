@@ -22,6 +22,30 @@ export interface ValidateWorkspaceDirectoryOptions {
     approvedNewDirectoryCreation: boolean;
 }
 
+export interface ResumeDirectorySignal {
+    approvedNewDirectoryCreation?: boolean;
+    existingSessionId?: string;
+    resumeSessionId?: string;
+}
+
+/**
+ * Resolve the effective `approvedNewDirectoryCreation` for a spawn request
+ * when the caller did not pass one explicitly.
+ *
+ * `existingSessionId` (reopening a hub session row) and `resumeSessionId`
+ * (resuming a specific agent conversation) both mean the workspace was
+ * supposed to already exist - a missing directory there is not "spawn a
+ * fresh one", it is "the workspace is gone" (e.g. `git worktree remove`
+ * deleted it without anyone cleaning up the session). Only a genuinely new
+ * spawn (neither signal present) defaults to auto-create.
+ */
+export function resolveApprovedNewDirectoryCreation(signal: ResumeDirectorySignal): boolean {
+    if (signal.approvedNewDirectoryCreation !== undefined) {
+        return signal.approvedNewDirectoryCreation;
+    }
+    return signal.existingSessionId === undefined && signal.resumeSessionId === undefined;
+}
+
 /**
  * Resolve a workspace directory before spawning a session at it.
  *

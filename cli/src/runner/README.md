@@ -136,15 +136,15 @@ User starts an agent from the terminal:
 
 ### Directory Creation Approval
 
-When spawning a session, directory handling:
-1. Check if directory exists with `fs.access()`
-2. If missing and `approvedNewDirectoryCreation = false`: returns `requestToApproveDirectoryCreation` (HTTP 409)
-3. If missing and approved: creates directory with `fs.mkdir({ recursive: true })`
-4. Error handling for directory creation:
-   - `EACCES`: Permission denied
-   - `ENOTDIR`: File exists at path
-   - `ENOSPC`: Disk full
-   - `EROFS`: Read-only filesystem
+When spawning a session, `validateWorkspaceDirectory()` (`validateWorkspaceDirectory.ts`) inspects the directory with `fs.lstat()` (not `fs.access()`, which follows symlinks and misreports dangling ones):
+1. Path exists and is a directory (or a symlink resolving to one): `ok`, no creation
+2. Path exists but is a regular file, or a symlink to one: `error`
+3. Path exists but is a dangling symlink (e.g. target removed by `git worktree remove` without cleaning up the link): `error`, naming the recovery options
+4. Path is missing and `approvedNewDirectoryCreation = false`: returns `requestApproval`, surfaced over RPC as `requestToApproveDirectoryCreation` (HTTP 409 on the control server)
+5. Path is missing and approved: creates it with `fs.mkdir({ recursive: true })`
+6. Error handling for directory creation (`describeMkdirError`): `EACCES` (permission denied), `ENOTDIR` (file exists at path), `ENOSPC` (disk full), `EROFS` (read-only filesystem)
+
+`approvedNewDirectoryCreation` defaults to `true` for a genuinely new spawn, but to `false` when the request carries `existingSessionId` or `resumeSessionId` (`resolveApprovedNewDirectoryCreation()`) - resuming a session means the workspace was supposed to already exist, so a missing directory there must surface as a decision, not silently become an empty folder.
 
 ### Session Termination
 
