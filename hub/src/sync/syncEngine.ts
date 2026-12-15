@@ -4897,6 +4897,10 @@ export class SyncEngine {
     }
 
     private openCodeRewindPending(sessionId: string): boolean {
+        // Only OpenCode sessions rewind. The 5 s tick asks this for every cached
+        // session, and a stored row read parses the whole row, agent state included.
+        const cached = this.sessionCache.getSession(sessionId)
+        if (cached && cached.metadata?.flavor !== 'opencode') return false
         const phase = (this.store.sessions.getSession(sessionId)?.metadata as Session['metadata'])?.opencodeRewind?.phase
         return phase === 'reserved' || phase === 'prepared' || phase === 'unknown'
     }
