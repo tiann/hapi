@@ -3767,7 +3767,16 @@ export class SyncEngine {
             } else if (child.namespace !== namespace || child.metadata?.forkedFrom !== source.id) throw new Error('Invalid archived fork reservation')
             if (attempt.spawnAttempted) {
                 const stopped = await this.rpcGateway.stopRunnerSession(machineId, childId)
-                if (stopped !== 'stopped' && stopped !== 'already_gone') throw new Error('Previous fork launcher outcome is unconfirmed; retry after cleanup')
+                // A runner that never saw this child at all (e.g. the
+                // missing-workspace approval gate rejected it pre-exec)
+                // reports 'unknown', not 'already_gone' - the runner has no
+                // tracked PID and no verified-exit tombstone to report
+                // either. Accept that only when our own record agrees
+                // nothing ever activated; a child the hub saw go active
+                // still needs a confirmed stop before retrying.
+                const confirmed = stopped === 'stopped' || stopped === 'already_gone'
+                    || (stopped === 'unknown' && !child.active)
+                if (!confirmed) throw new Error('Previous fork launcher outcome is unconfirmed; retry after cleanup')
             }
             if (!attempt.nativeSessionId) {
                 const result = await this.rpcGateway.forkArchivedCodex(machineId, {
@@ -6924,7 +6933,14 @@ export class SyncEngine {
                     if (spawnResult.childStarted === false) this.writeCodexResumePending(access.sessionId, namespace, undefined)
                     else return { type: 'error', message: spawnResult.message, code: 'resume_failed', rollbackSafe: false }
                 }
-                if (requiresPiNativeReady) {
+                // childStarted:false (e.g. the missing-workspace approval gate)
+                // means the runner refused before exec - no OS child ever
+                // started, so there is nothing to terminate or quarantine.
+                // Skipping this matches the Codex childStarted:false branch
+                // above; running it anyway risked stopRunnerSession reporting
+                // an unconfirmed/unknown status for a session with no
+                // tracked child and quarantining a plainly retriable rejection.
+                if (requiresPiNativeReady && spawnResult.childStarted !== false) {
                     const stopped = await this.terminateInPlacePiResume(
                         targetMachine.id,
                         access.sessionId,
