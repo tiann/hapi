@@ -41,7 +41,8 @@ describe('LocalPermissionBridge', () => {
         const decision = h.request()
         const id = h.id()
         expect(id).not.toBe('tool-1')
-        expect(h.state().requests?.[id]).toMatchObject({ toolCallId: 'tool-1', arguments: questionInput, inputInTranscript: true })
+        expect(h.state().requests?.[id]).toMatchObject({ toolCallId: 'tool-1', arguments: questionInput })
+        expect(h.state().requests?.[id]).not.toHaveProperty('inputInTranscript')
         h.reply({ id, approved: true, answers: { '0': ['Blue', 'Green'], '1': ['Custom platform'] } })
         expect(await decision).toEqual({ behavior: 'allow', updatedInput: {
             ...questionInput, answers: { 'Which colors?': 'Blue,Green', 'Which platform?': 'Custom platform' }
@@ -51,7 +52,8 @@ describe('LocalPermissionBridge', () => {
         expect(h.state().controlledByUser).toBe(true)
         expect(() => h.reply({ id, approved: true })).toThrow('no longer answerable')
         h.finish({ answers: { 'Which colors?': 'Blue,Green', 'Which platform?': 'Custom platform' } })
-        expect(h.state().completedRequests?.[id]).toMatchObject({ status: 'approved', answers: { '0': ['Blue,Green'], '1': ['Custom platform'] }, inputInTranscript: true })
+        expect(h.state().completedRequests?.[id]).toMatchObject({ status: 'approved', arguments: questionInput, answers: { '0': ['Blue,Green'], '1': ['Custom platform'] } })
+        expect(h.state().completedRequests?.[id]).not.toHaveProperty('inputInTranscript')
         h.bridge.stop()
     })
 

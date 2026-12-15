@@ -153,7 +153,10 @@ export class LocalPermissionBridge {
             const onAbort = () => this.release(pending, null)
             const pending: PendingRequest = {
                 id,
-                entry: { tool: call.tool, arguments: data.tool_input, toolCallId, inputInTranscript: true, createdAt: Date.now() },
+                // The call message may never reach the hub (PostToolUse can settle
+                // first; a restart seeds existing rows as processed), so these
+                // arguments stay unmarked and the hub keeps them.
+                entry: { tool: call.tool, arguments: data.tool_input, toolCallId, createdAt: Date.now() },
                 hookSettled: false,
                 resolve,
                 detach: () => signal.removeEventListener('abort', onAbort)
