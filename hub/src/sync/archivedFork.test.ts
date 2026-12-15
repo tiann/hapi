@@ -334,6 +334,28 @@ describe('archived Codex fork coordination', () => {
         } finally { f.engine.stop() }
     })
 
+    it('retries a childStarted:false rejection even when the runner reports the never-tracked child as unknown', async () => {
+        // tiann/hapi#2950: a runner rejecting pre-exec (e.g. the
+        // missing-workspace approval gate) never registers a PID for this
+        // child, so its real stopRunnerSession reports 'unknown' - distinct
+        // from the 'already_gone' this suite's other cases assume. The hub
+        // must still allow the retry since its own record confirms the
+        // child never went active, or an archived Codex fork whose source
+        // workspace was legitimately missing could never recover.
+        const f = fixture()
+        try {
+            const actual = f.rpc.spawnSession
+            f.rpc.spawnSession = async () => ({ type: 'error', message: 'workspace missing', childStarted: false })
+            expect((await f.engine.forkConversation(f.source.id, 'ns')).type).toBe('error')
+            const childId = f.engine.getSession(f.source.id)!.metadata!.codexArchivedFork!.childSessionId
+            expect(f.engine.getSession(childId)?.active).toBe(false)
+            f.rpc.stopRunnerSession = async () => 'unknown'
+            f.rpc.spawnSession = actual
+            const result = await f.engine.forkConversation(f.source.id, 'ns')
+            expect(result).toEqual({ type: 'success', sessionId: childId })
+        } finally { f.engine.stop() }
+    })
+
     it('retries an interrupted historical fork with its reserved native boundary after sparse metadata replacement', async () => {
         const f = fixture()
         try {
