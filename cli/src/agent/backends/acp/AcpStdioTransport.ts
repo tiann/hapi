@@ -84,7 +84,6 @@ export class AcpStdioTransport {
         resolve: (value: unknown) => void;
         reject: (error: Error) => void;
         rejectDispatched: (error: Error) => void;
-        onResponse?: (succeeded: boolean, stopReason?: string) => void;
     }>();
     private readonly requestHandlers = new Map<string, RequestHandler>();
     private notificationHandler: ((method: string, params: unknown) => void) | null = null;
@@ -290,7 +289,7 @@ export class AcpStdioTransport {
     sendRequestWithDispatch(
         method: string,
         params?: unknown,
-        options?: { timeoutMs?: number; dispatchTimeoutMs?: number; onResponse?: (succeeded: boolean, stopReason?: string) => void }
+        options?: { timeoutMs?: number; dispatchTimeoutMs?: number }
     ): { dispatched: Promise<void>; completed: Promise<unknown> } {
         if (this.closed || this.exited) {
             const error = markAcpIndeterminate(this.closeError ?? this.exitError ?? new Error('ACP transport is closed'));
@@ -361,7 +360,6 @@ export class AcpStdioTransport {
         }
 
         this.pending.set(id, {
-            onResponse: options?.onResponse,
             resolve: (value) => {
                 clearTimers();
                 if (!dispatchSettled) {
@@ -561,11 +559,6 @@ export class AcpStdioTransport {
         }
 
         this.pending.delete(response.id);
-
-        // Run synchronously during line parsing so the boundary stays ordered between stdout updates.
-        const stopReason = (response.result as { stopReason?: unknown } | undefined)?.stopReason;
-        pending.onResponse?.(!response.error && stopReason !== 'cancelled',
-            typeof stopReason === 'string' ? stopReason : undefined);
 
         if (response.error) {
             pending.reject(Object.assign(new Error(response.error.message), {
