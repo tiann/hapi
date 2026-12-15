@@ -5,6 +5,7 @@ import { join } from 'path';
 
 import {
     describeMkdirError,
+    resolveApprovedNewDirectoryCreation,
     validateWorkspaceDirectory,
 } from './validateWorkspaceDirectory';
 
@@ -146,6 +147,48 @@ describe('validateWorkspaceDirectory', () => {
             expect(result.errorMessage).toContain(targetFile);
             expect(result.errorMessage).toMatch(/not a directory/i);
         }
+    });
+});
+
+describe('resolveApprovedNewDirectoryCreation', () => {
+    it('defaults to true for a fresh spawn with no session-identity signal', () => {
+        expect(resolveApprovedNewDirectoryCreation({})).toBe(true);
+    });
+
+    it('defaults to false when resuming an existing hub session', () => {
+        // Regression: a resumed session's workspace is supposed to already
+        // exist. Before this fix, `approvedNewDirectoryCreation` defaulted to
+        // true unconditionally, so a deleted workspace (e.g. `git worktree
+        // remove`) silently got mkdir'd into an empty folder on resume.
+        expect(resolveApprovedNewDirectoryCreation({ existingSessionId: 'sess-1' })).toBe(false);
+    });
+
+    it('defaults to false when resuming a specific agent conversation', () => {
+        expect(resolveApprovedNewDirectoryCreation({ resumeSessionId: 'agent-sess-1' })).toBe(false);
+    });
+
+    it('honors an explicit approvedNewDirectoryCreation over either resume signal', () => {
+        expect(resolveApprovedNewDirectoryCreation({ existingSessionId: 'sess-1', approvedNewDirectoryCreation: true })).toBe(true);
+        expect(resolveApprovedNewDirectoryCreation({ resumeSessionId: 'agent-sess-1', approvedNewDirectoryCreation: true })).toBe(true);
+        expect(resolveApprovedNewDirectoryCreation({ approvedNewDirectoryCreation: false })).toBe(false);
+    });
+});
+
+describe('validateWorkspaceDirectory + resolveApprovedNewDirectoryCreation (resume integration)', () => {
+    it('requests approval instead of recreating a missing workspace on resume', async () => {
+        const target = join(workRoot, 'deleted-workspace');
+        // target never created: simulates `git worktree remove` having
+        // deleted it while a session row referencing it still exists.
+        const approvedNewDirectoryCreation = resolveApprovedNewDirectoryCreation({ existingSessionId: 'sess-1' });
+        const result = await validateWorkspaceDirectory(target, { approvedNewDirectoryCreation });
+        expect(result).toEqual({ type: 'requestApproval' });
+    });
+
+    it('still auto-creates a missing workspace for a genuinely new spawn', async () => {
+        const target = join(workRoot, 'new-workspace');
+        const approvedNewDirectoryCreation = resolveApprovedNewDirectoryCreation({});
+        const result = await validateWorkspaceDirectory(target, { approvedNewDirectoryCreation });
+        expect(result).toEqual({ type: 'ok', created: true });
     });
 });
 
