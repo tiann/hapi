@@ -4,7 +4,10 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 
 import {
+    describeMissingCwdSpawnError,
+    describeDirectoryCreatedMessage,
     describeMkdirError,
+    isResumeSpawn,
     resolveApprovedNewDirectoryCreation,
     validateWorkspaceDirectory,
 } from './validateWorkspaceDirectory';
@@ -171,6 +174,53 @@ describe('resolveApprovedNewDirectoryCreation', () => {
         expect(resolveApprovedNewDirectoryCreation({ existingSessionId: 'sess-1', approvedNewDirectoryCreation: true })).toBe(true);
         expect(resolveApprovedNewDirectoryCreation({ resumeSessionId: 'agent-sess-1', approvedNewDirectoryCreation: true })).toBe(true);
         expect(resolveApprovedNewDirectoryCreation({ approvedNewDirectoryCreation: false })).toBe(false);
+    });
+
+    it('does not treat a hub-preallocated spawn stub paired with resumeSessionId as a resume', () => {
+        // No current call site combines reservedSessionId (new machine-spawn
+        // stub, "must NOT take the reopen path") with resumeSessionId, but if
+        // one ever does, the fresh stub's directory is new by definition and
+        // must not be forced through the approval gate.
+        expect(resolveApprovedNewDirectoryCreation({ resumeSessionId: 'agent-sess-1', reservedSessionId: 'stub-1' })).toBe(true);
+    });
+
+    it('still treats existingSessionId as a resume even alongside a reservedSessionId', () => {
+        // existingSessionId is the unconditional "this hub row already
+        // existed" signal - reservedSessionId never overrides it.
+        expect(resolveApprovedNewDirectoryCreation({ existingSessionId: 'sess-1', reservedSessionId: 'stub-1' })).toBe(false);
+    });
+});
+
+describe('isResumeSpawn', () => {
+    it('matches resolveApprovedNewDirectoryCreation\'s resume signal for every case above', () => {
+        expect(isResumeSpawn({})).toBe(false);
+        expect(isResumeSpawn({ existingSessionId: 'sess-1' })).toBe(true);
+        expect(isResumeSpawn({ resumeSessionId: 'agent-sess-1' })).toBe(true);
+        expect(isResumeSpawn({ resumeSessionId: 'agent-sess-1', reservedSessionId: 'stub-1' })).toBe(false);
+        expect(isResumeSpawn({ existingSessionId: 'sess-1', reservedSessionId: 'stub-1' })).toBe(true);
+    });
+});
+
+describe('describeDirectoryCreatedMessage', () => {
+    it('describes a fresh spawn as a normal new-folder creation', () => {
+        expect(describeDirectoryCreatedMessage('/tmp/new', false)).toBe(
+            "The path '/tmp/new' did not exist. We created a new folder and spawned a new session there."
+        );
+    });
+
+    it('describes a resume as a recreated, possibly-lost workspace', () => {
+        const message = describeDirectoryCreatedMessage('/tmp/gone', true);
+        expect(message).toContain('/tmp/gone');
+        expect(message).toMatch(/recreated/i);
+        expect(message).toMatch(/resumed session/i);
+    });
+});
+
+describe('describeMissingCwdSpawnError', () => {
+    it('names the workspace directory ahead of the fallback message', () => {
+        const message = describeMissingCwdSpawnError('/tmp/gone-workspace', 'spawn claude ENOENT');
+        expect(message).toContain("Workspace directory '/tmp/gone-workspace' does not exist.");
+        expect(message).toContain('spawn claude ENOENT');
     });
 });
 
