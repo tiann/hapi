@@ -103,6 +103,8 @@ export class AcpStdioTransport {
     private exitError: Error | null = null;
     /** ACP child PID when known (for lock attribution / exit logs). */
     private childPid: number | null = null;
+    private closeRequested = false;
+    private exitHandler: (() => void) | null = null;
 
     /** Rolling join window for stderr before close-time classification. */
     private static readonly RECENT_STDERR_WINDOW = 8_000;
@@ -201,6 +203,7 @@ export class AcpStdioTransport {
         // list-models can race another `agent` and SIGTERM remaining ACP children.
         this.process.on('exit', (code, signal) => {
             this.exited = true;
+            if (!this.closeRequested) this.exitHandler?.();
             const attribution = this.formatExitAttribution(code, signal);
             const guardState = describeAgentAcpGuardState(this.childPid);
             logger.debug(`[ACP] process exit ${attribution}`, guardState);
@@ -253,6 +256,11 @@ export class AcpStdioTransport {
 
     onNotification(handler: ((method: string, params: unknown) => void) | null): void {
         this.notificationHandler = handler;
+    }
+
+    /** Called once when the child exits without HAPI having closed the transport. */
+    onExit(handler: (() => void) | null): void {
+        this.exitHandler = handler;
     }
 
     isAlive(): boolean {
@@ -423,6 +431,7 @@ export class AcpStdioTransport {
 
     /** Ends the agent process; resolves true once its whole process tree is confirmed gone. */
     async close(): Promise<boolean> {
+        this.closeRequested = true;
         this.process.stdin.end();
         const treeGone = await killProcessByChildProcess(this.process);
         this.releaseAgentCliGuard();

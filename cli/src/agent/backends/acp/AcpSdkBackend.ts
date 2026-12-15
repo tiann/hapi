@@ -142,6 +142,7 @@ export class AcpSdkBackend implements AgentBackend {
     private readonly extensionHandlers = new Map<string, (params: unknown, requestId: string | number | null) => Promise<unknown>>();
     private permissionHandler: ((request: PermissionRequest) => void) | null = null;
     private stderrErrorHandler: ((error: AcpStderrError) => void) | null = null;
+    private exitListener: (() => void) | null = null;
     private readonly pendingPermissions = new Map<string, PendingPermission>();
     /**
      * HAPI id per agent tool call lifetime. Agents may reuse their ids every
@@ -329,6 +330,8 @@ export class AcpSdkBackend implements AgentBackend {
         this.transport.onStderrError((error) => {
             this.stderrErrorHandler?.(error);
         });
+
+        this.transport.onExit(() => this.exitListener?.());
 
         this.transport.registerRequestHandler('session/request_permission', async (params, requestId) => {
             return await this.handlePermissionRequest(params, requestId);
@@ -1325,6 +1328,11 @@ export class AcpSdkBackend implements AgentBackend {
 
     getPromptGeneration(): number {
         return this.promptGeneration;
+    }
+
+    /** Fires when the agent process exits on its own (not through disconnect()). */
+    setExitListener(listener: (() => void) | null): void {
+        this.exitListener = listener;
     }
 
     isTransportAlive(): boolean {

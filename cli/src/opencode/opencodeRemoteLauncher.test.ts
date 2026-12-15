@@ -29,6 +29,7 @@ const harness = vi.hoisted(() => ({
     setModelArgs: [] as Array<{ sessionId: string; modelId: string; flavor?: string }>,
     setConfigOptionArgs: [] as Array<{ sessionId: string; configId: string; value: string }>,
     promptCount: 0,
+    exitHandler: null as null | (() => void),
     promptContents: [] as PromptContent[][],
     refreshSessionInfoCalls: [] as Array<{ sessionId: string; cwd: string }>,
     bridgeOptions: null as { onChangeTitle?: () => void; skillLookup?: { workingDirectory: string; flavor: string } } | null,
@@ -222,6 +223,9 @@ vi.mock('./utils/opencodeBackend', () => ({
         respondToPermission: vi.fn(async () => {}),
         onStderrError: vi.fn((handler: (error: { type: string; message: string; raw: string }) => void) => {
             harness.stderrHandler = handler;
+        }),
+        setExitListener: vi.fn((handler: (() => void) | null) => {
+            harness.exitHandler = handler;
         }),
         setSessionInfoUpdateListener: vi.fn(),
         refreshSessionInfo: vi.fn(async (sessionId: string, cwd: string) => {
@@ -766,6 +770,7 @@ afterEach(async () => {
     compactHarness.compactionResult = { status: 'success', text: '## Objective\n- Did the thing' };
     compactHarness.triggerImpl = null;
     compactHarness.resultImpl = null;
+    harness.exitHandler = null;
     harness.promptImpl = null;
     harness.promptOnMessage = null;
     harness.sessionModelsMetadata = undefined;
@@ -3036,6 +3041,7 @@ describe('opencodeRemoteLauncher inline model switch', () => {
             cancelPrompt: vi.fn(async () => {}),
             respondToPermission: vi.fn(async () => {}),
             onStderrError: vi.fn(),
+            setExitListener: vi.fn(),
             setSessionInfoUpdateListener: vi.fn(),
             refreshSessionInfo: vi.fn(async () => {}),
             onPermissionRequest: vi.fn(),
@@ -4404,6 +4410,7 @@ describe('opencodeRemoteLauncher inline model switch', () => {
             cancelPrompt: vi.fn(async () => {}),
             respondToPermission: vi.fn(async () => {}),
             onStderrError: vi.fn(),
+            setExitListener: vi.fn(),
             setSessionInfoUpdateListener: vi.fn(),
             refreshSessionInfo: vi.fn(async () => {}),
             onPermissionRequest: vi.fn(),
@@ -9241,5 +9248,105 @@ describe('OpenCode v2 ACP on Windows', () => {
             await run;
         }
         expect(sentAgentMessages).not.toContainEqual({ type: 'compact-summary', summary: 'late summary' });
+    });
+});
+
+describe('opencodeRemoteLauncher reconnect after the ACP child exits', () => {
+    async function until(condition: () => boolean): Promise<void> {
+        for (let i = 0; i < 200 && !condition(); i++) await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(condition()).toBe(true);
+    }
+
+    async function startAndExit() {
+        const stub = createSessionStub([{ message: 'one', mode: createMode() }], { keepOpen: true });
+        const launcher = opencodeRemoteLauncher(stub.session as never);
+        await until(() => harness.promptCount === 1 && harness.exitHandler !== null);
+        const backendModule = await import('./utils/opencodeBackend');
+        const backend = (backendModule.createOpencodeBackend as unknown as ReturnType<typeof vi.fn>).mock.results[0]?.value;
+        await until(() => harness.events.includes('prompt:end'));
+        harness.exitHandler!();
+        return { ...stub, backend, launcher };
+    }
+
+    it('reports the exit once and reconnects to the same session on the next prompt', async () => {
+        const { session, sessionEvents, backend, launcher } = await startAndExit();
+        expect(sessionEvents.filter(event => String(event.message).includes('next message will reconnect'))).toHaveLength(1);
+        expect(backend.loadSession).not.toHaveBeenCalled();
+
+        session.queue.push('two', createMode());
+        await until(() => harness.promptCount === 2);
+
+        expect(backend.disconnect.mock.invocationCallOrder[0]).toBeLessThan(backend.initialize.mock.invocationCallOrder[1]);
+        expect(backend.initialize).toHaveBeenCalledTimes(2);
+        expect(backend.loadSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'acp-session-1' }));
+        expect(backend.loadSession.mock.invocationCallOrder[0]).toBeLessThan(backend.prompt.mock.invocationCallOrder[1]);
+        expect(backend.prompt.mock.calls[1][0]).toBe('acp-session-1');
+        session.queue.close();
+        await launcher;
+        backend.disconnect.mockClear();
+    });
+
+    it('shows the load error, stays disconnected and retries on the next prompt', async () => {
+        const { session, sentAgentMessages, backend, launcher } = await startAndExit();
+        harness.loadSessionImpl = async () => { throw new Error('load failed'); };
+
+        session.queue.push('two', createMode());
+        await until(() => backend.loadSession.mock.calls.length === 1);
+        await until(() => sentAgentMessages.some(message => String((message as { message?: string }).message).includes('load failed')));
+        expect(harness.promptCount).toBe(1);
+
+        harness.loadSessionImpl = null;
+        session.queue.push('three', createMode());
+        await until(() => harness.promptCount === 2);
+        expect(backend.loadSession).toHaveBeenCalledTimes(2);
+        expect(harness.promptContents[1]).toEqual([expect.objectContaining({ text: expect.stringContaining('three') })]);
+        session.queue.close();
+        await launcher;
+    });
+
+    it('refuses /compact, /clear, fork and rewind while disconnected without reconnecting', async () => {
+        const { session, sessionEvents, rpcHandlers, backend, launcher } = await startAndExit();
+
+        session.queue.push('', createCompactMode());
+        session.queue.push('', createClearMode());
+        await until(() => sessionEvents.filter(event => String(event.message).includes('Send a message first')).length === 2);
+        await expect(rpcHandlers.get(RPC_METHODS.ForkConversation)!({})).rejects.toThrow('Send a message first');
+
+        expect(backend.loadSession).not.toHaveBeenCalled();
+        expect(backend.initialize).toHaveBeenCalledTimes(1);
+        expect(harness.promptCount).toBe(1);
+        session.queue.close();
+        await launcher;
+    });
+
+    it('refuses rewind while disconnected', async () => {
+        harness.detectedVersion = 'v2'; harness.discoveredPort = 41234;
+        harness.discoveredPassword = 'fixture-password'; harness.servePid = process.pid;
+        const rows = [{ id: 'u1', type: 'user', text: 'one' }, { id: 'a1', type: 'assistant', text: 'answer' }];
+        harness.clientMetadata = { path: '/tmp/hapi-opencode-test', host: 'fixture', opencodeSessionId: 'acp-session-1',
+            opencodeHistoryCheckpoint: { sessionId: 'acp-session-1', messageIds: rows.map(row => row.id), userMessageIds: ['u1'], localMessageIds: [] },
+            conversationHistoryIndexes: { one: 0 } };
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+            const url = String(input);
+            if (url.includes('/message?')) return Response.json({ data: rows, cursor: {} });
+            if (url.endsWith('/active')) return Response.json({ data: {} });
+            if (url.endsWith('/inbox')) return Response.json({ data: [] });
+            if (url.endsWith('/doc') || url.endsWith('/openapi.json')) return Response.json({ paths: {
+                '/api/session/{sessionID}/fork': {}, '/api/session/{sessionID}/revert/stage': {}, '/api/session/{sessionID}/revert/commit': {} } });
+            return Response.json({ data: { id: 'acp-session-1' } });
+        });
+        const { session, rpcHandlers } = createSessionStub([{ message: 'one', mode: createMode() }], { keepOpen: true });
+        session.sessionId = 'acp-session-1';
+        Object.assign(session.client, { flushMetadata: async () => true, flush: async () => true, refreshMetadata: async () => true,
+            on: vi.fn(), off: vi.fn(), reportOpenCodeRewind: async () => { throw new Error('no rewind report expected'); } });
+        const launcher = opencodeRemoteLauncher({ ...session, runtimeGate: new OpenCodeRuntimeGate() } as never);
+        try {
+            await until(() => harness.promptCount === 1 && harness.exitHandler !== null);
+            await vi.waitFor(() => expect(rpcHandlers.get(RPC_METHODS.RewindConversation)).toBeTypeOf('function'));
+            await until(() => harness.events.includes('prompt:end'));
+            harness.exitHandler!();
+
+            await expect(rpcHandlers.get(RPC_METHODS.RewindConversation)!({})).rejects.toThrow('Send a message first');
+        } finally { session.queue.close(); await launcher; fetchSpy.mockRestore(); }
     });
 });

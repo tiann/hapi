@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const transportState = vi.hoisted(() => ({
-    calls: [] as Array<{ method: string; params?: unknown }>
+    calls: [] as Array<{ method: string; params?: unknown }>,
+    exitHandlers: [] as Array<() => void>
 }));
 
 vi.mock('./AcpStdioTransport', () => {
@@ -11,6 +12,7 @@ vi.mock('./AcpStdioTransport', () => {
         }
         onNotification = vi.fn();
         onStderrError = vi.fn();
+        onExit = vi.fn((handler: () => void) => { transportState.exitHandlers.push(handler); });
         registerRequestHandler = vi.fn();
         sendRequest = vi.fn(async (method: string, params?: unknown) => {
             transportState.calls.push({ method, params });
@@ -35,6 +37,18 @@ vi.mock('./AcpStdioTransport', () => {
 import { AcpSdkBackend } from './AcpSdkBackend';
 
 describe('AcpSdkBackend.initialize', () => {
+    it('forwards the transport exit signal', async () => {
+        transportState.exitHandlers.length = 0;
+        const backend = new AcpSdkBackend({ command: 'opencode', args: ['acp'] });
+        const onExit = vi.fn();
+        backend.setExitListener(onExit);
+
+        await backend.initialize();
+        transportState.exitHandlers[0]();
+
+        expect(onExit).toHaveBeenCalledTimes(1);
+    });
+
     it('advertises Cursor-compatible parameterized model picker support', async () => {
         const backend = new AcpSdkBackend({ command: 'agent', args: ['acp'] });
 

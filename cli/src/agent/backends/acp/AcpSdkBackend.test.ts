@@ -59,6 +59,7 @@ describe('AcpSdkBackend', () => {
         const transport = {
             onNotification: vi.fn(),
             onStderrError: vi.fn(),
+            onExit: vi.fn(),
             registerRequestHandler: vi.fn(),
             sendRequest: vi.fn(),
             close: vi.fn(async () => {})
@@ -87,6 +88,7 @@ describe('AcpSdkBackend', () => {
         const transport = {
             onNotification: vi.fn(),
             onStderrError: vi.fn(),
+            onExit: vi.fn(),
             registerRequestHandler: vi.fn(),
             sendRequest: vi.fn()
                 .mockRejectedValueOnce(new Error('transient initialize failure'))
@@ -117,6 +119,7 @@ describe('AcpSdkBackend', () => {
         const transport = {
             onNotification: vi.fn(),
             onStderrError: vi.fn(),
+            onExit: vi.fn(),
             registerRequestHandler: vi.fn(),
             sendRequest: vi.fn(() => reply.promise),
             close: vi.fn(async () => { reply.reject(new Error('transport closed')); })
@@ -152,6 +155,7 @@ describe('AcpSdkBackend', () => {
         const transport = {
             onNotification: vi.fn(),
             onStderrError: vi.fn(),
+            onExit: vi.fn(),
             registerRequestHandler: vi.fn(),
             isAlive: () => alive,
             sendRequest: vi.fn(async () => {
@@ -3268,6 +3272,7 @@ describe('AcpSdkBackend agentInfo.version and flushPendingMessageBuffers', () =>
                 deliver = cb;
             },
             onStderrError: () => {},
+            onExit: () => {},
             registerRequestHandler: () => {},
             isAlive: () => true,
             getProcessPid: () => 1234,
@@ -3337,7 +3342,8 @@ describe('AcpSdkBackend agentInfo.version and flushPendingMessageBuffers', () =>
                 }),
                 sendNotification: vi.fn(),
                 onNotification: (cb: (method: string, params: unknown) => void) => { deliver = cb; },
-                onStderrError: () => {}, registerRequestHandler: () => {},
+                onStderrError: () => {},
+                onExit: () => {}, registerRequestHandler: () => {},
                 isAlive: () => true, getProcessPid: () => 1234, close: async () => true
             } as unknown as AcpStdioTransport));
             await backend.initialize();

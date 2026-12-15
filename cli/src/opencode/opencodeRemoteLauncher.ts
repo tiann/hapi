@@ -156,6 +156,8 @@ type OpencodeSteerOperation = {
     release: () => void;
 };
 
+const OPENCODE_STOPPED_REFUSAL = 'OpenCode is stopped. Send a message first to reconnect.';
+
 /**
  * Pure decision logic for handleAbort()'s final step: which status message
  * to show, and whether `thinking` should be cleared. Extracted out of the
@@ -317,6 +319,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     private entryRetryTimer: NodeJS.Timeout | undefined;
     private entryRetryAttempt = 0;
     private rewindStopped = false;
+    /** The ACP child exited; the next ordinary prompt starts a new one. */
+    private disconnected = false;
+    /** REST handles of the first child were dropped by a reconnect. */
+    private restDropped = false;
     private readonly rewindEntryAbortController = new AbortController();
     private rewindSupersededId: string | undefined;
     private v2Steers = new Map<string, OpencodeV2SteerEntry>();
@@ -490,6 +496,11 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
 
         backend.onStderrError((error) => {
             this.handleAcpStderrError(error);
+        });
+        backend.setExitListener(() => {
+            if (this.shouldExit || this.disconnected) return;
+            this.disconnected = true;
+            session.sendSessionEvent({ type: 'message', message: 'OpenCode stopped; your next message will reconnect to the same conversation.' });
         });
 
         await backend.initialize();
@@ -987,6 +998,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     opencodeWorkerProcess: { workerId: this.workerId, pid: process.pid, startMarker: workerStartMarker } }));
             if (!await session.client.flushMetadata()) return;
             session.client.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, async (payload: unknown) => {
+                this.assertHistoryEditable();
                 const input = payload as { messageLocalId?: string; opencodeRewind?: unknown };
                 const operation = OpenCodeRewindSchema.parse(input?.opencodeRewind);
                 if (input.messageLocalId !== operation.requestedLocalId) throw new Error('Rewind boundary mismatch');
@@ -1055,6 +1067,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             }
         }
         session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ForkConversation, async (payload: unknown) => {
+            this.assertHistoryEditable();
             const release = this.runtimeGate.enterRuntime();
             try {
             const messageLocalId = payload !== null && typeof payload === 'object' && !Array.isArray(payload)
@@ -1264,6 +1277,24 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 }
 
                 this.settleBackendSoftSteers(backend, null, 'dequeue');
+
+                if (this.disconnected) {
+                    batchSettled = true;
+                    if (batch.mode.operation) {
+                        session.queue.commitBatch(batch, { maintenance: true });
+                        session.sendSessionEvent({ type: 'message', message: OPENCODE_STOPPED_REFUSAL });
+                        continue;
+                    }
+                    try {
+                        await this.reconnect(backend, acpSessionId, session.path, mcpServerList);
+                        batchSettled = false;
+                    } catch (error) {
+                        logger.warn('[opencode-remote] reconnect failed', error);
+                        session.queue.commitBatch(batch);
+                        this.surfaceAgentError(`OpenCode reconnect failed, your message was not delivered. Send it again to retry. ${error instanceof Error ? error.message : String(error)}`);
+                        continue;
+                    }
+                }
 
                 // /clear is deliberately a queue operation rather than a direct
                 // slash side effect: every prompt and /compact ahead of it has
@@ -2540,6 +2571,30 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         // failure and this callback never runs; runOpencode then archives the
         // source as an error rather than spawning a potentially concurrent
         // replacement.
+    }
+
+    private assertHistoryEditable(): void {
+        if (this.disconnected) throw new Error(OPENCODE_STOPPED_REFUSAL);
+        if (this.restDropped) throw new Error('Rewind and fork are unavailable after OpenCode reconnected.');
+    }
+
+    /** Replaces the dead ACP child and loads the same native session again. */
+    private async reconnect(backend: AcpSdkBackend, sessionId: string, cwd: string, mcpServers: ReturnType<typeof toAcpMcpServers>): Promise<void> {
+        // close() kills the old child's process tree before the replacement is spawned.
+        await backend.disconnect();
+        await backend.initialize();
+        const loaded = await backend.loadSession({ sessionId, cwd, mcpServers });
+        if (loaded !== sessionId) throw new Error('OpenCode loaded a different session.');
+        this.disconnected = false;
+        if (this.v2RestInfo) {
+            // Port, password and event stream belonged to the previous child.
+            this.v2RestInfo = null;
+            this.restDropped = true;
+            this.nativeTranscript?.close();
+            this.nativeTranscript = null;
+            this.eventStream?.close();
+            this.eventStream = null;
+        }
     }
 
     private handleAcpStderrError(error: AcpStderrError): void {

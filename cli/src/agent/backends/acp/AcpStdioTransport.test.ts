@@ -126,7 +126,6 @@ describe('AcpStdioTransport agent CLI guard', () => {
         spawnState.kill.mockClear();
         vi.mocked(killProcessByChildProcess).mockClear();
         spawnState.exitCode = null;
-        spawnState.pid = 424242;
         spawnState.spawnCallOrder = [];
         spawnState.exitHandlers = [];
         spawnState.closeHandlers = [];
@@ -775,5 +774,33 @@ describe('AcpStdioTransport closed stdin writes', () => {
         const transport = await AcpStdioTransport.create({ command: 'gemini' });
         await expect(transport.sendRequest('initialize')).rejects.toThrow('WritableIterable is closed');
         await expect(transport.sendRequest('session/new')).rejects.toThrow('WritableIterable is closed');
+    });
+});
+
+describe('AcpStdioTransport exit signal', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.mocked(killProcessByChildProcess).mockClear();
+    });
+
+    test('reports a child exit that HAPI did not ask for', async () => {
+        const transport = await AcpStdioTransport.create({ command: 'opencode', args: ['acp'] });
+        const onExit = vi.fn();
+        transport.onExit(onExit);
+
+        for (const handler of spawnState.exitHandlers) handler(1, null);
+
+        expect(onExit).toHaveBeenCalledTimes(1);
+    });
+
+    test('does not report an exit that follows close()', async () => {
+        const transport = await AcpStdioTransport.create({ command: 'opencode', args: ['acp'] });
+        const onExit = vi.fn();
+        transport.onExit(onExit);
+
+        await transport.close();
+        for (const handler of spawnState.exitHandlers) handler(null, 'SIGTERM');
+
+        expect(onExit).not.toHaveBeenCalled();
     });
 });
