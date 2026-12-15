@@ -114,12 +114,14 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
             }
         }
         if (!grantingRoot) {
-            throw fail('Access denied: path is outside the allowed read roots')
+            lookupError ??= 'Access denied: path is outside the allowed read roots'
+            continue
         }
         // The producing optional root owns the budget even inside the workspace.
         // Workspace realpath can follow a link into a stalled optional mount,
         // so bound resolution until its canonical grant is known.
-        let operationRoot = root !== roots[0] ? root : grantingRoot
+        let operationRoot = root !== roots[0] ? root
+            : roots.slice(1).find(allowedRoot => validatePath(candidate, allowedRoot.path).valid) ?? grantingRoot
         let remainingCandidateMs = roots.length > 1 ? OPTIONAL_ROOT_PROBE_BUDGET_MS / (roots.length - 1) : undefined
         const candidateController = new AbortController()
         async function probeCandidate<T>(probe: () => Promise<T>): Promise<T> {
@@ -130,7 +132,7 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
             let timer: ReturnType<typeof setTimeout> | undefined
             try {
                 return await Promise.race([
-                    optionalOperation(operationRoot!.path, probe, candidateController.signal),
+                    optionalOperation(operationRoot === roots[0] ? candidate : operationRoot.path, probe, candidateController.signal),
                     new Promise<never>((_resolve, reject) => {
                         timer = setTimeout(() => {
                             candidateController.abort()
@@ -146,17 +148,21 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
         try {
             const realPath = await probeCandidate(() => realpath(candidate))
             let canonicalRootAllowed = false
-            // Check resolved roots, then configured paths containing the target,
-            // before waiting on unrelated optional roots.
+            // Match optional roots before the workspace so an overlapping
+            // workspace grant cannot remove their I/O budget.
+            const containsCanonicalPath = (rootPath: string): boolean => realPath === rootPath
+                || realPath.startsWith(rootPath.endsWith(sep) ? rootPath : rootPath + sep)
+            const matchingOptionalRoots = roots.slice(1).filter(allowedRoot =>
+                allowedRoot.realPath ? containsCanonicalPath(allowedRoot.realPath) : validatePath(realPath, allowedRoot.path).valid)
             for (const allowedRoot of [
-                ...roots.filter(root => root.realPath !== undefined),
-                ...roots.filter(root => root.realPath === undefined && validatePath(realPath, root.path).valid),
-                ...roots.filter(root => root.realPath === undefined && !validatePath(realPath, root.path).valid),
+                ...matchingOptionalRoots,
+                ...roots.filter(root => !matchingOptionalRoots.includes(root) && root.realPath !== undefined),
+                ...roots.filter(root => !matchingOptionalRoots.includes(root) && root.realPath === undefined),
             ]) {
                 const canonicalRoot = await resolveRoot(allowedRoot)
                 // Canonical paths retain case distinctions, including in
                 // case-sensitive directories on Windows.
-                if (canonicalRoot && (realPath === canonicalRoot || realPath.startsWith(canonicalRoot.endsWith(sep) ? canonicalRoot : canonicalRoot + sep))) {
+                if (canonicalRoot && containsCanonicalPath(canonicalRoot)) {
                     canonicalRootAllowed = true
                     if (allowedRoot !== roots[0]) {
                         grantingRoot = allowedRoot
@@ -189,7 +195,7 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
         } catch (error) {
             const code = (error as NodeJS.ErrnoException).code
             if (code === 'ENOENT' || code === 'ENOTDIR') continue
-            if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP' || code === 'ETIMEDOUT' || (code === 'EIO' && grantingRoot !== roots[0])) {
+            if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP' || code === 'ETIMEDOUT' || (code === 'EIO' && operationRoot !== roots[0])) {
                 lookupError ??= getErrorMessage(error, 'Failed to read file')
                 continue
             }

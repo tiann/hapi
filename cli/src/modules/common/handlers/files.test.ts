@@ -377,8 +377,101 @@ describe('file RPC handlers', () => {
         }
     })
 
+    it.each(['relative', 'absolute'])('keeps unrelated %s workspace files readable after a stalled lookup', async location => {
+        await mkdir(join(rootDir, 'linked'))
+        await mkdir(join(readRoot, 'linked'))
+        await writeFile(join(readRoot, 'linked', 'notes.md'), 'fallback')
+        await writeFile(join(rootDir, 'local.md'), 'workspace')
+        await writeFile(join(readRoot, 'local.md'), 'optional copy')
+        vi.stubEnv('HAPI_READ_ROOTS', readRoot)
+        const candidate = join(rootDir, 'linked', 'notes.md')
+        const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises')
+        let start!: () => void
+        let release!: () => void
+        const started = new Promise<void>(resolve => { start = resolve })
+        const stalled = vi.fn(() => new Promise<string>(resolve => { start(); release = () => resolve(candidate) }))
+        vi.mocked(realpath).mockImplementation((path, options) => String(path) === candidate ? stalled() : fs.realpath(path, options))
+        vi.useFakeTimers()
+        const first = read(join('linked', 'notes.md'))
+        await started
+        try {
+            await vi.advanceTimersByTimeAsync(10_000)
+            expect(await first).toMatchObject({ success: true })
+            expect(await read(location === 'absolute' ? join(rootDir, 'local.md') : 'local.md')).toMatchObject({
+                success: true, content: Buffer.from('workspace').toString('base64')
+            })
+            expect(await read(join('linked', 'notes.md'))).toMatchObject({ success: true })
+            expect(stalled).toHaveBeenCalledOnce()
+        } finally { release(); await first }
+    })
+
+    it.each([
+        { location: 'relative', maxBytes: undefined },
+        { location: 'relative', maxBytes: 1024 },
+        { location: 'absolute', maxBytes: undefined },
+        { location: 'absolute', maxBytes: 1024 },
+        { location: 'producing root', maxBytes: undefined },
+        { location: 'producing root', maxBytes: 1024 },
+    ])('bounds nested optional content reached by $location with maxBytes=$maxBytes', async ({ location, maxBytes }) => {
+        const nested = join(rootDir, 'shared')
+        await mkdir(nested)
+        await writeFile(join(nested, 'notes.md'), 'slow')
+        const canonicalFile = await realpath(join(nested, 'notes.md'))
+        const requested = location === 'absolute' ? join(nested, 'notes.md') : location === 'relative' ? join('shared', 'notes.md') : 'notes.md'
+        await mkdir(join(readRoot, 'shared'))
+        await writeFile(join(readRoot, location === 'relative' ? requested : 'notes.md'), 'fallback')
+        vi.stubEnv('HAPI_READ_ROOTS', [nested, readRoot].join(delimiter))
+        const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises')
+        let start!: () => void
+        let release!: () => void
+        const started = new Promise<void>(resolve => { start = resolve })
+        vi.mocked(readFile).mockImplementation((path, options) => String(path) === canonicalFile && maxBytes === undefined
+            ? new Promise(resolve => { start(); release = () => resolve(Buffer.from('slow')) }) : fs.readFile(path, options))
+        vi.mocked(open).mockImplementation((path, flags, mode) => String(path) === canonicalFile && maxBytes !== undefined
+            ? new Promise(resolve => { start(); release = () => { void fs.open(path, flags, mode).then(resolve) } }) : fs.open(path, flags, mode))
+        vi.useFakeTimers()
+        let settled = false
+        const response = read(requested, maxBytes).then(result => { settled = true; return result })
+        await started
+        try {
+            await vi.advanceTimersByTimeAsync(5000)
+            await vi.waitFor(() => expect(settled).toBe(true), { timeout: 100 })
+            expect(await response).toMatchObject(location === 'absolute'
+                ? { success: false, error: expect.stringContaining('ETIMEDOUT') }
+                : { success: true, content: Buffer.from('fallback').toString('base64') })
+        } finally { release(); await response; await vi.advanceTimersByTimeAsync(0) }
+    })
+
+    it.each([undefined, 1024])('falls back after EIO from a nested producing root with maxBytes=%s', async maxBytes => {
+        const nested = join(rootDir, 'shared')
+        await mkdir(nested)
+        await writeFile(join(nested, 'notes.md'), 'unreadable')
+        await writeFile(join(readRoot, 'notes.md'), 'fallback')
+        const canonicalFile = await realpath(join(nested, 'notes.md'))
+        const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises')
+        const error = Object.assign(new Error('EIO: input/output error'), { code: 'EIO' })
+        vi.mocked(readFile).mockImplementation((path, options) => String(path) === canonicalFile ? Promise.reject(error) : fs.readFile(path, options))
+        vi.mocked(open).mockImplementation((path, flags, mode) => String(path) === canonicalFile ? Promise.reject(error) : fs.open(path, flags, mode))
+        vi.stubEnv('HAPI_READ_ROOTS', [nested, readRoot].join(delimiter))
+        expect(await read('notes.md', maxBytes)).toMatchObject({ success: true, content: Buffer.from('fallback').toString('base64') })
+        await rm(join(readRoot, 'notes.md'))
+        expect(await read('notes.md', maxBytes)).toMatchObject({ success: false, error: expect.stringContaining('EIO') })
+    })
+
+    it.each([undefined, 1024])('tries relative roots after a lexical workspace denial with maxBytes=%s', async maxBytes => {
+        const docs = join(fixtureDir, 'team', 'docs')
+        await mkdir(docs, { recursive: true })
+        await writeFile(join(docs, 'notes.md'), 'allowed')
+        vi.stubEnv('HAPI_READ_ROOTS', docs)
+        const requested = join('..', 'docs', 'notes.md')
+        expect(await read(requested, maxBytes)).toMatchObject({ success: true, content: Buffer.from('allowed').toString('base64') })
+        await rm(join(docs, 'notes.md'))
+        expect(await read(requested, maxBytes)).toMatchObject({ success: false, error: expect.stringContaining('Access denied') })
+    })
+
     it('aborts abandoned full-file reads while preserving the pending cleanup slot', async () => {
         await writeFile(join(readRoot, 'notes.md'), 'slow')
+        const canonicalFile = await realpath(join(readRoot, 'notes.md'))
         const later = join(fixtureDir, 'later')
         await mkdir(later)
         await writeFile(join(later, 'notes.md'), 'fallback')
@@ -390,7 +483,7 @@ describe('file RPC handlers', () => {
         const started = new Promise<void>(resolve => { start = resolve })
         const slow = vi.fn(async () => { start(); await new Promise<void>(resolve => { release = resolve }); return Buffer.from('slow') })
         vi.mocked(readFile).mockImplementation((path, options) => {
-            if (String(path) !== join(readRoot, 'notes.md')) return fs.readFile(path, options)
+            if (String(path) !== canonicalFile) return fs.readFile(path, options)
             signal = typeof options === 'object' && options ? options.signal ?? undefined : undefined
             return slow()
         })
