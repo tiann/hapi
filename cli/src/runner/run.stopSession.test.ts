@@ -18,6 +18,8 @@ const mocks = vi.hoisted(() => ({
     refreshScope: vi.fn(),
     stopScope: vi.fn(),
     runtimeAlive: vi.fn(() => true),
+    startMarker: vi.fn(() => 'generation'),
+    bootId: vi.fn<() => string | null>(() => null),
     alive: vi.fn<(pid: number) => boolean>(() => true),
 }))
 
@@ -56,7 +58,8 @@ vi.mock('@/utils/process', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/process')>(),
     isWindows: () => false,
     isProcessAlive: mocks.alive,
-    getProcessStartMarker: () => 'generation',
+    getProcessStartMarker: mocks.startMarker,
+    getSystemBootId: mocks.bootId,
     killProcess: mocks.kill,
     killProcessTreeByPid: mocks.kill,
     killProcessByChildProcess: mocks.kill,
@@ -85,7 +88,7 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         })
         // Stop startup at control-server registration. Exercise its real closure
         // without installing process handlers, taking a lock, or connecting a hub.
-        writeFileSync(join(home, 'runner.json.verified-exits.json'), JSON.stringify(['exited']))
+        writeFileSync(join(home, 'runner.json.verified-exits.json'), JSON.stringify([{ id: 'exited' }]))
         reopenRunner = async () => {
             vi.spyOn(process, 'on').mockReturnValue(process)
             vi.spyOn(process, 'exit').mockImplementation(() => { throw captured })
@@ -119,6 +122,8 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         mocks.captureScope.mockReturnValue({ pid: 4243, bootId: randomUUID(), members: { '4243': 'start' } })
         mocks.refreshScope.mockReturnValue('owned')
         mocks.stopScope.mockResolvedValue(false)
+        mocks.startMarker.mockReset().mockReturnValue('generation')
+        mocks.bootId.mockReset().mockReturnValue(randomUUID())
         mocks.runtimeAlive.mockReset().mockReturnValue(true)
         mocks.alive.mockReset().mockReturnValue(true)
     })
@@ -231,7 +236,9 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         if (state === 'owned') {
             record.pid = child.pid
             record.sessions = { sibling: { threadId: 'other', namespace: 'test', active: true } }
+            mocks.alive.mockReturnValue(true)
             await stopSession(`registry-dsh-${state}`)
+            mocks.alive.mockReturnValue(false)
             expect(mocks.stopScope).not.toHaveBeenCalled()
         }
         mocks.readRuntimes.mockRejectedValue(new Error('malformed unrelated record'))
@@ -256,6 +263,73 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         mocks.stopScope.mockResolvedValue(true)
         await expect(stopSession('stale-registry-dsh')).resolves.toBe('stopped')
         expect(mocks.stopScope).toHaveBeenCalled()
+    })
+
+    it.skipIf(process.platform !== 'linux')('reaps a DSH scope despite a surviving app-server for a reused wrapper PID', async () => {
+        record.sessions = {}
+        const child = Object.assign(new EventEmitter(), {
+            pid: 4264, stdout: new EventEmitter(), stderr: new EventEmitter(), unref() {},
+        })
+        mocks.spawn.mockImplementationOnce(() => {
+            setTimeout(() => reportSession('orphan-server-dsh', { hostPid: child.pid, startedBy: 'runner', flavor: 'dsh' } as Parameters<typeof reportSession>[1]), 0)
+            return child
+        })
+        await spawnSession({ directory: home, agent: 'dsh', reservedSessionId: 'orphan-server-dsh' })
+        child.emit('exit', 0, null)
+        record.pid = child.pid
+        record.marker = 'previous-wrapper'
+        record.serverPid = 5200
+        record.serverMarker = 'server-generation'
+        record.sessions = { sibling: { threadId: 'other', namespace: 'test', active: true } }
+        mocks.runtimeAlive.mockReturnValue(true)
+        mocks.alive.mockImplementation(pid => pid === 5200)
+        mocks.stopScope.mockResolvedValue(true)
+        await expect(stopSession('orphan-server-dsh')).resolves.toBe('stopped')
+        expect(mocks.stopScope).toHaveBeenCalled()
+    })
+
+    it.skipIf(process.platform !== 'linux').each(['probe', 'boot'])('retries incomplete scope capture after a failed %s read before the first webhook', async failure => {
+        record.sessions = {}
+        const child = Object.assign(new EventEmitter(), {
+            pid: 4265, stdout: new EventEmitter(), stderr: new EventEmitter(), unref() {},
+        })
+        mocks.captureScope.mockReturnValueOnce(null)
+        if (failure === 'boot') mocks.bootId.mockReturnValueOnce(null)
+        mocks.spawn.mockImplementationOnce(() => {
+            setTimeout(() => reportSession('retry-scope-dsh', { hostPid: child.pid, startedBy: 'runner', flavor: 'dsh' } as Parameters<typeof reportSession>[1]), 0)
+            return child
+        })
+        await spawnSession({ directory: home, agent: 'dsh', reservedSessionId: 'retry-scope-dsh' })
+        expect(mocks.captureScope).toHaveBeenCalledTimes(2)
+        expect(mocks.captureScope.mock.calls[1]).toEqual(mocks.captureScope.mock.calls[0])
+        child.emit('exit', 0, null)
+        mocks.alive.mockReturnValue(false)
+        mocks.stopScope.mockResolvedValue(true)
+        await expect(stopSession('retry-scope-dsh')).resolves.toBe('stopped')
+    })
+
+    it.skipIf(process.platform !== 'linux').each(['marker', 'boot'])('refuses incomplete scope recapture after the launch %s changes', async changed => {
+        record.sessions = {}
+        const pid = changed === 'marker' ? 4266 : 4267
+        const sessionId = `changed-launch-${changed}`
+        const child = Object.assign(new EventEmitter(), {
+            pid, stdout: new EventEmitter(), stderr: new EventEmitter(), unref() {},
+        })
+        mocks.captureScope.mockReturnValueOnce(null)
+        mocks.spawn.mockImplementationOnce(() => {
+            setTimeout(() => {
+                if (changed === 'marker') mocks.startMarker.mockReturnValue('replacement-generation')
+                else mocks.bootId.mockReturnValue(randomUUID())
+                reportSession(sessionId, { hostPid: pid, startedBy: 'runner', flavor: 'dsh' } as Parameters<typeof reportSession>[1])
+            }, 0)
+            return child
+        })
+        await spawnSession({ directory: home, agent: 'dsh', reservedSessionId: sessionId })
+        child.emit('exit', 0, null)
+        mocks.alive.mockReturnValue(false)
+        await expect(stopSession(sessionId)).resolves.toBe('still_alive')
+        expect(mocks.captureScope).toHaveBeenCalledTimes(1)
+        expect(mocks.stopScope).not.toHaveBeenCalled()
     })
 
     it.skipIf(process.platform !== 'linux')('retires naturally empty detached scopes without rescanning later stops', async () => {
@@ -299,6 +373,8 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         })
         await spawnSession({ directory: home, agent: 'cursor', reservedSessionId: 'exited-cursor' })
         other.emit('exit', 0, null)
+        await expect(stopSession('exited-cursor')).resolves.toBe('already_gone')
+        await reopenRunner()
         await expect(stopSession('exited-cursor')).resolves.toBe('already_gone')
         const child = Object.assign(new EventEmitter(), {
             pid: 4247, stdout: new EventEmitter(), stderr: new EventEmitter(), unref() {},

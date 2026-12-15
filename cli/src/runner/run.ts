@@ -335,9 +335,11 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     const scopeRecordSchema = z.object({
       pid: z.number().int().positive(), sessionIds: z.array(z.string()), scope: DetachedScopeSchema.nullable(),
       wrapperStartMarker: z.string().optional(),
+      scopeId: z.string().uuid().optional(),
+      bootId: z.string().optional(),
     });
     let scopeRecordsReadable = true;
-    const nonDshExitSessions = new Set<string>();
+    const nonDshExitSessions = new Map<string, string>();
     const detachedScopes = (() => {
       try {
         const records = existsSync(scopeFile)
@@ -356,10 +358,19 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         renameSync(temporary, scopeFile);
       } catch (error) { logger.debug('[RUNNER RUN] Failed to persist detached scopes', error); }
     };
+    const refreshScopeEntry = (entry: z.infer<typeof scopeRecordSchema>) => {
+      if (!entry.scope && entry.scopeId && entry.wrapperStartMarker
+          && (!entry.bootId || entry.bootId === getSystemBootId())
+          && isProcessAlive(entry.pid) && getProcessStartMarker(entry.pid) === entry.wrapperStartMarker) {
+        const captured = captureDetachedScope(entry.pid, entry.scopeId);
+        if (getProcessStartMarker(entry.pid) === entry.wrapperStartMarker) entry.scope = captured;
+      }
+      return entry.scope ? refreshDetachedScope(entry.scope) : 'unknown';
+    };
     const refreshDetachedScopes = () => {
       const before = JSON.stringify([...detachedScopes.values()]);
       for (const entry of detachedScopes.values()) {
-        if (entry.scope && refreshDetachedScope(entry.scope) === 'empty'
+        if (refreshScopeEntry(entry) === 'empty'
             && !pidToTrackedSession.has(entry.pid)) {
           for (const id of entry.sessionIds) rememberVerifiedExit(id);
           rememberVerifiedExit(`PID-${entry.pid}`);
@@ -379,7 +390,11 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       try {
         if (!existsSync(exitTombstoneFile)) return new Set<string>();
         const parsed = JSON.parse(readFileSync(exitTombstoneFile, 'utf8'));
-        return new Set<string>(Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === 'string' && !value.startsWith('PID-')) : []);
+        const records = z.array(z.object({ id: z.string(), flavor: z.string().optional() })).parse(parsed);
+        for (const record of records) {
+          if (!record.id.startsWith('PID-') && record.flavor && record.flavor !== 'dsh') nonDshExitSessions.set(record.id, record.flavor);
+        }
+        return new Set(records.map(record => record.id).filter(id => !id.startsWith('PID-')));
       } catch (error) {
         logger.debug('[RUNNER RUN] Failed to load verified exit tombstones:', error);
         return new Set<string>();
@@ -391,7 +406,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     const persistVerifiedExits = () => {
       const tmp = `${exitTombstoneFile}.${process.pid}.tmp`;
       try {
-        writeFileSync(tmp, JSON.stringify([...verifiedExitTombstones]));
+        writeFileSync(tmp, JSON.stringify([...verifiedExitTombstones].map(id => ({ id, flavor: nonDshExitSessions.get(id) }))));
         renameSync(tmp, exitTombstoneFile);
       } catch (error) {
         logger.debug('[RUNNER RUN] Failed to persist verified exit tombstones:', error);
@@ -476,6 +491,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       } else if (generation === 'exited') {
         persistedResumeProcesses.delete(pid);
         if (!alive) {
+          if (record.flavor && record.flavor !== 'dsh') {
+            nonDshExitSessions.set(record.requestedSessionId, record.flavor);
+            if (record.confirmedSessionId) nonDshExitSessions.set(record.confirmedSessionId, record.flavor);
+          }
           rememberVerifiedExit(record.requestedSessionId);
           if (record.confirmedSessionId) rememberVerifiedExit(record.confirmedSessionId);
         }
@@ -566,7 +585,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         const scopeEntry = detachedScopes.get(pid);
         if (scopeEntry) {
           if (!scopeEntry.sessionIds.includes(sessionId)) scopeEntry.sessionIds.push(sessionId);
-          if (scopeEntry.scope) refreshDetachedScope(scopeEntry.scope);
+          refreshScopeEntry(scopeEntry);
           persistDetachedScopes();
         }
         const persisted = persistedResumeProcesses.get(pid);
@@ -1059,6 +1078,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             pid, sessionIds: trackedSession.requestedHappySessionId ? [trackedSession.requestedHappySessionId] : [],
             scope: captureDetachedScope(pid, detachedScopeId),
             wrapperStartMarker: getProcessStartMarker(pid) ?? undefined,
+            scopeId: detachedScopeId,
+            bootId: getSystemBootId() ?? undefined,
           });
           persistDetachedScopes();
         }
@@ -1828,21 +1849,23 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           ? sessionId === `PID-${entry.pid}` && Boolean(opts?.processStartMarker)
             && entry.wrapperStartMarker === opts?.processStartMarker
           : entry.sessionIds.includes(sessionId));
+      let otherFlavor = nonDshExitSessions.get(sessionId);
       let scopeReadRequired = process.platform === 'linux' && !scopeRecordsReadable;
       if (scopeReadRequired && !entries.length) {
-        const knownOtherFlavor = nonDshExitSessions.has(sessionId) || [...pidToTrackedSession.values()].some(session => {
-          const metadata = session.sharedSessions?.[sessionId]
-            ?? session.happySessionMetadataFromLocalWebhook;
-          return (session.happySessionId === sessionId || session.requestedHappySessionId === sessionId
-            || Boolean(session.sharedSessions?.[sessionId]) || sessionId === `PID-${session.pid}`)
-            && Boolean(metadata?.flavor && metadata.flavor !== 'dsh');
-        }) || [...persistedResumeProcesses.values()].some(record =>
-          (record.requestedSessionId === sessionId || record.confirmedSessionId === sessionId
-            || sessionId === `PID-${record.pid}`) && Boolean(record.flavor && record.flavor !== 'dsh'));
-        const runtimes = knownOtherFlavor ? [] : await readRuntimes({ strict: true }).catch(() => []);
-        scopeReadRequired = !knownOtherFlavor && !runtimes.some(runtime =>
-          runtime.hub === configuration.apiUrl && runtime.authHash === runtimeAuthHash()
-          && Boolean(runtime.sessions[sessionId]));
+        for (const session of pidToTrackedSession.values()) {
+          const metadata = session.sharedSessions?.[sessionId] ?? session.happySessionMetadataFromLocalWebhook;
+          if ((session.happySessionId === sessionId || session.requestedHappySessionId === sessionId
+              || Boolean(session.sharedSessions?.[sessionId]) || sessionId === `PID-${session.pid}`)
+              && metadata?.flavor && metadata.flavor !== 'dsh') otherFlavor = metadata.flavor;
+        }
+        for (const record of persistedResumeProcesses.values()) {
+          if ((record.requestedSessionId === sessionId || record.confirmedSessionId === sessionId
+              || sessionId === `PID-${record.pid}`) && record.flavor && record.flavor !== 'dsh') otherFlavor = record.flavor;
+        }
+        const runtimes = otherFlavor ? [] : await readRuntimes({ strict: true }).catch(() => []);
+        if (runtimes.some(runtime => runtime.hub === configuration.apiUrl
+            && runtime.authHash === runtimeAuthHash() && Boolean(runtime.sessions[sessionId]))) otherFlavor = 'codex';
+        scopeReadRequired = !otherFlavor;
       }
       const intentional = markIntentionalStop(sessionId);
       const terminated = new Set<number>();
@@ -1850,9 +1873,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         const result = await attemptStopSession(sessionId, opts, terminated);
         if (result === 'still_alive') return result;
         if (scopeReadRequired) return 'still_alive';
-        if (!scopeRecordsReadable && !sessionId.startsWith('PID-')
+        if (!scopeRecordsReadable && otherFlavor && !sessionId.startsWith('PID-')
             && (result === 'stopped' || result === 'already_gone')) {
-          nonDshExitSessions.add(sessionId);
+          nonDshExitSessions.set(sessionId, otherFlavor);
           rememberVerifiedExit(sessionId);
         }
         if (!entries.length) return result;
@@ -1869,7 +1892,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             if (runtimes === null && ownership !== 'owned') return 'still_alive';
             if (runtimes && wrapperHasActiveSiblingRoots(runtimes.filter(runtime =>
               runtime.hub === configuration.apiUrl && runtime.authHash === runtimeAuthHash()
-              && runtimeMayBeAlive(runtime)), sessionId, entry.pid)) continue;
+              && isProcessAlive(runtime.pid) && Boolean(runtime.marker)
+              && getProcessStartMarker(runtime.pid) === runtime.marker), sessionId, entry.pid)) continue;
           }
           if (!await stopDetachedScope(entry.scope)) return 'still_alive';
           for (const id of entry.sessionIds) rememberVerifiedExit(id);
@@ -1909,9 +1933,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       const exitFlavor = session?.happySessionMetadataFromLocalWebhook?.flavor
         ?? persistedResumeProcesses.get(pid)?.flavor;
       if (exitFlavor && exitFlavor !== 'dsh') {
-        for (const id of Object.keys(session?.sharedSessions ?? {})) nonDshExitSessions.add(id);
-        if (requestedSessionId) nonDshExitSessions.add(requestedSessionId);
-        if (confirmedSessionId) nonDshExitSessions.add(confirmedSessionId);
+        for (const id of Object.keys(session?.sharedSessions ?? {})) nonDshExitSessions.set(id, exitFlavor);
+        if (requestedSessionId) nonDshExitSessions.set(requestedSessionId, exitFlavor);
+        if (confirmedSessionId) nonDshExitSessions.set(confirmedSessionId, exitFlavor);
       }
       const scopeEntry = detachedScopes.get(pid);
       const scopeEmpty = !scopeEntry || Boolean(scopeEntry.scope && refreshDetachedScope(scopeEntry.scope) === 'empty');

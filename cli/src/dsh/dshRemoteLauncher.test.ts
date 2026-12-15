@@ -362,6 +362,22 @@ describe('DshRemoteLauncher', () => {
         expect(harness.backend!.disconnect).toHaveBeenCalledTimes(1)
     })
 
+    it('interrupts the startup metadata acknowledgement wait at terminal close', async () => {
+        const session = createSession()
+        let release!: () => void
+        const pending = new Promise<boolean>(resolve => { release = () => resolve(true) })
+        session.client.flushMetadata.mockImplementationOnce(() => pending)
+        const launcher = new DshRemoteLauncher(session as never)
+        const launched = launcher.launch()
+        await vi.waitFor(() => expect(session.client.flushMetadata).toHaveBeenCalled())
+        const closed = launcher.close()
+        try {
+            expect(await settlesQuickly(closed)).toBe(true)
+        } finally { release() }
+        await Promise.all([launched, closed])
+        expect(harness.prompts).toHaveLength(0)
+    })
+
     it('does not allocate resources when terminal close precedes launch', async () => {
         const launcher = new DshRemoteLauncher(createSession() as never)
         await launcher.close()

@@ -131,6 +131,18 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
         })
     }
 
+    private async flushStartupMetadata(): Promise<boolean> {
+        const signal = this.lifetimeAbort.signal
+        if (signal.aborted) return false
+        return await new Promise<boolean>((resolve, reject) => {
+            const aborted = () => resolve(false)
+            signal.addEventListener('abort', aborted, { once: true })
+            this.session.client.flushMetadata().then(resolve, reject).finally(() => {
+                signal.removeEventListener('abort', aborted)
+            })
+        })
+    }
+
     private disconnectBackend(backend = this.backend): Promise<void> {
         if (!backend) return Promise.resolve()
         let closing = this.disconnects.get(backend)
@@ -400,7 +412,8 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 // Re-pin through onSessionFound: the respawn replaces the stored
                 // dshSessionId, so a runner restart resumes the live session.
                 this.session.onSessionFound(acpSessionId)
-                const flushed = await this.session.client.flushMetadata()
+                const flushed = await this.flushStartupMetadata()
+                this.assertOpen()
                 if (!flushed) {
                     logger.warn(`[dsh-acp] dshSessionId metadata write did not ACK within the flush window (acpSessionId=${acpSessionId})`)
                 }
@@ -763,7 +776,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             // HAPI row must still store it, and re-pinning a stored id is an
             // idempotent metadata merge.
             this.session.onSessionFound(acpSessionId)
-            const flushed = await this.session.client.flushMetadata()
+            const flushed = await this.flushStartupMetadata()
             this.assertOpen()
             if (!flushed) {
                 logger.warn(`[dsh-acp] dshSessionId metadata write did not ACK within the flush window (acpSessionId=${acpSessionId})`)
