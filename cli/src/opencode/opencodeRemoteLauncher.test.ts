@@ -9349,4 +9349,53 @@ describe('opencodeRemoteLauncher reconnect after the ACP child exits', () => {
             await expect(rpcHandlers.get(RPC_METHODS.RewindConversation)!({})).rejects.toThrow('Send a message first');
         } finally { session.queue.close(); await launcher; fetchSpy.mockRestore(); }
     });
+
+    it('rejects the reservation it refuses while disconnected instead of leaving it pending', async () => {
+        harness.detectedVersion = 'v2'; harness.discoveredPort = 41234;
+        harness.discoveredPassword = 'fixture-password'; harness.servePid = process.pid;
+        const rows = [{ id: 'u1', type: 'user', text: 'one' }, { id: 'a1', type: 'assistant', text: 'answer' }];
+        harness.clientMetadata = { path: '/tmp/hapi-opencode-test', host: 'fixture', opencodeSessionId: 'acp-session-1',
+            opencodeHistoryCheckpoint: { sessionId: 'acp-session-1', messageIds: rows.map(row => row.id), userMessageIds: ['u1'], localMessageIds: [] },
+            conversationHistoryIndexes: { one: 0 } };
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+            const url = String(input);
+            if (url.includes('/message?')) return Response.json({ data: rows, cursor: {} });
+            if (url.endsWith('/active')) return Response.json({ data: {} });
+            if (url.endsWith('/inbox')) return Response.json({ data: [] });
+            if (url.endsWith('/doc') || url.endsWith('/openapi.json')) return Response.json({ paths: {
+                '/api/session/{sessionID}/fork': {}, '/api/session/{sessionID}/revert/stage': {}, '/api/session/{sessionID}/revert/commit': {} } });
+            return Response.json({ data: { id: 'acp-session-1' } });
+        });
+        const reports: OpenCodeRewindReport[] = [];
+        const gate = new OpenCodeRuntimeGate();
+        const { session, rpcHandlers } = createSessionStub([{ message: 'one', mode: createMode() }], { keepOpen: true });
+        session.sessionId = 'acp-session-1';
+        Object.assign(session.client, { flushMetadata: async () => true, flush: async () => true, refreshMetadata: async () => true,
+            on: vi.fn(), off: vi.fn(),
+            reportOpenCodeRewind: async (report: OpenCodeRewindReport): Promise<OpenCodeRewindOperation> => {
+                reports.push(report);
+                return { ...report.operation, phase: 'rejected' };
+            } });
+        const launcher = opencodeRemoteLauncher({ ...session, runtimeGate: gate } as never);
+        try {
+            await until(() => harness.promptCount === 1 && harness.exitHandler !== null);
+            await vi.waitFor(() => expect(rpcHandlers.get(RPC_METHODS.RewindConversation)).toBeTypeOf('function'));
+            await until(() => harness.events.includes('prompt:end'));
+            harness.exitHandler!();
+            const operation: OpenCodeRewindOperation = {
+                operationId: 'refused-rewind', nativeSessionId: 'acp-session-1', workerId: gate.workerId,
+                workerPid: process.pid, workerStartMarker: getProcessStartMarker(process.pid)!,
+                requestedLocalId: 'one', nativeMessageId: 'u1', cutoffSeq: 1, sourceEpoch: 1, sourceMaxSeq: 2,
+                reservationVersion: 2, sourceTranscriptHash: 'a'.repeat(64), phase: 'reserved'
+            };
+
+            await expect(rpcHandlers.get(RPC_METHODS.RewindConversation)!({ messageLocalId: 'one', opencodeRewind: operation }))
+                .rejects.toThrow('Send a message first');
+
+            // The Hub reserved this operation before dispatching the RPC and
+            // refuses later prompts while it is pending; the refusal has to
+            // settle that durable reservation as rejected.
+            expect(reports).toEqual([{ operation, phase: 'rejected' }]);
+        } finally { session.queue.close(); await launcher; fetchSpy.mockRestore(); }
+    });
 });

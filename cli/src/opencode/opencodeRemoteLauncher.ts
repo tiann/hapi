@@ -998,7 +998,14 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     opencodeWorkerProcess: { workerId: this.workerId, pid: process.pid, startMarker: workerStartMarker } }));
             if (!await session.client.flushMetadata()) return;
             session.client.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, async (payload: unknown) => {
-                this.assertHistoryEditable();
+                if (this.disconnected || this.restDropped) {
+                    // The Hub reserved this operation durably before dispatching
+                    // the RPC, and its pending guard refuses every later prompt.
+                    // A bare refusal would leave that reservation pending, so
+                    // settle it as rejected first.
+                    await this.rejectRefusedRewind(payload);
+                    this.assertHistoryEditable();
+                }
                 const input = payload as { messageLocalId?: string; opencodeRewind?: unknown };
                 const operation = OpenCodeRewindSchema.parse(input?.opencodeRewind);
                 if (input.messageLocalId !== operation.requestedLocalId) throw new Error('Rewind boundary mismatch');
@@ -2576,6 +2583,26 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     private assertHistoryEditable(): void {
         if (this.disconnected) throw new Error(OPENCODE_STOPPED_REFUSAL);
         if (this.restDropped) throw new Error('Rewind and fork are unavailable after OpenCode reconnected.');
+    }
+
+    /**
+     * Settle the durable reservation a refused rewind arrived with.
+     *
+     * The Hub writes `opencodeRewind` as `reserved` before it dispatches the
+     * rewind RPC, and every later prompt is refused while that reservation is
+     * pending. A refusal before any native write therefore has to report the
+     * reservation as rejected (the same settlement an unprepared reservation
+     * gets on recovery), or rewind ends up blocking the session it refused.
+     */
+    private async rejectRefusedRewind(payload: unknown): Promise<void> {
+        const operation = OpenCodeRewindSchema.safeParse((payload as { opencodeRewind?: unknown } | null)?.opencodeRewind);
+        if (!operation.success || typeof this.session.client.reportOpenCodeRewind !== 'function') return;
+        try {
+            await this.session.client.reportOpenCodeRewind({ operation: operation.data, phase: 'rejected' });
+        } catch (error) {
+            // The Hub's own reservation recovery still owns an unreported one.
+            logger.warn('[opencode-remote] Refused rewind reservation was not rejected', error);
+        }
     }
 
     /** Replaces the dead ACP child and loads the same native session again. */
