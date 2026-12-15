@@ -65,10 +65,8 @@ export class MessageQueue2<T> {
     private onMessageHandler: ((message: string, mode: T) => void) | null = null;
     /** #1717: `maintenance` marks a batch that consumed a command rather than
      *  delivering a prompt to the agent, so the hub does not read it as an
-     *  answer to a blocked report. `clearQueuedThinkingGrace` acknowledges a
-     *  prompt row the runtime consumed without delivering it, and drops the
-     *  queued-thinking grace no turn will follow. */
-    onBatchConsumed: ((localIds: string[], options?: { maintenance?: boolean; clearQueuedThinkingGrace?: boolean }) => void) | null = null;
+     *  answer to a blocked report. */
+    onBatchConsumed: ((localIds: string[], options?: { maintenance?: boolean }) => void) | null = null;
     /** Optional synchronous admission, before removing or acknowledging a batch. */
     beforeDequeue: (() => void) | null = null;
     modeHasher: (mode: T) => string;
@@ -738,14 +736,14 @@ export class MessageQueue2<T> {
     /** Clear in-flight marks for a deferred batch and emit its hub ACK. */
     commitBatch(
         batch: Pick<CollectedQueueBatch<T>, 'items'>,
-        options?: { maintenance?: boolean; clearQueuedThinkingGrace?: boolean }
+        options?: { maintenance?: boolean }
     ): void {
         const consumedLocalIds = this.clearInFlightBatch(batch);
         if (consumedLocalIds.length === 0) return;
         // One argument for an ordinary commit. Passing an explicit `undefined`
         // changed the observed call shape and broke exact-call assertions
         // across Copilot, Cursor and Grok — the disposition is only ever
-        // supplied for a non-delivery acknowledgement (#1717).
+        // supplied for a maintenance acknowledgement (#1717).
         if (options) this.onBatchConsumed?.(consumedLocalIds, options);
         else this.onBatchConsumed?.(consumedLocalIds);
     }
