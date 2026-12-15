@@ -1,4 +1,5 @@
 import fs from 'fs/promises';
+import { statSync } from 'fs';
 
 /**
  * Result of validating (and optionally creating) a workspace directory before
@@ -73,13 +74,28 @@ export function describeDirectoryCreatedMessage(directory: string, isResume: boo
 }
 
 /**
- * Prefixes a spawn failure message when the cause is a missing cwd. A spawn
- * ENOENT is ambiguous in Node between "binary not found" and "cwd not found"
- * - both produce the same generic message naming the command - so callers
- * check the directory directly and use this when that's the actual cause.
+ * Prefixes a spawn failure message with a cwd diagnosis when `spawnDirectory`
+ * is the actual cause. A spawn ENOENT is ambiguous in Node between "binary
+ * not found" and "cwd not found" - both produce the same generic message
+ * naming the command - so callers check the directory directly and use this
+ * to build the final message.
+ *
+ * Distinguishes a directory that is definitively missing (ENOENT) from one
+ * that exists but is inaccessible for some other reason (e.g. EACCES) -
+ * `fs.existsSync` collapses both into `false`, which would describe a
+ * permissions problem as "does not exist", a different and differently
+ * actionable failure.
  */
-export function describeMissingCwdSpawnError(spawnDirectory: string, fallbackMessage: string): string {
-    return `Workspace directory '${spawnDirectory}' does not exist. ${fallbackMessage}`;
+export function describeCwdSpawnError(spawnDirectory: string, fallbackMessage: string): string {
+    try {
+        statSync(spawnDirectory);
+        return fallbackMessage;
+    } catch (err: any) {
+        if (err?.code === 'ENOENT') {
+            return `Workspace directory '${spawnDirectory}' does not exist. ${fallbackMessage}`;
+        }
+        return `Workspace directory '${spawnDirectory}' is inaccessible (${err?.code ?? 'unknown error'}: ${err?.message ?? err}). ${fallbackMessage}`;
+    }
 }
 
 /**
