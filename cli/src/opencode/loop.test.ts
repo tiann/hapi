@@ -1,9 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const harness = vi.hoisted(() => ({
     runLocalRemoteArgs: [] as Array<Record<string, unknown>>,
     localCalls: [] as Array<{ opts: unknown }>,
-    remoteCalls: [] as Array<{ opts: unknown }>
+    remoteCalls: [] as Array<{ opts: unknown }>,
+    remoteReasons: [] as Array<'switch' | 'exit' | 'replace'>
 }));
 
 vi.mock('@/agent/loopBase', () => ({
@@ -22,7 +23,7 @@ vi.mock('./opencodeLocalLauncher', () => ({
 vi.mock('./opencodeRemoteLauncher', () => ({
     opencodeRemoteLauncher: vi.fn(async (_instance: unknown, opts: unknown) => {
         harness.remoteCalls.push({ opts });
-        return 'exit';
+        return harness.remoteReasons.shift() ?? 'exit';
     })
 }));
 
@@ -111,5 +112,62 @@ describe('opencodeLoop compact availability wiring', () => {
         expect(harness.remoteCalls.length).toBe(1);
         const remoteOpts = harness.remoteCalls[0]?.opts as { onCompactAvailabilityChange?: unknown };
         expect(remoteOpts.onCompactAvailabilityChange).toBe(onCompactAvailabilityChange);
+    });
+});
+
+describe('opencodeLoop remote replacement', () => {
+    function replacementInstance() {
+        const reset = vi.fn();
+        const instance = {
+            sessionId: 'acp-session-1' as string | null,
+            queue: { isClosed: () => true, reset, push: vi.fn() }
+        };
+        const opts = harness.runLocalRemoteArgs.at(-1) as { runRemote: (session: unknown) => Promise<unknown> };
+        return { instance, reset, runRemote: opts.runRemote };
+    }
+
+    it('starts a fresh remote launcher for the same native session when the child exits', async () => {
+        await opencodeLoop(baseOpts({ startingMode: 'remote' }) as Parameters<typeof opencodeLoop>[0]);
+        const remote = replacementInstance();
+        harness.remoteCalls.length = 0;
+        harness.remoteReasons.push('replace', 'exit');
+
+        await expect(remote.runRemote(remote.instance)).resolves.toBe('exit');
+
+        expect(remote.reset).toHaveBeenCalledExactlyOnceWith({ preserveDispatchingReservations: true });
+        expect(harness.remoteCalls).toHaveLength(2);
+        expect(harness.remoteCalls[0].opts).not.toHaveProperty('resumeNativeSessionId');
+        expect(harness.remoteCalls[1].opts).toMatchObject({ resumeNativeSessionId: 'acp-session-1' });
+    });
+
+    it('ends the session instead of replacing when the native session id is unknown', async () => {
+        await opencodeLoop(baseOpts({ startingMode: 'remote' }) as Parameters<typeof opencodeLoop>[0]);
+        const remote = replacementInstance();
+        remote.instance.sessionId = null;
+        harness.remoteCalls.length = 0;
+        harness.remoteReasons.push('replace');
+
+        await expect(remote.runRemote(remote.instance)).resolves.toBe('exit');
+
+        expect(harness.remoteCalls).toHaveLength(1);
+        expect(remote.reset).not.toHaveBeenCalled();
+    });
+
+    it('ends the session instead of replacing when a Stop or teardown reset already emptied the queue', async () => {
+        await opencodeLoop(baseOpts({ startingMode: 'remote' }) as Parameters<typeof opencodeLoop>[0]);
+        const remote = replacementInstance();
+        remote.instance.queue.isClosed = () => false;
+        harness.remoteCalls.length = 0;
+        harness.remoteReasons.push('replace');
+
+        await expect(remote.runRemote(remote.instance)).resolves.toBe('exit');
+
+        expect(harness.remoteCalls).toHaveLength(1);
+        expect(remote.reset).not.toHaveBeenCalled();
+    });
+
+    afterEach(() => {
+        harness.remoteCalls.length = 0;
+        harness.remoteReasons.length = 0;
     });
 });
