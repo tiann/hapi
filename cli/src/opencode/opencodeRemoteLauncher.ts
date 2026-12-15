@@ -1302,7 +1302,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         batchSettled = false;
                     } catch (error) {
                         logger.warn('[opencode-remote] reconnect failed', error);
-                        session.queue.commitBatch(batch);
+                        // The prompt never reached an agent: acknowledge the
+                        // consumed row without recording it as delivered, so
+                        // the Hub cannot clear an unanswered report with it.
+                        session.queue.commitBatch(batch, { clearQueuedThinkingGrace: true });
                         this.surfaceAgentError(`OpenCode reconnect failed, your message was not delivered. Send it again to retry. ${error instanceof Error ? error.message : String(error)}`);
                         continue;
                     }

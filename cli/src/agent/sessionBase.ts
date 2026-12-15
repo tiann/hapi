@@ -79,9 +79,11 @@ export class AgentSessionBase<Mode> {
             ? null
             // Same reason as `commitBatch`: an ordinary acknowledgement keeps
             // its one-argument shape (#1717).
-            : (localIds, options) => (options?.maintenance
-                ? this.client.emitMessagesConsumed(localIds, { maintenance: true })
-                : this.client.emitMessagesConsumed(localIds));
+            : (localIds, options) => {
+                if (!options) return this.client.emitMessagesConsumed(localIds);
+                if (options.maintenance) return this.client.emitMessagesConsumed(localIds, { maintenance: true });
+                return this.client.emitMessagesConsumed(localIds, { clearQueuedThinkingGrace: true });
+            };
 
         this.client.keepAlive(this.thinking, this.mode, this.getKeepAliveRuntime());
         this.keepAliveInterval = setInterval(() => {

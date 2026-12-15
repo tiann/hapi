@@ -9472,4 +9472,18 @@ describe('opencodeRemoteLauncher reconnect after the ACP child exits', () => {
             expect(harness.clientMetadata?.conversationHistoryIndexes).toEqual({ one: 0 });
         } finally { session.queue.close(); await launcher; fetchSpy.mockRestore(); }
     });
+
+    it('does not acknowledge the message as delivered when the reconnect fails', async () => {
+        const { session, sentAgentMessages, launcher } = await startAndExit();
+        const acknowledged: Array<{ localIds: string[]; options?: { clearQueuedThinkingGrace?: boolean; maintenance?: boolean } }> = [];
+        session.queue.onBatchConsumed = (localIds, options) => { acknowledged.push({ localIds, options }); };
+        harness.loadSessionImpl = async () => { throw new Error('load failed'); };
+
+        session.queue.push('two', createMode(), 'two-local');
+        await until(() => sentAgentMessages.some(message => String((message as { message?: string }).message).includes('load failed')));
+
+        expect(acknowledged).toEqual([{ localIds: ['two-local'], options: { clearQueuedThinkingGrace: true } }]);
+        session.queue.close();
+        await launcher;
+    });
 });
