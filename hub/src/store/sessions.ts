@@ -380,7 +380,7 @@ export function getOrCreateSession(
     }
 
     const metadataJson = JSON.stringify(preserveSessionTitle(null, metadata))
-    const compactedAgentState = compactAnsweredRequestInputs(agentState, metadata)
+    const compactedAgentState = compactAnsweredRequestInputs(agentState)
     const agentStateJson = compactedAgentState === null || compactedAgentState === undefined ? null : JSON.stringify(compactedAgentState)
 
     prepareCached(db, `
@@ -534,7 +534,7 @@ export function adoptPreallocatedSession(
             existing.metadata,
             mergeSessionMetadata(existing.metadata, adoptSanitized),
         ))
-        const compactedAgentState = compactAnsweredRequestInputs(agentState, metadata)
+        const compactedAgentState = compactAnsweredRequestInputs(agentState)
         const agentStateJson = compactedAgentState === null || compactedAgentState === undefined ? null : JSON.stringify(compactedAgentState)
         const stubTag = machineSpawnPreallocTag(id)
 
@@ -701,10 +701,9 @@ export function updateSessionAgentState(
     namespace: string
 ): VersionedUpdateResult<unknown | null> {
     const now = Date.now()
-    const prior = prepareCached(db, 'SELECT agent_state, metadata FROM sessions WHERE id = ? AND namespace = ?')
-        .get(id, namespace) as { agent_state: string | null; metadata: string | null } | undefined
-    const metadata = safeJsonParse(prior?.metadata ?? null)
-    const normalized = compactAnsweredRequestInputs(agentState ?? null, metadata)
+    const prior = prepareCached(db, 'SELECT agent_state FROM sessions WHERE id = ? AND namespace = ?')
+        .get(id, namespace) as { agent_state: string | null } | undefined
+    const normalized = compactAnsweredRequestInputs(agentState ?? null)
 
     const result = updateVersionedField({
         db,
@@ -727,41 +726,27 @@ export function updateSessionAgentState(
         }
     })
     if (result.result === 'version-mismatch') {
-        return { ...result, value: compactAnsweredRequestInputs(result.value, metadata) }
+        return { ...result, value: compactAnsweredRequestInputs(result.value) }
     }
     return result
 }
 
-const CLAUDE_REQUEST_TOOLS_WITH_TRANSCRIPT_INPUT = new Set([
-    'Agent', 'AskUserQuestion', 'Bash', 'BashOutput', 'Edit', 'EnterWorktree',
-    'ExitPlanMode', 'Glob', 'Grep', 'KillBash', 'LS', 'MultiEdit', 'NotebookEdit',
-    'Read', 'SendMessage', 'Task', 'TeamCreate', 'TeamDelete', 'TodoRead',
-    'TodoWrite', 'WebFetch', 'WebSearch', 'Write', 'ask_user_question',
-    'exit_plan_mode', 'request_user_input'
-])
-
-function canCompactAnsweredInput(entry: unknown, metadata: unknown): boolean {
-    if (!isPlainObject(metadata) || metadata.flavor !== 'claude') return false
-    if (!isPlainObject(entry) || typeof entry.tool !== 'string') return false
-    const tool = entry.tool.startsWith('functions.') ? entry.tool.slice('functions.'.length) : entry.tool
-    if (tool === 'request_user_input' && isPlainObject(entry.arguments) && entry.arguments.isBlocking === false) return false
-    return CLAUDE_REQUEST_TOOLS_WITH_TRANSCRIPT_INPUT.has(tool)
+function canCompactAnsweredInput(entry: unknown): boolean {
+    return isPlainObject(entry) && entry.inputInTranscript === true
 }
 
-// Claude permission requests resolve an observed tool_use with identical name/input,
-// then release that transcript row for persistence. Compact only those built-in tools
-// and questions; other producers and unknown tools do not share that guarantee.
+// Only the producer that matched the request to a transcript tool call may mark it.
 // Preserve the arguments key as null for schema compatibility.
-export function compactAnsweredRequestInputs(agentState: unknown, metadata?: unknown): unknown {
+export function compactAnsweredRequestInputs(agentState: unknown): unknown {
     if (!isPlainObject(agentState) || !isPlainObject(agentState.completedRequests)) return agentState
     const completed = agentState.completedRequests
     const needsCompaction = Object.values(completed).some(
-        (entry) => isPlainObject(entry) && entry.arguments != null && canCompactAnsweredInput(entry, metadata)
+        (entry) => isPlainObject(entry) && entry.arguments != null && canCompactAnsweredInput(entry)
     )
     if (!needsCompaction) return agentState
     const compacted = Object.fromEntries(Object.entries(completed).map(([id, entry]) => [
         id,
-        isPlainObject(entry) && entry.arguments != null && canCompactAnsweredInput(entry, metadata)
+        isPlainObject(entry) && entry.arguments != null && canCompactAnsweredInput(entry)
             ? { ...entry, arguments: null }
             : entry
     ]))

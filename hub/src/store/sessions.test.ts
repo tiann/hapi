@@ -2194,62 +2194,93 @@ describe('DSH metadata carry-forward', () => {
 })
 
 describe('answered request input compaction', () => {
-    it('compacts create, adopt, and version-mismatch reads of legacy rows', () => {
+    it('compacts marked transcript-backed requests on create, adopt, and version-mismatch reads', () => {
         const store = makeStore()
+        const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
         const initial = {
-            requests: {},
+            requests: {
+                pending: { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true }
+            },
             completedRequests: {
-                bash: { tool: 'Bash', arguments: { command: 'ls' }, status: 'approved' },
-                unknown: { tool: 'UnknownCustomTool', arguments: { value: 'keep me' }, status: 'approved' },
-                plan: { tool: 'CursorCreatePlan', arguments: { plan: '# Plan' }, status: 'approved' }
+                answered: { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true, status: 'approved' }
+            }
+        }
+        const expected = {
+            requests: {
+                pending: { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true }
+            },
+            completedRequests: {
+                answered: { tool: 'AskUserQuestion', arguments: null, inputInTranscript: true, status: 'approved' }
             }
         }
         const created = store.sessions.getOrCreateSession('create-compact', { path: '/tmp/p', host: 'h', flavor: 'claude' }, initial, 'default')
-        expect(created.agentState).toEqual({
-            requests: {},
-            completedRequests: {
-                bash: { tool: 'Bash', arguments: null, status: 'approved' },
-                unknown: { tool: 'UnknownCustomTool', arguments: { value: 'keep me' }, status: 'approved' },
-                plan: { tool: 'CursorCreatePlan', arguments: { plan: '# Plan' }, status: 'approved' }
-            }
-        })
+        expect(created.agentState).toEqual(expected)
 
         const stubId = randomUUID()
         store.sessions.getOrCreateSession(`machine-spawn:${stubId}`, { path: '/tmp/p', host: 'h' }, null, 'default', undefined, undefined, undefined, stubId)
         const adopted = store.sessions.adoptPreallocatedSession(stubId, 'adopt-compact', { path: '/tmp/p', host: 'h', flavor: 'claude' }, initial, 'default')
-        expect(adopted.agentState).toEqual(created.agentState)
+        expect(adopted.agentState).toEqual(expected)
 
         ;(store as unknown as { db: Database }).db.prepare('UPDATE sessions SET agent_state = ? WHERE id = ?').run(JSON.stringify(initial), created.id)
         const mismatch = store.sessions.updateSessionAgentState(created.id, { requests: {}, completedRequests: {} }, created.agentStateVersion + 99, 'default')
         expect(mismatch).toEqual({
             result: 'version-mismatch',
             version: created.agentStateVersion,
-            value: created.agentState
+            value: expected
         })
+        store.close()
+    })
+
+    it('keeps an unmarked ACP Edit approval under Claude metadata', () => {
+        const store = makeStore()
+        const agentState = {
+            requests: {},
+            completedRequests: {
+                edit: {
+                    tool: 'Edit',
+                    arguments: { file_path: '/repo/file.ts', old_string: 'before', new_string: 'after' },
+                    status: 'approved'
+                }
+            }
+        }
+        const created = store.sessions.getOrCreateSession('acp-edit', { path: '/tmp/p', host: 'h', flavor: 'claude' }, agentState, 'default')
+        expect(created.agentState).toEqual(agentState)
+
+        const updated = store.sessions.updateSessionAgentState(created.id, agentState, created.agentStateVersion, 'default')
+        expect(updated).toEqual({ result: 'success', version: created.agentStateVersion + 1, value: agentState })
+
+        const mismatch = store.sessions.updateSessionAgentState(created.id, agentState, created.agentStateVersion + 99, 'default')
+        expect(mismatch).toEqual({ result: 'version-mismatch', version: created.agentStateVersion + 1, value: agentState })
         store.close()
     })
 
     it('keeps Codex MCP and other non-Claude approval arguments', () => {
         const store = makeStore()
-        const completedRequests = {
-            patch: { tool: 'CodexPatch', arguments: { message: 'needs write access', grantRoot: '/repo' }, status: 'approved' },
-            bash: { tool: 'CodexBash', arguments: { message: 'network', command: ['curl', 'x'], cwd: '/repo' }, status: 'approved' },
-            perm: { tool: 'CodexPermission', arguments: { message: 'why', cwd: '/repo', permissions: { network: true } }, status: 'approved' },
-            mcp: { tool: 'search_issues', arguments: {
-                message: 'Allow GitHub search?',
-                serverName: 'github',
-                toolTitle: 'Search issues',
-                toolDescription: 'Search GitHub issues',
-                toolParams: { query: 'is:open bug' },
-                toolParamsDisplay: { query: 'is:open bug' }
-            }, status: 'approved' },
-            other: { tool: 'Bash', arguments: { command: 'ls' }, status: 'approved' }
+        const agentState = {
+            requests: {},
+            completedRequests: {
+                patch: { tool: 'CodexPatch', arguments: { message: 'needs write access', grantRoot: '/repo' }, status: 'approved' },
+                bash: { tool: 'CodexBash', arguments: { message: 'network', command: ['curl', 'x'], cwd: '/repo' }, status: 'approved' },
+                perm: { tool: 'CodexPermission', arguments: { message: 'why', cwd: '/repo', permissions: { network: true } }, status: 'approved' },
+                mcp: { tool: 'search_issues', arguments: {
+                    message: 'Allow GitHub search?',
+                    serverName: 'github',
+                    toolTitle: 'Search issues',
+                    toolDescription: 'Search GitHub issues',
+                    toolParams: { query: 'is:open bug' },
+                    toolParamsDisplay: { query: 'is:open bug' }
+                }, status: 'approved' },
+                other: { tool: 'Bash', arguments: { command: 'ls' }, status: 'approved' }
+            }
         }
-        const agentState = { requests: {}, completedRequests }
         const created = store.sessions.getOrCreateSession('codex-approvals', { path: '/tmp/p', host: 'h', flavor: 'codex' }, agentState, 'default')
         expect(created.agentState).toEqual(agentState)
+
         const updated = store.sessions.updateSessionAgentState(created.id, agentState, created.agentStateVersion, 'default')
         expect(updated).toEqual({ result: 'success', version: created.agentStateVersion + 1, value: agentState })
+
+        const mismatch = store.sessions.updateSessionAgentState(created.id, agentState, created.agentStateVersion + 99, 'default')
+        expect(mismatch).toEqual({ result: 'version-mismatch', version: created.agentStateVersion + 1, value: agentState })
         store.close()
     })
 })
