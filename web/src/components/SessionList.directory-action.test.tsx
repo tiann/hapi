@@ -1717,6 +1717,51 @@ describe('SessionList collapse behavior', () => {
         expect(panel?.getAttribute('data-open')).toBe('true')
     })
 
+    it.each([false, true])('reveals a read pinned blocker under Unread only and preserves saved fold=%s', (collapsed) => {
+        const sessions = [
+            makeSession({
+                id: 'unread-pin', globalPinned: true, updatedAt: 100, contentRevision: 1,
+                readState: { readRevision: 0, manualUnread: false, version: 0 },
+                metadata: { path: '/work/project', name: 'Unread pinned task', flavor: 'unknown' },
+            }),
+            makeSession({
+                id: 'read-blocker', globalPinned: true, updatedAt: 100, contentRevision: 1,
+                readState: { readRevision: 1, manualUnread: false, version: 0 },
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+                metadata: { path: '/work/project', name: 'Read pinned blocker', flavor: 'unknown' },
+            }),
+        ]
+        renderWithProviders(<SessionList sessions={sessions} selectedSessionId={null}
+            onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null} />)
+        const header = screen.getByTitle('Pinned sessions')
+        const panel = header.nextElementSibling!
+        if (collapsed) {
+            fireEvent.click(header)
+            fireEvent.transitionEnd(panel)
+        }
+        const toggleUnread = () => {
+            fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+            fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Unread only' }))
+            fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        }
+        toggleUnread()
+        expect(screen.queryByRole('button', { name: /Read pinned blocker/ })).toBeNull()
+        fireEvent.click(header)
+        fireEvent.transitionEnd(panel)
+        expect(header).toHaveAttribute('aria-expanded', 'false')
+        const scroll = vi.fn()
+        Element.prototype.scrollIntoView = scroll
+        fireEvent.click(screen.getByTestId('blocked-jump-pill'), { detail: 0 })
+        expect(header).toHaveAttribute('aria-expanded', 'true')
+        expect(screen.getByRole('button', { name: /Read pinned blocker/ })).toBeInTheDocument()
+        expect(scroll).toHaveBeenCalled()
+        expect(document.activeElement).toBe(document.querySelector('[data-session-id="read-blocker"]'))
+        toggleUnread()
+        expect(header).toHaveAttribute('aria-expanded', String(!collapsed))
+        fireEvent.transitionEnd(panel)
+        delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
+    })
+
     it('reveals collapsed global pins in Unread only and resets overrides when filtering ends', () => {
         const sessions = [makeSession({
             id: 'unread-global-pin',

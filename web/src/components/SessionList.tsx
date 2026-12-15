@@ -4657,7 +4657,10 @@ export function SessionList(props: {
         // Blocked one — expand both or the jump lands on a zero-height row
         // inside a collapsed panel and appears to do nothing.
         setBlockedSectionCollapsed(false)
-        if (isFiltering && renderedIds.has(target.id)) {
+        const keepsPinnedFilter = renderedIds.has(target.id)
+            ? isFiltering
+            : listView.unreadOnly || timeRange !== null
+        if (keepsPinnedFilter) {
             setFilterPinnedSectionCollapsed(false)
         } else {
             setPinnedSectionCollapsed(false)
