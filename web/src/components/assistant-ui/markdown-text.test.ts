@@ -72,6 +72,28 @@ describe('MARKDOWN_PLUGINS — CJK autolink boundaries', () => {
         )
     })
 
+    it.each([
+        'editor://open?file=売上，2026.md&line=12',
+        'editor://open?file=売上。2026.md&line=12',
+        'https://example.com/open?file=売上，2026.md&line=12',
+        'editor://open?vault=Notes&file=売上，2026.md&line=12',
+    ])('preserves punctuation in a query value before another parameter: %s', (url) => {
+        const label = url.replaceAll('&', '&#x26;')
+        const href = encodeURI(url).replaceAll('&', '&#x26;')
+        expect(render(`${url}，後続`)).toBe(`<p><a href="${href}">${label}</a>，後続</p>`)
+    })
+
+    it.each([
+        ['editor://open?file=売上，後続', 'editor://open?file=売上', '，後続'],
+        ['editor://open?file=売上，後続#line&line=12', 'editor://open?file=売上', '，後続#line&line=12'],
+        ['editor://open#file=売上，後続&line=12', 'editor://open#file=売上', '，後続&line=12'],
+        ['https://example.com/売上，後続&line=12', 'https://example.com/売上', '，後続&line=12'],
+    ])('keeps prose boundaries without a continuing query parameter: %s', (markdown, url, suffix) => {
+        expect(render(markdown)).toBe(
+            `<p><a href="${encodeURI(url)}">${url}</a>${suffix.replaceAll('&', '&#x26;')}</p>`
+        )
+    })
+
     it.each(['Note（第2版）', 'Note（第（2）版）'])(
         'preserves balanced brackets in a terminal query value: %s', (filename) => {
             const url = `editor://open?file=${filename}`

@@ -45,6 +45,10 @@ function punctuationBoundary(url: string, isClosingEmphasis: (closing: string, e
             const hasUrlContinuation = /[.。．｡]/u.test(hostnameSuffix) || /^[/:?#]/.test(url.slice(hostnameEnd))
             if (!ipv4 || hasUrlContinuation || !/^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(url.slice(i + 1))) continue
         }
+        const prefix = url.slice(0, i)
+        const inQuery = prefix.includes('?') && !prefix.includes('#')
+        if (inQuery && /[?&][^?&#=]+=[^&]*$/u.test(prefix)
+            && /^[^#]*&[\p{L}\p{N}._~%-]+=/u.test(url.slice(i + 1))) continue
         const closer = BRACKET_PAIRS[url[i]]
         if (closer) {
             const stack = [closer]
@@ -56,7 +60,6 @@ function punctuationBoundary(url: string, isClosingEmphasis: (closing: string, e
                 if (stack.length === 0 && !BRACKET_PAIRS[url[end + 1]]) break
             }
             const continuation = url.slice(end + 1)
-            const inQuery = url.slice(0, i).includes('?') && !url.slice(0, i).includes('#')
             const closing = continuation.match(/^([*_~])\1*/)?.[0]
             const afterClosing = closing ? continuation.slice(closing.length).replace(/^[.,:;!?'"]+/, '') : ''
             const closesEmphasis = closing && (afterClosing === '' || CJK_PUNCT.test(afterClosing[0]))
