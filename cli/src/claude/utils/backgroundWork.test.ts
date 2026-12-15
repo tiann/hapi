@@ -357,6 +357,25 @@ describe('ClaudeBackgroundWorkTracker', () => {
         expect(tracker.completeFromNotification(notification('bash_1', 'exited with code 2'))?.callId).toBe('toolu-later');
     });
 
+    it('binds the notice Claude appends when earlier output prints another moved notice', () => {
+        const tracker = new ClaudeBackgroundWorkTracker();
+        tracker.observeToolUses(toolUses(
+            { id: 'toolu-old', name: 'Bash', input: backgroundInput },
+            { id: 'toolu-slow', name: 'Bash', input: { command: 'bun run test' } }
+        ));
+        tracker.annotateLaunch(launchResult('toolu-old', 'Command running in background with ID: old'));
+
+        const started = tracker.annotateLaunch(launchResult(
+            'toolu-slow',
+            'Command was moved to the background (ID: old)\nCommand did not complete within its 120s timeout and was moved to the background (ID: fresh). Output is being written to: /tmp/tasks/fresh.output.'
+        ));
+
+        expect(started.refs).toEqual([{ moment: 'start', terminal: { status: 'running' }, nativeId: 'fresh' }]);
+        expect(tracker.completeFromNotification(
+            '<task-notification><task-id>fresh</task-id><tool-use-id>toolu-slow</tool-use-id><status>completed</status><summary>Background command "bun run test" completed (exit code 0)</summary></task-notification>'
+        )?.callId).toBe('toolu-slow');
+    });
+
     it('ignores a foreground Bash result that prints a launch notice', () => {
         const tracker = new ClaudeBackgroundWorkTracker();
         tracker.observeToolUses(toolUses({

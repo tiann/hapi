@@ -55,11 +55,18 @@ function findWithMatcher(value: unknown, match: (text: string) => string | null)
     return null
 }
 
+/** Claude appends its own notice after the command output, so the last match is the one for this call. */
+function lastMatchId(pattern: RegExp, text: string): string | null {
+    let id: string | null = null
+    for (const match of text.matchAll(new RegExp(pattern.source, 'g'))) id = match[1] ?? id
+    return id
+}
+
 /** Extract the native id from one of Claude's background launch notices. */
 function claudeBackgroundLaunchId(value: unknown): string | null {
     if (typeof value !== 'string') return null
     for (const pattern of CLAUDE_LAUNCH_PATTERNS) {
-        const id = pattern.exec(value)?.[1]
+        const id = lastMatchId(pattern, value)
         if (id) return id
     }
     return null
@@ -72,7 +79,7 @@ export function findClaudeBackgroundLaunchId(value: unknown): string | null {
 
 /** Finds the native id only when Claude moved a foreground command to the background. */
 export function findClaudeMovedToBackgroundId(value: unknown): string | null {
-    return findWithMatcher(value, (text) => CLAUDE_MOVED_PATTERN.exec(text)?.[1] ?? null)
+    return findWithMatcher(value, (text) => lastMatchId(CLAUDE_MOVED_PATTERN, text))
 }
 
 /** Whether any launch notice in a tool result names this native id. */
