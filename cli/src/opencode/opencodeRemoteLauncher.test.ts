@@ -9430,4 +9430,46 @@ describe('opencodeRemoteLauncher reconnect after the ACP child exits', () => {
             expect(harness.promptContents[1]).toEqual([expect.objectContaining({ text: expect.stringContaining('two') })]);
         } finally { stub.session.queue.close(); await launcher; }
     });
+
+    it('keeps the verified history locators when a v2 reconnect drops the native reader', async () => {
+        harness.detectedVersion = 'v2'; harness.discoveredPort = 41234;
+        harness.discoveredPassword = 'fixture-password'; harness.servePid = process.pid;
+        const rows = [{ id: 'u1', type: 'user', text: 'one' }, { id: 'a1', type: 'assistant', text: 'answer' }];
+        harness.clientMetadata = { path: '/tmp/hapi-opencode-test', host: 'fixture', opencodeSessionId: 'acp-session-1',
+            opencodeHistoryCheckpoint: { sessionId: 'acp-session-1', messageIds: rows.map(row => row.id), userMessageIds: ['u1'], localMessageIds: [] },
+            conversationHistoryIndexes: { one: 0 } };
+        const nativeRows = [...rows];
+        harness.promptImpl = async () => {
+            if (harness.promptCount === 1) nativeRows.push({ id: 'u2', type: 'user', text: 'two' }, { id: 'a2', type: 'assistant', text: 'answer two' });
+        };
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+            const url = String(input);
+            if (url.includes('/message?')) return Response.json({ data: nativeRows, cursor: {} });
+            if (url.endsWith('/active')) return Response.json({ data: {} });
+            if (url.endsWith('/inbox')) return Response.json({ data: [] });
+            if (url.endsWith('/doc') || url.endsWith('/openapi.json')) return Response.json({ paths: {
+                '/api/session/{sessionID}/fork': {}, '/api/session/{sessionID}/revert/stage': {}, '/api/session/{sessionID}/revert/commit': {} } });
+            return Response.json({ data: { id: 'acp-session-1' } });
+        });
+        const { session } = createSessionStub([{ message: 'one', mode: createMode() }], { keepOpen: true });
+        session.sessionId = 'acp-session-1';
+        Object.assign(session.client, { flushMetadata: async () => true, flush: async () => true, refreshMetadata: async () => true,
+            on: vi.fn(), off: vi.fn(), reportOpenCodeRewind: async () => { throw new Error('no rewind report expected'); } });
+        const launcher = opencodeRemoteLauncher({ ...session, runtimeGate: new OpenCodeRuntimeGate() } as never);
+        try {
+            await until(() => harness.promptCount === 1 && harness.exitHandler !== null);
+            await until(() => harness.events.includes('prompt:end'));
+            harness.exitHandler!();
+
+            session.queue.push('two', createMode());
+            await until(() => harness.promptCount === 2);
+            await until(() => harness.events.filter(event => event === 'prompt:end').length === 2);
+
+            // The v2 REST reader belonged to the exited child, so the new turn
+            // cannot be verified; that must not persist divergence and wipe
+            // the last verified checkpoint and locators.
+            expect(harness.clientMetadata?.conversationHistoryDiverged).not.toBe(true);
+            expect(harness.clientMetadata?.conversationHistoryIndexes).toEqual({ one: 0 });
+        } finally { session.queue.close(); await launcher; fetchSpy.mockRestore(); }
+    });
 });

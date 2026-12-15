@@ -1711,22 +1711,30 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     await this.nativeTranscript?.refresh();
                     // A merged batch is one native prompt, so only its first item
                     // is a native fork boundary (same merge semantics as grok).
-                    try {
-                        await this.conversationHistory.reconcileHistory(undefined, { allowUnobservedAppend: true });
-                        if (nativeUserCount !== null) {
-                            if (!this.conversationHistory.getCheckpoint()?.userMessageIds[nativeUserCount]) {
-                                throw new Error('OpenCode did not persist the accepted prompt');
+                    if (!this.restDropped) {
+                        try {
+                            await this.conversationHistory.reconcileHistory(undefined, { allowUnobservedAppend: true });
+                            if (nativeUserCount !== null) {
+                                if (!this.conversationHistory.getCheckpoint()?.userMessageIds[nativeUserCount]) {
+                                    throw new Error('OpenCode did not persist the accepted prompt');
+                                }
+                                this.conversationHistory.rememberPromptIndex(batch.items[0]?.localId, nativeUserCount);
                             }
-                            this.conversationHistory.rememberPromptIndex(batch.items[0]?.localId, nativeUserCount);
+                            await this.conversationHistory.publish();
+                            this.nativeHistoryUnverified = false;
+                        } catch {
+                            // Never expose newly accepted rows without a verified
+                            // native identity checkpoint for a future handoff.
+                            if (!this.conversationHistory.isDiverged()) {
+                                await this.conversationHistory.invalidateHistory().catch((error) => logger.warn('[opencode-remote] History divergence persistence deferred', error));
+                            }
                         }
-                        await this.conversationHistory.publish();
-                        this.nativeHistoryUnverified = false;
-                    } catch {
-                        // Never expose newly accepted rows without a verified
-                        // native identity checkpoint for a future handoff.
-                        if (!this.conversationHistory.isDiverged()) {
-                            await this.conversationHistory.invalidateHistory().catch((error) => logger.warn('[opencode-remote] History divergence persistence deferred', error));
-                        }
+                    } else {
+                        // The v2 REST reader described the child that exited, so
+                        // this turn cannot be verified against native history.
+                        // Divergence is a terminal verdict that wipes the last
+                        // verified checkpoint and locators; keep them instead.
+                        logger.debug('[opencode-remote] Native history reader was dropped by the reconnect; skipping verification');
                     }
                     void backend.refreshSessionInfo(acpSessionId, session.path);
                 } catch (error) {
