@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtemp, mkdir, writeFile, symlink, rm } from 'fs/promises';
+import { mkdtemp, mkdir, writeFile, symlink, rm, chmod } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
 import {
-    describeMissingCwdSpawnError,
+    describeCwdSpawnError,
     describeDirectoryCreatedMessage,
     describeMkdirError,
     isResumeSpawn,
@@ -216,11 +216,40 @@ describe('describeDirectoryCreatedMessage', () => {
     });
 });
 
-describe('describeMissingCwdSpawnError', () => {
-    it('names the workspace directory ahead of the fallback message', () => {
-        const message = describeMissingCwdSpawnError('/tmp/gone-workspace', 'spawn claude ENOENT');
+describe('describeCwdSpawnError', () => {
+    // chmod does not restrict access on Windows or for root.
+    const canMakeInaccessible = process.platform !== 'win32' && process.getuid?.() !== 0;
+
+    it('names the workspace directory as missing when it does not exist', () => {
+        const message = describeCwdSpawnError('/tmp/gone-workspace', 'spawn claude ENOENT');
         expect(message).toContain("Workspace directory '/tmp/gone-workspace' does not exist.");
         expect(message).toContain('spawn claude ENOENT');
+    });
+
+    it.skipIf(!canMakeInaccessible)('distinguishes an inaccessible directory from a missing one', async () => {
+        // stat() on `target` itself only needs lookup permission on its
+        // parent, not on `target` - so the parent (not the target) must be
+        // the one locked down to force EACCES rather than a clean stat.
+        const lockedParent = join(workRoot, 'locked-parent');
+        const target = join(lockedParent, 'child');
+        await mkdir(target, { recursive: true });
+        await chmod(lockedParent, 0o000);
+        try {
+            const message = describeCwdSpawnError(target, 'spawn claude ENOENT');
+            expect(message).toContain(`Workspace directory '${target}' is inaccessible`);
+            expect(message).toContain('EACCES');
+            expect(message).not.toMatch(/does not exist/i);
+            expect(message).toContain('spawn claude ENOENT');
+        } finally {
+            await chmod(lockedParent, 0o755);
+        }
+    });
+
+    it('returns the fallback unchanged when the directory exists and is accessible', async () => {
+        const target = join(workRoot, 'accessible-dir');
+        await mkdir(target);
+        const message = describeCwdSpawnError(target, 'spawn claude ENOENT');
+        expect(message).toBe('spawn claude ENOENT');
     });
 });
 

@@ -6735,6 +6735,14 @@ export class SyncEngine {
         let flavor: AgentFlavor
         let resumeToken: string | undefined
         let directory: string
+        // A never-started session's prior launch attempt never created a
+        // native thread or a single message, so its workspace directory may
+        // never have been created either - unlike a genuine resume (the
+        // other branch), it must not be forced through the
+        // missing-workspace approval gate just because it carries an
+        // existingSessionId (tiann/hapi#2950's isResumeSpawn() otherwise
+        // treats any existingSessionId as "must already exist").
+        let isNeverStartedFreshSpawn = false
 
         if (targetResult.type === 'success') {
             flavor = targetResult.target.flavor
@@ -6748,6 +6756,7 @@ export class SyncEngine {
             flavor = this.resolveFlavor(session)
             resumeToken = undefined
             directory = metadata.path
+            isNeverStartedFreshSpawn = true
         } else {
             return targetResult
         }
@@ -6903,7 +6912,11 @@ export class SyncEngine {
                 access.sessionId,
                 session.collaborationMode ?? undefined,
                 session.copilotAgentMode ?? undefined,
-                resumedStartingMode
+                resumedStartingMode,
+                undefined,
+                undefined,
+                undefined,
+                isNeverStartedFreshSpawn ? true : undefined
             )
 
             if (spawnResult.type !== 'success') {

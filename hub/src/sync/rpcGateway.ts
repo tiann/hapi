@@ -329,7 +329,16 @@ export class RpcGateway {
         /** Fresh machine-spawn stub — distinct from reopen existingSessionId. */
         reservedSessionId?: string,
         /** Claude: resume the spawned child truncated to this entry uuid. */
-        resumeSessionAt?: string
+        resumeSessionAt?: string,
+        /**
+         * Explicit override for the runner's auto-create default. Needed for
+         * a resume carrying `existingSessionId` whose prior launch never
+         * actually started (no native thread, no messages) - the runner
+         * otherwise treats any `existingSessionId` as "the workspace must
+         * already exist" (tiann/hapi#2950), which is wrong for a session
+         * that never got far enough to create one.
+         */
+        approvedNewDirectoryCreation?: boolean
     ): Promise<
         | { type: 'success'; sessionId: string }
         | {
@@ -367,7 +376,8 @@ export class RpcGateway {
                     copilotAgentMode,
                     startingMode,
                     forkSession: forkSession === true,
-                    resumeSessionAt
+                    resumeSessionAt,
+                    approvedNewDirectoryCreation
                 },
                 agent === 'codex' ? CODEX_SPAWN_RPC_TIMEOUT_MS : DEFAULT_RPC_TIMEOUT_MS
             )
@@ -391,10 +401,14 @@ export class RpcGateway {
                     }
                 }
                 if (obj.type === 'requestToApproveDirectoryCreation' && typeof obj.directory === 'string') {
+                    // On resume this collapses to a plain string error with no
+                    // follow-up approval flow wired up, so the message must
+                    // not promise an "approve" action the caller cannot take -
+                    // give a recovery step performable on the machine instead.
                     return {
                         type: 'error',
                         message: obj.isResume === true
-                            ? `The workspace for this session no longer exists: ${obj.directory}. It may have been deleted (e.g. a removed git worktree). Approve recreating it as an empty folder, or restore it at that path first.`
+                            ? `The workspace for this session no longer exists: ${obj.directory}. Recreate the directory at that path on the machine (e.g. restore the removed git worktree), then resume again, or archive this session.`
                             : `Directory creation requires approval: ${obj.directory}`,
                         childStarted: false,
                     }
