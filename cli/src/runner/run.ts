@@ -718,6 +718,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             type: 'requestToApproveDirectoryCreation',
             directory,
             childStarted: false,
+            ...(isResumeSpawnRequest ? { isResume: true } : {}),
           };
         }
         if (validation.type === 'error') {
@@ -913,7 +914,16 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           if (spawnErrorBeforePidCheck) {
             details.push(formatSpawnError(spawnErrorBeforePidCheck));
           }
-          const errorMessage = `Failed to spawn HAPI process - no PID returned (${details.join('; ')})`;
+          const baseErrorMessage = `Failed to spawn HAPI process - no PID returned (${details.join('; ')})`;
+          // A spawn ENOENT is ambiguous between "binary not found" and "cwd
+          // not found" - the OS process never starts either way, so this is
+          // the common no-PID case for a workspace that vanished between
+          // validation and spawn. Check the cwd directly rather than leaving
+          // the diagnostic naming only the agent binary.
+          const cwdMissingAtNoPid = !existsSync(spawnDirectory);
+          const errorMessage = cwdMissingAtNoPid
+            ? describeMissingCwdSpawnError(spawnDirectory, baseErrorMessage)
+            : baseErrorMessage;
           logger.debug('[RUNNER RUN] Failed to spawn process - no PID returned', spawnErrorBeforePidCheck ?? null);
           reportSpawnOutcomeToHub?.({
             type: 'error',

@@ -393,7 +393,9 @@ export class RpcGateway {
                 if (obj.type === 'requestToApproveDirectoryCreation' && typeof obj.directory === 'string') {
                     return {
                         type: 'error',
-                        message: `Directory creation requires approval: ${obj.directory}`,
+                        message: obj.isResume === true
+                            ? `The workspace for this session no longer exists: ${obj.directory}. It may have been deleted (e.g. a removed git worktree). Approve recreating it as an empty folder, or restore it at that path first.`
+                            : `Directory creation requires approval: ${obj.directory}`,
                         childStarted: false,
                     }
                 }

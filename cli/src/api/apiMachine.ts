@@ -687,7 +687,11 @@ export class ApiMachineClient {
                 case 'success':
                     return { type: 'success', sessionId: result.sessionId }
                 case 'requestToApproveDirectoryCreation':
-                    return { type: 'requestToApproveDirectoryCreation', directory: result.directory }
+                    return {
+                        type: 'requestToApproveDirectoryCreation',
+                        directory: result.directory,
+                        ...(result.isResume ? { isResume: true } : {}),
+                    }
                 case 'error':
                     return {
                         type: 'error',
