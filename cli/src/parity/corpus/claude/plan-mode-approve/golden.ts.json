@@ -844,6 +844,7 @@
                     "plan": "Test the harness"
                   },
                   "createdAt": "<ts>",
+                  "inputInTranscript": true,
                   "tool": "ExitPlanMode"
                 }
               },
@@ -865,6 +866,7 @@
                     "plan": "Test the harness"
                   },
                   "createdAt": "<ts>",
+                  "inputInTranscript": true,
                   "tool": "ExitPlanMode"
                 }
               },
@@ -1299,6 +1301,7 @@
                   },
                   "completedAt": "<ts>",
                   "createdAt": "<ts>",
+                  "inputInTranscript": true,
                   "status": "approved",
                   "tool": "ExitPlanMode"
                 }
@@ -1323,6 +1326,7 @@
                   },
                   "completedAt": "<ts>",
                   "createdAt": "<ts>",
+                  "inputInTranscript": true,
                   "status": "approved",
                   "tool": "ExitPlanMode"
                 }
@@ -1350,6 +1354,7 @@
                   },
                   "completedAt": "<ts>",
                   "createdAt": "<ts>",
+                  "inputInTranscript": true,
                   "status": "approved",
                   "tool": "ExitPlanMode"
                 }
@@ -1374,6 +1379,7 @@
                   },
                   "completedAt": "<ts>",
                   "createdAt": "<ts>",
+                  "inputInTranscript": true,
                   "status": "approved",
                   "tool": "ExitPlanMode"
                 }
@@ -1401,6 +1407,7 @@
                   },
                   "completedAt": "<ts>",
                   "createdAt": "<ts>",
+                  "inputInTranscript": true,
                   "status": "approved",
                   "tool": "ExitPlanMode"
                 }
@@ -1425,6 +1432,7 @@
                   },
                   "completedAt": "<ts>",
                   "createdAt": "<ts>",
+                  "inputInTranscript": true,
                   "status": "approved",
                   "tool": "ExitPlanMode"
                 }
@@ -1452,6 +1460,7 @@
                   },
                   "completedAt": "<ts>",
                   "createdAt": "<ts>",
+                  "inputInTranscript": true,
                   "status": "approved",
                   "tool": "ExitPlanMode"
                 }
@@ -1476,6 +1485,7 @@
                   },
                   "completedAt": "<ts>",
                   "createdAt": "<ts>",
+                  "inputInTranscript": true,
                   "status": "approved",
                   "tool": "ExitPlanMode"
                 }
@@ -1503,6 +1513,7 @@
                   },
                   "completedAt": "<ts>",
                   "createdAt": "<ts>",
+                  "inputInTranscript": true,
                   "status": "approved",
                   "tool": "ExitPlanMode"
                 }
@@ -1527,6 +1538,7 @@
                   },
                   "completedAt": "<ts>",
                   "createdAt": "<ts>",
+                  "inputInTranscript": true,
                   "status": "approved",
                   "tool": "ExitPlanMode"
                 }
@@ -1554,6 +1566,7 @@
                   },
                   "completedAt": "<ts>",
                   "createdAt": "<ts>",
+                  "inputInTranscript": true,
                   "status": "approved",
                   "tool": "ExitPlanMode"
                 }
@@ -1578,6 +1591,7 @@
                   },
                   "completedAt": "<ts>",
                   "createdAt": "<ts>",
+                  "inputInTranscript": true,
                   "status": "approved",
                   "tool": "ExitPlanMode"
                 }
