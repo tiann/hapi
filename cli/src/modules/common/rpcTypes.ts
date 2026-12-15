@@ -35,7 +35,13 @@ export interface SpawnSessionOptions {
 
 export type SpawnSessionResult =
     | { type: 'success'; sessionId: string }
-    | { type: 'requestToApproveDirectoryCreation'; directory: string; childStarted: false }
+    | {
+        type: 'requestToApproveDirectoryCreation'
+        directory: string
+        childStarted: false
+        /** True when the request carried existingSessionId/resumeSessionId - the workspace was supposed to already exist, not be freshly created. */
+        isResume?: boolean
+      }
     | {
         type: 'error'
         errorMessage: string
