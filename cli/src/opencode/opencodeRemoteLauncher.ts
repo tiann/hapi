@@ -12,7 +12,7 @@ import { isAcpStallStderrError } from '@/agent/backends/acp/acpStderrErrors';
 import { toAcpMcpServers } from '@/agent/backends/acp/toAcpMcpServers';
 import { convertAgentMessage } from '@/agent/messageConverter';
 import type { AgentMessage, PromptContent } from '@/agent/types';
-import { RemoteLauncherBase, type RemoteLauncherDisplayContext, type RemoteLauncherExitReason } from '@/modules/common/remote/RemoteLauncherBase';
+import { RemoteLauncherBase, type RemoteLauncherDisplayContext } from '@/modules/common/remote/RemoteLauncherBase';
 import type { OpencodeSession } from './session';
 import type { OpencodeMode, PermissionMode } from './types';
 import type { CollectedQueueItem, QueueReservation } from '@/utils/MessageQueue2';
@@ -87,7 +87,14 @@ type OpencodeRemoteLauncherOptions = {
     onClearRequested?: () => Promise<void>;
     onClearCleanupComplete?: () => Promise<void>;
     onClearCleanupFailed?: () => Promise<void>;
+    // Native session id the ACP child must load again instead of creating a
+    // new one. Set when a fresh child replaces one that exited on its own.
+    resumeNativeSessionId?: string;
 };
+
+// Shown when the ACP child exits on its own. The HAPI session and queue stay
+// alive; the next message starts a fresh child for the same native session.
+export const OPENCODE_STOPPED_MESSAGE = 'OpenCode stopped. Send a message to resume this conversation.';
 
 export type AbortStatusDecision = {
     message: string;
@@ -317,6 +324,12 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     private entryRetryTimer: NodeJS.Timeout | undefined;
     private entryRetryAttempt = 0;
     private rewindStopped = false;
+    /** Native session targeted by this launcher, fixed once the ACP child loaded it. */
+    private openedSessionId: string | null = null;
+    /** The ACP child exited on its own and this launcher is being replaced. */
+    private childExited = false;
+    private stoppedReported = false;
+    private readonly stopAbortController = new AbortController();
     private readonly rewindEntryAbortController = new AbortController();
     private rewindSupersededId: string | undefined;
     private v2Steers = new Map<string, OpencodeV2SteerEntry>();
@@ -354,6 +367,12 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         };
         session.client.on('connection-start', this.rewindConnectionStart);
         session.client.on('connected', this.rewindReconnect);
+    }
+
+    private reportStopped(): void {
+        if (this.stoppedReported) return;
+        this.stoppedReported = true;
+        this.session.sendSessionEvent({ type: 'message', message: OPENCODE_STOPPED_MESSAGE });
     }
 
     private noteSupersededRewind(error: unknown): void {
@@ -412,11 +431,11 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         this.entryFence = undefined;
     }
 
-    public async launch(): Promise<RemoteLauncherExitReason> {
+    public async launch(): Promise<'switch' | 'exit' | 'replace'> {
         return this.start({
             onExit: () => this.handleExitFromUi(),
             onSwitchToLocal: () => this.handleSwitchFromUi()
-        });
+        }) as Promise<'switch' | 'exit' | 'replace'>;
     }
 
     protected async createDisplay(context: RemoteLauncherDisplayContext): Promise<React.ReactElement> {
@@ -492,17 +511,23 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             this.handleAcpStderrError(error);
         });
         backend.setExitListener(() => {
-            if (this.shouldExit) return;
-            session.sendSessionEvent({ type: 'message', message: 'OpenCode stopped. Send a message to resume this conversation.' });
-            void this.requestExit('exit', async () => {
-                // Unlike the dequeue-loop exit, this event has no loop iteration
-                // to break. Wake an idle dequeue without cancelling the dead child.
-                this.abortController.abort();
+            // An exit after this launcher already began leaving is the child it
+            // is tearing down, and an exit before initialization finished is
+            // reported by initialize() failing.
+            if (this.shouldExit || !this.openedSessionId || this.exitReason !== null) return;
+            this.childExited = true;
+            this.reportStopped();
+            void this.requestExit('replace', async () => {
+                // A dispatched batch settles through its own rejection and
+                // restores the queue at the end of this teardown; waking the
+                // dequeue now would collect a fresh batch against the dead child.
+                if (!this.promptInFlight) this.abortController.abort();
             }).catch(error => {
                 logger.warn('[opencode-remote] Failed to exit after OpenCode stopped', error);
             });
         });
 
+        const expectedSessionId = this.options.resumeNativeSessionId ?? session.sessionId;
         await backend.initialize();
 
         // Read the REST value itself before using cached metadata to select a
@@ -522,7 +547,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             }
         }
 
-        const resumeSessionId = session.sessionId;
+        const resumeSessionId = expectedSessionId;
+        // A session replacing an exited child must load that exact native
+        // session: a blank replacement would lose the conversation.
+        const strictResume = this.options.resumeNativeSessionId !== undefined;
         // A fork child's transcript already lives on the hub; silently
         // falling back to a blank native session would show inherited
         // messages the model cannot actually see (same fence as grok).
@@ -548,7 +576,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     mcpServers: mcpServerList
                 });
             } catch (error) {
-                if (strictForkResume) {
+                if (strictForkResume || strictResume) {
                     throw error;
                 }
                 logger.warn('[opencode-remote] resume failed, starting new session', error);
@@ -579,6 +607,9 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             // the child never loaded.
             throw new Error('OpenCode fork loaded a different native session');
         }
+        if (strictResume && acpSessionId !== expectedSessionId) {
+            throw new Error('OpenCode resume loaded a different native session');
+        }
         let nativeBindingPublished = false;
         if (initialSnapshot && !initialSnapshot.metadata.opencodeRewind
             && (!initialSnapshot.metadata.opencodeSessionId || initialSnapshot.metadata.opencodeSessionId === acpSessionId)) {
@@ -588,6 +619,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             session.sessionId = acpSessionId;
         }
         this.activeAcpSessionId = acpSessionId;
+        this.openedSessionId = acpSessionId;
 
         // Keep the existing REST bridge on platforms with discovery support.
         // On Windows, ACP owns the current v2 session. OpenCode chooses its
@@ -998,6 +1030,15 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     opencodeWorkerProcess: { workerId: this.workerId, pid: process.pid, startMarker: workerStartMarker } }));
             if (!await session.client.flushMetadata()) return;
             session.client.rpcHandlerManager.registerHandler(RPC_METHODS.RewindConversation, async (payload: unknown) => {
+                if (this.childExited) {
+                    // The Hub reserved this operation before dispatching it and
+                    // refuses every later prompt while it is pending.
+                    const operation = OpenCodeRewindSchema.safeParse((payload as { opencodeRewind?: unknown } | null)?.opencodeRewind);
+                    if (operation.success && typeof session.client.reportOpenCodeRewind === 'function') {
+                        await session.client.reportOpenCodeRewind({ operation: operation.data, phase: 'rejected' }).catch(() => {});
+                    }
+                    throw new Error('OpenCode is restarting; try again in a moment.');
+                }
                 const input = payload as { messageLocalId?: string; opencodeRewind?: unknown };
                 const operation = OpenCodeRewindSchema.parse(input?.opencodeRewind);
                 if (input.messageLocalId !== operation.requestedLocalId) throw new Error('Rewind boundary mismatch');
@@ -1066,6 +1107,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             }
         }
         session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ForkConversation, async (payload: unknown) => {
+            if (this.childExited) throw new Error('OpenCode is restarting; try again in a moment.');
             const release = this.runtimeGate.enterRuntime();
             try {
             const messageLocalId = payload !== null && typeof payload === 'object' && !Array.isArray(payload)
@@ -1282,6 +1324,12 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 // through handleAbort(true): that method exists to interrupt an
                 // in-flight compact, while clear can only run after one finishes.
                 if (batch.mode.operation === 'clear') {
+                    // Once the Hub reserved the clear replacement, this launcher
+                    // must finish archiving the source, not be replaced.
+                    if (this.childExited) {
+                        this.session.queue.reset({ preserveDispatchingReservations: true });
+                        break;
+                    }
                     await this.options.onClearRequested?.();
                     batchSettled = true;
                     session.queue.commitBatch(batch);
@@ -1536,7 +1584,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     // A Stop that landed during the pre-prompt model/config
                     // awaits must not run a round-snapshot read or blink
                     // thinking/steeringActive for a prompt that never starts.
-                    if (!this.shouldExit) {
+                    if (!this.shouldExit || this.childExited) {
                         requeue();
                     }
                     continue;
@@ -1576,7 +1624,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         this.roundSummaryAbortController = null;
                         this.roundSummaryPhase = 'idle';
                     }
-                    if (!this.shouldExit) {
+                    if (!this.shouldExit || this.childExited) {
                         // A plain Stop must not lose input it already dequeued:
                         // put the never-ACKed batch back so it drains once the
                         // Stop settles (or stays cancellable in the hub).
@@ -1630,7 +1678,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     // second snapshot below verifies the completed native history.
                     const nativeUserCount = await this.conversationHistory.getNativeUserMessageCount(waitSignal);
                     if (waitSignal.aborted || this.shouldExit) {
-                        if (!this.shouldExit) {
+                        if (!this.shouldExit || this.childExited) {
                             // A plain Stop must not lose input it already
                             // dequeued: put the never-ACKed batch back so it
                             // drains once the Stop settles (or stays cancellable).
@@ -1692,13 +1740,15 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     } catch {
                         // Never expose newly accepted rows without a verified
                         // native identity checkpoint for a future handoff.
-                        if (!this.conversationHistory.isDiverged()) {
+                        if (!this.conversationHistory.isDiverged() && !this.childExited) {
                             await this.conversationHistory.invalidateHistory().catch((error) => logger.warn('[opencode-remote] History divergence persistence deferred', error));
                         }
                     }
                     void backend.refreshSessionInfo(acpSessionId, session.path);
                 } catch (error) {
-                    if (this.nativeHistoryUnverified && !this.conversationHistory.isDiverged()) {
+                    // The exited child's reader cannot verify this turn; keep
+                    // the last verified history for the replacement to recover.
+                    if (this.nativeHistoryUnverified && !this.conversationHistory.isDiverged() && !this.childExited) {
                         await this.conversationHistory.invalidateHistory().catch((writeError) => logger.warn('[opencode-remote] History divergence persistence deferred', writeError));
                     }
                     this.invalidateNativeReceiptCorrelation();
@@ -1713,6 +1763,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     });
                     this.reportPromptFailure(error);
                 } finally {
+                    if (promptDispatched && this.childExited) this.reportStopped();
                     this.promptInFlight = false;
                     this.activePromptModeHash = null;
                     this.setSteeringActive(false);
@@ -2485,7 +2536,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         // subsequent local mode: the loopback server is going away, so forks
         // can no longer be served (same lifecycle as /compact above).
         this.conversationHistory.setBusy(true);
-        void (this.nativeHistoryUnverified
+        void (this.nativeHistoryUnverified && !this.childExited
             ? this.conversationHistory.invalidateHistory()
             : this.conversationHistory.disableFork()).catch(() => {});
     }
@@ -2497,6 +2548,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         // durable-state await must not be able to send into the backend that is
         // about to be torn down (or a replacement one).
         this.closeSteerGate({ detachStrandedSteers: true });
+        if (this.childExited) this.stopAbortController.abort();
         this.options.onSteerCancelHandlerChange?.(null);
         await Promise.all(Array.from(this.v2Steers.values(), entry => entry.cancel('teardown')));
         for (const entry of this.v2Steers.values()) entry.abandon();
@@ -2545,6 +2597,13 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             throw failures.length === 1 ? failures[0] : new AggregateError(failures, 'OpenCode cleanup failed');
         }
         if (this.clearRequested) await this.options.onClearCleanupComplete?.();
+        if (this.childExited) {
+            // Rows that can no longer be delivered stay pending for the
+            // replacement. Closing marks the queue exhausted without a reset,
+            // which would clear in-flight marks and reopen a Stop-reset queue.
+            this.session.queue.close();
+            if (this.stopAbortController.signal.aborted) this.abortController.abort();
+        }
 
         // Signal the runner only after the native backend is gone. If an
         // awaited teardown above fails, RemoteLauncherBase propagates that
@@ -3415,7 +3474,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
 export async function opencodeRemoteLauncher(
     session: OpencodeSession,
     options: OpencodeRemoteLauncherOptions = {}
-): Promise<'switch' | 'exit'> {
+): Promise<'switch' | 'exit' | 'replace'> {
     const launcher = new OpencodeRemoteLauncher(session, options);
     return launcher.launch();
 }
