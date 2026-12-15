@@ -10,6 +10,7 @@ import {
     markMessagesConsumed,
     markMessagesDispatching,
     markMessagesIndeterminate,
+    markMessagesRequeued,
 } from '@/lib/message-window-store'
 import { isQueuedOperationPending } from '@/lib/queued-edit-recovery'
 import { QueuedMessagesBar } from './QueuedMessagesBar'
@@ -127,4 +128,36 @@ it.each(['failed', 'network'])('clears request feedback after %s without claimin
     expect(view.first.getByRole('button', { name: 'Steer queued message' })).toBeEnabled()
     expect(getMessageWindowState(sid).messages.find(message => message.localId === localId)!.invokedAt).toBeNull()
     expect(addToast).toHaveBeenCalledTimes(1)
+})
+
+it('shows an accepted dispatching row with the dispatching buttons until the outcome resolves', () => {
+    const view = setup()
+    act(() => markMessagesDispatching(sid, [localId], true))
+    expect(view.first.getByText('queuedMessages.deliveryAccepted')).toBeInTheDocument()
+    expect(view.first.queryByText('queuedMessages.deliveryPending')).toBeNull()
+    // Same buttons as a plain dispatching row: Retry hidden, Cancel held.
+    expect(view.first.queryByRole('button', { name: 'queuedMessages.retryOutcome' })).toBeNull()
+    expect(view.first.getByRole('button', { name: 'Cancel queued message' })).toBeDisabled()
+
+    // Stop lands the row in the plain indeterminate state: Retry/Cancel return.
+    act(() => markMessagesIndeterminate(sid, [localId]))
+    expect(view.first.getByText('queuedMessages.steerOutcomeUnknown')).toBeInTheDocument()
+    expect(view.first.getByRole('button', { name: 'queuedMessages.retryOutcome' })).toBeEnabled()
+    expect(view.first.getByRole('button', { name: 'Cancel queued message' })).toBeEnabled()
+})
+
+it('clears the accepted signal when the row is requeued or consumed', async () => {
+    const view = setup()
+    act(() => markMessagesDispatching(sid, [localId], true))
+    act(() => markMessagesRequeued(sid, [localId]))
+    expect(view.first.queryByText('queuedMessages.deliveryAccepted')).toBeNull()
+    expect(getMessageWindowState(sid).messages.find(message => message.localId === localId)!.deliveryAccepted).toBeUndefined()
+    // Back to a plain queued row: Steer and Cancel are offered again.
+    expect(view.first.getByRole('button', { name: 'Steer queued message' })).toBeEnabled()
+    expect(view.first.getByRole('button', { name: 'Cancel queued message' })).toBeEnabled()
+
+    act(() => markMessagesDispatching(sid, [localId], true))
+    act(() => markMessagesConsumed(sid, [localId], 2000, true))
+    await waitFor(() => expect(screen.queryByText('Correction one')).toBeNull())
+    expect(getMessageWindowState(sid).messages.find(message => message.localId === localId)!.deliveryAccepted).toBeUndefined()
 })

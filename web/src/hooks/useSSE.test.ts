@@ -9,6 +9,8 @@ import { queryKeys } from '@/lib/query-keys'
 import { reconcileDelayedListSession } from '@/lib/sessionPatch'
 import { findLatestCompletedBoundaryId } from '@/lib/assistant-runtime'
 import type { VisibleChatBlock } from '@/chat/toolGroups'
+import type { DecryptedMessage } from '@/types/api'
+import { clearMessageWindow, getMessageWindowState, ingestIncomingMessages } from '@/lib/message-window-store'
 import {
     applySessionDetailPatch,
     isGlobalScopedMessageStreamEvent,
@@ -1131,6 +1133,60 @@ describe('useSSE user-activity ordering', () => {
         const reconciled = reconcileDelayedListSession(afterIdlePatch, delayedGet)
 
         expect(reconciled.thinking).toBe(false)
+        unmount()
+    })
+})
+
+describe('useSSE steer accepted signal', () => {
+    beforeEach(() => {
+        FakeEventSource.instances = []
+        vi.stubGlobal('EventSource', FakeEventSource)
+    })
+    afterEach(() => {
+        vi.unstubAllGlobals()
+        clearMessageWindow(sid)
+    })
+
+    const sid = 'sse-steer-accepted'
+    const localId = 'steer-local'
+
+    function seedQueuedRow(): void {
+        ingestIncomingMessages(sid, [{
+            id: 'server-1', localId, seq: 1, createdAt: 1_000,
+            invokedAt: null, status: 'sent',
+            content: { role: 'user', content: { type: 'text', text: 'correction' } },
+        } as DecryptedMessage])
+    }
+
+    const row = () => getMessageWindowState(sid).messages.find(message => message.localId === localId)
+
+    it('marks an accepted dispatching row and clears the signal on a plain indeterminate', () => {
+        seedQueuedRow()
+        const { unmount } = renderUseSSE()
+        act(() => FakeEventSource.instances[0]?.simulateMessage({
+            type: 'messages-indeterminate', sessionId: sid, localIds: [localId], dispatching: true, accepted: true
+        }))
+        expect(row()).toMatchObject({ deliveryState: 'indeterminate', deliveryPending: true, deliveryAccepted: true })
+
+        // Stop lands the row in the plain indeterminate state: the accepted
+        // signal must go so the bar offers Retry/Cancel again.
+        act(() => FakeEventSource.instances[0]?.simulateMessage({
+            type: 'messages-indeterminate', sessionId: sid, localIds: [localId]
+        }))
+        expect(row()).toMatchObject({ deliveryState: 'indeterminate' })
+        expect(row()!.deliveryAccepted).toBeUndefined()
+        expect(row()!.deliveryPending).toBeUndefined()
+        unmount()
+    })
+
+    it('keeps a plain dispatching event unaccepted', () => {
+        seedQueuedRow()
+        const { unmount } = renderUseSSE()
+        act(() => FakeEventSource.instances[0]?.simulateMessage({
+            type: 'messages-indeterminate', sessionId: sid, localIds: [localId], dispatching: true
+        }))
+        expect(row()).toMatchObject({ deliveryState: 'indeterminate', deliveryPending: true })
+        expect(row()!.deliveryAccepted).toBeUndefined()
         unmount()
     })
 })

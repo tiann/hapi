@@ -6,6 +6,7 @@ import type { AgentState, BackgroundTask, CodexCollaborationMode, Metadata, Perm
 import { getToolCallId, isRedundantGoalStatusEventContent } from '@hapi/protocol/messages'
 import type { Store, StoredSession } from '../../../store'
 import type { SyncEvent } from '../../../sync/syncEngine'
+import { forgetSteerSentAt, takeSteerSentAt } from '../../../sync/steerSentAt'
 import { extractTodoWriteTodosFromMessageContent } from '../../../sync/todos'
 import { extractTeamStateFromMessageContent, applyTeamStateDelta } from '../../../sync/teams'
 import { extractBackgroundTasks } from '../../../sync/backgroundTasks'
@@ -511,7 +512,18 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             emitAccessError('session', data.sid, sessionAccess.reason)
             return
         }
-        const invokedAt = Date.now()
+        // A steered row's placement anchor is the moment the hub's steer RPC
+        // returned (the request was written to the agent), not this
+        // confirmation — agy >= 1.5.9 never echoes steers, so the confirmation
+        // only arrives at turn end and a confirmation-time stamp would land the
+        // steered bubble below the reply it caused. Entries are single-use and
+        // in-memory; a lost entry falls back to the confirmation time.
+        const steerSentAt = data.steered === true
+            ? localIds
+                .map((localId) => takeSteerSentAt(data.sid, localId))
+                .filter((at): at is number => typeof at === 'number')
+            : []
+        const invokedAt = steerSentAt.length > 0 ? Math.min(...steerSentAt) : Date.now()
         let sessionUpdatedAt: number
         // Only rows that were still uninvoked count as newly delivered. A
         // replayed acknowledgement after the turn already finished blocked,
@@ -618,6 +630,8 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             console.error('recordMessagesIndeterminate failed', err)
             return
         }
+        // The row is held for Retry/Cancel; nothing can confirm the steer anymore.
+        forgetSteerSentAt(data.sid, localIds)
         onWebappEvent?.({ type: 'messages-indeterminate', sessionId: data.sid, localIds })
     })
 
@@ -651,6 +665,9 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             )
             reply({ ok })
             if (ok) {
+                // A requeued steer was never delivered; its send time must not
+                // stamp a later confirmation (e.g. after an explicit Retry).
+                if (data.state === 'queued') forgetSteerSentAt(data.sid, localIds)
                 onWebappEvent?.(data.state === 'queued'
                     ? { type: 'messages-requeued', sessionId: data.sid, localIds }
                     : { type: 'messages-indeterminate', sessionId: data.sid, localIds, dispatching: true })

@@ -44,6 +44,7 @@ import {
     waitUntilSessionActive,
 } from './sessionJobWake'
 import { SessionReceiptService } from './sessionReceiptService'
+import { forgetSessionSteerSentAt, rememberSteerSentAt } from './steerSentAt'
 
 import { isUserInputMessage } from '../store/sessionUserActivity'
 import { EventPublisher, type SyncEventListener } from './eventPublisher'
@@ -2166,6 +2167,8 @@ export class SyncEngine {
     }
 
     handleSessionEnd(payload: { sid: string; time: number; reason?: SessionEndReason }): void {
+        // A session's unanswered steers die with it; nothing can confirm them.
+        forgetSessionSteerSentAt(payload.sid)
         const before = this.sessionCache.getSession(payload.sid)
         if (before?.metadata?.opencodeClearOperation?.state === 'reserved' && payload.reason !== 'cleared') {
             const operation = before.metadata.opencodeClearOperation
@@ -3381,6 +3384,24 @@ export class SyncEngine {
             const settled = this.store.messages.lookupQueuedMessage(sessionId, messageId)
             if (settled.status === 'invoked') return { status: 'invoked', message: settled.message }
             if (result.steered) {
+                // The CLI answered after writing the steer request: the earliest
+                // hub-observable send moment. Remember it so the later
+                // `messages-consumed` confirmation stamps `invoked_at` with this
+                // time — agy >= 1.5.9 never echoes steers, and a
+                // confirmation-time stamp would land the bubble below the reply
+                // it caused. The row stays `dispatching`; only the live signal
+                // below marks the dispatch as accepted, so a Stop keeps the row
+                // recoverable (indeterminate with Retry/Cancel).
+                rememberSteerSentAt(sessionId, localId)
+                if (session.metadata?.flavor === 'agy') {
+                    this.eventPublisher.emit({
+                        type: 'messages-indeterminate',
+                        sessionId,
+                        localIds: [localId],
+                        dispatching: true,
+                        accepted: true
+                    })
+                }
                 return { status: 'steered', localId }
             }
             failure = result.error ?? 'Steer failed'

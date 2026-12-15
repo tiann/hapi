@@ -1116,7 +1116,11 @@ export const SyncEventSchema = z.discriminatedUnion('type', [
         type: z.literal('messages-indeterminate'),
         localIds: z.array(z.string()),
         // Older clients conservatively retain the unresolved row.
-        dispatching: z.literal(true).optional()
+        dispatching: z.literal(true).optional(),
+        // Live-only, agy steers: the hub observed the CLI accept the steer
+        // (request written to the agent). Not persisted — a reload falls back
+        // to the plain dispatching presentation.
+        accepted: z.literal(true).optional()
     }),
     SessionChangedSchema.extend({
         type: z.literal('messages-requeued'),
