@@ -716,7 +716,7 @@ describe('cli session handlers', () => {
 
     it('stores, acknowledges and broadcasts answered requests without copied tool inputs', () => {
         const store = new Store(':memory:')
-        const session = store.sessions.getOrCreateSession('compact-completed', { path: '/tmp', host: 'h' }, null, 'default')
+        const session = store.sessions.getOrCreateSession('compact-completed', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
         const socket = new FakeSocket()
         const webEvents: SyncEvent[] = []
         registerSessionHandlers(socket as unknown as CliSocketWithData, {
