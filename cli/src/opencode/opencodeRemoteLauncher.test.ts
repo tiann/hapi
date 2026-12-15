@@ -9398,4 +9398,36 @@ describe('opencodeRemoteLauncher reconnect after the ACP child exits', () => {
             expect(reports).toEqual([{ operation, phase: 'rejected' }]);
         } finally { session.queue.close(); await launcher; fetchSpy.mockRestore(); }
     });
+
+    it('clears the interrupted turn input writer on exit so the reconnected turn reports no failure', async () => {
+        let rejectInterruptedPrompt: ((error: Error) => void) | null = null;
+        harness.promptImpl = async () => {
+            if (harness.promptCount === 1) {
+                await new Promise<void>((_resolve, reject) => { rejectInterruptedPrompt = reject; });
+            }
+        };
+        const stub = createSessionStub([{ message: 'one', mode: createMode() }], { keepOpen: true });
+        const launcher = opencodeRemoteLauncher(stub.session as never);
+        const errors = () => stub.sentAgentMessages
+            .filter(message => (message as { type?: string }).type === 'error')
+            .map(message => String((message as { message?: string }).message));
+        const readies = () => stub.sessionEvents.filter(event => event.type === 'ready').length;
+        try {
+            await until(() => harness.promptCount === 1 && harness.exitHandler !== null);
+            harness.exitHandler!();
+            // Transport loss rejects session/prompt without a JSON-RPC code,
+            // which leaves the native writer unresolved on a live child.
+            rejectInterruptedPrompt!(new Error('ACP child exited'));
+            await until(() => readies() === 1);
+            expect(errors()).toHaveLength(1);
+            const readyBefore = readies();
+
+            stub.session.queue.push('two', createMode());
+            await until(() => harness.promptCount === 2);
+            await until(() => readies() === readyBefore + 1);
+
+            expect(errors()).toHaveLength(1);
+            expect(harness.promptContents[1]).toEqual([expect.objectContaining({ text: expect.stringContaining('two') })]);
+        } finally { stub.session.queue.close(); await launcher; }
+    });
 });

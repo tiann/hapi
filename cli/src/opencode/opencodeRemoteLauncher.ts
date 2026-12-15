@@ -500,6 +500,11 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         backend.setExitListener(() => {
             if (this.shouldExit || this.disconnected) return;
             this.disconnected = true;
+            // The exited child can no longer acknowledge the native writes it
+            // accepted. Keeping them quarantined would outlive their fence and
+            // make the first turn on the replacement transport report an
+            // unresolved input outcome even though that turn succeeded.
+            for (const input of Array.from(this.nativeInputWriters)) this.completeNativeInput(input);
             session.sendSessionEvent({ type: 'message', message: 'OpenCode stopped; your next message will reconnect to the same conversation.' });
         });
 
