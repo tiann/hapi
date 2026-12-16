@@ -433,6 +433,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             onExit: () => this.handleExitFromUi(),
             onSwitchToLocal: () => this.handleSwitchFromUi()
         });
+        if (this.childExited && this.exitReason === 'exit') throw new Error('OpenCode stopped before recovery completed');
         return this.childExited && !this.exitReason ? 'replace' : reason;
     }
 

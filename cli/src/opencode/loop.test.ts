@@ -150,7 +150,7 @@ describe('opencodeLoop remote replacement', () => {
         harness.remoteCalls.length = 0;
         harness.remoteReasons.push('replace');
 
-        await expect(remote.runRemote(remote.instance)).resolves.toBe('exit');
+        await expect(remote.runRemote(remote.instance)).rejects.toThrow('OpenCode stopped');
 
         expect(harness.remoteCalls).toHaveLength(1);
         expect(remote.reopen).not.toHaveBeenCalled();
@@ -163,7 +163,7 @@ describe('opencodeLoop remote replacement', () => {
         harness.remoteCalls.length = 0;
         harness.remoteReasons.push('replace');
 
-        await expect(remote.runRemote(remote.instance)).resolves.toBe('exit');
+        await expect(remote.runRemote(remote.instance)).rejects.toThrow('OpenCode stopped');
 
         expect(harness.remoteCalls).toHaveLength(1);
         expect(remote.reopen).not.toHaveBeenCalled();

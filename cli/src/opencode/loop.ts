@@ -100,7 +100,7 @@ export async function opencodeLoop(opts: OpencodeLoopOptions): Promise<void> {
             while (reason === 'replace') {
                 // The exited launcher settled and its row settlement has not
                 // been overturned by a Stop or teardown reset since.
-                if (!instance.sessionId || !instance.queue.isClosed()) return 'exit';
+                if (!instance.sessionId || !instance.queue.isClosed()) throw new Error('OpenCode stopped without a usable session or queue');
                 // Reopen rather than reset: rows queued behind the interrupted
                 // turn — including an isolated /clear — must reach the
                 // successor's dequeue loop in their original order.

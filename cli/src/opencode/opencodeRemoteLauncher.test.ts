@@ -9574,7 +9574,7 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
             await vi.waitFor(() => expect(launcher.rpcHandlers.has(RPC_METHODS.Switch)).toBe(true));
             harness.exitHandler!();
         }
-        await expect(run).resolves.toBe('exit');
+        await expect(run).rejects.toThrow('OpenCode stopped');
         expect(launcher.session.client.holdUndeliveredOnEnd).toHaveBeenCalled();
         expect(launcher.sessionEvents).not.toContainEqual({ type: 'message', message: stoppedMessage });
         expect(queue.pendingLocalIds()).toEqual(phase === 'startup' ? ['waiting'] : []);
