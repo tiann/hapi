@@ -8385,6 +8385,61 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
         harness.deferSteerState = null;
     });
 
+    it('restores a steer whose queued-state persist the exit interrupted', async () => {
+        let releaseDispatchState!: () => void;
+        harness.deferSteerState = new Promise<void>((resolve) => { releaseDispatchState = resolve; });
+        let releaseQueuedPersist!: () => void;
+        const { stub, rejectPrompt, runPromise } = await startTurn();
+        const acknowledged: string[] = [];
+        stub.session.queue.onBatchConsumed = ids => { acknowledged.push(...ids); };
+        harness.softSteerThrow = new Error('send refused');
+
+        stub.session.queue.push('mid-turn correction', createMode(), 'steer');
+        const steerPromise = steerHandlerOf(stub)({ localId: 'steer' });
+        await vi.waitFor(() => expect(harness.steerStateCalls).toContainEqual(
+            { localIds: ['steer'], state: 'dispatching' }
+        ));
+
+        // The dispatching write settles and the steer fails to start; the
+        // queued-state persist starts and is held, and the child exits while
+        // it is still pending.
+        releaseDispatchState();
+        harness.deferSteerState = new Promise<void>((resolve) => { releaseQueuedPersist = resolve; });
+        await vi.waitFor(() => expect(harness.steerStateCalls).toEqual([
+            { localIds: ['steer'], state: 'dispatching' },
+            { localIds: ['steer'], state: 'queued' }
+        ]));
+        harness.exitHandler!();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        releaseQueuedPersist();
+        harness.deferSteerState = null;
+
+        // The hub row went back to queued and the row is back in the local
+        // queue for the replacement — no indeterminate stamp, nothing dropped.
+        await expect(steerPromise).resolves.toEqual({ steered: false, error: 'Failed to soft-steer into active turn' });
+        expect(harness.steerStateCalls).toEqual([
+            { localIds: ['steer'], state: 'dispatching' },
+            { localIds: ['steer'], state: 'queued' }
+        ]);
+        expect(stub.steerIndeterminateCalls).toEqual([]);
+        expect(stub.session.queue.pendingLocalIds()).toEqual(['steer']);
+
+        // The successor delivers the restored row.
+        rejectPrompt(new Error('ACP child exited'));
+        await expect(runPromise).resolves.toBe('replace');
+        stub.session.queue.reopen();
+        const secondRun = opencodeRemoteLauncher(stub.session as never, { resumeNativeSessionId: stub.session.sessionId ?? 'acp-session-1' });
+        stub.session.sessionId = 'acp-session-1';
+        try {
+            await vi.waitFor(() => expect(harness.promptCount).toBe(2));
+            expect(JSON.stringify(harness.promptContents[1])).toContain('mid-turn correction');
+            expect(acknowledged).toEqual(['steer']);
+        } finally {
+            stub.session.queue.close();
+            await secondRun;
+        }
+    });
+
     it('stops advertising steerability before draining a deferred steer completion', async () => {
         let releaseSoftSteer!: () => void;
         harness.deferSoftSteer = new Promise<void>((resolve) => { releaseSoftSteer = resolve; });
