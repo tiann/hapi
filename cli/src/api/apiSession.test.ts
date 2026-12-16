@@ -2510,6 +2510,19 @@ describe('ApiSessionClient after session-end', () => {
         ))
     })
 
+    it('requests a hold on the final session-end after a child exit', () => {
+        const client = new ApiSessionClient('token', createSession())
+        const socket = socketHarness.sockets[0]!
+        try {
+            client.holdUndeliveredOnEnd()
+            client.sendSessionDeath('error')
+            expect(socket.emitted.find(e => e.event === 'session-end')?.args[0])
+                .toMatchObject({ reason: 'error', holdUndelivered: true })
+        } finally {
+            client.close()
+        }
+    })
+
     it('does not announce the session alive when it reconnects after session-end', () => {
         const client = new ApiSessionClient('token', createSession())
         const socket = socketHarness.sockets[0]!

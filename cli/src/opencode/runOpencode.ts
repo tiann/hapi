@@ -636,10 +636,6 @@ export async function runOpencode(opts: {
                     minDelay: 500, maxDelay: 30_000, shouldRetry: isRetryableConnectionError
                 });
             },
-            // A failed replacement must hold slash-scan rows (no queue entry
-            // yet) for Retry like the rest.
-            getPreparingLocalIds: () => [...preparingLocalIds],
-            onDeliveryUnknownHold: () => lifecycle.setPreserveUploads(true),
             isLocalIdCancelled: (localId) => cancelledDequeuedLocalIds.delete(localId)
         });
     } catch (error) {

@@ -15,7 +15,6 @@ export type RunnerLifecycle = {
     setExitCode: (code: number) => void
     setArchiveReason: (reason: string) => void
     setSessionEndReason: (reason: SessionEndReason) => void
-    setPreserveUploads: (value: boolean) => void
     hasExplicitSessionEndReason: () => boolean
     markCrash: (error: unknown) => void
     cleanup: () => Promise<void>
@@ -49,7 +48,6 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
     let archiveReason = 'Hub restart'
     let sessionEndReason: SessionEndReason = 'terminated'
     let sessionEndReasonExplicit = false
-    let preserveUploads = false
     let cleanupStarted = false
     let cleanupPromise: Promise<void> | null = null
     let confirmedCleanupPrepared = false
@@ -66,7 +64,7 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
             archiveReason
         }))
 
-        options.session.sendSessionDeath(sessionEndReason, preserveUploads ? { preserveUploads: true } : undefined)
+        options.session.sendSessionDeath(sessionEndReason)
         await options.session.flush({ timeoutMs: 1_000 })
         await options.session.close()
     }
@@ -115,7 +113,7 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
                 archivedBy: 'cli',
                 archiveReason
             }))
-            options.session.sendSessionDeath(sessionEndReason, preserveUploads ? { preserveUploads: true } : undefined)
+            options.session.sendSessionDeath(sessionEndReason)
             confirmedCleanupPrepared = true
         }
 
@@ -154,10 +152,6 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
 
     const setArchiveReason = (reason: string) => {
         archiveReason = reason
-    }
-
-    const setPreserveUploads = (value: boolean): void => {
-        preserveUploads = value
     }
 
     const setSessionEndReason = (reason: SessionEndReason) => {
@@ -218,7 +212,6 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
         setExitCode,
         setArchiveReason,
         setSessionEndReason,
-        setPreserveUploads,
         hasExplicitSessionEndReason,
         markCrash,
         cleanup,

@@ -44,6 +44,7 @@ type SessionAlivePayload = {
 }
 
 type SessionEndPayload = {
+    holdUndelivered?: boolean
     sid: string
     time: number
     reason?: SessionEndReason
@@ -131,7 +132,7 @@ export type SessionHandlersDeps = {
     /** tiann/hapi#1820: any message is agent progress, either direction. */
     onAgentProgress?: (sessionId: string, at: number) => void
     /** Delegates session-end immediate-queue sweep to the MessageService layer. */
-    onSweepImmediateQueued?: (sessionId: string, now: number) => void
+    onSweepImmediateQueued?: (sessionId: string, now: number, holdUndelivered?: boolean) => void
     /** Drops the queued-thinking grace so synchronous CLI handlers (e.g. slash
      *  commands) don't leave the spinner stuck for the full grace window. */
     onMessagesConsumed?: (sessionId: string) => void
@@ -693,7 +694,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         const sharedCodex = (sessionAccess.value.metadata as Metadata | null)?.capabilities?.concurrentClients
         if (data.reason !== 'cleared' && !sharedCodex) {
             try {
-                onSweepImmediateQueued?.(data.sid, Date.now())
+                onSweepImmediateQueued?.(data.sid, Date.now(), data.holdUndelivered === true)
             } catch (err) {
                 console.error('session-end sweep failed', err)
             }

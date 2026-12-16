@@ -32,10 +32,6 @@ interface OpencodeLoopOptions {
     onClearRequested?: () => Promise<void>;
     onClearCleanupComplete?: () => Promise<void>;
     onClearCleanupFailed?: () => Promise<void>;
-    // LocalIds of hub rows accepted but not yet enqueued; a failed replacement
-    // holds them for Retry alongside the queued rows.
-    getPreparingLocalIds?: () => string[];
-    onDeliveryUnknownHold?: () => void;
     // Consumes (delete-and-return) whether the given localId was cancelled
     // after already being dequeued — needed because a queued /compact can
     // still be running (its REST call can take minutes) by the time a
@@ -98,9 +94,7 @@ export async function opencodeLoop(opts: OpencodeLoopOptions): Promise<void> {
                 isLocalIdCancelled: opts.isLocalIdCancelled,
                 onClearRequested: opts.onClearRequested,
                 onClearCleanupComplete: opts.onClearCleanupComplete,
-                onClearCleanupFailed: opts.onClearCleanupFailed,
-                getPreparingLocalIds: opts.getPreparingLocalIds,
-                onDeliveryUnknownHold: opts.onDeliveryUnknownHold
+                onClearCleanupFailed: opts.onClearCleanupFailed
             };
             let reason = await opencodeRemoteLauncher(instance, remoteOptions);
             while (reason === 'replace') {

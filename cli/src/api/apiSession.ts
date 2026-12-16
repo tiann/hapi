@@ -231,6 +231,7 @@ export class ApiSessionClient extends EventEmitter {
      * a session-end buffered while offline.
      */
     private sessionEnded = false
+    private holdUndelivered = false
     readonly rpcHandlerManager: RpcHandlerManager
     private readonly terminalManager: TerminalManager
     private agentTerminalResize: ((cols: number, rows: number) => void) | null = null
@@ -1491,14 +1492,19 @@ if (isReconnect) {
         }))
     }
 
+    /** The hub can accept more rows until session-end, after local upload cleanup. */
+    holdUndeliveredOnEnd(): void {
+        this.holdUndelivered = true
+    }
+
     sendSessionDeath(reason?: SessionEndReason, options?: { preserveUploads?: boolean }): void {
         if (this.state === 'active') {
-            if (options?.preserveUploads) preserveUploadDirOnExit(this.sessionId)
+            if (this.holdUndelivered || options?.preserveUploads) preserveUploadDirOnExit(this.sessionId)
             else void cleanupUploadDir(this.sessionId)
         }
         this.sessionEnded = true
         this.emitOrQueue(() => {
-            this.socket.emit('session-end', { sid: this.sessionId, time: Date.now(), reason })
+            this.socket.emit('session-end', { sid: this.sessionId, time: Date.now(), reason, holdUndelivered: this.holdUndelivered || undefined })
         })
     }
 

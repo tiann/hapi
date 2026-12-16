@@ -712,6 +712,7 @@ function createSessionStub(
         emitMessagesConsumed(localIds: string[], options?: { clearQueuedThinkingGrace?: boolean; steered?: boolean }) {
             emitMessagesConsumedCalls.push({ localIds, options });
         },
+        holdUndeliveredOnEnd: vi.fn(),
         emitSteerIndeterminate(localIds: string[]) {
             steerIndeterminateCalls.push(localIds);
         },
@@ -9441,7 +9442,7 @@ describe('OpenCode v2 ACP on Windows', () => {
 describe('opencodeRemoteLauncher after the ACP child exits', () => {
     const stoppedMessage = 'OpenCode stopped. Send a message to resume this conversation.';
 
-    function launchWithQueue(queue: MessageQueue2<OpencodeMode>, seed?: { message: string; mode: OpencodeMode; localId?: string }, launcherOptions?: { getPreparingLocalIds?: () => string[]; onDeliveryUnknownHold?: () => void }) {
+    function launchWithQueue(queue: MessageQueue2<OpencodeMode>, seed?: { message: string; mode: OpencodeMode; localId?: string }) {
         const stub = seed ? createSessionStub([seed], { keepOpen: true, queue }) : createSessionStub([], { keepOpen: true, queue });
         const acknowledged: Array<{ localIds: string[]; options?: { maintenance?: boolean; clearQueuedThinkingGrace?: boolean } }> = [];
         queue.onBatchConsumed = (localIds, options) => { acknowledged.push({ localIds, options }); };
@@ -9449,7 +9450,7 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
         const start = () => {
             // The replacement path always names the native session it must load.
             resumeSessionId ??= stub.session.sessionId ?? 'acp-session-1';
-            const run = opencodeRemoteLauncher(stub.session as never, { resumeNativeSessionId: resumeSessionId, ...launcherOptions });
+            const run = opencodeRemoteLauncher(stub.session as never, { resumeNativeSessionId: resumeSessionId });
             // The stub backend answers session/load asynchronously, after a
             // failed resume would have cleared the session id.
             stub.session.sessionId = resumeSessionId;
@@ -9465,6 +9466,7 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
             await vi.waitFor(() => expect(rpcHandlers.has(RPC_METHODS.Switch)).toBe(true));
 
             harness.exitHandler!();
+            expect(session.client.holdUndeliveredOnEnd).toHaveBeenCalledOnce();
             harness.exitHandler!();
 
             await vi.waitFor(() => expect(harness.cleanupEvents).toContain('cleanup:disconnect'));
@@ -9649,69 +9651,46 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
         }
     });
 
-    it('marks the prompt queued behind the interrupted turn indeterminate when the replacement cannot load the native session', async () => {
-        const queue = makeQueue();
-        const first = launchWithQueue(queue, { message: 'one', mode: createMode(), localId: 'one-local' });
-        let rejectPrompt: ((error: Error) => void) | null = null;
-        harness.promptImpl = async () => {
-            if (harness.promptCount === 1) {
-                await new Promise<void>((_resolve, reject) => { rejectPrompt = reject; });
-            }
+    it.each(['model', 'effort'])('keeps the selected %s when the transport exits during configuration', async setting => {
+        harness.sessionModelsMetadata = { currentModelId: 'ollama/a', availableModels: [] };
+        harness.thoughtLevelOption = {
+            id: 'effort', currentValue: 'low',
+            options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }]
         };
-        const firstRun = first.start();
-        try {
-            await vi.waitFor(() => expect(harness.promptCount).toBe(1));
-            queue.push('two', createMode(), 'two-local');
-
+        const fail = async () => {
             harness.exitHandler!();
-            rejectPrompt!(new Error('ACP child exited'));
-            await expect(firstRun).resolves.toBe('replace');
-            expect(first.acknowledged).toEqual([{ localIds: ['one-local'], options: undefined }]);
-            expect(queue.pendingLocalIds()).toEqual(['two-local']);
-
-            // The replacement cannot start; loop.ts reopened the queue for it.
-            queue.reopen();
-            harness.loadSessionImpl = async () => { throw new Error('load failed'); };
-            await expect(first.start()).rejects.toThrow('load failed');
-
-            // The CLI stamped the still-pending row indeterminate in the hub:
-            // the session-end sweep only consumes rows still marked 'queued',
-            // so the prompt stays pending for a later resume or attach.
-            expect(first.steerIndeterminateCalls).toEqual([['two-local']]);
-            expect(first.acknowledged).toEqual([{ localIds: ['one-local'], options: undefined }]);
-            expect(queue.pendingLocalIds()).toEqual(['two-local']);
-            expect(first.sentAgentMessages.filter(message => (message as { type?: string }).type === 'error')).toEqual([]);
-        } finally {
-            harness.promptImpl = null;
-            queue.close();
-            await firstRun;
-        }
+            throw new Error('ACP transport closed');
+        };
+        if (setting === 'model') harness.setModelImpl = fail;
+        else harness.setConfigOptionImpl = fail;
+        const mode = setting === 'model' ? createMode('ollama/b') : createModeWithEffort(undefined, 'high');
+        const stub = createSessionStub([{ message: 'one', mode, localId: 'one' }], { keepOpen: true });
+        const rollback = vi.fn();
+        await expect(opencodeRemoteLauncher(stub.session as never, {
+            onModelRollback: rollback, onReasoningEffortRollback: rollback
+        })).resolves.toBe('replace');
+        expect(rollback).not.toHaveBeenCalled();
+        expect(stub.steerIndeterminateCalls).toEqual([['one']]);
+        expect(harness.promptCount).toBe(0);
     });
 
-    it('holds a prompt still preparing when the replacement cannot load the native session', async () => {
-        const queue = makeQueue();
-        const first = launchWithQueue(queue, undefined, { getPreparingLocalIds: () => ['scan-local'] });
-        harness.loadSessionImpl = async () => { throw new Error('load failed'); };
-
-        // The row exists on the hub but has no queue entry yet: the user's
-        // message is still waiting on the slash-command scan when the
-        // replacement fails.
+    it('never acknowledges an unwritten prompt when Switch wins', async () => {
+        const first = launchWithQueue(makeQueue(), { message: 'one', mode: createMode(), localId: 'one' });
+        let finish!: () => void;
+        harness.promptImpl = () => new Promise<void>(resolve => { finish = resolve; });
+        harness.promptNotSentError = new Error('ACP transport closed');
         const run = first.start();
-        try {
-            await expect(run).rejects.toThrow('load failed');
-
-            // Every row still pending ends as delivery unknown — including the
-            // preparing one — so the sweep cannot consume it without delivery.
-            expect(first.steerIndeterminateCalls).toEqual([['scan-local']]);
-            expect(first.acknowledged).toEqual([]);
-            expect(queue.pendingLocalIds()).toEqual([]);
-        } finally {
-            queue.close();
-            await run.catch(() => {});
-        }
+        await vi.waitFor(() => expect(harness.promptCount).toBe(1));
+        harness.exitHandler!();
+        await first.rpcHandlers.get(RPC_METHODS.Switch)!({});
+        finish();
+        await expect(run).resolves.toBe('switch');
+        expect(first.acknowledged).toEqual([]);
+        expect(first.steerIndeterminateCalls).toEqual([['one']]);
+        expect(first.session.client.holdUndeliveredOnEnd).toHaveBeenCalled();
     });
 
-    it('keeps the upload directory when a failed replacement held rows for retry, deletes it on an ordinary end', async () => {
+    it('keeps the only interrupted upload after failed recovery with an empty queue', async () => {
         const uploadViaRealHandler = async (sessionId: string): Promise<string> => {
             const handlers = new Map<string, (payload: unknown) => Promise<{ success: boolean; path?: string }>>();
             registerUploadHandlers({ registerHandler: (method: string, handler: (payload: unknown) => unknown) => handlers.set(method, handler as never) } as never);
@@ -9731,21 +9710,22 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
 
         const heldSessionId = `upload-hold-held-${Date.now()}`;
         const heldPath = await uploadViaRealHandler(heldSessionId);
-        const heldLifecycle = createRunnerLifecycle({ session: makeClient(heldSessionId), logTag: 'test-held' });
-
+        const client = makeClient(heldSessionId);
+        const heldLifecycle = createRunnerLifecycle({ session: client, logTag: 'test-held' });
         const queue = makeQueue();
-        const first = launchWithQueue(queue, { message: 'one', mode: createMode(), localId: 'one-local' }, {
-            onDeliveryUnknownHold: () => heldLifecycle.setPreserveUploads(true)
-        });
-        harness.initializeImpl = async () => { throw new Error('initialize failed'); };
+        const first = launchWithQueue(queue, { message: 'one', mode: createMode(), localId: 'one-local' });
+        first.session.client.holdUndeliveredOnEnd.mockImplementation(() => client.holdUndeliveredOnEnd());
+        harness.promptNotSentError = new Error('closed');
+        harness.promptImpl = async () => { harness.exitHandler!(); };
         const run = first.start();
         try {
-            await expect(run).rejects.toThrow('initialize failed');
-
-            // The queued row was held as delivery unknown, and the hold asked
-            // for the upload directory to survive the session end so Retry of
-            // the held row still has its attachment.
+            await expect(run).resolves.toBe('replace');
             expect(first.steerIndeterminateCalls).toEqual([['one-local']]);
+            expect(queue.pendingLocalIds()).toEqual([]);
+            queue.reopen();
+            harness.loadSessionImpl = async () => { throw new Error('load failed'); };
+            await expect(first.start()).rejects.toThrow('load failed');
+            heldLifecycle.markCrash(new Error('load failed'));
             await heldLifecycle.cleanup();
             await expect(stat(heldPath)).resolves.toBeTruthy();
 
