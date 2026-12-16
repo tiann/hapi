@@ -191,6 +191,38 @@ describe('AcpStdioTransport plain-text stdout', () => {
         spawnState.stdoutDataHandlers = [];
     });
 
+    test('confirms cleanup when spawn never assigned a pid', async () => {
+        spawnState.pid = undefined;
+        try {
+            const transport = await AcpStdioTransport.create({ command: 'opencode', isolateProcessGroup: true });
+            transport.onExit(vi.fn());
+            for (const handler of spawnState.closeHandlers) handler(-2, null);
+            vi.mocked(killProcessByChildProcess).mockResolvedValueOnce(false);
+            expect(await transport.close()).toBe(true);
+        } finally { spawnState.pid = 424242; }
+    });
+
+    test.each([
+        { survives: true, treeGone: true },
+        { survives: false, treeGone: true },
+        { survives: false, treeGone: false }
+    ])('checks the group after private stdio closes %o', async ({ survives, treeGone }) => {
+        const transport = await AcpStdioTransport.create({ command: 'opencode', args: ['acp'], isolateProcessGroup: true });
+        transport.onExit(vi.fn());
+        for (const handler of spawnState.exitHandlers) handler(0, null);
+        for (const handler of spawnState.closeHandlers) handler(0, null);
+        vi.mocked(killProcessByChildProcess).mockResolvedValueOnce(treeGone);
+        const kill = vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
+            if (!survives && signal === 0) throw Object.assign(new Error(), { code: 'ESRCH' });
+            return true;
+        });
+        try {
+            expect(await transport.close()).toBe(!survives);
+            expect(kill).toHaveBeenCalledWith(-424242, 'SIGKILL');
+            expect(kill).toHaveBeenCalledWith(-424242, 0);
+        } finally { kill.mockRestore(); }
+    });
+
     test('reports itself dead once the agent process exits', async () => {
         const transport = await AcpStdioTransport.create({ command: 'agy', args: ['acp'] });
         expect(transport.isAlive()).toBe(true);
@@ -821,8 +853,10 @@ describe('AcpStdioTransport exit signal', () => {
         const onExit = vi.fn();
         transport.onExit(onExit);
 
-        await transport.close();
+        const closing = transport.close();
         for (const handler of spawnState.exitHandlers) handler(null, 'SIGTERM');
+        for (const handler of spawnState.closeHandlers) handler(null, 'SIGTERM');
+        await closing;
 
         expect(onExit).not.toHaveBeenCalled();
     });

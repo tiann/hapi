@@ -432,27 +432,38 @@ export class AcpStdioTransport {
         this.writePayload(payload);
     }
 
-    /** Ends the agent process; resolves true once its whole process tree is confirmed gone. */
+    /** Ends the agent process; resolves true when shutdown is confirmed. */
     async close(): Promise<boolean> {
         this.closeRequested = true;
         this.process.stdin.end();
         const treeGone = await killProcessByChildProcess(this.process);
         this.releaseAgentCliGuard();
         this.markClosed(new Error('ACP transport closed'));
-        if (this.exitHandler && !this.pipesClosed && this.exited) {
-            // A shim can leave the native server orphaned outside the PID tree.
-            if (this.isolated && this.process.pid) {
-                try { process.kill(-this.process.pid, 'SIGKILL'); }
-                catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+        if (!this.process.pid) return true; // Failed spawn, no child to stop.
+        // A reparented server can have private stdio and outlive both exit and close.
+        const group = this.isolated ? -this.process.pid : undefined;
+        const signalGroup = (signal: NodeJS.Signals | 0): boolean => {
+            if (!group) return false;
+            try { process.kill(group, signal); return true; }
+            catch (error) {
+                if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+                throw error;
             }
-            for (let i = 0; i < 50 && !this.pipesClosed; i++) await new Promise(resolve => setTimeout(resolve, 20));
+        };
+        let groupPresent = signalGroup('SIGKILL');
+        if (groupPresent || this.exitHandler) {
+            for (let i = 0; i < 50 && (groupPresent || !this.pipesClosed); i++) {
+                await new Promise(resolve => setTimeout(resolve, 20));
+                groupPresent &&= signalGroup(0);
+            }
             if (!this.pipesClosed) {
                 this.process.stdout.destroy();
                 this.process.stderr.destroy();
                 return false;
             }
         }
-        return treeGone;
+        // An empty isolated group confirms shutdown even when pgrep is unavailable.
+        return this.isolated ? !groupPresent : treeGone;
     }
 
     private formatExitAttribution(code: number | null, signal: NodeJS.Signals | null): string {
