@@ -28,7 +28,8 @@ export function useAnchoredMenu(options: {
     isOpen: boolean
     onClose: () => void
     anchorPoint: AnchoredMenuPoint
-    restoreFocusOnEscape?: boolean
+    /** Return focus on Escape or explicit dismissal, never on outside pointer-down. */
+    restoreFocus?: boolean
     /**
      * Horizontal alignment relative to the anchor. `center` suits a trigger
      * button (menu centered under it); `start` suits a pointer/context menu
@@ -38,11 +39,19 @@ export function useAnchoredMenu(options: {
 }): {
     menuRef: RefObject<HTMLDivElement | null>
     menuStyle: CSSProperties | undefined
+    dismiss: () => void
 } {
-    const { isOpen, onClose, anchorPoint, align = 'center', restoreFocusOnEscape } = options
+    const { isOpen, onClose, anchorPoint, align = 'center', restoreFocus } = options
     const menuRef = useRef<HTMLDivElement | null>(null)
     const previousFocus = useRef<HTMLElement | null>(null)
     const [menuPosition, setMenuPosition] = useState<MenuPosition | null>(null)
+
+    const dismiss = useCallback(() => {
+        if (previousFocus.current && menuRef.current?.contains(document.activeElement)) {
+            previousFocus.current.focus({ preventScroll: true })
+        }
+        onClose()
+    }, [onClose])
 
     const updatePosition = useCallback(() => {
         const menuEl = menuRef.current
@@ -97,10 +106,7 @@ export function useAnchoredMenu(options: {
 
         const handleKeyDown = (event: KeyboardEvent) => {
             if (event.key === 'Escape') {
-                if (menuRef.current?.contains(document.activeElement)) {
-                    previousFocus.current?.focus({ preventScroll: true })
-                }
-                onClose()
+                dismiss()
             }
         }
 
@@ -119,12 +125,12 @@ export function useAnchoredMenu(options: {
             window.removeEventListener('resize', handleReflow)
             window.removeEventListener('scroll', handleReflow, true)
         }
-    }, [isOpen, onClose, updatePosition])
+    }, [isOpen, onClose, dismiss, updatePosition])
 
     useEffect(() => {
         if (!isOpen) return
 
-        if (restoreFocusOnEscape && document.activeElement instanceof HTMLElement) {
+        if (restoreFocus && document.activeElement instanceof HTMLElement) {
             previousFocus.current = document.activeElement
         }
         const frame = window.requestAnimationFrame(() => {
@@ -136,7 +142,7 @@ export function useAnchoredMenu(options: {
             window.cancelAnimationFrame(frame)
             previousFocus.current = null
         }
-    }, [isOpen, restoreFocusOnEscape])
+    }, [isOpen, restoreFocus])
 
     const menuStyle: CSSProperties | undefined = menuPosition
         ? {
@@ -146,5 +152,5 @@ export function useAnchoredMenu(options: {
         }
         : undefined
 
-    return { menuRef, menuStyle }
+    return { menuRef, menuStyle, dismiss }
 }

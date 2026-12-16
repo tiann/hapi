@@ -351,7 +351,7 @@ describe('FilesPage file context menu', () => {
         expect(getDraft('session-1')).toBe('`.`')
     })
 
-    it('returns focus to the folder when Escape dismisses its menu', async () => {
+    it.each(['Escape', 'Copy path', 'Copy absolute path'])('returns focus to the folder after %s', async (action) => {
         mocks.search = { tab: 'directories' }
         renderFilesPage()
         const folder = screen.getByRole('button', { name: 'project' })
@@ -360,7 +360,13 @@ describe('FilesPage file context menu', () => {
 
         const item = screen.getByRole('menuitem', { name: 'Copy path' })
         await vi.waitFor(() => expect(item).toHaveFocus())
-        fireEvent.keyDown(item, { key: 'Escape' })
+        if (action === 'Escape') {
+            fireEvent.keyDown(item, { key: 'Escape' })
+        } else {
+            const copy = screen.getByRole('menuitem', { name: action })
+            copy.focus()
+            fireEvent.click(copy, { detail: 0 })
+        }
 
         expect(screen.queryByRole('menu')).not.toBeInTheDocument()
         expect(folder).toHaveFocus()
