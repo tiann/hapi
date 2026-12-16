@@ -324,14 +324,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     private entryRetryTimer: NodeJS.Timeout | undefined;
     private entryRetryAttempt = 0;
     private rewindStopped = false;
-    /** Native session targeted by this launcher, fixed once the ACP child loaded it. */
-    private openedSessionId: string | null = null;
-    /** The ACP child exited on its own and this launcher is being replaced. */
     private childExited = false;
-    private stoppedReported = false;
-    /** Latched when the child had already exited as cleanup() began; cleanup()
-     *  aborts the dequeue signal only for that case. */
-    private readonly stopAbortController = new AbortController();
     private readonly rewindEntryAbortController = new AbortController();
     private rewindSupersededId: string | undefined;
     private v2Steers = new Map<string, OpencodeV2SteerEntry>();
@@ -369,12 +362,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         };
         session.client.on('connection-start', this.rewindConnectionStart);
         session.client.on('connected', this.rewindReconnect);
-    }
-
-    private reportStopped(): void {
-        if (this.stoppedReported) return;
-        this.stoppedReported = true;
-        this.session.sendSessionEvent({ type: 'message', message: OPENCODE_STOPPED_MESSAGE });
     }
 
     /** Stamp a taken batch's hub rows indeterminate (invoked_at stays null):
@@ -441,10 +428,11 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     }
 
     public async launch(): Promise<'switch' | 'exit' | 'replace'> {
-        return this.start({
+        const reason = await this.start({
             onExit: () => this.handleExitFromUi(),
             onSwitchToLocal: () => this.handleSwitchFromUi()
-        }) as Promise<'switch' | 'exit' | 'replace'>;
+        });
+        return this.childExited && !this.exitReason ? 'replace' : reason;
     }
 
     protected async createDisplay(context: RemoteLauncherDisplayContext): Promise<React.ReactElement> {
@@ -520,13 +508,11 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             this.handleAcpStderrError(error);
         });
         backend.setExitListener(() => {
-            // An exit after this launcher already began leaving is the child it
-            // is tearing down, and an exit before initialization finished is
-            // reported by initialize() failing.
-            if (this.shouldExit || !this.openedSessionId || this.exitReason !== null) return;
+            if (this.shouldExit || !this.activeAcpSessionId || this.childExited || this.exitReason !== null) return;
             this.childExited = true;
+            if (this.nativeHistoryUnverified) session.interruptedHistoryId = this.activeAcpSessionId;
             session.client.holdUndeliveredOnEnd();
-            this.reportStopped();
+            session.sendSessionEvent({ type: 'message', message: OPENCODE_STOPPED_MESSAGE });
             void this.requestExit('replace', async () => {
                 // A dispatched batch settles through its own rejection;
                 // waking the dequeue now would collect a fresh batch against
@@ -561,6 +547,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         // A session replacing an exited child must load that exact native
         // session: a blank replacement would lose the conversation.
         const strictResume = this.options.resumeNativeSessionId !== undefined;
+
         // A fork child's transcript already lives on the hub; silently
         // falling back to a blank native session would show inherited
         // messages the model cannot actually see (same fence as grok).
@@ -628,8 +615,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         } else {
             session.sessionId = acpSessionId;
         }
+        if (backend.isTransportAlive?.() === false) throw new Error('OpenCode stopped during session setup');
         this.activeAcpSessionId = acpSessionId;
-        this.openedSessionId = acpSessionId;
 
         // Keep the existing REST bridge on platforms with discovery support.
         // On Windows, ACP owns the current v2 session. OpenCode chooses its
@@ -971,8 +958,13 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 this.conversationHistory.restoreCheckpoint(confirmed.metadata.opencodeHistoryCheckpoint);
                 this.conversationHistory.restorePromptIndexes(confirmed.metadata.conversationHistoryIndexes);
                 if (restBaseUrl && historyMetadataDurable) {
-                    try { await this.conversationHistory.reconcileHistory(); }
-                    catch (error) {
+                    try {
+                        // Verify the saved prefix without assigning locators to the interrupted suffix.
+                        await this.conversationHistory.reconcileHistory(undefined, {
+                            allowUnobservedAppend: strictResume && session.interruptedHistoryId === acpSessionId
+                        });
+                        if (!this.childExited) session.interruptedHistoryId = undefined;
+                    } catch (error) {
                         await this.conversationHistory.disableFork();
                         if (strictHistoryVerification) throw error;
                     }
@@ -2575,7 +2567,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         // durable-state await must not be able to send into the backend that is
         // about to be torn down (or a replacement one).
         this.closeSteerGate({ detachStrandedSteers: true });
-        if (this.childExited) this.stopAbortController.abort();
         this.options.onSteerCancelHandlerChange?.(null);
         await Promise.all(Array.from(this.v2Steers.values(), entry => entry.cancel('teardown')));
         for (const entry of this.v2Steers.values()) entry.abandon();
@@ -2630,7 +2621,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             // Stop-reset queue; a terminal switch/exit during this teardown
             // already reset the queue for local mode, which must stay usable.
             if (!this.exitReason) this.session.queue.close();
-            if (this.stopAbortController.signal.aborted) this.abortController.abort();
+            this.abortController.abort();
         }
 
         // Signal the runner only after the native backend is gone. If an

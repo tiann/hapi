@@ -17,6 +17,7 @@ export class OpencodeSession extends AgentSessionBase<OpencodeMode> {
     readonly startingMode: 'local' | 'remote';
     localLaunchFailure: LocalLaunchFailure | null = null;
     localHistoryPublisher: LocalHistoryPublisher | null = null;
+    interruptedHistoryId?: string;
     readonly runtimeGate: OpenCodeRuntimeGate;
     private dequeueRelease: (() => void) | undefined;
     takeDequeuedRuntimeRelease(): (() => void) | undefined {

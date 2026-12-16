@@ -2448,6 +2448,35 @@ describe('opencodeRemoteLauncher inline model switch', () => {
         }
     });
 
+    it('replacement retains verified points before an interrupted suffix', async () => {
+        harness.detectedVersion = 'v2'; harness.discoveredPort = 41234;
+        harness.discoveredPassword = 'fixture-password'; harness.servePid = process.pid;
+        const sessionId = 'acp-session-1';
+        harness.clientMetadata = {
+            path: '/tmp/hapi-opencode-test', host: 'fixture',
+            conversationHistoryPoints: { original: true },
+            conversationHistoryIndexes: { original: 0 },
+            opencodeHistoryCheckpoint: { sessionId, messageIds: ['u1'], userMessageIds: ['u1'], localMessageIds: [] }
+        };
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => Response.json(
+            String(input).includes('/message?') ? { data: [{ id: 'u1', type: 'user' }, { id: 'u2', type: 'user' }], cursor: {} }
+                : { paths: { '/api/session/{sessionID}/fork': { post: {} } } }
+        ));
+        const { session, rpcHandlers } = createSessionStub([], { keepOpen: true });
+        session.sessionId = sessionId;
+        Object.assign(session, { interruptedHistoryId: sessionId });
+        const pending = opencodeRemoteLauncher(session as never, { resumeNativeSessionId: sessionId });
+        try {
+            await vi.waitFor(() => expect(rpcHandlers.has('fork-conversation')).toBe(true));
+            expect(harness.clientMetadata?.conversationHistoryIndexes).toEqual({ original: 0 });
+            expect(harness.clientMetadata?.opencodeHistoryCheckpoint).toMatchObject({ messageIds: ['u1', 'u2'] });
+        } finally {
+            session.queue.close();
+            await pending;
+            fetchSpy.mockRestore();
+        }
+    });
+
     it.each([false, true])('persists divergence after local undo (local-only turn=%s)', async (localOnly) => {
         harness.detectedVersion = 'v2'; harness.discoveredPort = 41234;
         harness.discoveredPassword = 'fixture-password'; harness.servePid = process.pid;

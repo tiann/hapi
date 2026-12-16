@@ -43,7 +43,6 @@ export abstract class RemoteLauncherBase {
     protected readonly messageBuffer: MessageBuffer;
     protected readonly logPath?: string;
     protected exitReason: RemoteLauncherExitReason | null = null;
-    private replaceRequested: boolean = false;
     protected shouldExit: boolean = false;
     protected ptyAbortController: AbortController | null = null;
     private inkInstance: Instance | null = null;
@@ -329,9 +328,7 @@ export abstract class RemoteLauncherBase {
         handler: () => void | Promise<void>
     ): Promise<void> {
         this.onLeavingRemote();
-        if (reason === 'replace') {
-            this.replaceRequested = true;
-        } else if (!this.exitReason) {
+        if (reason !== 'replace' && !this.exitReason) {
             this.exitReason = reason;
         }
         this.shouldExit = true;
@@ -373,7 +370,6 @@ export abstract class RemoteLauncherBase {
             }
         }
 
-        if (this.exitReason) return this.exitReason;
-        return (this.replaceRequested ? 'replace' : 'exit') as RemoteLauncherExitReason;
+        return this.exitReason || 'exit';
     }
 }
