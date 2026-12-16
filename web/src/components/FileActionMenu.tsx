@@ -29,7 +29,9 @@ export function FileActionMenu(props: FileActionMenuProps) {
         onAddToComposer,
         menuId,
     } = props
-    const { menuRef, menuStyle } = useAnchoredMenu({ isOpen, onClose, anchorPoint, align: 'start' })
+    const { menuRef, menuStyle } = useAnchoredMenu({
+        isOpen, onClose, anchorPoint, align: 'start', restoreFocusOnEscape: true,
+    })
     const internalId = useId()
     const resolvedMenuId = menuId ?? `file-action-menu-${internalId}`
     const headingId = `${resolvedMenuId}-heading`

@@ -351,6 +351,21 @@ describe('FilesPage file context menu', () => {
         expect(getDraft('session-1')).toBe('`.`')
     })
 
+    it('returns focus to the folder when Escape dismisses its menu', async () => {
+        mocks.search = { tab: 'directories' }
+        renderFilesPage()
+        const folder = screen.getByRole('button', { name: 'project' })
+        folder.focus()
+        fireEvent.contextMenu(folder)
+
+        const item = screen.getByRole('menuitem', { name: 'Copy path' })
+        await vi.waitFor(() => expect(item).toHaveFocus())
+        fireEvent.keyDown(item, { key: 'Escape' })
+
+        expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+        expect(folder).toHaveFocus()
+    })
+
     it('omits absolute copy when the session has no workspace path', () => {
         mocks.search = { tab: 'directories' }
         mocks.workspacePath = undefined

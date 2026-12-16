@@ -28,6 +28,7 @@ export function useAnchoredMenu(options: {
     isOpen: boolean
     onClose: () => void
     anchorPoint: AnchoredMenuPoint
+    restoreFocusOnEscape?: boolean
     /**
      * Horizontal alignment relative to the anchor. `center` suits a trigger
      * button (menu centered under it); `start` suits a pointer/context menu
@@ -38,8 +39,9 @@ export function useAnchoredMenu(options: {
     menuRef: RefObject<HTMLDivElement | null>
     menuStyle: CSSProperties | undefined
 } {
-    const { isOpen, onClose, anchorPoint, align = 'center' } = options
+    const { isOpen, onClose, anchorPoint, align = 'center', restoreFocusOnEscape } = options
     const menuRef = useRef<HTMLDivElement | null>(null)
+    const previousFocus = useRef<HTMLElement | null>(null)
     const [menuPosition, setMenuPosition] = useState<MenuPosition | null>(null)
 
     const updatePosition = useCallback(() => {
@@ -95,6 +97,9 @@ export function useAnchoredMenu(options: {
 
         const handleKeyDown = (event: KeyboardEvent) => {
             if (event.key === 'Escape') {
+                if (menuRef.current?.contains(document.activeElement)) {
+                    previousFocus.current?.focus({ preventScroll: true })
+                }
                 onClose()
             }
         }
@@ -119,13 +124,19 @@ export function useAnchoredMenu(options: {
     useEffect(() => {
         if (!isOpen) return
 
+        if (restoreFocusOnEscape && document.activeElement instanceof HTMLElement) {
+            previousFocus.current = document.activeElement
+        }
         const frame = window.requestAnimationFrame(() => {
             const firstItem = menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')
             firstItem?.focus()
         })
 
-        return () => window.cancelAnimationFrame(frame)
-    }, [isOpen])
+        return () => {
+            window.cancelAnimationFrame(frame)
+            previousFocus.current = null
+        }
+    }, [isOpen, restoreFocusOnEscape])
 
     const menuStyle: CSSProperties | undefined = menuPosition
         ? {
