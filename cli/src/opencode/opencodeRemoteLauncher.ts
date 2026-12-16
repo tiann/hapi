@@ -329,6 +329,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     /** The ACP child exited on its own and this launcher is being replaced. */
     private childExited = false;
     private stoppedReported = false;
+    /** Latched when the child had already exited as cleanup() began; cleanup()
+     *  aborts the dequeue signal only for that case. */
     private readonly stopAbortController = new AbortController();
     private readonly rewindEntryAbortController = new AbortController();
     private rewindSupersededId: string | undefined;
