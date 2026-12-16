@@ -122,6 +122,7 @@ hatch for another agent naming.
 
 - Git status view (staged/unstaged files).
 - File search with ripgrep.
+- In the Directories tab, right-click or long-press a file or folder to copy its relative or absolute path or add the path to the chat composer. The workspace root uses `.` as its relative path.
 - Navigate to file viewer.
 
 ### File viewer (`src/routes/sessions/file.tsx`)

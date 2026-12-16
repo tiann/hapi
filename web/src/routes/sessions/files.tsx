@@ -362,6 +362,9 @@ export default function FilesPage() {
     const [activeTab, setActiveTab] = useState<FilesTab>(() => search.tab ?? readFilesTab())
     const [directorySort, setDirectorySort] = useState<DirectorySort>(readDirectorySort)
     const [fileMenu, setFileMenu] = useState<{ path: string; point: AnchoredMenuPoint } | null>(null)
+    // The tree uses an empty path for the root. Keep it for absolute resolution only.
+    const menuPath = fileMenu?.path ?? ''
+    const menuRelativePath = menuPath || '.'
     const searchQuery = search.query ?? ''
 
     const openFileMenu = useCallback((path: string, point: AnchoredMenuPoint) => {
@@ -767,11 +770,11 @@ export default function FilesPage() {
             <FileActionMenu
                 isOpen={fileMenu !== null}
                 onClose={closeFileMenu}
-                relativePath={fileMenu?.path ?? ''}
-                absolutePath={resolveAbsoluteFilePath(session.metadata?.path, fileMenu?.path ?? '')}
+                relativePath={menuRelativePath}
+                absolutePath={resolveAbsoluteFilePath(session.metadata?.path, menuPath) || menuRelativePath}
                 anchorPoint={fileMenu?.point ?? { x: 0, y: 0 }}
                 onAddToComposer={() => {
-                    if (fileMenu) handleAddFileToComposer(fileMenu.path)
+                    if (fileMenu) handleAddFileToComposer(menuRelativePath)
                 }}
             />
         </div>

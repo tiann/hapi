@@ -664,7 +664,7 @@ export default {
   'files.sort.largest': 'Сначала большие',
 
   // Контекстное меню файла
-  'file.menu.title': 'Действия с файлом',
+  'file.menu.title': 'Действия с путём',
   'file.menu.copyPath': 'Копировать путь',
   'file.menu.copyAbsolutePath': 'Копировать абсолютный путь',
   'file.menu.addToComposer': 'Добавить в редактор',
