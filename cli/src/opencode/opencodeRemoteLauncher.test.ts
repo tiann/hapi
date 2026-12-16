@@ -9693,6 +9693,39 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
         }
     });
 
+    it('leaves the queue open for local mode when a switch lands during the replacement teardown', async () => {
+        const queue = makeQueue();
+        const first = launchWithQueue(queue, { message: 'one', mode: createMode(), localId: 'one-local' });
+        let rejectPrompt: ((error: Error) => void) | null = null;
+        harness.promptImpl = async () => {
+            if (harness.promptCount === 1) {
+                await new Promise<void>((_resolve, reject) => { rejectPrompt = reject; });
+            }
+        };
+        const firstRun = first.start();
+        try {
+            await vi.waitFor(() => expect(harness.promptCount).toBe(1));
+
+            // The child exits, and the user switches to local while the
+            // replacement teardown is still running.
+            harness.exitHandler!();
+            await first.rpcHandlers.get(RPC_METHODS.Switch)!({});
+            rejectPrompt!(new Error('ACP child exited'));
+
+            await expect(firstRun).resolves.toBe('switch');
+            // Local mode starts with a usable queue: the teardown's reset
+            // survives cleanup, so the next message is queued instead of
+            // being dropped with a push error.
+            expect(queue.isClosed()).toBe(false);
+            queue.push('after switch', createMode(), 'later-local');
+            expect(queue.pendingLocalIds()).toEqual(['later-local']);
+        } finally {
+            harness.promptImpl = null;
+            queue.close();
+            await firstRun;
+        }
+    });
+
     it('leaves the prompt queued when the replacement cannot load the same native session', async () => {
         const queue = makeQueue();
         const first = launchWithQueue(queue);

@@ -2675,9 +2675,11 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         if (this.clearRequested) await this.options.onClearCleanupComplete?.();
         if (this.childExited) {
             // Rows that can no longer be delivered stay pending for the
-            // replacement. Closing marks the queue exhausted without a reset,
-            // which would clear in-flight marks and reopen a Stop-reset queue.
-            this.session.queue.close();
+            // replacement handoff. Closing marks the queue exhausted without a
+            // reset, which would clear in-flight marks and reopen a Stop-reset
+            // queue; a terminal switch/exit taken during this teardown already
+            // reset the queue for local mode, which must stay usable.
+            if (!this.exitReason) this.session.queue.close();
             if (this.stopAbortController.signal.aborted) this.abortController.abort();
         }
 
