@@ -49,14 +49,18 @@ function createHarness(flavor: 'agy' | 'claude' = 'agy') {
         'default'
     )
     const handlerEvents: SyncEvent[] = []
+    const activity: Array<{ sessionId: string; updatedAt: number }> = []
+    const delivered: Array<{ sessionId: string; deliveredAt: number }> = []
     const socket = new FakeSocket()
     registerSessionHandlers(socket as unknown as CliSocketWithData, {
         store,
         resolveSessionAccess: () => ({ ok: true, value: store.sessions.getSession(session.id)! }),
         emitAccessError() {},
-        onWebappEvent: (event) => handlerEvents.push(event)
+        onWebappEvent: (event) => handlerEvents.push(event),
+        onSessionActivity: (sessionId, updatedAt) => activity.push({ sessionId, updatedAt }),
+        onPromptDelivered: (sessionId, deliveredAt) => delivered.push({ sessionId, deliveredAt })
     })
-    return { store, engine, session, sseEvents, handlerEvents, socket }
+    return { store, engine, session, sseEvents, handlerEvents, activity, delivered, socket }
 }
 
 type Harness = ReturnType<typeof createHarness>
@@ -79,7 +83,7 @@ function consumedEvents(events: SyncEvent[]): Array<{ sessionId: string; localId
 async function steerRow(h: Harness, localId: string): Promise<void> {
     const steerRpc = spyOn(RpcGateway.prototype, 'steerQueuedMessage').mockResolvedValue({ steered: true })
     try {
-        const message = h.store.messages.addMessage(h.session.id, { text: 'correction' }, localId)
+        const message = h.store.messages.addMessage(h.session.id, { role: 'user', content: { type: 'text', text: 'correction' } }, localId)
         // The CLI persists `dispatching` before the RPC returns (setSteerDeliveryState).
         h.store.messages.setMessagesDeliveryState(h.session.id, [localId], 'dispatching')
         expect(await h.engine.steerQueuedMessage(h.session.id, message.id)).toEqual({
@@ -163,6 +167,84 @@ describe('hub steer placement', () => {
                 expect(catchUp.page.reset).toBe(true)
                 expect(catchUp.page.epoch).toBe(1)
                 expect(catchUp.messages.map((message) => message.id)).toContain(store.messages.getAllMessages(session.id).find((entry) => entry.localId === 'steer-1')!.id)
+            } finally {
+                engine.stop()
+                store.close()
+            }
+        })
+    })
+
+    it('resets catch-up cursors when a reply shares the steer send millisecond', async () => {
+        await withClock(async (setNow) => {
+            const h = createHarness()
+            const { store, engine, session, socket } = h
+            try {
+                await steerRow(h, 'steer-1')
+
+                // The reply lands in the same millisecond as the send time, so
+                // only its higher seq places it after the steer.
+                const reply = store.messages.addMessage(session.id, { text: 'reply' })
+                expect(reply.createdAt).toBe(SEND_TIME)
+
+                const page = engine.getMessagesPage(session.id, { limit: 10, before: null })
+                const cursor = { at: page.page.snapshotHeadAt!, seq: page.page.snapshotHeadSeq! }
+                expect(cursor).toEqual({ at: SEND_TIME, seq: reply.seq })
+
+                setNow(CONFIRM_TIME)
+                socket.trigger('messages-consumed', { sid: session.id, localIds: ['steer-1'], steered: true })
+                expect(store.messages.getMessageEpoch(session.id)).toBe(1)
+
+                const catchUp = engine.getMessagesPage(session.id, { limit: 10, after: cursor, epoch: 0 })
+                expect(catchUp.page.reset).toBe(true)
+            } finally {
+                engine.stop()
+                store.close()
+            }
+        })
+    })
+
+    it('resets catch-up cursors when a queued row newer than the send time is the head', async () => {
+        await withClock(async (setNow) => {
+            const h = createHarness()
+            const { store, engine, session, socket } = h
+            try {
+                await steerRow(h, 'steer-1')
+
+                // A row queued while the steer is unconfirmed sorts above it.
+                setNow(REPLY_TIME)
+                const queued = store.messages.addMessage(session.id, { text: 'queued' }, 'queued-1')
+                expect(queued.invokedAt).toBeNull()
+                const page = engine.getMessagesPage(session.id, { limit: 10, before: null })
+                expect({ at: page.page.snapshotHeadAt, seq: page.page.snapshotHeadSeq }).toEqual({
+                    at: REPLY_TIME,
+                    seq: queued.seq
+                })
+
+                setNow(CONFIRM_TIME)
+                socket.trigger('messages-consumed', { sid: session.id, localIds: ['steer-1'], steered: true })
+                expect(store.messages.getMessageEpoch(session.id)).toBe(1)
+            } finally {
+                engine.stop()
+                store.close()
+            }
+        })
+    })
+
+    it('advances session activity and delivery at the confirmation time, not the send time', async () => {
+        await withClock(async (setNow) => {
+            const h = createHarness()
+            const { store, engine, session, activity, delivered, socket } = h
+            try {
+                await steerRow(h, 'steer-1')
+
+                setNow(CONFIRM_TIME)
+                socket.trigger('messages-consumed', { sid: session.id, localIds: ['steer-1'], steered: true })
+
+                const row = store.messages.getAllMessages(session.id).find((entry) => entry.localId === 'steer-1')
+                expect(row?.invokedAt).toBe(SEND_TIME)
+                expect(store.sessions.getSession(session.id)?.updatedAt).toBe(CONFIRM_TIME)
+                expect(activity.at(-1)).toEqual({ sessionId: session.id, updatedAt: CONFIRM_TIME })
+                expect(delivered.at(-1)).toEqual({ sessionId: session.id, deliveredAt: CONFIRM_TIME })
             } finally {
                 engine.stop()
                 store.close()

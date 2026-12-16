@@ -514,12 +514,13 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         }
         // A steered agy row is stamped with its remembered send time (see
         // steerSentAt); a lost entry falls back to the confirmation time.
+        const confirmedAt = Date.now()
         const steerSentAt = data.steered === true
             ? localIds
                 .map((localId) => takeSteerSentAt(data.sid, localId))
                 .filter((at): at is number => typeof at === 'number')
             : []
-        const invokedAt = steerSentAt.length > 0 ? Math.min(...steerSentAt) : Date.now()
+        const invokedAt = steerSentAt.length > 0 ? Math.min(...steerSentAt) : confirmedAt
         let sessionUpdatedAt: number
         // Only rows that were still uninvoked count as newly delivered. A
         // replayed acknowledgement after the turn already finished blocked,
@@ -537,7 +538,12 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
                 // answered?" from the transcript long afterwards, and
                 // `invoked_at` alone reads a locally handled command as an
                 // answer the agent never received (#1717).
-                { agentDelivered: data.clearQueuedThinkingGrace !== true && data.maintenance !== true }
+                // Session activity follows the acknowledgement, not the row's
+                // transcript position, so a send-time stamp cannot backdate it.
+                {
+                    agentDelivered: data.clearQueuedThinkingGrace !== true && data.maintenance !== true,
+                    activityAt: confirmedAt
+                }
             )
             sessionUpdatedAt = consumedResult.updatedAt
             newlyDelivered = consumedResult.consumed > 0
@@ -588,7 +594,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             && data.clearQueuedThinkingGrace !== true
             && data.maintenance !== true) {
             try {
-                onPromptDelivered?.(data.sid, invokedAt)
+                onPromptDelivered?.(data.sid, confirmedAt)
             } catch (err) {
                 console.error('onPromptDelivered failed', err)
             }

@@ -1703,13 +1703,7 @@ export function markMessagesInvoked(
 ): number {
     if (localIds.length === 0) return 0
     return runInTransaction(db, () => {
-        const visibleHead = prepareCached(db, `
-            SELECT COALESCE(invoked_at, created_at) AS position_at
-            FROM messages
-            WHERE session_id = ? AND invoked_at IS NOT NULL
-            ORDER BY position_at DESC
-            LIMIT 1
-        `).get(sessionId) as { position_at: number } | undefined
+        const previousHead = getNewestMessagePosition(db, sessionId)
         const placeholders = localIds.map(() => '?').join(', ')
         const changes = prepareCached(db,
             `UPDATE messages
@@ -1726,16 +1720,19 @@ export function markMessagesInvoked(
             ...localIds
         ).changes
         if (changes > 0) {
-            // A confirmation can place a row below the visible transcript: an
-            // agy steer is stamped with its send time, behind the messages
-            // that arrived while it was unconfirmed. Clients that already read
-            // past that position get a reset on their next after-cursor read.
-            if (visibleHead && invokedAt < visibleHead.position_at) bumpMessageEpoch(db, sessionId)
             const rows = prepareCached(db, `
                 SELECT id, session_id, content, created_at, seq, invoked_at
                 FROM messages
                 WHERE session_id = ? AND local_id IN (${placeholders}) AND invoked_at IS NOT NULL
             `).all(sessionId, ...localIds) as DbMessageRow[]
+            // A confirmation can place a row below the head: an agy steer is
+            // stamped with its send time, behind later rows. Full (position,
+            // seq) order decides ties, and a row confirmed in place is no move.
+            if (previousHead && rows.some((row) => row.invoked_at === invokedAt
+                && (invokedAt < previousHead.at
+                    || (invokedAt === previousHead.at && row.seq < previousHead.seq)))) {
+                bumpMessageEpoch(db, sessionId)
+            }
             for (const row of rows) {
                 indexMessageContent(db, {
                     id: row.id,
