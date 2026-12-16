@@ -100,7 +100,11 @@ vi.mock('@/components/SessionHeader', () => ({
 }))
 
 vi.mock('@/hooks/queries/useSessionDirectory', () => ({
-    useSessionDirectory: () => ({ entries: [], isLoading: false, error: null }),
+    useSessionDirectory: (_api: unknown, _sessionId: string, path: string) => ({
+        entries: path ? [] : [{ name: 'src', type: 'directory' }],
+        isLoading: false,
+        error: null,
+    }),
 }))
 
 function renderFilesPage() {
@@ -354,11 +358,17 @@ describe('FilesPage file context menu', () => {
     it.each(['Escape', 'Copy path', 'Copy absolute path'])('returns focus to the folder after %s', async (action) => {
         mocks.search = { tab: 'directories' }
         renderFilesPage()
-        const folder = screen.getByRole('button', { name: 'project' })
+        const root = screen.getByRole('button', { name: 'project' })
+        root.focus()
+        fireEvent.contextMenu(root)
+        const item = screen.getByRole('menuitem', { name: 'Copy path' })
+        await vi.waitFor(() => expect(item).toHaveFocus())
+
+        // Shift+Tab back into the tree and open another folder's menu without closing the first.
+        const folder = screen.getByRole('button', { name: 'src' })
         folder.focus()
         fireEvent.contextMenu(folder)
-
-        const item = screen.getByRole('menuitem', { name: 'Copy path' })
+        expect(item).toHaveAttribute('title', 'src')
         await vi.waitFor(() => expect(item).toHaveFocus())
         if (action === 'Escape') {
             fireEvent.keyDown(item, { key: 'Escape' })

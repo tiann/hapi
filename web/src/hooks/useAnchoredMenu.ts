@@ -28,7 +28,7 @@ export function useAnchoredMenu(options: {
     isOpen: boolean
     onClose: () => void
     anchorPoint: AnchoredMenuPoint
-    /** Return focus on Escape or explicit dismissal, never on outside pointer-down. */
+    /** Return focus on Escape or explicit dismissal. Pass a fresh anchor point for each opening. */
     restoreFocus?: boolean
     /**
      * Horizontal alignment relative to the anchor. `center` suits a trigger
@@ -127,10 +127,12 @@ export function useAnchoredMenu(options: {
         }
     }, [isOpen, onClose, dismiss, updatePosition])
 
+    // A keyboard user can invoke another row's menu while the first is still open.
+    const focusRequest = restoreFocus ? anchorPoint : null
     useEffect(() => {
         if (!isOpen) return
 
-        if (restoreFocus && document.activeElement instanceof HTMLElement) {
+        if (focusRequest && document.activeElement instanceof HTMLElement) {
             previousFocus.current = document.activeElement
         }
         const frame = window.requestAnimationFrame(() => {
@@ -142,7 +144,7 @@ export function useAnchoredMenu(options: {
             window.cancelAnimationFrame(frame)
             previousFocus.current = null
         }
-    }, [isOpen, restoreFocus])
+    }, [isOpen, focusRequest])
 
     const menuStyle: CSSProperties | undefined = menuPosition
         ? {
