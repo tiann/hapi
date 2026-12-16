@@ -156,7 +156,6 @@ const SEARCH_TARGET_SCROLL_DELAYS_MS = [
 // early; the next content/layout update then snaps the viewport to the end.
 const AUTO_SCROLL_RESUME_THRESHOLD_PX = 1
 const MANUAL_SCROLL_EPSILON_PX = 1
-
 const INITIAL_SCROLL_SETTLE_MS = 1800
 const INITIAL_SCROLL_SETTLE_DELAYS_MS = [0, 16, 50, 120, 250, 500, 900, 1400, 1800] as const
 const HISTORY_PRELOAD_MARGIN_PX = 200
@@ -300,7 +299,9 @@ export function captureScrollAnchor(viewport: HTMLElement, preferredId?: string 
 }
 
 function sourceParts(viewport: HTMLElement, sourceId: string) {
-    return viewport.querySelectorAll<HTMLElement>(`[data-hapi-source-message-id="${CSS.escape(sourceId)}"]`)
+    return viewport.querySelectorAll<HTMLElement>(
+        `[data-hapi-source-message-id="${CSS.escape(sourceId)}"]:not([${SEARCH_TARGET_MATCH_ATTRIBUTE}])`
+    )
 }
 
 function capturePrependFirstCardMetrics(
@@ -315,7 +316,9 @@ function capturePrependFirstCardMetrics(
     const rect = firstMessage.getBoundingClientRect()
     // A joined assistant card can grow at both ends while history is in flight.
     // Pin a text part by raw id, independent of the card's changing first row.
-    const part = Array.from(firstMessage.querySelectorAll<HTMLElement>('[data-hapi-source-message-id]'))
+    const part = Array.from(firstMessage.querySelectorAll<HTMLElement>(
+        `[data-hapi-source-message-id]:not([${SEARCH_TARGET_MATCH_ATTRIBUTE}])`
+    ))
         .find(node => node.getBoundingClientRect().bottom > viewportRect.top)
     const sourceId = part?.dataset.hapiSourceMessageId
     return {
