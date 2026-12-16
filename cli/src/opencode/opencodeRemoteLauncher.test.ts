@@ -69,6 +69,9 @@ const harness = vi.hoisted(() => ({
     // reproduced via the terminal UI's onExit/onSwitchToLocal callbacks,
     // not rpcHandlers.
     newSessionImpl: null as null | (() => Promise<string>),
+    // When set, the stub backend's initialize() rejects with it — the
+    // replacement failing to reach any working child.
+    initializeImpl: null as null | (() => Promise<void>),
     loadSessionImpl: null as null | (() => Promise<string>),
     clientMetadata: undefined as undefined | Record<string, unknown>,
     metadataUpdates: [] as Array<Record<string, unknown>>,
@@ -141,7 +144,11 @@ vi.mock('./utils/opencodeBackend', () => ({
         harness.createBackendArgs.push(opts ?? {});
         if (harness.backendOverride) return harness.backendOverride;
         return {
-        initialize: vi.fn(async () => {}),
+        initialize: vi.fn(async () => {
+            if (harness.initializeImpl) {
+                await harness.initializeImpl();
+            }
+        }),
         newSession: vi.fn(async () => {
             if (harness.newSessionImpl) {
                 return harness.newSessionImpl();
@@ -791,6 +798,7 @@ afterEach(async () => {
     harness.sessionModelsMetadata = undefined;
     harness.cancelPromptImpl = null;
     harness.newSessionImpl = null;
+    harness.initializeImpl = null;
     harness.loadSessionImpl = null;
     harness.clientMetadata = undefined;
     harness.metadataUpdates.length = 0;
@@ -2755,6 +2763,20 @@ describe('opencodeRemoteLauncher inline model switch', () => {
         // A failed fork entry is the pre-existing fence, not a replacement:
         // nothing holds the queued row, so the session-end sweep disposes of
         // it exactly as it did before this recovery path existed.
+        expect(steerIndeterminateCalls).toEqual([]);
+        expect(emitMessagesConsumedCalls).toEqual([]);
+    });
+
+    it('keeps the ordinary row disposition when a first launcher cannot initialize a child', async () => {
+        harness.initializeImpl = async () => { throw new Error('initialize failed'); };
+        const { session, steerIndeterminateCalls, emitMessagesConsumedCalls } = createSessionStub(
+            [{ message: 'hello', mode: createMode(), localId: 'local-1' }],
+            { keepOpen: true }
+        );
+
+        await expect(opencodeRemoteLauncher(session as never)).rejects.toThrow('initialize failed');
+        // A first launch has no interrupted turn behind it: no hold, and the
+        // session-end sweep disposes of the queued row as before.
         expect(steerIndeterminateCalls).toEqual([]);
         expect(emitMessagesConsumedCalls).toEqual([]);
     });
@@ -9623,6 +9645,46 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
             expect(first.steerIndeterminateCalls).toEqual([['two-local']]);
             expect(first.acknowledged).toEqual([{ localIds: ['one-local'], options: undefined }]);
             expect(queue.pendingLocalIds()).toEqual(['two-local']);
+            expect(first.sentAgentMessages.filter(message => (message as { type?: string }).type === 'error')).toEqual([]);
+        } finally {
+            harness.promptImpl = null;
+            queue.close();
+            await firstRun;
+        }
+    });
+
+    it('holds the queued prompt when the replacement cannot initialize a child', async () => {
+        const queue = makeQueue();
+        const first = launchWithQueue(queue, { message: 'one', mode: createMode(), localId: 'one-local' });
+        let rejectPrompt: ((error: Error) => void) | null = null;
+        harness.promptImpl = async () => {
+            if (harness.promptCount === 1) {
+                await new Promise<void>((_resolve, reject) => { rejectPrompt = reject; });
+            }
+        };
+        const firstRun = first.start();
+        try {
+            await vi.waitFor(() => expect(harness.promptCount).toBe(1));
+            queue.push('two', createMode(), 'two-local');
+
+            harness.exitHandler!();
+            rejectPrompt!(new Error('ACP child exited'));
+            await expect(firstRun).resolves.toBe('replace');
+            expect(first.acknowledged).toEqual([{ localIds: ['one-local'], options: undefined }]);
+            expect(queue.pendingLocalIds()).toEqual(['two-local']);
+
+            // The replacement cannot even initialize a child; loop.ts reopened
+            // the queue for it.
+            queue.reopen();
+            harness.initializeImpl = async () => { throw new Error('initialize failed'); };
+            await expect(first.start()).rejects.toThrow('initialize failed');
+
+            // The still-pending row is held for the hub: the session-end sweep
+            // consumes none of it and a later resume still offers it.
+            expect(first.steerIndeterminateCalls).toEqual([['two-local']]);
+            expect(first.acknowledged).toEqual([{ localIds: ['one-local'], options: undefined }]);
+            expect(queue.pendingLocalIds()).toEqual(['two-local']);
+            expect(first.sessionEvents.filter(event => event.type === 'message' && event.message === stoppedMessage)).toHaveLength(1);
             expect(first.sentAgentMessages.filter(message => (message as { type?: string }).type === 'error')).toEqual([]);
         } finally {
             harness.promptImpl = null;

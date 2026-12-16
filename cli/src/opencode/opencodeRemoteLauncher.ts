@@ -377,12 +377,12 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         this.session.sendSessionEvent({ type: 'message', message: OPENCODE_STOPPED_MESSAGE });
     }
 
-    /** The replacement's strict resume failed, so this launcher never
-     *  dequeues: no row still pending will ever be ACKed here. Stamp those hub
-     *  rows indeterminate — the session-end sweep consumes only rows still
-     *  marked 'queued', so this keeps them pending (with their retry
-     *  affordance) for a later resume or attach instead of losing them with
-     *  the ended session. */
+    /** A replacement that never reached a working child will never dequeue:
+     *  no row still pending will ever be ACKed here. Stamp those hub rows
+     *  indeterminate — the session-end sweep consumes only rows still marked
+     *  'queued', so this keeps them pending (with their retry affordance) for
+     *  a later resume or attach instead of losing them with the ended
+     *  session. */
     private holdPendingRowsForRecoveryFailure(): void {
         const pending = this.session.queue.pendingLocalIds();
         if (pending.length > 0) {
@@ -460,7 +460,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         return React.createElement(OpencodeDisplay, context);
     }
 
-    protected async runMainLoop(): Promise<void> {
+    private async runStartupAndDequeueLoop(): Promise<void> {
         const session = this.session;
         const messageBuffer = this.messageBuffer;
         // Published up front so a session that never reaches a normal prompt
@@ -592,9 +592,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 });
             } catch (error) {
                 if (strictForkResume || strictResume) {
-                    // Only a replacement (strictResume) owes its queued rows a
-                    // hold; a failed fork entry keeps the ordinary sweep.
-                    if (strictResume) this.holdPendingRowsForRecoveryFailure();
                     throw error;
                 }
                 logger.warn('[opencode-remote] resume failed, starting new session', error);
@@ -626,7 +623,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             throw new Error('OpenCode fork loaded a different native session');
         }
         if (strictResume && acpSessionId !== expectedSessionId) {
-            this.holdPendingRowsForRecoveryFailure();
             throw new Error('OpenCode resume loaded a different native session');
         }
         let nativeBindingPublished = false;
@@ -1861,6 +1857,20 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 this.conversationHistory.setBusy(false);
                 releaseRuntime();
             }
+        }
+    }
+
+    /** A replacement that never reached a working child ends the session with
+     *  its queued rows un-ACKed: hold them for the hub before that happens.
+     *  First launches keep the ordinary session-end sweep. */
+    protected async runMainLoop(): Promise<void> {
+        try {
+            await this.runStartupAndDequeueLoop();
+        } catch (error) {
+            if (this.options.resumeNativeSessionId !== undefined && this.openedSessionId === null) {
+                this.holdPendingRowsForRecoveryFailure();
+            }
+            throw error;
         }
     }
 
