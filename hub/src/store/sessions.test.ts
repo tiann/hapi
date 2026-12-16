@@ -2193,7 +2193,7 @@ describe('DSH metadata carry-forward', () => {
     })
 })
 
-function claudeToolUseMessage(toolUseId: string, input: unknown) {
+function claudeToolUseMessage(toolUseId: string, input: unknown, name = 'AskUserQuestion') {
     return {
         role: 'agent',
         content: {
@@ -2202,7 +2202,7 @@ function claudeToolUseMessage(toolUseId: string, input: unknown) {
                 type: 'assistant',
                 message: {
                     role: 'assistant',
-                    content: [{ type: 'tool_use', id: toolUseId, name: 'AskUserQuestion', input }]
+                    content: [{ type: 'tool_use', id: toolUseId, name, input }]
                 }
             }
         }
@@ -2341,6 +2341,38 @@ describe('answered request input compaction', () => {
             version: created.agentStateVersion + 1,
             value: expected
         })
+        store.close()
+    })
+
+    it('keeps marked Write approval inputs when their tool call is stored', () => {
+        const store = makeStore()
+        const writeInput = { file_path: '/repo/file.ts', content: 'console.log(1)\n' }
+        const agentState = {
+            requests: {},
+            completedRequests: {
+                write: { tool: 'Write', arguments: writeInput, inputInTranscript: true, status: 'approved' }
+            }
+        }
+        const created = store.sessions.getOrCreateSession('write-approval', { path: '/tmp/p', host: 'h', flavor: 'claude' }, agentState, 'default')
+        store.messages.addMessage(created.id, claudeToolUseMessage('write', writeInput, 'Write'))
+        const updated = store.sessions.updateSessionAgentState(created.id, agentState, created.agentStateVersion, 'default')
+        expect(updated).toEqual({ result: 'success', version: created.agentStateVersion + 1, value: agentState })
+        store.close()
+    })
+
+    it('keeps marked AskUserQuestion inputs when the stored call was truncated', () => {
+        const store = makeStore()
+        const question = { questions: [{ question: 'x'.repeat(70_000), options: [{ label: 'A' }] }] }
+        const agentState = {
+            requests: {},
+            completedRequests: {
+                answered: { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true, status: 'approved' }
+            }
+        }
+        const created = store.sessions.getOrCreateSession('truncated-question', { path: '/tmp/p', host: 'h', flavor: 'claude' }, agentState, 'default')
+        store.messages.addMessage(created.id, claudeToolUseMessage('answered', question))
+        const updated = store.sessions.updateSessionAgentState(created.id, agentState, created.agentStateVersion, 'default')
+        expect(updated).toEqual({ result: 'success', version: created.agentStateVersion + 1, value: agentState })
         store.close()
     })
 

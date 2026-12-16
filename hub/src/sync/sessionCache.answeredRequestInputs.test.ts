@@ -34,10 +34,12 @@ describe('SessionCache answered request inputs', () => {
         const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
         const asyncQuestion = { ...question, isBlocking: false }
         const plan = { plan: '# Plan' }
+        const write = { file_path: '/repo/file.ts', content: 'x' }
         const raw = JSON.stringify({
             requests: { 'call-pending': { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true, createdAt: 2 } },
             completedRequests: {
                 'call-answered': { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true, createdAt: 1, completedAt: 2, status: 'approved' },
+                'call-write': { tool: 'Write', arguments: write, inputInTranscript: true, createdAt: 1, completedAt: 2, status: 'approved' },
                 'call-async': { tool: 'request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'resolved' },
                 'call-plan': { tool: 'CursorCreatePlan', arguments: plan, createdAt: 1, completedAt: 2, status: 'approved' }
             }
@@ -47,19 +49,21 @@ describe('SessionCache answered request inputs', () => {
             raw,
             stored.id
         )
-        store.messages.addMessage(stored.id, {
-            role: 'agent',
-            content: {
-                type: 'output',
-                data: {
-                    type: 'assistant',
-                    message: {
-                        role: 'assistant',
-                        content: [{ type: 'tool_use', id: 'call-answered', name: 'AskUserQuestion', input: question }]
+        for (const [id, name, input] of [['call-answered', 'AskUserQuestion', question], ['call-write', 'Write', write]] as const) {
+            store.messages.addMessage(stored.id, {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: {
+                        type: 'assistant',
+                        message: {
+                            role: 'assistant',
+                            content: [{ type: 'tool_use', id, name, input }]
+                        }
                     }
                 }
-            }
-        })
+            })
+        }
 
         const publisher = { emit: (_event: SyncEvent) => {} } as unknown as EventPublisher
         const cache = new SessionCache(store, publisher)
@@ -68,6 +72,7 @@ describe('SessionCache answered request inputs', () => {
             requests: { 'call-pending': { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true, createdAt: 2 } },
             completedRequests: {
                 'call-answered': { tool: 'AskUserQuestion', arguments: null, inputInTranscript: true, createdAt: 1, completedAt: 2, status: 'approved' },
+                'call-write': { tool: 'Write', arguments: write, inputInTranscript: true, createdAt: 1, completedAt: 2, status: 'approved' },
                 'call-async': { tool: 'request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'resolved' },
                 'call-plan': { tool: 'CursorCreatePlan', arguments: plan, createdAt: 1, completedAt: 2, status: 'approved' }
             }

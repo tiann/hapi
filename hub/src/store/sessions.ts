@@ -733,11 +733,11 @@ export function updateSessionAgentState(
 }
 
 function canCompactAnsweredInput(entry: unknown): boolean {
-    return isPlainObject(entry) && entry.inputInTranscript === true
+    return isPlainObject(entry) && entry.tool === 'AskUserQuestion' && entry.inputInTranscript === true
 }
 
-// Only the producer that matched the request to a transcript tool call may mark it,
-// and the call message must already be stored in this session before the input is cleared.
+// Only the producer that matched the request to a transcript tool call may mark it;
+// only marked AskUserQuestion inputs whose call message is stored here are cleared.
 // Preserve the arguments key as null for schema compatibility.
 export function compactAnsweredRequestInputs(db: Database, sessionId: string, agentState: unknown): unknown {
     if (!isPlainObject(agentState) || !isPlainObject(agentState.completedRequests)) return agentState

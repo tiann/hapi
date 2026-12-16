@@ -770,7 +770,7 @@ describe('cli session handlers', () => {
             requests: { 'call-pending': { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true, createdAt: 2 } },
             completedRequests: {
                 'call-ask': { tool: 'AskUserQuestion', arguments: null, inputInTranscript: true, createdAt: 1, completedAt: 2, status: 'approved', answers: { 0: ['A'] } },
-                'call-sync-rui': { tool: 'request_user_input', arguments: null, inputInTranscript: true, createdAt: 1, completedAt: 2, status: 'approved' },
+                'call-sync-rui': { tool: 'request_user_input', arguments: { ...question, isBlocking: true }, inputInTranscript: true, createdAt: 1, completedAt: 2, status: 'approved' },
                 'call-async-rui': { tool: 'request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'resolved' },
                 'call-fn-async-rui': { tool: 'functions.request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'resolved' },
                 'call-acp-edit': { tool: 'Edit', arguments: { file_path: '/repo/file.ts', old_string: 'before', new_string: 'after' }, createdAt: 1, completedAt: 2, status: 'approved' },

@@ -9,7 +9,7 @@ import { hasUnreadMessageContent, getLiveReasoningStreamId, getReasoningStreamId
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 
 import type { StoredMessage } from './types'
-import { decodeMessageContent, encodeMessageContent, truncateOversizedMessageContent } from './contentCodec'
+import { decodeMessageContent, encodeMessageContent, TRUNCATE_MARKER, truncateOversizedMessageContent } from './contentCodec'
 import {
     indexMessageContent,
     invalidateMessageContentSearchInjectedTurnCache,
@@ -572,8 +572,8 @@ function collectClaudeToolResultIds(data: Record<string, unknown>, into: Set<str
     return found
 }
 
-/** Return which of `toolCallIds` already appear as Claude assistant `tool_use`
- *  blocks in this session's stored transcript rows. */
+/** Return which of `toolCallIds` already appear with untruncated input as
+ *  Claude assistant `tool_use` blocks in this session's stored rows. */
 export function findStoredClaudeToolUseIds(
     db: Database,
     sessionId: string,
@@ -597,7 +597,9 @@ export function findStoredClaudeToolUseIds(
             if (data?.type !== 'assistant') continue
             for (const block of claudeMessageBlocks(data) ?? []) {
                 if (!isRecord(block) || block.type !== 'tool_use') continue
-                if (typeof block.id === 'string' && toolCallIds.has(block.id)) found.add(block.id)
+                if (typeof block.id === 'string'
+                    && toolCallIds.has(block.id)
+                    && !JSON.stringify(block.input ?? null).includes(TRUNCATE_MARKER)) found.add(block.id)
             }
             if (found.size === toolCallIds.size) break
         }
