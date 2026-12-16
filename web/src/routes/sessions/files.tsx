@@ -365,6 +365,9 @@ export default function FilesPage() {
     // The tree uses an empty path for the root. Keep it for absolute resolution only.
     const menuPath = fileMenu?.path ?? ''
     const menuRelativePath = menuPath || '.'
+    const menuAbsolutePath = session?.metadata?.path
+        ? resolveAbsoluteFilePath(session.metadata.path, menuPath)
+        : null
     const searchQuery = search.query ?? ''
 
     const openFileMenu = useCallback((path: string, point: AnchoredMenuPoint) => {
@@ -771,7 +774,7 @@ export default function FilesPage() {
                 isOpen={fileMenu !== null}
                 onClose={closeFileMenu}
                 relativePath={menuRelativePath}
-                absolutePath={resolveAbsoluteFilePath(session.metadata?.path, menuPath) || menuRelativePath}
+                absolutePath={menuAbsolutePath}
                 anchorPoint={fileMenu?.point ?? { x: 0, y: 0 }}
                 onAddToComposer={() => {
                     if (fileMenu) handleAddFileToComposer(menuRelativePath)

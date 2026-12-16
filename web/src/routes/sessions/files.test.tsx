@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
     navigate: vi.fn(),
     fileSearch: vi.fn(),
     sessionId: 'session-1',
+    workspacePath: '/workspace/project' as string | undefined,
     transferComposerDraftThenNavigate: vi.fn(async (
         _source: string,
         _target: string,
@@ -58,7 +59,7 @@ vi.mock('@/hooks/queries/useSession', () => ({
     useSession: () => ({
         session: {
             id: mocks.sessionId,
-            metadata: { path: '/workspace/project' },
+            metadata: { path: mocks.workspacePath },
         },
     }),
 }))
@@ -124,6 +125,7 @@ function renderFilesPage() {
 beforeEach(() => {
     mocks.gitStatus = { status: null, error: null, isLoading: false, refetch: vi.fn() }
     mocks.fileSearchResult = null
+    mocks.workspacePath = '/workspace/project'
 })
 
 describe('FilesPage search navigation', () => {
@@ -345,6 +347,18 @@ describe('FilesPage file context menu', () => {
         expect(screen.getByRole('menuitem', { name: 'Copy path' })).toHaveAttribute('title', '.')
         expect(screen.getByRole('menuitem', { name: 'Copy absolute path' })).toHaveAttribute('title', '/workspace/project')
 
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Add to composer' }))
+        expect(getDraft('session-1')).toBe('`.`')
+    })
+
+    it('omits absolute copy when the session has no workspace path', () => {
+        mocks.search = { tab: 'directories' }
+        mocks.workspacePath = undefined
+        renderFilesPage()
+
+        fireEvent.contextMenu(screen.getByRole('button', { name: 'session-1' }))
+        expect(screen.queryByRole('menuitem', { name: 'Copy absolute path' })).not.toBeInTheDocument()
+        expect(screen.getByRole('menuitem', { name: 'Copy path' })).toHaveAttribute('title', '.')
         fireEvent.click(screen.getByRole('menuitem', { name: 'Add to composer' }))
         expect(getDraft('session-1')).toBe('`.`')
     })
