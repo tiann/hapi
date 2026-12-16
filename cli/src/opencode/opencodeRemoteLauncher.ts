@@ -377,6 +377,18 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         this.session.sendSessionEvent({ type: 'message', message: OPENCODE_STOPPED_MESSAGE });
     }
 
+    /** A strict load failed, so this launcher never dequeues: no row still
+     *  pending will ever be ACKed here. Stamp those hub rows indeterminate —
+     *  the session-end sweep consumes only rows still marked 'queued', so this
+     *  keeps them pending (with their retry affordance) for a later resume or
+     *  attach instead of losing them with the ended session. */
+    private holdPendingRowsForRecoveryFailure(): void {
+        const pending = this.session.queue.pendingLocalIds();
+        if (pending.length > 0) {
+            this.session.client.emitSteerIndeterminate(pending);
+        }
+    }
+
     private noteSupersededRewind(error: unknown): void {
         if (!this.rewindStopped && error instanceof OpenCodeRewindSupersededError
             && error.operationId !== this.rewindSupersededId) {
@@ -579,6 +591,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 });
             } catch (error) {
                 if (strictForkResume || strictResume) {
+                    this.holdPendingRowsForRecoveryFailure();
                     throw error;
                 }
                 logger.warn('[opencode-remote] resume failed, starting new session', error);
@@ -607,9 +620,11 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             // OpenCode replaced the forked native id — binding readiness to a
             // different session would report a successful fork for context
             // the child never loaded.
+            this.holdPendingRowsForRecoveryFailure();
             throw new Error('OpenCode fork loaded a different native session');
         }
         if (strictResume && acpSessionId !== expectedSessionId) {
+            this.holdPendingRowsForRecoveryFailure();
             throw new Error('OpenCode resume loaded a different native session');
         }
         let nativeBindingPublished = false;

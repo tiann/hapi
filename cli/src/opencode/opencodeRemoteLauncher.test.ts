@@ -9472,6 +9472,45 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
         }
     });
 
+    it('marks the prompt queued behind the interrupted turn indeterminate when the replacement cannot load the native session', async () => {
+        const queue = makeQueue();
+        const first = launchWithQueue(queue, { message: 'one', mode: createMode(), localId: 'one-local' });
+        let rejectPrompt: ((error: Error) => void) | null = null;
+        harness.promptImpl = async () => {
+            if (harness.promptCount === 1) {
+                await new Promise<void>((_resolve, reject) => { rejectPrompt = reject; });
+            }
+        };
+        const firstRun = first.start();
+        try {
+            await vi.waitFor(() => expect(harness.promptCount).toBe(1));
+            queue.push('two', createMode(), 'two-local');
+
+            harness.exitHandler!();
+            rejectPrompt!(new Error('ACP child exited'));
+            await expect(firstRun).resolves.toBe('replace');
+            expect(first.acknowledged).toEqual([{ localIds: ['one-local'], options: undefined }]);
+            expect(queue.pendingLocalIds()).toEqual(['two-local']);
+
+            // The replacement cannot start; loop.ts reopened the queue for it.
+            queue.reopen();
+            harness.loadSessionImpl = async () => { throw new Error('load failed'); };
+            await expect(first.start()).rejects.toThrow('load failed');
+
+            // The CLI stamped the still-pending row indeterminate in the hub:
+            // the session-end sweep only consumes rows still marked 'queued',
+            // so the prompt stays pending for a later resume or attach.
+            expect(first.steerIndeterminateCalls).toEqual([['two-local']]);
+            expect(first.acknowledged).toEqual([{ localIds: ['one-local'], options: undefined }]);
+            expect(queue.pendingLocalIds()).toEqual(['two-local']);
+            expect(first.sentAgentMessages.filter(message => (message as { type?: string }).type === 'error')).toEqual([]);
+        } finally {
+            harness.promptImpl = null;
+            queue.close();
+            await firstRun;
+        }
+    });
+
     it('leaves the prompt queued when the replacement cannot load the same native session', async () => {
         const queue = makeQueue();
         const first = launchWithQueue(queue);
