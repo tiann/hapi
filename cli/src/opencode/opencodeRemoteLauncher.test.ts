@@ -19,6 +19,10 @@ import type { PromptContent } from '@/agent/types';
 import { ACP_INDETERMINATE_SYMBOL } from '@/agent/backends/acp/AcpStdioTransport';
 import { OPENCODE_PROVIDER_TEXT_MAX_LENGTH } from './utils/opencodeErrorText';
 import { hashObject } from '@/utils/deterministicJson';
+import { stat } from 'node:fs/promises';
+import { ApiSessionClient } from '@/api/apiSession';
+import { createRunnerLifecycle } from '@/agent/runnerLifecycle';
+import { registerUploadHandlers } from '@/modules/common/handlers/uploads';
 
 
 const harness = vi.hoisted(() => ({
@@ -129,6 +133,25 @@ const harness = vi.hoisted(() => ({
 // is simply never called) and this hoisted state stays untouched.
 const inkHarness = vi.hoisted(() => ({
     lastRenderProps: null as null | { onExit?: () => void | Promise<void>; onSwitchToLocal?: () => void | Promise<void> }
+}));
+
+// A never-connecting socket: the lifecycle's final flush times out (the
+// archive path ignores the result); the upload disposition happens in
+// sendSessionDeath before it.
+vi.mock('socket.io-client', () => ({
+    io: () => {
+        const socket: Record<string, unknown> = {
+            connected: false,
+            on: vi.fn(() => socket),
+            off: vi.fn(() => socket),
+            emit: vi.fn(() => socket),
+            connect: vi.fn(),
+            disconnect: vi.fn()
+        };
+        socket.volatile = socket;
+        socket.io = { opts: { reconnection: true } };
+        return socket;
+    }
 }));
 
 vi.mock('ink', () => ({
@@ -9418,7 +9441,7 @@ describe('OpenCode v2 ACP on Windows', () => {
 describe('opencodeRemoteLauncher after the ACP child exits', () => {
     const stoppedMessage = 'OpenCode stopped. Send a message to resume this conversation.';
 
-    function launchWithQueue(queue: MessageQueue2<OpencodeMode>, seed?: { message: string; mode: OpencodeMode; localId?: string }, launcherOptions?: { getPreparingLocalIds?: () => string[] }) {
+    function launchWithQueue(queue: MessageQueue2<OpencodeMode>, seed?: { message: string; mode: OpencodeMode; localId?: string }, launcherOptions?: { getPreparingLocalIds?: () => string[]; onDeliveryUnknownHold?: () => void }) {
         const stub = seed ? createSessionStub([seed], { keepOpen: true, queue }) : createSessionStub([], { keepOpen: true, queue });
         const acknowledged: Array<{ localIds: string[]; options?: { maintenance?: boolean; clearQueuedThinkingGrace?: boolean } }> = [];
         queue.onBatchConsumed = (localIds, options) => { acknowledged.push({ localIds, options }); };
@@ -9683,6 +9706,57 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
             expect(first.acknowledged).toEqual([]);
             expect(queue.pendingLocalIds()).toEqual([]);
         } finally {
+            queue.close();
+            await run.catch(() => {});
+        }
+    });
+
+    it('keeps the upload directory when a failed replacement held rows for retry, deletes it on an ordinary end', async () => {
+        const uploadViaRealHandler = async (sessionId: string): Promise<string> => {
+            const handlers = new Map<string, (payload: unknown) => Promise<{ success: boolean; path?: string }>>();
+            registerUploadHandlers({ registerHandler: (method: string, handler: (payload: unknown) => unknown) => handlers.set(method, handler as never) } as never);
+            const result = await handlers.get(RPC_METHODS.UploadFile)!({
+                sessionId,
+                filename: 'retry-attachment.png',
+                mimeType: 'image/png',
+                content: Buffer.from([1, 2, 3, 4]).toString('base64')
+            });
+            expect(result).toMatchObject({ success: true });
+            return result.path!;
+        };
+        const makeClient = (sessionId: string) => new ApiSessionClient('token', {
+            id: sessionId, namespace: 'pending', seq: 0, createdAt: 1, updatedAt: 1, active: false, activeAt: 1,
+            metadata: null, metadataVersion: 0, agentState: null, agentStateVersion: 0
+        } as never);
+
+        const heldSessionId = `upload-hold-held-${Date.now()}`;
+        const heldPath = await uploadViaRealHandler(heldSessionId);
+        const heldLifecycle = createRunnerLifecycle({ session: makeClient(heldSessionId), logTag: 'test-held' });
+
+        const queue = makeQueue();
+        const first = launchWithQueue(queue, { message: 'one', mode: createMode(), localId: 'one-local' }, {
+            onDeliveryUnknownHold: () => heldLifecycle.setPreserveUploads(true)
+        });
+        harness.initializeImpl = async () => { throw new Error('initialize failed'); };
+        const run = first.start();
+        try {
+            await expect(run).rejects.toThrow('initialize failed');
+
+            // The queued row was held as delivery unknown, and the hold asked
+            // for the upload directory to survive the session end so Retry of
+            // the held row still has its attachment.
+            expect(first.steerIndeterminateCalls).toEqual([['one-local']]);
+            await heldLifecycle.cleanup();
+            await expect(stat(heldPath)).resolves.toBeTruthy();
+
+            // An ordinary session end without held rows still deletes it.
+            const plainSessionId = `upload-hold-plain-${Date.now()}`;
+            const plainPath = await uploadViaRealHandler(plainSessionId);
+            const plainLifecycle = createRunnerLifecycle({ session: makeClient(plainSessionId), logTag: 'test-plain' });
+            await plainLifecycle.cleanup();
+            await vi.waitFor(() => expect(stat(plainPath)).rejects.toThrow());
+        } finally {
+            harness.initializeImpl = null;
             queue.close();
             await run.catch(() => {});
         }

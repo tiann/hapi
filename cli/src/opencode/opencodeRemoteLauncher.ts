@@ -93,6 +93,8 @@ type OpencodeRemoteLauncherOptions = {
     // LocalIds of hub rows accepted but not yet enqueued (the slash-command
     // scan window); a failed replacement holds them for Retry like queued rows.
     getPreparingLocalIds?: () => string[];
+    // Called when a failed replacement holds rows; keeps their uploads retryable.
+    onDeliveryUnknownHold?: () => void;
 };
 
 // Shown when the ACP child exits on its own. The HAPI session and queue stay
@@ -388,6 +390,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         const pending = [...this.session.queue.pendingLocalIds(), ...(this.options.getPreparingLocalIds?.() ?? [])];
         if (pending.length > 0) {
             this.session.client.emitSteerIndeterminate(pending);
+            this.options.onDeliveryUnknownHold?.();
         }
     }
 

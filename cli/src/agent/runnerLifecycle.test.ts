@@ -85,7 +85,7 @@ describe('createRunnerLifecycle', () => {
 
             // cleanup triggers sendSessionDeath — verify 'error' reason
             await lc.cleanup();
-            expect(session.sendSessionDeath).toHaveBeenCalledWith('error');
+            expect(session.sendSessionDeath).toHaveBeenCalledWith('error', undefined);
         });
     });
 
@@ -98,7 +98,7 @@ describe('createRunnerLifecycle', () => {
             lc.setSessionEndReason('completed');
 
             await lc.cleanup();
-            expect(session.sendSessionDeath).toHaveBeenCalledWith('completed');
+            expect(session.sendSessionDeath).toHaveBeenCalledWith('completed', undefined);
         });
 
         it('limits the final connected flush budget to one second', async () => {
