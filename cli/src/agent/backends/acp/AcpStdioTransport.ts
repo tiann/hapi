@@ -20,18 +20,9 @@ import { isNoiseStderrLine, matchesAcpHttp2Cancel, matchesAcpRetryBackoff } from
  * explicit JSON-RPC error response). */
 export const ACP_INDETERMINATE_SYMBOL = Symbol('acp-indeterminate');
 
-/** Marks the reject where the send never happened: the transport was already
- * closed or exited when the request was attempted, so no bytes were written. */
-export const ACP_REQUEST_NOT_SENT_SYMBOL = Symbol('acp-request-not-sent');
-
 function markAcpIndeterminate(error: Error): Error {
     Object.defineProperty(error, ACP_INDETERMINATE_SYMBOL, { value: true });
     return error;
-}
-
-export function isAcpRequestNotSentError(error: unknown): boolean {
-    return typeof error === 'object' && error !== null
-        && (error as Record<symbol, unknown>)[ACP_REQUEST_NOT_SENT_SYMBOL] === true;
 }
 
 export function isAcpIndeterminateError(error: unknown): boolean {
@@ -310,7 +301,6 @@ export class AcpStdioTransport {
     ): { dispatched: Promise<void>; completed: Promise<unknown> } {
         if (this.closed || this.exited) {
             const error = markAcpIndeterminate(this.closeError ?? this.exitError ?? new Error('ACP transport is closed'));
-            Object.defineProperty(error, ACP_REQUEST_NOT_SENT_SYMBOL, { value: true });
             return { dispatched: Promise.reject(error), completed: Promise.reject(error) };
         }
 

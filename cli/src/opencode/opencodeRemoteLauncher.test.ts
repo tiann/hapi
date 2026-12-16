@@ -16,7 +16,7 @@ import { AcpSdkBackend } from '@/agent/backends/acp/AcpSdkBackend';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { getOpencodeNativeToolInstruction } from './utils/systemPrompt';
 import type { PromptContent } from '@/agent/types';
-import { ACP_INDETERMINATE_SYMBOL, ACP_REQUEST_NOT_SENT_SYMBOL } from '@/agent/backends/acp/AcpStdioTransport';
+import { ACP_INDETERMINATE_SYMBOL } from '@/agent/backends/acp/AcpStdioTransport';
 import { OPENCODE_PROVIDER_TEXT_MAX_LENGTH } from './utils/opencodeErrorText';
 import { hashObject } from '@/utils/deterministicJson';
 
@@ -8380,7 +8380,7 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
         await stopTurn(stub, releasePrompt, runPromise);
     });
 
-    it('restores a steer held on its durable write when the exited child is being replaced', async () => {
+    it('ends a steer taken by the interrupted turn as delivery unknown when the child exits on its durable write', async () => {
         let releaseSteerState!: () => void;
         harness.deferSteerState = new Promise<void>((resolve) => { releaseSteerState = resolve; });
         const { stub, rejectPrompt, runPromise } = await startTurn();
@@ -8399,26 +8399,31 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
         releaseSteerState();
         harness.deferSteerState = null;
 
-        // The hub row went back to queued and the row is back in the local
-        // queue for the replacement — no indeterminate stamp, nothing dropped.
+        // The steer ends as delivery unknown: an indeterminate stamp for the
+        // hub row (invoked_at stays null), no consumed ACK, and no return to
+        // the queue for an automatic resend by the replacement.
         await expect(steerPromise).resolves.toEqual({ steered: false, error: 'Active turn changed' });
         expect(harness.steerStateCalls).toEqual([
-            { localIds: ['steer'], state: 'dispatching' },
-            { localIds: ['steer'], state: 'queued' }
+            { localIds: ['steer'], state: 'dispatching' }
         ]);
-        expect(stub.steerIndeterminateCalls).toEqual([]);
-        expect(stub.session.queue.pendingLocalIds()).toEqual(['steer']);
+        expect(stub.steerIndeterminateCalls).toEqual([['steer']]);
+        expect(acknowledged).toEqual([]);
+        expect(stub.session.queue.pendingLocalIds()).toEqual([]);
 
-        // The successor delivers the restored row.
+        // The successor delivers only a fresh row; the interrupted turn's
+        // steer waits for an explicit Retry.
         rejectPrompt(new Error('ACP child exited'));
         await expect(runPromise).resolves.toBe('replace');
         stub.session.queue.reopen();
+        stub.session.queue.push('after', createMode(), 'after-local');
         const secondRun = opencodeRemoteLauncher(stub.session as never, { resumeNativeSessionId: stub.session.sessionId ?? 'acp-session-1' });
         stub.session.sessionId = 'acp-session-1';
         try {
             await vi.waitFor(() => expect(harness.promptCount).toBe(2));
-            expect(JSON.stringify(harness.promptContents[1])).toContain('mid-turn correction');
-            expect(acknowledged).toEqual(['steer']);
+            expect(JSON.stringify(harness.promptContents[1])).toContain('after');
+            expect(JSON.stringify(harness.promptContents[1])).not.toContain('mid-turn correction');
+            expect(acknowledged).toEqual(['after-local']);
+            expect(stub.steerIndeterminateCalls).toEqual([['steer']]);
         } finally {
             stub.session.queue.close();
             await secondRun;
@@ -8426,7 +8431,7 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
         harness.deferSteerState = null;
     });
 
-    it('restores a steer whose queued-state persist the exit interrupted', async () => {
+    it('ends a steer taken by the interrupted turn as delivery unknown when the exit lands on its queued-state persist', async () => {
         let releaseDispatchState!: () => void;
         harness.deferSteerState = new Promise<void>((resolve) => { releaseDispatchState = resolve; });
         let releaseQueuedPersist!: () => void;
@@ -8455,26 +8460,28 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
         releaseQueuedPersist();
         harness.deferSteerState = null;
 
-        // The hub row went back to queued and the row is back in the local
-        // queue for the replacement — no indeterminate stamp, nothing dropped.
+        // The steer still ends as delivery unknown: the indeterminate stamp
+        // replaces the transient 'queued' persist, nothing was ACKed, and the
+        // row is not returned to the queue for an automatic resend.
         await expect(steerPromise).resolves.toEqual({ steered: false, error: 'Failed to soft-steer into active turn' });
-        expect(harness.steerStateCalls).toEqual([
-            { localIds: ['steer'], state: 'dispatching' },
-            { localIds: ['steer'], state: 'queued' }
-        ]);
-        expect(stub.steerIndeterminateCalls).toEqual([]);
-        expect(stub.session.queue.pendingLocalIds()).toEqual(['steer']);
+        expect(stub.steerIndeterminateCalls).toEqual([['steer']]);
+        expect(acknowledged).toEqual([]);
+        expect(stub.session.queue.pendingLocalIds()).toEqual([]);
 
-        // The successor delivers the restored row.
+        // The successor delivers only a fresh row; the interrupted turn's
+        // steer waits for an explicit Retry.
         rejectPrompt(new Error('ACP child exited'));
         await expect(runPromise).resolves.toBe('replace');
         stub.session.queue.reopen();
+        stub.session.queue.push('after', createMode(), 'after-local');
         const secondRun = opencodeRemoteLauncher(stub.session as never, { resumeNativeSessionId: stub.session.sessionId ?? 'acp-session-1' });
         stub.session.sessionId = 'acp-session-1';
         try {
             await vi.waitFor(() => expect(harness.promptCount).toBe(2));
-            expect(JSON.stringify(harness.promptContents[1])).toContain('mid-turn correction');
-            expect(acknowledged).toEqual(['steer']);
+            expect(JSON.stringify(harness.promptContents[1])).toContain('after');
+            expect(JSON.stringify(harness.promptContents[1])).not.toContain('mid-turn correction');
+            expect(acknowledged).toEqual(['after-local']);
+            expect(stub.steerIndeterminateCalls).toEqual([['steer']]);
         } finally {
             stub.session.queue.close();
             await secondRun;
@@ -9569,15 +9576,12 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
         }
     });
 
-    it('keeps the interrupted batch pending for the successor when the child exits before the prompt was written', async () => {
+    it('ends the interrupted batch as delivery unknown when the child exits before the prompt was written', async () => {
         const queue = makeQueue();
         const first = launchWithQueue(queue, { message: 'one', mode: createMode(), localId: 'one-local' });
-        let releaseNotSent!: () => void;
-        harness.promptImpl = () => new Promise<void>(resolve => { releaseNotSent = resolve; });
-        harness.promptNotSentError = Object.assign(
-            new Error('ACP transport is closed'),
-            { [ACP_REQUEST_NOT_SENT_SYMBOL]: true }
-        );
+        let releaseUnwritten!: () => void;
+        harness.promptImpl = () => new Promise<void>(resolve => { releaseUnwritten = resolve; });
+        harness.promptNotSentError = new Error('ACP transport is closed');
         const firstRun = first.start();
         let secondRun: Promise<'switch' | 'exit' | 'replace'> | null = null;
         try {
@@ -9587,21 +9591,29 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
             // transport then rejects the write it never made.
             harness.exitHandler!();
             await new Promise<void>(resolve => setImmediate(resolve));
-            releaseNotSent();
+            releaseUnwritten();
             await expect(firstRun).resolves.toBe('replace');
 
-            // The batch was never ACKed, so the hub row is still pending.
+            // The hub row ends as delivery unknown: an indeterminate stamp
+            // with invoked_at still null, no consumed ACK, and no automatic
+            // resend to the replacement.
+            expect(first.steerIndeterminateCalls).toEqual([['one-local']]);
             expect(first.acknowledged).toEqual([]);
-            expect(queue.pendingLocalIds()).toEqual(['one-local']);
+            expect(queue.pendingLocalIds()).toEqual([]);
 
-            // The successor loads the same native session and delivers it.
+            // The successor delivers only rows that were never taken: a new
+            // message drains in FIFO order while the interrupted one waits
+            // for an explicit Retry.
             queue.reopen();
             harness.promptImpl = null;
             harness.promptNotSentError = null;
             secondRun = first.start();
+            queue.push('two', createMode(), 'two-local');
             await vi.waitFor(() => expect(harness.promptCount).toBe(2));
-            expect(harness.promptContents[1]).toEqual([expect.objectContaining({ text: expect.stringContaining('one') })]);
-            expect(first.acknowledged).toEqual([{ localIds: ['one-local'], options: undefined }]);
+            expect(harness.promptContents[1]).toEqual([expect.objectContaining({ text: expect.stringContaining('two') })]);
+            expect(JSON.stringify(harness.promptContents[1])).not.toContain('one');
+            expect(first.acknowledged).toEqual([{ localIds: ['two-local'], options: undefined }]);
+            expect(first.steerIndeterminateCalls).toEqual([['one-local']]);
             // The user saw one stopped notice and no generic prompt failure.
             expect(first.sessionEvents.filter(event => event.type === 'message' && event.message === stoppedMessage)).toHaveLength(1);
             expect(first.sentAgentMessages.filter(message => (message as { type?: string }).type === 'error')).toEqual([]);
@@ -9645,46 +9657,6 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
             expect(first.steerIndeterminateCalls).toEqual([['two-local']]);
             expect(first.acknowledged).toEqual([{ localIds: ['one-local'], options: undefined }]);
             expect(queue.pendingLocalIds()).toEqual(['two-local']);
-            expect(first.sentAgentMessages.filter(message => (message as { type?: string }).type === 'error')).toEqual([]);
-        } finally {
-            harness.promptImpl = null;
-            queue.close();
-            await firstRun;
-        }
-    });
-
-    it('holds the queued prompt when the replacement cannot initialize a child', async () => {
-        const queue = makeQueue();
-        const first = launchWithQueue(queue, { message: 'one', mode: createMode(), localId: 'one-local' });
-        let rejectPrompt: ((error: Error) => void) | null = null;
-        harness.promptImpl = async () => {
-            if (harness.promptCount === 1) {
-                await new Promise<void>((_resolve, reject) => { rejectPrompt = reject; });
-            }
-        };
-        const firstRun = first.start();
-        try {
-            await vi.waitFor(() => expect(harness.promptCount).toBe(1));
-            queue.push('two', createMode(), 'two-local');
-
-            harness.exitHandler!();
-            rejectPrompt!(new Error('ACP child exited'));
-            await expect(firstRun).resolves.toBe('replace');
-            expect(first.acknowledged).toEqual([{ localIds: ['one-local'], options: undefined }]);
-            expect(queue.pendingLocalIds()).toEqual(['two-local']);
-
-            // The replacement cannot even initialize a child; loop.ts reopened
-            // the queue for it.
-            queue.reopen();
-            harness.initializeImpl = async () => { throw new Error('initialize failed'); };
-            await expect(first.start()).rejects.toThrow('initialize failed');
-
-            // The still-pending row is held for the hub: the session-end sweep
-            // consumes none of it and a later resume still offers it.
-            expect(first.steerIndeterminateCalls).toEqual([['two-local']]);
-            expect(first.acknowledged).toEqual([{ localIds: ['one-local'], options: undefined }]);
-            expect(queue.pendingLocalIds()).toEqual(['two-local']);
-            expect(first.sessionEvents.filter(event => event.type === 'message' && event.message === stoppedMessage)).toHaveLength(1);
             expect(first.sentAgentMessages.filter(message => (message as { type?: string }).type === 'error')).toEqual([]);
         } finally {
             harness.promptImpl = null;

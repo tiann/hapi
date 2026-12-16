@@ -7,7 +7,7 @@ import { logger } from '@/ui/logger';
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge';
 import type { AcpSdkBackend } from '@/agent/backends/acp';
 import type { AcpStderrError } from '@/agent/backends/acp/AcpStdioTransport';
-import { isAcpIndeterminateError, isAcpRequestNotSentError } from '@/agent/backends/acp/AcpStdioTransport';
+import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport';
 import { isAcpStallStderrError } from '@/agent/backends/acp/acpStderrErrors';
 import { toAcpMcpServers } from '@/agent/backends/acp/toAcpMcpServers';
 import { convertAgentMessage } from '@/agent/messageConverter';
@@ -378,16 +378,27 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     }
 
     /** A replacement that never reached a working child will never dequeue:
-     *  no row still pending will ever be ACKed here. Stamp those hub rows
-     *  indeterminate — the session-end sweep consumes only rows still marked
-     *  'queued', so this keeps them pending (with their retry affordance) for
-     *  a later resume or attach instead of losing them with the ended
-     *  session. */
+     *  stamp the still-pending hub rows indeterminate so the session-end sweep
+     *  (which consumes only rows still marked 'queued') keeps them pending
+     *  with their retry affordance for a later resume or attach. */
     private holdPendingRowsForRecoveryFailure(): void {
         const pending = this.session.queue.pendingLocalIds();
         if (pending.length > 0) {
             this.session.client.emitSteerIndeterminate(pending);
         }
+    }
+
+    /** True while a replacement takes over after the ACP child exited on its
+     *  own: taken-but-undelivered rows end as delivery unknown. */
+    private replacementOwnsExit(): boolean {
+        return this.childExited && this.exitReason === null && !this.session.queue.isClosed();
+    }
+
+    /** Stamp a taken batch's hub rows indeterminate (invoked_at stays null):
+     *  its turn never delivered them, so only Retry/Cancel remains. */
+    private markBatchDeliveryUnknown(batch: { items: CollectedQueueItem[] }): void {
+        const localIds = batch.items.flatMap(item => item.localId ? [item.localId] : []);
+        if (localIds.length > 0) this.session.client.emitSteerIndeterminate(localIds);
     }
 
     private noteSupersededRewind(error: unknown): void {
@@ -533,9 +544,9 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             this.childExited = true;
             this.reportStopped();
             void this.requestExit('replace', async () => {
-                // A dispatched batch settles through its own rejection and
-                // restores the queue at the end of this teardown; waking the
-                // dequeue now would collect a fresh batch against the dead child.
+                // A dispatched batch settles through its own rejection;
+                // waking the dequeue now would collect a fresh batch against
+                // the dead child.
                 if (!this.promptInFlight) this.abortController.abort();
             }).catch(error => {
                 logger.warn('[opencode-remote] Failed to exit after OpenCode stopped', error);
@@ -1339,10 +1350,11 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 // through handleAbort(true): that method exists to interrupt an
                 // in-flight compact, while clear can only run after one finishes.
                 if (batch.mode.operation === 'clear') {
-                    // Once the Hub reserved the clear replacement, this launcher
-                    // must finish archiving the source, not be replaced.
+                    // A clear dequeued as the child died is never reserved or
+                    // run; the finally below settles its row as delivery
+                    // unknown and waiting rows go to the replacement in FIFO
+                    // order.
                     if (this.childExited) {
-                        this.session.queue.reset({ preserveDispatchingReservations: true });
                         break;
                     }
                     await this.options.onClearRequested?.();
@@ -1599,7 +1611,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     // A Stop that landed during the pre-prompt model/config
                     // awaits must not run a round-snapshot read or blink
                     // thinking/steeringActive for a prompt that never starts.
-                    if (!this.shouldExit || this.childExited) {
+                    if (!this.shouldExit) {
                         requeue();
                     }
                     continue;
@@ -1639,7 +1651,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         this.roundSummaryAbortController = null;
                         this.roundSummaryPhase = 'idle';
                     }
-                    if (!this.shouldExit || this.childExited) {
+                    if (!this.shouldExit) {
                         // A plain Stop must not lose input it already dequeued:
                         // put the never-ACKed batch back so it drains once the
                         // Stop settles (or stays cancellable in the hub).
@@ -1693,7 +1705,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     // second snapshot below verifies the completed native history.
                     const nativeUserCount = await this.conversationHistory.getNativeUserMessageCount(waitSignal);
                     if (waitSignal.aborted || this.shouldExit) {
-                        if (!this.shouldExit || this.childExited) {
+                        if (!this.shouldExit) {
                             // A plain Stop must not lose input it already
                             // dequeued: put the never-ACKed batch back so it
                             // drains once the Stop settles (or stays cancellable).
@@ -1701,11 +1713,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         }
                         continue;
                     }
-                    // Every pre-dispatch bail-out above requeued or released the
-                    // never-ACKed batch. The hub ACK, user echo and instruction
-                    // flag move into the stdin-accepted callback below, so a
-                    // child exit during the pre-prompt drain — which rejects
-                    // before any bytes are written — leaves the batch pending.
+                    // Every pre-dispatch bail-out above requeued or left the
+                    // never-ACKed batch to the finally below. The hub ACK, user
+                    // echo and instruction flag move into the stdin-accepted
+                    // callback, so a batch the write never reached stays un-ACKed.
                     if (nativeUserCount === null) {
                         logger.warn('[opencode-remote] Native history unavailable; skipping fork point');
                     }
@@ -1721,8 +1732,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         }, {
                             timing: {
                                 onSent: () => {
-                                    // The write was accepted: the turn is really
-                                    // going out, so the batch settles here.
+                                    // The write was accepted: the batch settles here.
                                     if (attachInstructions) this.instructionsSent = true;
                                     batchSettled = true;
                                     messageBuffer.addMessage(batch.message, 'user');
@@ -1735,17 +1745,14 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                             this.completeNativeInput(nativeInput);
                         }
                         if (!batchSettled) {
-                            if (this.childExited && isAcpRequestNotSentError(error) && this.requeueUndeliveredBatch(session, batch)) {
-                                // The child exited before the request was
-                                // written: the batch stays deliverable to the
-                                // replacement, and this native input is
-                                // definitively unset.
-                                batchSettled = true;
+                            batchSettled = true;
+                            if (this.replacementOwnsExit()) {
+                                // Never written: delivery unknown, not an ACK.
+                                this.markBatchDeliveryUnknown(batch);
                                 this.completeNativeInput(nativeInput);
                             } else {
                                 // The write may or may not have happened; keep
                                 // the existing unknown-outcome settlement.
-                                batchSettled = true;
                                 session.queue.commitBatch(batch);
                             }
                         }
@@ -1800,14 +1807,13 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         message: truncateOpencodeProviderText(error instanceof Error ? error.message : String(error)),
                         code: details?.code
                     });
-                    // An interrupted turn already showed the stopped notice when
-                    // the child exited; a provider rejection the child answered
-                    // itself still reports its own text.
+                    // An interrupted turn already showed the stopped notice;
+                    // a provider rejection the child answered itself still
+                    // reports its own text.
                     if (!this.childExited || isDefiniteAcpError(error)) {
                         this.reportPromptFailure(error);
                     }
                 } finally {
-                    if (promptDispatched && this.childExited) this.reportStopped();
                     this.promptInFlight = false;
                     this.activePromptModeHash = null;
                     this.setSteeringActive(false);
@@ -1852,6 +1858,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 }
             } finally {
                 if (!batchSettled) {
+                    // A batch the exiting launcher took but never dispatched
+                    // settles as delivery unknown; a plain Stop requeued its
+                    // batch above, so only the replacement handoff lands here.
+                    if (this.replacementOwnsExit()) this.markBatchDeliveryUnknown(batch);
                     session.queue.releaseBatch(batch);
                 }
                 this.conversationHistory.setBusy(false);
@@ -1973,6 +1983,11 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     while (this.v2ResetInProgress) await this.v2ResetInProgress;
                     if (!shouldRestore()) {
                         if (this.shouldExit) {
+                            if (this.replacementOwnsExit()) {
+                                // Taken for the interrupted turn, never
+                                // delivered: delivery unknown, not a requeue.
+                                taken.originIndeterminate = true;
+                            }
                             // Terminal switch/exit resets the shared queue
                             // without waiting for this handler, so re-admitting
                             // would bounce the terminal straight back into
@@ -2000,15 +2015,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                                 session.client.emitSteerIndeterminate([localId]);
                                 return 'indeterminate';
                             }
-                            if (this.childExited && this.exitReason === null
-                                && !session.queue.isClosed()
-                                && session.queue.restoreReservation(taken)) {
-                                // A replacement (not a terminal exit) is taking
-                                // over and this row was never sent: back into
-                                // its original FIFO position so the successor
-                                // delivers it.
-                                return 'restored';
-                            }
                             session.queue.markReservationIndeterminate(taken);
                             session.queue.cancelByLocalId(localId);
                             return 'dropped';
@@ -2026,6 +2032,11 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     while (this.v2ResetInProgress) await this.v2ResetInProgress;
                     if (!shouldRestore()) {
                         if (this.shouldExit) {
+                            if (this.replacementOwnsExit()) {
+                                // Taken for the interrupted turn, never
+                                // delivered: delivery unknown, not a requeue.
+                                taken.originIndeterminate = true;
+                            }
                             // Same terminal release as above; the 'queued'
                             // persist already ran cleanly, or the row is
                             // origin-indeterminate and keeps its reservation
@@ -2034,15 +2045,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                                 session.queue.markReservationIndeterminate(taken);
                                 session.client.emitSteerIndeterminate([localId]);
                                 return 'indeterminate';
-                            }
-                            if (this.childExited && this.exitReason === null
-                                && !session.queue.isClosed()
-                                && session.queue.restoreReservation(taken)) {
-                                // A replacement (not a terminal exit) is
-                                // taking over and this row was never sent:
-                                // back into its original FIFO position so the
-                                // successor delivers it.
-                                return 'restored';
                             }
                             session.queue.markReservationIndeterminate(taken);
                             session.queue.cancelByLocalId(localId);
@@ -2674,11 +2676,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         }
         if (this.clearRequested) await this.options.onClearCleanupComplete?.();
         if (this.childExited) {
-            // Rows that can no longer be delivered stay pending for the
-            // replacement handoff. Closing marks the queue exhausted without a
-            // reset, which would clear in-flight marks and reopen a Stop-reset
-            // queue; a terminal switch/exit taken during this teardown already
-            // reset the queue for local mode, which must stay usable.
+            // Closing marks the queue exhausted for the replacement handoff
+            // without a reset, which would clear in-flight marks and reopen a
+            // Stop-reset queue; a terminal switch/exit during this teardown
+            // already reset the queue for local mode, which must stay usable.
             if (!this.exitReason) this.session.queue.close();
             if (this.stopAbortController.signal.aborted) this.abortController.abort();
         }
