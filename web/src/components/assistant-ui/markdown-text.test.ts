@@ -65,6 +65,25 @@ describe('MARKDOWN_PLUGINS — CJK autolink boundaries', () => {
         expect(render(url)).toBe(`<p><a href="${encodeURI(url)}">${url}</a></p>`)
     })
 
+    it.each(['', '，後続'])('keeps a density suffix after balanced brackets before "%s"', (suffix) => {
+        const url = 'https://example.com/images/ロゴ（白）@2x.png'
+        expect(render(`${url}${suffix}`)).toBe(`<p><a href="${encodeURI(url)}">${url}</a>${suffix}</p>`)
+    })
+
+    it('closes emphasis before prose containing a query parameter', () => {
+        const url = 'https://example.com/search?q=HAPI'
+        expect(render(`**${url}**，可加&sort=new`)).toBe(
+            `<p><strong><a href="${url}">${url}</a></strong>，可加&#x26;sort=new</p>`
+        )
+    })
+
+    it('preserves punctuation in a query value before a terminal flag', () => {
+        const url = 'https://example.com/download?file=売上，2026.pdf&download'
+        expect(render(url)).toBe(
+            `<p><a href="${encodeURI(url).replace('&', '&#x26;')}">${url.replace('&', '&#x26;')}</a></p>`
+        )
+    })
+
     it('preserves balanced brackets before another query parameter', () => {
         const url = 'editor://open?file=資料（改訂版）&lang=ja'
         expect(render(`${url}，`)).toBe(
