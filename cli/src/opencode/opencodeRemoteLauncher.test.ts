@@ -2329,7 +2329,8 @@ describe('opencodeRemoteLauncher inline model switch', () => {
         };
         internal.transport = {
             getProcessPid: () => process.pid,
-            close: async () => {},
+            isAlive: () => true,
+            close: async () => true,
             sendNotification: () => {},
             sendRequest: async (method: string) => {
                 if (method === 'session/load') {
@@ -6889,6 +6890,56 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
         } finally {
             releaseState?.(); releaseAbort?.(); harness.deferSteerState = null; harness.cancelPromptImpl = null;
             await Promise.all([steering, aborting]); await stopTurn(stub, releasePrompt, runPromise);
+        }
+    });
+
+    it.each(['pending', 'delivered', 'unknown'] as const)('replacement reconciles a %s durable steer before Retry', async state => {
+        harness.detectedVersion = 'v2'; harness.discoveredPort = 48274; harness.discoveredPassword = 'test-only';
+        let id = ''; let dead = false; let removed = false;
+        const sessionId = 'acp-session-1';
+        const nativeFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+            if (dead && String(url).includes('48274')) throw new Error('offline');
+            if (init?.method === 'POST') id = JSON.parse(String(init.body)).id;
+            const item = { id, sessionID: sessionId, type: 'user', delivery: 'steer', payload: { text: 'correction' } };
+            if (init?.method === 'POST') return Response.json({ data: item });
+            if (init?.method === 'DELETE') { removed = true; return new Response(null, { status: 204 }); }
+            if (String(url).endsWith('/inbox')) return Response.json({ data: !removed && (!dead || state === 'pending') ? [item] : [] });
+            if (id && String(url).endsWith('/message/' + id) && state === 'delivered') return Response.json({ data: { ...item, text: 'correction' } });
+            return new Response(null, { status: 404 });
+        });
+        let cancel: import('./utils/opencodeV2Steer').OpencodeSteerCancelHandler | null = null;
+        const resolveSteer = () => cancel?.('v2-steer');
+        const launcherOptions = { onSteerCancelHandlerChange(value: typeof cancel) { cancel = value; } };
+        const { stub, rejectPrompt, runPromise } = await startTurn({ launcherOptions });
+        let successor;
+        try {
+            stub.session.queue.push('correction', createMode(), 'v2-steer');
+            await steerHandlerOf(stub)({ localId: 'v2-steer' });
+            expect(id).toBeTruthy();
+            dead = true;
+            harness.exitHandler!();
+            rejectPrompt(new Error('exited'));
+            expect(await runPromise).toBe('replace');
+            expect(await resolveSteer()).toBe('in-flight');
+            harness.discoveredPort = 48275;
+            stub.session.queue.reopen();
+            successor = opencodeRemoteLauncher(stub.session as never, { ...launcherOptions, resumeNativeSessionId: sessionId });
+            if (state === 'unknown') {
+                await vi.waitFor(() => expect(nativeFetch.mock.calls.some(([url]) =>
+                    String(url).includes('48275') && String(url).endsWith('/message/' + id))).toBe(true));
+                expect(await resolveSteer()).toBe('in-flight');
+                expect(removed).toBe(false);
+                return;
+            }
+            await vi.waitFor(() => expect(removed || stub.emitMessagesConsumedCalls.length > 0).toBe(true));
+            const result = await resolveSteer() ?? stub.session.queue.cancelByLocalId('v2-steer');
+            expect(result).toBe(state === 'pending' ? false : 'consumed');
+            expect(removed).toBe(state === 'pending');
+            expect(harness.promptCount).toBe(1);
+        } finally {
+            stub.session.queue.close();
+            await successor;
+            nativeFetch.mockRestore();
         }
     });
 

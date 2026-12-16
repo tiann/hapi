@@ -849,7 +849,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         return await session.client.flush() && await session.client.flushMetadata();
                     },
                     isIdle: () => !session.thinking && session.queue.size() === 0 && !backend.isPromptRequestInFlight?.()
-                        && !this.hasUnresolvedNativeInput(),
+                        && !session.interruptedSteers?.size && !this.hasUnresolvedNativeInput(),
                     sourceCheckpoint: () => this.conversationHistory.getCheckpoint(),
                     sourceIndexes: () => this.conversationHistory.getHistoryIndexes(),
                     previousWorkerCannotRun: previous => {
@@ -1260,7 +1260,27 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
 
         this.installSteerHandler(session, acpSessionId);
         if (isV2 && this.v2RestInfo) {
-            this.options.onSteerCancelHandlerChange?.(localId => this.v2Steers.get(localId)?.cancel('explicit'));
+            const rest = this.v2RestInfo;
+            const reconcileSteer: OpencodeSteerCancelHandler = localId => {
+                const interrupted = session.interruptedSteers?.get(localId);
+                if (!interrupted) return this.v2Steers.get(localId)?.cancel('explicit');
+                if (interrupted.sessionId !== acpSessionId) return Promise.resolve('in-flight' as const);
+                const opts = { ...rest, ...interrupted };
+                return readOpencodeV2Input(opts).then(async state => {
+                    const outcome = state === 'pending' ? await cancelOpencodeV2Steer(opts) : state;
+                    if (outcome === 'delivered') {
+                        session.queue.rememberConsumedReservation(localId);
+                        session.interruptedSteers.delete(localId);
+                        session.client.emitMessagesConsumed([localId], { steered: true });
+                        return 'consumed' as const;
+                    }
+                    if (outcome !== 'cancelled') return 'in-flight' as const;
+                    session.interruptedSteers.delete(localId);
+                    return true;
+                });
+            };
+            await Promise.all(Array.from(session.interruptedSteers?.keys() ?? [], reconcileSteer));
+            this.options.onSteerCancelHandlerChange?.(reconcileSteer);
         }
 
         const sendReady = () => {
@@ -2567,9 +2587,15 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         // durable-state await must not be able to send into the backend that is
         // about to be torn down (or a replacement one).
         this.closeSteerGate({ detachStrandedSteers: true });
-        this.options.onSteerCancelHandlerChange?.(null);
+        const { session } = this;
+        session.interruptedSteers ??= new Map();
+        this.options.onSteerCancelHandlerChange?.(localId =>
+            this.v2Steers.has(localId) || session.interruptedSteers.has(localId) ? Promise.resolve('in-flight' as const) : undefined);
         await Promise.all(Array.from(this.v2Steers.values(), entry => entry.cancel('teardown')));
-        for (const entry of this.v2Steers.values()) entry.abandon();
+        for (const [localId, entry] of this.v2Steers) {
+            session.interruptedSteers.set(localId, { sessionId: entry.sessionId, inputId: entry.inputId });
+            entry.abandon();
+        }
         this.v2Steers.clear();
         this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.SteerQueuedMessage, async () => ({
             steered: false,
