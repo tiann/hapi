@@ -65,6 +65,7 @@ export type HappyChatMessageMetadata = {
 
 export type HappyRuntimeExtras = Readonly<{
     cardKeys?: ReadonlyMap<string, string>
+    shiftedSourceIds?: ReadonlySet<string>
     messagesVersion: number
     historyVersion: number
 }>
@@ -405,6 +406,53 @@ export function assignThreadMessageIds(
     blocks: readonly VisibleChatBlock[]
 ): BlockWithThreadMessageId[] {
     return assignThreadMessageIdsWithStableWrappers(blocks, new WeakMap())
+}
+
+type AssistantCards = {
+    cardKeys: Map<string, string>
+    positions: Map<string, { key: string; index: number }>
+    shiftedSourceIds: Set<string>
+}
+
+// assistant-ui joins adjacent assistant blocks and keys parts by index. Either
+// end of the window can move, so inherit from the first surviving block.
+export function reconcileAssistantCards(rows: readonly BlockWithThreadMessageId[], previous: AssistantCards | null): AssistantCards {
+    const cardKeys = new Map<string, string>()
+    const positions: AssistantCards['positions'] = new Map()
+    const shiftedSourceIds = new Set<string>()
+    const used = new Set<string>()
+    let start = 0
+    while (start < rows.length) {
+        const first = rows[start]!
+        if (visibleBlockRole(first.block) !== 'assistant') {
+            start++
+            continue
+        }
+        let end = start
+        let inherited: string | undefined
+        while (end < rows.length && visibleBlockRole(rows[end]!.block) === 'assistant') {
+            inherited ??= previous?.positions.get(rows[end]!.threadMessageId)?.key
+            end++
+        }
+        // After a split only the first group may reuse the old card.
+        let key = inherited && !used.has(inherited) ? inherited : first.threadMessageId
+        while (used.has(key)) key = `split:${key}`
+        used.add(key)
+        cardKeys.set(first.threadMessageId, key)
+        for (let i = start; i < end; i++) {
+            const { block, threadMessageId } = rows[i]!
+            const index = i - start
+            const old = previous?.positions.get(threadMessageId)
+            positions.set(threadMessageId, { key, index })
+            if (!old || block.kind !== 'agent-text') continue
+            const source = getSourceMessageIdsForBlock(block)[0]
+            if (source && (old.index !== index || old.key !== key || previous?.shiftedSourceIds.has(source))) {
+                shiftedSourceIds.add(source)
+            }
+        }
+        start = end
+    }
+    return { cardKeys, positions, shiftedSourceIds }
 }
 
 function getSourceMessageIdsForBlock(block: VisibleChatBlock): string[] {
@@ -1115,30 +1163,19 @@ export function useHappyRuntime(props: {
         await props.onAbort()
     }, [props.onAbort])
 
-    // Joining a prefix onto a partial reply changes assistant-ui's lookup id.
-    // Keep the React key of the existing card, leaving lookup and action ids intact.
-    const previousKeys = useRef(new Set<string>())
-    const cardKeys = useMemo(() => {
-        const keys = new Map<string, string>()
-        let first: string | undefined
-        for (const { block, threadMessageId } of blocksWithThreadIds) {
-            if (visibleBlockRole(block) !== 'assistant') {
-                first = undefined
-                continue
-            }
-            first ??= threadMessageId
-            const retained = previousKeys.current.has(threadMessageId)
-            if (!keys.has(first) || retained) keys.set(first, threadMessageId)
-        }
-        return keys
-    }, [blocksWithThreadIds])
-    useLayoutEffect(() => { previousKeys.current = new Set(cardKeys.values()) }, [cardKeys])
+    const previousCards = useRef<AssistantCards | null>(null)
+    const cards = useMemo(
+        () => reconcileAssistantCards(blocksWithThreadIds, previousCards.current),
+        [blocksWithThreadIds]
+    )
+    useLayoutEffect(() => { previousCards.current = cards }, [cards])
 
     const extras = useMemo<HappyRuntimeExtras>(() => ({
-        cardKeys,
+        cardKeys: cards.cardKeys,
+        shiftedSourceIds: cards.shiftedSourceIds,
         messagesVersion: props.messagesVersion,
         historyVersion: props.historyVersion
-    }), [cardKeys, props.messagesVersion, props.historyVersion])
+    }), [cards, props.messagesVersion, props.historyVersion])
 
     // Memoize the adapter to avoid recreating on every render
     // useExternalStoreRuntime may use adapter identity for subscriptions

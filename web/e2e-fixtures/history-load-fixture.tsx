@@ -1,4 +1,3 @@
-import { StatusBar } from '../src/components/AssistantChat/StatusBar'
 import { useMemo, useRef, useState } from 'react'
 import ReactDOM from 'react-dom/client'
 import { AssistantRuntimeProvider } from '@assistant-ui/react'
@@ -16,6 +15,7 @@ import { isQueuedForInvocation } from '../src/lib/messages'
 import { useHappyRuntime } from '../src/lib/assistant-runtime'
 import { HappyThread } from '../src/components/AssistantChat/HappyThread'
 import type { ChatBlock } from '../src/chat/types'
+import { StatusBar } from '../src/components/AssistantChat/StatusBar'
 import { getMessageWindowState, ingestIncomingMessages } from '../src/lib/message-window-store'
 import { buildConversationOutline } from '../src/chat/outline'
 
@@ -272,6 +272,13 @@ function codeWrapLines(count: number): string[] {
 
 const allMessages: DecryptedMessage[] = Array.from({ length: TOTAL_MESSAGES }, (_, index) => {
     const seq = index + 1
+    if (fixtureParams.has('multipart') && seq === 1183) {
+        const content = ['first', 'second'].map(label => ({ type: 'text', text: label + ' test'.repeat(60) }))
+        return createFixtureMessage(seq, {
+            role: 'agent',
+            content: { type: 'output', data: { type: 'assistant', message: { content } } }
+        })
+    }
     if (codexStream && seq > TOTAL_MESSAGES - 25) {
         return createFixtureMessage(seq, {
             role: 'agent',

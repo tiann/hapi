@@ -1,11 +1,12 @@
 import { useRef } from 'react'
-import type { TextMessagePartComponent, TextMessagePartProps } from '@assistant-ui/react'
+import { useAuiState, type TextMessagePartComponent, type TextMessagePartProps } from '@assistant-ui/react'
 import type { ReactNode } from 'react'
 import { splitNotifySummary, stripNotifySummaryFooter, type NotifySummary } from '@hapi/protocol/messages'
 import { MarkdownRenderer } from '@/components/MarkdownRenderer'
 import { MarkdownText } from '@/components/assistant-ui/markdown-text'
 import { CheckIcon } from '@/components/icons'
 import { useSessionSummaryInChat } from '@/hooks/useSessionSummaryInChat'
+import type { HappyRuntimeExtras } from '@/lib/assistant-runtime'
 import { useTranslation } from '@/lib/use-translation'
 
 type SummaryStatusPresentation = {
@@ -151,7 +152,9 @@ export const NotifySummaryText: TextMessagePartComponent = (props) => {
     ) {
         hasTextChangedDuringRunRef.current = true
     }
-    const smooth = status.type === 'running'
+    const shifted = useAuiState(s => sourceMessageId
+        && (s.thread.extras as HappyRuntimeExtras | undefined)?.shiftedSourceIds?.has(sourceMessageId))
+    const smooth = status.type === 'running' && !shifted
         && (runStartedWithRunningRef.current || hasTextChangedDuringRunRef.current)
 
     previousTextRef.current = text

@@ -51,7 +51,7 @@ type ScrollAnchor = {
 }
 
 type PrependAnchorMetrics = {
-    part?: { sourceId: string; top: number }
+    part?: { sourceId: string; fromEnd: number; top: number }
     bottomOffset: number
     height: number
 }
@@ -155,6 +155,7 @@ const SEARCH_TARGET_SCROLL_DELAYS_MS = [
 // A wider proximity threshold makes a downward-reading user enter tail mode
 // early; the next content/layout update then snaps the viewport to the end.
 const AUTO_SCROLL_RESUME_THRESHOLD_PX = 1
+const MANUAL_SCROLL_EPSILON_PX = 1
 
 const INITIAL_SCROLL_SETTLE_MS = 1800
 const INITIAL_SCROLL_SETTLE_DELAYS_MS = [0, 16, 50, 120, 250, 500, 900, 1400, 1800] as const
@@ -203,14 +204,16 @@ export function getScrollIntent(params: {
     clientHeight: number
     previousScrollTop: number
     thresholdPx?: number
+    hasExplicitUpwardIntent?: boolean
 }): ScrollIntent {
+    const upward = params.previousScrollTop - params.scrollTop
     const thresholdPx = params.thresholdPx ?? AUTO_SCROLL_RESUME_THRESHOLD_PX
     const distanceFromBottom = params.scrollHeight - params.scrollTop - params.clientHeight
     return {
         distanceFromBottom,
         isNearBottom: distanceFromBottom <= thresholdPx,
-        isScrollingUp: params.scrollTop < params.previousScrollTop,
-        isScrollingDown: params.scrollTop > params.previousScrollTop
+        isScrollingUp: upward > MANUAL_SCROLL_EPSILON_PX || (upward > 0 && !!params.hasExplicitUpwardIntent),
+        isScrollingDown: -upward > MANUAL_SCROLL_EPSILON_PX
     }
 }
 
@@ -296,6 +299,10 @@ export function captureScrollAnchor(viewport: HTMLElement, preferredId?: string 
     return null
 }
 
+function sourceParts(viewport: HTMLElement, sourceId: string) {
+    return viewport.querySelectorAll<HTMLElement>(`[data-hapi-source-message-id="${CSS.escape(sourceId)}"]`)
+}
+
 function capturePrependFirstCardMetrics(
     viewport: HTMLElement,
     anchor: ScrollAnchor | null
@@ -312,7 +319,12 @@ function capturePrependFirstCardMetrics(
         .find(node => node.getBoundingClientRect().bottom > viewportRect.top)
     const sourceId = part?.dataset.hapiSourceMessageId
     return {
-        part: part && sourceId ? { sourceId, top: part.getBoundingClientRect().top - viewportRect.top } : undefined,
+        part: part && sourceId ? {
+            sourceId,
+            // Several text parts can share a raw id. Prepends leave their suffix intact.
+            fromEnd: Array.from(sourceParts(viewport, sourceId)).reverse().indexOf(part),
+            top: part.getBoundingClientRect().top - viewportRect.top
+        } : undefined,
         bottomOffset: rect.bottom - viewportRect.top,
         height: rect.height
     }
@@ -1361,8 +1373,8 @@ export function HappyThread(props: {
             searchTargetScrollTimersRef.current = []
         }
 
-        const hasExplicitUpwardIntent = (intent: ScrollIntent): boolean => {
-            return intent.isScrollingUp && (
+        const hasUpwardGesture = (): boolean => {
+            return (
                 pointerResumeActive
                 || pointerResumeUntil >= Date.now()
                 || keyboardResumeActive
@@ -1370,10 +1382,7 @@ export function HappyThread(props: {
             )
         }
 
-        const consumeExplicitUpwardIntent = (intent: ScrollIntent): boolean => {
-            if (!hasExplicitUpwardIntent(intent)) {
-                return false
-            }
+        const consumeExplicitUpwardIntent = (): boolean => {
             if ((pointerResumeActive || pointerResumeUntil >= Date.now()) && !pointerResumeLatched) {
                 pointerResumeLatched = true
                 return true
@@ -1393,11 +1402,13 @@ export function HappyThread(props: {
             if (viewport.scrollTop > lastScrollTopRef.current) {
                 keyboardResumeActive = false
             }
+            const gesture = hasUpwardGesture()
             const intent = getScrollIntent({
                 scrollTop: viewport.scrollTop,
                 scrollHeight: viewport.scrollHeight,
                 clientHeight: viewport.clientHeight,
-                previousScrollTop: lastScrollTopRef.current
+                previousScrollTop: lastScrollTopRef.current,
+                hasExplicitUpwardIntent: gesture
             })
             lastScrollTopRef.current = viewport.scrollTop
 
@@ -1441,8 +1452,8 @@ export function HappyThread(props: {
             // Keep the keyboard/pointer intent armed while the user moves
             // through ordinary history. Consume it only when the viewport
             // actually reaches the preload area.
-            const hadExplicitUpwardIntent = hasExplicitUpwardIntent(intent)
-            const explicitUpwardIntent = needsCoverage && consumeExplicitUpwardIntent(intent)
+            const hadExplicitUpwardIntent = intent.isScrollingUp && gesture
+            const explicitUpwardIntent = needsCoverage && hadExplicitUpwardIntent && consumeExplicitUpwardIntent()
 
             if (isInitialScrollSettling() || isAwaitingInitialTailCommit()) {
                 if (shouldCancelInitialScrollSettling(intent, hadExplicitUpwardIntent)) {
@@ -2775,8 +2786,9 @@ export function HappyThread(props: {
                 let restoredByAnchor = false
                 const part = pending.prependFirstCardMetrics?.part
                 if (part) {
-                    const node = findConversationMessageAnchor(part.sourceId)
-                    if (node && viewport.contains(node) && node.dataset.hapiSourceMessageId === part.sourceId) {
+                    const parts = sourceParts(viewport, part.sourceId)
+                    const node = parts[parts.length - 1 - part.fromEnd]
+                    if (node) {
                         viewport.scrollTop += node.getBoundingClientRect().top - viewport.getBoundingClientRect().top - part.top
                         restoredByAnchor = true
                     }
