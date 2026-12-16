@@ -510,6 +510,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         backend.setExitListener(() => {
             if (this.shouldExit || !this.activeAcpSessionId || this.childExited || this.exitReason !== null) return;
             this.childExited = true;
+            this.compactAbortController?.abort();
             if (this.nativeHistoryUnverified) session.interruptedHistoryId = this.activeAcpSessionId;
             session.client.holdUndeliveredOnEnd();
             session.sendSessionEvent({ type: 'message', message: OPENCODE_STOPPED_MESSAGE });
@@ -1333,9 +1334,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             const releaseRuntime = session.takeDequeuedRuntimeRelease?.() ?? this.runtimeGate.enterRuntime();
             try {
                 if (this.shouldExit) {
-                    // Terminal teardown flipped while this batch sat in the wait:
-                    // drop it un-ACKed and end instead of running setup against
-                    // a closing backend.
+                    // A queued clear gates later arrivals until it runs or is cancelled.
+                    if (this.childExited && !this.exitReason && batch.mode.operation === 'clear') requeue();
                     break;
                 }
 
@@ -1347,13 +1347,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 // through handleAbort(true): that method exists to interrupt an
                 // in-flight compact, while clear can only run after one finishes.
                 if (batch.mode.operation === 'clear') {
-                    // A clear dequeued as the child died is never reserved or
-                    // run; the finally below settles its row as delivery
-                    // unknown and waiting rows go to the replacement in FIFO
-                    // order.
-                    if (this.childExited) {
-                        break;
-                    }
                     await this.options.onClearRequested?.();
                     batchSettled = true;
                     session.queue.commitBatch(batch);
@@ -1586,7 +1579,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                             await this.conversationHistory.publish();
                             this.nativeHistoryUnverified = false;
                         } catch {
-                            if (!this.conversationHistory.isDiverged()) {
+                            if (!this.childExited && !this.conversationHistory.isDiverged()) {
                                 await this.conversationHistory.invalidateHistory().catch((error) => logger.warn('[opencode-remote] History divergence persistence deferred', error));
                             }
                         }

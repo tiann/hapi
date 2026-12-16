@@ -9539,6 +9539,21 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
         return { ...stub, queue, acknowledged, start };
     }
 
+    it('returns a clear taken at child exit to the head of the queue', async () => {
+        const queue = makeQueue();
+        queue.pushIsolated('', createClearMode(), 'clear');
+        const take = queue.waitForDeferredBatch.bind(queue);
+        vi.spyOn(queue, 'waitForDeferredBatch').mockImplementationOnce(async signal => {
+            const batch = await take(signal);
+            harness.exitHandler!();
+            return batch;
+        });
+        const launcher = launchWithQueue(queue);
+        expect(await launcher.start()).toBe('replace');
+        expect(launcher.acknowledged).toEqual([]);
+        expect(queue.pendingLocalIds()).toEqual(['clear']);
+    });
+
     it('reports the exit once and asks to be replaced instead of ending the session', async () => {
         const { session, sessionEvents, rpcHandlers } = createSessionStub([], { keepOpen: true });
         const run = opencodeRemoteLauncher(session as never);
