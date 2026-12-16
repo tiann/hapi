@@ -2740,6 +2740,25 @@ describe('opencodeRemoteLauncher inline model switch', () => {
         (backendModule.createOpencodeBackend as unknown as ReturnType<typeof vi.fn>).mockClear();
     });
 
+    it('keeps the ordinary row disposition when a fork child fails to load its native session', async () => {
+        harness.clientMetadata = { forkedFrom: 'parent-session' };
+        harness.loadSessionImpl = async () => {
+            throw new Error('load failed');
+        };
+        const { session, steerIndeterminateCalls, emitMessagesConsumedCalls } = createSessionStub(
+            [{ message: 'hello', mode: createMode(), localId: 'local-1' }],
+            { keepOpen: true }
+        );
+        (session as { sessionId: string | null }).sessionId = 'ses_child';
+
+        await expect(opencodeRemoteLauncher(session as never)).rejects.toThrow('load failed');
+        // A failed fork entry is the pre-existing fence, not a replacement:
+        // nothing holds the queued row, so the session-end sweep disposes of
+        // it exactly as it did before this recovery path existed.
+        expect(steerIndeterminateCalls).toEqual([]);
+        expect(emitMessagesConsumedCalls).toEqual([]);
+    });
+
     it('falls back to a new native session when a plain resume fails', async () => {
         harness.loadSessionImpl = async () => {
             throw new Error('load failed');

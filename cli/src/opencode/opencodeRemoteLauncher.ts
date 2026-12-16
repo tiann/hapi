@@ -377,11 +377,12 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         this.session.sendSessionEvent({ type: 'message', message: OPENCODE_STOPPED_MESSAGE });
     }
 
-    /** A strict load failed, so this launcher never dequeues: no row still
-     *  pending will ever be ACKed here. Stamp those hub rows indeterminate —
-     *  the session-end sweep consumes only rows still marked 'queued', so this
-     *  keeps them pending (with their retry affordance) for a later resume or
-     *  attach instead of losing them with the ended session. */
+    /** The replacement's strict resume failed, so this launcher never
+     *  dequeues: no row still pending will ever be ACKed here. Stamp those hub
+     *  rows indeterminate — the session-end sweep consumes only rows still
+     *  marked 'queued', so this keeps them pending (with their retry
+     *  affordance) for a later resume or attach instead of losing them with
+     *  the ended session. */
     private holdPendingRowsForRecoveryFailure(): void {
         const pending = this.session.queue.pendingLocalIds();
         if (pending.length > 0) {
@@ -591,7 +592,9 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 });
             } catch (error) {
                 if (strictForkResume || strictResume) {
-                    this.holdPendingRowsForRecoveryFailure();
+                    // Only a replacement (strictResume) owes its queued rows a
+                    // hold; a failed fork entry keeps the ordinary sweep.
+                    if (strictResume) this.holdPendingRowsForRecoveryFailure();
                     throw error;
                 }
                 logger.warn('[opencode-remote] resume failed, starting new session', error);
@@ -620,7 +623,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             // OpenCode replaced the forked native id — binding readiness to a
             // different session would report a successful fork for context
             // the child never loaded.
-            this.holdPendingRowsForRecoveryFailure();
             throw new Error('OpenCode fork loaded a different native session');
         }
         if (strictResume && acpSessionId !== expectedSessionId) {
