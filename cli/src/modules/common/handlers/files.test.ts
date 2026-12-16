@@ -27,7 +27,7 @@ async function denyRealpath(...paths: string[]): Promise<void> {
 async function createTempDir(prefix: string): Promise<string> {
     const path = join(tmpdir(), `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2)}`)
     await mkdir(path, { recursive: true })
-    return path
+    return realpath(path)
 }
 
 describe('file RPC handlers', () => {
@@ -377,6 +377,52 @@ describe('file RPC handlers', () => {
         }
     })
 
+    it('keeps workspace priority while a sibling read occupies an ancestor root', async () => {
+        const sibling = join(fixtureDir, 'shared', 'notes.md')
+        await mkdir(join(fixtureDir, 'shared'))
+        await writeFile(sibling, 'stalled')
+        await writeFile(join(rootDir, 'local.md'), 'workspace')
+        await writeFile(join(readRoot, 'local.md'), 'later copy')
+        vi.stubEnv('HAPI_READ_ROOTS', [fixtureDir, readRoot].join(delimiter))
+        const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises')
+        let start!: () => void
+        let release!: () => void
+        const started = new Promise<void>(resolve => { start = resolve })
+        vi.mocked(readFile).mockImplementation(async (path, options) => {
+            if (String(path) !== sibling) return fs.readFile(path, options)
+            start()
+            await new Promise<void>(resolve => { release = resolve })
+            return Buffer.from('stalled')
+        })
+        vi.useFakeTimers()
+        const first = read(sibling)
+        await started
+        try {
+            await vi.advanceTimersByTimeAsync(5_000)
+            expect(await first).toMatchObject({ success: false, error: expect.stringContaining('ETIMEDOUT') })
+            for (const path of ['local.md', join(rootDir, 'local.md')]) {
+                expect(await read(path)).toMatchObject({ success: true, content: Buffer.from('workspace').toString('base64') })
+            }
+        } finally { release() }
+    })
+
+    it('retains workspace symlink resolution EIO while trying later roots', async () => {
+        const mount = join(fixtureDir, 'mount')
+        await mkdir(mount)
+        await symlink(mount, join(rootDir, 'linked'), process.platform === 'win32' ? 'junction' : 'dir')
+        const requested = join('linked', 'notes.md')
+        await mkdir(join(readRoot, 'linked'))
+        await writeFile(join(readRoot, requested), 'fallback')
+        vi.stubEnv('HAPI_READ_ROOTS', [mount, readRoot].join(delimiter))
+        const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises')
+        const error = Object.assign(new Error('EIO: input/output error'), { code: 'EIO' })
+        vi.mocked(realpath).mockImplementation((path, options) =>
+            String(path) === join(rootDir, requested) ? Promise.reject(error) : fs.realpath(path, options))
+        expect(await read(requested)).toMatchObject({ success: true, content: Buffer.from('fallback').toString('base64') })
+        await rm(join(readRoot, requested))
+        expect(await read(requested)).toMatchObject({ success: false, error: expect.stringContaining('EIO') })
+    })
+
     it.each(['relative', 'absolute'])('keeps unrelated %s workspace files readable after a stalled lookup', async location => {
         await mkdir(join(rootDir, 'linked'))
         await mkdir(join(readRoot, 'linked'))
@@ -648,11 +694,22 @@ describe('file RPC handlers', () => {
         expect(vi.getTimerCount()).toBe(0)
     })
 
-    it.each([undefined, 1024])('reads workspace symlinks before resolving an unrelated stalled root with maxBytes=%s', async maxBytes => {
+    it.each([
+        { parent: 'canonical', maxBytes: undefined },
+        { parent: 'canonical', maxBytes: 1024 },
+        { parent: 'aliased', maxBytes: undefined },
+        { parent: 'aliased', maxBytes: 1024 }
+    ])('prioritizes workspace symlink targets under a $parent parent with maxBytes=$maxBytes', async ({ parent, maxBytes }) => {
         const slowRoot = join(fixtureDir, 'slow-root')
-        vi.stubEnv('HAPI_READ_ROOTS', [slowRoot, readRoot].join(delimiter))
-        await writeFile(join(readRoot, 'notes.md'), 'allowed')
-        await symlink(readRoot, join(rootDir, 'linked-root'), process.platform === 'win32' ? 'junction' : 'dir')
+        const alias = join(fixtureDir, 'alias')
+        const targetParent = join(fixtureDir, 'target')
+        const target = join(targetParent, 'files')
+        await mkdir(target, { recursive: true })
+        if (parent === 'aliased') await symlink(targetParent, alias, process.platform === 'win32' ? 'junction' : 'dir')
+        const configured = join(parent === 'aliased' ? alias : targetParent, 'files')
+        vi.stubEnv('HAPI_READ_ROOTS', [slowRoot, configured].join(delimiter))
+        await writeFile(join(target, 'notes.md'), 'allowed')
+        await symlink(target, join(rootDir, 'linked-root'), process.platform === 'win32' ? 'junction' : 'dir')
         const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises')
         vi.mocked(realpath).mockImplementation((path, options) => {
             return String(path) === slowRoot

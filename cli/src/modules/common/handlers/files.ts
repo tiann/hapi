@@ -1,7 +1,7 @@
 import { logger } from '@/ui/logger'
 import { readFile, realpath, stat, writeFile } from 'fs/promises'
 import { createHash } from 'crypto'
-import { delimiter, isAbsolute, resolve, sep } from 'path'
+import { basename, delimiter, isAbsolute, resolve, sep } from 'path'
 import type { FileReadResponse, GeneratedImageResponse } from '@hapi/protocol/apiTypes'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
@@ -118,10 +118,14 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
             continue
         }
         // The producing optional root owns the budget even inside the workspace.
+        // An optional ancestor must not occupy the slot for local files.
         // Workspace realpath can follow a link into a stalled optional mount,
         // so bound resolution until its canonical grant is known.
-        let operationRoot = root !== roots[0] ? root
-            : roots.slice(1).find(allowedRoot => validatePath(candidate, allowedRoot.path).valid) ?? grantingRoot
+        let operationRoot = root !== roots[0] ? root : grantingRoot
+        if (operationRoot === roots[0]) {
+            operationRoot = roots.slice(1).find(allowedRoot => !validatePath(cwd, allowedRoot.path).valid
+                && validatePath(candidate, allowedRoot.path).valid) ?? operationRoot
+        }
         let remainingCandidateMs = roots.length > 1 ? OPTIONAL_ROOT_PROBE_BUDGET_MS / (roots.length - 1) : undefined
         const candidateController = new AbortController()
         async function probeCandidate<T>(probe: () => Promise<T>): Promise<T> {
@@ -145,27 +149,38 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
                 clearTimeout(timer)
             }
         }
+        let resolvingCandidate = true
         try {
             const realPath = await probeCandidate(() => realpath(candidate))
+            resolvingCandidate = false
             let canonicalRootAllowed = false
-            // Match optional roots before the workspace so an overlapping
-            // workspace grant cannot remove their I/O budget.
-            const containsCanonicalPath = (rootPath: string): boolean => realPath === rootPath
-                || realPath.startsWith(rootPath.endsWith(sep) ? rootPath : rootPath + sep)
-            const matchingOptionalRoots = roots.slice(1).filter(allowedRoot =>
-                allowedRoot.realPath ? containsCanonicalPath(allowedRoot.realPath) : validatePath(realPath, allowedRoot.path).valid)
+            // Only nested optional roots take precedence over the workspace.
+            const contains = (rootPath: string, target: string): boolean => target === rootPath
+                || target.startsWith(rootPath.endsWith(sep) ? rootPath : rootPath + sep)
+            const inWorkspace = contains(realCwd, realPath)
+            const matchingOptionalRoots = roots.slice(1).filter(allowedRoot => {
+                const directory = allowedRoot.realPath ?? allowedRoot.path
+                if (inWorkspace && contains(directory, realCwd)) return false
+                return allowedRoot.realPath ? contains(directory, realPath) : validatePath(realPath, directory).valid
+            })
+            // A parent alias can hide the canonical prefix. Prefer matching
+            // directory names among unresolved roots, never as authorization.
+            const directories = realPath.split(sep).slice(0, -1)
+            const remaining = roots.filter(root => !matchingOptionalRoots.includes(root))
+            const unresolved = remaining.filter(root => root.realPath === undefined)
             for (const allowedRoot of [
                 ...matchingOptionalRoots,
-                ...roots.filter(root => !matchingOptionalRoots.includes(root) && root.realPath !== undefined),
-                ...roots.filter(root => !matchingOptionalRoots.includes(root) && root.realPath === undefined),
+                ...remaining.filter(root => root.realPath !== undefined),
+                ...unresolved.filter(root => directories.includes(basename(root.path))),
+                ...unresolved.filter(root => !directories.includes(basename(root.path))),
             ]) {
                 const canonicalRoot = await resolveRoot(allowedRoot)
                 // Canonical paths retain case distinctions, including in
                 // case-sensitive directories on Windows.
-                if (canonicalRoot && containsCanonicalPath(canonicalRoot)) {
+                if (canonicalRoot && contains(canonicalRoot, realPath)) {
+                    if (allowedRoot !== roots[0] && inWorkspace && contains(canonicalRoot, realCwd)) continue
                     canonicalRootAllowed = true
                     if (allowedRoot !== roots[0]) {
-                        grantingRoot = allowedRoot
                         if (root === roots[0]) operationRoot = allowedRoot
                         remainingCandidateMs ??= OPTIONAL_ROOT_PROBE_BUDGET_MS / (roots.length - 1)
                     }
@@ -195,7 +210,8 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
         } catch (error) {
             const code = (error as NodeJS.ErrnoException).code
             if (code === 'ENOENT' || code === 'ENOTDIR') continue
-            if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP' || code === 'ETIMEDOUT' || (code === 'EIO' && operationRoot !== roots[0])) {
+            const optionalIO = operationRoot !== roots[0] || (resolvingCandidate && roots.length > 1 && !isAbsolute(path))
+            if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP' || code === 'ETIMEDOUT' || (code === 'EIO' && optionalIO)) {
                 lookupError ??= getErrorMessage(error, 'Failed to read file')
                 continue
             }
