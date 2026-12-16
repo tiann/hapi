@@ -312,6 +312,7 @@ export class AcpSdkBackend implements AgentBackend {
             command: this.options.command,
             args: this.options.args,
             env: this.options.env,
+            isolateProcessGroup: !!this.exitListener && process.platform !== 'win32',
             cwd: this.options.spawnCwd
         });
         const transport = await this.transportOpening;
@@ -331,7 +332,7 @@ export class AcpSdkBackend implements AgentBackend {
             this.stderrErrorHandler?.(error);
         });
 
-        this.transport.onExit(() => this.exitListener?.());
+        if (this.exitListener) this.transport.onExit(this.exitListener);
 
         this.transport.registerRequestHandler('session/request_permission', async (params, requestId) => {
             return await this.handlePermissionRequest(params, requestId);
@@ -1330,7 +1331,7 @@ export class AcpSdkBackend implements AgentBackend {
         return this.promptGeneration;
     }
 
-    /** Fires when the agent process exits on its own (not through disconnect()). */
+    /** Set before initialize to recover on unexpected transport loss. */
     setExitListener(listener: (() => void) | null): void {
         this.exitListener = listener;
     }
@@ -1417,6 +1418,7 @@ export class AcpSdkBackend implements AgentBackend {
         let agentEnded = false;
         try {
             agentEnded = (await this.transport.close()) === true;
+            if (this.exitListener && !agentEnded) throw new Error('Cannot confirm ACP shutdown');
         } finally {
             this.transport = null;
             // Delete transition: only once the agent process tree is confirmed

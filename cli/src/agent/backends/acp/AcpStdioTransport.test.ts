@@ -783,6 +783,29 @@ describe('AcpStdioTransport exit signal', () => {
         vi.mocked(killProcessByChildProcess).mockClear();
     });
 
+    test('replacement settles an untimed prompt without stdio close', async () => {
+        const transport = await AcpStdioTransport.create({ command: 'opencode' });
+        transport.onExit(vi.fn());
+        spawnState.stdinWrite.mockImplementation(() => true);
+        const pending = transport.sendRequest('session/prompt', {}, { timeoutMs: Infinity });
+        for (const handler of spawnState.exitHandlers) handler(1, null);
+        await expect(Promise.race([pending, new Promise(resolve => setTimeout(resolve, 500))]))
+            .rejects.toThrow(/exited/);
+    });
+
+    test('replacement signals stdin loss before configuration rejects', async () => {
+        const transport = await AcpStdioTransport.create({ command: 'opencode' });
+        const stopped = vi.fn();
+        transport.onExit(stopped);
+        spawnState.stdinWrite.mockImplementation(() => true);
+        const pending = transport.sendRequest('session/set_model');
+        for (const handler of spawnState.stdinErrorHandlers) handler(new Error('EPIPE'));
+        await expect(pending).rejects.toThrow('EPIPE');
+        expect(stopped).toHaveBeenCalledOnce();
+        for (const handler of spawnState.exitHandlers) handler(1, null);
+        expect(stopped).toHaveBeenCalledOnce();
+    });
+
     test('reports a child exit that HAPI did not ask for', async () => {
         const transport = await AcpStdioTransport.create({ command: 'opencode', args: ['acp'] });
         const onExit = vi.fn();
