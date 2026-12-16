@@ -567,6 +567,36 @@ function collectClaudeToolResultIds(data: Record<string, unknown>, into: Set<str
     return found
 }
 
+/** Return which of `toolCallIds` already appear as Claude assistant `tool_use`
+ *  blocks in this session's stored transcript rows. */
+export function findStoredClaudeToolUseIds(
+    db: Database,
+    sessionId: string,
+    toolCallIds: ReadonlySet<string>
+): Set<string> {
+    const found = new Set<string>()
+    if (toolCallIds.size === 0) return found
+    const statement = db.prepare(`
+        SELECT content FROM messages
+        WHERE session_id = ?
+        ORDER BY seq DESC
+    `)
+    try {
+        for (const row of statement.iterate(sessionId) as Iterable<{ content: string | Uint8Array }>) {
+            const data = claudeOutputData(decodeMessageContent(row.content))
+            if (data?.type !== 'assistant') continue
+            for (const block of claudeMessageBlocks(data) ?? []) {
+                if (!isRecord(block) || block.type !== 'tool_use') continue
+                if (typeof block.id === 'string' && toolCallIds.has(block.id)) found.add(block.id)
+            }
+            if (found.size === toolCallIds.size) break
+        }
+    } finally {
+        statement.finalize()
+    }
+    return found
+}
+
 /** Whether a Claude assistant passthrough row holds a `tool_use` block whose
  *  result has not settled yet (work the agent is still waiting on). */
 function claudeAssistantHasOpenToolUse(data: Record<string, unknown>, settledToolUseIds: Set<string>): boolean {

@@ -5,7 +5,6 @@ import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchem
 import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, ExternalRef, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
 import type { SessionTurnEndReason, SessionTurnTrigger, Store, StoredMessage, StoredSession } from '../store'
 import type { TransferSessionJobsResult } from '../store/sessionJobs'
-import { compactAnsweredRequestInputs } from '../store/sessions'
 import { clampAliveTime } from './aliveTime'
 import { EventPublisher } from './eventPublisher'
 import { extractTodoWriteTodosFromMessageContent, TodosSchema } from './todos'
@@ -490,7 +489,7 @@ export class SessionCache {
         })()
 
         const agentState = (() => {
-            const parsed = AgentStateSchema.safeParse(compactAnsweredRequestInputs(stored.agentState))
+            const parsed = AgentStateSchema.safeParse(this.store.sessions.compactAnsweredRequestInputs(sessionId, stored.agentState))
             return parsed.success ? parsed.data : null
         })()
 

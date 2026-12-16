@@ -9,6 +9,7 @@ import type { StoredSession, VersionedUpdateResult } from './types'
 import { safeJsonParse } from './json'
 import { updateVersionedField } from './versionedUpdates'
 import { removeMessageContentSearchForSession } from './messageContentSearch'
+import { findStoredClaudeToolUseIds } from './messages'
 import { SUPPORTED_LIVE_DISMISSAL_CAP } from '@hapi/protocol'
 
 function runInTransaction<T>(db: Database, operation: () => T): T {
@@ -380,7 +381,7 @@ export function getOrCreateSession(
     }
 
     const metadataJson = JSON.stringify(preserveSessionTitle(null, metadata))
-    const compactedAgentState = compactAnsweredRequestInputs(agentState)
+    const compactedAgentState = compactAnsweredRequestInputs(db, id, agentState)
     const agentStateJson = compactedAgentState === null || compactedAgentState === undefined ? null : JSON.stringify(compactedAgentState)
 
     prepareCached(db, `
@@ -534,7 +535,7 @@ export function adoptPreallocatedSession(
             existing.metadata,
             mergeSessionMetadata(existing.metadata, adoptSanitized),
         ))
-        const compactedAgentState = compactAnsweredRequestInputs(agentState)
+        const compactedAgentState = compactAnsweredRequestInputs(db, id, agentState)
         const agentStateJson = compactedAgentState === null || compactedAgentState === undefined ? null : JSON.stringify(compactedAgentState)
         const stubTag = machineSpawnPreallocTag(id)
 
@@ -703,7 +704,7 @@ export function updateSessionAgentState(
     const now = Date.now()
     const prior = prepareCached(db, 'SELECT agent_state FROM sessions WHERE id = ? AND namespace = ?')
         .get(id, namespace) as { agent_state: string | null } | undefined
-    const normalized = compactAnsweredRequestInputs(agentState ?? null)
+    const normalized = compactAnsweredRequestInputs(db, id, agentState ?? null)
 
     const result = updateVersionedField({
         db,
@@ -726,7 +727,7 @@ export function updateSessionAgentState(
         }
     })
     if (result.result === 'version-mismatch') {
-        return { ...result, value: compactAnsweredRequestInputs(result.value) }
+        return { ...result, value: compactAnsweredRequestInputs(db, id, result.value) }
     }
     return result
 }
@@ -735,19 +736,27 @@ function canCompactAnsweredInput(entry: unknown): boolean {
     return isPlainObject(entry) && entry.inputInTranscript === true
 }
 
-// Only the producer that matched the request to a transcript tool call may mark it.
+// Only the producer that matched the request to a transcript tool call may mark it,
+// and the call message must already be stored in this session before the input is cleared.
 // Preserve the arguments key as null for schema compatibility.
-export function compactAnsweredRequestInputs(agentState: unknown): unknown {
+export function compactAnsweredRequestInputs(db: Database, sessionId: string, agentState: unknown): unknown {
     if (!isPlainObject(agentState) || !isPlainObject(agentState.completedRequests)) return agentState
     const completed = agentState.completedRequests
-    const needsCompaction = Object.values(completed).some(
-        (entry) => isPlainObject(entry) && entry.arguments != null && canCompactAnsweredInput(entry)
-    )
-    if (!needsCompaction) return agentState
-    const compacted = Object.fromEntries(Object.entries(completed).map(([id, entry]) => [
-        id,
-        isPlainObject(entry) && entry.arguments != null && canCompactAnsweredInput(entry)
-            ? { ...entry, arguments: null }
+    const candidateToolCallIds = new Map<string, string>()
+    for (const [requestKey, entry] of Object.entries(completed)) {
+        if (!isPlainObject(entry) || entry.arguments == null || !canCompactAnsweredInput(entry)) continue
+        const toolCallId = typeof entry.toolCallId === 'string' && entry.toolCallId.length > 0
+            ? entry.toolCallId
+            : requestKey
+        candidateToolCallIds.set(requestKey, toolCallId)
+    }
+    if (candidateToolCallIds.size === 0) return agentState
+    const storedToolCallIds = findStoredClaudeToolUseIds(db, sessionId, new Set(candidateToolCallIds.values()))
+    if (storedToolCallIds.size === 0) return agentState
+    const compacted = Object.fromEntries(Object.entries(completed).map(([requestKey, entry]) => [
+        requestKey,
+        storedToolCallIds.has(candidateToolCallIds.get(requestKey) ?? '')
+            ? { ...(entry as Record<string, unknown>), arguments: null }
             : entry
     ]))
     return { ...agentState, completedRequests: compacted }

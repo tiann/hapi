@@ -5,6 +5,29 @@ import type { EventPublisher } from './eventPublisher'
 import { SessionCache } from './sessionCache'
 
 describe('SessionCache answered request inputs', () => {
+    it('keeps marked answered inputs when the tool call message is not stored', () => {
+        const store = new Store(':memory:')
+        const stored = store.sessions.getOrCreateSession('unconfirmed-cache', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
+        const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
+        const raw = JSON.stringify({
+            requests: {},
+            completedRequests: {
+                'call-missing': { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true, createdAt: 1, completedAt: 2, status: 'approved' }
+            }
+        })
+        ;(store as unknown as { db: { run: (sql: string, ...params: unknown[]) => void } }).db.run(
+            'UPDATE sessions SET agent_state = ? WHERE id = ?',
+            raw,
+            stored.id
+        )
+
+        const publisher = { emit: (_event: SyncEvent) => {} } as unknown as EventPublisher
+        const cache = new SessionCache(store, publisher)
+
+        expect(cache.refreshSession(stored.id)?.agentState).toEqual(JSON.parse(raw))
+        store.close()
+    })
+
     it('serves marked transcript input compacted while preserving pending, async questions, and Cursor plans', () => {
         const store = new Store(':memory:')
         const stored = store.sessions.getOrCreateSession('marked-answered', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
@@ -24,6 +47,19 @@ describe('SessionCache answered request inputs', () => {
             raw,
             stored.id
         )
+        store.messages.addMessage(stored.id, {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: {
+                        role: 'assistant',
+                        content: [{ type: 'tool_use', id: 'call-answered', name: 'AskUserQuestion', input: question }]
+                    }
+                }
+            }
+        })
 
         const publisher = { emit: (_event: SyncEvent) => {} } as unknown as EventPublisher
         const cache = new SessionCache(store, publisher)

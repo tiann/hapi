@@ -733,6 +733,21 @@ describe('cli session handlers', () => {
         const asyncQuestion = { ...question, isBlocking: false }
         const plan = { plan: '# Steps' }
         const acks: unknown[] = []
+        for (const [id, input] of [['call-ask', question], ['call-sync-rui', { ...question, isBlocking: true }]] as const) {
+            store.messages.addMessage(session.id, {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: {
+                        type: 'assistant',
+                        message: {
+                            role: 'assistant',
+                            content: [{ type: 'tool_use', id, name: 'AskUserQuestion', input }]
+                        }
+                    }
+                }
+            })
+        }
 
         socket.trigger('update-state', {
             sid: session.id,

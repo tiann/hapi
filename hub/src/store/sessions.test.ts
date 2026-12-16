@@ -2193,8 +2193,58 @@ describe('DSH metadata carry-forward', () => {
     })
 })
 
+function claudeToolUseMessage(toolUseId: string, input: unknown) {
+    return {
+        role: 'agent',
+        content: {
+            type: 'output',
+            data: {
+                type: 'assistant',
+                message: {
+                    role: 'assistant',
+                    content: [{ type: 'tool_use', id: toolUseId, name: 'AskUserQuestion', input }]
+                }
+            }
+        }
+    }
+}
+
 describe('answered request input compaction', () => {
-    it('compacts marked transcript-backed requests on create, adopt, and version-mismatch reads', () => {
+    it('keeps marked answered inputs until their tool call is stored, then compacts on the next write', () => {
+        const store = makeStore()
+        const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
+        const initial = {
+            requests: {
+                pending: { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true }
+            },
+            completedRequests: {
+                answered: { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true, status: 'approved' }
+            }
+        }
+        const expected = {
+            requests: {
+                pending: { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true }
+            },
+            completedRequests: {
+                answered: { tool: 'AskUserQuestion', arguments: null, inputInTranscript: true, status: 'approved' }
+            }
+        }
+        const created = store.sessions.getOrCreateSession('unconfirmed-compact', { path: '/tmp/p', host: 'h', flavor: 'claude' }, initial, 'default')
+        expect(created.agentState).toEqual(initial)
+
+        const updated = store.sessions.updateSessionAgentState(created.id, initial, created.agentStateVersion, 'default')
+        expect(updated).toEqual({ result: 'success', version: created.agentStateVersion + 1, value: initial })
+
+        const mismatch = store.sessions.updateSessionAgentState(created.id, initial, created.agentStateVersion + 99, 'default')
+        expect(mismatch).toEqual({ result: 'version-mismatch', version: created.agentStateVersion + 1, value: initial })
+
+        store.messages.addMessage(created.id, claudeToolUseMessage('answered', question))
+        const afterStored = store.sessions.updateSessionAgentState(created.id, initial, created.agentStateVersion + 1, 'default')
+        expect(afterStored).toEqual({ result: 'success', version: created.agentStateVersion + 2, value: expected })
+        store.close()
+    })
+
+    it('compacts marked transcript-backed requests on update, adopt, and version-mismatch once the call message is stored', () => {
         const store = makeStore()
         const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
         const initial = {
@@ -2214,10 +2264,14 @@ describe('answered request input compaction', () => {
             }
         }
         const created = store.sessions.getOrCreateSession('create-compact', { path: '/tmp/p', host: 'h', flavor: 'claude' }, initial, 'default')
-        expect(created.agentState).toEqual(expected)
+        expect(created.agentState).toEqual(initial)
+        store.messages.addMessage(created.id, claudeToolUseMessage('answered', question))
+        const updated = store.sessions.updateSessionAgentState(created.id, initial, created.agentStateVersion, 'default')
+        expect(updated).toEqual({ result: 'success', version: created.agentStateVersion + 1, value: expected })
 
         const stubId = randomUUID()
         store.sessions.getOrCreateSession(`machine-spawn:${stubId}`, { path: '/tmp/p', host: 'h' }, null, 'default', undefined, undefined, undefined, stubId)
+        store.messages.addMessage(stubId, claudeToolUseMessage('answered', question))
         const adopted = store.sessions.adoptPreallocatedSession(stubId, 'adopt-compact', { path: '/tmp/p', host: 'h', flavor: 'claude' }, initial, 'default')
         expect(adopted.agentState).toEqual(expected)
 
@@ -2225,7 +2279,7 @@ describe('answered request input compaction', () => {
         const mismatch = store.sessions.updateSessionAgentState(created.id, { requests: {}, completedRequests: {} }, created.agentStateVersion + 99, 'default')
         expect(mismatch).toEqual({
             result: 'version-mismatch',
-            version: created.agentStateVersion,
+            version: created.agentStateVersion + 1,
             value: expected
         })
         store.close()
