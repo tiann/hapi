@@ -1,3 +1,4 @@
+import { StatusBar } from '../src/components/AssistantChat/StatusBar'
 import { useMemo, useRef, useState } from 'react'
 import ReactDOM from 'react-dom/client'
 import { AssistantRuntimeProvider } from '@assistant-ui/react'
@@ -132,6 +133,7 @@ const shortPages = fixtureParams.has('shortPages')
 const failBeforeCount = Number(fixtureParams.get('failBefore') ?? '0')
 const filteredOlder = fixtureParams.has('filteredOlder')
 const epochBump = fixtureParams.has('epochBump')
+const codexStream = fixtureParams.has('codexStream')
 const coldInitial = fixtureParams.has('coldInitial')
 const slowBefore = fixtureParams.has('slowBefore')
 const cachedReentry = fixtureParams.has('cachedReentry')
@@ -270,6 +272,12 @@ function codeWrapLines(count: number): string[] {
 
 const allMessages: DecryptedMessage[] = Array.from({ length: TOTAL_MESSAGES }, (_, index) => {
     const seq = index + 1
+    if (codexStream && seq > TOTAL_MESSAGES - 25) {
+        return createFixtureMessage(seq, {
+            role: 'agent',
+            content: { type: 'codex', data: { type: 'message', message: `Codex output ${seq} ${'test '.repeat(35)}` } }
+        })
+    }
     if (codeWrap === 'reasoning-tail-paused' && seq === TOTAL_MESSAGES - 3) {
         return createFixtureMessage(seq, {
             role: 'agent',
@@ -488,7 +496,7 @@ const fakeApi = {
 const fakeSession = {
     id: SESSION_ID,
     active: true,
-    thinking: false,
+    thinking: codexStream,
     agentState: null,
     metadata: { path: '/tmp/fixture', host: 'fixture' }
 } as unknown as Session
@@ -504,6 +512,7 @@ function FixtureThreadSession(props: { activeSessionId: string }) {
         messages,
         warning,
         isSyncingTail,
+        viewMode,
         isLoadingMore,
         hasMore,
         messagesVersion,
@@ -547,6 +556,9 @@ function FixtureThreadSession(props: { activeSessionId: string }) {
     const runtime = useHappyRuntime({
         session: activeSession,
         blocks: visibleBlocks,
+        viewMode,
+        isSyncingTail,
+        isLoadingMore,
         messagesVersion,
         historyVersion,
         isSending: false,
@@ -556,6 +568,11 @@ function FixtureThreadSession(props: { activeSessionId: string }) {
 
     return (
         <AssistantRuntimeProvider runtime={runtime}>
+            {codexStream ? (
+                <div data-testid="status">
+                    <StatusBar active thinking agentFlavor="codex" agentState={{ requests: {} }} />
+                </div>
+            ) : null}
             {navigationShell ? (
                 <header data-testid="navigation-header" className="flex h-[76px] shrink-0 items-center p-3">
                     <button type="button" onClick={() => setOutlineOpen(true)}>Open history</button>

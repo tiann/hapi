@@ -51,6 +51,7 @@ type ScrollAnchor = {
 }
 
 type PrependAnchorMetrics = {
+    part?: { sourceId: string; top: number }
     bottomOffset: number
     height: number
 }
@@ -154,7 +155,7 @@ const SEARCH_TARGET_SCROLL_DELAYS_MS = [
 // A wider proximity threshold makes a downward-reading user enter tail mode
 // early; the next content/layout update then snaps the viewport to the end.
 const AUTO_SCROLL_RESUME_THRESHOLD_PX = 1
-const MANUAL_SCROLL_EPSILON_PX = 1
+
 const INITIAL_SCROLL_SETTLE_MS = 1800
 const INITIAL_SCROLL_SETTLE_DELAYS_MS = [0, 16, 50, 120, 250, 500, 900, 1400, 1800] as const
 const HISTORY_PRELOAD_MARGIN_PX = 200
@@ -208,8 +209,8 @@ export function getScrollIntent(params: {
     return {
         distanceFromBottom,
         isNearBottom: distanceFromBottom <= thresholdPx,
-        isScrollingUp: params.scrollTop < params.previousScrollTop - MANUAL_SCROLL_EPSILON_PX,
-        isScrollingDown: params.scrollTop > params.previousScrollTop + MANUAL_SCROLL_EPSILON_PX
+        isScrollingUp: params.scrollTop < params.previousScrollTop,
+        isScrollingDown: params.scrollTop > params.previousScrollTop
     }
 }
 
@@ -237,7 +238,7 @@ export function shouldCancelInitialScrollSettling(
 ): boolean {
     return hasExplicitUpwardIntent
         && intent.isScrollingUp
-        && intent.distanceFromBottom > MANUAL_SCROLL_EPSILON_PX
+        && intent.distanceFromBottom > AUTO_SCROLL_RESUME_THRESHOLD_PX
 }
 
 /**
@@ -305,7 +306,13 @@ function capturePrependFirstCardMetrics(
     }
     const viewportRect = viewport.getBoundingClientRect()
     const rect = firstMessage.getBoundingClientRect()
+    // A joined assistant card can grow at both ends while history is in flight.
+    // Pin a text part by raw id, independent of the card's changing first row.
+    const part = Array.from(firstMessage.querySelectorAll<HTMLElement>('[data-hapi-source-message-id]'))
+        .find(node => node.getBoundingClientRect().bottom > viewportRect.top)
+    const sourceId = part?.dataset.hapiSourceMessageId
     return {
+        part: part && sourceId ? { sourceId, top: part.getBoundingClientRect().top - viewportRect.top } : undefined,
         bottomOffset: rect.bottom - viewportRect.top,
         height: rect.height
     }
@@ -560,12 +567,13 @@ type ThreadMessageComponents = ComponentProps<typeof ThreadPrimitive.Unstable_Me
  */
 export function ThreadMessagesById({ components }: { components: ThreadMessageComponents }) {
     const messageIds = unstable_useThreadMessageIds()
+    const extras = useAuiState(s => s.thread.extras) as HappyRuntimeExtras | undefined
 
     return (
         <>
             {messageIds.map((messageId) => (
                 <ThreadPrimitive.Unstable_MessageById
-                    key={messageId}
+                    key={extras?.cardKeys?.get(messageId) ?? messageId}
                     messageId={messageId}
                     components={components}
                 />
@@ -1498,7 +1506,7 @@ export function HappyThread(props: {
                 return
             }
 
-            if (intent.isScrollingUp && intent.distanceFromBottom > MANUAL_SCROLL_EPSILON_PX) {
+            if (intent.isScrollingUp && intent.distanceFromBottom > AUTO_SCROLL_RESUME_THRESHOLD_PX) {
                 if (pending && historyLoaderRef.current.runId === pending.runId) {
                     pending.preserveTail = false
                 }
@@ -2765,7 +2773,15 @@ export function HappyThread(props: {
                 scrollToBottomInstant()
             } else {
                 let restoredByAnchor = false
-                if (pending.anchor) {
+                const part = pending.prependFirstCardMetrics?.part
+                if (part) {
+                    const node = findConversationMessageAnchor(part.sourceId)
+                    if (node && viewport.contains(node) && node.dataset.hapiSourceMessageId === part.sourceId) {
+                        viewport.scrollTop += node.getBoundingClientRect().top - viewport.getBoundingClientRect().top - part.top
+                        restoredByAnchor = true
+                    }
+                }
+                if (!restoredByAnchor && pending.anchor) {
                     const target = document.getElementById(pending.anchor.id)
                     if (target && viewport.contains(target)) {
                         const metrics = pending.prependFirstCardMetrics

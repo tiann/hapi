@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef } from 'react'
 import type React from 'react'
 import type { AppendMessage, AttachmentAdapter, ThreadMessageLike } from '@assistant-ui/react'
 import { useExternalMessageConverter, useExternalStoreRuntime } from '@assistant-ui/react'
@@ -64,6 +64,7 @@ export type HappyChatMessageMetadata = {
 }
 
 export type HappyRuntimeExtras = Readonly<{
+    cardKeys?: ReadonlyMap<string, string>
     messagesVersion: number
     historyVersion: number
 }>
@@ -1114,10 +1115,30 @@ export function useHappyRuntime(props: {
         await props.onAbort()
     }, [props.onAbort])
 
+    // Joining a prefix onto a partial reply changes assistant-ui's lookup id.
+    // Keep the React key of the existing card, leaving lookup and action ids intact.
+    const previousKeys = useRef(new Set<string>())
+    const cardKeys = useMemo(() => {
+        const keys = new Map<string, string>()
+        let first: string | undefined
+        for (const { block, threadMessageId } of blocksWithThreadIds) {
+            if (visibleBlockRole(block) !== 'assistant') {
+                first = undefined
+                continue
+            }
+            first ??= threadMessageId
+            const retained = previousKeys.current.has(threadMessageId)
+            if (!keys.has(first) || retained) keys.set(first, threadMessageId)
+        }
+        return keys
+    }, [blocksWithThreadIds])
+    useLayoutEffect(() => { previousKeys.current = new Set(cardKeys.values()) }, [cardKeys])
+
     const extras = useMemo<HappyRuntimeExtras>(() => ({
+        cardKeys,
         messagesVersion: props.messagesVersion,
         historyVersion: props.historyVersion
-    }), [props.messagesVersion, props.historyVersion])
+    }), [cardKeys, props.messagesVersion, props.historyVersion])
 
     // Memoize the adapter to avoid recreating on every render
     // useExternalStoreRuntime may use adapter identity for subscriptions

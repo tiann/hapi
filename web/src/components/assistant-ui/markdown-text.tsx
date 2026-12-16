@@ -1,5 +1,7 @@
 import '@assistant-ui/react-markdown/styles/dot.css'
 
+import { useAuiState } from '@assistant-ui/react'
+import type { HappyRuntimeExtras } from '@/lib/assistant-runtime'
 import type { ComponentPropsWithoutRef, ComponentType, MouseEvent, ReactNode } from 'react'
 import { Children, Fragment, cloneElement, isValidElement, useState, useCallback, useEffect, useMemo, createContext, useContext } from 'react'
 import {
@@ -1064,10 +1066,16 @@ export const defaultComponents: DefaultComponentsMap = memoizeMarkdownComponents
 } as const) as unknown as DefaultComponentsMap
 
 export function MarkdownText({ smooth }: { smooth?: boolean } = {}) {
+    // A history prepend shifts the parts of a joined reply. Replaying the
+    // running part from an empty string would erase already visible text.
+    const rejoined = useAuiState(s => {
+        const key = (s.thread.extras as HappyRuntimeExtras | undefined)?.cardKeys?.get(s.message.id)
+        return key !== undefined && key !== s.message.id
+    })
     return (
         <UriConfirmProvider>
             <MarkdownTextPrimitive
-                smooth={smooth}
+                smooth={rejoined ? false : smooth}
                 remarkPlugins={MARKDOWN_PLUGINS}
                 rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
                 components={defaultComponents}
