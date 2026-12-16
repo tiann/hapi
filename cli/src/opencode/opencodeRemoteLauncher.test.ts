@@ -264,6 +264,7 @@ vi.mock('./utils/opencodeBackend', () => ({
         onStderrError: vi.fn((handler: (error: { type: string; message: string; raw: string }) => void) => {
             harness.stderrHandler = handler;
         }),
+        isTransportAlive: (): boolean => true,
         setExitListener: vi.fn((handler: (() => void) | null) => {
             harness.exitHandler = handler;
         }),
@@ -3151,6 +3152,7 @@ describe('opencodeRemoteLauncher inline model switch', () => {
             cancelPrompt: vi.fn(async () => {}),
             respondToPermission: vi.fn(async () => {}),
             onStderrError: vi.fn(),
+            isTransportAlive: (): boolean => true,
             setExitListener: vi.fn(),
             setSessionInfoUpdateListener: vi.fn(),
             refreshSessionInfo: vi.fn(async () => {}),
@@ -4520,6 +4522,7 @@ describe('opencodeRemoteLauncher inline model switch', () => {
             cancelPrompt: vi.fn(async () => {}),
             respondToPermission: vi.fn(async () => {}),
             onStderrError: vi.fn(),
+            isTransportAlive: (): boolean => true,
             setExitListener: vi.fn(),
             setSessionInfoUpdateListener: vi.fn(),
             refreshSessionInfo: vi.fn(async () => {}),
@@ -9542,10 +9545,11 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
         const acknowledged: Array<{ localIds: string[]; options?: { maintenance?: boolean; clearQueuedThinkingGrace?: boolean } }> = [];
         queue.onBatchConsumed = (localIds, options) => { acknowledged.push({ localIds, options }); };
         let resumeSessionId: string | undefined;
-        const start = () => {
+        const start = (initial = false) => {
             // The replacement path always names the native session it must load.
             resumeSessionId ??= stub.session.sessionId ?? 'acp-session-1';
-            const run = opencodeRemoteLauncher(stub.session as never, { resumeNativeSessionId: resumeSessionId });
+            stub.session.sessionId = resumeSessionId;
+            const run = opencodeRemoteLauncher(stub.session as never, initial ? {} : { resumeNativeSessionId: resumeSessionId });
             // The stub backend answers session/load asynchronously, after a
             // failed resume would have cleared the session id.
             stub.session.sessionId = resumeSessionId;
@@ -9553,6 +9557,29 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
         };
         return { ...stub, queue, acknowledged, start };
     }
+
+    it.each(['startup', 'idle'])('ends recovery when the replacement exits during %s', async phase => {
+        const queue = makeQueue();
+        const launcher = launchWithQueue(queue);
+        if (phase === 'startup') {
+            queue.push('waiting', createMode(), 'waiting');
+            launcher.session.model = 'opencode/hy3-free';
+            harness.setModelImpl = async () => {
+                harness.exitHandler!();
+                throw new Error('transport closed');
+            };
+        }
+        const run = launcher.start();
+        if (phase === 'idle') {
+            await vi.waitFor(() => expect(launcher.rpcHandlers.has(RPC_METHODS.Switch)).toBe(true));
+            harness.exitHandler!();
+        }
+        await expect(run).resolves.toBe('exit');
+        expect(launcher.session.client.holdUndeliveredOnEnd).toHaveBeenCalled();
+        expect(launcher.sessionEvents).not.toContainEqual({ type: 'message', message: stoppedMessage });
+        expect(queue.pendingLocalIds()).toEqual(phase === 'startup' ? ['waiting'] : []);
+        expect(harness.promptCount).toBe(0);
+    });
 
     it('returns a clear taken at child exit to the head of the queue', async () => {
         const queue = makeQueue();
@@ -9564,7 +9591,7 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
             return batch;
         });
         const launcher = launchWithQueue(queue);
-        expect(await launcher.start()).toBe('replace');
+        expect(await launcher.start(true)).toBe('replace');
         expect(launcher.acknowledged).toEqual([]);
         expect(queue.pendingLocalIds()).toEqual(['clear']);
     });
@@ -9643,7 +9670,7 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
         const queue = makeQueue();
         queue.pushImmediate('one', createMode());
         const first = launchWithQueue(queue);
-        const firstRun = first.start();
+        const firstRun = first.start(true);
         await vi.waitFor(() => expect(first.rpcHandlers.has(RPC_METHODS.Switch)).toBe(true));
         await vi.waitFor(() => expect(harness.promptCount).toBe(1));
 
@@ -9680,7 +9707,7 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
                 await new Promise<void>((_resolve, reject) => { rejectPrompt = reject; });
             }
         };
-        const firstRun = first.start();
+        const firstRun = first.start(true);
         let secondRun: Promise<'switch' | 'exit' | 'replace'> | null = null;
         try {
             await vi.waitFor(() => expect(harness.promptCount).toBe(1));
@@ -9717,7 +9744,7 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
         let releaseUnwritten!: () => void;
         harness.promptImpl = () => new Promise<void>(resolve => { releaseUnwritten = resolve; });
         harness.promptNotSentError = new Error('ACP transport is closed');
-        const firstRun = first.start();
+        const firstRun = first.start(true);
         let secondRun: Promise<'switch' | 'exit' | 'replace'> | null = null;
         try {
             await vi.waitFor(() => expect(harness.promptCount).toBe(1));
@@ -9789,7 +9816,7 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
         let finish!: () => void;
         harness.promptImpl = () => new Promise<void>(resolve => { finish = resolve; });
         harness.promptNotSentError = new Error('ACP transport closed');
-        const run = first.start();
+        const run = first.start(true);
         await vi.waitFor(() => expect(harness.promptCount).toBe(1));
         harness.exitHandler!();
         await first.rpcHandlers.get(RPC_METHODS.Switch)!({});
@@ -9827,7 +9854,7 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
         first.session.client.holdUndeliveredOnEnd.mockImplementation(() => client.holdUndeliveredOnEnd());
         harness.promptNotSentError = new Error('closed');
         harness.promptImpl = async () => { harness.exitHandler!(); };
-        const run = first.start();
+        const run = first.start(true);
         try {
             await expect(run).resolves.toBe('replace');
             expect(first.steerIndeterminateCalls).toEqual([['one-local']]);
@@ -9861,7 +9888,7 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
                 await new Promise<void>((_resolve, reject) => { rejectPrompt = reject; });
             }
         };
-        const firstRun = first.start();
+        const firstRun = first.start(true);
         try {
             await vi.waitFor(() => expect(harness.promptCount).toBe(1));
 
@@ -9939,7 +9966,7 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
                 await new Promise<void>((_resolve, reject) => { rejectPrompt = reject; });
             }
         };
-        const firstRun = first.start();
+        const firstRun = first.start(true);
         try {
             await vi.waitFor(() => expect(harness.promptCount).toBe(1));
             queue.push('two', createMode(), 'two-local');
@@ -9971,7 +9998,7 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
                 await new Promise<void>((_resolve, reject) => { rejectPrompt = reject; });
             }
         };
-        const firstRun = first.start();
+        const firstRun = first.start(true);
         try {
             await vi.waitFor(() => expect(harness.promptCount).toBe(1));
 
@@ -10027,7 +10054,7 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
         });
         const gate = new OpenCodeRuntimeGate();
         Object.assign(first.session, { runtimeGate: gate });
-        const firstRun = first.start();
+        const firstRun = first.start(true);
         const run = firstRun;
         try {
             await vi.waitFor(() => expect(first.rpcHandlers.get(RPC_METHODS.RewindConversation)).toBeTypeOf('function'));

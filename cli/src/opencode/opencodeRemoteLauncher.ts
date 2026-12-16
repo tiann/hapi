@@ -508,14 +508,16 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         backend.onStderrError((error) => {
             this.handleAcpStderrError(error);
         });
+        // A successor earns another recovery only by completing a prompt.
+        let canReplace = false;
         backend.setExitListener(() => {
-            if (this.shouldExit || !this.activeAcpSessionId || this.childExited || this.exitReason !== null) return;
+            if (this.shouldExit || this.childExited || this.exitReason !== null) return;
             this.childExited = true;
             this.compactAbortController?.abort();
-            if (this.nativeHistoryUnverified) session.interruptedHistoryId = this.activeAcpSessionId;
+            if (this.nativeHistoryUnverified && this.activeAcpSessionId) session.interruptedHistoryId = this.activeAcpSessionId;
             session.client.holdUndeliveredOnEnd();
-            session.sendSessionEvent({ type: 'message', message: OPENCODE_STOPPED_MESSAGE });
-            void this.requestExit('replace', async () => {
+            if (canReplace) session.sendSessionEvent({ type: 'message', message: OPENCODE_STOPPED_MESSAGE });
+            void this.requestExit(canReplace ? 'replace' : 'exit', async () => {
                 // A dispatched batch settles through its own rejection;
                 // waking the dequeue now would collect a fresh batch against
                 // the dead child.
@@ -1291,6 +1293,12 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             session.sendSessionEvent({ type: 'ready' });
         };
 
+        if (this.shouldExit) return;
+        if (!backend.isTransportAlive()) {
+            session.client.holdUndeliveredOnEnd();
+            throw new Error('OpenCode transport closed during startup');
+        }
+        canReplace = !strictResume;
         while (!this.shouldExit) {
             const waitSignal = this.abortController.signal;
             await this.runtimeGate.waitUntilOpen(waitSignal);
@@ -1742,6 +1750,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         this.roundSummaryPhase = 'settle';
                     }
                     this.completeNativeInput(nativeInput);
+                    canReplace = true;
                     // The foreground response does not fence concurrent inbox or
                     // soft-steer writes. Close admission before awaiting their
                     // receipts/restores, then snapshot the combined native turn.
