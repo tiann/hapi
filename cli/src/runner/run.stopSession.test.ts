@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
@@ -8,6 +8,7 @@ import type { CodexRuntimeRecord } from '@/codex/shared/registry'
 import type { startRunnerControlServer } from './controlServer'
 
 const mocks = vi.hoisted(() => ({
+    failScopeWrite: vi.fn(() => false),
     controlServer: vi.fn(),
     readRuntimes: vi.fn(),
     findRuntime: vi.fn(),
@@ -22,6 +23,17 @@ const mocks = vi.hoisted(() => ({
     bootId: vi.fn<() => string | null>(() => null),
     alive: vi.fn<(pid: number) => boolean>(() => true),
 }))
+
+vi.mock('node:fs', async importOriginal => {
+    const fs = await importOriginal<typeof import('node:fs')>()
+    return {
+        ...fs,
+        renameSync: (...args: Parameters<typeof fs.renameSync>) => {
+            if (String(args[1]).endsWith('.detached-scopes.json') && mocks.failScopeWrite()) throw new Error('write failed')
+            fs.renameSync(...args)
+        },
+    }
+})
 
 vi.mock('@/utils/spawnHappyCLI', () => ({ spawnHappyCLI: mocks.spawn }))
 vi.mock('@/agent/agentAvailability', () => ({ getAgentAvailability: () => ({ available: true }) }))
@@ -310,6 +322,8 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
 
     it.skipIf(process.platform !== 'linux').each(['marker', 'boot'])('refuses incomplete scope recapture after the launch %s changes', async changed => {
         record.sessions = {}
+        // No descendant has supplied an inherited identity.
+        mocks.refreshScope.mockReturnValue('unknown')
         const pid = changed === 'marker' ? 4266 : 4267
         const sessionId = `changed-launch-${changed}`
         const child = Object.assign(new EventEmitter(), {
@@ -327,7 +341,7 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         await spawnSession({ directory: home, agent: 'dsh', reservedSessionId: sessionId })
         child.emit('exit', 0, null)
         mocks.alive.mockReturnValue(false)
-        await expect(stopSession(sessionId)).resolves.toBe('still_alive')
+        await expect(stopSession(sessionId)).resolves.toBe(changed === 'boot' ? 'already_gone' : 'still_alive')
         expect(mocks.captureScope).toHaveBeenCalledTimes(1)
         expect(mocks.stopScope).not.toHaveBeenCalled()
     })
@@ -357,6 +371,59 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         expect(mocks.captureScope).not.toHaveBeenCalled()
     })
 
+    it.skipIf(process.platform !== 'linux')('fails startup and stops the child when the initial scope write fails', async () => {
+        const child = Object.assign(new EventEmitter(), {
+            pid: 4270, stdout: new EventEmitter(), stderr: new EventEmitter(), unref() {},
+        })
+        mocks.spawn.mockReturnValueOnce(child)
+        mocks.failScopeWrite.mockReturnValueOnce(true)
+        await expect(spawnSession({ directory: home, agent: 'dsh', reservedSessionId: 'failed-write' }))
+            .resolves.toMatchObject({ type: 'error', errorMessage: expect.stringContaining('registry') })
+        expect(mocks.kill).toHaveBeenCalledWith(child)
+        mocks.refreshScope.mockReturnValue('empty')
+        child.emit('exit', 1, null)
+    })
+
+    it.skipIf(process.platform !== 'linux')('retries a failed webhook write on an unchanged refresh and recovers the alias after restart', async () => {
+        record.sessions = {}
+        const child = Object.assign(new EventEmitter(), {
+            pid: 4271, stdout: new EventEmitter(), stderr: new EventEmitter(), unref() {},
+        })
+        mocks.spawn.mockImplementationOnce(() => {
+            setTimeout(() => {
+                mocks.failScopeWrite.mockReturnValueOnce(true)
+                reportSession('retry-alias', { hostPid: child.pid, startedBy: 'runner', flavor: 'dsh' } as Parameters<typeof reportSession>[1])
+            }, 0)
+            return child
+        })
+        await spawnSession({ directory: home, agent: 'dsh', reservedSessionId: 'retry-original' })
+        const registry = () => readFileSync(join(home, 'runner.json.detached-scopes.json'), 'utf8')
+        expect(registry()).not.toContain('retry-alias')
+        await stopSession('unrelated')
+        expect(registry()).toContain('retry-alias')
+        child.emit('exit', 0, null)
+        mocks.alive.mockReturnValue(false)
+        await reopenRunner()
+        mocks.stopScope.mockResolvedValue(true)
+        await expect(stopSession('retry-alias')).resolves.toBe('stopped')
+    })
+
+    it.skipIf(process.platform !== 'linux')('recovers an incomplete scope only through verified surviving members on the same boot', async () => {
+        record.sessions = {}
+        const scopeId = randomUUID()
+        const file = join(home, 'runner.json.detached-scopes.json')
+        const entry = { pid: 4272, sessionIds: ['incomplete'], bootId: mocks.bootId(), scopeId, scope: null }
+        writeFileSync(file, JSON.stringify([entry]))
+        mocks.alive.mockReturnValue(false)
+        await reopenRunner()
+        mocks.refreshScope.mockReturnValue('empty')
+        await expect(stopSession('incomplete')).resolves.toBe('still_alive')
+        mocks.refreshScope.mockReturnValue('owned')
+        mocks.stopScope.mockResolvedValue(true)
+        await expect(stopSession('incomplete')).resolves.toBe('stopped')
+        expect(mocks.stopScope).toHaveBeenCalledWith(expect.objectContaining({ scopeId, pid: entry.pid }))
+    })
+
     it.skipIf(process.platform !== 'linux')('limits an unreadable scope file to possible DSH targets', async () => {
         writeFileSync(join(home, 'runner.json.detached-scopes.json'), '{')
         await reopenRunner()
@@ -376,15 +443,10 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         await expect(stopSession('exited-cursor')).resolves.toBe('already_gone')
         await reopenRunner()
         await expect(stopSession('exited-cursor')).resolves.toBe('already_gone')
-        const child = Object.assign(new EventEmitter(), {
-            pid: 4247, stdout: new EventEmitter(), stderr: new EventEmitter(), unref() {},
-        })
-        mocks.spawn.mockImplementationOnce(() => {
-            setTimeout(() => reportSession('unreadable-dsh', { hostPid: 4247, startedBy: 'runner', flavor: 'dsh' } as Parameters<typeof reportSession>[1]), 0)
-            return child
-        })
-        await spawnSession({ directory: home, agent: 'dsh', reservedSessionId: 'unreadable-dsh' })
-        child.emit('exit', 0, null)
+        mocks.spawn.mockClear()
+        await expect(spawnSession({ directory: home, agent: 'dsh', reservedSessionId: 'unreadable-dsh' }))
+            .resolves.toMatchObject({ type: 'error' })
+        expect(mocks.spawn).not.toHaveBeenCalled()
         mocks.alive.mockReturnValue(false)
         mocks.stopScope.mockResolvedValue(true)
         await expect(stopSession('unreadable-dsh')).resolves.toBe('still_alive')

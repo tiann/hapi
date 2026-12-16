@@ -413,7 +413,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 // dshSessionId, so a runner restart resumes the live session.
                 this.session.onSessionFound(acpSessionId)
                 const flushed = await this.flushStartupMetadata()
-                this.assertOpen()
+                if (this.shouldExit) break
                 if (!flushed) {
                     logger.warn(`[dsh-acp] dshSessionId metadata write did not ACK within the flush window (acpSessionId=${acpSessionId})`)
                 }

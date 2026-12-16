@@ -794,8 +794,8 @@ describe('DshRemoteLauncher', () => {
         expect(session.sessionId).toBe('dsh-session-1')
     })
 
-    it('flushes the re-pinned native id after an acpSessionEnded restart', async () => {
-        harness.supportsResume = true
+    it.each([true, false])('exits normally on archive during recovery metadata flush (resume: %s)', async resume => {
+        harness.supportsResume = resume
         let releaseFirstPrompt!: () => void
         harness.promptBlocker = new Promise<void>((resolve) => { releaseFirstPrompt = resolve })
         const queue = createQueue()
@@ -814,12 +814,18 @@ describe('DshRemoteLauncher', () => {
             harness.promptErrorQueue = [new Error('Session not found: dsh-session-1')]
             queue.push('second', {})
             await vi.waitFor(() => expect(harness.prompts).toHaveLength(2))
+            let release!: () => void
+            session.client.flushMetadata.mockImplementationOnce(() => new Promise<boolean>(resolve => {
+                release = () => resolve(true)
+            }))
             queue.push('third', {})
-            await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalledTimes(2))
-
-            expect(session.client.flushMetadata).toHaveBeenCalledTimes(2)
-            queue.close()
-            await done
+            await vi.waitFor(() => expect(session.client.flushMetadata).toHaveBeenCalledTimes(2))
+            expect(session.onSessionFound).toHaveBeenCalledTimes(2)
+            try {
+                await launcher.close()
+                await expect(done).resolves.toBe('exit')
+                expect(harness.prompts).toHaveLength(2)
+            } finally { release() }
         } finally {
             releaseFirstPrompt?.()
             queue.close()

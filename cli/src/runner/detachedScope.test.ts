@@ -130,12 +130,22 @@ describe.skipIf(process.platform !== 'linux')('runner detached session scope', (
         expect(scan.mock.calls.length).toBeLessThanOrEqual(3);
     });
 
-    it.each([false, true])('ignores denied stat only for a proven other UID (same UID: %s)', sameUid => {
+    it.each([false, true])('keeps denied stat unconfirmed regardless of directory owner (same UID: %s)', sameUid => {
         const { scope } = mockScan();
         vi.spyOn(fs, 'readdirSync').mockReturnValue(['900'] as never);
         vi.spyOn(fs, 'readFileSync').mockImplementation(() => { throw Object.assign(new Error(), { code: 'EACCES' }); });
         vi.spyOn(fs, 'statSync').mockReturnValue({ uid: process.getuid!() + (sameUid ? 0 : 1) } as never);
-        expect(refreshDetachedScope(scope)).toBe(sameUid ? 'unknown' : 'empty');
+        expect(refreshDetachedScope(scope)).toBe('unknown');
+    });
+
+    it.each([['700', 'unknown'], ['800', 'empty']])('checks NSsid %s when stat is denied', (sid, result) => {
+        const { scope } = mockScan();
+        vi.spyOn(fs, 'readdirSync').mockReturnValue(['900'] as never);
+        vi.spyOn(fs, 'readFileSync').mockImplementation(path => {
+            if (String(path).endsWith('/status')) return `NSsid:\t${sid}\t1\n`;
+            throw Object.assign(new Error(), { code: 'EACCES' });
+        });
+        expect(refreshDetachedScope(scope)).toBe(result);
     });
 
     it('does not discard a retained member whose stat is denied even after UID changes', () => {
@@ -165,7 +175,9 @@ describe.skipIf(process.platform !== 'linux')('runner detached session scope', (
         const exited = once(child, 'exit');
         child.stdin!.end('exit');
         await exited;
-        await expect(stopDetachedScope(scope)).resolves.toBe(true);
+        const incomplete = { ...scope, members: {} };
+        expect(refreshDetachedScope(incomplete)).toBe('owned');
+        await expect(stopDetachedScope(incomplete)).resolves.toBe(true);
         expect(refreshDetachedScope(scope)).toBe('empty');
     });
 

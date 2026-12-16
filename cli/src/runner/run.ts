@@ -350,22 +350,45 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         return new Map<number, z.infer<typeof scopeRecordSchema>>();
       }
     })();
+    let scopeWritePending = false;
     const persistDetachedScopes = () => {
-      if (!scopeRecordsReadable) return;
+      if (!scopeRecordsReadable) return false;
       const temporary = `${scopeFile}.${process.pid}.tmp`;
       try {
         writeFileSync(temporary, JSON.stringify([...detachedScopes.values()]));
         renameSync(temporary, scopeFile);
-      } catch (error) { logger.debug('[RUNNER RUN] Failed to persist detached scopes', error); }
+        scopeWritePending = false;
+        return true;
+      } catch (error) {
+        scopeWritePending = true;
+        logger.debug('[RUNNER RUN] Failed to persist detached scopes', error);
+        return false;
+      }
     };
     const refreshScopeEntry = (entry: z.infer<typeof scopeRecordSchema>) => {
-      if (!entry.scope && entry.scopeId && entry.wrapperStartMarker
-          && (!entry.bootId || entry.bootId === getSystemBootId())
-          && isProcessAlive(entry.pid) && getProcessStartMarker(entry.pid) === entry.wrapperStartMarker) {
+      if (entry.scope) return refreshDetachedScope(entry.scope);
+      const bootId = getSystemBootId();
+      const launchBoot = normalizeBootId(entry.bootId);
+      if (bootId && launchBoot && bootId !== launchBoot) return 'empty';
+      if (!entry.scopeId || !bootId) return 'unknown';
+      if (entry.wrapperStartMarker && isProcessAlive(entry.pid)
+          && getProcessStartMarker(entry.pid) === entry.wrapperStartMarker) {
         const captured = captureDetachedScope(entry.pid, entry.scopeId);
-        if (getProcessStartMarker(entry.pid) === entry.wrapperStartMarker) entry.scope = captured;
+        if (captured && getProcessStartMarker(entry.pid) === entry.wrapperStartMarker) {
+          entry.scope = captured;
+          return refreshDetachedScope(captured);
+        }
       }
-      return entry.scope ? refreshDetachedScope(entry.scope) : 'unknown';
+      // Without a leader sample, require a surviving inherited identity.
+      // An empty scan alone cannot establish the original session.
+      if (launchBoot === bootId) {
+        const candidate = { pid: entry.pid, scopeId: entry.scopeId, bootId, members: {} };
+        if (refreshDetachedScope(candidate) === 'owned') {
+          entry.scope = candidate;
+          return 'owned';
+        }
+      }
+      return 'unknown';
     };
     const refreshDetachedScopes = () => {
       const before = JSON.stringify([...detachedScopes.values()]);
@@ -377,7 +400,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           detachedScopes.delete(entry.pid);
         }
       }
-      if (before !== JSON.stringify([...detachedScopes.values()])) persistDetachedScopes();
+      if (scopeWritePending || before !== JSON.stringify([...detachedScopes.values()])) persistDetachedScopes();
     };
     // Generation-local: PIDs whose TrackedSession was dropped by webhook timeout.
     // Late runner webhooks may kill only these — never recovered shared roots
@@ -946,6 +969,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         };
 
         const detachedScopeId = process.platform === 'linux' && agent === 'dsh' ? randomUUID() : undefined;
+        if (detachedScopeId && !scopeRecordsReadable) throw new Error('Cannot read detached session registry');
         happyProcess = spawnHappyCLI(args, {
           cwd: spawnDirectory,
           detached: true,  // Sessions stay alive when runner stops
@@ -1072,6 +1096,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         };
 
         pidToTrackedSession.set(pid, trackedSession);
+        let scopeRecorded = true;
         // Track only runner-spawned DSH children and their native session.
         if (process.platform === 'linux' && agent === 'dsh') {
           detachedScopes.set(pid, {
@@ -1081,7 +1106,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             scopeId: detachedScopeId,
             bootId: getSystemBootId() ?? undefined,
           });
-          persistDetachedScopes();
+          scopeRecorded = persistDetachedScopes();
         }
         if (trackedSession.requestedHappySessionId) {
           pidToRequestedSessionId.set(pid, trackedSession.requestedHappySessionId);
@@ -1126,6 +1151,11 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           // Keep tracking a live PID so machine StopSession can still terminate it.
           if (!isProcessAlive(pid)) onChildExited(pid);
         });
+
+        if (!scopeRecorded) {
+          await killProcessByChildProcess(happyProcess);
+          throw new Error('Cannot persist detached session registry');
+        }
 
         // Wait for webhook to populate session with happySessionId
         logger.debug(`[RUNNER RUN] Waiting for session webhook for PID ${pid}`);
@@ -1938,7 +1968,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         if (confirmedSessionId) nonDshExitSessions.set(confirmedSessionId, exitFlavor);
       }
       const scopeEntry = detachedScopes.get(pid);
-      const scopeEmpty = !scopeEntry || Boolean(scopeEntry.scope && refreshDetachedScope(scopeEntry.scope) === 'empty');
+      const scopeEmpty = !scopeEntry || refreshScopeEntry(scopeEntry) === 'empty';
       if (scopeEmpty) {
         for (const id of Object.keys(session?.sharedSessions ?? {})) rememberVerifiedExit(id);
         if (requestedSessionId) rememberVerifiedExit(requestedSessionId);

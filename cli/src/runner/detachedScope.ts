@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { z } from 'zod';
 import { getSystemBootId } from '@/utils/process';
 
@@ -60,11 +60,13 @@ function membersOf(scope: DetachedScope): Member[] | null {
                 let member: Member | null;
                 try { member = readMember(Number(name)); }
                 catch (error) {
-                    // hidepid exposes other users' PID directories but denies stat.
-                    // Only discard a denial when directory ownership proves it unrelated.
-                    if (['EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')
-                        && !Object.hasOwn(scope.members, name)
-                        && process.getuid && statSync(`/proc/${name}`).uid !== process.getuid()) continue;
+                    // Directory ownership can change without leaving the session.
+                    // NSsid's first value is relative to this procfs mount.
+                    if (['EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+                        const status = readFileSync(`/proc/${name}/status`, 'utf8');
+                        const sid = /^NSsid:[ \t]+(\d+)\b/m.exec(status)?.[1];
+                        if (sid && Number(sid) !== scope.pid) continue;
+                    }
                     throw error;
                 }
                 if (!member) vanished = true;
