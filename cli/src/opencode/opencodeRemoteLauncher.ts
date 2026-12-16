@@ -1988,6 +1988,15 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                                 session.client.emitSteerIndeterminate([localId]);
                                 return 'indeterminate';
                             }
+                            if (this.childExited && this.exitReason === null
+                                && !session.queue.isClosed()
+                                && session.queue.restoreReservation(taken)) {
+                                // A replacement (not a terminal exit) is taking
+                                // over and this row was never sent: back into
+                                // its original FIFO position so the successor
+                                // delivers it.
+                                return 'restored';
+                            }
                             session.queue.markReservationIndeterminate(taken);
                             session.queue.cancelByLocalId(localId);
                             return 'dropped';
