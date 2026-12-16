@@ -1717,6 +1717,39 @@ describe('SessionList collapse behavior', () => {
         expect(panel?.getAttribute('data-open')).toBe('true')
     })
 
+    it('keeps Pinned folded when jumping to a matching unpinned blocker', () => {
+        const sessions = [
+            makeSession({
+                id: 'matching-pin', globalPinned: true, updatedAt: 100,
+                metadata: { path: '/work/project', name: 'Matching pinned task', flavor: 'unknown' },
+            }),
+            makeSession({
+                id: 'matching-blocker', updatedAt: 100,
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+                metadata: { path: '/work/project', name: 'Matching blocker', flavor: 'unknown' },
+            }),
+        ]
+        renderWithProviders(<SessionList sessions={sessions} selectedSessionId={null}
+            onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null} />)
+        fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+        fireEvent.change(screen.getByPlaceholderText(SEARCH_PLACEHOLDER), { target: { value: 'Matching' } })
+        const header = screen.getByTitle('Pinned sessions')
+        const panel = header.nextElementSibling!
+        fireEvent.click(header)
+        fireEvent.transitionEnd(panel)
+        expect(header).toHaveAttribute('aria-expanded', 'false')
+        const scroll = vi.fn()
+        Element.prototype.scrollIntoView = scroll
+        fireEvent.click(screen.getByTestId('blocked-jump-pill'), { detail: 0 })
+        expect(header).toHaveAttribute('aria-expanded', 'false')
+        expect(screen.queryByRole('button', { name: /Matching pinned task/ })).toBeNull()
+        expect(scroll).toHaveBeenCalled()
+        expect(document.activeElement).toBe(document.querySelector('[data-session-id="matching-blocker"]'))
+        fireEvent.click(screen.getByRole('button', { name: `${SEARCH_LABEL}: Matching` }))
+        expect(screen.getByPlaceholderText(SEARCH_PLACEHOLDER)).toHaveValue('Matching')
+        delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
+    })
+
     it.each([false, true])('reveals a read pinned blocker under Unread only and preserves saved fold=%s', (collapsed) => {
         const sessions = [
             makeSession({
