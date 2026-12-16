@@ -7,7 +7,7 @@ import { logger } from '@/ui/logger';
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge';
 import type { AcpSdkBackend } from '@/agent/backends/acp';
 import type { AcpStderrError } from '@/agent/backends/acp/AcpStdioTransport';
-import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport';
+import { isAcpIndeterminateError, isAcpRequestNotSentError } from '@/agent/backends/acp/AcpStdioTransport';
 import { isAcpStallStderrError } from '@/agent/backends/acp/acpStderrErrors';
 import { toAcpMcpServers } from '@/agent/backends/acp/toAcpMcpServers';
 import { convertAgentMessage } from '@/agent/messageConverter';
@@ -1688,10 +1688,11 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         }
                         continue;
                     }
-                    // Dispatch commit point: every pre-dispatch bail-out above
-                    // requeued or released the never-ACKed batch, so the hub
-                    // ACK and user echo only fire once the turn is really going out.
-                    messageBuffer.addMessage(batch.message, 'user');
+                    // Every pre-dispatch bail-out above requeued or released the
+                    // never-ACKed batch. The hub ACK, user echo and instruction
+                    // flag move into the stdin-accepted callback below, so a
+                    // child exit during the pre-prompt drain — which rejects
+                    // before any bytes are written — leaves the batch pending.
                     if (nativeUserCount === null) {
                         logger.warn('[opencode-remote] Native history unavailable; skipping fork point');
                     }
@@ -1701,16 +1702,39 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     this.nativeHistoryUnverified = true;
                     this.nativeInputWriters.add(nativeInput);
                     promptDispatched = true;
-                    if (attachInstructions) this.instructionsSent = true;
-                    batchSettled = true;
-                    session.queue.commitBatch(batch);
                     try {
                         await backend.prompt(acpSessionId, promptContent, (message: AgentMessage) => {
                             this.handleAgentMessage(message);
+                        }, {
+                            timing: {
+                                onSent: () => {
+                                    // The write was accepted: the turn is really
+                                    // going out, so the batch settles here.
+                                    if (attachInstructions) this.instructionsSent = true;
+                                    batchSettled = true;
+                                    messageBuffer.addMessage(batch.message, 'user');
+                                    session.queue.commitBatch(batch);
+                                }
+                            }
                         });
                     } catch (error) {
                         if (isDefiniteAcpError(error)) {
                             this.completeNativeInput(nativeInput);
+                        }
+                        if (!batchSettled) {
+                            if (this.childExited && isAcpRequestNotSentError(error) && this.requeueUndeliveredBatch(session, batch)) {
+                                // The child exited before the request was
+                                // written: the batch stays deliverable to the
+                                // replacement, and this native input is
+                                // definitively unset.
+                                batchSettled = true;
+                                this.completeNativeInput(nativeInput);
+                            } else {
+                                // The write may or may not have happened; keep
+                                // the existing unknown-outcome settlement.
+                                batchSettled = true;
+                                session.queue.commitBatch(batch);
+                            }
                         }
                         throw error;
                     } finally {
@@ -1763,7 +1787,12 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         message: truncateOpencodeProviderText(error instanceof Error ? error.message : String(error)),
                         code: details?.code
                     });
-                    this.reportPromptFailure(error);
+                    // An interrupted turn already showed the stopped notice when
+                    // the child exited; a provider rejection the child answered
+                    // itself still reports its own text.
+                    if (!this.childExited || isDefiniteAcpError(error)) {
+                        this.reportPromptFailure(error);
+                    }
                 } finally {
                     if (promptDispatched && this.childExited) this.reportStopped();
                     this.promptInFlight = false;

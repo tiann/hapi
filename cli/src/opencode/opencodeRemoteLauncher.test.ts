@@ -16,7 +16,7 @@ import { AcpSdkBackend } from '@/agent/backends/acp/AcpSdkBackend';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { getOpencodeNativeToolInstruction } from './utils/systemPrompt';
 import type { PromptContent } from '@/agent/types';
-import { ACP_INDETERMINATE_SYMBOL } from '@/agent/backends/acp/AcpStdioTransport';
+import { ACP_INDETERMINATE_SYMBOL, ACP_REQUEST_NOT_SENT_SYMBOL } from '@/agent/backends/acp/AcpStdioTransport';
 import { OPENCODE_PROVIDER_TEXT_MAX_LENGTH } from './utils/opencodeErrorText';
 import { hashObject } from '@/utils/deterministicJson';
 
@@ -54,6 +54,9 @@ const harness = vi.hoisted(() => ({
     // needed to deterministically test ordering against /compact without
     // guessing tick counts.
     promptImpl: null as null | (() => Promise<void>),
+    // When set, the stub prompt rejects without calling the onSent commit
+    // callback — the transport-lost-before-write shape (dispatched rejects).
+    promptNotSentError: null as unknown,
     sessionModelsMetadata: undefined as undefined | { currentModelId: string; availableModels: unknown[] },
     // Lets a test hold handleAbort()'s cancelPrompt() call pending, so it
     // can assert something happened *before* handleAbort()'s async teardown
@@ -177,12 +180,19 @@ vi.mock('./utils/opencodeBackend', () => ({
             }
         }),
         prompt: vi.fn(async (_sessionId: string, content: PromptContent[], onMessage?: (message: unknown) => void,
-            options?: { shouldSend?: () => boolean }) => {
+            options?: { shouldSend?: () => boolean; timing?: { onSent?: () => void; onAnswered?: () => void } }) => {
             if (options?.shouldSend?.() === false) return false;
             harness.promptOnMessage = onMessage ?? null;
             harness.promptContents.push(content);
             harness.events.push('prompt:start');
             harness.promptCount++;
+            // A transport lost before the request was written rejects without
+            // ever calling the onSent commit callback.
+            if (harness.promptNotSentError) {
+                if (harness.promptImpl) await harness.promptImpl();
+                throw harness.promptNotSentError;
+            }
+            options?.timing?.onSent?.();
             if (harness.hangPrompt) {
                 await new Promise<void>((resolve) => {
                     harness.resolvePrompt = resolve;
@@ -776,6 +786,7 @@ afterEach(async () => {
     compactHarness.triggerImpl = null;
     compactHarness.resultImpl = null;
     harness.promptImpl = null;
+    harness.promptNotSentError = null;
     harness.promptOnMessage = null;
     harness.sessionModelsMetadata = undefined;
     harness.cancelPromptImpl = null;
@@ -9416,6 +9427,51 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
         }
     });
 
+    it('keeps the interrupted batch pending for the successor when the child exits before the prompt was written', async () => {
+        const queue = makeQueue();
+        const first = launchWithQueue(queue, { message: 'one', mode: createMode(), localId: 'one-local' });
+        let releaseNotSent!: () => void;
+        harness.promptImpl = () => new Promise<void>(resolve => { releaseNotSent = resolve; });
+        harness.promptNotSentError = Object.assign(
+            new Error('ACP transport is closed'),
+            { [ACP_REQUEST_NOT_SENT_SYMBOL]: true }
+        );
+        const firstRun = first.start();
+        let secondRun: Promise<'switch' | 'exit' | 'replace'> | null = null;
+        try {
+            await vi.waitFor(() => expect(harness.promptCount).toBe(1));
+
+            // The child exits while the request is still unwritten; the
+            // transport then rejects the write it never made.
+            harness.exitHandler!();
+            await new Promise<void>(resolve => setImmediate(resolve));
+            releaseNotSent();
+            await expect(firstRun).resolves.toBe('replace');
+
+            // The batch was never ACKed, so the hub row is still pending.
+            expect(first.acknowledged).toEqual([]);
+            expect(queue.pendingLocalIds()).toEqual(['one-local']);
+
+            // The successor loads the same native session and delivers it.
+            queue.reopen();
+            harness.promptImpl = null;
+            harness.promptNotSentError = null;
+            secondRun = first.start();
+            await vi.waitFor(() => expect(harness.promptCount).toBe(2));
+            expect(harness.promptContents[1]).toEqual([expect.objectContaining({ text: expect.stringContaining('one') })]);
+            expect(first.acknowledged).toEqual([{ localIds: ['one-local'], options: undefined }]);
+            // The user saw one stopped notice and no generic prompt failure.
+            expect(first.sessionEvents.filter(event => event.type === 'message' && event.message === stoppedMessage)).toHaveLength(1);
+            expect(first.sentAgentMessages.filter(message => (message as { type?: string }).type === 'error')).toEqual([]);
+        } finally {
+            harness.promptImpl = null;
+            harness.promptNotSentError = null;
+            queue.close();
+            await firstRun;
+            if (secondRun) await secondRun;
+        }
+    });
+
     it('leaves the prompt queued when the replacement cannot load the same native session', async () => {
         const queue = makeQueue();
         const first = launchWithQueue(queue);
@@ -9486,6 +9542,39 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
             expect(first.session.thinking).toBe(false);
             expect(first.acknowledged).toEqual([{ localIds: ['one-local'], options: undefined }]);
             expect(queue.pendingLocalIds()).toEqual(['two-local']);
+        } finally {
+            harness.promptImpl = null;
+            queue.close();
+            await firstRun;
+        }
+    });
+
+    it('does not add a generic prompt failure notice to the stopped notice when the child exits mid-turn', async () => {
+        const queue = makeQueue();
+        const first = launchWithQueue(queue, { message: 'one', mode: createMode(), localId: 'one-local' });
+        let rejectPrompt: ((error: Error) => void) | null = null;
+        harness.promptImpl = async () => {
+            if (harness.promptCount === 1) {
+                await new Promise<void>((_resolve, reject) => { rejectPrompt = reject; });
+            }
+        };
+        const firstRun = first.start();
+        try {
+            await vi.waitFor(() => expect(harness.promptCount).toBe(1));
+
+            harness.exitHandler!();
+            await new Promise<void>(resolve => setImmediate(resolve));
+            rejectPrompt!(new Error('ACP child exited'));
+            await expect(firstRun).resolves.toBe('replace');
+
+            // The interrupted turn produced exactly one chat notice — the
+            // stopped notice — while the diagnostic log kept the failure.
+            expect(first.sessionEvents.filter(event => event.type === 'message' && event.message === stoppedMessage)).toHaveLength(1);
+            expect(first.sentAgentMessages.filter(message => (message as { type?: string }).type === 'error')).toEqual([]);
+            const { logger } = await import('@/ui/logger');
+            expect(logger.warn).toHaveBeenCalledWith('[opencode-remote] prompt failed', expect.objectContaining({
+                message: 'ACP child exited'
+            }));
         } finally {
             harness.promptImpl = null;
             queue.close();
