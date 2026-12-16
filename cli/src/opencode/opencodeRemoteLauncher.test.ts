@@ -9418,7 +9418,7 @@ describe('OpenCode v2 ACP on Windows', () => {
 describe('opencodeRemoteLauncher after the ACP child exits', () => {
     const stoppedMessage = 'OpenCode stopped. Send a message to resume this conversation.';
 
-    function launchWithQueue(queue: MessageQueue2<OpencodeMode>, seed?: { message: string; mode: OpencodeMode; localId?: string }) {
+    function launchWithQueue(queue: MessageQueue2<OpencodeMode>, seed?: { message: string; mode: OpencodeMode; localId?: string }, launcherOptions?: { getPreparingLocalIds?: () => string[] }) {
         const stub = seed ? createSessionStub([seed], { keepOpen: true, queue }) : createSessionStub([], { keepOpen: true, queue });
         const acknowledged: Array<{ localIds: string[]; options?: { maintenance?: boolean; clearQueuedThinkingGrace?: boolean } }> = [];
         queue.onBatchConsumed = (localIds, options) => { acknowledged.push({ localIds, options }); };
@@ -9426,7 +9426,7 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
         const start = () => {
             // The replacement path always names the native session it must load.
             resumeSessionId ??= stub.session.sessionId ?? 'acp-session-1';
-            const run = opencodeRemoteLauncher(stub.session as never, { resumeNativeSessionId: resumeSessionId });
+            const run = opencodeRemoteLauncher(stub.session as never, { resumeNativeSessionId: resumeSessionId, ...launcherOptions });
             // The stub backend answers session/load asynchronously, after a
             // failed resume would have cleared the session id.
             stub.session.sessionId = resumeSessionId;
@@ -9662,6 +9662,29 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
             harness.promptImpl = null;
             queue.close();
             await firstRun;
+        }
+    });
+
+    it('holds a prompt still preparing when the replacement cannot load the native session', async () => {
+        const queue = makeQueue();
+        const first = launchWithQueue(queue, undefined, { getPreparingLocalIds: () => ['scan-local'] });
+        harness.loadSessionImpl = async () => { throw new Error('load failed'); };
+
+        // The row exists on the hub but has no queue entry yet: the user's
+        // message is still waiting on the slash-command scan when the
+        // replacement fails.
+        const run = first.start();
+        try {
+            await expect(run).rejects.toThrow('load failed');
+
+            // Every row still pending ends as delivery unknown — including the
+            // preparing one — so the sweep cannot consume it without delivery.
+            expect(first.steerIndeterminateCalls).toEqual([['scan-local']]);
+            expect(first.acknowledged).toEqual([]);
+            expect(queue.pendingLocalIds()).toEqual([]);
+        } finally {
+            queue.close();
+            await run.catch(() => {});
         }
     });
 

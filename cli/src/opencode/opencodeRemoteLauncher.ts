@@ -90,6 +90,9 @@ type OpencodeRemoteLauncherOptions = {
     // Native session id the ACP child must load again instead of creating a
     // new one. Set when a fresh child replaces one that exited on its own.
     resumeNativeSessionId?: string;
+    // LocalIds of hub rows accepted but not yet enqueued (the slash-command
+    // scan window); a failed replacement holds them for Retry like queued rows.
+    getPreparingLocalIds?: () => string[];
 };
 
 // Shown when the ACP child exits on its own. The HAPI session and queue stay
@@ -382,7 +385,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
      *  (which consumes only rows still marked 'queued') keeps them pending
      *  with their retry affordance for a later resume or attach. */
     private holdPendingRowsForRecoveryFailure(): void {
-        const pending = this.session.queue.pendingLocalIds();
+        const pending = [...this.session.queue.pendingLocalIds(), ...(this.options.getPreparingLocalIds?.() ?? [])];
         if (pending.length > 0) {
             this.session.client.emitSteerIndeterminate(pending);
         }
