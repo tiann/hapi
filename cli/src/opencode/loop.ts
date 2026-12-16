@@ -101,7 +101,10 @@ export async function opencodeLoop(opts: OpencodeLoopOptions): Promise<void> {
                 // The exited launcher settled and its row settlement has not
                 // been overturned by a Stop or teardown reset since.
                 if (!instance.sessionId || !instance.queue.isClosed()) return 'exit';
-                instance.queue.reset({ preserveDispatchingReservations: true });
+                // Reopen rather than reset: rows queued behind the interrupted
+                // turn — including an isolated /clear — must reach the
+                // successor's dequeue loop in their original order.
+                instance.queue.reopen();
                 reason = await opencodeRemoteLauncher(instance, {
                     ...remoteOptions,
                     resumeNativeSessionId: instance.sessionId

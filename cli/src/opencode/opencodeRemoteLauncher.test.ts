@@ -9355,9 +9355,9 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
         harness.exitHandler!();
         await expect(firstRun).resolves.toBe('replace');
         expect(queue.isClosed()).toBe(true);
-        // The successor's own queue handoff: no queued rows are dropped and the
-        // queue is open again before the new child starts.
-        queue.reset({ preserveDispatchingReservations: true });
+        // The successor's own queue handoff reopens the queue before the new
+        // child starts; nothing is pending at that point in this test.
+        queue.reopen();
         expect(queue.pendingLocalIds()).toEqual([]);
         const secondRun = first.start();
         queue.push('two', createMode());

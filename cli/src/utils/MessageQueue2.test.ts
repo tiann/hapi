@@ -357,6 +357,20 @@ describe('MessageQueue2', () => {
         expect(() => queue.push('message', 'local')).toThrow('Cannot push to closed queue');
     });
 
+    it('reopens a closed queue without discarding its pending rows', async () => {
+        const queue = new MessageQueue2<string>(mode => mode);
+        queue.push('kept', 'local', 'kept-local');
+        queue.close();
+
+        queue.reopen();
+
+        expect(queue.isClosed()).toBe(false);
+        expect(queue.pendingLocalIds()).toEqual(['kept-local']);
+        queue.push('later', 'local', 'later-local');
+        const batch = await queue.waitForDeferredBatch();
+        expect(batch?.items.map(item => item.localId)).toEqual(['kept-local', 'later-local']);
+    });
+
     it('should handle multiple waiting and pushing cycles', async () => {
         const queue = new MessageQueue2<string>(mode => mode);
         

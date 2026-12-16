@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MessageQueue2, type CollectedQueueBatch } from '@/utils/MessageQueue2';
+import { opencodeRemoteLauncher } from './opencodeRemoteLauncher';
+import type { OpencodeMode } from './types';
 
 const harness = vi.hoisted(() => ({
     runLocalRemoteArgs: [] as Array<Record<string, unknown>>,
@@ -117,13 +120,13 @@ describe('opencodeLoop compact availability wiring', () => {
 
 describe('opencodeLoop remote replacement', () => {
     function replacementInstance() {
-        const reset = vi.fn();
+        const reopen = vi.fn();
         const instance = {
             sessionId: 'acp-session-1' as string | null,
-            queue: { isClosed: () => true, reset, push: vi.fn() }
+            queue: { isClosed: () => true, reopen, push: vi.fn() }
         };
         const opts = harness.runLocalRemoteArgs.at(-1) as { runRemote: (session: unknown) => Promise<unknown> };
-        return { instance, reset, runRemote: opts.runRemote };
+        return { instance, reopen, runRemote: opts.runRemote };
     }
 
     it('starts a fresh remote launcher for the same native session when the child exits', async () => {
@@ -134,7 +137,7 @@ describe('opencodeLoop remote replacement', () => {
 
         await expect(remote.runRemote(remote.instance)).resolves.toBe('exit');
 
-        expect(remote.reset).toHaveBeenCalledExactlyOnceWith({ preserveDispatchingReservations: true });
+        expect(remote.reopen).toHaveBeenCalledTimes(1);
         expect(harness.remoteCalls).toHaveLength(2);
         expect(harness.remoteCalls[0].opts).not.toHaveProperty('resumeNativeSessionId');
         expect(harness.remoteCalls[1].opts).toMatchObject({ resumeNativeSessionId: 'acp-session-1' });
@@ -150,7 +153,7 @@ describe('opencodeLoop remote replacement', () => {
         await expect(remote.runRemote(remote.instance)).resolves.toBe('exit');
 
         expect(harness.remoteCalls).toHaveLength(1);
-        expect(remote.reset).not.toHaveBeenCalled();
+        expect(remote.reopen).not.toHaveBeenCalled();
     });
 
     it('ends the session instead of replacing when a Stop or teardown reset already emptied the queue', async () => {
@@ -163,11 +166,90 @@ describe('opencodeLoop remote replacement', () => {
         await expect(remote.runRemote(remote.instance)).resolves.toBe('exit');
 
         expect(harness.remoteCalls).toHaveLength(1);
-        expect(remote.reset).not.toHaveBeenCalled();
+        expect(remote.reopen).not.toHaveBeenCalled();
     });
 
     afterEach(() => {
         harness.remoteCalls.length = 0;
         harness.remoteReasons.length = 0;
+    });
+});
+
+describe('opencodeLoop replacement queue handoff', () => {
+    const plainMode: OpencodeMode = { permissionMode: 'default' };
+    const clearMode: OpencodeMode = { permissionMode: 'default', operation: 'clear' };
+
+    type SuccessorObservation = {
+        resumeNativeSessionId?: string;
+        prompts: Array<CollectedQueueBatch<OpencodeMode>>;
+    };
+
+    /**
+     * Drives one replacement through opencodeLoop: the first launcher is the
+     * one whose child exited (it closes the shared queue during teardown and
+     * answers 'replace'), the second is the successor, which dequeues whatever
+     * the handoff left for its first prompt.
+     */
+    async function runReplacement(
+        instance: { sessionId: string | null; queue: MessageQueue2<OpencodeMode> },
+        expectedPendingLocalIds: string[]
+    ): Promise<SuccessorObservation> {
+        const queue = instance.queue;
+        const launcher = vi.mocked(opencodeRemoteLauncher);
+        const originalImplementation = launcher.getMockImplementation()!;
+        const observed: SuccessorObservation = { prompts: [] };
+        let calls = 0;
+        launcher.mockImplementation(async (_session, options) => {
+            calls += 1;
+            if (calls === 1) {
+                queue.close();
+                return 'replace';
+            }
+            expect(queue.isClosed()).toBe(false);
+            // The handoff must leave the successor the rows it was handed.
+            expect(queue.pendingLocalIds()).toEqual(expectedPendingLocalIds);
+            observed.resumeNativeSessionId = options?.resumeNativeSessionId;
+            while (queue.size() > 0) {
+                const batch = await queue.waitForDeferredBatch();
+                if (!batch) break;
+                observed.prompts.push(batch);
+            }
+            return 'exit';
+        });
+        try {
+            await opencodeLoop(baseOpts({ startingMode: 'remote' }) as Parameters<typeof opencodeLoop>[0]);
+            const opts = harness.runLocalRemoteArgs.at(-1) as { runRemote: (session: unknown) => Promise<unknown> };
+            await expect(opts.runRemote(instance)).resolves.toBe('exit');
+        } finally {
+            launcher.mockImplementation(originalImplementation);
+        }
+        return observed;
+    }
+
+    it('delivers a prompt queued behind the interrupted turn to the successor', async () => {
+        const queue = new MessageQueue2<OpencodeMode>(mode => JSON.stringify(mode));
+        queue.push('two', plainMode, 'two-local');
+        const instance = { sessionId: 'acp-session-1' as string | null, queue };
+
+        const observed = await runReplacement(instance, ['two-local']);
+
+        expect(observed.resumeNativeSessionId).toBe('acp-session-1');
+        expect(observed.prompts).toHaveLength(1);
+        expect(observed.prompts[0].message).toBe('two');
+        expect(observed.prompts[0].items.map(item => item.localId)).toEqual(['two-local']);
+    });
+
+    it('hands the successor a queued /clear in FIFO order so the clear still runs', async () => {
+        const queue = new MessageQueue2<OpencodeMode>(mode => JSON.stringify(mode));
+        queue.push('one', plainMode, 'one-local');
+        queue.pushIsolated('', clearMode, 'clear-local');
+        const instance = { sessionId: 'acp-session-1' as string | null, queue };
+
+        const observed = await runReplacement(instance, ['one-local', 'clear-local']);
+
+        expect(observed.prompts).toHaveLength(2);
+        expect(observed.prompts[0].message).toBe('one');
+        expect(observed.prompts[1].items.map(item => item.localId)).toEqual(['clear-local']);
+        expect(observed.prompts[1].mode.operation).toBe('clear');
     });
 });

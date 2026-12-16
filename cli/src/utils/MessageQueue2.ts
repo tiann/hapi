@@ -692,6 +692,17 @@ export class MessageQueue2<T> {
     }
 
     /**
+     * Reopen a closed queue without discarding what it still holds. Unlike
+     * {@link reset}, this leaves pending rows, in-flight marks and
+     * reservations untouched, so a queue handed over after close() reaches
+     * its next consumer with the same rows in the same order.
+     */
+    reopen(): void {
+        logger.debug(`[MessageQueue2] reopen() called`);
+        this.closed = false;
+    }
+
+    /**
      * Check if the queue is closed
      */
     isClosed(): boolean {
