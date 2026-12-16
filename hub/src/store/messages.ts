@@ -333,6 +333,7 @@ type SessionLiveTail = {
 }
 
 const liveTailByDb = new WeakMap<Database, Map<string, SessionLiveTail>>()
+const claudeToolUseScansByDb = new WeakMap<Database, Map<string, { seq: number; notFound: Set<string> }>>()
 
 function getCurrentTailHead(db: Database, sessionId: string): { id: string | null; seq: number } {
     const row = prepareCached(db,
@@ -343,6 +344,10 @@ function getCurrentTailHead(db: Database, sessionId: string): { id: string | nul
 
 function invalidateLiveTail(db: Database, sessionId: string): void {
     liveTailByDb.get(db)?.delete(sessionId)
+}
+
+export function invalidateClaudeToolUseScans(db: Database, sessionId: string): void {
+    claudeToolUseScansByDb.get(db)?.delete(sessionId)
 }
 
 function classifyTailRow(id: string, seq: number, decoded: unknown): TailRowMeta {
@@ -576,13 +581,18 @@ export function findStoredClaudeToolUseIds(
 ): Set<string> {
     const found = new Set<string>()
     if (toolCallIds.size === 0) return found
+    const sessions = claudeToolUseScansByDb.get(db) ?? new Map<string, { seq: number; notFound: Set<string> }>()
+    claudeToolUseScansByDb.set(db, sessions)
+    const previous = sessions.get(sessionId)
+    let maxScanned = previous && [...toolCallIds].every((id) => previous.notFound.has(id)) ? previous.seq : 0
     const statement = db.prepare(`
-        SELECT content FROM messages
-        WHERE session_id = ?
+        SELECT seq, content FROM messages
+        WHERE session_id = ? AND seq > ?
         ORDER BY seq DESC
     `)
     try {
-        for (const row of statement.iterate(sessionId) as Iterable<{ content: string | Uint8Array }>) {
+        for (const row of statement.iterate(sessionId, maxScanned) as Iterable<{ seq: number; content: string | Uint8Array }>) {
+            if (row.seq > maxScanned) maxScanned = row.seq
             const data = claudeOutputData(decodeMessageContent(row.content))
             if (data?.type !== 'assistant') continue
             for (const block of claudeMessageBlocks(data) ?? []) {
@@ -594,6 +604,9 @@ export function findStoredClaudeToolUseIds(
     } finally {
         statement.finalize()
     }
+    const notFound = new Set(toolCallIds)
+    for (const id of found) notFound.delete(id)
+    sessions.set(sessionId, { seq: maxScanned, notFound })
     return found
 }
 
@@ -1100,6 +1113,7 @@ export function deleteLiveReasoningSnapshots(
                 && getLiveReasoningStreamId(decodeMessageContent(row.content)) === streamId)
             .map((row) => row.id)
         if (staleIds.length === 0) return 0
+        invalidateClaudeToolUseScans(db, sessionId)
 
         const placeholders = staleIds.map(() => '?').join(', ')
         const result = prepareCached(db,
@@ -1114,6 +1128,7 @@ export function deleteLiveReasoningSnapshots(
 
     const staleIds = Array.from(streamIds).filter((id) => id !== keepMessageId)
     if (staleIds.length === 0) return 0
+    invalidateClaudeToolUseScans(db, sessionId)
 
     const placeholders = staleIds.map(() => '?').join(', ')
     const result = prepareCached(db,
@@ -1182,6 +1197,7 @@ export function deleteLiveTextSnapshots(
             && getTextLiveStreamId(decodeMessageContent(row.content)) === streamId)
         .map((row) => row.id)
     if (staleIds.length === 0) return 0
+    invalidateClaudeToolUseScans(db, sessionId)
 
     const placeholders = staleIds.map(() => '?').join(', ')
     const result = prepareCached(db,
@@ -1319,6 +1335,7 @@ export function getMessageEpoch(db: Database, sessionId: string): number {
 
 export function bumpMessageEpoch(db: Database, sessionId: string): number {
     invalidateLiveTail(db, sessionId)
+    invalidateClaudeToolUseScans(db, sessionId)
     prepareCached(db, `
         INSERT INTO message_epochs (session_id, epoch)
         VALUES (?, 1)

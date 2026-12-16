@@ -2244,6 +2244,65 @@ describe('answered request input compaction', () => {
         store.close()
     })
 
+    it('scans only messages newer than the session mark and finds a late tool call on the next write', () => {
+        const store = makeStore()
+        const db = (store as unknown as { db: Database }).db
+        const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
+        const initial = {
+            completedRequests: {
+                pending: { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true, status: 'approved' }
+            }
+        }
+        const expected = {
+            completedRequests: {
+                pending: { tool: 'AskUserQuestion', arguments: null, inputInTranscript: true, status: 'approved' }
+            }
+        }
+        const created = store.sessions.getOrCreateSession('bounded-scan', { path: '/tmp/p', host: 'h', flavor: 'claude' }, initial, 'default')
+        const unrelated = (n: number) => ({ role: 'user', content: { type: 'text', text: `unrelated ${n}` } })
+        for (let i = 0; i < 4; i++) store.messages.addMessage(created.id, unrelated(i))
+
+        const originalPrepare = db.prepare.bind(db)
+        const scannedRows: number[] = []
+        db.prepare = ((sql: string) => {
+            const statement = originalPrepare(sql)
+            if (!sql.includes('FROM messages') || !sql.includes('seq > ?')) return statement
+            const iterate = statement.iterate.bind(statement) as (...args: unknown[]) => Iterable<unknown>
+            statement.iterate = ((...args: unknown[]) => {
+                const rows = iterate(...args)
+                const index = scannedRows.push(0) - 1
+                return (function* () {
+                    for (const row of rows) {
+                        scannedRows[index] = (scannedRows[index] ?? 0) + 1
+                        yield row
+                    }
+                })()
+            }) as unknown as typeof statement.iterate
+            return statement
+        }) as Database['prepare']
+
+        let version = created.agentStateVersion
+        const update = (state: unknown) => {
+            const result = store.sessions.updateSessionAgentState(created.id, state, version, 'default')
+            expect(result.result).toBe('success')
+            if (result.result === 'success') version = result.version
+            return result
+        }
+
+        expect(update(initial)).toEqual({ result: 'success', version, value: initial })
+        expect(scannedRows).toEqual([4])
+        for (let i = 4; i < 6; i++) store.messages.addMessage(created.id, unrelated(i))
+        expect(update(initial)).toEqual({ result: 'success', version, value: initial })
+        expect(scannedRows).toEqual([4, 2])
+        expect(update(initial)).toEqual({ result: 'success', version, value: initial })
+        expect(scannedRows).toEqual([4, 2, 0])
+
+        store.messages.addMessage(created.id, claudeToolUseMessage('pending', question))
+        expect(update(initial)).toEqual({ result: 'success', version, value: expected })
+        expect(scannedRows).toEqual([4, 2, 0, 1])
+        store.close()
+    })
+
     it('compacts marked transcript-backed requests on update, adopt, and version-mismatch once the call message is stored', () => {
         const store = makeStore()
         const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }

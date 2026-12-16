@@ -9,7 +9,7 @@ import type { StoredSession, VersionedUpdateResult } from './types'
 import { safeJsonParse } from './json'
 import { updateVersionedField } from './versionedUpdates'
 import { removeMessageContentSearchForSession } from './messageContentSearch'
-import { findStoredClaudeToolUseIds } from './messages'
+import { findStoredClaudeToolUseIds, invalidateClaudeToolUseScans } from './messages'
 import { SUPPORTED_LIVE_DISMISSAL_CAP } from '@hapi/protocol'
 
 function runInTransaction<T>(db: Database, operation: () => T): T {
@@ -1331,6 +1331,7 @@ export function deleteSession(db: Database, id: string, namespace: string): bool
             'DELETE FROM sessions WHERE id = ? AND namespace = ?'
         ).run(id, namespace)
         if (result.changes > 0) {
+            invalidateClaudeToolUseScans(db, id)
             // Per-socket access memos stamp the epoch they were filled under;
             // bumping makes their next event re-resolve instead of serving a
             // grant for a row that no longer exists.
