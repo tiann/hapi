@@ -512,12 +512,8 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             emitAccessError('session', data.sid, sessionAccess.reason)
             return
         }
-        // A steered row's placement anchor is the moment the hub's steer RPC
-        // returned (the request was written to the agent), not this
-        // confirmation — agy >= 1.5.9 never echoes steers, so the confirmation
-        // only arrives at turn end and a confirmation-time stamp would land the
-        // steered bubble below the reply it caused. Entries are single-use and
-        // in-memory; a lost entry falls back to the confirmation time.
+        // A steered agy row is stamped with its remembered send time (see
+        // steerSentAt); a lost entry falls back to the confirmation time.
         const steerSentAt = data.steered === true
             ? localIds
                 .map((localId) => takeSteerSentAt(data.sid, localId))

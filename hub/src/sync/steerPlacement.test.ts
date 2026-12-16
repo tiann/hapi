@@ -10,13 +10,15 @@ import { registerSessionHandlers } from '../socket/handlers/cli/sessionHandlers'
 /**
  * Hub-side steer placement: the moment `steerQueuedMessage` answers
  * `{ steered: true }` is the earliest hub-observable "the request was written"
- * moment. A later `messages-consumed` for that row must stamp that send time as
- * `invoked_at`, not the confirmation time — agy >= 1.5.9 never echoes steers,
- * so the confirmation only arrives at turn end and a confirmation-time stamp
- * lands the steered bubble below the reply it caused.
+ * moment. For agy, whose runtime never echoes steers, a later
+ * `messages-consumed` for that row must stamp that send time as `invoked_at`
+ * — a confirmation-time stamp lands the steered bubble below the reply it
+ * caused, and placing a row below what clients already read must reset their
+ * catch-up cursors.
  */
 
 const SEND_TIME = 5_000_000
+const REPLY_TIME = 5_010_000
 const CONFIRM_TIME = 5_030_000
 
 class FakeSocket {
@@ -74,7 +76,7 @@ function consumedEvents(events: SyncEvent[]): Array<{ sessionId: string; localId
     return events.filter((event): event is Extract<SyncEvent, { type: 'messages-consumed' }> => event.type === 'messages-consumed')
 }
 
-async function steerAgyRow(h: Harness, localId: string): Promise<void> {
+async function steerRow(h: Harness, localId: string): Promise<void> {
     const steerRpc = spyOn(RpcGateway.prototype, 'steerQueuedMessage').mockResolvedValue({ steered: true })
     try {
         const message = h.store.messages.addMessage(h.session.id, { text: 'correction' }, localId)
@@ -89,12 +91,12 @@ async function steerAgyRow(h: Harness, localId: string): Promise<void> {
 }
 
 describe('hub steer placement', () => {
-    it('stamps a steered row confirmed later with the send time, not the confirmation time', async () => {
+    it('stamps an agy steer confirmed later with the send time, not the confirmation time', async () => {
         await withClock(async (setNow) => {
             const h = createHarness()
             const { store, engine, session, handlerEvents, socket } = h
             try {
-                await steerAgyRow(h, 'steer-1')
+                await steerRow(h, 'steer-1')
 
                 // The confirmation arrives a full turn later.
                 setNow(CONFIRM_TIME)
@@ -112,30 +114,58 @@ describe('hub steer placement', () => {
         })
     })
 
-    it('publishes the accepted dispatching signal for agy only, at the steered return', async () => {
-        await withClock(async () => {
-            for (const flavor of ['agy', 'claude'] as const) {
-                const h = createHarness(flavor)
-                const { store, engine, session, sseEvents } = h
-                try {
-                    await steerAgyRow(h, 'steer-1')
-                    const indeterminate = sseEvents.filter((event) => event.type === 'messages-indeterminate')
-                    if (flavor === 'agy') {
-                        expect(indeterminate).toEqual([
-                            expect.objectContaining({
-                                sessionId: session.id,
-                                localIds: ['steer-1'],
-                                dispatching: true,
-                                accepted: true
-                            })
-                        ])
-                    } else {
-                        expect(indeterminate).toEqual([])
-                    }
-                } finally {
-                    engine.stop()
-                    store.close()
-                }
+    it('stamps a Claude steer confirmed later with the confirmation time, not the RPC time', async () => {
+        await withClock(async (setNow) => {
+            const h = createHarness('claude')
+            const { store, engine, session, handlerEvents, socket } = h
+            try {
+                await steerRow(h, 'steer-1')
+
+                setNow(CONFIRM_TIME)
+                socket.trigger('messages-consumed', { sid: session.id, localIds: ['steer-1'], steered: true })
+
+                const stamped = consumedEvents(handlerEvents).at(-1)
+                expect(stamped).toMatchObject({ sessionId: session.id, localIds: ['steer-1'] })
+                expect(stamped!.invokedAt).toBe(CONFIRM_TIME)
+                const row = store.messages.getAllMessages(session.id).find((entry) => entry.localId === 'steer-1')
+                expect(row?.invokedAt).toBe(CONFIRM_TIME)
+            } finally {
+                engine.stop()
+                store.close()
+            }
+        })
+    })
+
+    it('resets catch-up cursors when a confirmed agy steer lands below messages already read', async () => {
+        await withClock(async (setNow) => {
+            const h = createHarness()
+            const { store, engine, session, socket } = h
+            try {
+                await steerRow(h, 'steer-1')
+
+                // The agent replies while the steer is still unconfirmed.
+                setNow(REPLY_TIME)
+                const reply = store.messages.addMessage(session.id, { text: 'reply' })
+
+                // A client reads through the reply, then polls again later.
+                const page = engine.getMessagesPage(session.id, { limit: 10, before: null })
+                expect(page.page.epoch).toBe(0)
+                const cursor = { at: page.page.snapshotHeadAt!, seq: page.page.snapshotHeadSeq! }
+                expect(cursor).toEqual({ at: REPLY_TIME, seq: reply.seq })
+
+                // The confirmation places the steer row below that cursor.
+                setNow(CONFIRM_TIME)
+                socket.trigger('messages-consumed', { sid: session.id, localIds: ['steer-1'], steered: true })
+                expect(store.messages.getMessageEpoch(session.id)).toBe(1)
+
+                const catchUp = engine.getMessagesPage(session.id, { limit: 10, after: cursor, epoch: 0 })
+                expect(catchUp.page.direction).toBe('latest')
+                expect(catchUp.page.reset).toBe(true)
+                expect(catchUp.page.epoch).toBe(1)
+                expect(catchUp.messages.map((message) => message.id)).toContain(store.messages.getAllMessages(session.id).find((entry) => entry.localId === 'steer-1')!.id)
+            } finally {
+                engine.stop()
+                store.close()
             }
         })
     })
@@ -145,7 +175,7 @@ describe('hub steer placement', () => {
             const h = createHarness()
             const { store, engine, session, handlerEvents, socket } = h
             try {
-                await steerAgyRow(h, 'steer-1')
+                await steerRow(h, 'steer-1')
                 socket.trigger('messages-steer-state', { sid: session.id, localIds: ['steer-1'], state: 'queued' })
 
                 setNow(CONFIRM_TIME)
@@ -163,7 +193,7 @@ describe('hub steer placement', () => {
             const h = createHarness()
             const { store, engine, session, handlerEvents, socket } = h
             try {
-                await steerAgyRow(h, 'steer-1')
+                await steerRow(h, 'steer-1')
                 socket.trigger('messages-indeterminate', { sid: session.id, localIds: ['steer-1'] })
 
                 setNow(CONFIRM_TIME)

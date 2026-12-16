@@ -948,7 +948,7 @@ export function useSSE(options: {
                 }
                 if (event.type === 'messages-indeterminate') {
                     event.dispatching
-                        ? markMessagesDispatching(event.sessionId, event.localIds, event.accepted === true)
+                        ? markMessagesDispatching(event.sessionId, event.localIds)
                         : markMessagesIndeterminate(event.sessionId, event.localIds)
                 }
                 if (event.type === 'messages-requeued') {
@@ -967,7 +967,7 @@ export function useSSE(options: {
 
             if (event.type === 'messages-indeterminate') {
                 event.dispatching
-                        ? markMessagesDispatching(event.sessionId, event.localIds, event.accepted === true)
+                        ? markMessagesDispatching(event.sessionId, event.localIds)
                         : markMessagesIndeterminate(event.sessionId, event.localIds)
             }
 

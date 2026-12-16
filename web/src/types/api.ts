@@ -168,14 +168,6 @@ export type DecryptedMessage = ProtocolDecryptedMessage & {
      * later messages-consumed SSE can mark it sent in the thread.
      */
     queueDismissed?: boolean
-    /**
-     * Client-only, live-only: the hub observed the CLI accept this steer (the
-     * request was written to the agent). Set from the accepted
-     * messages-indeterminate SSE and cleared on requeue, consume, or a plain
-     * indeterminate; not persisted by the hub, so a reload falls back to the
-     * plain dispatching presentation.
-     */
-    deliveryAccepted?: boolean
 }
 
 export type FileSearchItem = {

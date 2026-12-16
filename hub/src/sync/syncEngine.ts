@@ -3385,22 +3385,11 @@ export class SyncEngine {
             if (settled.status === 'invoked') return { status: 'invoked', message: settled.message }
             if (result.steered) {
                 // The CLI answered after writing the steer request: the earliest
-                // hub-observable send moment. Remember it so the later
-                // `messages-consumed` confirmation stamps `invoked_at` with this
-                // time — agy >= 1.5.9 never echoes steers, and a
-                // confirmation-time stamp would land the bubble below the reply
-                // it caused. The row stays `dispatching`; only the live signal
-                // below marks the dispatch as accepted, so a Stop keeps the row
-                // recoverable (indeterminate with Retry/Cancel).
-                rememberSteerSentAt(sessionId, localId)
+                // hub-observable send moment. agy never echoes steers, so its
+                // confirmation only arrives at turn end; remembering the send
+                // moment stamps `invoked_at` above the reply it caused.
                 if (session.metadata?.flavor === 'agy') {
-                    this.eventPublisher.emit({
-                        type: 'messages-indeterminate',
-                        sessionId,
-                        localIds: [localId],
-                        dispatching: true,
-                        accepted: true
-                    })
+                    rememberSteerSentAt(sessionId, localId)
                 }
                 return { status: 'steered', localId }
             }
