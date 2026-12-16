@@ -205,19 +205,23 @@ describe('AcpStdioTransport plain-text stdout', () => {
     test.each([
         { survives: true, treeGone: true },
         { survives: false, treeGone: true },
-        { survives: false, treeGone: false }
-    ])('checks the group after private stdio closes %o', async ({ survives, treeGone }) => {
+        { survives: false, treeGone: false },
+        { survives: false, treeGone: false, escaped: true }
+    ])('checks the group after private stdio closes %o', async ({ survives, treeGone, escaped = false }) => {
         const transport = await AcpStdioTransport.create({ command: 'opencode', args: ['acp'], isolateProcessGroup: true });
         transport.onExit(vi.fn());
         for (const handler of spawnState.exitHandlers) handler(0, null);
         for (const handler of spawnState.closeHandlers) handler(0, null);
-        vi.mocked(killProcessByChildProcess).mockResolvedValueOnce(treeGone);
+        vi.mocked(killProcessByChildProcess).mockImplementationOnce(async (...args) => {
+            if (escaped) args[5]?.add(424243);
+            return treeGone;
+        });
         const kill = vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
-            if (!survives && signal === 0) throw Object.assign(new Error(), { code: 'ESRCH' });
+            if (_pid < 0 && !survives && signal === 0) throw Object.assign(new Error(), { code: 'ESRCH' });
             return true;
         });
         try {
-            expect(await transport.close()).toBe(!survives);
+            expect(await transport.close()).toBe(!survives && !escaped);
             expect(kill).toHaveBeenCalledWith(-424242, 'SIGKILL');
             expect(kill).toHaveBeenCalledWith(-424242, 0);
         } finally { kill.mockRestore(); }

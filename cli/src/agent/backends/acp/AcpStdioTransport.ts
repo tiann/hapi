@@ -436,25 +436,26 @@ export class AcpStdioTransport {
     async close(): Promise<boolean> {
         this.closeRequested = true;
         this.process.stdin.end();
-        const treeGone = await killProcessByChildProcess(this.process);
+        const observed = this.isolated ? new Set<number>() : undefined;
+        const treeGone = await killProcessByChildProcess(this.process, false, 'SIGTERM', undefined, undefined, observed);
         this.releaseAgentCliGuard();
         this.markClosed(new Error('ACP transport closed'));
+        if (!this.exitHandler && !this.isolated) return treeGone;
         if (!this.process.pid) return true; // Failed spawn, no child to stop.
         // A reparented server can have private stdio and outlive both exit and close.
         const group = this.isolated ? -this.process.pid : undefined;
-        const signalGroup = (signal: NodeJS.Signals | 0): boolean => {
-            if (!group) return false;
-            try { process.kill(group, signal); return true; }
+        const signalPid = (pid: number, signal: NodeJS.Signals | 0): boolean => {
+            try { process.kill(pid, signal); return true; }
             catch (error) {
                 if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
                 throw error;
             }
         };
-        let groupPresent = signalGroup('SIGKILL');
+        let groupPresent = group !== undefined && signalPid(group, 'SIGKILL');
         if (groupPresent || this.exitHandler) {
             for (let i = 0; i < 50 && (groupPresent || !this.pipesClosed); i++) {
                 await new Promise(resolve => setTimeout(resolve, 20));
-                groupPresent &&= signalGroup(0);
+                groupPresent &&= signalPid(group!, 0);
             }
             if (!this.pipesClosed) {
                 this.process.stdout.destroy();
@@ -462,8 +463,8 @@ export class AcpStdioTransport {
                 return false;
             }
         }
-        // An empty isolated group confirms shutdown even when pgrep is unavailable.
-        return this.isolated ? !groupPresent : treeGone;
+        // Even a partial scan can identify descendants outside the isolated group.
+        return observed ? !groupPresent && !Array.from(observed).some(pid => signalPid(pid, 0)) : treeGone;
     }
 
     private formatExitAttribution(code: number | null, signal: NodeJS.Signals | null): string {
