@@ -148,6 +148,7 @@ async function settleRoundSummary<T>(promise: Promise<T>, controller: AbortContr
  *   late callback may consume it only while it still owns that reservation.
  */
 type OpencodeV2SteerEntry = {
+    readonly admissionKnown: boolean;
     inputId: string;
     sessionId: string;
     delivered: () => void;
@@ -1268,7 +1269,9 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 if (interrupted.sessionId !== acpSessionId) return Promise.resolve('in-flight' as const);
                 const opts = { ...rest, ...interrupted };
                 return readOpencodeV2Input(opts).then(async state => {
-                    const outcome = state === 'pending' ? await cancelOpencodeV2Steer(opts) : state;
+                    if (state === 'pending') interrupted.admissionKnown = true;
+                    const outcome = interrupted.admissionKnown && (state === 'pending' || state === 'missing')
+                        ? await cancelOpencodeV2Steer(opts) : state;
                     if (outcome === 'delivered') {
                         session.queue.rememberConsumedReservation(localId);
                         session.interruptedSteers.delete(localId);
@@ -2247,6 +2250,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             return true;
         };
         const entry: OpencodeV2SteerEntry = {
+            get admissionKnown() { return admissionKnown; },
             inputId: opts.inputId, sessionId, delivered: consume,
             enqueued: properties => {
                 const item = properties.item;
@@ -2586,7 +2590,9 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             this.v2Steers.has(localId) || session.interruptedSteers.has(localId) ? Promise.resolve('in-flight' as const) : undefined);
         await Promise.all(Array.from(this.v2Steers.values(), entry => entry.cancel('teardown')));
         for (const [localId, entry] of this.v2Steers) {
-            session.interruptedSteers.set(localId, { sessionId: entry.sessionId, inputId: entry.inputId });
+            session.interruptedSteers.set(localId, {
+                sessionId: entry.sessionId, inputId: entry.inputId, admissionKnown: entry.admissionKnown
+            });
             entry.abandon();
         }
         this.v2Steers.clear();

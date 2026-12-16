@@ -19,7 +19,7 @@ export class OpencodeSession extends AgentSessionBase<OpencodeMode> {
     localHistoryPublisher: LocalHistoryPublisher | null = null;
     interruptedHistoryId?: string;
     /** Durable inbox identities whose old REST endpoint disappeared before settlement. */
-    interruptedSteers = new Map<string, { sessionId: string; inputId: string }>();
+    interruptedSteers = new Map<string, { sessionId: string; inputId: string; admissionKnown: boolean }>();
     readonly runtimeGate: OpenCodeRuntimeGate;
     private dequeueRelease: (() => void) | undefined;
     takeDequeuedRuntimeRelease(): (() => void) | undefined {

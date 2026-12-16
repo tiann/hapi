@@ -6893,17 +6893,22 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
         }
     });
 
-    it.each(['pending', 'delivered', 'unknown'] as const)('replacement reconciles a %s durable steer before Retry', async state => {
+    it.each(['pending', 'delivered', 'unknown', 'lost-delete', 'lost-teardown-delete'] as const)('replacement reconciles a %s durable steer before Retry', async state => {
         harness.detectedVersion = 'v2'; harness.discoveredPort = 48274; harness.discoveredPassword = 'test-only';
-        let id = ''; let dead = false; let removed = false;
+        let id = ''; let dead = false; let removed = false; let deletes = 0;
         const sessionId = 'acp-session-1';
         const nativeFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
-            if (dead && String(url).includes('48274')) throw new Error('offline');
+            if (dead && state !== 'lost-teardown-delete' && String(url).includes('48274')) throw new Error('offline');
             if (init?.method === 'POST') id = JSON.parse(String(init.body)).id;
             const item = { id, sessionID: sessionId, type: 'user', delivery: 'steer', payload: { text: 'correction' } };
+            if (init?.method === 'POST' && (state === 'unknown' || state === 'lost-delete')) throw new Error('no admission evidence');
             if (init?.method === 'POST') return Response.json({ data: item });
-            if (init?.method === 'DELETE') { removed = true; return new Response(null, { status: 204 }); }
-            if (String(url).endsWith('/inbox')) return Response.json({ data: !removed && (!dead || state === 'pending') ? [item] : [] });
+            if (init?.method === 'DELETE') {
+                removed = true;
+                if (++deletes === 1 && state.startsWith('lost-')) throw new Error('response lost');
+                return new Response(null, { status: 204 });
+            }
+            if (String(url).endsWith('/inbox')) return Response.json({ data: !removed && (!dead || state === 'pending' || state === 'lost-delete') ? [item] : [] });
             if (id && String(url).endsWith('/message/' + id) && state === 'delivered') return Response.json({ data: { ...item, text: 'correction' } });
             return new Response(null, { status: 404 });
         });
@@ -6924,6 +6929,11 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
             harness.discoveredPort = 48275;
             stub.session.queue.reopen();
             successor = opencodeRemoteLauncher(stub.session as never, { ...launcherOptions, resumeNativeSessionId: sessionId });
+            if (state === 'lost-teardown-delete') {
+                await vi.waitFor(() => expect(deletes).toBe(2));
+                expect(await resolveSteer()).toBeUndefined();
+                return;
+            }
             if (state === 'unknown') {
                 await vi.waitFor(() => expect(nativeFetch.mock.calls.some(([url]) =>
                     String(url).includes('48275') && String(url).endsWith('/message/' + id))).toBe(true));
@@ -6933,6 +6943,11 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
             }
             await vi.waitFor(() => expect(removed || stub.emitMessagesConsumedCalls.length > 0).toBe(true));
             const result = await resolveSteer() ?? stub.session.queue.cancelByLocalId('v2-steer');
+            if (state === 'lost-delete') {
+                expect(result).toBe(true);
+                expect(deletes).toBe(2);
+                return;
+            }
             expect(result).toBe(state === 'pending' ? false : 'consumed');
             expect(removed).toBe(state === 'pending');
             expect(harness.promptCount).toBe(1);
