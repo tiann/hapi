@@ -6911,7 +6911,7 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
                 if (++deletes === 1 && state.startsWith('lost-')) throw new Error('response lost');
                 return new Response(null, { status: 204 });
             }
-            if (String(url).endsWith('/inbox')) return Response.json({ data: !removed && (!dead || state === 'pending' || state === 'lost-delete') ? [item] : [] });
+            if (String(url).endsWith('/inbox')) return Response.json({ data: !removed && (!dead || state === 'lost-teardown-delete' || state === 'pending' || state === 'lost-delete') ? [item] : [] });
             if (id && String(url).endsWith('/message/' + id) && state === 'delivered') return Response.json({ data: { ...item, text: 'correction' } });
             return new Response(null, { status: 404 });
         });

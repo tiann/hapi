@@ -513,6 +513,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         backend.setExitListener(() => {
             if (this.shouldExit || this.childExited || this.exitReason !== null) return;
             this.childExited = true;
+            this.nativeTranscript?.close();
             this.compactAbortController?.abort();
             if (this.nativeHistoryUnverified && this.activeAcpSessionId) session.interruptedHistoryId = this.activeAcpSessionId;
             session.client.holdUndeliveredOnEnd();
@@ -709,6 +710,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 );
             }
         });
+        if (this.childExited) return;
         await this.nativeTranscript.refresh();
         this.eventStream = subscribeToOpencodeEvents({
             baseUrl: restBaseUrl,
@@ -808,6 +810,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         } else {
             if (isV2 && this.v2RestInfo && typeof session.client.reportOpenCodeRewind === 'function') {
                 this.rewind = new OpenCodeRewind({ directory: join(configuration.happyHomeDir, 'opencode-rewind'),
+                    entrySignal: this.rewindEntryAbortController.signal,
                     hapiSessionId: session.client.sessionId, workerId: this.workerId, gate: this.runtimeGate,
                     nativeSessionId: acpSessionId, baseUrl: this.v2RestInfo.baseUrl,
                     headers: { authorization: 'Basic ' + Buffer.from(`opencode:${this.v2RestInfo.password}`).toString('base64') },
@@ -2375,6 +2378,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         // events/reconnect gaps without treating elapsed time as acceptance.
         void (async () => {
             while (!accepted && !cancelRequested && !abandoned) {
+                // Teardown owns final readback once the foreground turn can no longer drain the inbox.
+                if (this.childExited) { release(); return; }
                 const state = await readOpencodeV2Input(opts);
                 if (accepted || cancelRequested || abandoned) return;
                 if (state === 'delivered') { consume(); return; }

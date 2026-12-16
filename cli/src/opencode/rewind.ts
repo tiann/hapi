@@ -180,6 +180,7 @@ export class OpenCodeRuntimeGate {
 }
 
 type Options = {
+    entrySignal?: AbortSignal;
     directory: string; hapiSessionId: string; workerId: string; gate: OpenCodeRuntimeGate;
     baseUrl: string; nativeSessionId: string; headers: Record<string, string>;
     request?: (url: string, init?: RequestInit) => Promise<Response>;
@@ -263,6 +264,7 @@ export class OpenCodeRewind {
         const session = `/api/session/${encodeURIComponent(this.options.nativeSessionId)}`;
         const rows: Row[] = []; const seen = new Set<string>(); let cursor: string | undefined;
         do {
+            this.options.entrySignal?.throwIfAborted();
             const q = new URLSearchParams(cursor ? { limit: '200', cursor } : { limit: '200', order: 'asc' });
             const value = await this.request(`${session}/message?${q}`) as { data?: Row[]; cursor?: { next?: string } };
             if (!Array.isArray(value.data) || value.data.some(r => !r || typeof r.id !== 'string' || typeof r.type !== 'string')) throw new Error('Invalid native projection');
