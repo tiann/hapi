@@ -37,6 +37,14 @@
  * it rather than minting a parallel switch. A stock hub therefore makes
  * **no** outbound GitHub requests.
  *
+ * ## Clearance scope — complete match, single dependency
+ *
+ * Auto-clear requires a **complete match** of one explicitly stated GitHub
+ * or peer dependency ({@link selectAutoClearableBlockerReferences}). Residual
+ * prose beyond supported wait scaffolding is unverifiable by definition —
+ * the sweep does not grow a phrase whitelist. Multi-dependency footers and
+ * free-form sibling conditions keep the badge for operator ack.
+ *
  * ## Auth boundary — anonymous item GET only (Variant A)
  *
  * Variant A uses **no GitHub credential at all**. A single unauthenticated
@@ -91,6 +99,7 @@ import {
     collectBlockerProbeText,
     isClippedNotifyNote,
     parseBlockerReferences,
+    selectAutoClearableBlockerReferences,
     type BlockerReference,
     type GithubBlockerReference,
     type SessionBlockerReference,
@@ -116,13 +125,11 @@ export const BLOCKER_RESOLUTION_PEER_CHECK_INTERVAL_MS = 15 * 60 * 1000
 export const BLOCKER_RESOLUTION_MAX_PER_TICK = 2
 
 /**
- * Max GitHub cites Variant A will auto-clear in one footer. Reopenable
- * closures need a fresh GET at clearance time; with
- * {@link BLOCKER_RESOLUTION_MAX_PER_TICK} GETs/tick, more cites than this
- * cannot be verified without thrashing the anonymous quota. Larger waits
- * keep the badge (operator ack) and do not spend GETs.
+ * Max GitHub cites Variant A will auto-clear in one footer. Approach scope
+ * is a **single** explicitly stated dependency with a complete scaffolding
+ * match; multi-cite waits keep the badge and do not spend GETs.
  */
-export const BLOCKER_RESOLUTION_MAX_GITHUB_REFS = BLOCKER_RESOLUTION_MAX_PER_TICK
+export const BLOCKER_RESOLUTION_MAX_GITHUB_REFS = 1
 
 /**
  * Global backoff after GitHub 403 / 429. Fail closed for the triggering ref;
@@ -578,7 +585,7 @@ export function clearanceRefsStillMatch(
         fallbackNote: notify.note
     })
     if (text == null) return false
-    const current = parseBlockerReferences(text, {
+    const current = selectAutoClearableBlockerReferences(text, {
         externalRefs: session.metadata?.externalRefs as ExternalRef[] | null | undefined,
         selfSessionId: session.id
     })
@@ -692,7 +699,9 @@ export async function evaluateBlockedSessionDetailed(
         return { clearance: null, deferred: false }
     }
 
-    const refs = parseBlockerReferences(text, {
+    // Complete-match single dependency only — unrecognised residual prose
+    // is unverifiable by definition (not a phrase-whitelist gap).
+    const refs = selectAutoClearableBlockerReferences(text, {
         externalRefs: session.metadata?.externalRefs as ExternalRef[] | null | undefined,
         selfSessionId: session.id
     })
@@ -701,9 +710,7 @@ export async function evaluateBlockedSessionDetailed(
         return { clearance: null, deferred: false }
     }
 
-    // Explicit Variant A ceiling: reopenable closures need a fresh GET at
-    // clearance, and the tick budget cannot cover more than MAX_GITHUB_REFS.
-    // Refuse without spending so oversized waits do not thrash the quota.
+    // Belt-and-suspenders with the single-dep selector above.
     const githubRefCount = refs.filter((ref) => ref.kind === 'github').length
     if (
         deps.githubChecksEnabled !== false
@@ -1197,5 +1204,6 @@ export {
     blockerReferenceKey,
     collectBlockerProbeText,
     isClippedNotifyNote,
-    parseBlockerReferences
+    parseBlockerReferences,
+    selectAutoClearableBlockerReferences
 }

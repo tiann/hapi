@@ -77,7 +77,8 @@ describe('rate-limit constants (reviewer-facing figures)', () => {
         expect(BLOCKER_RESOLUTION_CHECK_INTERVAL_MS).toBe(60 * 60 * 1000)
         expect(BLOCKER_RESOLUTION_PEER_CHECK_INTERVAL_MS).toBe(15 * 60 * 1000)
         expect(BLOCKER_RESOLUTION_MAX_PER_TICK).toBe(2)
-        expect(BLOCKER_RESOLUTION_MAX_GITHUB_REFS).toBe(BLOCKER_RESOLUTION_MAX_PER_TICK)
+        // Complete-match scope: a single explicit dependency only.
+        expect(BLOCKER_RESOLUTION_MAX_GITHUB_REFS).toBe(1)
         expect(BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS).toBe(30 * 60 * 1000)
         expect(BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS).toBe(15 * 60 * 1000)
         expect(BLOCKER_RESOLUTION_REPO_COOLDOWN_MS).toBe(BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS)
@@ -663,6 +664,58 @@ describe('evaluateBlockedSession', () => {
         }), deps)).toBeNull()
     })
 
+    it('keeps the badge when a sibling wait outside approval patterns remains', async () => {
+        // Approach: unrecognised residual conditions are unverifiable — not a
+        // phrase-whitelist gap. Closing #42 must not hide pending smoke tests.
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => okClosed(),
+            getSession: noSession(),
+            getFooterProbeText: () =>
+                'Waiting on acme/app#42\nStaging smoke tests must also pass before rollout'
+        }
+        expect(await evaluateBlockedSession(session({
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 30_000,
+                note: 'Waiting on acme/app#42'
+            }
+        }), deps)).toBeNull()
+    })
+
+    it('clears only a complete single-dependency wait', async () => {
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => okClosed(),
+            getSession: noSession(),
+            getFooterProbeText: () => 'Waiting on acme/app#42'
+        }
+        expect(await evaluateBlockedSession(session({
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 30_000,
+                note: 'Waiting on acme/app#42'
+            }
+        }), deps)).not.toBeNull()
+    })
+
+    it('does not clear multi-dependency footers under complete-match scope', async () => {
+        let fetches = 0
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => {
+                fetches += 1
+                return okClosed()
+            },
+            getSession: noSession()
+        }
+        expect(await evaluateBlockedSession(session({
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 30_000,
+                note: 'Waiting on acme/one#1 and acme/two#2'
+            }
+        }), deps)).toBeNull()
+        expect(fetches).toBe(0)
+    })
+
     it('does not auto-clear a failed footer when a cited dependency resolves', async () => {
         const deps: BlockerResolutionDeps = {
             fetchGithubIssue: async () => ({
@@ -1030,10 +1083,9 @@ describe('runBlockerResolutionSweep', () => {
         expect(result).toHaveLength(0)
     })
 
-    it('caps GitHub GETs per tick (not sessions)', async () => {
+    it('does not spend GETs on multi-dependency footers (complete-match scope)', async () => {
         let fetches = 0
         const state = createBlockerResolutionSweepState()
-        // Two distinct repos — budget 1 must defer the second.
         const multi = session({
             id: 'multi',
             lastNotify: {
@@ -1042,7 +1094,7 @@ describe('runBlockerResolutionSweep', () => {
                 note: 'Waiting on acme/one#1 and acme/two#2'
             }
         })
-        await runBlockerResolutionSweep({
+        const cleared = await runBlockerResolutionSweep({
             sessions: [multi],
             deps: {
                 fetchGithubIssue: async () => {
@@ -1053,19 +1105,16 @@ describe('runBlockerResolutionSweep', () => {
             },
             state,
             now: NOW,
-            maxPerTick: 1,
-            applyClearance: () => {
-                throw new Error('must not clear when a cite was deferred')
-            }
+            maxPerTick: 2,
+            applyClearance: () => true
         })
-        expect(fetches).toBe(1)
-        // Deferred — no session cooldown stamp so the next tick can finish.
-        expect(state.lastCheckedAt.has('multi')).toBe(false)
-        // Partial timestamped verdicts retained for the same footer.
-        expect(state.githubVerdictBySession.get('multi')?.byItem.size).toBe(1)
+        expect(fetches).toBe(0)
+        expect(cleared).toHaveLength(0)
+        expect(state.lastCheckedAt.has('multi')).toBe(true)
+        expect(state.githubVerdictBySession.has('multi')).toBe(false)
     })
 
-    it('skips footers with more GitHub cites than the supported clear limit without spending', async () => {
+    it('skips multi-cite footers without spending under the single-dep clear limit', async () => {
         let fetches = 0
         const state = createBlockerResolutionSweepState()
         const multi = session({
@@ -1098,18 +1147,18 @@ describe('runBlockerResolutionSweep', () => {
 
     it('revalidates an expired cached closure before clearing (reopen case)', async () => {
         const state = createBlockerResolutionSweepState()
-        const multi = session({
+        const blocked = session({
             id: 'reopen',
             lastNotify: {
                 status: 'blocked',
                 at: NOW - 1,
-                note: 'Waiting on acme/one#1 and acme/two#2'
+                note: 'Waiting on acme/one#1'
             }
         })
-        // Seed a stale closed observation for #1 past TTL.
+        // Seed a stale closed observation past TTL.
         state.githubVerdictBySession.set('reopen', {
             observedKey: `notify:${NOW - 1}`,
-            note: multi.lastNotify!.note,
+            note: blocked.lastNotify!.note,
             updatedAt: NOW - BLOCKER_RESOLUTION_VERDICT_CACHE_TTL_MS - 1,
             byItem: new Map([
                 ['acme/one#1', {
@@ -1120,14 +1169,11 @@ describe('runBlockerResolutionSweep', () => {
         })
         const calls: string[] = []
         const cleared = await runBlockerResolutionSweep({
-            sessions: [multi],
+            sessions: [blocked],
             deps: {
                 fetchGithubIssue: async (ref) => {
                     calls.push(`${ref.owner}/${ref.repo}#${ref.number}`)
-                    if (ref.number === 1) {
-                        return okOpen() // reopened while #2 was deferred
-                    }
-                    return okClosed()
+                    return okOpen() // reopened since the stale cache entry
                 },
                 getSession: noSession()
             },
@@ -1136,11 +1182,11 @@ describe('runBlockerResolutionSweep', () => {
             maxPerTick: 2,
             applyClearance: () => true
         })
-        expect(calls).toContain('acme/one#1')
+        expect(calls).toEqual(['acme/one#1'])
         expect(cleared).toHaveLength(0)
     })
 
-    it('resumes a two-ref footer across ticks via durable merge cache', async () => {
+    it('clears a merge-conditioned single dependency when merged_at is durable', async () => {
         const calls: string[] = []
         const state = createBlockerResolutionSweepState()
         const mergedBody = JSON.stringify({
@@ -1160,74 +1206,41 @@ describe('runBlockerResolutionSweep', () => {
                 })
             }) as typeof fetch
         })
-        const multi = session({
-            id: 'two-ref',
+        const blocked = session({
+            id: 'one-ref',
             lastNotify: {
                 status: 'blocked',
                 at: NOW - 1,
-                note: 'Waiting for acme/one#1 and acme/two#2 to merge'
+                note: 'Waiting for acme/one#1 to merge'
             }
         })
-        // Budget 1: first tick caches durable #1 and defers #2.
-        const tick1 = await runBlockerResolutionSweep({
-            sessions: [multi],
+        const cleared = await runBlockerResolutionSweep({
+            sessions: [blocked],
             deps: { fetchGithubIssue: fetcher, getSession: noSession() },
             state,
             now: NOW,
             maxPerTick: 1,
-            applyClearance: () => {
-                throw new Error('tick1 must defer')
-            }
-        })
-        expect(tick1).toHaveLength(0)
-        expect(calls).toHaveLength(1)
-        expect(
-            [...(state.githubVerdictBySession.get('two-ref')?.byItem.values() ?? [])]
-                .every((v) => v.durable === true)
-        ).toBe(true)
-
-        const tick2Now = NOW + 1_000
-        const fetcher2 = createGithubIssueFetcher({
-            itemLastNetworkAt: state.itemLastNetworkAt,
-            itemCooldownMs: BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS,
-            now: () => tick2Now,
-            fetchImpl: (async (input: string | URL | Request) => {
-                const url = String(input)
-                calls.push(url)
-                return new Response(mergedBody, {
-                    status: 200,
-                    headers: { 'Content-Type': 'application/json' }
-                })
-            }) as typeof fetch
-        })
-        const tick2 = await runBlockerResolutionSweep({
-            sessions: [multi],
-            deps: { fetchGithubIssue: fetcher2, getSession: noSession() },
-            state,
-            now: tick2Now,
-            maxPerTick: 1,
             applyClearance: () => true
         })
-        expect(tick2).toHaveLength(1)
-        expect(calls).toHaveLength(2)
-        expect(calls[1]).toContain('/issues/2')
-        expect(state.githubVerdictBySession.has('two-ref')).toBe(false)
+        expect(cleared).toHaveLength(1)
+        expect(calls).toHaveLength(1)
+        expect(state.githubVerdictBySession.has('one-ref')).toBe(false)
     })
 
     it('revalidates reopenable cached closures before clearing (within TTL)', async () => {
         const state = createBlockerResolutionSweepState()
-        const multi = session({
+        const blocked = session({
             id: 'reopenable',
             lastNotify: {
                 status: 'blocked',
                 at: NOW - 1,
-                note: 'Waiting on acme/one#1 and acme/two#2'
+                note: 'Waiting on acme/one#1'
             }
         })
-        // Fresh non-durable closure for #1 — must be revalidated before ack.
+        // Fresh non-durable closure — must be revalidated before ack.
         state.githubVerdictBySession.set('reopenable', {
             observedKey: `notify:${NOW - 1}`,
-            note: multi.lastNotify!.note,
+            note: blocked.lastNotify!.note,
             updatedAt: NOW - 1_000,
             byItem: new Map([
                 ['acme/one#1', {
@@ -1239,12 +1252,11 @@ describe('runBlockerResolutionSweep', () => {
         })
         const calls: string[] = []
         const cleared = await runBlockerResolutionSweep({
-            sessions: [multi],
+            sessions: [blocked],
             deps: {
                 fetchGithubIssue: async (ref) => {
                     calls.push(`${ref.owner}/${ref.repo}#${ref.number}`)
-                    if (ref.number === 1) return okOpen() // reopened
-                    return okClosed()
+                    return okOpen() // reopened
                 },
                 getSession: noSession()
             },
@@ -1253,7 +1265,7 @@ describe('runBlockerResolutionSweep', () => {
             maxPerTick: 2,
             applyClearance: () => true
         })
-        expect(calls).toContain('acme/one#1')
+        expect(calls).toEqual(['acme/one#1'])
         expect(cleared).toHaveLength(0)
     })
 
@@ -1296,7 +1308,7 @@ describe('runBlockerResolutionSweep', () => {
         expect(order[0]).toBe('later#2')
     })
 
-    it('checks two closed items in the same repository under the shared budget', async () => {
+    it('does not clear two closed items cited together (complete-match single-dep)', async () => {
         const calls: string[] = []
         const state = createBlockerResolutionSweepState()
         const fetcher = createGithubIssueFetcher({
@@ -1333,10 +1345,8 @@ describe('runBlockerResolutionSweep', () => {
             maxPerTick: 2,
             applyClearance: () => true
         })
-        expect(calls).toHaveLength(2)
-        expect(calls[0]).toContain('/issues/10')
-        expect(calls[1]).toContain('/issues/11')
-        expect(cleared).toHaveLength(1)
+        expect(calls).toHaveLength(0)
+        expect(cleared).toHaveLength(0)
     })
 })
 

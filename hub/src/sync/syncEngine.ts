@@ -3117,7 +3117,16 @@ export class SyncEngine {
             at: notify.at
         })
         if (!footer) return null
-        const text = collectBlockerProbeText([footer.action, footer.summary])
+        // Mirror pickNotifyNote's equality guard (without display clamp): when
+        // action === summary, joining both would duplicate the cite and fail
+        // complete-match single-dependency scaffolding.
+        const action = typeof footer.action === 'string' ? footer.action.trim() : ''
+        const summary = typeof footer.summary === 'string' ? footer.summary.trim() : ''
+        const text = collectBlockerProbeText(
+            action && summary && action !== summary
+                ? [action, summary]
+                : [action || summary || null]
+        )
         return text.length > 0 ? text : null
     }
 

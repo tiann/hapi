@@ -3,8 +3,11 @@ import type { ExternalRef } from '@hapi/protocol/types'
 import {
     collectBlockerProbeText,
     isClippedNotifyNote,
+    isCompleteSingleDependencyWait,
     parseBlockerReferences,
-    type BlockerReference
+    selectAutoClearableBlockerReferences,
+    type BlockerReference,
+    type GithubBlockerReference
 } from './blockerReference'
 
 function githubPr(repo: string, number: number, url?: string): ExternalRef {
@@ -275,6 +278,60 @@ describe('parseBlockerReferences — fail closed on lossy prose', () => {
     it('dedupes the same PR cited as URL and as owner/repo#N', () => {
         const note = 'Waiting on https://github.com/tiann/hapi/pull/987 and tiann/hapi#987'
         expect(keysOf(parseBlockerReferences(note))).toEqual(['tiann/hapi#987'])
+    })
+})
+
+describe('selectAutoClearableBlockerReferences — complete-match single dependency', () => {
+    it('accepts a single explicitly stated GitHub wait', () => {
+        expect(keysOf(selectAutoClearableBlockerReferences(
+            'Waiting on upstream PR tiann/hapi#987'
+        ))).toEqual(['tiann/hapi#987'])
+    })
+
+    it('accepts census parenthetical annotations that are not extra conditions', () => {
+        expect(keysOf(selectAutoClearableBlockerReferences(
+            'Waiting on upstream PR tiann/hapi#987 (Lane A, maintainer-only merge)'
+        ))).toEqual(['tiann/hapi#987'])
+    })
+
+    it('rejects residual free-form conditions (smoke tests)', () => {
+        expect(selectAutoClearableBlockerReferences(
+            'Waiting on acme/app#42\nStaging smoke tests must also pass before rollout'
+        )).toEqual([])
+    })
+
+    it('rejects multi-dependency waits without spending parse ambiguity', () => {
+        expect(selectAutoClearableBlockerReferences(
+            'Waiting on acme/one#1 and acme/two#2'
+        )).toEqual([])
+    })
+
+    it('rejects operator sign-off siblings', () => {
+        expect(selectAutoClearableBlockerReferences(
+            'Waiting on acme/app#42 and operator sign-off'
+        )).toEqual([])
+    })
+
+    it('accepts a single peer path wait', () => {
+        const id = '96f67085-aaaa-4bbb-8ccc-ddddeeeeffff'
+        expect(keysOf(selectAutoClearableBlockerReferences(
+            `Blocked on peer /sessions/${id}`
+        ))).toEqual([`session:${id}`])
+    })
+
+    it('isCompleteSingleDependencyWait requires supported scaffolding', () => {
+        const ref: GithubBlockerReference = {
+            kind: 'github',
+            owner: 'acme',
+            repo: 'app',
+            number: 42,
+            host: 'github.com'
+        }
+        expect(isCompleteSingleDependencyWait('Waiting on acme/app#42', ref)).toBe(true)
+        expect(isCompleteSingleDependencyWait(
+            'Waiting on acme/app#42\nStaging smoke tests must also pass',
+            ref
+        )).toBe(false)
     })
 })
 

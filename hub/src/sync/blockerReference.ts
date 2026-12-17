@@ -1,5 +1,5 @@
 /**
- * Variant A blocker-reference parser (#2966).
+ * Variant A blocker-reference parser (#2966 / #2967).
  *
  * Extracts resolvable blocker references from AGENT_NOTIFY_SUMMARY prose
  * (action / summary / note) without a schema change. Fail-closed by design:
@@ -9,6 +9,15 @@
  * Unqualified bare numbers that appear inside a wait clause become
  * {@link UnresolvedBlockerReference} so the evaluator keeps the badge
  * (partial qualification must not clear a multi-item wait).
+ *
+ * ## Auto-clear eligibility (complete match)
+ *
+ * Extraction alone does not authorize clearance. {@link selectAutoClearableBlockerReferences}
+ * requires a **complete match** of a **single** explicitly stated GitHub or
+ * peer dependency: residual prose after the cite must be supported wait
+ * scaffolding only. Unrecognised text is unverifiable by definition — not a
+ * gap in a phrase whitelist. Multi-dependency waits and any additional
+ * free-form condition keep the badge.
  */
 
 import type { ExternalRef } from '@hapi/protocol/types'
@@ -543,6 +552,121 @@ export function collectBlockerProbeText(
         .map((part) => (typeof part === 'string' ? part.trim() : ''))
         .filter((part) => part.length > 0)
         .join('\n')
+}
+
+/**
+ * Locate the prose span that named this dependency cite.
+ * Returns null when the cite cannot be found (should not clear).
+ */
+function findDependencyCiteSpan(
+    text: string,
+    ref: GithubBlockerReference | SessionBlockerReference
+): { start: number; end: number } | null {
+    if (ref.kind === 'session') {
+        const path = `/sessions/${ref.sessionId}`
+        const pathAt = text.toLowerCase().indexOf(path)
+        if (pathAt >= 0) return { start: pathAt, end: pathAt + path.length }
+        const bareAt = text.toLowerCase().indexOf(ref.sessionId)
+        if (bareAt >= 0) return { start: bareAt, end: bareAt + ref.sessionId.length }
+        return null
+    }
+
+    const owner = ref.owner.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const repo = ref.repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+    const urlRe = new RegExp(
+        `https?:\\/\\/(?:www\\.)?github\\.com\\/${owner}\\/${repo}\\/(?:pull|issues)\\/${ref.number}\\b`,
+        'i'
+    )
+    const urlMatch = urlRe.exec(text)
+    if (urlMatch && urlMatch.index != null) {
+        return { start: urlMatch.index, end: urlMatch.index + urlMatch[0].length }
+    }
+
+    const slugRe = new RegExp(
+        `\\b${owner}\\/${repo}\\s*#\\s*(?:PR\\s*)?${ref.number}\\b`,
+        'i'
+    )
+    const slugMatch = slugRe.exec(text)
+    if (slugMatch && slugMatch.index != null) {
+        return { start: slugMatch.index, end: slugMatch.index + slugMatch[0].length }
+    }
+
+    // Bare / prefixed #N (linked externalRefs path). Claim from `#` so a
+    // leading whitespace/opener is not treated as cite text.
+    const bareRe = new RegExp(
+        `(?:(?:^|[\\s([{])(?:(?:PRs?|pull\\s*requests?|issues?)\\s*)?#\\s*|\\b(?:PRs?|pull\\s*requests?|issues?)\\s+#\\s*)${ref.number}\\b`,
+        'i'
+    )
+    const bareMatch = bareRe.exec(text)
+    if (bareMatch && bareMatch.index != null) {
+        const hashOffset = bareMatch[0].search(/#/)
+        const start = hashOffset >= 0 ? bareMatch.index + hashOffset : bareMatch.index
+        return { start, end: bareMatch.index + bareMatch[0].length }
+    }
+    return null
+}
+
+/**
+ * Parentheticals allowed only as annotations (e.g. "(Lane A)"), not as
+ * smuggled extra wait conditions ("(smoke tests must also pass)").
+ */
+function stripAnnotationParentheticals(text: string): string | null {
+    for (const match of text.matchAll(/\(([^)]*)\)/g)) {
+        const inner = match[1] ?? ''
+        if (
+            /\b(must|also|\band\b|\bor\b|approval|sign-?off|tests?|pass(?:es|ing)?|waiting|blocked|depends)\b/i
+                .test(inner)
+        ) {
+            return null
+        }
+    }
+    return text.replace(/\s*\([^)]*\)/g, ' ')
+}
+
+/**
+ * Residual prose after removing the single cite must be only supported wait
+ * scaffolding (cues that introduce the cite / merge predicate). Anything else
+ * is an unverified condition — keep the badge.
+ */
+const SUPPORTED_SINGLE_WAIT_SCAFFOLDING_RE =
+    /^(?:waiting(?:\s+on|\s+for)?|blocked(?:\s+(?:on|until))?|depends\s+on|until|once|when|retry\s+once)(?:\s+(?:upstream\s+)?(?:prs?|pull\s*requests?|issues?))?(?:\s+peer|\s+session)?(?:\s+(?:to\s+)?(?:merge|merges|land|close|finish(?:ing)?(?:\s+the\s+\w+)?|done|complete|be\s+merged|must\s+be\s+merged))?\.?$|^(?:(?:to\s+)?(?:merge|merges|must\s+be\s+merged|be\s+merged))\.?$/i
+
+export function isCompleteSingleDependencyWait(
+    text: string,
+    ref: GithubBlockerReference | SessionBlockerReference
+): boolean {
+    const span = findDependencyCiteSpan(text, ref)
+    if (!span) return false
+    const residualRaw = `${text.slice(0, span.start)} ${text.slice(span.end)}`
+    const withoutParens = stripAnnotationParentheticals(residualRaw)
+    if (withoutParens == null) return false
+    const residual = withoutParens.replace(/\s+/g, ' ').trim()
+    if (residual.length === 0) return false
+    return SUPPORTED_SINGLE_WAIT_SCAFFOLDING_RE.test(residual)
+}
+
+/**
+ * Refs eligible for Variant A auto-clear: exactly one GitHub or peer
+ * dependency, and the whole probe is a complete match of supported scaffolding
+ * around that cite. Returns `[]` (keep the badge) for multi-dep waits,
+ * unresolved siblings, or any unrecognised residual condition.
+ */
+export function selectAutoClearableBlockerReferences(
+    text: string,
+    options: ParseBlockerReferencesOptions = {}
+): BlockerReference[] {
+    const refs = parseBlockerReferences(text, options)
+    if (refs.length === 0) return []
+    if (refs.some((ref) => ref.kind === 'unresolved')) return []
+    const clearable = refs.filter(
+        (ref): ref is GithubBlockerReference | SessionBlockerReference =>
+            ref.kind === 'github' || ref.kind === 'session'
+    )
+    if (clearable.length !== 1) return []
+    const sole = clearable[0]!
+    if (!isCompleteSingleDependencyWait(text, sole)) return []
+    return [sole]
 }
 
 /**
