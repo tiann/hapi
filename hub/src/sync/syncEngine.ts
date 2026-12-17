@@ -2267,12 +2267,11 @@ export class SyncEngine {
             const ownerRegisteredAt = session.metadata?.lifecycleStateSince
             if (ownerRegisteredAt === undefined || payload.time < ownerRegisteredAt) return false
         }
-        if (!session.active && !session.thinking) return false
-
         // The CLI may have lost session-end while disconnected from the Hub.
         if (session.metadata.flavor === 'opencode' && session.agentState?.controlledByUser !== true) {
             this.sweepImmediateQueuedOnSessionEnd(session.id, payload.time, true)
         }
+        if (!session.active && !session.thinking) return false
         this.handleSessionEnd({ sid: session.id, time: payload.time, reason: 'error' })
         return true
     }
