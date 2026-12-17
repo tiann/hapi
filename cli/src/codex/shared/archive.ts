@@ -1,24 +1,40 @@
-import { record } from './gateway';
+import { record, string } from './gateway';
 import type { SharedCodexRoot } from './root';
 
 // Leave room in the Hub RPC deadline after the 20s native archive timeout.
-async function isArchived({ client, threadId }: SharedCodexRoot): Promise<boolean> {
-    const page = record(await client.request('thread/list', {
-        archived: true, includedThreadIds: [threadId], limit: 1, modelProviders: [],
-        sourceKinds: ['appServer', 'cli', 'vscode', 'exec', 'unknown']
-    }, 5_000));
-    // Older servers may ignore includedThreadIds.
-    return Array.isArray(page.data) && page.data.some(thread => record(thread).id === threadId);
+async function isArchived({ client, threadId }: SharedCodexRoot, confirmation: Promise<void>): Promise<boolean> {
+    // Older servers ignore includedThreadIds. Follow their cursors, sharing
+    // one deadline across pages and stopping on a live confirmation.
+    const deadline = performance.now() + 5_000;
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    do {
+        const remaining = Math.ceil(deadline - performance.now());
+        if (remaining <= 0) break;
+        const page = record(await Promise.race([
+            client.request('thread/list', {
+                archived: true, includedThreadIds: [threadId], limit: 100, cursor, modelProviders: [],
+                sourceKinds: ['appServer', 'cli', 'vscode', 'exec', 'unknown']
+            }, remaining),
+            confirmation
+        ]));
+        if (!Array.isArray(page.data)) break;
+        if (page.data.some(thread => record(thread).id === threadId)) return true;
+        cursor = string(page.nextCursor);
+        if (!cursor || seen.has(cursor)) break;
+        seen.add(cursor);
+    } while (true);
+    return false;
 }
 
-export function createRootEnd(
+export function createRootArchive(
     roots: Map<string, SharedCodexRoot>,
     archived: WeakSet<SharedCodexRoot>,
     finalize: (root: SharedCodexRoot) => Promise<void>
 ) {
     const pending = new Map<SharedCodexRoot, { done: Promise<void>; confirm: () => void }>();
 
-    async function finish(root: SharedCodexRoot, confirmation: Promise<true>): Promise<void> {
+    async function finish(root: SharedCodexRoot, confirmation: Promise<void>): Promise<void> {
         try {
             if (!archived.has(root)) {
                 try {
@@ -29,7 +45,7 @@ export function createRootEnd(
                 } catch (error) {
                     // A matching confirmation can arrive during either RPC.
                     // A missing rollout alone never proves archival.
-                    const found = archived.has(root) || await Promise.race([isArchived(root).catch(() => false), confirmation]);
+                    const found = archived.has(root) || await isArchived(root, confirmation).catch(() => false);
                     if (!found && !archived.has(root)) throw error;
                 }
                 archived.add(root);
@@ -42,7 +58,7 @@ export function createRootEnd(
         }
     }
 
-    return async (root: SharedCodexRoot, nativeArchive = true): Promise<void> => {
+    const end = async (root: SharedCodexRoot, nativeArchive = true): Promise<void> => {
         if (roots.get(root.threadId) !== root) return;
         if (!nativeArchive) archived.add(root);
         const current = pending.get(root);
@@ -54,9 +70,17 @@ export function createRootEnd(
             return;
         }
         let confirm!: () => void;
-        const confirmation = new Promise<true>(resolve => { confirm = () => resolve(true); });
+        const confirmation = new Promise<void>(resolve => { confirm = resolve; });
         const done = finish(root, confirmation);
         pending.set(root, { done, confirm });
         return done;
     };
+    function confirmPendingArchive(root: SharedCodexRoot): boolean {
+        const current = pending.get(root);
+        if (!current) return false;
+        archived.add(root);
+        current.confirm();
+        return true;
+    }
+    return { end, confirmPendingArchive };
 }

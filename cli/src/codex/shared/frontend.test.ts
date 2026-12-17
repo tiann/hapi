@@ -20,7 +20,7 @@ vi.mock('../codexAppServerClient', () => ({ CodexAppServerClient: class {
 } }));
 import { runSharedCodex, runtimeControl } from './frontend';
 import { CodexAppServerClient } from '../codexAppServerClient';
-import { createRootEnd } from './archive';
+import { createRootArchive } from './archive';
 import type { SharedCodexRoot } from './root';
 
 const tty = [Object.getOwnPropertyDescriptor(process.stdin, 'isTTY'), Object.getOwnPropertyDescriptor(process.stdout, 'isTTY')];
@@ -53,7 +53,7 @@ describe('shared frontend execution ownership', () => {
             return { data: [{ id: 'thread' }] };
         });
         const root = { threadId: 'thread', client: { request } } as unknown as SharedCodexRoot;
-        const end = createRootEnd(new Map([['thread', root]]), new WeakSet(), async () => {});
+        const { end } = createRootArchive(new Map([['thread', root]]), new WeakSet(), async () => {});
         const control = vi.spyOn(CodexAppServerClient.prototype, 'request').mockImplementation(async (_, __, timeoutMs = 20_000) =>
             Promise.race([
                 end(root).then(() => ({ stopped: true })),

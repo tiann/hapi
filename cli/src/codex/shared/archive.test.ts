@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { createRootEnd } from './archive';
+import { createRootArchive } from './archive';
 import type { SharedCodexRoot } from './root';
 
 function fixture() {
@@ -7,7 +7,7 @@ function fixture() {
     const root = { threadId: 'root', client: { request } } as unknown as SharedCodexRoot;
     const roots = new Map([[root.threadId, root]]);
     const finalize = vi.fn(async (_root: SharedCodexRoot) => {});
-    return { root, roots, request, finalize, end: createRootEnd(roots, new WeakSet(), finalize) };
+    return { root, roots, request, finalize, ...createRootArchive(roots, new WeakSet(), finalize) };
 }
 
 it('keeps a native archive confirmation that arrives during a failed retry', async () => {
@@ -33,9 +33,9 @@ it('recovers a missed notification only with an exact archived thread match', as
     request.mockRejectedValueOnce(new Error('no rollout found')).mockResolvedValueOnce({ data: [{ id: 'root' }] });
     await end(root);
     expect(request).toHaveBeenLastCalledWith('thread/list', {
-        archived: true, includedThreadIds: ['root'], modelProviders: [], limit: 1,
+        archived: true, includedThreadIds: ['root'], modelProviders: [], limit: 100, cursor: undefined,
         sourceKinds: expect.arrayContaining(['appServer'])
-    }, 5_000);
+    }, expect.any(Number));
     expect(roots.size).toBe(0);
     expect(finalize).toHaveBeenCalledExactlyOnceWith(root);
 });
@@ -84,4 +84,22 @@ it('retries failed persistence without issuing another native archive', async ()
     expect(request).toHaveBeenCalledTimes(1);
     expect(finalize).toHaveBeenCalledTimes(2);
     expect(roots.size).toBe(0);
+});
+
+it('searches older servers by cursor within one lookup deadline', async () => {
+    const { root, request, finalize, end } = fixture();
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    request.mockRejectedValueOnce(new Error('no rollout found')).mockImplementationOnce(async () => {
+        clock.mockReturnValue(3_000);
+        return { data: [{ id: 'other' }], nextCursor: 'next' };
+    }).mockResolvedValueOnce({ data: [{ id: 'root' }] });
+    try {
+        await end(root);
+        expect(request).toHaveBeenLastCalledWith('thread/list', expect.objectContaining({
+            archived: true, includedThreadIds: ['root'], cursor: 'next'
+        }), 2_000);
+        expect(finalize).toHaveBeenCalledExactlyOnceWith(root);
+    } finally {
+        clock.mockRestore();
+    }
 });

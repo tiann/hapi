@@ -6,6 +6,7 @@ import type { ApiSessionClient } from '@/api/apiSession';
 import type { AgentState, Metadata } from '@/api/types';
 import type { SessionBootstrapResult } from '@/agent/sessionFactory';
 import { SharedCodexRoot, latestCompletedForkCutoff, type RootHost } from './root';
+import { createRootArchive } from './archive';
 import { codexPlanProposalId } from './plan';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { asyncQuestionsForItem } from './asyncQuestions';
@@ -68,7 +69,7 @@ afterEach(async () => {
     finally { vi.useRealTimers(); }
 });
 
-async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; create?: RootHost['create'];
+async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; confirmPendingArchive?: RootHost['confirmPendingArchive']; create?: RootHost['create'];
     attached?: boolean; beforeSubscribe?: RootHost['beforeSubscribe']; validateHistory?: RootHost['validateHistory']; initialState?: AgentState;
     resumeSettings?: Record<string, unknown>; metadata?: Partial<Metadata>; turns?: NativeTurn[]; metadataFlushed?: boolean }) {
     const directory = await mkdtemp(join(tmpdir(), 'hapi-shared-root-'));
@@ -108,7 +109,7 @@ async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; cr
         directory, generation: 'test', endpoint: 'mock', settingsFor: () => undefined,
         create: opts?.create ?? (async () => { throw new Error('Unexpected root creation'); }),
         attached: opts?.attached, beforeSubscribe: opts?.beforeSubscribe, validateHistory: opts?.validateHistory,
-        end
+        end, confirmPendingArchive: opts?.confirmPendingArchive
     } satisfies RootHost);
     cleanups.push(async () => { await root.close(false); await rm(directory, { recursive: true, force: true }); });
     await root.prepare();
@@ -962,6 +963,35 @@ describe('shared steering availability', () => {
         f.native.thread.turns = [{ id: 'busy', status: 'completed', items: [] }];
         f.reconnect();
         await vi.waitFor(() => expect(f.state().steeringActive).toBe(false));
+    });
+
+    it('confirms a pending stop before a stalled queue projection drains', async () => {
+        const roots = new Map<string, SharedCodexRoot>();
+        const finalize = vi.fn(async () => {});
+        const archive = createRootArchive(roots, new WeakSet(), finalize);
+        const f = await fixture(archive);
+        roots.set(f.root.threadId, f.root);
+        const queue = Promise.withResolvers<{ data: never[] }>();
+        const started = Promise.withResolvers<void>();
+        const reply = Promise.withResolvers<void>();
+        vi.spyOn(f.root.client, 'request').mockImplementation(async method => {
+            if (method === 'thread/queue/list') { started.resolve(); return queue.promise; }
+            if (method === 'thread/archive') return reply.promise;
+            throw new Error('Unexpected ' + method);
+        });
+        try {
+            f.native.notify('thread/queue/changed', { threadId: 'thread' });
+            await started.promise;
+            const stopping = archive.end(f.root);
+            f.native.notify('thread/archived', { threadId: 'thread' });
+            await new Promise(resolve => setImmediate(resolve));
+            expect(finalize).toHaveBeenCalledExactlyOnceWith(f.root);
+            await stopping;
+        } finally {
+            queue.resolve({ data: [] });
+            reply.resolve();
+            await f.drain();
+        }
     });
 
     it('only confirms an archive notification for the bound root', async () => {
