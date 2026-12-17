@@ -2470,7 +2470,7 @@ describe('opencodeRemoteLauncher inline model switch', () => {
         }
     });
 
-    it('replacement retains verified points before an interrupted suffix', async () => {
+    it.each([false, true])('replacement retains verified points before an interrupted suffix (retry=%s)', async retry => {
         harness.detectedVersion = 'v2'; harness.discoveredPort = 41234;
         harness.discoveredPassword = 'fixture-password'; harness.servePid = process.pid;
         const sessionId = 'acp-session-1';
@@ -2486,11 +2486,25 @@ describe('opencodeRemoteLauncher inline model switch', () => {
         ));
         const { session, rpcHandlers } = createSessionStub([], { keepOpen: true });
         session.sessionId = sessionId;
-        Object.assign(session, { interruptedHistoryId: sessionId });
+        const recovery = Object.assign(session, { interruptedHistoryId: sessionId as string | undefined });
+        let evidenceAtFailure: string | undefined;
+        let reads = 0;
+        if (retry) {
+            const read = session.client.readRewindMetadata.bind(session.client);
+            session.client.readRewindMetadata = async () => {
+                reads++;
+                if (reads === 4) evidenceAtFailure = recovery.interruptedHistoryId;
+                return reads === 1 || reads === 4 ? null : read();
+            };
+            Object.assign(session.client, { isActive: () => true });
+        }
         const pending = opencodeRemoteLauncher(session as never, { resumeNativeSessionId: sessionId });
         try {
             await vi.waitFor(() => expect(rpcHandlers.has('fork-conversation')).toBe(true));
+            if (retry) await vi.waitFor(() => expect(reads).toBeGreaterThanOrEqual(7), { timeout: 4000 });
             expect(harness.clientMetadata?.conversationHistoryIndexes).toEqual({ original: 0 });
+            if (retry) expect(evidenceAtFailure).toBe(sessionId);
+            expect(recovery.interruptedHistoryId).toBeUndefined();
             expect(harness.clientMetadata?.opencodeHistoryCheckpoint).toMatchObject({ messageIds: ['u1', 'u2'] });
         } finally {
             session.queue.close();

@@ -363,13 +363,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         session.client.on('connected', this.rewindReconnect);
     }
 
-    /** Stamp a taken batch's hub rows indeterminate (invoked_at stays null):
-     *  its turn never delivered them, so only Retry/Cancel remains. */
-    private markBatchDeliveryUnknown(batch: { items: CollectedQueueItem[] }): void {
-        const localIds = batch.items.flatMap(item => item.localId ? [item.localId] : []);
-        if (localIds.length > 0) this.session.client.emitSteerIndeterminate(localIds);
-    }
-
     private noteSupersededRewind(error: unknown): void {
         if (!this.rewindStopped && error instanceof OpenCodeRewindSupersededError
             && error.operationId !== this.rewindSupersededId) {
@@ -549,7 +542,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         // A session replacing an exited child must load that exact native
         // session: a blank replacement would lose the conversation.
         const strictResume = this.options.resumeNativeSessionId !== undefined;
-
         // A fork child's transcript already lives on the hub; silently
         // falling back to a blank native session would show inherited
         // messages the model cannot actually see (same fence as grok).
@@ -729,8 +721,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
 
         this.conversationHistory.setPublishCapabilities(async () => {
             const conversationHistory = this.conversationHistory.getCapabilitiesForMetadata()?.conversationHistory;
+            let publishingCheckpoint = false;
             try {
                 session.client.updateMetadata((metadata) => {
+                    publishingCheckpoint = false;
                     const capabilities = { ...metadata?.capabilities };
                     delete capabilities.conversationHistory;
                     if (metadata.opencodeRewind && !this.runtimeGate.hasReconciled(metadata.opencodeRewind.operationId)) {
@@ -749,6 +743,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     const uninitializedCheckpoint = this.conversationHistory.getCheckpoint() === undefined
                         && metadata.opencodeHistoryCheckpoint != null;
                     const publishHistory = publishSnapshot && !uninitializedCheckpoint;
+                    publishingCheckpoint = !diverged && publishHistory && !!this.conversationHistory.getCheckpoint();
                     this.historyPublicationDeferred = !diverged && !this.conversationHistory.isDisabled() && !publishSnapshot
                         && JSON.stringify(this.conversationHistory.getCheckpoint()) !== JSON.stringify(metadata.opencodeHistoryCheckpoint);
                     return {
@@ -762,11 +757,9 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         conversationHistoryDiverged: metadata?.conversationHistoryDiverged || diverged || undefined
                     };
                 });
-                if (typeof session.client.flushMetadata === 'function'
-                    && !(typeof session.client.isPending === 'function' && session.client.isPending())
-                    && !await session.client.flushMetadata()) {
-                    throw new Error('OpenCode history checkpoint could not be persisted');
-                }
+                if (!session.client.flushMetadata || session.client.isPending?.()) return;
+                if (!await session.client.flushMetadata()) throw new Error('OpenCode history checkpoint could not be persisted');
+                if (publishingCheckpoint && !this.childExited) session.interruptedHistoryId = undefined;
             } catch (error) {
                 logger.warn('[opencode-remote] History metadata persistence failed', error);
                 throw error;
@@ -965,7 +958,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         await this.conversationHistory.reconcileHistory(undefined, {
                             allowUnobservedAppend: strictResume && session.interruptedHistoryId === acpSessionId
                         });
-                        if (!this.childExited) session.interruptedHistoryId = undefined;
                     } catch (error) {
                         await this.conversationHistory.disableFork();
                         if (strictHistoryVerification) throw error;
@@ -1843,7 +1835,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     // A taken row needs Retry even when a successor keeps the session alive.
                     if (this.childExited || promptDispatched) {
                         session.client.holdUndeliveredOnEnd();
-                        this.markBatchDeliveryUnknown(batch);
+                        // Stamp a taken batch's hub rows indeterminate (invoked_at stays null):
+                        // its turn never delivered them, so only Retry/Cancel remains.
+                        const localIds = batch.items.flatMap(item => item.localId ? [item.localId] : []);
+                        if (localIds.length > 0) session.client.emitSteerIndeterminate(localIds);
                     }
                     session.queue.releaseBatch(batch);
                 }
