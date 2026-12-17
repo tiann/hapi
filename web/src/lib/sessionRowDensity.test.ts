@@ -96,6 +96,27 @@ describe('sessionRowDensity relative time', () => {
         })).toBe('lastActivity')
     })
 
+    it('uses bare age when activeAt is still the creation seed (never connected)', () => {
+        const createdAt = 5_000
+        expect(sessionRowTimeReferent({
+            imported: false,
+            showStoppedTime: true,
+            active: false,
+            createdAt,
+            activeAt: createdAt,
+            updatedAt: createdAt,
+        })).toBe('lastActivity')
+        // Real stop after a connect: activeAt moved past createdAt.
+        expect(sessionRowTimeReferent({
+            imported: false,
+            showStoppedTime: true,
+            active: false,
+            createdAt,
+            activeAt: createdAt + 60_000,
+            updatedAt: createdAt + 60_000,
+        })).toBe('stoppedAt')
+    })
+
     it('names Codex import age while the import marker is set', () => {
         expect(sessionRowTimeReferent({
             imported: true,

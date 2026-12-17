@@ -129,6 +129,49 @@ describe('SessionRowSummary density', () => {
         expect(age.getAttribute('title') ?? '').toMatch(/Last activity/)
     })
 
+    it('does not label a never-connected inactive row as stopped', () => {
+        const createdAt = Date.now() - 30_000
+        render(
+            <I18nProvider>
+                <SessionRowSummary
+                    session={makeSummary({
+                        active: false,
+                        thinking: false,
+                        createdAt,
+                        activeAt: createdAt,
+                        updatedAt: createdAt,
+                        metadata: {
+                            path: '/demo/imported-pi',
+                            name: 'fresh Pi import',
+                            flavor: 'pi',
+                        },
+                    })}
+                    showStoppedTime
+                />
+            </I18nProvider>
+        )
+        const age = screen.getByTestId('session-row-age')
+        expect(age).toHaveAttribute('data-time-referent', 'lastActivity')
+        expect(age.textContent ?? '').not.toMatch(/stop/)
+    })
+
+    it('exposes the full ordinary path as a native title when truncated', () => {
+        const path = '/work/coding/hapi/worktrees/very-long-ordinary-path-that-truncates'
+        const { container } = render(
+            <I18nProvider>
+                <SessionRowSummary
+                    session={makeSummary({
+                        thinking: false,
+                        metadata: { path, name: 'ordinary path row', flavor: 'claude' },
+                    })}
+                    showPath
+                />
+            </I18nProvider>
+        )
+        const pathEl = container.querySelector('.session-row-meta .truncate')
+        expect(pathEl?.getAttribute('title')).toBe(path)
+    })
+
     it('keeps last-activity ages bare on an active row', () => {
         render(
             <I18nProvider>

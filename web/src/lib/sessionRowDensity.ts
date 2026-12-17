@@ -40,7 +40,9 @@
  *      pending heading, no "Approve:" lead. Hover still uses the per-icon
  *      bubbles. A 14rem sibling pair cannot both clear each other and fit
  *      280px. `side=top` would clear the bottom edge but clips under the
- *      list chrome on the first blocked row.
+ *      list chrome on the first blocked row. Bottom-of-scroller rows may
+ *      clip the bubble (CSS-only HoverTooltip; no flip). `title`/aria on
+ *      the schedule icon still carry the fire detail (accepted trade).
  * 2. Archive / Unpin (revealed on row hover/focus) — hit boxes clear the PR chip.
  * 3. PR chip focus (`hoverGroup=help`) — bubble may clip at the member panel
  *    bottom; `title` / aria keep the full string (accepted trade).
@@ -77,6 +79,8 @@ export function sessionRowTimeReferent(opts: {
     activeAt?: number | null
     /** Last update stamp. Used with activeAt when Active-first. */
     updatedAt?: number | null
+    /** Session creation time. Hub seeds activeAt/updatedAt to this before any connect. */
+    createdAt?: number | null
 }): SessionRowTimeReferent {
     if (opts.imported) return 'importedFromCodex'
     if (opts.showStoppedTime && !opts.active) {
@@ -84,6 +88,11 @@ export function sessionRowTimeReferent(opts: {
         // that actually won so a post-stop update is not labeled "stopped".
         const activeAt = opts.activeAt ?? 0
         const updatedAt = opts.updatedAt ?? 0
+        const createdAt = opts.createdAt ?? 0
+        // Never connected: hub initializes activeAt (and often updatedAt) to
+        // createdAt. Calling that a "stop" paints "stop just now" on a fresh
+        // inactive import before any runner handshake.
+        if (createdAt > 0 && activeAt === createdAt) return 'lastActivity'
         if (updatedAt > activeAt) return 'lastActivity'
         return 'stoppedAt'
     }

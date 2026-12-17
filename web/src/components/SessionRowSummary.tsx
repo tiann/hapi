@@ -241,6 +241,7 @@ export function SessionRowSummary(props: {
         active: s.active,
         activeAt: s.activeAt,
         updatedAt: s.updatedAt,
+        createdAt: s.createdAt,
     })
     const timeStamp = getSessionTimeStamp(s, importedAt, showStoppedTime)
     const timeAbsolute = timeStamp !== null ? formatAbsoluteDateTime(timeStamp) : null
@@ -444,7 +445,7 @@ export function SessionRowSummary(props: {
                             className="min-w-0 flex-1 truncate text-xs text-[var(--app-hint)]"
                             title={worktreeLabel
                                 ? s.metadata?.worktree?.worktreePath ?? s.metadata?.path
-                                : undefined}
+                                : s.metadata?.path}
                         >
                             {worktreeLabel ?? s.metadata?.path ?? s.id}
                         </div>
