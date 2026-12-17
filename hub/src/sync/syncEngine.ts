@@ -3313,6 +3313,23 @@ export class SyncEngine {
         messageId: string
     ): Promise<RetryIndeterminateMessageResult> {
         if (this.openCodeRewindPending(sessionId)) throw new Error('OpenCode rewind requires reconciliation')
+        const session = this.sessionCache.getSession(sessionId)
+        if (session?.metadata?.flavor === 'opencode' && !session.active) {
+            const row = this.store.messages.lookupQueuedMessage(sessionId, messageId)
+            if (row.status === 'indeterminate' && row.localId) {
+                const resume = await this.resumeSession(sessionId, session.namespace)
+                // Retry needs a CLI cancellation ACK, so wait for room membership after spawn.
+                if (resume.type !== 'success' || !await waitUntilSessionActive({
+                    getActive: () => this.io.of('/cli').adapter.rooms.has(`session:${resume.sessionId}`),
+                    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+                    now: Date.now,
+                    timeoutMs: 30_000,
+                    pollMs: 250
+                })) return { status: 'retry-unavailable', localId: row.localId }
+                sessionId = resume.sessionId
+                if (this.openCodeRewindPending(sessionId)) throw new Error('OpenCode rewind requires reconciliation')
+            }
+        }
         return this.messageService.retryIndeterminateMessage(sessionId, messageId)
     }
 
