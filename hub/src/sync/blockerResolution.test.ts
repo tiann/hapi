@@ -6,6 +6,7 @@ import {
     BLOCKER_RESOLUTION_MAX_PER_TICK,
     BLOCKER_RESOLUTION_PEER_CHECK_INTERVAL_MS,
     BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS,
+    BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS,
     BLOCKER_RESOLUTION_REPO_COOLDOWN_MS,
     blockerResolutionCheckIntervalMs,
     buildAutoResolvedReason,
@@ -13,7 +14,9 @@ import {
     createBlockerResolutionSweepState,
     createGithubIssueFetcher,
     evaluateBlockedSession,
+    githubItemKey,
     githubRepoKey,
+    isAutoClearableBlockedStatus,
     isBlockerResolutionEnabled,
     listBlockerResolutionCandidates,
     resolveGithubBlocker,
@@ -72,14 +75,30 @@ describe('rate-limit constants (reviewer-facing figures)', () => {
         expect(BLOCKER_RESOLUTION_PEER_CHECK_INTERVAL_MS).toBe(15 * 60 * 1000)
         expect(BLOCKER_RESOLUTION_MAX_PER_TICK).toBe(2)
         expect(BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS).toBe(30 * 60 * 1000)
-        expect(BLOCKER_RESOLUTION_REPO_COOLDOWN_MS).toBe(15 * 60 * 1000)
+        expect(BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS).toBe(15 * 60 * 1000)
+        expect(BLOCKER_RESOLUTION_REPO_COOLDOWN_MS).toBe(BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS)
     })
 })
 
 describe('resolveGithubBlocker', () => {
-    it('treats closed (merged or not) as resolved', () => {
+    it('treats closed as resolved when no merge condition was stated', () => {
         expect(resolveGithubBlocker({ state: 'closed' })).toBe('resolved')
         expect(resolveGithubBlocker({ state: 'closed', pull_request: {} })).toBe('resolved')
+    })
+
+    it('requires merged_at when the footer stated a merge condition', () => {
+        expect(resolveGithubBlocker(
+            { state: 'closed', pull_request: {} },
+            { requiresMerge: true }
+        )).toBe('open')
+        expect(resolveGithubBlocker(
+            { state: 'closed', pull_request: { merged_at: null } },
+            { requiresMerge: true }
+        )).toBe('open')
+        expect(resolveGithubBlocker(
+            { state: 'closed', pull_request: { merged_at: '2026-01-01T00:00:00Z' } },
+            { requiresMerge: true }
+        )).toBe('resolved')
     })
 
     it('treats open as open and missing/odd as unknown', () => {
@@ -90,7 +109,7 @@ describe('resolveGithubBlocker', () => {
 })
 
 describe('resolveSessionBlocker', () => {
-    it('resolves archived peers and non-blocking footers', () => {
+    it('resolves archived peers and completion footers', () => {
         expect(resolveSessionBlocker(session({
             metadata: { path: '/tmp', host: 'h', lifecycleState: 'archived' },
             lastNotify: { status: 'blocked', at: NOW, note: 'stale' }
@@ -99,6 +118,15 @@ describe('resolveSessionBlocker', () => {
         expect(resolveSessionBlocker(session({
             lastNotify: { status: 'done', at: NOW, note: null }
         }))).toBe('resolved')
+    })
+
+    it('stays open while a peer is still running (not complete)', () => {
+        expect(resolveSessionBlocker(session({
+            lastNotify: { status: 'running', at: NOW, note: null }
+        }))).toBe('open')
+        expect(resolveSessionBlocker(session({
+            lastNotify: { status: 'in_progress', at: NOW, note: null }
+        }))).toBe('open')
     })
 
     it('stays open while the peer still reports a blocking footer', () => {
@@ -272,6 +300,103 @@ describe('evaluateBlockedSession', () => {
             blockedAck: { at, reason: 'already handled', keys: [`notify:${at}`] }
         })
         expect(await evaluateBlockedSession(acked, deps)).toBeNull()
+    })
+
+    it('does not auto-clear needs_decision when a contextual link closes', async () => {
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => okClosed(),
+            getSession: noSession()
+        }
+        const stuck = session({
+            lastNotify: {
+                status: 'needs_decision',
+                at: NOW - 30_000,
+                note: 'Need operator approval before rollout. Context in acme/app#42.'
+            }
+        })
+        expect(isAutoClearableBlockedStatus('needs_decision')).toBe(false)
+        expect(await evaluateBlockedSession(stuck, deps)).toBeNull()
+    })
+
+    it('skips clipped notify notes so a truncated #192… cannot clear on #192', async () => {
+        let fetches = 0
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => {
+                fetches += 1
+                return okClosed()
+            },
+            getSession: noSession()
+        }
+        const clipped = session({
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 30_000,
+                note: `${'Waiting on context '.repeat(8)}acme/app#192…`
+            }
+        })
+        expect(await evaluateBlockedSession(clipped, deps)).toBeNull()
+        expect(fetches).toBe(0)
+    })
+
+    it('keeps a merge-conditioned footer blocked when the PR closed unmerged', async () => {
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => ({
+                kind: 'ok',
+                state: { state: 'closed', pull_request: { merged_at: null } }
+            }),
+            getSession: noSession()
+        }
+        const blocked = session({
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 30_000,
+                note: 'Blocked until https://github.com/acme/app/pull/42 merges'
+            }
+        })
+        expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
+    })
+
+    it('clears a merge-conditioned footer when merged_at is present', async () => {
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => ({
+                kind: 'ok',
+                state: {
+                    state: 'closed',
+                    pull_request: { merged_at: '2026-01-02T00:00:00Z' }
+                }
+            }),
+            getSession: noSession()
+        }
+        const blocked = session({
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 30_000,
+                note: 'Blocked until https://github.com/acme/app/pull/42 merges'
+            }
+        })
+        expect(await evaluateBlockedSession(blocked, deps)).not.toBeNull()
+    })
+
+    it('does not clear when a peer dependency is still running', async () => {
+        const peerId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        const blocked = session({
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 30_000,
+                note: `Blocked on peer /sessions/${peerId} finishing the rebase`
+            }
+        })
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => ({ kind: 'miss' }),
+            getSession: (id, namespace) => id === peerId && namespace === 'default'
+                ? session({
+                    id: peerId,
+                    namespace: 'default',
+                    lastNotify: { status: 'running', at: NOW, note: null }
+                })
+                : null
+        }
+        expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
     })
 })
 
@@ -481,37 +606,85 @@ describe('runBlockerResolutionSweep', () => {
         expect(result).toHaveLength(0)
     })
 
-    it('caps probes per tick', async () => {
+    it('caps GitHub GETs per tick (not sessions)', async () => {
         let fetches = 0
         const state = createBlockerResolutionSweepState()
-        const sessions = [1, 2, 3, 4].map((n) => session({
-            id: `sid-${n}`,
+        // One footer, three distinct repos — budget 2 must defer the third.
+        const multi = session({
+            id: 'multi',
             lastNotify: {
                 status: 'blocked',
-                at: NOW - n,
-                note: `Waiting on tiann/hapi#${900 + n}`
+                at: NOW - 1,
+                note: 'Waiting on acme/one#1 and acme/two#2 and acme/three#3'
             }
-        }))
+        })
         await runBlockerResolutionSweep({
-            sessions,
+            sessions: [multi],
             deps: {
                 fetchGithubIssue: async () => {
                     fetches += 1
-                    return okOpen()
+                    return okClosed()
                 },
                 getSession: noSession()
             },
             state,
             now: NOW,
             maxPerTick: 2,
-            applyClearance: () => false
+            applyClearance: () => {
+                throw new Error('must not clear when a cite was deferred')
+            }
         })
         expect(fetches).toBe(2)
+        // Deferred — no session cooldown stamp so the next tick can finish.
+        expect(state.lastCheckedAt.has('multi')).toBe(false)
+    })
+
+    it('checks two closed items in the same repository under the shared budget', async () => {
+        const calls: string[] = []
+        const state = createBlockerResolutionSweepState()
+        const fetcher = createGithubIssueFetcher({
+            itemLastNetworkAt: state.itemLastNetworkAt,
+            now: () => NOW,
+            fetchImpl: (async (input: string | URL | Request) => {
+                const url = String(input)
+                calls.push(url)
+                return new Response(JSON.stringify({
+                    state: 'closed',
+                    pull_request: { merged_at: '2026-01-01T00:00:00Z' }
+                }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' }
+                })
+            }) as typeof fetch
+        })
+        const blocked = session({
+            id: 'same-repo',
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 1,
+                note: 'Waiting on acme/app#10 and acme/app#11'
+            }
+        })
+        const cleared = await runBlockerResolutionSweep({
+            sessions: [blocked],
+            deps: {
+                fetchGithubIssue: fetcher,
+                getSession: noSession()
+            },
+            state,
+            now: NOW,
+            maxPerTick: 2,
+            applyClearance: () => true
+        })
+        expect(calls).toHaveLength(2)
+        expect(calls[0]).toContain('/issues/10')
+        expect(calls[1]).toContain('/issues/11')
+        expect(cleared).toHaveLength(1)
     })
 })
 
 describe('listBlockerResolutionCandidates', () => {
-    it('includes blocking statuses and skips done / acked', () => {
+    it('includes dependency-shaped statuses and skips operator-action / done / acked', () => {
         const at = NOW
         const candidates = listBlockerResolutionCandidates([
             session({ id: 'a', lastNotify: { status: 'blocked', at, note: 'x' } }),
@@ -521,9 +694,10 @@ describe('listBlockerResolutionCandidates', () => {
                 id: 'd',
                 lastNotify: { status: 'blocked', at, note: 'z' },
                 blockedAck: { at, reason: 'gone', keys: [`notify:${at}`] }
-            })
+            }),
+            session({ id: 'e', lastNotify: { status: 'needs_review', at, note: 'r' } })
         ])
-        expect(candidates.map((s) => s.id).sort()).toEqual(['a', 'b'])
+        expect(candidates.map((s) => s.id).sort()).toEqual(['a'])
     })
 })
 
@@ -669,23 +843,33 @@ describe('createGithubIssueFetcher (anonymous item GET)', () => {
         }
     })
 
-    it('respects per-repo cooldown', async () => {
+    it('respects per-item cooldown without blocking a sibling issue in the same repo', async () => {
         let calls = 0
         const fetchImpl: typeof fetch = (async () => {
             calls += 1
-            return new Response('nope', { status: 500 })
+            return new Response(JSON.stringify({ state: 'closed' }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' }
+            })
         }) as unknown as typeof fetch
-        const repoLastNetworkAt = new Map<string, number>([
-            [githubRepoKey('tiann', 'hapi'), NOW - 1_000]
+        const itemLastNetworkAt = new Map<string, number>([
+            [githubItemKey('tiann', 'hapi', 987), NOW - 1_000]
         ])
         const fetcher = createGithubIssueFetcher({
             fetchImpl,
-            repoLastNetworkAt,
+            itemLastNetworkAt,
             now: () => NOW,
-            repoCooldownMs: BLOCKER_RESOLUTION_REPO_COOLDOWN_MS
+            itemCooldownMs: BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS
         })
-        expect(await fetcher(ref)).toEqual({ kind: 'miss' })
+        expect(await fetcher(ref)).toEqual({ kind: 'deferred' })
         expect(calls).toBe(0)
+        expect(await fetcher({ ...ref, number: 988 })).toEqual({
+            kind: 'ok',
+            state: { state: 'closed' }
+        })
+        expect(calls).toBe(1)
+        // Legacy alias still accepted.
+        expect(githubRepoKey('tiann', 'hapi')).toBe('tiann/hapi')
     })
 
     it('reports rate_limited on 403/429 and invokes onRateLimited', async () => {

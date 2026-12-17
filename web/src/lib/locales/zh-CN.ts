@@ -548,7 +548,7 @@ export default {
   'session.menu.linkPr': '关联拉取请求…',
   'session.menu.linkedPr': '已关联拉取请求',
   'settings.general.githubPrAwareness': 'GitHub PR 感知',
-  'settings.general.githubPrAwareness.desc': '显示 PR 标签，并允许会话关联到 GitHub 拉取请求。默认关闭。',
+  'settings.general.githubPrAwareness.desc': '显示 PR 标签，允许会话关联到 GitHub 拉取请求，并在所引用的公开 PR/issue 解决后自动清除过期的 blocked 状态。默认关闭。',
   'settings.general.githubPrAwareness.envPinned': '由 HAPI_GITHUB_PR_AWARENESS 固定',
 
   'dialog.archive.title': '归档会话',

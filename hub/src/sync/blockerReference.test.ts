@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import type { ExternalRef } from '@hapi/protocol/types'
 import {
     collectBlockerProbeText,
+    isClippedNotifyNote,
     parseBlockerReferences,
     type BlockerReference
 } from './blockerReference'
@@ -97,6 +98,14 @@ describe('parseBlockerReferences — fail closed on lossy prose', () => {
         ])
     })
 
+    it('qualifies unprefixed bare #N after whitespace when exactly one linked ref matches', () => {
+        const note = 'Waiting on #42'
+        const refs = [githubPr('acme/app', 42)]
+        expect(keysOf(parseBlockerReferences(note, { externalRefs: refs }))).toEqual([
+            'acme/app#42'
+        ])
+    })
+
     it('does not qualify a bare #N when two linked refs share the same number on different repos', () => {
         const note = 'Waiting on #42'
         const refs = [
@@ -104,6 +113,20 @@ describe('parseBlockerReferences — fail closed on lossy prose', () => {
             githubPr('acme/two', 42)
         ]
         expect(parseBlockerReferences(note, { externalRefs: refs })).toEqual([])
+    })
+
+    it('marks a stated merge condition on the GitHub reference', () => {
+        const refs = parseBlockerReferences(
+            'Blocked until https://github.com/acme/app/pull/42 merges'
+        )
+        expect(refs).toHaveLength(1)
+        expect(refs[0]).toMatchObject({
+            kind: 'github',
+            owner: 'acme',
+            repo: 'app',
+            number: 42,
+            requiresMerge: true
+        })
     })
 
     it('ignores GHES / non-github.com URLs (Variant A host scope)', () => {
@@ -139,5 +162,13 @@ describe('collectBlockerProbeText', () => {
         ])).toBe(
             'waiting on tiann/hapi#987\nalso peer /sessions/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
         )
+    })
+})
+
+describe('isClippedNotifyNote', () => {
+    it('detects the U+2026 ellipsis clampNotifyNote appends', () => {
+        expect(isClippedNotifyNote('Waiting on acme/app#192…')).toBe(true)
+        expect(isClippedNotifyNote('Waiting on acme/app#1922')).toBe(false)
+        expect(isClippedNotifyNote(null)).toBe(false)
     })
 })

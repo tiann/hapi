@@ -23,11 +23,14 @@ const OWNER_REPO_HASH_RE =
     /\b([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\s*#\s*(?:PR\s*)?(\d+)\b/gi
 
 /**
- * Bare `#123` / `PR #123` / `issue #123` — only usable when an externalRef
- * uniquely qualifies the number. Captures optional kind hint + number.
+ * Bare `#123` / `PR #123` / `issue #123`.
+ *
+ * Leading `\b` before an optional-absent prefix fails for whitespace + `#`
+ * (both non-word chars → no boundary). Accept start-of-string / whitespace /
+ * opener punctuation, or a word-bounded kind prefix, before `#N`.
  */
 const BARE_HASH_RE =
-    /\b(?:(PRs?|pull\s*requests?|issues?)\s*)?#\s*(\d+)\b/gi
+    /(?:(?:^|[\s([{])(?:(PRs?|pull\s*requests?|issues?)\s*)?#\s*|(\b(?:PRs?|pull\s*requests?|issues?)\s+)#\s*)(\d+)\b/gi
 
 export type GithubBlockerReference = {
     kind: 'github'
@@ -35,6 +38,11 @@ export type GithubBlockerReference = {
     repo: string
     number: number
     host: 'github.com'
+    /**
+     * Prose stated a merge condition ("until … merges", "to merge"). Closed
+     * without merge evidence must not clear these.
+     */
+    requiresMerge?: boolean
 }
 
 export type SessionBlockerReference = {
@@ -65,7 +73,19 @@ export function blockerReferenceKey(ref: BlockerReference): string {
 
 function pushUnique(out: BlockerReference[], seen: Set<string>, ref: BlockerReference): void {
     const key = blockerReferenceKey(ref)
-    if (seen.has(key)) return
+    const existing = out.find((item) => blockerReferenceKey(item) === key)
+    if (existing) {
+        // Upgrade a prior hit if this occurrence carries a stronger merge cue.
+        if (
+            ref.kind === 'github'
+            && existing.kind === 'github'
+            && ref.requiresMerge
+            && !existing.requiresMerge
+        ) {
+            existing.requiresMerge = true
+        }
+        return
+    }
     seen.add(key)
     out.push(ref)
 }
@@ -123,6 +143,27 @@ function qualifyBareNumber(
 }
 
 /**
+ * True when prose near a GitHub cite states that merge (not mere close) is
+ * the clearance condition.
+ */
+export function githubRefRequiresMerge(
+    text: string,
+    matchStart: number,
+    matchEnd: number
+): boolean {
+    const after = text.slice(matchEnd, Math.min(text.length, matchEnd + 48))
+    if (/\bmerges?\b/i.test(after) || /\bto\s+merge\b/i.test(after)) return true
+    const before = text.slice(Math.max(0, matchStart - 72), matchStart)
+    if (
+        /\b(until|when|after|once|waiting(?:\s+on|\s+for)?|blocked(?:\s+until|\s+on)?)\b/i.test(before)
+        && /\bmerg(?:e|es|ed|ing)\b/i.test(before + after)
+    ) {
+        return true
+    }
+    return false
+}
+
+/**
  * Parse resolvable blocker references from notify prose.
  *
  * Returns `[]` when nothing is safely resolvable — callers must leave the
@@ -155,13 +196,15 @@ export function parseBlockerReferences(
         const number = Number(match[4])
         if (!owner || !repo || !Number.isInteger(number) || number <= 0) continue
         const index = match.index ?? 0
-        claim(index, index + match[0].length)
+        const end = index + match[0].length
+        claim(index, end)
         pushUnique(out, seen, {
             kind: 'github',
             owner,
             repo,
             number,
-            host: 'github.com'
+            host: 'github.com',
+            requiresMerge: githubRefRequiresMerge(text, index, end) || undefined
         })
     }
 
@@ -174,13 +217,15 @@ export function parseBlockerReferences(
         if (!parsed) continue
         const index = match.index ?? 0
         if (isClaimed(index, index + match[0].length)) continue
-        claim(index, index + match[0].length)
+        const end = index + match[0].length
+        claim(index, end)
         pushUnique(out, seen, {
             kind: 'github',
             owner: parsed.owner,
             repo: parsed.repo,
             number,
-            host: 'github.com'
+            host: 'github.com',
+            requiresMerge: githubRefRequiresMerge(text, index, end) || undefined
         })
     }
 
@@ -211,14 +256,22 @@ export function parseBlockerReferences(
 
     BARE_HASH_RE.lastIndex = 0
     for (const match of text.matchAll(BARE_HASH_RE)) {
-        const number = Number(match[2])
+        const number = Number(match[3])
         if (!Number.isInteger(number) || number <= 0) continue
         const index = match.index ?? 0
-        if (isClaimed(index, index + match[0].length)) continue
+        // Leading whitespace / opener is part of the match — claim the `#…`
+        // span so we do not block overlapping owner/repo cites incorrectly.
+        const hashOffset = match[0].search(/#/)
+        const claimStart = hashOffset >= 0 ? index + hashOffset : index
+        const end = index + match[0].length
+        if (isClaimed(claimStart, end)) continue
         const qualified = qualifyBareNumber(number, linked)
         if (!qualified) continue
-        claim(index, index + match[0].length)
-        pushUnique(out, seen, qualified)
+        claim(claimStart, end)
+        pushUnique(out, seen, {
+            ...qualified,
+            requiresMerge: githubRefRequiresMerge(text, claimStart, end) || undefined
+        })
     }
 
     return out
@@ -235,4 +288,12 @@ export function collectBlockerProbeText(
         .map((part) => (typeof part === 'string' ? part.trim() : ''))
         .filter((part) => part.length > 0)
         .join('\n')
+}
+
+/**
+ * `clampNotifyNote` appends U+2026 when the stored display note was truncated.
+ * Parsing a clipped note can invent the wrong `#N` (e.g. `#192…` → `#192`).
+ */
+export function isClippedNotifyNote(note: string | null | undefined): boolean {
+    return typeof note === 'string' && note.includes('…')
 }
