@@ -1,0 +1,158 @@
+import { describe, expect, it } from 'bun:test'
+import { Hono } from 'hono'
+import type { WebAppEnv } from '../middleware/auth'
+import type { GithubCredentialStatus } from '../../config/githubCredential'
+import { createGithubCredentialRoutes, type GithubCredentialRouteDeps } from './githubCredential'
+
+const NOT_CONFIGURED: GithubCredentialStatus = {
+    configured: false,
+    hint: null,
+    broadScopeWarning: false,
+    check: null,
+}
+
+function createApp(deps: Partial<GithubCredentialRouteDeps>, namespace = 'default') {
+    const app = new Hono<WebAppEnv>()
+    app.use('*', async (c, next) => {
+        c.set('namespace', namespace)
+        await next()
+    })
+    const fullDeps: GithubCredentialRouteDeps = {
+        getStatus: async () => NOT_CONFIGURED,
+        setToken: async () => {
+            throw new Error('should not write')
+        },
+        clear: async () => NOT_CONFIGURED,
+        recheck: async () => NOT_CONFIGURED,
+        ...deps,
+    }
+    app.route('/api', createGithubCredentialRoutes({ deps: fullDeps }))
+    return app
+}
+
+describe('github credential routes', () => {
+    it('returns the current status on GET', async () => {
+        const app = createApp({ getStatus: async () => NOT_CONFIGURED })
+        const response = await app.request('/api/settings/github-credential')
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual(NOT_CONFIGURED)
+    })
+
+    it('validates and saves a token on PUT', async () => {
+        const saved: GithubCredentialStatus = {
+            configured: true,
+            hint: '••••cdef',
+            broadScopeWarning: false,
+            check: {
+                result: 'valid',
+                login: 'octocat',
+                expiresAt: null,
+                visibleRepoCount: 1,
+                visibleRepos: ['octocat/hello-world'],
+                hasMoreRepos: false,
+                classicScopes: null,
+                error: null,
+                checkedAt: '2026-01-01T00:00:00.000Z',
+            },
+        }
+        let receivedToken: string | null = null
+        const app = createApp({
+            setToken: async (token) => {
+                receivedToken = token
+                return saved
+            },
+        })
+
+        const response = await app.request('/api/settings/github-credential', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ token: 'github_pat_abcdef' }),
+        })
+
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual(saved)
+        expect(receivedToken as string | null).toBe('github_pat_abcdef')
+    })
+
+    it('rejects an empty-body PUT', async () => {
+        const app = createApp({})
+        const response = await app.request('/api/settings/github-credential', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({}),
+        })
+        expect(response.status).toBe(400)
+    })
+
+    it('rejects a whitespace-only token at the schema level (400), not deeper as a 500', async () => {
+        const app = createApp({})
+        const response = await app.request('/api/settings/github-credential', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ token: '   \n\t  ' }),
+        })
+        expect(response.status).toBe(400)
+    })
+
+    it('surfaces setToken failures as 500 without leaking internals beyond the message', async () => {
+        const app = createApp({
+            setToken: async () => {
+                throw new Error('Token is required')
+            },
+        })
+        const response = await app.request('/api/settings/github-credential', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ token: 'x' }),
+        })
+        expect(response.status).toBe(500)
+        expect(await response.json()).toEqual({ error: 'Token is required' })
+    })
+
+    it('clears the credential on DELETE', async () => {
+        let cleared = false
+        const app = createApp({
+            clear: async () => {
+                cleared = true
+                return NOT_CONFIGURED
+            },
+        })
+        const response = await app.request('/api/settings/github-credential', { method: 'DELETE' })
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual(NOT_CONFIGURED)
+        expect(cleared).toBe(true)
+    })
+
+    it('triggers a recheck on POST .../recheck', async () => {
+        let rechecked = false
+        const app = createApp({
+            recheck: async () => {
+                rechecked = true
+                return NOT_CONFIGURED
+            },
+        })
+        const response = await app.request('/api/settings/github-credential/recheck', { method: 'POST' })
+        expect(response.status).toBe(200)
+        expect(rechecked).toBe(true)
+    })
+
+    it('rejects every verb for non-default namespaces (hub-owner-only credential)', async () => {
+        const app = createApp({}, 'tenant')
+
+        const getResponse = await app.request('/api/settings/github-credential')
+        expect(getResponse.status).toBe(403)
+
+        const putResponse = await app.request('/api/settings/github-credential', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ token: 'x' }),
+        })
+        expect(putResponse.status).toBe(403)
+
+        const deleteResponse = await app.request('/api/settings/github-credential', { method: 'DELETE' })
+        expect(deleteResponse.status).toBe(403)
+
+        const recheckResponse = await app.request('/api/settings/github-credential/recheck', { method: 'POST' })
+        expect(recheckResponse.status).toBe(403)
+    })
+})

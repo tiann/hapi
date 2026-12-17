@@ -151,6 +151,28 @@ export interface TranscriptionCredentialsUpdate {
     elevenLabsMaxDurationSeconds?: number | null
 }
 
+export type GithubCredentialCheckResult = 'valid' | 'invalid' | 'expired' | 'rate_limited' | 'error'
+
+export interface GithubCredentialCheck {
+    result: GithubCredentialCheckResult
+    login: string | null
+    /** ISO 8601, or null when GitHub reported no expiry. */
+    expiresAt: string | null
+    visibleRepoCount: number | null
+    visibleRepos: string[]
+    hasMoreRepos: boolean
+    classicScopes: string[] | null
+    error: string | null
+    checkedAt: string
+}
+
+export interface GithubCredentialStatus {
+    configured: boolean
+    hint: string | null
+    broadScopeWarning: boolean
+    check: GithubCredentialCheck | null
+}
+
 // Keep scoped content-search bodies comfortably below the Hub's 256 KiB
 // request limit. The remaining space covers the query, limit, and JSON body
 // framing; callers still get one merged result set for large visible scopes.
@@ -1832,6 +1854,29 @@ export class ApiClient {
         return await this.request('/api/voice/transcription/credentials', {
             method: 'PUT',
             body: JSON.stringify(update),
+        })
+    }
+
+    async fetchGithubCredential(): Promise<GithubCredentialStatus> {
+        return await this.request('/api/settings/github-credential')
+    }
+
+    async setGithubCredential(token: string): Promise<GithubCredentialStatus> {
+        return await this.request('/api/settings/github-credential', {
+            method: 'PUT',
+            body: JSON.stringify({ token }),
+        })
+    }
+
+    async clearGithubCredential(): Promise<GithubCredentialStatus> {
+        return await this.request('/api/settings/github-credential', {
+            method: 'DELETE',
+        })
+    }
+
+    async recheckGithubCredential(): Promise<GithubCredentialStatus> {
+        return await this.request('/api/settings/github-credential/recheck', {
+            method: 'POST',
         })
     }
 

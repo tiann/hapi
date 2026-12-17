@@ -1,0 +1,286 @@
+import { afterEach, describe, expect, it } from 'bun:test'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+    checkGithubToken,
+    clearGithubCredential,
+    getGithubCredentialStatus,
+    recheckGithubCredential,
+    setGithubCredential,
+} from './githubCredential'
+
+function makeTempDir(): string {
+    return mkdtempSync(join(tmpdir(), 'hapi-github-cred-'))
+}
+
+function jsonResponse(body: unknown, init: { status?: number; headers?: Record<string, string> } = {}): Response {
+    return new Response(JSON.stringify(body), {
+        status: init.status ?? 200,
+        headers: { 'content-type': 'application/json', ...init.headers },
+    })
+}
+
+describe('githubCredential', () => {
+    let dir: string | null = null
+
+    afterEach(() => {
+        if (dir) {
+            rmSync(dir, { recursive: true, force: true })
+            dir = null
+        }
+    })
+
+    describe('checkGithubToken', () => {
+        it('reports valid with identity, expiry, and visible repos', async () => {
+            const fetchImpl = (async (url: string | URL) => {
+                const href = url.toString()
+                if (href.endsWith('/user')) {
+                    return jsonResponse(
+                        { login: 'octocat' },
+                        { headers: { 'github-authentication-token-expiration': '2099-01-01 00:00:00 UTC' } }
+                    )
+                }
+                if (href.includes('/user/repos')) {
+                    return jsonResponse([{ full_name: 'octocat/hello-world' }, { full_name: 'octocat/other' }])
+                }
+                throw new Error(`unexpected url ${href}`)
+            }) as unknown as typeof fetch
+
+            const check = await checkGithubToken('token-abc', fetchImpl)
+            expect(check.result).toBe('valid')
+            expect(check.login).toBe('octocat')
+            expect(check.expiresAt).toBe(new Date('2099-01-01T00:00:00Z').toISOString())
+            expect(check.visibleRepoCount).toBe(2)
+            expect(check.visibleRepos).toEqual(['octocat/hello-world', 'octocat/other'])
+            expect(check.hasMoreRepos).toBe(false)
+            expect(check.error).toBeNull()
+        })
+
+        it('reports expired when the expiration header is in the past, not valid', async () => {
+            const fetchImpl = (async (url: string | URL) => {
+                const href = url.toString()
+                if (href.endsWith('/user')) {
+                    return jsonResponse(
+                        { login: 'octocat' },
+                        { headers: { 'github-authentication-token-expiration': '2000-01-01 00:00:00 UTC' } }
+                    )
+                }
+                return jsonResponse([])
+            }) as unknown as typeof fetch
+
+            const check = await checkGithubToken('token-abc', fetchImpl)
+            expect(check.result).toBe('expired')
+        })
+
+        it('reports invalid (not error or rate_limited) on 401 — bad credentials is a distinct state', async () => {
+            const fetchImpl = (async () => jsonResponse({ message: 'Bad credentials' }, { status: 401 })) as unknown as typeof fetch
+            const check = await checkGithubToken('bad-token', fetchImpl)
+            expect(check.result).toBe('invalid')
+            expect(check.login).toBeNull()
+        })
+
+        it('reports expired (not invalid) on 401 when GitHub says so in the body — real expiry is a 401, not a stale 200', async () => {
+            const fetchImpl = (async () =>
+                jsonResponse({ message: 'This fine-grained personal access token has expired.' }, { status: 401 })
+            ) as unknown as typeof fetch
+            const check = await checkGithubToken('expired-token', fetchImpl)
+            expect(check.result).toBe('expired')
+        })
+
+        it('reports rate_limited (not invalid) on 403 with zero remaining quota', async () => {
+            const fetchImpl = (async () =>
+                jsonResponse({ message: 'rate limited' }, { status: 403, headers: { 'x-ratelimit-remaining': '0' } })
+            ) as unknown as typeof fetch
+            const check = await checkGithubToken('token-abc', fetchImpl)
+            expect(check.result).toBe('rate_limited')
+        })
+
+        it('reports error (not invalid) on network failure', async () => {
+            const fetchImpl = (async () => {
+                throw new Error('ECONNRESET')
+            }) as unknown as typeof fetch
+            const check = await checkGithubToken('token-abc', fetchImpl)
+            expect(check.result).toBe('error')
+            expect(check.error).toBe('ECONNRESET')
+        })
+
+        it('captures classic X-OAuth-Scopes for the broad-scope warning', async () => {
+            const fetchImpl = (async (url: string | URL) => {
+                const href = url.toString()
+                if (href.endsWith('/user')) {
+                    return jsonResponse({ login: 'octocat' }, { headers: { 'x-oauth-scopes': 'repo, gist' } })
+                }
+                return jsonResponse([])
+            }) as unknown as typeof fetch
+            const check = await checkGithubToken('token-abc', fetchImpl)
+            expect(check.classicScopes).toEqual(['repo', 'gist'])
+        })
+
+        it('still reports identity/expiry when the repo list probe fails', async () => {
+            const fetchImpl = (async (url: string | URL) => {
+                const href = url.toString()
+                if (href.endsWith('/user')) return jsonResponse({ login: 'octocat' })
+                return jsonResponse({ message: 'forbidden' }, { status: 403 })
+            }) as unknown as typeof fetch
+            const check = await checkGithubToken('token-abc', fetchImpl)
+            expect(check.result).toBe('valid')
+            expect(check.visibleRepoCount).toBeNull()
+        })
+    })
+
+    describe('persistence', () => {
+        it('returns not-configured status when nothing is saved', async () => {
+            dir = makeTempDir()
+            const status = await getGithubCredentialStatus(dir)
+            expect(status).toEqual({ configured: false, hint: null, broadScopeWarning: false, check: null })
+        })
+
+        it('validates before persisting and masks the stored token', async () => {
+            dir = makeTempDir()
+            const fetchImpl = (async (url: string | URL) => {
+                const href = url.toString()
+                if (href.endsWith('/user')) return jsonResponse({ login: 'octocat' })
+                return jsonResponse([{ full_name: 'octocat/hello-world' }])
+            }) as unknown as typeof fetch
+
+            const status = await setGithubCredential(dir, 'github_pat_abcdef1234', fetchImpl)
+            expect(status.configured).toBe(true)
+            expect(status.hint).toBe('••••1234')
+            expect(status.check?.result).toBe('valid')
+            expect(status.check?.login).toBe('octocat')
+
+            // Persisted settings.json never stores the plaintext hint-visible shape raw to callers.
+            const onDisk = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'))
+            expect(onDisk.githubCredential.token).toBe('github_pat_abcdef1234')
+        })
+
+        it('surfaces a broad-scope warning for a classic token with repo scope', async () => {
+            dir = makeTempDir()
+            const fetchImpl = (async (url: string | URL) => {
+                const href = url.toString()
+                if (href.endsWith('/user')) return jsonResponse({ login: 'octocat' }, { headers: { 'x-oauth-scopes': 'repo' } })
+                return jsonResponse([])
+            }) as unknown as typeof fetch
+
+            const status = await setGithubCredential(dir, 'ghp_classictoken', fetchImpl)
+            expect(status.broadScopeWarning).toBe(true)
+        })
+
+        it('rejects an empty token without writing settings', async () => {
+            dir = makeTempDir()
+            await expect(setGithubCredential(dir, '   ')).rejects.toThrow('Token is required')
+        })
+
+        it('clears the stored credential back to not-configured', async () => {
+            dir = makeTempDir()
+            const fetchImpl = (async () => jsonResponse({ login: 'octocat' })) as unknown as typeof fetch
+            await setGithubCredential(dir, 'github_pat_abcdef1234', fetchImpl)
+
+            const status = await clearGithubCredential(dir)
+            expect(status).toEqual({ configured: false, hint: null, broadScopeWarning: false, check: null })
+        })
+
+        it('recheck is a no-op returning null when nothing is configured', async () => {
+            dir = makeTempDir()
+            const result = await recheckGithubCredential(dir)
+            expect(result).toBeNull()
+        })
+
+        it('recheck re-validates the stored token and updates drifted state (e.g. newly expired)', async () => {
+            dir = makeTempDir()
+            const validFetch = (async (url: string | URL) => {
+                const href = url.toString()
+                if (href.endsWith('/user')) {
+                    return jsonResponse(
+                        { login: 'octocat' },
+                        { headers: { 'github-authentication-token-expiration': '2099-01-01 00:00:00 UTC' } }
+                    )
+                }
+                return jsonResponse([])
+            }) as unknown as typeof fetch
+            await setGithubCredential(dir, 'github_pat_abcdef1234', validFetch)
+
+            const expiredFetch = (async (url: string | URL) => {
+                const href = url.toString()
+                if (href.endsWith('/user')) {
+                    return jsonResponse(
+                        { login: 'octocat' },
+                        { headers: { 'github-authentication-token-expiration': '2000-01-01 00:00:00 UTC' } }
+                    )
+                }
+                return jsonResponse([])
+            }) as unknown as typeof fetch
+
+            const status = await recheckGithubCredential(dir, expiredFetch)
+            expect(status?.check?.result).toBe('expired')
+            expect(status?.configured).toBe(true)
+        })
+
+        it('recheck discards its result instead of resurrecting a credential cleared while the check was in flight', async () => {
+            dir = makeTempDir()
+            const seedFetch = (async () => jsonResponse({ login: 'octocat' })) as unknown as typeof fetch
+            await setGithubCredential(dir, 'github_pat_abcdef1234', seedFetch)
+
+            const raceFetch = (async (url: string | URL) => {
+                const href = url.toString()
+                if (href.endsWith('/user')) {
+                    // A concurrent Remove lands while this recheck's network
+                    // validation is still in flight.
+                    await clearGithubCredential(dir as string)
+                    return jsonResponse({ login: 'octocat' })
+                }
+                return jsonResponse([])
+            }) as unknown as typeof fetch
+
+            const status = await recheckGithubCredential(dir, raceFetch)
+            expect(status?.configured).toBe(false)
+            const onDisk = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'))
+            expect(onDisk.githubCredential).toBeUndefined()
+        })
+
+        it('recheck discards its result instead of clobbering a token saved while the check was in flight', async () => {
+            dir = makeTempDir()
+            const seedFetch = (async () => jsonResponse({ login: 'octocat' })) as unknown as typeof fetch
+            await setGithubCredential(dir, 'token-A', seedFetch)
+
+            const raceFetch = (async (url: string | URL) => {
+                const href = url.toString()
+                if (href.endsWith('/user')) {
+                    // A concurrent save replaces token-A with token-B while
+                    // this recheck of token-A is still validating.
+                    await setGithubCredential(dir as string, 'token-B', seedFetch)
+                    return jsonResponse({ login: 'octocat-stale' })
+                }
+                return jsonResponse([])
+            }) as unknown as typeof fetch
+
+            await recheckGithubCredential(dir, raceFetch)
+
+            const onDisk = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'))
+            expect(onDisk.githubCredential.token).toBe('token-B')
+        })
+
+        it('an explicit save discards its result instead of resurrecting over a Remove that lands mid-validation', async () => {
+            dir = makeTempDir()
+            const seedFetch = (async () => jsonResponse({ login: 'octocat' })) as unknown as typeof fetch
+            await setGithubCredential(dir, 'token-A', seedFetch)
+
+            const raceFetch = (async (url: string | URL) => {
+                const href = url.toString()
+                if (href.endsWith('/user')) {
+                    // A concurrent Remove lands while this save's validation
+                    // of the replacement token-B is still in flight.
+                    await clearGithubCredential(dir as string)
+                    return jsonResponse({ login: 'octocat' })
+                }
+                return jsonResponse([])
+            }) as unknown as typeof fetch
+
+            const status = await setGithubCredential(dir, 'token-B', raceFetch)
+            expect(status.configured).toBe(false)
+            const onDisk = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'))
+            expect(onDisk.githubCredential).toBeUndefined()
+        })
+    })
+})

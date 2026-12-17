@@ -25,6 +25,13 @@ export interface Settings {
     corsOrigins?: string[]
     /** Opt-in GitHub PR awareness for sessions (tiann/hapi#1162). Default off. */
     githubPrAwareness?: boolean
+    /**
+     * Hub-owned GitHub credential for PR/issue awareness (tiann/hapi#2969).
+     * Settings-backed only — distinct from the GITHUB_TOKEN/GH_TOKEN env
+     * credential the blocker-resolution sweep reads. See
+     * hub/src/config/githubCredential.ts for validation/recheck logic.
+     */
+    githubCredential?: import('./githubCredential').StoredGithubCredential
     // Push delivery (FCM + iOS/APNs) — persisted from env like the rest of
     // this section; interpreted by fcmConfig.ts / iosPushConfig.ts.
     androidPushMode?: string
