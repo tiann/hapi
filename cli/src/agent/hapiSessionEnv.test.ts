@@ -1,14 +1,19 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { configuration } from '@/configuration'
 import {
+    HAPI_CURSOR_ORIGIN_SESSION_ID_ENV,
     HAPI_SESSION_ID_ENV,
+    clearInheritedCursorOrigin,
+    exportCursorOriginSessionEnv,
     exportHapiHubAuthEnv,
-    exportHapiSessionEnv
+    exportHapiSessionEnv,
+    resolveDisplayLinksOwningSessionId,
 } from './hapiSessionEnv'
 
 describe('exportHapiSessionEnv', () => {
     afterEach(() => {
         delete process.env[HAPI_SESSION_ID_ENV]
+        delete process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]
     })
 
     it('publishes HAPI_SESSION_ID for child agent shells', () => {
@@ -16,10 +21,69 @@ describe('exportHapiSessionEnv', () => {
         expect(process.env[HAPI_SESSION_ID_ENV]).toBe('session-abc')
     })
 
+    it('does not stamp or clear Cursor ORIGIN (clear is CLI-entry only)', () => {
+        process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV] = 'already-stamped'
+        exportHapiSessionEnv('session-abc')
+        expect(process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]).toBe('already-stamped')
+    })
+
     it('ignores empty session ids', () => {
         delete process.env[HAPI_SESSION_ID_ENV]
         exportHapiSessionEnv('')
         expect(process.env[HAPI_SESSION_ID_ENV]).toBeUndefined()
+    })
+})
+
+describe('clearInheritedCursorOrigin', () => {
+    afterEach(() => {
+        delete process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]
+        delete process.env[HAPI_SESSION_ID_ENV]
+    })
+
+    it('drops a parent origin so a non-Cursor child does not paint into the parent chat', () => {
+        process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV] = 'parent-cursor-chat'
+        clearInheritedCursorOrigin()
+        exportHapiSessionEnv('child-claude-session')
+        expect(process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]).toBeUndefined()
+        expect(resolveDisplayLinksOwningSessionId()).toBe('child-claude-session')
+    })
+})
+
+describe('exportCursorOriginSessionEnv', () => {
+    afterEach(() => {
+        delete process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]
+    })
+
+    it('stamps ORIGIN for Cursor ACP display_links binding', () => {
+        exportCursorOriginSessionEnv('session-cursor')
+        expect(process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]).toBe('session-cursor')
+    })
+
+    it('ignores empty session ids', () => {
+        exportCursorOriginSessionEnv('')
+        expect(process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]).toBeUndefined()
+    })
+})
+
+describe('resolveDisplayLinksOwningSessionId', () => {
+    afterEach(() => {
+        delete process.env[HAPI_SESSION_ID_ENV]
+        delete process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]
+    })
+
+    it('never falls through from origin to a worker-row HAPI_SESSION_ID', () => {
+        process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV] = 'chat-row'
+        process.env[HAPI_SESSION_ID_ENV] = 'worker-row'
+        expect(resolveDisplayLinksOwningSessionId()).toBe('chat-row')
+    })
+
+    it('CLI-entry clear then Cursor stamp leaves origin winning over worker-row HAPI_SESSION_ID', () => {
+        process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV] = 'stale-parent-origin'
+        clearInheritedCursorOrigin()
+        exportHapiSessionEnv('worker-row')
+        exportCursorOriginSessionEnv('chat-row')
+        expect(resolveDisplayLinksOwningSessionId()).toBe('chat-row')
+        expect(process.env[HAPI_SESSION_ID_ENV]).toBe('worker-row')
     })
 })
 
