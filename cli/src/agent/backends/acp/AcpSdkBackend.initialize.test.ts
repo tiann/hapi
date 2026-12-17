@@ -37,16 +37,26 @@ vi.mock('./AcpStdioTransport', () => {
 import { AcpSdkBackend } from './AcpSdkBackend';
 
 describe('AcpSdkBackend.initialize', () => {
-    it('forwards the transport exit signal', async () => {
-        transportState.exitHandlers.length = 0;
-        const backend = new AcpSdkBackend({ command: 'opencode', args: ['acp'] });
-        const onExit = vi.fn();
-        backend.setExitListener(onExit);
+    it.each(['linux', 'win32'])('opts into early exit only on POSIX (%s)', async platform => {
+        const original = process.platform;
+        Object.defineProperty(process, 'platform', { value: platform });
+        try {
+            transportState.exitHandlers.length = 0;
+            const backend = new AcpSdkBackend({ command: 'opencode', args: ['acp'] });
+            const onExit = vi.fn();
+            backend.setExitListener(onExit);
 
-        await backend.initialize();
-        transportState.exitHandlers[0]();
+            await backend.initialize();
+            if (platform === 'win32') {
+                expect(transportState.exitHandlers).toHaveLength(0);
+                return;
+            }
+            transportState.exitHandlers[0]();
 
-        expect(onExit).toHaveBeenCalledTimes(1);
+            expect(onExit).toHaveBeenCalledTimes(1);
+        } finally {
+            Object.defineProperty(process, 'platform', { value: original });
+        }
     });
 
     it('advertises Cursor-compatible parameterized model picker support', async () => {

@@ -312,7 +312,7 @@ export class AcpSdkBackend implements AgentBackend {
             command: this.options.command,
             args: this.options.args,
             env: this.options.env,
-            isolateProcessGroup: !!this.exitListener && process.platform !== 'win32',
+            isolateProcessGroup: !!this.exitListener,
             cwd: this.options.spawnCwd
         });
         const transport = await this.transportOpening;
@@ -1333,7 +1333,7 @@ export class AcpSdkBackend implements AgentBackend {
 
     /** Set before initialize to recover on unexpected transport loss. */
     setExitListener(listener: (() => void) | null): void {
-        this.exitListener = listener;
+        this.exitListener = process.platform === 'win32' ? null : listener;
     }
 
     isTransportAlive(): boolean {
