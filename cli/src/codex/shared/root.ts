@@ -92,6 +92,7 @@ export class SharedCodexRoot {
         this.session = bootstrap.session;
         this.client = new CodexAppServerClient({ endpoint: host.endpoint, token: host.token, cwd: bootstrap.workingDirectory });
         this.client.setNotificationHandler((method, params) => {
+            if (this.closed) return;
             if (this.host.attached && ['thread/reverted', 'thread/rolledBack'].includes(method)
                 && (record(params).threadId === this.threadId || this.children.has(String(record(params).threadId)))) {
                 this.invalidateHistory(); return;
@@ -405,13 +406,20 @@ export class SharedCodexRoot {
     private async notification(method: string, params: unknown, modelAtReceipt?: string, receivedAt = Date.now()): Promise<void> {
         // Native broadcasts can arrive while bind() is loading the local
         // ledger, before a projection exists. bind's full read reconciles them.
-        if (!this.threadId || !this.projection || this.closed || this.host.attached && this.stopping) return;
+        if (!this.threadId || !this.projection || this.host.attached && this.stopping) return;
         const p = record(params);
         if (method === 'thread/started') {
             const thread = record(p.thread); const id = string(thread.id);
             if (id) this.ancestry.set(id, string(thread.parentThreadId) ?? null);
         }
         const eventThread = string(p.threadId) ?? string(record(p.thread).id);
+        if (this.closed) {
+            // close() disconnects to cancel pending reads, then drains events
+            // accepted before disconnect. Only project to already bound threads.
+            const projection = eventThread && eventThread !== this.threadId ? this.children.get(eventThread) : this.projection;
+            await projection?.notification(method, params, modelAtReceipt, receivedAt);
+            return;
+        }
         if (this.host.attached && ['thread/reverted', 'thread/rolledBack'].includes(method)
             && eventThread && await this.ownsThread(eventThread)) { this.invalidateHistory(); return; }
         if (eventThread && eventThread !== this.threadId) {

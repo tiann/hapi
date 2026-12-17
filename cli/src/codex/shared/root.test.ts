@@ -982,11 +982,23 @@ describe('shared steering availability', () => {
         try {
             f.native.notify('thread/queue/changed', { threadId: 'thread' });
             await started.promise;
+            const answer = { threadId: 'thread', turnId: 'turn', item: { type: 'agentMessage', id: 'answer', text: 'final reply' } };
+            f.native.notify('item/completed', answer);
             const stopping = archive.end(f.root);
             f.native.notify('thread/archived', { threadId: 'thread' });
             await new Promise(resolve => setImmediate(resolve));
             expect(finalize).toHaveBeenCalledExactlyOnceWith(f.root);
             await stopping;
+
+            // Disconnect cancels outstanding native reads. Already received
+            // transcript events must drain before the session closes.
+            const death = vi.spyOn(f.session, 'sendSessionDeath');
+            const closing = f.root.close(true);
+            f.native.notify('item/completed', { ...answer, item: { ...answer.item, id: 'late' } });
+            queue.reject(new Error('Shared Codex client detached'));
+            await closing;
+            expect(f.send.mock.calls.map(([body]) => body.message)).toEqual(['final reply']);
+            expect(f.send).toHaveBeenCalledBefore(death);
         } finally {
             queue.resolve({ data: [] });
             reply.resolve();
