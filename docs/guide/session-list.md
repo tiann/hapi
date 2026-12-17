@@ -97,8 +97,9 @@ The iOS app also groups members under their leader with waiting/working/unread c
 On the Web, press `Ctrl+K` (`⌘+K` on macOS) to open and focus session search in
 a dialog over the current chat. Use the up and down arrow keys to choose a
 result, then press Enter to open it. Enter opens the first result when none is
-highlighted, and Escape closes the search. Opening a result clears the search
-text so the sidebar returns to its usual view. Change the search shortcut under
+highlighted, and Escape closes the dialog. The dialog keeps its query separate
+from the sidebar. When you open a result, the dialog closes and the visible
+sidebar reveals and focuses that session. Change the search shortcut under
 **Settings → Shortcuts**.
 
 The search field has two scopes. The icon at its left edge switches between

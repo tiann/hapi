@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { Machine, SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
@@ -660,7 +660,7 @@ describe('session search keyboard navigation', () => {
                     makeSession({ id: 'dev', updatedAt: 200, metadata: { path: '/work/vela', name: 'Developer' } }),
                     makeSession({ id: 'other', updatedAt: 100, metadata: { path: '/work/other', name: 'Other' } }),
                 ]}
-                searchDialog={{ returnFocusTo: null, onClose }}
+                searchDialog={{ onClose, onCloseAutoFocus: vi.fn() }}
                 onSelect={onSelect}
                 onNewSession={vi.fn()}
                 onRefresh={vi.fn()}
@@ -707,5 +707,42 @@ describe('session search keyboard navigation', () => {
         expect(screen.getByRole('button', { name: /^other\b/i })).toBeVisible()
         fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
         expect(screen.getByRole('searchbox')).toHaveValue('')
+    })
+
+    it('focuses a dialog selection without changing the sidebar query', () => {
+        const sessions = [
+            makeSession({ id: 'dev', active: true, metadata: { path: '/work/vela', name: 'Developer' } }),
+            makeSession({ id: 'other', active: true, metadata: { path: '/work/other', name: 'Other session' } }),
+        ]
+        function Sidebar() {
+            const [request, setRequest] = useState<{ sessionId: string } | null>(null)
+            return (
+                <>
+                    <button onClick={() => setRequest({ sessionId: 'dev' })}>Open dialog result</button>
+                    <SessionList
+                        sessions={sessions}
+                        selectedSessionId={request?.sessionId}
+                        focusRequest={request}
+                        onSelect={vi.fn()}
+                        onNewSession={vi.fn()}
+                        onRefresh={vi.fn()}
+                        isLoading={false}
+                        api={null}
+                    />
+                </>
+            )
+        }
+        renderWithProviders(<Sidebar />)
+        fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+        const input = screen.getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'other' } })
+        expect(screen.queryByRole('button', { name: /Developer/ })).toBeNull()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Open dialog result' }))
+
+        expect(screen.getByRole('button', { name: /Developer/ })).toHaveFocus()
+        expect(screen.getByRole('button', { name: /Other session/ })).toBeVisible()
+        fireEvent.click(screen.getByRole('button', { name: `${SEARCH_LABEL}: other` }))
+        expect(screen.getByRole('searchbox')).toHaveValue('other')
     })
 })

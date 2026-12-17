@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { NativeAppPromoButton, NativeAppPromoSheet } from '@/components/NativeAppPromo'
 import { useQueryClient } from '@tanstack/react-query'
 import {
@@ -153,6 +153,8 @@ function SettingsIcon(props: { className?: string }) {
     )
 }
 
+const SidebarFocusSessionContext = createContext<string | null>(null)
+
 function SessionsPage() {
     const { api, baseUrl, titleSuggestionAvailable = false } = useAppContext()
     const navigate = useNavigate()
@@ -229,6 +231,15 @@ function SessionsPage() {
     }, [isSessionsIndex, pathname, sidebarSearch])
     const [searchDialogTrigger, setSearchDialogTrigger] = useState<{ element: HTMLElement | null } | null>(null)
     const closeSearchDialog = useCallback(() => setSearchDialogTrigger(null), [])
+    const dialogSelection = useRef<string | null>(null)
+    const [sidebarFocusRequest, setSidebarFocusRequest] = useState<{ sessionId: string; ready: boolean } | null>(null)
+    const previousSelectedSession = useRef(selectedSessionId)
+    useEffect(() => {
+        const previousId = previousSelectedSession.current
+        previousSelectedSession.current = selectedSessionId
+        if (previousId === selectedSessionId) return
+        setSidebarFocusRequest(request => request?.sessionId === previousId ? null : request)
+    }, [selectedSessionId])
     const { sessionSearch: sessionSearchShortcut } = useChatShortcuts()
     const sidebarHidden = !isSidebarVisible
     const shouldShowSidebar = isSessionsIndex || isSidebarVisible
@@ -247,13 +258,12 @@ function SessionsPage() {
         )
     }, [isSessionsIndex, pathname, router, sidebarHidden, sidebarSearch])
     const sidebar = useSidebarResize()
-    const handleSelectSession = useCallback((
+    const navigateToSession = useCallback((
         sessionId: string,
         targetMessageId?: string,
         targetMessageQuery?: string,
         pendingRequestId?: string
     ) => {
-        closeSearchDialog()
         if (pendingRequestId) {
             navigate({
                 to: '/sessions/$sessionId',
@@ -286,7 +296,19 @@ function SessionsPage() {
             sessionId,
             isSessionSidebarHidden(sidebarSearch) ? { sidebar: 'hidden' } : undefined,
         ))
-    }, [closeSearchDialog, navigate, sidebarSearch])
+    }, [navigate, sidebarSearch])
+    const handleSidebarSelect = useCallback((...args: Parameters<typeof navigateToSession>) => {
+        setSidebarFocusRequest(null)
+        navigateToSession(...args)
+    }, [navigateToSession])
+    const handleSearchSelect = useCallback((...args: Parameters<typeof navigateToSession>) => {
+        const [sessionId] = args
+        dialogSelection.current = sessionId
+        const focusSidebar = shouldShowSidebar && window.matchMedia('(min-width: 920px)').matches
+        setSidebarFocusRequest(focusSidebar ? { sessionId, ready: false } : null)
+        closeSearchDialog()
+        navigateToSession(...args)
+    }, [closeSearchDialog, navigateToSession, shouldShowSidebar])
     const handleNewSessionInDirectory = useCallback((args: { machineId: string | null; directory: string }) => {
         navigate({
             to: '/sessions/new',
@@ -342,11 +364,9 @@ function SessionsPage() {
                         key={initializedHub === baseUrl ? 'last-seen-ready' : 'last-seen-pending'}
                         sessions={sessions}
                         selectedSessionId={selectedSessionId}
-                        searchDialog={searchDialogTrigger ? {
-                            returnFocusTo: searchDialogTrigger.element,
-                            onClose: closeSearchDialog,
-                        } : undefined}
-                        onSelect={handleSelectSession}
+                        keepSearchExpanded={searchDialogTrigger !== null}
+                        focusRequest={shouldShowSidebar && sidebarFocusRequest?.ready ? sidebarFocusRequest : null}
+                        onSelect={handleSidebarSelect}
                         onNewSession={() => navigate({
                             to: '/sessions/new',
                             ...PRESERVE_SESSION_SIDEBAR_SCROLL,
@@ -417,10 +437,41 @@ function SessionsPage() {
                     />
                 ) : null}
                 <div className="flex-1 min-h-0">
-                    <Outlet />
+                    <SidebarFocusSessionContext.Provider value={sidebarFocusRequest?.sessionId ?? null}>
+                        <Outlet />
+                    </SidebarFocusSessionContext.Provider>
                 </div>
             </div>
             </div>
+            {searchDialogTrigger ? (
+                <SessionList
+                    sessions={sessions}
+                    selectedSessionId={selectedSessionId}
+                    searchDialog={{
+                        onClose: closeSearchDialog,
+                        onCloseAutoFocus: () => {
+                            const sessionId = dialogSelection.current
+                            dialogSelection.current = null
+                            if (sessionId) {
+                                setSidebarFocusRequest(request => request?.sessionId === sessionId ? { ...request, ready: true } : request)
+                            } else if (searchDialogTrigger.element?.isConnected) {
+                                searchDialogTrigger.element.focus({ preventScroll: true })
+                            }
+                        },
+                    }}
+                    onSelect={handleSearchSelect}
+                    onNewSession={() => {
+                        closeSearchDialog()
+                        void navigate({ to: '/sessions/new', ...PRESERVE_SESSION_SIDEBAR_SCROLL })
+                    }}
+                    onRefresh={handleRefresh}
+                    renderHeader={false}
+                    isLoading={isLoading}
+                    api={api}
+                    machineLabelsById={machineLabelsById}
+                    machinesById={machinesById}
+                />
+            ) : null}
             <NativeAppPromoSheet enabled={isSessionsIndex} />
         </>
     )
@@ -462,6 +513,7 @@ function SessionPage() {
     const queryClient = useQueryClient()
     const addToast = useAddToast()
     const { sessionId } = useParams({ from: '/sessions/$sessionId' })
+    const sidebarFocusSessionId = useContext(SidebarFocusSessionContext)
     const { outline, messageId, messageQuery, pendingRequestId } = useSearch({ from: '/sessions/$sessionId' })
     const {
         effectiveMessageId: effectiveInitialMessageId,
@@ -996,6 +1048,7 @@ function SessionPage() {
     return (
         <SessionChat
             checkingSession={checkingSession}
+            suppressComposerAutoFocus={sidebarFocusSessionId === sessionId}
             readThroughRevision={readThroughRevision}
             api={api}
             titleSuggestionAvailable={titleSuggestionAvailable}

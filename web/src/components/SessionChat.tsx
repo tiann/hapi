@@ -677,6 +677,7 @@ type PendingRequestTarget = {
 
 type SessionChatProps = {
     checkingSession?: boolean
+    suppressComposerAutoFocus?: boolean
     readThroughRevision?: number
     api: ApiClient
     titleSuggestionAvailable?: boolean
@@ -2614,6 +2615,7 @@ function SessionChatInner(props: SessionChatProps) {
 
                         <HappyComposer
                         focusInputRef={focusComposerRef}
+                        autoFocus={!props.suppressComposerAutoFocus}
                         key={`composer-${props.session.id}`}
                         sessionId={props.session.id}
                         canRestoreAttachments={props.session.active}
