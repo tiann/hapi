@@ -430,7 +430,10 @@ export class SharedCodexRoot {
         if (method === 'thread/name/updated' && (typeof p.threadName === 'string' || p.threadName === null)) {
             const name = p.threadName ?? undefined; this.session.updateMetadata(metadata => ({ ...metadata, name }));
         }
-        if (method === 'thread/archived') { await this.host.end(this, false, 'archived'); return; }
+        if (method === 'thread/archived') {
+            if (p.threadId === this.threadId) await this.host.end(this, false, 'archived');
+            return;
+        }
         if (this.host.attached && ['thread/closed', 'thread/deleted'].includes(method)) {
             this.stopAccepting(); await this.host.end(this, false, 'unavailable'); return;
         }

@@ -964,6 +964,18 @@ describe('shared steering availability', () => {
         await vi.waitFor(() => expect(f.state().steeringActive).toBe(false));
     });
 
+    it('only confirms an archive notification for the bound root', async () => {
+        const end = vi.fn<RootHost['end']>(async () => {});
+        const f = await fixture({ end });
+        f.native.notify('thread/archived', {});
+        f.native.notify('thread/archived', { threadId: 'other' });
+        await f.drain();
+        expect(end).not.toHaveBeenCalled();
+        f.native.notify('thread/archived', { threadId: 'thread' });
+        await f.drain();
+        expect(end).toHaveBeenCalledExactlyOnceWith(f.root, false, 'archived');
+    });
+
     it('ends the shared root on hub-archived metadata (#1911 C2 / AC6)', async () => {
         const end = vi.fn<RootHost['end']>(async () => {});
         const f = await fixture({ end });

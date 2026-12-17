@@ -14,6 +14,7 @@ import { codexHome, saveRuntime, runtimeDirectory, runtimeAuthHash, findColdBind
 import { startCodexGateway, record, string, type Envelope } from './gateway';
 import { resolveSharedCodex, sharedLaunchConfig, initializeSharedClient, checkSharedCapabilities, takeReservedSessionId, type SharedLaunchOptions } from './launch';
 import { SharedCodexRoot } from './root';
+import { createRootEnd } from './archive';
 import { buildForkSessionSummary } from '@hapi/protocol';
 
 export type RuntimeReady = { sessionId: string; runtime: CodexRuntimeRecord };
@@ -71,7 +72,7 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
     };
     let finish!: () => void;
     const done = new Promise<void>(resolve => { finish = resolve; });
-    const ending = new Set<SharedCodexRoot>();
+    const archived = new WeakSet<SharedCodexRoot>();
     const roots = new Map<string, SharedCodexRoot>();
     const prepared = new Set<SharedCodexRoot>();
     const reservations = new Map<string, Reservation>();
@@ -130,7 +131,7 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
             let timer: ReturnType<typeof setTimeout> | undefined;
             try {
                 await Promise.race([
-                    Promise.allSettled([...prepared].filter(root => !ending.has(root)).map(root => root.suspend())),
+                    Promise.allSettled([...prepared].filter(root => !archived.has(root)).map(root => root.suspend())),
                     new Promise<void>(resolve => { timer = setTimeout(resolve, 5_000); })
                 ]);
             } finally { clearTimeout(timer); }
@@ -147,17 +148,13 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
             failure ??= error;
             logger.debug('[Codex shared] shutdown', error);
         }).finally(async () => {
-            await Promise.allSettled([...prepared].map(root => root.close(ending.has(root))));
+            await Promise.allSettled([...prepared].map(root => root.close(archived.has(root))));
             await rm(sockets, { recursive: true, force: true }).catch(error => logger.debug('[Codex shared] socket cleanup', error));
             finish();
         });
         return shutdownPromise;
     };
-    const end = async (root: SharedCodexRoot, nativeArchive = true): Promise<void> => {
-        if (!roots.has(root.threadId) || ending.has(root)) return;
-        ending.add(root);
-        try { if (nativeArchive) await root.client.request('thread/archive', { threadId: root.threadId }); } catch (error) { ending.delete(root); throw error; }
-        roots.delete(root.threadId);
+    const end = createRootEnd(roots, archived, async root => {
         runtime.sessions[root.session.sessionId].active = false; await persist();
         // Let the RPC acknowledgement leave both gateway and hub sockets before detach.
         setTimeout(() => {
@@ -167,7 +164,7 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
                 if (roots.size === 0 && reservations.size === 0) await shutdown();
             }).catch(error => logger.debug('[Codex shared] root cleanup', error));
         }, 100);
-    };
+    });
     const prepare = async (cwd: string, existingSessionId?: string, parent?: SharedCodexRoot): Promise<SharedCodexRoot> => {
         assertRunning();
         // Seed the generated title before Shared Codex replays inherited history.
