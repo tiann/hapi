@@ -1943,7 +1943,6 @@ type SessionItemProps = {
     flashHighlight?: boolean
     /** Stopped rows show the stop time they are ordered by (Active first). */
     showStoppedTime?: boolean
-    selectOnly?: boolean
     /** Leader of a session group: its members, folded under this row. */
     groupSummary?: SessionGroupRowSummary
     /** Every member of the group this row leads, for the dissolve action. */
@@ -2227,7 +2226,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     // still confirms cleanup); keep the spinner until it does.
     const canArchive = s.active || isLiveLifecycleState(s.metadata?.lifecycleState)
     const showQuickArchive = s.active || quickArchivePending
-    const quickActionCount = props.selectOnly ? 0 : (showQuickUnpin ? 1 : 0) + (showQuickArchive ? 1 : 0)
+    const quickActionCount = (showQuickUnpin ? 1 : 0) + (showQuickArchive ? 1 : 0)
     const hasQuickAction = quickActionCount > 0
     const handleQuickArchive = async () => {
         if (archiveNeedsConfirmation) {
@@ -2270,7 +2269,6 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const forkDisabledReason = supportsCurrentFork && s.thinking && !supportsCompletedFork ? t(s.metadata?.conversationHistory?.forkLatestCompleted === false ? 'session.action.forkNoCompleted' : 'session.action.forkRunning') : undefined
 
     const longPressHandlers = useLongPress({
-        longPressEnabled: !props.selectOnly,
         onLongPress: (point) => {
             haptic.impact('medium')
             setMenuAnchorPoint(point)
@@ -2370,13 +2368,12 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     ref={rowButtonRef}
                     type="button"
                     {...longPressHandlers}
-                    onContextMenu={props.selectOnly ? undefined : longPressHandlers.onContextMenu}
                     onKeyDown={handleRowKeyDown}
                     onPointerDownCapture={(event) => {
                         pendingRequestPressedRef.current = event.target instanceof Element
                             && event.target.closest('[data-session-pending-request-id]') !== null
                     }}
-                    draggable={!props.selectOnly && !isTouch && isMentionableSession(s)}
+                    draggable={!isTouch && isMentionableSession(s)}
                     onDragStart={(event) => {
                         // Native drag swallows mouseup; stop the long-press menu.
                         longPressHandlers.onMouseLeave(event)
@@ -2717,7 +2714,6 @@ export function SessionList(props: {
     selectedSessionId?: string | null
     searchDialog?: { onClose: () => void; onCloseAutoFocus: () => void }
     keepSearchExpanded?: boolean
-    focusRequest?: { sessionId: string } | null
 }) {
     const { t } = useTranslation()
     const {
@@ -2727,11 +2723,9 @@ export function SessionList(props: {
         selectedSessionId,
         machineLabelsById = {},
         machinesById = {},
-        onNewSessionInDirectory,
-        onSelect
+        onNewSessionInDirectory
     } = props
     const searchDialogOpen = props.searchDialog !== undefined
-    const searchSelectedId = props.focusRequest?.sessionId === selectedSessionId ? selectedSessionId : null
     const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null)
     const { features } = useFeatures(api)
     const githubPrAwarenessEnabled = Boolean(features?.githubPrAwareness.enabled)
@@ -2745,8 +2739,7 @@ export function SessionList(props: {
     )
     const { sessionPreviewLimit } = useSessionPreviewLimit()
     const { sessionListStatusMode } = useSessionListStatusMode()
-    const { view: sidebarListView, setView: setListView } = useSessionListView()
-    const listView = searchDialogOpen ? DEFAULT_SESSION_LIST_VIEW : sidebarListView
+    const { view: listView, setView: setListView } = useSessionListView()
     const listComparator = useMemo(() => createSessionComparator(listView), [listView])
     // Pinned and Blocked pull sessions out of the regular active/stopped flow
     // for an operator-attention reason — a session disconnecting there must
@@ -2853,7 +2846,7 @@ export function SessionList(props: {
     const effectivePinInProgressMode: PinInProgressMode = pinInProgressMode
     const { blockedAlertMode } = useBlockedAlertMode()
     const { machineFilter: sidebarMachineFilter, setMachineFilter: setSidebarMachineFilter } = useSessionListMachineFilter()
-    const [dialogMachineFilter, setDialogMachineFilter] = useState<string | null>(null)
+    const [dialogMachineFilter, setDialogMachineFilter] = useState(sidebarMachineFilter)
     const machineFilter = searchDialogOpen ? dialogMachineFilter : sidebarMachineFilter
     const setMachineFilter = searchDialogOpen ? setDialogMachineFilter : setSidebarMachineFilter
     const showDetailedStatus = sessionListStatusMode === 'detailed'
@@ -2866,11 +2859,6 @@ export function SessionList(props: {
     const [sidebarSearchExpanded, setSearchExpanded] = useState(false)
     const searchExpanded = searchDialogOpen || sidebarSearchExpanded
     const searchDialogRef = useRef<HTMLDivElement>(null)
-    const selectSession = useCallback((...args: Parameters<typeof onSelect>) => {
-        setSearchQuery('')
-        setSearchExpanded(false)
-        onSelect(...args)
-    }, [onSelect])
     const [customStart, setCustomStart] = useState('')
     const [customEnd, setCustomEnd] = useState('')
     const [markAllReadOpen, setMarkAllReadOpen] = useState(false)
@@ -3434,8 +3422,8 @@ export function SessionList(props: {
         visibleSessions,
         sidebarSessions
     ])
-    const machineFilteredSessions = useMemo(() => {
-        const filtered = activeMachineFilter === null
+    const machineFilteredSessions = useMemo(
+        () => activeMachineFilter === null
             ? sessionFilteredSessions
             : sessionFilteredSessions.filter(session =>
                 // `revealBlockedSessionId`, NOT `filterExemptId`. The latter
@@ -3446,11 +3434,9 @@ export function SessionList(props: {
                 // only for as long as it holds its exemption.
                 session.id === revealBlockedSessionId
                 || (session.metadata?.machineId ?? UNKNOWN_MACHINE_ID) === activeMachineFilter
-            )
-        // Reveal the chosen row even if the sidebar is filtering by a
-        // different query or machine, without changing those filters.
-        return restoreSelectedSessionExemption(filtered, sidebarSessions, searchSelectedId, null)
-    }, [sessionFilteredSessions, activeMachineFilter, revealBlockedSessionId, sidebarSessions, searchSelectedId])
+            ),
+        [sessionFilteredSessions, activeMachineFilter, revealBlockedSessionId]
+    )
     // Members of a session group render under their leader, so every section
     // below works with leaders and ungrouped sessions only.
     const sessionGroupLayout = useMemo(
@@ -3639,7 +3625,7 @@ export function SessionList(props: {
         [groups, actionOnlyGroups]
     )
     // Save explicit folds only, never temporary search expansion or inferred liveness.
-    const identity = searchDialogOpen ? null : api?.getReadStateScope?.()
+    const identity = api?.getReadStateScope?.()
     const foldKey = identity ? `hapi.closed-projects.v1:${identity}` : null
     const [foldRevision, setFoldRevision] = useState(0)
     const savedFolds = useMemo(() => readClosedProjects(foldKey), [foldKey, foldRevision])
@@ -3698,7 +3684,7 @@ export function SessionList(props: {
     }
 
     const toggleGroup = (groupKey: string, isCollapsed: boolean) => {
-        if (foldKey && !ephemeralFilter) {
+        if (foldKey && !ephemeralFilter && !searchDialogOpen) {
             const closed = readClosedProjects(foldKey)
             if (isCollapsed) closed.delete(groupKey)
             else closed.add(groupKey)
@@ -3865,8 +3851,7 @@ export function SessionList(props: {
                                         <SessionItem
                                             onRequestDelete={setDeleteTarget}
                                             session={s}
-                                            onSelect={selectSession}
-                                            selectOnly={searchDialogOpen}
+                                            onSelect={props.onSelect}
                                             showPath={false}
                                             api={api}
                                             features={features}
@@ -3938,7 +3923,7 @@ export function SessionList(props: {
                     directory={group.directory}
                     displayName={fullDisplayName}
                     sessions={projectSessionsByKey.get(group.key) ?? group.sessions}
-                    api={searchDialogOpen ? null : api}
+                    api={api}
                     onNewSession={getNewSessionInGroup(group)}
                 >
                     <FolderIcon className="h-3.5 w-3.5 shrink-0 text-[var(--app-hint)]" />
@@ -3977,7 +3962,7 @@ export function SessionList(props: {
             setFilterMemberListOverrides(prev => new Map(prev).set(leaderId, !isOpen))
             return
         }
-        if (memberListKey) {
+        if (memberListKey && !searchDialogOpen) {
             const open = readClosedProjects(memberListKey)
             if (isOpen) open.delete(leaderId)
             else open.add(leaderId)
@@ -4023,8 +4008,7 @@ export function SessionList(props: {
         <SessionItem
             onRequestDelete={setDeleteTarget}
             session={s}
-            onSelect={selectSession}
-            selectOnly={searchDialogOpen}
+            onSelect={props.onSelect}
             showPath={false}
             api={api}
             features={features}
@@ -4153,7 +4137,7 @@ export function SessionList(props: {
                     directory={group.directory}
                     displayName={fullDisplayName}
                     sessions={projectSessionsByKey.get(group.key) ?? group.sessions}
-                    api={searchDialogOpen ? null : api}
+                    api={api}
                     onClick={() => toggleGroup(group.key, isCollapsed)}
                     expanded={!isCollapsed}
                     onNewSession={getNewSessionInGroup(group)}
@@ -4519,46 +4503,6 @@ export function SessionList(props: {
     // pull-to-load-older pattern in HappyThread; desktop has no overscroll
     // bounce to make a wheel pull feel right, so it stays on live updates.
     const scrollContainerRef = useRef<HTMLDivElement>(null)
-    const focusedRequest = useRef<typeof props.focusRequest>(null)
-    useEffect(() => {
-        const request = props.focusRequest
-        const container = scrollContainerRef.current
-        if (!request || !searchSelectedId || !container || props.keepSearchExpanded || focusedRequest.current === request) return
-
-        const row = Array.from(container.querySelectorAll<HTMLButtonElement>('button[data-session-id]'))
-            .find(button => button.dataset.sessionId === searchSelectedId
-                && !button.closest('.collapsible-panel:not([data-open])'))
-        if (row) {
-            row.focus({ preventScroll: true })
-            if (document.activeElement === row) {
-                focusedRequest.current = request
-                row.scrollIntoView?.({ block: 'nearest' })
-            }
-            return
-        }
-
-        const leader = sessionGroupLayout.leaderIdByMember.get(searchSelectedId)
-        if (leader && !isMemberListOpen(leader, groupMembersByLeader.get(leader) ?? [])) {
-            const setOverrides = isFiltering ? setFilterMemberListOverrides : setMemberListOverrides
-            setOverrides(prev => new Map(prev).set(leader, true))
-            return
-        }
-        const rowId = leader ?? searchSelectedId
-        if (pinnedSectionCollapsed && globalPinnedSessions.some(session => session.id === rowId)) {
-            setPinnedSectionCollapsed(false)
-        } else if (blockedSectionCollapsed && blockedSectionSessions.some(session => session.id === searchSelectedId)) {
-            setBlockedSectionCollapsed(false)
-        } else if (runningSectionCollapsed && [...runningSessions.jobs, ...runningSessions.working, ...runningSessions.pending]
-            .some(session => session.id === rowId)) {
-            setRunningSectionCollapsed(false)
-        } else {
-            const group = groups.find(group => group.sessions.some(session => session.id === rowId))
-            if (group && isGroupCollapsed(group)) {
-                const setOverrides = ephemeralFilter ? setFilterCollapseOverrides : setCollapseOverrides
-                setOverrides(prev => expandSelectedSessionCollapseOverrides(prev, group))
-            }
-        }
-    })
     const searchResultRef = useRef<HTMLButtonElement | null>(null)
     const clearSearchResult = useCallback(() => {
         searchResultRef.current?.removeAttribute('data-search-highlighted')
@@ -4569,13 +4513,6 @@ export function SessionList(props: {
     const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229
             || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-        if (event.key === 'Escape') {
-            event.preventDefault()
-            event.stopPropagation()
-            if (props.searchDialog) props.searchDialog.onClose()
-            else setSearchExpanded(false)
-            return
-        }
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Enter') return
         if (contentSearchActive && (!contentSearchReady || contentSearchLoading || !contentSearchResponse)) return
 
@@ -5031,7 +4968,7 @@ export function SessionList(props: {
                             expanded={searchExpanded}
                             onExpandedChange={setSearchExpanded}
                             keepExpandedOnBlur={props.keepSearchExpanded}
-                            onSearchKeyDown={handleSearchKeyDown}
+                            onSearchKeyDown={searchDialogOpen ? handleSearchKeyDown : undefined}
                             customStart={customStart}
                             customEnd={customEnd}
                             sessionActivityDates={sessionActivityDates}
@@ -5418,8 +5355,7 @@ export function SessionList(props: {
                                         <SessionItem
                                             onRequestDelete={setDeleteTarget}
                                             session={s}
-                                            onSelect={selectSession}
-                                            selectOnly={searchDialogOpen}
+                                            onSelect={props.onSelect}
                                             showPath={false}
                                             api={api}
                                             features={features}
@@ -5488,8 +5424,7 @@ export function SessionList(props: {
                                         <Fragment key={s.id}>
                                         <SessionItem
                                             session={s}
-                                            onSelect={selectSession}
-                                            selectOnly={searchDialogOpen}
+                                            onSelect={props.onSelect}
                                             showPath={false}
                                             api={api}
                                             features={features}

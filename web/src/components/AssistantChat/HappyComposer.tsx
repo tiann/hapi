@@ -307,7 +307,6 @@ export function ModelEffortSettingsSection(props: {
 export function HappyComposer(props: {
     sessionId?: string
     focusInputRef?: MutableRefObject<(() => void) | null>
-    autoFocus?: boolean
     onUploadDraftSnapshot?: (text: string, attachments: AttachmentDraftInput[]) => void
     canRestoreAttachments?: boolean
     /** False when SessionChat has no attachment adapter for this session. */
@@ -922,7 +921,6 @@ export function HappyComposer(props: {
     }, [controlledByUser])
 
     const { haptic: platformHaptic, isTouch } = usePlatform()
-    const autoFocus = props.autoFocus !== false && !controlsDisabled && !isTouch
     const { isStandalone, isIOS } = usePWAInstall()
     const isIOSPWA = isIOS && isStandalone
     const bottomPaddingClass = isIOSPWA ? 'pb-0' : 'pb-3'
@@ -2537,7 +2535,7 @@ export function HappyComposer(props: {
                                         <RichComposerInput
                                             ref={richInputRef}
                                             value={composerText}
-                                            autoFocus={autoFocus}
+                                            autoFocus={!controlsDisabled && !isTouch}
                                             placeholder={t(resolveComposerPlaceholderKey({
                                                 richMentionsEnabled: true,
                                                 showContinueHint,
@@ -2565,7 +2563,7 @@ export function HappyComposer(props: {
                                         asChild
                                         ref={textareaRef}
                                         value={inputState.text}
-                                        autoFocus={autoFocus}
+                                        autoFocus={!controlsDisabled && !isTouch}
                                         submitOnEnter={false}
                                         cancelOnEscape={false}
                                         onChange={handleChange}
@@ -2586,7 +2584,7 @@ export function HappyComposer(props: {
                                     <ComposerPrimitive.Input
                                         ref={textareaRef}
                                         value={inputState.text}
-                                        autoFocus={autoFocus}
+                                        autoFocus={!controlsDisabled && !isTouch}
                                         placeholder={t(resolveComposerPlaceholderKey({
                                             richMentionsEnabled: false,
                                             showContinueHint,

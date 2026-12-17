@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { Machine, SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
@@ -675,7 +675,7 @@ describe('session search keyboard navigation', () => {
         fireEvent.change(input, { target: { value: 'vela' } })
         expect(within(dialog).queryByRole('button', { name: /^other\b/i })).toBeNull()
 
-        const rows = Array.from(document.querySelectorAll<HTMLButtonElement>('button.session-list-item'))
+        const rows = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button.session-list-item'))
         expect(rows).toHaveLength(2)
         fireEvent.keyDown(input, { key: 'ArrowDown' })
         expect(rows[0].hasAttribute('data-search-highlighted')).toBe(true)
@@ -685,13 +685,11 @@ describe('session search keyboard navigation', () => {
         expect(onSelect).not.toHaveBeenCalled()
         fireEvent.keyDown(input, { key: 'Enter' })
         expect(onSelect).toHaveBeenCalledWith(rows[1].closest('[data-session-row-id]')?.getAttribute('data-session-row-id'), undefined, undefined)
-        expect(input).toHaveValue('')
-        expect(within(dialog).getByRole('button', { name: /^other\b/i })).toBeVisible()
         fireEvent.keyDown(input, { key: 'Escape' })
         expect(onClose).toHaveBeenCalledTimes(1)
     })
 
-    it('clears the sidebar search when a result is clicked', () => {
+    it('keeps the sidebar query when a result is clicked', () => {
         renderSessionList([
             makeSession({ id: 'dev', updatedAt: 200, metadata: { path: '/work/vela', name: 'Developer' } }),
             makeSession({ id: 'other', updatedAt: 100, metadata: { path: '/work/other', name: 'Other' } }),
@@ -703,46 +701,39 @@ describe('session search keyboard navigation', () => {
 
         fireEvent.click(screen.getByRole('button', { name: /Developer/ }))
 
-        expect(screen.queryByRole('searchbox')).toBeNull()
-        expect(screen.getByRole('button', { name: /^other\b/i })).toBeVisible()
-        fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
-        expect(screen.getByRole('searchbox')).toHaveValue('')
+        expect(screen.getByRole('searchbox')).toHaveValue('vela')
+        expect(screen.queryByRole('button', { name: /^other\b/i })).toBeNull()
     })
 
-    it('focuses a dialog selection without changing the sidebar query', () => {
-        const sessions = [
-            makeSession({ id: 'dev', active: true, metadata: { path: '/work/vela', name: 'Developer' } }),
-            makeSession({ id: 'other', active: true, metadata: { path: '/work/other', name: 'Other session' } }),
-        ]
-        function Sidebar() {
-            const [request, setRequest] = useState<{ sessionId: string } | null>(null)
-            return (
-                <>
-                    <button onClick={() => setRequest({ sessionId: 'dev' })}>Open dialog result</button>
-                    <SessionList
-                        sessions={sessions}
-                        selectedSessionId={request?.sessionId}
-                        focusRequest={request}
-                        onSelect={vi.fn()}
-                        onNewSession={vi.fn()}
-                        onRefresh={vi.fn()}
-                        isLoading={false}
-                        api={null}
-                    />
-                </>
-            )
-        }
-        renderWithProviders(<Sidebar />)
-        fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+    it.each(['sidebar', 'dialog'])('passes the matching message to session selection from the %s', async (surface) => {
+        const session = makeSession({ id: 'dev', active: true, metadata: { path: '/work/vela', name: 'Developer' } })
+        const onSelect = vi.fn()
+        const searchSessionContent = vi.fn().mockResolvedValue({
+            results: [{ session, match: { messageId: 'message-1', snippet: 'Update the budget', truncated: false } }],
+            hasPotentiallyIncompleteResults: false,
+        })
+        const api = {
+            searchSessionContent,
+            getFeatures: vi.fn().mockResolvedValue({ githubPrAwareness: { enabled: false, source: 'default' } }),
+        } as unknown as ApiClient
+        renderWithProviders(
+            <SessionList
+                sessions={[session]}
+                searchDialog={surface === 'dialog' ? { onClose: vi.fn(), onCloseAutoFocus: vi.fn() } : undefined}
+                onSelect={onSelect}
+                onNewSession={vi.fn()}
+                onRefresh={vi.fn()}
+                isLoading={false}
+                api={api}
+            />
+        )
+        if (surface === 'sidebar') fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+        fireEvent.click(screen.getByTestId('session-list-search-scope'))
         const input = screen.getByRole('searchbox')
-        fireEvent.change(input, { target: { value: 'other' } })
-        expect(screen.queryByRole('button', { name: /Developer/ })).toBeNull()
-
-        fireEvent.click(screen.getByRole('button', { name: 'Open dialog result' }))
-
-        expect(screen.getByRole('button', { name: /Developer/ })).toHaveFocus()
-        expect(screen.getByRole('button', { name: /Other session/ })).toBeVisible()
-        fireEvent.click(screen.getByRole('button', { name: `${SEARCH_LABEL}: other` }))
-        expect(screen.getByRole('searchbox')).toHaveValue('other')
+        fireEvent.change(input, { target: { value: 'budget' } })
+        const result = await screen.findByRole('button', { name: /Developer.*Update the budget/ })
+        if (surface === 'dialog') fireEvent.keyDown(input, { key: 'Enter' })
+        else fireEvent.click(result)
+        expect(onSelect).toHaveBeenCalledWith('dev', 'message-1', 'budget')
     })
 })
