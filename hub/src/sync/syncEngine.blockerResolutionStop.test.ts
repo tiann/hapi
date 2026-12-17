@@ -43,21 +43,26 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
             null,
             NAMESPACE
         )
-        cache().setSessionLastNotify(peer.id, {
-            status: 'done',
-            at: NOW,
-            note: null
-        })
         const blocked = cache().getOrCreateSession(
             'blocked-on-peer',
             { path: '/tmp/p', host: 'h', lifecycleState: 'idle' },
             null,
             NAMESPACE
         )
+        // Hub-observed arrival times are required for cross-session peer
+        // clearance (runner clocks can skew). Stamp them in wait-then-done
+        // order so the happy path matches production ingest.
         cache().setSessionLastNotify(blocked.id, {
             status: 'blocked',
             at: NOW - 30_000,
-            note: `Blocked on peer /sessions/${peer.id}`
+            note: `Blocked on peer /sessions/${peer.id}`,
+            receivedAt: NOW - 30_000
+        })
+        cache().setSessionLastNotify(peer.id, {
+            status: 'done',
+            at: NOW,
+            note: null,
+            receivedAt: NOW
         })
         return blocked.id
     }
