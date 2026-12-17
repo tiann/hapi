@@ -106,6 +106,7 @@ export class AcpStdioTransport {
     private closeError: Error | null = null;
     /** True after process 'exit'; blocks new writes until 'close' drains stderr. */
     private exited = false;
+    private closeRequested = false;
     private exitError: Error | null = null;
     /** ACP child PID when known (for lock attribution / exit logs). */
     private childPid: number | null = null;
@@ -206,9 +207,8 @@ export class AcpStdioTransport {
         // Do NOT release the agent CLI guard here — exit→close is exactly when
         // list-models can race another `agent` and SIGTERM remaining ACP children.
         this.process.on('exit', (code, signal) => {
-            // close() ends stdin before waiting for exit. A protocol failure also
-            // ends stdin, but that shutdown was not requested by the caller.
-            const unexpected = this.exitHandler && !this.exited
+            // A protocol error can end stdin even without a caller requesting shutdown.
+            const unexpected = this.exitHandler && !this.exited && !this.closeRequested
                 && (this.protocolError || !this.process.stdin.writableEnded);
             this.exited = true;
             const attribution = this.formatExitAttribution(code, signal);
@@ -434,6 +434,7 @@ export class AcpStdioTransport {
 
     /** Ends the agent process; resolves true once its whole process tree is confirmed gone. */
     async close(): Promise<boolean> {
+        this.closeRequested = true;
         this.process.stdin.end();
         const treeGone = await killProcessByChildProcess(this.process);
         this.releaseAgentCliGuard();

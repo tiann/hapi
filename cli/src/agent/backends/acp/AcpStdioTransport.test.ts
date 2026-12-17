@@ -792,6 +792,17 @@ describe('unsolicited exit', () => {
         expect(notify).not.toHaveBeenCalled();
     });
 
+    test('ignores exit after a protocol error during requested close', async () => {
+        const transport = await AcpStdioTransport.create({ command: 'opencode' });
+        const notify = vi.fn();
+        transport.onExit(notify);
+        const closing = transport.close();
+        emitStdout('not-a-json-rpc-frame\n');
+        for (const handler of spawnState.exitHandlers) handler(null, 'SIGKILL');
+        await closing;
+        expect(notify).not.toHaveBeenCalled();
+    });
+
     test.each([true, false])('keeps requests pending until close (listener %s)', async listen => {
         const transport = await AcpStdioTransport.create({ command: 'opencode' });
         const notify = vi.fn();
