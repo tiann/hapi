@@ -434,13 +434,14 @@ async function followSupersessionChain(
         }
         seen.add(current.id)
 
-        // GET /api/sessions summaries omit supersededBySessionId — hydrate first.
+        // GET /api/sessions summaries omit supersededBySessionId — hydrate metadata
+        // only. Spreading the full GET would overwrite the list-row `active` flag and
+        // make waitForInitialActive peers look "already active" for auto-steer.
         if (fetchSession) {
             const hydrated = await fetchSession(current.id)
             if (hydrated) {
                 current = {
                     ...current,
-                    ...hydrated,
                     metadata: {
                         ...(current.metadata ?? {}),
                         ...(hydrated.metadata ?? {})
