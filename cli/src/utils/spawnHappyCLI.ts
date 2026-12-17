@@ -267,19 +267,17 @@ export function spawnHappyCLI(args: string[], options: SpawnOptions = {}): Child
   // windowsHide: true suppresses this to prevent cmd windows from accumulating.
   const finalOptions: SpawnOptions = { ...options };
   const finalEnv = { ...process.env, ...options.env };
-  let shouldSetEnv = false;
   if (compiledMode) {
     finalEnv[HAPI_CLI_EXECUTABLE_ENV] = spawnCommand;
-    shouldSetEnv = true;
-  } else {
+  }
+  // An explicit child workspace takes precedence over the runner's launch directory.
+  if (options.cwd !== undefined) {
+    finalEnv.HAPI_INVOKED_CWD = resolveInvokedCwd(options.cwd);
+  } else if (!compiledMode) {
     const invokedCwd = finalEnv.HAPI_INVOKED_CWD?.trim();
-    const hasExplicitCwd = 'cwd' in options && options.cwd !== undefined;
-    finalEnv.HAPI_INVOKED_CWD = hasExplicitCwd
-      ? resolveInvokedCwd(options.cwd)
-      : invokedCwd && isCrossPlatformAbsolutePath(invokedCwd)
-        ? invokedCwd
-        : resolveInvokedCwd(options.cwd);
-    shouldSetEnv = true;
+    finalEnv.HAPI_INVOKED_CWD = invokedCwd && isCrossPlatformAbsolutePath(invokedCwd)
+      ? invokedCwd
+      : resolveInvokedCwd(options.cwd);
   }
   // Set or cleared explicitly so an inherited request never leaks to a child.
   if (disclaimResponsibility) {
@@ -287,9 +285,7 @@ export function spawnHappyCLI(args: string[], options: SpawnOptions = {}): Child
   } else {
     delete finalEnv[DISCLAIM_RESPONSIBILITY_ENV];
   }
-  if (shouldSetEnv) {
-    finalOptions.env = finalEnv;
-  }
+  finalOptions.env = finalEnv;
   if (process.platform === 'win32' && options.detached) {
     finalOptions.windowsHide = true;
   }
