@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ReactNode } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { Machine, SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
@@ -48,7 +48,7 @@ function renderWithProviders(children: ReactNode) {
         }
     })
 
-    return render(
+    const wrapper = ({ children }: { children: ReactNode }) => (
         <QueryClientProvider client={queryClient}>
             <ToastProvider>
                 <I18nProvider>
@@ -57,6 +57,7 @@ function renderWithProviders(children: ReactNode) {
             </ToastProvider>
         </QueryClientProvider>
     )
+    return render(children, { wrapper })
 }
 
 function makeMachine(overrides: Partial<Machine> & { id: string }): Machine {
@@ -80,7 +81,7 @@ function renderSessionList(
     sessions: SessionSummary[],
     apiOrMachinesById?: ApiClient | null | Record<string, Machine>,
     onRefresh: () => Promise<unknown> | void = vi.fn(),
-    machinesByIdParam?: Record<string, Machine>
+    options: Partial<ComponentProps<typeof SessionList>> = {}
 ) {
     const isApiClient = Boolean(
         apiOrMachinesById &&
@@ -88,11 +89,11 @@ function renderSessionList(
     )
     const api = isApiClient ? (apiOrMachinesById as ApiClient) : null
     const machinesById = isApiClient
-        ? machinesByIdParam
+        ? options.machinesById
         : (apiOrMachinesById && !('getScratchlistSessionIds' in apiOrMachinesById)
             ? (apiOrMachinesById as Record<string, Machine>)
             : undefined)
-    return renderWithProviders(
+    const list = (overrides: typeof options) => (
         <SessionList
             sessions={sessions}
             selectedSessionId={null}
@@ -104,8 +105,12 @@ function renderSessionList(
             api={api}
             machineLabelsById={{ 'machine-1': 'Mint', 'machine-2': 'Teemo' }}
             machinesById={machinesById}
+            {...options}
+            {...overrides}
         />
     )
+    const rendered = renderWithProviders(list({}))
+    return { ...rendered, update: (overrides: typeof options) => rendered.rerender(list(overrides)) }
 }
 
 const multiMachineSessions = [
@@ -124,6 +129,100 @@ const multiMachineSessions = [
 describe('SessionList machine filter', () => {
     beforeEach(() => {
         window.localStorage.clear()
+    })
+
+    it('keeps online history and excludes offline and unidentified sessions before grouping', () => {
+        const sessions = [
+            ...multiMachineSessions,
+            makeSession({ id: 'unknown', metadata: { path: '/work/unknown', name: 'Unknown machine' } }),
+            makeSession({ id: 'live', active: true, metadata: { path: '/work/live', machineId: 'machine-1' } })
+        ]
+        renderSessionList(sessions, {
+            'machine-1': makeMachine({ id: 'machine-1' }),
+            'machine-2': makeMachine({ id: 'machine-2', active: false })
+        })
+        expect(screen.getByTitle('/work/unknown')).toBeTruthy()
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Online machines only' }))
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        expect(screen.getByTitle('/work/live')).toBeTruthy()
+        expect(screen.queryByTitle('/work/docs')).toBeNull()
+        expect(screen.queryByTitle('/work/unknown')).toBeNull()
+        expect(screen.queryByRole('group', { name: 'Filter sessions by machine' })).toBeNull()
+        fireEvent.click(screen.getByRole('menuitemradio', { name: 'Archived only' }))
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        expect(screen.queryByTitle('/work/live')).toBeNull()
+        fireEvent.click(screen.getByRole('menuitemradio', { name: 'Active only' }))
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+        expect(screen.getByTitle('/work/live')).toBeTruthy()
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Reset to default' }))
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+        expect(screen.getByTitle('/work/unknown')).toBeTruthy()
+        expect(localStorage.getItem('hapi-session-list-online-machines-only')).toBeNull()
+    })
+
+    it('falls back to all when the selected machine disconnects without navigating away', () => {
+        localStorage.setItem('hapi-session-list-online-machines-only', 'true')
+        localStorage.setItem('hapi-session-list-machine-filter', 'machine-2')
+        const onSelect = vi.fn()
+        const mint = makeMachine({ id: 'machine-1' })
+        const both = { 'machine-1': mint, 'machine-2': makeMachine({ id: 'machine-2' }) }
+        const { update } = renderSessionList(multiMachineSessions, both, vi.fn(), {
+            selectedSessionId: 'session-m2', onSelect
+        })
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+        update({ machinesById: { 'machine-1': mint } })
+        expect(screen.queryByTitle('/work/docs')).toBeNull()
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        update({ machinesById: {} })
+        expect(screen.getByText('No sessions match your filters.')).toBeTruthy()
+        update({ machinesById: both })
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+        expect(onSelect).not.toHaveBeenCalled()
+    })
+
+    it('hides the summary when the only known machine is offline', () => {
+        localStorage.setItem('hapi-session-list-online-machines-only', 'true')
+        renderSessionList(multiMachineSessions, {
+            'machine-1': makeMachine({ id: 'machine-1', active: false })
+        })
+        expect(screen.queryByText('Mint')).toBeNull()
+        expect(screen.getByText('No sessions match your filters.')).toBeTruthy()
+    })
+
+    it('limits content search candidates and results to online machines', async () => {
+        localStorage.setItem('hapi-session-list-online-machines-only', 'true')
+        const searchSessionContent = vi.fn().mockResolvedValue({
+            results: multiMachineSessions.map(session => ({
+                session,
+                match: { messageId: session.id, role: 'user', seq: 1, createdAt: 1, snippet: 'query result' }
+            }))
+        })
+        const api = { searchSessionContent, getScratchlistSessionIds: async () => [] } as unknown as ApiClient
+        renderSessionList(multiMachineSessions, api, vi.fn(), {
+            machinesById: { 'machine-1': makeMachine({ id: 'machine-1' }) }
+        })
+        fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+        fireEvent.click(screen.getByTestId('session-list-search-scope'))
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'query' } })
+        await screen.findByText(/query result/)
+        expect(searchSessionContent.mock.calls[0][3]).toEqual(['session-m1'])
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        expect(screen.queryByTitle('/work/docs')).toBeNull()
+    })
+
+    it('distinguishes unavailable machine data from an empty online list', () => {
+        localStorage.setItem('hapi-session-list-online-machines-only', 'true')
+        const { update } = renderSessionList(multiMachineSessions, {}, vi.fn(), { machineListState: 'loading' })
+        expect(screen.getByText('Loading machines…')).toBeTruthy()
+        expect(screen.queryByText('No sessions match your filters.')).toBeNull()
+        update({ machineListState: 'error' })
+        expect(screen.getByRole('alert')).toHaveTextContent('Could not load online machines')
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Online machines only' }))
+        expect(screen.queryByRole('alert')).toBeNull()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
     })
 
     it('shows a compact summary row instead of filter chips on a single machine', () => {
@@ -263,6 +362,14 @@ describe('SessionList machine filter', () => {
         expect(screen.getByTitle('/work/read')).toBeTruthy()
     })
 
+    it('keeps the unread-only empty state when online filtering is off', () => {
+        localStorage.setItem('hapi-session-list-unread-only', 'true')
+        renderSessionList([makeSession({
+            id: 'read', contentRevision: 1, readState: { readRevision: 1, manualUnread: false, version: 0 }
+        })])
+        expect(screen.getByText('No sessions match your filters.')).toBeTruthy()
+    })
+
     it('preserves a selected machine when unread filtering has no matches for it', () => {
         const readState = (readRevision: number) => ({ readRevision, manualUnread: false, version: 0 })
         renderSessionList([
@@ -375,6 +482,7 @@ describe('SessionList machine filter', () => {
             'Allsessions',
             'Activeonly',
             'Archivedonly',
+            'Onlinemachinesonly',
             'Unreadonly',
             'Updateddate',
             'Activenow',
@@ -406,6 +514,7 @@ describe('SessionList session filter menu', () => {
             'All sessions',
             'Active only',
             'Archived only',
+            'Online machines only',
             'Unread only',
             'Updated date',
             'Active now',

@@ -292,6 +292,12 @@ export function SessionListViewMenu(props: {
                             ))}
                             <MenuRow
                                 role="menuitemcheckbox"
+                                label={t('sessions.view.onlineMachinesOnly')}
+                                checked={props.view.onlineMachinesOnly}
+                                onSelect={() => props.onChange({ onlineMachinesOnly: !props.view.onlineMachinesOnly })}
+                            />
+                            <MenuRow
+                                role="menuitemcheckbox"
                                 label={t('sessions.view.unreadOnly')}
                                 checked={props.view.unreadOnly}
                                 onSelect={() => props.onChange({ unreadOnly: !props.view.unreadOnly })}
