@@ -296,7 +296,7 @@ export function sessionStillHasBlocker(
     session: Session | null | undefined,
     clearance: Pick<
         BlockerClearance,
-        'observedKey' | 'observedStatus' | 'observedNote' | 'observedNotifyUpdatedAt'
+        'observedKey' | 'observedStatus' | 'observedNote' | 'observedNotifyUpdatedAt' | 'refs'
     >
 ): boolean {
     if (!session) return false
@@ -315,6 +315,7 @@ export function sessionStillHasBlocker(
     ) {
         return false
     }
+    if (clearance.refs && !clearanceRefsStillMatch(session, clearance)) return false
     if (isNotifyAlreadyAcked(session)) return false
     return true
 }
@@ -375,20 +376,38 @@ export function resolveGithubBlocker(
     return 'resolved'
 }
 
+export type ResolveSessionBlockerOptions = {
+    /**
+     * Author time of the waiting session's footer. A peer `done` that predates
+     * this wait is not evidence for *this* dependency (stale completion from a
+     * prior task).
+     */
+    waitedSinceAt?: number
+}
+
 /**
  * Peer dependency cleared?
  *
- * Consults the completion-evidence allowlist only: a completion notify status.
- * Archiving the peer mid-work is **not** completion — the runner stops without
- * proving the awaited rebase finished. Operator acknowledgement of the peer's
- * badge is also not completion. Missing / unrecognized → `unknown`.
+ * Consults the completion-evidence allowlist only: a completion notify status
+ * that does not predate the wait. Archiving mid-work is **not** completion.
+ * Operator acknowledgement of the peer's badge is also not completion.
+ * Missing / unrecognized → `unknown`.
  */
 export function resolveSessionBlocker(
-    peer: Session | null | undefined
+    peer: Session | null | undefined,
+    options: ResolveSessionBlockerOptions = {}
 ): BlockerResolutionVerdict {
     if (!peer) return 'unknown'
     const notify = peer.lastNotify
-    if (notify && isCompletionNotifyStatus(notify.status)) return 'resolved'
+    if (notify && isCompletionNotifyStatus(notify.status)) {
+        if (
+            options.waitedSinceAt != null
+            && notify.at < options.waitedSinceAt
+        ) {
+            return 'open'
+        }
+        return 'resolved'
+    }
     if (peer.metadata?.lifecycleState === SESSION_LIFECYCLE_ARCHIVED) {
         // Archived without a completion footer — work may have been abandoned.
         return 'open'
@@ -412,7 +431,8 @@ export async function checkBlockerReference(
      * Namespace of the blocked session under evaluation. Peer lookups are
      * scoped to this namespace — never hub-wide.
      */
-    namespace: string
+    namespace: string,
+    options: ResolveSessionBlockerOptions = {}
 ): Promise<BlockerResolutionVerdict> {
     if (ref.kind === 'unresolved') return 'unknown'
     if (ref.kind === 'github') {
@@ -433,7 +453,29 @@ export async function checkBlockerReference(
             return 'unknown'
         }
     }
-    return resolveSessionBlocker(deps.getSession(ref.sessionId, namespace))
+    return resolveSessionBlocker(deps.getSession(ref.sessionId, namespace), options)
+}
+
+/**
+ * True when re-parsing the live footer + metadata yields the same reference
+ * set the clearance was computed against. Catches linked-PR swaps that leave
+ * `notifyUpdatedAt` / note unchanged while changing bare-`#N` qualification.
+ */
+export function clearanceRefsStillMatch(
+    session: Session,
+    clearance: Pick<BlockerClearance, 'refs'>
+): boolean {
+    const notify = session.lastNotify
+    if (!notify) return false
+    const text = collectBlockerProbeText([notify.note])
+    const current = parseBlockerReferences(text, {
+        externalRefs: session.metadata?.externalRefs as ExternalRef[] | null | undefined,
+        selfSessionId: session.id
+    })
+    const expected = clearance.refs.map((ref) => blockerReferenceKey(ref)).sort()
+    const actual = current.map((ref) => blockerReferenceKey(ref)).sort()
+    if (expected.length !== actual.length) return false
+    return expected.every((key, index) => key === actual[index])
 }
 
 function formatRef(ref: BlockerReference): string {
@@ -593,7 +635,9 @@ export async function evaluateBlockedSessionDetailed(
             }
             continue
         }
-        const verdict = await checkBlockerReference(ref, deps, session.namespace)
+        const verdict = await checkBlockerReference(ref, deps, session.namespace, {
+            waitedSinceAt: notify.at
+        })
         verdicts.push({ ref, verdict })
         if (verdict !== 'resolved') {
             deps.setGithubVerdictCache?.(null)
@@ -693,30 +737,27 @@ export function createGithubIssueFetcher(
                 headers: ANONYMOUS_GITHUB_HEADERS,
                 signal: controller.signal
             })
+            if (response.status === 403 || response.status === 429) {
+                // Shared per-IP anonymous bucket — something else on the box may
+                // have exhausted it.
+                console.warn('[blocker-resolution] anonymous issue GET rate-limited', {
+                    item: itemKey,
+                    status: response.status
+                })
+                options.onRateLimited?.()
+                return { kind: 'rate_limited' }
+            }
+            if (!response.ok) return { kind: 'miss' }
+            // Keep the abort timer active through body consumption so a
+            // stalled body cannot hold the serialized sweep past the deadline.
+            const body = await response.json() as GithubIssueState
+            if (!body || typeof body.state !== 'string') return { kind: 'miss' }
+            return { kind: 'ok', state: body }
         } catch {
             return { kind: 'miss' }
         } finally {
             clearTimeout(timer)
         }
-        if (response.status === 403 || response.status === 429) {
-            // Shared per-IP anonymous bucket — something else on the box may
-            // have exhausted it.
-            console.warn('[blocker-resolution] anonymous issue GET rate-limited', {
-                item: itemKey,
-                status: response.status
-            })
-            options.onRateLimited?.()
-            return { kind: 'rate_limited' }
-        }
-        if (!response.ok) return { kind: 'miss' }
-        let body: GithubIssueState
-        try {
-            body = await response.json() as GithubIssueState
-        } catch {
-            return { kind: 'miss' }
-        }
-        if (!body || typeof body.state !== 'string') return { kind: 'miss' }
-        return { kind: 'ok', state: body }
     }
 }
 

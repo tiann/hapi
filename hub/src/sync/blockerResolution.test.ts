@@ -517,6 +517,105 @@ describe('evaluateBlockedSession', () => {
         }
         expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
     })
+
+    it('does not clear on a peer done footer that predates this wait', async () => {
+        const peerId = 'eeeeeeee-ffff-4000-8000-111122223333'
+        const waitAt = NOW - 10_000
+        const blocked = session({
+            lastNotify: {
+                status: 'blocked',
+                at: waitAt,
+                note: `Blocked on peer /sessions/${peerId} finishing the rebase`
+            }
+        })
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => ({ kind: 'miss' }),
+            getSession: (id, namespace) => id === peerId && namespace === 'default'
+                ? session({
+                    id: peerId,
+                    namespace: 'default',
+                    lastNotify: { status: 'done', at: waitAt - 60_000, note: null }
+                })
+                : null
+        }
+        expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
+    })
+
+    it('does not clear operator-approval waits when the cited PR closes', async () => {
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => okClosed(),
+            getSession: noSession()
+        }
+        expect(await evaluateBlockedSession(session({
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 30_000,
+                note: 'Waiting for operator approval on acme/app#42'
+            }
+        }), deps)).toBeNull()
+    })
+
+    it('keeps the badge when a shared merge list has an unmerged earlier PR', async () => {
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async (ref) => {
+                if (ref.number === 42) {
+                    return {
+                        kind: 'ok',
+                        state: { state: 'closed', pull_request: { merged_at: null } }
+                    }
+                }
+                return {
+                    kind: 'ok',
+                    state: {
+                        state: 'closed',
+                        pull_request: { merged_at: '2026-01-01T00:00:00Z' }
+                    }
+                }
+            },
+            getSession: noSession()
+        }
+        expect(await evaluateBlockedSession(session({
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 30_000,
+                note: 'Waiting for acme/app#42 and acme/app#43 to merge'
+            }
+        }), deps)).toBeNull()
+    })
+
+    it('discards clearance when linked PR metadata changes under a bare #N', () => {
+        const at = NOW - 30_000
+        const note = 'Waiting on #42'
+        const clearance = {
+            observedKey: `notify:${at}`,
+            observedStatus: 'blocked',
+            observedNote: note,
+            observedNotifyUpdatedAt: null as number | null,
+            refs: [{
+                kind: 'github' as const,
+                owner: 'acme',
+                repo: 'old',
+                number: 42,
+                host: 'github.com' as const
+            }]
+        }
+        const live = session({
+            lastNotify: { status: 'blocked', at, note },
+            metadata: {
+                path: '/tmp',
+                host: 'h',
+                lifecycleState: 'idle',
+                externalRefs: [{
+                    kind: 'github_pr',
+                    repo: 'acme/new',
+                    number: 42,
+                    url: 'https://github.com/acme/new/pull/42',
+                    role: 'primary'
+                }]
+            }
+        })
+        expect(sessionStillHasBlocker(live, clearance)).toBe(false)
+    })
 })
 
 describe('sessionStillHasBlocker (ordering guard)', () => {
@@ -526,7 +625,14 @@ describe('sessionStillHasBlocker (ordering guard)', () => {
             observedKey: `notify:${at}`,
             observedStatus: 'blocked',
             observedNote: 'Waiting on upstream PR tiann/hapi#987',
-            observedNotifyUpdatedAt: null as number | null
+            observedNotifyUpdatedAt: null as number | null,
+            refs: [{
+                kind: 'github' as const,
+                owner: 'tiann',
+                repo: 'hapi',
+                number: 987,
+                host: 'github.com' as const
+            }]
         }
         expect(sessionStillHasBlocker(session(), clearance)).toBe(true)
         expect(sessionStillHasBlocker(session({
@@ -1209,6 +1315,39 @@ describe('createGithubIssueFetcher (anonymous item GET)', () => {
         })
         expect(peerLookups).toBeGreaterThanOrEqual(1)
         expect(cleared.some((c) => c.sessionId === 'peer-wait')).toBe(true)
+    })
+
+    it('aborts when the response body stalls after headers arrive', async () => {
+        let bodyStarted = false
+        const fetchImpl = (async (_input: string | URL | Request, init?: RequestInit) => {
+            const stream = new ReadableStream({
+                start(controller) {
+                    bodyStarted = true
+                    // Never enqueue — wait for abort.
+                    init?.signal?.addEventListener('abort', () => {
+                        try {
+                            controller.error(new DOMException('aborted', 'AbortError'))
+                        } catch {
+                            // already closed
+                        }
+                    })
+                }
+            })
+            return new Response(stream, {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' }
+            })
+        }) as typeof fetch
+        const fetcher = createGithubIssueFetcher({
+            fetchImpl,
+            now: () => NOW,
+            timeoutMs: 40,
+            itemLastNetworkAt: new Map()
+        })
+        const started = Date.now()
+        expect(await fetcher(ref)).toEqual({ kind: 'miss' })
+        expect(bodyStarted).toBe(true)
+        expect(Date.now() - started).toBeLessThan(500)
     })
 })
 

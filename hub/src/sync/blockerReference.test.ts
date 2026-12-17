@@ -182,9 +182,39 @@ describe('parseBlockerReferences — fail closed on lossy prose', () => {
         expect(fortyThree).toMatchObject({ requiresMerge: true })
     })
 
-    it('ignores GHES / non-github.com URLs (Variant A host scope)', () => {
+    it('applies a shared trailing merge predicate to every item in the list', () => {
+        const refs = parseBlockerReferences(
+            'Waiting for acme/app#42 and acme/app#43 to merge'
+        )
+        expect(refs.filter((ref) => ref.kind === 'github')).toHaveLength(2)
+        expect(refs.every((ref) => ref.kind === 'github' && ref.requiresMerge === true)).toBe(true)
+    })
+
+    it('does not treat operator-approval waits as GitHub dependencies', () => {
+        expect(parseBlockerReferences(
+            'Waiting for operator approval on acme/app#42'
+        )).toEqual([])
+    })
+
+    it('keeps unsupported-host PR URLs in a wait clause as unresolved', () => {
+        const refs = parseBlockerReferences(
+            'Waiting on acme/app#42 and https://github.example/acme/app/pull/43'
+        )
+        expect(refs.some((ref) => ref.kind === 'github' && ref.number === 42)).toBe(true)
+        expect(refs.some((ref) =>
+            ref.kind === 'unresolved'
+            && ref.reason === 'unsupported_host'
+            && ref.number === 43
+        )).toBe(true)
+    })
+
+    it('keeps GHES / non-github.com URLs as unresolved (Variant A host scope)', () => {
         const note = 'Blocked on https://lhs.ghe.com/lockhouse/infra/pull/491'
-        expect(parseBlockerReferences(note)).toEqual([])
+        expect(parseBlockerReferences(note)[0]).toMatchObject({
+            kind: 'unresolved',
+            reason: 'unsupported_host',
+            number: 491
+        })
     })
 
     it('ignores operator-action prose with no resolvable reference', () => {

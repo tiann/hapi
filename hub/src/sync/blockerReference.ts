@@ -22,6 +22,13 @@ const SESSIONS_PATH_RE =
 const GITHUB_URL_RE =
     /https?:\/\/(?:www\.)?github\.com\/([^/\s]+)\/([^/\s]+)\/(pull|issues)\/(\d+)\b/gi
 
+/**
+ * PR/issue URLs on non-github.com hosts (GHES, github.example, …).
+ * Captured so wait clauses can keep them as unresolved conditions.
+ */
+const NON_GITHUB_PR_URL_RE =
+    /https?:\/\/(?!(?:www\.)?github\.com\/)[^\s<>\]]+\/(?:pulls?|issues)\/(\d+)\b/gi
+
 /** `owner/repo#123` and `owner/repo#PR 123`. */
 const OWNER_REPO_HASH_RE =
     /\b([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\s*#\s*(?:PR\s*)?(\d+)\b/gi
@@ -61,7 +68,7 @@ export type SessionBlockerReference = {
  */
 export type UnresolvedBlockerReference = {
     kind: 'unresolved'
-    reason: 'unqualified_bare'
+    reason: 'unqualified_bare' | 'unsupported_host'
     number: number
     /** Match offset — uniqueness when the same bare number appears twice. */
     at: number
@@ -183,6 +190,8 @@ export function clauseWindowAfter(text: string, matchEnd: number, maxLen = 72): 
 /**
  * True when prose treats a cite as the *condition for proceeding*.
  * Contextual mentions ("Context in …") stay non-dependencies.
+ * Operator-action waits ("Waiting for operator approval on #42") keep the
+ * cite as subject matter, not the clearance condition.
  */
 export function refIsDependencyCondition(
     text: string,
@@ -194,6 +203,14 @@ export function refIsDependencyCondition(
     const beforeTail = before.slice(-48)
 
     if (/\b(context(?:\s+in)?|see(?:\s+also)?|related(?:\s+to)?|for\s+context|fyi)\b/i.test(beforeTail)) {
+        return false
+    }
+
+    // Operator action is the wait object — the cite is only the topic.
+    if (
+        /\b(operator\s+approval|approval\s+on|waiting\s+for\s+operator|needs?\s+operator|blocked_on_operator|human\s+(?:approval|input|decision))\b/i
+            .test(before)
+    ) {
         return false
     }
 
@@ -218,9 +235,35 @@ export function githubRefIsDependencyCondition(
     return refIsDependencyCondition(text, matchStart, matchEnd)
 }
 
+function hasMergeVerb(fragment: string): boolean {
+    return (
+        /\bmerges?\b/i.test(fragment)
+        || /\bto\s+merge\b/i.test(fragment)
+        || /\bmust\s+be\s+merged\b/i.test(fragment)
+        || /\bbe\s+merged\b/i.test(fragment)
+        || /\bmerged\b/i.test(fragment)
+    )
+}
+
+/**
+ * Trailing verb after a coordinated cite list: `A and B to merge`.
+ * Only matches when this cite's own clause window has no verb (so mixed
+ * `A to close and B to merge` does not leak merge onto A).
+ */
+function sharedListMergePredicate(text: string, matchEnd: number): boolean {
+    const own = clauseWindowAfter(text, matchEnd).trim()
+    if (own.length > 0) return false
+    const rest = text.slice(matchEnd)
+    const shared = rest.match(
+        /^(?:\s+and\s+(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\s*#\s*(?:PR\s*)?\d+|https?:\/\/\S+\/(?:pulls?|issues)\/\d+|#\s*\d+))+(\s+.+)$/i
+    )
+    return Boolean(shared?.[1] && hasMergeVerb(shared[1]))
+}
+
 /**
  * True when prose near a GitHub cite states that merge (not mere close) is
- * the clearance condition. Verb is bound to this cite's clause window only.
+ * the clearance condition. Verb is bound to this cite's clause window, or to
+ * a shared trailing predicate on a coordinated list (`#42 and #43 to merge`).
  */
 export function githubRefRequiresMerge(
     text: string,
@@ -228,15 +271,8 @@ export function githubRefRequiresMerge(
     matchEnd: number
 ): boolean {
     const after = clauseWindowAfter(text, matchEnd)
-    if (
-        /\bmerges?\b/i.test(after)
-        || /\bto\s+merge\b/i.test(after)
-        || /\bmust\s+be\s+merged\b/i.test(after)
-        || /\bbe\s+merged\b/i.test(after)
-        || /\bmerged\b/i.test(after)
-    ) {
-        return true
-    }
+    if (hasMergeVerb(after)) return true
+    if (sharedListMergePredicate(text, matchEnd)) return true
     const before = text.slice(Math.max(0, matchStart - 72), matchStart)
     if (
         /\b(until|when|after|once|waiting(?:\s+on|\s+for)?|blocked(?:\s+until|\s+on)?)\b/i.test(before)
@@ -324,6 +360,24 @@ export function parseBlockerReferences(
             host: 'github.com'
         })
         if (dep) pushUnique(out, seen, dep)
+    }
+
+    // Non-github.com PR/issue URLs in a wait clause → unresolved (do not drop).
+    NON_GITHUB_PR_URL_RE.lastIndex = 0
+    for (const match of text.matchAll(NON_GITHUB_PR_URL_RE)) {
+        const number = Number(match[1])
+        if (!Number.isInteger(number) || number <= 0) continue
+        const index = match.index ?? 0
+        const end = index + match[0].length
+        if (isClaimed(index, end)) continue
+        claim(index, end)
+        if (!refIsDependencyCondition(text, index, end)) continue
+        pushUnique(out, seen, {
+            kind: 'unresolved',
+            reason: 'unsupported_host',
+            number,
+            at: index
+        })
     }
 
     OWNER_REPO_HASH_RE.lastIndex = 0
