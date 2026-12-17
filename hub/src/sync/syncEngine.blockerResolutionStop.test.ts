@@ -98,6 +98,19 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
             note: null,
             receivedAt: NOW
         })
+        // Peer completion footer without action — done+action means follow-up.
+        store.messages.addMessage(
+            peer.id,
+            agentFooterMessage({
+                version: 1,
+                status: 'done',
+                summary: 'shipped'
+            }),
+            undefined,
+            undefined,
+            NOW,
+            NOW
+        )
         return blocked.id
     }
 

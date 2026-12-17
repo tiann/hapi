@@ -3131,6 +3131,24 @@ export class SyncEngine {
     }
 
     /**
+     * Peer completion footer fields for waiter clearance (#2967 Code).
+     * Null when the matching source footer is unavailable — callers fail closed.
+     */
+    private recoverPeerCompletionFooterFromTranscript(
+        peer: { id: string; lastNotify?: { status: string; at: number; note: string | null } | null }
+    ): { action?: string | null; summary?: string | null } | null {
+        const notify = peer.lastNotify
+        if (!notify) return null
+        const messages = this.store.messages.getMessages(peer.id, NOTIFY_BACKFILL_MESSAGE_SCAN_MAX)
+        const footer = findMatchingNotifySummaryInMessages(messages, {
+            status: notify.status,
+            at: notify.at
+        })
+        if (!footer) return null
+        return { action: footer.action ?? null, summary: footer.summary ?? null }
+    }
+
+    /**
      * Read-side blocker-resolution sweep (#2966 Variant A).
      *
      * Parses existing notify prose, checks live GitHub / peer state, and
@@ -3166,7 +3184,19 @@ export class SyncEngine {
                 state,
                 // Peer-only: 15m. With awareness on: 60m (anonymous 60/h).
                 intervalMs: blockerResolutionCheckIntervalMs({ githubChecksEnabled }),
-                deps: {
+                deps: (() => {
+                    const sharedItemResults = new Map<
+                        string,
+                        Awaited<ReturnType<ReturnType<typeof createGithubIssueFetcher>>>
+                    >()
+                    const fetchIssue = createGithubIssueFetcher({
+                        itemLastNetworkAt: state.itemLastNetworkAt,
+                        getSharedItemResult: (key) => sharedItemResults.get(key),
+                        setSharedItemResult: (key, result) => {
+                            sharedItemResults.set(key, result)
+                        }
+                    })
+                    return {
                     githubChecksEnabled,
                     // 403/429 → rate_limited; the sweep stamps
                     // state.githubRateLimitedUntil (30m backoff) and fails closed.
@@ -3184,9 +3214,7 @@ export class SyncEngine {
                             stillEnabled = false
                         }
                         if (!stillEnabled) return { kind: 'miss' as const }
-                        return createGithubIssueFetcher({
-                            itemLastNetworkAt: state.itemLastNetworkAt
-                        })(ref)
+                        return fetchIssue(ref)
                     },
                     // Namespace-required port — prose-named peer ids must not
                     // cross namespace boundaries (confused deputy).
@@ -3205,8 +3233,12 @@ export class SyncEngine {
                     // footer — stored display notes alone cannot establish
                     // the complete wait after action-preferred upgrades.
                     getFooterProbeText: (session) =>
-                        this.recoverBlockerProbeTextFromTranscript(session)
-                },
+                        this.recoverBlockerProbeTextFromTranscript(session),
+                    // Peer done + action means follow-up remains — keep waiters.
+                    getPeerCompletionFooter: (peer) =>
+                        this.recoverPeerCompletionFooterFromTranscript(peer)
+                    }
+                })(),
                 isCancelled: () => this.blockerResolutionStopped,
                 getSessionForApply: (sessionId) => this.sessionCache.getSession(sessionId),
                 applyClearance: (clearance) => {

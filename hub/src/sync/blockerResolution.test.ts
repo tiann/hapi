@@ -410,6 +410,48 @@ describe('evaluateBlockedSession', () => {
         }), deps)).toBeNull()
     })
 
+    it('keeps an explicit PR wait blocked when a closed issue lacks pull_request', async () => {
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => ({
+                kind: 'ok',
+                state: { state: 'closed' }
+            }),
+            getSession: noSession()
+        }
+        expect(await evaluateBlockedSession(session({
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 30_000,
+                note: 'Waiting on PR acme/app#42'
+            }
+        }), deps)).toBeNull()
+    })
+
+    it('keeps the badge when a peer done footer still carries an action', async () => {
+        const peerId = 'dddddddd-eeee-4fff-8000-111122223333'
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => ({ kind: 'miss' }),
+            getSession: (id, namespace) => id === peerId && namespace === 'default'
+                ? session({
+                    id: peerId,
+                    namespace: 'default',
+                    lastNotify: { status: 'done', at: NOW, note: null }
+                })
+                : null,
+            getPeerCompletionFooter: () => ({
+                action: 'Deploy after approval',
+                summary: 'merged but not deployed'
+            })
+        }
+        expect(await evaluateBlockedSession(session({
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 30_000,
+                note: `Blocked on peer /sessions/${peerId}`
+            }
+        }), deps)).toBeNull()
+    })
+
     it('does not clear issue #N waits via a linked PR of the same number', async () => {
         let fetches = 0
         const deps: BlockerResolutionDeps = {
@@ -1315,6 +1357,37 @@ describe('runBlockerResolutionSweep', () => {
         })
         expect(calls).toEqual(['acme/one#1'])
         expect(cleared).toHaveLength(0)
+    })
+
+    it('clears multiple waiters on the same PR with one shared GET this sweep', async () => {
+        let fetches = 0
+        const state = createBlockerResolutionSweepState()
+        const note = 'Waiting on acme/shared#7'
+        const a = session({
+            id: 'waiter-a',
+            lastNotify: { status: 'blocked', at: NOW - 1, note }
+        })
+        const b = session({
+            id: 'waiter-b',
+            lastNotify: { status: 'blocked', at: NOW - 1, note }
+        })
+        const cleared = await runBlockerResolutionSweep({
+            sessions: [a, b],
+            deps: {
+                fetchGithubIssue: async () => {
+                    fetches += 1
+                    return okClosed()
+                },
+                getSession: noSession()
+            },
+            state,
+            now: NOW,
+            intervalMs: 0,
+            maxPerTick: 2,
+            applyClearance: () => true
+        })
+        expect(fetches).toBe(1)
+        expect(cleared.map((c) => c.sessionId).sort()).toEqual(['waiter-a', 'waiter-b'])
     })
 
     it('schedules least-recently-checked sessions first under quota', async () => {

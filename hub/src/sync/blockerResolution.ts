@@ -292,6 +292,14 @@ export type BlockerResolutionDeps = {
      * When omitted, unit tests fall back to `notify.note`.
      */
     getFooterProbeText?: (session: Session) => string | null | undefined
+    /**
+     * Recover a peer's original completion footer (action/summary). When
+     * wired, a non-empty action on `done` keeps waiters blocked — follow-up
+     * remains per the session-summary contract.
+     */
+    getPeerCompletionFooter?: (
+        peer: Session
+    ) => { action?: string | null; summary?: string | null } | null | undefined
 }
 
 export function githubRepoKey(owner: string, repo: string): string {
@@ -422,12 +430,20 @@ function pullRequestMergedAt(state: GithubIssueState): string | null {
  */
 export function resolveGithubBlocker(
     state: GithubIssueState | null,
-    options: { requiresMerge?: boolean } = {}
+    options: { requiresMerge?: boolean; requiresPullRequest?: boolean } = {}
 ): BlockerResolutionVerdict {
     if (!state || typeof state.state !== 'string') return 'unknown'
     const normalized = state.state.trim().toLowerCase()
     if (normalized === 'open') return 'open'
     if (normalized !== 'closed') return 'unknown'
+    // Explicit PR waits need pull_request metadata — a closed ordinary issue
+    // must not clear "Waiting on PR …".
+    if (
+        (options.requiresPullRequest || options.requiresMerge)
+        && (state.pull_request == null || typeof state.pull_request !== 'object')
+    ) {
+        return 'open'
+    }
     if (options.requiresMerge) {
         // Affirmative merge only — closed-unmerged and missing PR metadata
         // both fail closed (keep the footer).
@@ -452,6 +468,14 @@ export type ResolveSessionBlockerOptions = {
     waitedSinceHubAt?: number | null
     /** Hub arrival of the peer's current completion footer. */
     peerCompletionHubAt?: number | null
+    /**
+     * Recover the peer's original completion footer. When wired: null → keep
+     * badge; non-empty `action` means follow-up remains (contract: done +
+     * action when follow-up remains) → keep badge.
+     */
+    getPeerCompletionFooter?: (
+        peer: Session
+    ) => { action?: string | null; summary?: string | null } | null | undefined
 }
 
 /**
@@ -472,6 +496,14 @@ export function resolveSessionBlocker(
     if (!peer) return 'unknown'
     const notify = peer.lastNotify
     if (notify && isCompletionNotifyStatus(notify.status)) {
+        // done + action means follow-up remains (session-summary contract).
+        if (options.getPeerCompletionFooter) {
+            const footer = options.getPeerCompletionFooter(peer)
+            if (footer == null) return 'unknown'
+            if (typeof footer.action === 'string' && footer.action.trim().length > 0) {
+                return 'open'
+            }
+        }
         if (options.hubObservedOrdering) {
             const waitHub = options.waitedSinceHubAt
             const peerHub = options.peerCompletionHubAt
@@ -526,13 +558,17 @@ export async function checkBlockerReference(
                 return 'unknown'
             }
             return resolveGithubBlocker(result.state, {
-                requiresMerge: ref.requiresMerge === true
+                requiresMerge: ref.requiresMerge === true,
+                requiresPullRequest: ref.requiresPullRequest === true
             })
         } catch {
             return 'unknown'
         }
     }
-    const peerOptions: ResolveSessionBlockerOptions = { ...options }
+    const peerOptions: ResolveSessionBlockerOptions = {
+        ...options,
+        getPeerCompletionFooter: deps.getPeerCompletionFooter
+    }
     if (deps.getNotifyHubObservedAt) {
         peerOptions.hubObservedOrdering = true
         peerOptions.peerCompletionHubAt =
@@ -787,7 +823,8 @@ export async function evaluateBlockedSessionDetailed(
             }
             const durable = Boolean(pullRequestMergedAt(result.state))
             const verdict = resolveGithubBlocker(result.state, {
-                requiresMerge: ref.requiresMerge === true
+                requiresMerge: ref.requiresMerge === true,
+                requiresPullRequest: ref.requiresPullRequest === true
             })
             byItem.set(itemKey, { verdict, observedAt: now, durable })
             verdicts.push({ ref, verdict, durable })
@@ -799,7 +836,8 @@ export async function evaluateBlockedSessionDetailed(
         }
         const verdict = await checkBlockerReference(ref, deps, session.namespace, {
             waitedSinceAt: notify.at,
-            waitedSinceHubAt
+            waitedSinceHubAt,
+            getPeerCompletionFooter: deps.getPeerCompletionFooter
         })
         verdicts.push({ ref, verdict })
         if (verdict !== 'resolved') {
@@ -832,7 +870,8 @@ export async function evaluateBlockedSessionDetailed(
         }
         const durable = Boolean(pullRequestMergedAt(result.state))
         const verdict = resolveGithubBlocker(result.state, {
-            requiresMerge: ref.requiresMerge === true
+            requiresMerge: ref.requiresMerge === true,
+            requiresPullRequest: ref.requiresPullRequest === true
         })
         byItem.set(itemKey, { verdict, observedAt: now, durable })
         if (verdict !== 'resolved') {
@@ -876,6 +915,12 @@ export type DefaultGithubFetchOptions = {
      * GET; return false to defer without spending.
      */
     tryConsumeGithubRequest?: () => boolean
+    /**
+     * Same-sweep shared responses so N waiters on one PR charge once and all
+     * see the fresh result (not deferred by item cooldown mid-sweep).
+     */
+    getSharedItemResult?: (itemKey: string) => GithubIssueFetchResult | undefined
+    setSharedItemResult?: (itemKey: string, result: GithubIssueFetchResult) => void
 }
 
 const ANONYMOUS_GITHUB_HEADERS: Record<string, string> = {
@@ -913,6 +958,9 @@ export function createGithubIssueFetcher(
         if (ref.host !== 'github.com') return { kind: 'miss' }
 
         const itemKey = githubItemKey(ref.owner, ref.repo, ref.number)
+        const shared = options.getSharedItemResult?.(itemKey)
+        if (shared) return shared
+
         const now = nowFn()
         const lastNetwork = itemLastNetworkAt.get(itemKey) ?? 0
         if (now - lastNetwork < itemCooldownMs) {
@@ -942,16 +990,30 @@ export function createGithubIssueFetcher(
                     status: response.status
                 })
                 options.onRateLimited?.()
-                return { kind: 'rate_limited' }
+                const limited = { kind: 'rate_limited' as const }
+                options.setSharedItemResult?.(itemKey, limited)
+                return limited
             }
-            if (!response.ok) return { kind: 'miss' }
+            if (!response.ok) {
+                const miss = { kind: 'miss' as const }
+                options.setSharedItemResult?.(itemKey, miss)
+                return miss
+            }
             // Keep the abort timer active through body consumption so a
             // stalled body cannot hold the serialized sweep past the deadline.
             const body = await response.json() as GithubIssueState
-            if (!body || typeof body.state !== 'string') return { kind: 'miss' }
-            return { kind: 'ok', state: body }
+            if (!body || typeof body.state !== 'string') {
+                const miss = { kind: 'miss' as const }
+                options.setSharedItemResult?.(itemKey, miss)
+                return miss
+            }
+            const ok = { kind: 'ok' as const, state: body }
+            options.setSharedItemResult?.(itemKey, ok)
+            return ok
         } catch {
-            return { kind: 'miss' }
+            const miss = { kind: 'miss' as const }
+            options.setSharedItemResult?.(itemKey, miss)
+            return miss
         } finally {
             clearTimeout(timer)
         }
@@ -1072,6 +1134,10 @@ export async function runBlockerResolutionSweep(
         input.state.loggedRateLimitedUntil = input.state.githubRateLimitedUntil
     }
 
+    // Share each fresh item response across waiters in this sweep so N
+    // sessions on one PR clear together after a single GET.
+    const sharedItemResults = new Map<string, GithubIssueFetchResult>()
+
     const makeDeps = (sessionId: string): BlockerResolutionDeps => ({
         ...input.deps,
         now,
@@ -1081,6 +1147,9 @@ export async function runBlockerResolutionSweep(
             else input.state.githubVerdictBySession.set(sessionId, entry)
         },
         fetchGithubIssue: async (ref) => {
+            const itemKey = githubItemKey(ref.owner, ref.repo, ref.number)
+            const shared = sharedItemResults.get(itemKey)
+            if (shared) return shared
             // Skipped-by-backoff is deferral, not a completed check — do not
             // stamp the hourly session cooldown.
             if (now < input.state.githubRateLimitedUntil) {
@@ -1097,6 +1166,7 @@ export async function runBlockerResolutionSweep(
                 input.state.githubRequestsThisTick = Math.max(0, input.state.githubRequestsThisTick - 1)
                 return result
             }
+            sharedItemResults.set(itemKey, result)
             if (result.kind === 'rate_limited') {
                 const backoff = input.rateLimitBackoffMs ?? BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS
                 const until = Math.max(input.state.githubRateLimitedUntil, now + backoff)
@@ -1119,23 +1189,29 @@ export async function runBlockerResolutionSweep(
         if (input.isCancelled?.()) return cleared
         const last = input.state.lastCheckedAt.get(session.id) ?? 0
         if (now - last < intervalMs) continue
-        const retryAfter = input.state.githubRetryAfter.get(session.id) ?? 0
+        const footerKey = session.lastNotify
+            ? `${session.id}:${notifyBlockerKey(session.lastNotify.at)}`
+            : session.id
+        const retryAfter = input.state.githubRetryAfter.get(footerKey) ?? 0
         if (now < retryAfter) continue
-        input.state.githubRetryAfter.delete(session.id)
+        input.state.githubRetryAfter.delete(footerKey)
 
-        // During global GitHub backoff, skip GitHub-shaped waits without
-        // transcript recovery; peer-only waits still evaluate.
+        // During global GitHub backoff, defer only waits whose *parsed*
+        // auto-clearable dependency is GitHub. Peer-only waits still run;
+        // key by footer so a replacement peer wait is not stuck on backoff.
         if (
             now < input.state.githubRateLimitedUntil
             && input.deps.githubChecksEnabled !== false
+            && session.lastNotify
         ) {
-            const note = session.lastNotify?.note ?? ''
-            if (
-                /github\.com|\/(?:pulls?|issues)\/|\b[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\s*#|#\s*\d+/i
-                    .test(note)
-            ) {
+            const note = session.lastNotify.note ?? ''
+            const clearable = selectAutoClearableBlockerReferences(note, {
+                externalRefs: session.metadata?.externalRefs as ExternalRef[] | null | undefined,
+                selfSessionId: session.id
+            })
+            if (clearable.some((ref) => ref.kind === 'github')) {
                 input.state.githubRetryAfter.set(
-                    session.id,
+                    footerKey,
                     input.state.githubRateLimitedUntil
                 )
                 continue
@@ -1161,7 +1237,7 @@ export async function runBlockerResolutionSweep(
         if (detailed.deferred) {
             if (now < input.state.githubRateLimitedUntil) {
                 input.state.githubRetryAfter.set(
-                    session.id,
+                    footerKey,
                     input.state.githubRateLimitedUntil
                 )
             }

@@ -63,6 +63,11 @@ export type GithubBlockerReference = {
      * without merge evidence must not clear these.
      */
     requiresMerge?: boolean
+    /**
+     * Prose named a pull request (`PR #N`, `/pull/N`). A closed ordinary
+     * issue must not satisfy these waits.
+     */
+    requiresPullRequest?: boolean
 }
 
 export type SessionBlockerReference = {
@@ -132,14 +137,15 @@ function pushUnique(out: BlockerReference[], seen: Set<string>, ref: BlockerRefe
     const key = blockerReferenceKey(ref)
     const existing = out.find((item) => blockerReferenceKey(item) === key)
     if (existing) {
-        // Upgrade a prior hit if this occurrence carries a stronger merge cue.
-        if (
-            ref.kind === 'github'
-            && existing.kind === 'github'
-            && ref.requiresMerge
-            && !existing.requiresMerge
-        ) {
-            existing.requiresMerge = true
+        // Upgrade a prior hit if this occurrence carries a stronger merge / PR cue.
+        if (ref.kind === 'github' && existing.kind === 'github') {
+            if (ref.requiresMerge && !existing.requiresMerge) {
+                existing.requiresMerge = true
+            }
+            if (ref.requiresPullRequest && !existing.requiresPullRequest) {
+                existing.requiresPullRequest = true
+            }
+            if (existing.requiresMerge) existing.requiresPullRequest = true
         }
         return
     }
@@ -374,16 +380,33 @@ export function githubRefRequiresMerge(
     return false
 }
 
+function githubRefRequiresPullRequest(
+    text: string,
+    matchStart: number,
+    urlKind?: string
+): boolean {
+    if (urlKind === 'pull') return true
+    const before = text.slice(Math.max(0, matchStart - 48), matchStart)
+    return /\b(PRs?|pull\s*requests?)\b/i.test(before)
+}
+
 function maybeGithubDependency(
     text: string,
     matchStart: number,
     matchEnd: number,
-    ref: GithubBlockerReference
+    ref: GithubBlockerReference,
+    urlKind?: string
 ): GithubBlockerReference | null {
     if (!refIsDependencyCondition(text, matchStart, matchEnd)) return null
+    const requiresMerge = githubRefRequiresMerge(text, matchStart, matchEnd) || undefined
+    const requiresPullRequest =
+        requiresMerge
+        || githubRefRequiresPullRequest(text, matchStart, urlKind)
+        || undefined
     return {
         ...ref,
-        requiresMerge: githubRefRequiresMerge(text, matchStart, matchEnd) || undefined
+        requiresMerge,
+        requiresPullRequest: requiresPullRequest || undefined
     }
 }
 
@@ -437,6 +460,7 @@ export function parseBlockerReferences(
     for (const match of text.matchAll(GITHUB_URL_RE)) {
         const owner = match[1]
         const repo = match[2]
+        const urlKind = match[3]
         const number = Number(match[4])
         if (!owner || !repo || !Number.isInteger(number) || number <= 0) continue
         const index = match.index ?? 0
@@ -449,7 +473,7 @@ export function parseBlockerReferences(
             repo,
             number,
             host: 'github.com'
-        })
+        }, urlKind)
         if (dep) pushUnique(out, seen, dep)
     }
 
@@ -645,27 +669,12 @@ function findDependencyCiteSpan(
 }
 
 /**
- * Parentheticals are stripped only when the entire inner text matches a
- * known annotation shape. Anything else is an unverified condition — same
- * complete-match inversion as the outer residual gate (no condition-word
- * blacklist that free text can walk around).
- *
- * Allowed shapes: `(Lane A)`, `(#2966)` / `(PR #2966)`. No bare-tag catch-all —
- * `(approval)` / `(CI)` must keep the badge.
+ * Any parenthetical is an unverified residual condition. Annotation
+ * allowlists (`(#N)`, bare tags, even `Lane A`) repeatedly smuggled waits;
+ * one rule — no parentheses in a complete match — ends that treadmill.
  */
-function isAllowedAnnotationParenthetical(inner: string): boolean {
-    const trimmed = inner.trim()
-    if (!trimmed) return false
-    if (/^lane\s+[A-Za-z0-9]+$/i.test(trimmed)) return true
-    if (/^(?:#\d+|(?:pr|issue)\s*#?\s*\d+)$/i.test(trimmed)) return true
-    return false
-}
-
-function stripAnnotationParentheticals(text: string): string | null {
-    for (const match of text.matchAll(/\(([^)]*)\)/g)) {
-        if (!isAllowedAnnotationParenthetical(match[1] ?? '')) return null
-    }
-    return text.replace(/\s*\([^)]*\)/g, ' ')
+function rejectIfParenthetical(text: string): boolean {
+    return /\([^)]*\)/.test(text)
 }
 
 /**
@@ -680,12 +689,12 @@ export function isCompleteSingleDependencyWait(
     text: string,
     ref: GithubBlockerReference | SessionBlockerReference
 ): boolean {
+    if (rejectIfParenthetical(text)) return false
     const span = findDependencyCiteSpan(text, ref)
     if (!span) return false
-    const residualRaw = `${text.slice(0, span.start)} ${text.slice(span.end)}`
-    const withoutParens = stripAnnotationParentheticals(residualRaw)
-    if (withoutParens == null) return false
-    const residual = withoutParens.replace(/\s+/g, ' ').trim()
+    const residual = `${text.slice(0, span.start)} ${text.slice(span.end)}`
+        .replace(/\s+/g, ' ')
+        .trim()
     if (residual.length === 0) return false
     return SUPPORTED_SINGLE_WAIT_SCAFFOLDING_RE.test(residual)
 }

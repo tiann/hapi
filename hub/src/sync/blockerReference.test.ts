@@ -290,13 +290,23 @@ describe('selectAutoClearableBlockerReferences — complete-match single depende
         ))).toEqual(['tiann/hapi#987'])
     })
 
-    it('accepts whitelisted annotation parentheticals (Lane / #N)', () => {
-        expect(keysOf(selectAutoClearableBlockerReferences(
-            'Waiting on upstream PR tiann/hapi#987 (Lane A)'
-        ))).toEqual(['tiann/hapi#987'])
-        expect(keysOf(selectAutoClearableBlockerReferences(
+    it('rejects any parenthetical — no annotation allowlist', () => {
+        // (#N) / Lane A / bare tags all smuggled waits across rounds.
+        expect(selectAutoClearableBlockerReferences(
             'Waiting on acme/app#42 (#2966)'
-        ))).toEqual(['acme/app#42'])
+        )).toEqual([])
+        expect(selectAutoClearableBlockerReferences(
+            'Waiting for PR acme/app#42 (#2966) to merge'
+        )).toEqual([])
+        expect(selectAutoClearableBlockerReferences(
+            'Waiting on upstream PR tiann/hapi#987 (Lane A)'
+        )).toEqual([])
+        expect(selectAutoClearableBlockerReferences(
+            'Waiting on acme/app#42 (approval)'
+        )).toEqual([])
+        expect(selectAutoClearableBlockerReferences(
+            'Waiting on acme/app#42 (ops flips the flag at 0600)'
+        )).toEqual([])
     })
 
     it('rejects residual free-form conditions (smoke tests)', () => {
@@ -305,26 +315,20 @@ describe('selectAutoClearableBlockerReferences — complete-match single depende
         )).toEqual([])
     })
 
-    it('rejects parenthetical conditions that lack indicator keywords', () => {
-        // Blacklist inversion hole: no must/also/approval words, still a wait.
-        expect(selectAutoClearableBlockerReferences(
-            'Waiting on acme/app#42 (ops flips the flag at 0600)'
-        )).toEqual([])
-        expect(selectAutoClearableBlockerReferences(
-            'Waiting on acme/app#42 (needs Jess to flip the flag)'
-        )).toEqual([])
-    })
-
-    it('rejects bare-tag parentheticals such as (approval) or (CI)', () => {
-        expect(selectAutoClearableBlockerReferences(
-            'Waiting on acme/app#42 (approval)'
-        )).toEqual([])
-        expect(selectAutoClearableBlockerReferences(
-            'Waiting on acme/app#42 (CI)'
-        )).toEqual([])
-        expect(selectAutoClearableBlockerReferences(
-            'Waiting on acme/app#42 (GATE4)'
-        )).toEqual([])
+    it('marks explicit PR waits with requiresPullRequest', () => {
+        const refs = parseBlockerReferences('Waiting on PR acme/app#42')
+        expect(refs[0]).toMatchObject({
+            kind: 'github',
+            number: 42,
+            requiresPullRequest: true
+        })
+        const urlRefs = parseBlockerReferences(
+            'Waiting on https://github.com/acme/app/pull/42'
+        )
+        expect(urlRefs[0]).toMatchObject({
+            kind: 'github',
+            requiresPullRequest: true
+        })
     })
 
     it('requires merge evidence for to-land waits', () => {
