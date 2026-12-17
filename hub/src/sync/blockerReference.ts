@@ -68,7 +68,7 @@ export type SessionBlockerReference = {
  */
 export type UnresolvedBlockerReference = {
     kind: 'unresolved'
-    reason: 'unqualified_bare' | 'unsupported_host'
+    reason: 'unqualified_bare' | 'unsupported_host' | 'unverifiable_condition'
     number: number
     /** Match offset — uniqueness when the same bare number appears twice. */
     at: number
@@ -246,18 +246,60 @@ function hasMergeVerb(fragment: string): boolean {
 }
 
 /**
- * Trailing verb after a coordinated cite list: `A and B to merge`.
- * Only matches when this cite's own clause window has no verb (so mixed
- * `A to close and B to merge` does not leak merge onto A).
+ * One cite token in a coordinated list (`owner/repo#N`, URL, or bare `#N`).
+ */
+const SHARED_LIST_CITE =
+    '(?:[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+\\s*#\\s*(?:PR\\s*)?\\d+|https?:\\/\\/\\S+\\/(?:pulls?|issues)\\/\\d+|#\\s*\\d+)'
+
+/**
+ * Trailing verb after a coordinated cite list: `A and B to merge`,
+ * `A, B, and C to merge`. Only matches when this cite's own clause window
+ * has no verb (so mixed `A to close and B to merge` does not leak merge onto A).
+ * Ambiguous list scopes fail closed (no shared predicate).
  */
 function sharedListMergePredicate(text: string, matchEnd: number): boolean {
+    // Own clause must not already carry a verb. Pure list separators (`,`)
+    // left by clauseWindowAfter cutting at the next `and` cite are empty.
     const own = clauseWindowAfter(text, matchEnd).trim()
-    if (own.length > 0) return false
+    if (own.length > 0 && !/^,+$/.test(own)) return false
     const rest = text.slice(matchEnd)
+    // Comma / Oxford-comma / and between cites, then a trailing predicate.
     const shared = rest.match(
-        /^(?:\s+and\s+(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\s*#\s*(?:PR\s*)?\d+|https?:\/\/\S+\/(?:pulls?|issues)\/\d+|#\s*\d+))+(\s+.+)$/i
+        new RegExp(
+            `^(?:(?:\\s*,\\s*(?:and\\s+)?|\\s+and\\s+)${SHARED_LIST_CITE})+(\\s+.+)$`,
+            'i'
+        )
     )
     return Boolean(shared?.[1] && hasMergeVerb(shared[1]))
+}
+
+/**
+ * Sibling wait conditions the hub cannot verify (operator sign-off, human
+ * approval, …). When present beside resolvable cites, keep an unresolved
+ * entry so closing the cite alone cannot hide the badge.
+ */
+const UNVERIFIABLE_OPERATOR_CONDITION_RE =
+    /\b(?:and|,)\s+(operator\s+sign[- ]?off|operator\s+approval(?!\s+on\b)|human\s+(?:approval|sign[- ]?off|decision|input)|manual\s+(?:approval|sign[- ]?off))\b/gi
+
+function collectUnverifiableOperatorConditions(text: string): UnresolvedBlockerReference[] {
+    const out: UnresolvedBlockerReference[] = []
+    UNVERIFIABLE_OPERATOR_CONDITION_RE.lastIndex = 0
+    for (const match of text.matchAll(UNVERIFIABLE_OPERATOR_CONDITION_RE)) {
+        const index = match.index ?? 0
+        // Only treat as a wait sibling when the surrounding prose is a wait clause.
+        const before = text.slice(Math.max(0, index - 80), index)
+        if (!/\b(waiting(?:\s+on|\s+for)?|blocked(?:\s+(?:on|until))?|depends\s+on|until)\b/i.test(before)) {
+            continue
+        }
+        out.push({
+            kind: 'unresolved',
+            reason: 'unverifiable_condition',
+            // No GitHub number — uniqueness via `at`.
+            number: 0,
+            at: index
+        })
+    }
+    return out
 }
 
 /**
@@ -457,6 +499,14 @@ export function parseBlockerReferences(
         }
         const dep = maybeGithubDependency(text, claimStart, end, qualified)
         if (dep) pushUnique(out, seen, dep)
+    }
+
+    // Unverifiable sibling conditions ("… and operator sign-off") keep the
+    // badge even when every cite resolves.
+    if (out.some((ref) => ref.kind === 'github' || ref.kind === 'session')) {
+        for (const unverifiable of collectUnverifiableOperatorConditions(text)) {
+            pushUnique(out, seen, unverifiable)
+        }
     }
 
     return out

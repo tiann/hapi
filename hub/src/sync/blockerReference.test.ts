@@ -190,6 +190,25 @@ describe('parseBlockerReferences — fail closed on lossy prose', () => {
         expect(refs.every((ref) => ref.kind === 'github' && ref.requiresMerge === true)).toBe(true)
     })
 
+    it('applies a shared merge predicate across comma-separated cite lists', () => {
+        const refs = parseBlockerReferences(
+            'Waiting for acme/app#42, acme/app#43, and acme/app#44 to merge'
+        )
+        const github = refs.filter((ref) => ref.kind === 'github')
+        expect(github).toHaveLength(3)
+        expect(github.every((ref) => ref.kind === 'github' && ref.requiresMerge === true)).toBe(true)
+    })
+
+    it('keeps operator sign-off as an unresolved sibling of a GitHub wait', () => {
+        const refs = parseBlockerReferences(
+            'Waiting on acme/app#42 and operator sign-off'
+        )
+        expect(refs.some((ref) => ref.kind === 'github' && ref.number === 42)).toBe(true)
+        expect(refs.some((ref) =>
+            ref.kind === 'unresolved' && ref.reason === 'unverifiable_condition'
+        )).toBe(true)
+    })
+
     it('does not treat operator-approval waits as GitHub dependencies', () => {
         expect(parseBlockerReferences(
             'Waiting for operator approval on acme/app#42'

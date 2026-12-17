@@ -207,6 +207,13 @@ export type CachedGithubVerdict = {
     verdict: BlockerResolutionVerdict
     /** Epoch ms when this observation was taken from the network. */
     observedAt: number
+    /**
+     * True when `pull_request.merged_at` was observed. Merged PRs cannot
+     * reopen, so durable evidence may be reused across deferred ticks.
+     * Closed-without-merge (and plain issues) can reopen — those must be
+     * revalidated before a clearance is applied.
+     */
+    durable?: boolean
 }
 
 /** Short-lived per-footer GitHub verdict retained across deferred ticks. */
@@ -247,6 +254,13 @@ export type BlockerResolutionDeps = {
     githubVerdictCache?: GithubVerdictCacheEntry | null
     /** Persist / clear the per-session partial cache after evaluate. */
     setGithubVerdictCache?: (entry: GithubVerdictCacheEntry | null) => void
+    /**
+     * Hub-observed arrival time of a session's current notify footer
+     * (`last_notify_received_at`). Used for cross-session peer ordering so
+     * runner clock skew cannot clear a wait with a stale peer `done`.
+     * When provided, peer clearance requires comparable hub times.
+     */
+    getNotifyHubObservedAt?: (sessionId: string, namespace: string) => number | null | undefined
 }
 
 export function githubRepoKey(owner: string, repo: string): string {
@@ -378,11 +392,20 @@ export function resolveGithubBlocker(
 
 export type ResolveSessionBlockerOptions = {
     /**
-     * Author time of the waiting session's footer. A peer `done` that predates
-     * this wait is not evidence for *this* dependency (stale completion from a
-     * prior task).
+     * Author time of the waiting session's footer. Used only when hub-observed
+     * ordering is unavailable (tests / peers without store timestamps). A peer
+     * `done` that predates this wait is not evidence for *this* dependency.
      */
     waitedSinceAt?: number
+    /**
+     * When true, compare {@link waitedSinceHubAt} vs {@link peerCompletionHubAt}
+     * instead of author clocks. Missing either side → `unknown` (preserve badge).
+     */
+    hubObservedOrdering?: boolean
+    /** Hub arrival of the waiting session's footer. */
+    waitedSinceHubAt?: number | null
+    /** Hub arrival of the peer's current completion footer. */
+    peerCompletionHubAt?: number | null
 }
 
 /**
@@ -392,6 +415,9 @@ export type ResolveSessionBlockerOptions = {
  * that does not predate the wait. Archiving mid-work is **not** completion.
  * Operator acknowledgement of the peer's badge is also not completion.
  * Missing / unrecognized → `unknown`.
+ *
+ * Cross-session ordering prefers hub-observed footer arrival times when
+ * configured — runner clocks can skew ahead of the wait.
  */
 export function resolveSessionBlocker(
     peer: Session | null | undefined,
@@ -400,6 +426,13 @@ export function resolveSessionBlocker(
     if (!peer) return 'unknown'
     const notify = peer.lastNotify
     if (notify && isCompletionNotifyStatus(notify.status)) {
+        if (options.hubObservedOrdering) {
+            const waitHub = options.waitedSinceHubAt
+            const peerHub = options.peerCompletionHubAt
+            if (waitHub == null || peerHub == null) return 'unknown'
+            if (peerHub < waitHub) return 'open'
+            return 'resolved'
+        }
         if (
             options.waitedSinceAt != null
             && notify.at < options.waitedSinceAt
@@ -453,7 +486,17 @@ export async function checkBlockerReference(
             return 'unknown'
         }
     }
-    return resolveSessionBlocker(deps.getSession(ref.sessionId, namespace), options)
+    const peerOptions: ResolveSessionBlockerOptions = { ...options }
+    if (deps.getNotifyHubObservedAt) {
+        peerOptions.hubObservedOrdering = true
+        peerOptions.peerCompletionHubAt =
+            deps.getNotifyHubObservedAt(ref.sessionId, namespace) ?? null
+        if (peerOptions.waitedSinceHubAt === undefined) {
+            // Caller should pass the waiter's hub time; fall closed if missing.
+            peerOptions.waitedSinceHubAt = null
+        }
+    }
+    return resolveSessionBlocker(deps.getSession(ref.sessionId, namespace), peerOptions)
 }
 
 /**
@@ -588,9 +631,18 @@ export async function evaluateBlockedSessionDetailed(
         : null
     const byItem = new Map<string, CachedGithubVerdict>(cache?.byItem ?? [])
 
-    const verdicts: Array<{ ref: BlockerReference; verdict: BlockerResolutionVerdict }> = []
+    const verdicts: Array<{
+        ref: BlockerReference
+        verdict: BlockerResolutionVerdict
+        /** Reopenable cache hit — must revalidate before clearance. */
+        needsRevalidation?: boolean
+        durable?: boolean
+    }> = []
     const now = deps.now ?? Date.now()
     const cacheTtl = BLOCKER_RESOLUTION_VERDICT_CACHE_TTL_MS
+    const waitedSinceHubAt = deps.getNotifyHubObservedAt
+        ? (deps.getNotifyHubObservedAt(session.id, session.namespace) ?? null)
+        : undefined
 
     for (const ref of refs) {
         if (ref.kind === 'unresolved') {
@@ -601,8 +653,20 @@ export async function evaluateBlockedSessionDetailed(
             const itemKey = githubItemKey(ref.owner, ref.repo, ref.number)
             const cached = byItem.get(itemKey)
             if (cached && cachedVerdictStillFresh(cached, now, cacheTtl)) {
-                if (cached.verdict === 'resolved') {
-                    verdicts.push({ ref, verdict: 'resolved' })
+                if (cached.verdict === 'resolved' && cached.durable) {
+                    // Durable merge evidence — safe to reuse across ticks.
+                    verdicts.push({ ref, verdict: 'resolved', durable: true })
+                    continue
+                }
+                if (cached.verdict === 'resolved' && !cached.durable) {
+                    // Reopenable closure: keep progress across deferred ticks,
+                    // but mark for mandatory revalidation before clearance.
+                    verdicts.push({
+                        ref,
+                        verdict: 'resolved',
+                        needsRevalidation: true,
+                        durable: false
+                    })
                     continue
                 }
                 deps.setGithubVerdictCache?.(null)
@@ -624,11 +688,12 @@ export async function evaluateBlockedSessionDetailed(
                 deps.setGithubVerdictCache?.(null)
                 return { clearance: null, deferred: false }
             }
+            const durable = Boolean(pullRequestMergedAt(result.state))
             const verdict = resolveGithubBlocker(result.state, {
                 requiresMerge: ref.requiresMerge === true
             })
-            byItem.set(itemKey, { verdict, observedAt: now })
-            verdicts.push({ ref, verdict })
+            byItem.set(itemKey, { verdict, observedAt: now, durable })
+            verdicts.push({ ref, verdict, durable })
             if (verdict !== 'resolved') {
                 deps.setGithubVerdictCache?.(null)
                 return { clearance: null, deferred: false }
@@ -636,13 +701,48 @@ export async function evaluateBlockedSessionDetailed(
             continue
         }
         const verdict = await checkBlockerReference(ref, deps, session.namespace, {
-            waitedSinceAt: notify.at
+            waitedSinceAt: notify.at,
+            waitedSinceHubAt
         })
         verdicts.push({ ref, verdict })
         if (verdict !== 'resolved') {
             deps.setGithubVerdictCache?.(null)
             return { clearance: null, deferred: false }
         }
+    }
+
+    // Before clearing: revalidate every reopenable cached closure. Durable
+    // merge evidence may stand. If the budget cannot support revalidation,
+    // leave the badge (defer) rather than acknowledge on stale evidence.
+    for (let i = 0; i < verdicts.length; i++) {
+        const entry = verdicts[i]!
+        if (!entry.needsRevalidation || entry.ref.kind !== 'github') continue
+        const ref = entry.ref
+        const itemKey = githubItemKey(ref.owner, ref.repo, ref.number)
+        const result = await deps.fetchGithubIssue(ref)
+        if (result.kind === 'deferred') {
+            deps.setGithubVerdictCache?.({
+                observedKey,
+                note: notify.note ?? null,
+                byItem,
+                updatedAt: now
+            })
+            return { clearance: null, deferred: true }
+        }
+        if (result.kind === 'rate_limited' || result.kind === 'miss') {
+            deps.setGithubVerdictCache?.(null)
+            return { clearance: null, deferred: false }
+        }
+        const durable = Boolean(pullRequestMergedAt(result.state))
+        const verdict = resolveGithubBlocker(result.state, {
+            requiresMerge: ref.requiresMerge === true
+        })
+        byItem.set(itemKey, { verdict, observedAt: now, durable })
+        if (verdict !== 'resolved') {
+            deps.setGithubVerdictCache?.(null)
+            return { clearance: null, deferred: false }
+        }
+        verdicts[i] = { ref, verdict, durable }
     }
 
     deps.setGithubVerdictCache?.(null)
@@ -834,7 +934,16 @@ export async function runBlockerResolutionSweep(
     const now = input.now ?? Date.now()
     const intervalMs = input.intervalMs ?? BLOCKER_RESOLUTION_CHECK_INTERVAL_MS
     const maxGithubPerTick = input.maxPerTick ?? BLOCKER_RESOLUTION_MAX_PER_TICK
+    // Least-recently-checked first so early sessions cannot monopolize the
+    // anonymous quota while later waits starve after their items close.
     const candidates = listBlockerResolutionCandidates(input.sessions)
+        .slice()
+        .sort((a, b) => {
+            const aLast = input.state.lastCheckedAt.get(a.id) ?? 0
+            const bLast = input.state.lastCheckedAt.get(b.id) ?? 0
+            if (aLast !== bLast) return aLast - bLast
+            return a.id.localeCompare(b.id)
+        })
     const cleared: BlockerClearance[] = []
 
     // Fresh shared budget for this sweep. Overlapping callers must also

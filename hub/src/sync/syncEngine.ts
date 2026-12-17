@@ -3146,7 +3146,16 @@ export class SyncEngine {
                     // Namespace-required port — prose-named peer ids must not
                     // cross namespace boundaries (confused deputy).
                     getSession: (sessionId, namespace) =>
-                        this.sessionCache.getSessionByNamespace(sessionId, namespace)
+                        this.sessionCache.getSessionByNamespace(sessionId, namespace),
+                    // Hub-observed footer arrival for cross-session peer
+                    // ordering (runner clocks can skew).
+                    getNotifyHubObservedAt: (sessionId, namespace) => {
+                        const stored = this.store.sessions.getSessionByNamespace(
+                            sessionId,
+                            namespace
+                        )
+                        return stored?.lastNotifyReceivedAt ?? null
+                    }
                 },
                 getSessionForApply: (sessionId) => this.sessionCache.getSession(sessionId),
                 applyClearance: (clearance) => {
