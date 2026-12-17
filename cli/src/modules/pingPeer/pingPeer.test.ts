@@ -214,6 +214,35 @@ describe('resolveSessionByPrefix', () => {
         expect(() => resolveSessionByPrefix(withAgent, 'pi-thread-1'))
             .toThrowError(/agentSessionId/)
     })
+
+    it('refuses an OpenCode agentSessionId reused on different machines', () => {
+        const withAgent: PingPeerSessionSummary[] = [
+            {
+                id: 'aaaaaaaa-1111-1111-1111-111111111111',
+                active: false,
+                updatedAt: 50,
+                metadata: {
+                    name: 'OpenCode A',
+                    flavor: 'opencode',
+                    machineId: 'machine-a',
+                    agentSessionId: 'opencode-thread-1'
+                }
+            },
+            {
+                id: 'bbbbbbbb-2222-2222-2222-222222222222',
+                active: true,
+                updatedAt: 100,
+                metadata: {
+                    name: 'OpenCode B',
+                    flavor: 'opencode',
+                    machineId: 'machine-b',
+                    agentSessionId: 'opencode-thread-1'
+                }
+            }
+        ]
+        expect(() => resolveSessionByPrefix(withAgent, 'opencode-thread-1'))
+            .toThrowError(/agentSessionId/)
+    })
 })
 
 describe('resolvePeerSessionTarget', () => {
@@ -257,6 +286,40 @@ describe('resolvePeerSessionTarget', () => {
         await expect(
             resolvePeerSessionTarget([], oldId)
         ).rejects.toThrow(/list_peers/)
+    })
+
+    it('hydrates list matches before following supersession', async () => {
+        const sessions: PingPeerSessionSummary[] = [
+            {
+                id: oldId,
+                active: false,
+                metadata: { name: 'Build coordinator' }
+            },
+            {
+                id: newId,
+                active: true,
+                metadata: { name: 'Build coordinator' }
+            }
+        ]
+        const fetchSession = async (sessionId: string) => {
+            if (sessionId === oldId) {
+                return {
+                    id: oldId,
+                    active: false,
+                    metadata: { name: 'Build coordinator', supersededBySessionId: newId }
+                }
+            }
+            if (sessionId === newId) {
+                return {
+                    id: newId,
+                    active: true,
+                    metadata: { name: 'Build coordinator' }
+                }
+            }
+            return null
+        }
+        const resolved = await resolvePeerSessionTarget(sessions, oldId, { fetchSession })
+        expect(resolved.id).toBe(newId)
     })
 })
 
@@ -371,7 +434,7 @@ describe('pingPeer', () => {
                 }
                 if (url.endsWith(`/api/sessions/${sessionId}`)) {
                     polls += 1
-                    if (polls >= 3) {
+                    if (polls >= 4) {
                         active = true
                     }
                     return {
@@ -622,7 +685,7 @@ describe('pingPeer', () => {
             get: (url) => {
                 if (url.endsWith(`/api/sessions/${sessionId}`)) {
                     polls += 1
-                    if (polls >= 3) {
+                    if (polls >= 4) {
                         active = true
                     }
                     return {

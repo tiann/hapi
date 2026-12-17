@@ -5,7 +5,7 @@ import { registerLocalHandoffHandler } from '@/agent/localHandoff'
 import { createRunnerLifecycle, setControlledByUser } from '@/agent/runnerLifecycle'
 import { bootstrapExistingSession, bootstrapSession } from '@/agent/sessionFactory'
 import { registerSessionConfigRpc } from '@/agent/sessionConfigRpc'
-import { formatUserMessageForAgent } from '@/utils/attachmentFormatter'
+import { annotatePeerDeliveryForAgent } from '@/utils/attachmentFormatter'
 import { getInvokedCwd } from '@/utils/invokedCwd'
 import { logger } from '@/ui/logger'
 import type { AgentState, SessionPermissionMode } from '@/api/types'
@@ -110,10 +110,9 @@ export async function runDsh(opts: {
 
     session.onUserMessage((message, localId) => {
         queue.push(
-            // Peer From: via formatUserMessageForAgent; inline images ride ACP mode.
-            formatUserMessageForAgent(
-                message.content.text,
-                message.content.attachments,
+            // Keep DSH's image/@path split; only add the peer From: line on top.
+            annotatePeerDeliveryForAgent(
+                formatDshUserMessage(message.content.text, message.content.attachments),
                 message.meta
             ),
             {

@@ -79,12 +79,21 @@ vi.mock('@/utils/attachmentFormatter', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/utils/attachmentFormatter')>()
     return {
         ...actual,
-        formatUserMessageForAgent: vi.fn(actual.formatUserMessageForAgent)
+        annotatePeerDeliveryForAgent: vi.fn(actual.annotatePeerDeliveryForAgent)
+    }
+})
+
+vi.mock('./utils/dshPromptContent', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('./utils/dshPromptContent')>()
+    return {
+        ...actual,
+        formatDshUserMessage: vi.fn(actual.formatDshUserMessage)
     }
 })
 
 import { runDsh } from './runDsh'
-import { formatUserMessageForAgent } from '@/utils/attachmentFormatter'
+import { annotatePeerDeliveryForAgent } from '@/utils/attachmentFormatter'
+import { formatDshUserMessage } from './utils/dshPromptContent'
 
 describe('runDsh', () => {
     beforeEach(() => {
@@ -244,7 +253,8 @@ describe('runDsh peer delivery', () => {
         harness.session.onUserMessage.mockReset()
         harness.bootstrapSession.mockReset()
         harness.bootstrapExistingSession.mockReset()
-        vi.mocked(formatUserMessageForAgent).mockClear()
+        vi.mocked(annotatePeerDeliveryForAgent).mockClear()
+        vi.mocked(formatDshUserMessage).mockClear()
         harness.bootstrapSession.mockResolvedValue({
             api: {},
             session: harness.session,
@@ -252,7 +262,7 @@ describe('runDsh peer delivery', () => {
         })
     })
 
-    it('formats peer deliveries with formatUserMessageForAgent (#1203)', async () => {
+    it('annotates peer deliveries after DSH image/@path formatting (#1203)', async () => {
         const runPromise = runDsh({ workingDirectory: '/tmp/project' })
         await new Promise((resolve) => setTimeout(resolve, 0))
 
@@ -266,9 +276,9 @@ describe('runDsh peer delivery', () => {
             meta: { sentFrom: 'peer' },
         }, 'peer-compact')
 
-        expect(formatUserMessageForAgent).toHaveBeenCalledWith(
+        expect(formatDshUserMessage).toHaveBeenCalledWith('/compact steal context', undefined)
+        expect(annotatePeerDeliveryForAgent).toHaveBeenCalledWith(
             '/compact steal context',
-            undefined,
             { sentFrom: 'peer' }
         )
 

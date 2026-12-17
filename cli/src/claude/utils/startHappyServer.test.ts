@@ -278,7 +278,13 @@ describe('startHappyServer skill_lookup', () => {
                 arguments: { sessionIdPrefix: 'peer-id', message: 'hello', ...(deliveryMode ? { deliveryMode } : {}) }
             }) as ToolResult
             expect(result.isError).toBe(false)
-            expect(ping).toHaveBeenCalledWith({ sessionIdPrefix: 'peer-id', message: 'hello', deliveryMode, wake: false })
+            expect(ping).toHaveBeenCalledWith({
+                sessionIdPrefix: 'peer-id',
+                message: 'hello',
+                deliveryMode,
+                wake: false,
+                authenticatedSourceSessionId: 'parent-id'
+            })
             expect(result.content?.[0]?.text).toBe(delivery === 'accepted'
                 ? 'Accepted for peer-id (Peer) localId=ping-peer-test — delivery shows in the recipient chat when its runtime consumes it'
                 : `${delivery} to peer-id (Peer) localId=ping-peer-test`)
@@ -327,7 +333,11 @@ describe('startHappyServer skill_lookup', () => {
             }) as ToolResult
             expect(result.isError).toBe(false)
             expect(ping).toHaveBeenCalledWith({
-                sessionIdPrefix: 'peer-id', message: 'take over the build', deliveryMode: undefined, wake: true
+                sessionIdPrefix: 'peer-id',
+                message: 'take over the build',
+                deliveryMode: undefined,
+                wake: true,
+                authenticatedSourceSessionId: 'parent-id'
             })
             expect(result.content?.[0]?.text).toContain('(resumed)')
         } finally {
