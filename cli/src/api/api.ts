@@ -19,7 +19,8 @@ import {
     RunnerStateSchema,
     MachineMetadataSchema,
     MetadataSchema,
-    ResumableSessionsResponseSchema
+    ResumableSessionsResponseSchema,
+    CliMessagesResponseSchema
 } from '@/api/types'
 import { configuration } from '@/configuration'
 import { getAuthToken } from '@/api/auth'
@@ -168,12 +169,13 @@ export class ApiClient {
         }
     }
 
-    async getSession(sessionId: string): Promise<Session> {
+    async getSession(sessionId: string, opts?: { signal?: AbortSignal }): Promise<Session> {
         const response = await axios.get(
             `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(sessionId)}`,
             {
                 headers: this.authHeaders(),
-                timeout: 60_000
+                timeout: 60_000,
+                signal: opts?.signal
             }
         )
 
@@ -336,6 +338,40 @@ export class ApiClient {
             throw apiValidationError('Invalid /cli/sessions/resume-target-by-agent response', response)
         }
         return parsed.data
+    }
+
+    /**
+     * Page of deliverable hub messages for a CLI session (`seq > afterSeq`).
+     * Used by Claude cold-resume reconstitution when the local transcript is gone.
+     */
+    async listCliSessionMessages(
+        sessionId: string,
+        opts: { afterSeq: number; limit?: number; signal?: AbortSignal }
+    ): Promise<Array<{
+        id: string
+        seq: number
+        createdAt: number
+        content: unknown
+        localId?: string | null
+        invokedAt?: number | null
+    }>> {
+        const response = await axios.get(
+            `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(sessionId)}/messages`,
+            {
+                params: {
+                    afterSeq: opts.afterSeq,
+                    ...(opts.limit !== undefined ? { limit: opts.limit } : {})
+                },
+                headers: this.authHeaders(),
+                timeout: 60_000,
+                signal: opts.signal
+            }
+        )
+        const parsed = CliMessagesResponseSchema.safeParse(response.data)
+        if (!parsed.success) {
+            throw apiValidationError('Invalid /cli/sessions/:id/messages response', response)
+        }
+        return parsed.data.messages
     }
 
     /**

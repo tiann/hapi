@@ -16,6 +16,10 @@ const harness = vi.hoisted(() => ({
     pendingDecision: false
 }))
 
+vi.mock('./ensureClaudeColdResume', () => ({
+    maybeReconstituteClaudeTranscriptBeforeLaunch: async () => ({ status: 'present' as const })
+}))
+
 vi.mock('./claudeRemote', () => ({
     claudeRemote: async (opts: any) => {
         const initial = await opts.nextMessage()
