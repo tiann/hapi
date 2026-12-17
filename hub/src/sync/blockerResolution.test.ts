@@ -3,10 +3,12 @@ import type { Session } from '@hapi/protocol/types'
 import {
     AUTO_RESOLVED_REASON_PREFIX,
     BLOCKER_RESOLUTION_CHECK_INTERVAL_MS,
+    BLOCKER_RESOLUTION_CHECK_INTERVAL_NO_TOKEN_MS,
     BLOCKER_RESOLUTION_MAX_PER_TICK,
     BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS,
     BLOCKER_RESOLUTION_REPO_COOLDOWN_MS,
     BLOCKER_RESOLUTION_REPO_PUBLICNESS_TTL_MS,
+    blockerResolutionCheckIntervalMs,
     buildAutoResolvedReason,
     checkBlockerReference,
     createBlockerResolutionSweepState,
@@ -66,12 +68,13 @@ function noSession(): BlockerResolutionDeps['getSession'] {
 
 describe('rate-limit constants (reviewer-facing figures)', () => {
     it('uses minutes-scale cooldown and a small per-tick cap', () => {
-        // 15 minutes — not seconds. At 2 probes / 5s tick with a 15m per-session
-        // cooldown, steady-state GitHub traffic for N blocked sessions is
-        // about 4N/hour (N=100 → 400/hour), well under the 5,000/hour budget.
-        // Without the cooldown, 2/tick × 720 ticks/hour = 1,440/hour floor;
-        // with ten unchecked sessions per tick it would be 7,200/hour.
+        // 15 minutes with a token — not seconds. At 2 probes / 5s tick with a
+        // 15m per-session cooldown, steady-state GitHub traffic for N blocked
+        // sessions is about 4N/hour (N=100 → 400/hour), well under 5,000/hour.
+        // Without a token the interval stretches to 60m (~1N/hour) so the
+        // anonymous 60/hour ceiling stays usable for small installs.
         expect(BLOCKER_RESOLUTION_CHECK_INTERVAL_MS).toBe(15 * 60 * 1000)
+        expect(BLOCKER_RESOLUTION_CHECK_INTERVAL_NO_TOKEN_MS).toBe(60 * 60 * 1000)
         expect(BLOCKER_RESOLUTION_MAX_PER_TICK).toBe(2)
         expect(BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS).toBe(30 * 60 * 1000)
         expect(BLOCKER_RESOLUTION_REPO_COOLDOWN_MS).toBe(15 * 60 * 1000)
@@ -487,13 +490,13 @@ describe('listBlockerResolutionCandidates', () => {
 })
 
 describe('isBlockerResolutionEnabled', () => {
-    it('stays off with no token — avoids enabled-but-inert on the 60/hour ceiling', () => {
-        expect(isBlockerResolutionEnabled({})).toBe(false)
-        expect(isBlockerResolutionEnabled({ HAPI_BLOCKER_RESOLUTION: '1' })).toBe(false)
-        expect(isBlockerResolutionEnabled({ GITHUB_TOKEN: '   ' })).toBe(false)
+    it('defaults on without a token — small installs still get peer + public clears', () => {
+        expect(isBlockerResolutionEnabled({})).toBe(true)
+        expect(isBlockerResolutionEnabled({ HAPI_BLOCKER_RESOLUTION: '1' })).toBe(true)
+        expect(isBlockerResolutionEnabled({ GITHUB_TOKEN: '   ' })).toBe(true)
     })
 
-    it('enables when a token resolves, and still honours explicit off', () => {
+    it('still honours explicit off, with or without a token', () => {
         expect(isBlockerResolutionEnabled({ GITHUB_TOKEN: 'ghs_test' })).toBe(true)
         expect(isBlockerResolutionEnabled({ GH_TOKEN: 'ghs_test' })).toBe(true)
         expect(isBlockerResolutionEnabled({
@@ -501,9 +504,19 @@ describe('isBlockerResolutionEnabled', () => {
             HAPI_BLOCKER_RESOLUTION: '0'
         })).toBe(false)
         expect(isBlockerResolutionEnabled({
-            GITHUB_TOKEN: 'ghs_test',
             HAPI_BLOCKER_RESOLUTION: 'off'
         })).toBe(false)
+    })
+})
+
+describe('blockerResolutionCheckIntervalMs', () => {
+    it('uses 15m with a token and 60m without (anonymous budget)', () => {
+        expect(blockerResolutionCheckIntervalMs({ GITHUB_TOKEN: 'ghs_test' }))
+            .toBe(BLOCKER_RESOLUTION_CHECK_INTERVAL_MS)
+        expect(blockerResolutionCheckIntervalMs({}))
+            .toBe(BLOCKER_RESOLUTION_CHECK_INTERVAL_NO_TOKEN_MS)
+        expect(blockerResolutionCheckIntervalMs({ GITHUB_TOKEN: '   ' }))
+            .toBe(BLOCKER_RESOLUTION_CHECK_INTERVAL_NO_TOKEN_MS)
     })
 })
 

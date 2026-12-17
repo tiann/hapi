@@ -23,15 +23,21 @@
  * guessing. A proper typed distinction belongs on the structured blocker
  * reference (Variant B), not here.
  *
- * ## Enablement — token required (not merely "not opted out")
+ * ## Enablement — on by default; token scales capacity
  *
- * Default is **on only when `GITHUB_TOKEN` or `GH_TOKEN` resolves to a
- * non-empty value**. Unauthenticated GitHub REST is 60 requests/hour; with
- * `MAX_PER_TICK=2` the theoretical floor is 1,440/hour, so a token-less hub
- * would spend its life inside the 30-minute backoff — "enabled" while
- * effectively inert. That collapses two facts into one predicate. Explicit
- * `HAPI_BLOCKER_RESOLUTION=0|false|off` still forces off even when a token
- * is present.
+ * Default **on**. Explicit `HAPI_BLOCKER_RESOLUTION=0|false|off` forces off.
+ * A hub `GITHUB_TOKEN` / `GH_TOKEN` is **not** required to start: peer-session
+ * clears need no GitHub at all, and public github.com checks work
+ * unauthenticated against the 60 requests/hour IP ceiling.
+ *
+ * Without a token the per-session cooldown stretches to
+ * {@link BLOCKER_RESOLUTION_CHECK_INTERVAL_NO_TOKEN_MS} (60 minutes) so
+ * steady-state GitHub spend is ~1N/hour — headroom under 60/h for small
+ * installs (most hubs). With a token, the 15-minute interval and 5,000/h
+ * authenticated budget apply. Hard-disabling without a token would leave
+ * single-user installs with nothing; the 15-session figure under a 15m
+ * anonymous cadence was considered and rejected in favour of a longer
+ * cooldown that keeps the feature useful for everyone.
  *
  * ## Auth boundary — public repos only (Variant A)
  *
@@ -57,14 +63,15 @@
  * ## Rate limit math (why the cooldown is load-bearing)
  *
  * The inactivity tick fires every 5s (`syncEngine` `setInterval(..., 5_000)`).
- * Authenticated GitHub REST allows 5,000 requests/hour. Checking 10 sessions
- * every tick would be 7,200/hour — over the budget before anything else on
- * the box uses the token. Defaults below keep worst-case GitHub traffic well
- * under that ceiling (figures assume a resolvable token — see enablement):
+ * Authenticated GitHub REST allows 5,000 requests/hour; unauthenticated is
+ * 60/hour per IP. Checking 10 sessions every tick would be 7,200/hour — over
+ * either ceiling. Defaults below keep worst-case traffic under budget:
  *
  * - at most {@link BLOCKER_RESOLUTION_MAX_PER_TICK} probes per 5s tick
  * - each session rechecked at most once per
- *   {@link BLOCKER_RESOLUTION_CHECK_INTERVAL_MS} (15 minutes)
+ *   {@link BLOCKER_RESOLUTION_CHECK_INTERVAL_MS} (15 minutes) **with a token**,
+ *   or {@link BLOCKER_RESOLUTION_CHECK_INTERVAL_NO_TOKEN_MS} (60 minutes)
+ *   without one — see {@link blockerResolutionCheckIntervalMs}
  * - each repo re-probed / re-spent at most once per
  *   {@link BLOCKER_RESOLUTION_REPO_COOLDOWN_MS} (15 minutes), with publicness
  *   cached longer
@@ -72,13 +79,11 @@
  *   {@link BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS} (30 minutes) during which
  *   further GitHub GETs are skipped
  *
- * The two session-scale limits bind at different scales: the 15m cooldown
- * wants ~4N checks/hour; MAX_PER_TICK=2 caps throughput at 2×720=1,440/hour.
- * They cross near N≈360 blocked sessions — past that the per-tick cap binds
- * first and the effective interval stretches beyond 15m. Deliberate: slower
- * detection still beats today's never, and the census that motivated this
- * was 118 (~3× headroom). Do not raise MAX_PER_TICK without redoing the
- * GitHub budget math.
+ * With a token: the 15m cooldown wants ~4N checks/hour; MAX_PER_TICK=2 caps
+ * throughput at 2×720=1,440/hour. They cross near N≈360 blocked sessions —
+ * past that the per-tick cap binds first. Census that motivated this was 118
+ * (~3× headroom). Without a token: ~1N/hour under the 60/h anonymous ceiling.
+ * Do not raise MAX_PER_TICK without redoing the GitHub budget math.
  */
 
 import {
@@ -99,10 +104,19 @@ import {
 } from './blockerReference'
 
 /**
- * Per-session cooldown between live checks (in-memory only — not durable).
- * Minutes-scale on purpose: see file-level rate-limit math.
+ * Per-session cooldown between live checks when a GitHub token is present
+ * (in-memory only — not durable). Minutes-scale on purpose: see file-level
+ * rate-limit math.
  */
 export const BLOCKER_RESOLUTION_CHECK_INTERVAL_MS = 15 * 60 * 1000
+
+/**
+ * Per-session cooldown when no GitHub token is configured. Stretches the
+ * anonymous 60/hour budget to ~1N checks/hour so small installs stay useful
+ * without requiring a token (peer clears need none; public repos work
+ * unauthenticated).
+ */
+export const BLOCKER_RESOLUTION_CHECK_INTERVAL_NO_TOKEN_MS = 60 * 60 * 1000
 
 /** Cap probes per 5s inactivity tick. */
 export const BLOCKER_RESOLUTION_MAX_PER_TICK = 2
@@ -436,6 +450,13 @@ export function createGithubIssueFetcher(
                 return { kind: 'miss' }
             }
             if (probe.status === 403 || probe.status === 429) {
+                // Shared per-IP anonymous bucket — something else on the box
+                // may have exhausted it. Name the probe so the symptom is not
+                // misread as an authenticated-token failure.
+                console.warn('[blocker-resolution] anonymous publicness probe rate-limited', {
+                    repo: repoKey,
+                    status: probe.status
+                })
                 options.onRateLimited?.()
                 return { kind: 'rate_limited' }
             }
@@ -464,6 +485,12 @@ export function createGithubIssueFetcher(
             return { kind: 'miss' }
         }
         if (response.status === 403 || response.status === 429) {
+            console.warn('[blocker-resolution] issue GET rate-limited', {
+                repo: repoKey,
+                number: ref.number,
+                status: response.status,
+                authenticated: token != null
+            })
             options.onRateLimited?.()
             return { kind: 'rate_limited' }
         }
@@ -600,8 +627,8 @@ export async function runBlockerResolutionSweep(
 }
 
 /**
- * On only when a GitHub token is resolvable (and not explicitly killed).
- * See module header — unauthenticated default-on would be "enabled but inert".
+ * Default on. Explicit `HAPI_BLOCKER_RESOLUTION=0|false|off` forces off.
+ * A token is optional — see module header (token scales capacity / interval).
  */
 export function isBlockerResolutionEnabled(
     env: Record<string, string | undefined> = process.env
@@ -613,7 +640,19 @@ export function isBlockerResolutionEnabled(
             return false
         }
     }
+    return true
+}
+
+/**
+ * Per-session check interval for the current env: 15m with a resolvable
+ * token, 60m without (anonymous 60/h budget).
+ */
+export function blockerResolutionCheckIntervalMs(
+    env: Record<string, string | undefined> = process.env
+): number {
     return resolveGithubToken(env) != null
+        ? BLOCKER_RESOLUTION_CHECK_INTERVAL_MS
+        : BLOCKER_RESOLUTION_CHECK_INTERVAL_NO_TOKEN_MS
 }
 
 // Re-export parse helpers so tests / callers can import from one place.

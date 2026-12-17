@@ -98,6 +98,7 @@ import { buildOperatorUnblockEvent, deliveredOperatorReplyAt, extractSessionNoti
 
 type BlockedAckSource = OperatorUnblockClearedBy['kind']
 import {
+    blockerResolutionCheckIntervalMs,
     createBlockerResolutionSweepState,
     createGithubIssueFetcher,
     isBlockerResolutionEnabled,
@@ -3100,6 +3101,8 @@ export class SyncEngine {
             await runBlockerResolutionSweep({
                 sessions: this.sessionCache.getSessions(),
                 state,
+                // 15m with a token; 60m without (anonymous 60/h budget).
+                intervalMs: blockerResolutionCheckIntervalMs(),
                 deps: {
                     // 403/429 → rate_limited; the sweep stamps
                     // state.githubRateLimitedUntil (30m backoff) and fails closed.
