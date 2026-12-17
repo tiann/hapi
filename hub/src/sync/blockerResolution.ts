@@ -23,13 +23,23 @@
  * guessing. A proper typed distinction belongs on the structured blocker
  * reference (Variant B), not here.
  *
+ * ## Enablement — token required (not merely "not opted out")
+ *
+ * Default is **on only when `GITHUB_TOKEN` or `GH_TOKEN` resolves to a
+ * non-empty value**. Unauthenticated GitHub REST is 60 requests/hour; with
+ * `MAX_PER_TICK=2` the theoretical floor is 1,440/hour, so a token-less hub
+ * would spend its life inside the 30-minute backoff — "enabled" while
+ * effectively inert. That collapses two facts into one predicate. Explicit
+ * `HAPI_BLOCKER_RESOLUTION=0|false|off` still forces off even when a token
+ * is present.
+ *
  * ## Rate limit math (why the cooldown is load-bearing)
  *
  * The inactivity tick fires every 5s (`syncEngine` `setInterval(..., 5_000)`).
  * Authenticated GitHub REST allows 5,000 requests/hour. Checking 10 sessions
  * every tick would be 7,200/hour — over the budget before anything else on
  * the box uses the token. Defaults below keep worst-case GitHub traffic well
- * under that ceiling:
+ * under that ceiling (figures assume a resolvable token — see enablement):
  *
  * - at most {@link BLOCKER_RESOLUTION_MAX_PER_TICK} probes per 5s tick
  * - each session rechecked at most once per
@@ -289,14 +299,27 @@ export type DefaultGithubFetchOptions = {
  * 403 / 429 → `rate_limited` (fail closed + caller backs off).
  * Any other non-OK / parse failure → `miss` (fail closed for that ref only).
  */
+export function resolveGithubToken(
+    env: Record<string, string | undefined> = process.env
+): string | null {
+    for (const key of ['GITHUB_TOKEN', 'GH_TOKEN'] as const) {
+        const raw = env[key]
+        if (typeof raw !== 'string') continue
+        const trimmed = raw.trim()
+        if (trimmed.length > 0) return trimmed
+    }
+    return null
+}
+
 export function createGithubIssueFetcher(
     options: DefaultGithubFetchOptions = {}
 ): (ref: GithubBlockerReference) => Promise<GithubIssueFetchResult> {
     const fetchImpl = options.fetchImpl ?? globalThis.fetch
-    const token = options.token
-        ?? process.env.GITHUB_TOKEN
-        ?? process.env.GH_TOKEN
-        ?? null
+    const token = options.token === undefined
+        ? resolveGithubToken()
+        : (typeof options.token === 'string' && options.token.trim().length > 0
+            ? options.token.trim()
+            : null)
 
     return async (ref) => {
         if (ref.host !== 'github.com') return { kind: 'miss' }
@@ -440,13 +463,21 @@ export async function runBlockerResolutionSweep(
     return cleared
 }
 
+/**
+ * On only when a GitHub token is resolvable (and not explicitly killed).
+ * See module header — unauthenticated default-on would be "enabled but inert".
+ */
 export function isBlockerResolutionEnabled(
     env: Record<string, string | undefined> = process.env
 ): boolean {
     const raw = env.HAPI_BLOCKER_RESOLUTION
-    if (raw === undefined || raw.trim() === '') return true
-    const normalized = raw.trim().toLowerCase()
-    return normalized !== '0' && normalized !== 'false' && normalized !== 'off'
+    if (raw !== undefined && raw.trim() !== '') {
+        const normalized = raw.trim().toLowerCase()
+        if (normalized === '0' || normalized === 'false' || normalized === 'off') {
+            return false
+        }
+    }
+    return resolveGithubToken(env) != null
 }
 
 // Re-export parse helpers so tests / callers can import from one place.

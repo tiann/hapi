@@ -445,11 +445,23 @@ describe('listBlockerResolutionCandidates', () => {
 })
 
 describe('isBlockerResolutionEnabled', () => {
-    it('defaults on and honours off switches', () => {
-        expect(isBlockerResolutionEnabled({})).toBe(true)
-        expect(isBlockerResolutionEnabled({ HAPI_BLOCKER_RESOLUTION: '0' })).toBe(false)
-        expect(isBlockerResolutionEnabled({ HAPI_BLOCKER_RESOLUTION: 'off' })).toBe(false)
-        expect(isBlockerResolutionEnabled({ HAPI_BLOCKER_RESOLUTION: '1' })).toBe(true)
+    it('stays off with no token — avoids enabled-but-inert on the 60/hour ceiling', () => {
+        expect(isBlockerResolutionEnabled({})).toBe(false)
+        expect(isBlockerResolutionEnabled({ HAPI_BLOCKER_RESOLUTION: '1' })).toBe(false)
+        expect(isBlockerResolutionEnabled({ GITHUB_TOKEN: '   ' })).toBe(false)
+    })
+
+    it('enables when a token resolves, and still honours explicit off', () => {
+        expect(isBlockerResolutionEnabled({ GITHUB_TOKEN: 'ghs_test' })).toBe(true)
+        expect(isBlockerResolutionEnabled({ GH_TOKEN: 'ghs_test' })).toBe(true)
+        expect(isBlockerResolutionEnabled({
+            GITHUB_TOKEN: 'ghs_test',
+            HAPI_BLOCKER_RESOLUTION: '0'
+        })).toBe(false)
+        expect(isBlockerResolutionEnabled({
+            GITHUB_TOKEN: 'ghs_test',
+            HAPI_BLOCKER_RESOLUTION: 'off'
+        })).toBe(false)
     })
 })
 
