@@ -33,6 +33,27 @@
  * `HAPI_BLOCKER_RESOLUTION=0|false|off` still forces off even when a token
  * is present.
  *
+ * ## Auth boundary — public repos only (Variant A)
+ *
+ * Agent prose names the repo. Pointing the hub token at that name is a
+ * confused-deputy read: a 200 on a private item, then an auto-clear ack,
+ * discloses closure to anyone who can see the session. Variant A closes
+ * that by construction:
+ *
+ * 1. Anonymous `GET /repos/{owner}/{repo}` — 200 proves public; 404 means
+ *    private-or-absent. The probe carries **no privilege**, so it reveals
+ *    nothing an anonymous party could not already learn.
+ * 2. Authenticated issue/PR GETs run **only** after a public verdict.
+ * 3. Public/private verdicts are cached per repo
+ *    ({@link BLOCKER_RESOLUTION_REPO_PUBLICNESS_TTL_MS}) so the anonymous
+ *    60/hour budget is one probe per repo, not one per check.
+ * 4. A per-repo cooldown ({@link BLOCKER_RESOLUTION_REPO_COOLDOWN_MS}) sits
+ *    beside the per-session one so one chatty footer cannot enumerate the
+ *    hub's budget across many repos.
+ *
+ * Private-item checks need an explicit namespace-level grant; that belongs
+ * with structured references (Variant B / #2966), not this rollout.
+ *
  * ## Rate limit math (why the cooldown is load-bearing)
  *
  * The inactivity tick fires every 5s (`syncEngine` `setInterval(..., 5_000)`).
@@ -44,16 +65,20 @@
  * - at most {@link BLOCKER_RESOLUTION_MAX_PER_TICK} probes per 5s tick
  * - each session rechecked at most once per
  *   {@link BLOCKER_RESOLUTION_CHECK_INTERVAL_MS} (15 minutes)
+ * - each repo re-probed / re-spent at most once per
+ *   {@link BLOCKER_RESOLUTION_REPO_COOLDOWN_MS} (15 minutes), with publicness
+ *   cached longer
  * - on HTTP 403 / 429: fail closed for that ref AND set a global
  *   {@link BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS} (30 minutes) during which
  *   further GitHub GETs are skipped
  *
- * The two limits bind at different scales: the 15m cooldown wants ~4N
- * checks/hour; MAX_PER_TICK=2 caps throughput at 2×720=1,440/hour. They cross
- * near N≈360 blocked sessions — past that the per-tick cap binds first and the
- * effective interval stretches beyond 15m. Deliberate: slower detection still
- * beats today's never, and the census that motivated this was 118 (~3×
- * headroom). Do not raise MAX_PER_TICK without redoing the GitHub budget math.
+ * The two session-scale limits bind at different scales: the 15m cooldown
+ * wants ~4N checks/hour; MAX_PER_TICK=2 caps throughput at 2×720=1,440/hour.
+ * They cross near N≈360 blocked sessions — past that the per-tick cap binds
+ * first and the effective interval stretches beyond 15m. Deliberate: slower
+ * detection still beats today's never, and the census that motivated this
+ * was 118 (~3× headroom). Do not raise MAX_PER_TICK without redoing the
+ * GitHub budget math.
  */
 
 import {
@@ -89,6 +114,18 @@ export const BLOCKER_RESOLUTION_MAX_PER_TICK = 2
 export const BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS = 30 * 60 * 1000
 
 /**
+ * Per-repo cooldown between GitHub network spends (publicness probe or issue
+ * GET). Bounds enumeration from agent-named repos across the hub budget.
+ */
+export const BLOCKER_RESOLUTION_REPO_COOLDOWN_MS = 15 * 60 * 1000
+
+/**
+ * How long a public / private-or-absent verdict stays cached. Public-ness
+ * changes rarely; this keeps anonymous probes to roughly one per repo.
+ */
+export const BLOCKER_RESOLUTION_REPO_PUBLICNESS_TTL_MS = 24 * 60 * 60 * 1000
+
+/**
  * Stable machine-readable prefix on `blocked_ack_reason` for hub auto-clears.
  * Operator-typed reasons must not use this prefix. Variant B can grep it.
  */
@@ -106,12 +143,31 @@ export type GithubIssueFetchResult =
     | { kind: 'miss' }
     | { kind: 'rate_limited' }
 
+export type RepoPublicnessVerdict = 'public' | 'private_or_absent'
+
+export type RepoPublicnessCacheEntry = {
+    verdict: RepoPublicnessVerdict
+    at: number
+}
+
 export type BlockerResolutionDeps = {
-    /** Live GitHub issues GET (works for PRs too). Injected for tests. */
+    /**
+     * Live GitHub issues GET (works for PRs too). Production fetcher must
+     * anonymous-probe publicness first; injected stubs in unit tests stand
+     * in for that combined path.
+     */
     fetchGithubIssue: (ref: GithubBlockerReference) => Promise<GithubIssueFetchResult>
-    /** Look up a peer session by id. Injected for tests. */
-    getSession: (sessionId: string) => Session | null | undefined
+    /**
+     * Look up a peer session by id **and namespace**. Signature requires the
+     * namespace so call sites cannot wire an unscoped hub-wide lookup (confused
+     * deputy: prose-named peer id + privileged read → ack disclosure).
+     */
+    getSession: (sessionId: string, namespace: string) => Session | null | undefined
     now?: number
+}
+
+export function githubRepoKey(owner: string, repo: string): string {
+    return `${owner.toLowerCase()}/${repo.toLowerCase()}`
 }
 
 export type BlockerClearance = {
@@ -210,7 +266,12 @@ export function resolveSessionBlocker(
 
 export async function checkBlockerReference(
     ref: BlockerReference,
-    deps: BlockerResolutionDeps
+    deps: BlockerResolutionDeps,
+    /**
+     * Namespace of the blocked session under evaluation. Peer lookups are
+     * scoped to this namespace — never hub-wide.
+     */
+    namespace: string
 ): Promise<BlockerResolutionVerdict> {
     if (ref.kind === 'github') {
         try {
@@ -223,7 +284,7 @@ export async function checkBlockerReference(
             return 'unknown'
         }
     }
-    return resolveSessionBlocker(deps.getSession(ref.sessionId))
+    return resolveSessionBlocker(deps.getSession(ref.sessionId, namespace))
 }
 
 function formatRef(ref: BlockerReference): string {
@@ -271,7 +332,7 @@ export async function evaluateBlockedSession(
 
     const verdicts: Array<{ ref: BlockerReference; verdict: BlockerResolutionVerdict }> = []
     for (const ref of refs) {
-        const verdict = await checkBlockerReference(ref, deps)
+        const verdict = await checkBlockerReference(ref, deps, session.namespace)
         verdicts.push({ ref, verdict })
         if (verdict !== 'resolved') return null
     }
@@ -290,14 +351,25 @@ export type DefaultGithubFetchOptions = {
     fetchImpl?: typeof fetch
     /** Called when GitHub returns 403 or 429 so the sweep can back off globally. */
     onRateLimited?: () => void
+    /** Shared with sweep state — public/private-or-absent verdicts. */
+    publicnessCache?: Map<string, RepoPublicnessCacheEntry>
+    /** Shared with sweep state — last network spend per repo. */
+    repoLastNetworkAt?: Map<string, number>
+    now?: () => number
+    publicnessTtlMs?: number
+    repoCooldownMs?: number
 }
 
 /**
  * Default github.com issues GET. Works for PRs (Issues API returns them with
  * `pull_request` set). `closed` covers both merged and closed-unmerged.
  *
+ * Always anonymous-probes `GET /repos/{owner}/{repo}` first. Authenticated
+ * issue GETs run only after a cached or fresh **public** verdict — the token
+ * is never pointed at a private-or-absent repo (Variant A auth boundary).
+ *
  * 403 / 429 → `rate_limited` (fail closed + caller backs off).
- * Any other non-OK / parse failure → `miss` (fail closed for that ref only).
+ * Private-or-absent / any other non-OK / parse failure → `miss`.
  */
 export function resolveGithubToken(
     env: Record<string, string | undefined> = process.env
@@ -311,6 +383,16 @@ export function resolveGithubToken(
     return null
 }
 
+function githubApiHeaders(token?: string | null): Record<string, string> {
+    const headers: Record<string, string> = {
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'hapi-hub-blocker-resolution'
+    }
+    if (token) headers.Authorization = `Bearer ${token}`
+    return headers
+}
+
 export function createGithubIssueFetcher(
     options: DefaultGithubFetchOptions = {}
 ): (ref: GithubBlockerReference) => Promise<GithubIssueFetchResult> {
@@ -320,19 +402,64 @@ export function createGithubIssueFetcher(
         : (typeof options.token === 'string' && options.token.trim().length > 0
             ? options.token.trim()
             : null)
+    const publicnessCache = options.publicnessCache ?? new Map<string, RepoPublicnessCacheEntry>()
+    const repoLastNetworkAt = options.repoLastNetworkAt ?? new Map<string, number>()
+    const publicnessTtlMs = options.publicnessTtlMs ?? BLOCKER_RESOLUTION_REPO_PUBLICNESS_TTL_MS
+    const repoCooldownMs = options.repoCooldownMs ?? BLOCKER_RESOLUTION_REPO_COOLDOWN_MS
+    const nowFn = options.now ?? Date.now
 
     return async (ref) => {
         if (ref.host !== 'github.com') return { kind: 'miss' }
-        const url = `https://api.github.com/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/issues/${ref.number}`
-        const headers: Record<string, string> = {
-            Accept: 'application/vnd.github+json',
-            'X-GitHub-Api-Version': '2022-11-28',
-            'User-Agent': 'hapi-hub-blocker-resolution'
+
+        const repoKey = githubRepoKey(ref.owner, ref.repo)
+        const now = nowFn()
+        let publicness = publicnessCache.get(repoKey)
+        const publicnessFresh = publicness != null && (now - publicness.at) < publicnessTtlMs
+
+        if (!publicnessFresh) {
+            const lastNetwork = repoLastNetworkAt.get(repoKey) ?? 0
+            if (now - lastNetwork < repoCooldownMs) {
+                // Cooldown without a usable verdict — fail closed rather than
+                // spend anonymous budget again for this repo.
+                return { kind: 'miss' }
+            }
+
+            const repoUrl =
+                `https://api.github.com/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}`
+            // Anonymous on purpose — a token here would turn private→200 into
+            // a privileged oracle. No Authorization header.
+            let probe: Response
+            try {
+                repoLastNetworkAt.set(repoKey, now)
+                probe = await fetchImpl(repoUrl, { headers: githubApiHeaders(null) })
+            } catch {
+                return { kind: 'miss' }
+            }
+            if (probe.status === 403 || probe.status === 429) {
+                options.onRateLimited?.()
+                return { kind: 'rate_limited' }
+            }
+            if (probe.status === 200) {
+                publicness = { verdict: 'public', at: now }
+                publicnessCache.set(repoKey, publicness)
+            } else if (probe.status === 404) {
+                publicness = { verdict: 'private_or_absent', at: now }
+                publicnessCache.set(repoKey, publicness)
+            } else {
+                return { kind: 'miss' }
+            }
         }
-        if (token) headers.Authorization = `Bearer ${token}`
+
+        if (!publicness || publicness.verdict === 'private_or_absent') {
+            return { kind: 'miss' }
+        }
+
+        const url =
+            `https://api.github.com/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/issues/${ref.number}`
         let response: Response
         try {
-            response = await fetchImpl(url, { headers })
+            repoLastNetworkAt.set(repoKey, nowFn())
+            response = await fetchImpl(url, { headers: githubApiHeaders(token) })
         } catch {
             return { kind: 'miss' }
         }
@@ -357,10 +484,19 @@ export type BlockerResolutionSweepState = {
     lastCheckedAt: Map<string, number>
     /** Epoch ms until which GitHub GETs are skipped after 403/429. */
     githubRateLimitedUntil: number
+    /** Anonymous public / private-or-absent verdicts, keyed by owner/repo. */
+    repoPublicness: Map<string, RepoPublicnessCacheEntry>
+    /** Last GitHub network spend per owner/repo (probe or issue GET). */
+    repoLastNetworkAt: Map<string, number>
 }
 
 export function createBlockerResolutionSweepState(): BlockerResolutionSweepState {
-    return { lastCheckedAt: new Map(), githubRateLimitedUntil: 0 }
+    return {
+        lastCheckedAt: new Map(),
+        githubRateLimitedUntil: 0,
+        repoPublicness: new Map(),
+        repoLastNetworkAt: new Map()
+    }
 }
 
 export type RunBlockerResolutionSweepInput = {

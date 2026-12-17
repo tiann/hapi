@@ -5,11 +5,14 @@ import {
     BLOCKER_RESOLUTION_CHECK_INTERVAL_MS,
     BLOCKER_RESOLUTION_MAX_PER_TICK,
     BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS,
+    BLOCKER_RESOLUTION_REPO_COOLDOWN_MS,
+    BLOCKER_RESOLUTION_REPO_PUBLICNESS_TTL_MS,
     buildAutoResolvedReason,
     checkBlockerReference,
     createBlockerResolutionSweepState,
     createGithubIssueFetcher,
     evaluateBlockedSession,
+    githubRepoKey,
     isBlockerResolutionEnabled,
     listBlockerResolutionCandidates,
     resolveGithubBlocker,
@@ -18,7 +21,8 @@ import {
     sessionStillHasBlocker,
     type BlockerClearance,
     type BlockerResolutionDeps,
-    type GithubIssueFetchResult
+    type GithubIssueFetchResult,
+    type RepoPublicnessCacheEntry
 } from './blockerResolution'
 
 const NOW = 1_700_000_000_000
@@ -55,6 +59,11 @@ function okOpen(): GithubIssueFetchResult {
     return { kind: 'ok', state: { state: 'open' } }
 }
 
+/** Test stub: ignore namespace unless a test asserts on it. */
+function noSession(): BlockerResolutionDeps['getSession'] {
+    return () => null
+}
+
 describe('rate-limit constants (reviewer-facing figures)', () => {
     it('uses minutes-scale cooldown and a small per-tick cap', () => {
         // 15 minutes — not seconds. At 2 probes / 5s tick with a 15m per-session
@@ -65,6 +74,8 @@ describe('rate-limit constants (reviewer-facing figures)', () => {
         expect(BLOCKER_RESOLUTION_CHECK_INTERVAL_MS).toBe(15 * 60 * 1000)
         expect(BLOCKER_RESOLUTION_MAX_PER_TICK).toBe(2)
         expect(BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS).toBe(30 * 60 * 1000)
+        expect(BLOCKER_RESOLUTION_REPO_COOLDOWN_MS).toBe(15 * 60 * 1000)
+        expect(BLOCKER_RESOLUTION_REPO_PUBLICNESS_TTL_MS).toBe(24 * 60 * 60 * 1000)
     })
 })
 
@@ -129,7 +140,7 @@ describe('evaluateBlockedSession', () => {
     it('clears when the cited PR is closed', async () => {
         const deps: BlockerResolutionDeps = {
             fetchGithubIssue: async () => okClosed(),
-            getSession: () => null
+            getSession: noSession()
         }
         const clearance = await evaluateBlockedSession(session(), deps)
         expect(clearance).not.toBeNull()
@@ -142,7 +153,7 @@ describe('evaluateBlockedSession', () => {
     it('leaves the status alone when the PR is still open', async () => {
         const deps: BlockerResolutionDeps = {
             fetchGithubIssue: async () => okOpen(),
-            getSession: () => null
+            getSession: noSession()
         }
         expect(await evaluateBlockedSession(session(), deps)).toBeNull()
     })
@@ -150,7 +161,7 @@ describe('evaluateBlockedSession', () => {
     it('fails closed on GitHub fetch miss / unknown state', async () => {
         const deps: BlockerResolutionDeps = {
             fetchGithubIssue: async () => ({ kind: 'miss' }),
-            getSession: () => null
+            getSession: noSession()
         }
         expect(await evaluateBlockedSession(session(), deps)).toBeNull()
     })
@@ -158,7 +169,7 @@ describe('evaluateBlockedSession', () => {
     it('fails closed on rate_limited (no clear)', async () => {
         const deps: BlockerResolutionDeps = {
             fetchGithubIssue: async () => ({ kind: 'rate_limited' }),
-            getSession: () => null
+            getSession: noSession()
         }
         expect(await evaluateBlockedSession(session(), deps)).toBeNull()
     })
@@ -166,7 +177,7 @@ describe('evaluateBlockedSession', () => {
     it('fails closed when prose has no safely-parsed reference', async () => {
         const deps: BlockerResolutionDeps = {
             fetchGithubIssue: async () => okClosed(),
-            getSession: () => null
+            getSession: noSession()
         }
         const stuck = session({
             lastNotify: {
@@ -189,9 +200,10 @@ describe('evaluateBlockedSession', () => {
         })
         const deps: BlockerResolutionDeps = {
             fetchGithubIssue: async () => okClosed(),
-            getSession: (id) => id === peerId
+            getSession: (id, namespace) => id === peerId && namespace === 'default'
                 ? session({
                     id: peerId,
+                    namespace: 'default',
                     lastNotify: { status: 'blocked', at: NOW, note: 'still stuck' }
                 })
                 : null
@@ -210,9 +222,10 @@ describe('evaluateBlockedSession', () => {
         })
         const deps: BlockerResolutionDeps = {
             fetchGithubIssue: async () => ({ kind: 'miss' }),
-            getSession: (id) => id === peerId
+            getSession: (id, namespace) => id === peerId && namespace === 'default'
                 ? session({
                     id: peerId,
+                    namespace: 'default',
                     lastNotify: { status: 'done', at: NOW, note: null }
                 })
                 : null
@@ -223,11 +236,40 @@ describe('evaluateBlockedSession', () => {
         expect(clearance!.reason.startsWith(AUTO_RESOLVED_REASON_PREFIX)).toBe(true)
     })
 
+    it('does not resolve a peer from another namespace (confused deputy)', async () => {
+        const peerId = 'dddddddd-eeee-4fff-8000-111122223333'
+        const blocked = session({
+            namespace: 'ns-a',
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 30_000,
+                note: `Blocked on peer /sessions/${peerId}`
+            }
+        })
+        const foreignPeer = session({
+            id: peerId,
+            namespace: 'ns-b',
+            lastNotify: { status: 'done', at: NOW, note: null }
+        })
+        const lookups: Array<{ id: string; namespace: string }> = []
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => ({ kind: 'miss' }),
+            getSession: (id, namespace) => {
+                lookups.push({ id, namespace })
+                // Mimic getSessionByNamespace: foreign namespace → undefined.
+                if (id === peerId && namespace === foreignPeer.namespace) return foreignPeer
+                return null
+            }
+        }
+        expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
+        expect(lookups).toEqual([{ id: peerId, namespace: 'ns-a' }])
+    })
+
     it('skips sessions whose footer is already acked', async () => {
         const at = NOW - 30_000
         const deps: BlockerResolutionDeps = {
             fetchGithubIssue: async () => okClosed(),
-            getSession: () => null
+            getSession: noSession()
         }
         const acked = session({
             blockedAck: { at, reason: 'already handled', keys: [`notify:${at}`] }
@@ -262,7 +304,7 @@ describe('runBlockerResolutionSweep', () => {
         const applied: BlockerClearance[] = []
         const deps: BlockerResolutionDeps = {
             fetchGithubIssue: async () => okClosed(),
-            getSession: () => null
+            getSession: noSession()
         }
         const sessions = [session()]
 
@@ -303,7 +345,7 @@ describe('runBlockerResolutionSweep', () => {
             sessions: [session()],
             deps: {
                 fetchGithubIssue: async () => okClosed(),
-                getSession: () => null
+                getSession: noSession()
             },
             state,
             now: NOW,
@@ -326,7 +368,7 @@ describe('runBlockerResolutionSweep', () => {
                 fetches += 1
                 return { kind: 'rate_limited' }
             },
-            getSession: () => null
+            getSession: noSession()
         }
         await runBlockerResolutionSweep({
             sessions: [
@@ -370,7 +412,7 @@ describe('runBlockerResolutionSweep', () => {
                     fetches += 1
                     return okClosed()
                 },
-                getSession: () => null
+                getSession: noSession()
             },
             state,
             now: NOW + 1_000,
@@ -387,7 +429,7 @@ describe('runBlockerResolutionSweep', () => {
             sessions: [session()],
             deps: {
                 fetchGithubIssue: async () => okClosed(),
-                getSession: () => null
+                getSession: noSession()
             },
             state,
             enabled: false,
@@ -416,7 +458,7 @@ describe('runBlockerResolutionSweep', () => {
                     fetches += 1
                     return okOpen()
                 },
-                getSession: () => null
+                getSession: noSession()
             },
             state,
             now: NOW,
@@ -465,54 +507,125 @@ describe('isBlockerResolutionEnabled', () => {
     })
 })
 
-describe('createGithubIssueFetcher', () => {
-    it('GETs the issues API and returns null-shaped miss on non-OK', async () => {
-        const calls: string[] = []
-        const fetchImpl: typeof fetch = (async (input: string | URL | Request) => {
-            calls.push(String(input))
+describe('createGithubIssueFetcher (public-only auth boundary)', () => {
+    const ref = {
+        kind: 'github' as const,
+        owner: 'tiann',
+        repo: 'hapi',
+        number: 987,
+        host: 'github.com' as const
+    }
+
+    it('anonymous-probes the repo, then GETs issues only when public', async () => {
+        const calls: Array<{ url: string; authorization: string | null }> = []
+        const fetchImpl: typeof fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+            const url = String(input)
+            const headers = new Headers(init?.headers)
+            calls.push({ url, authorization: headers.get('Authorization') })
+            if (url.endsWith('/repos/tiann/hapi')) {
+                return new Response(JSON.stringify({ private: false }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' }
+                })
+            }
             return new Response(JSON.stringify({ state: 'closed' }), {
                 status: 200,
                 headers: { 'Content-Type': 'application/json' }
             })
         }) as typeof fetch
-        const fetcher = createGithubIssueFetcher({ fetchImpl, token: 't' })
-        const state = await fetcher({
-            kind: 'github',
-            owner: 'tiann',
-            repo: 'hapi',
-            number: 987,
-            host: 'github.com'
+        const publicnessCache = new Map<string, RepoPublicnessCacheEntry>()
+        const repoLastNetworkAt = new Map<string, number>()
+        const fetcher = createGithubIssueFetcher({
+            fetchImpl,
+            token: 't',
+            publicnessCache,
+            repoLastNetworkAt,
+            now: () => NOW
         })
+        const state = await fetcher(ref)
         expect(state).toEqual({ kind: 'ok', state: { state: 'closed' } })
-        expect(calls[0]).toContain('/repos/tiann/hapi/issues/987')
-
-        const fetch404 = (async () => new Response('nope', { status: 404 })) as unknown as typeof fetch
-        const missing = createGithubIssueFetcher({ fetchImpl: fetch404 })
-        expect(await missing({
-            kind: 'github',
-            owner: 'tiann',
-            repo: 'hapi',
-            number: 1,
-            host: 'github.com'
-        })).toEqual({ kind: 'miss' })
+        expect(calls).toHaveLength(2)
+        expect(calls[0]!.url).toBe('https://api.github.com/repos/tiann/hapi')
+        expect(calls[0]!.authorization).toBeNull()
+        expect(calls[1]!.url).toContain('/repos/tiann/hapi/issues/987')
+        expect(calls[1]!.authorization).toBe('Bearer t')
+        expect(publicnessCache.get(githubRepoKey('tiann', 'hapi'))).toEqual({
+            verdict: 'public',
+            at: NOW
+        })
     })
 
-    it('reports rate_limited on 403/429 and invokes onRateLimited', async () => {
+    it('never points the token at a private-or-absent repo (404 probe → miss)', async () => {
+        const calls: Array<{ url: string; authorization: string | null }> = []
+        const fetchImpl: typeof fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+            const headers = new Headers(init?.headers)
+            calls.push({ url: String(input), authorization: headers.get('Authorization') })
+            return new Response('Not Found', { status: 404 })
+        }) as typeof fetch
+        const fetcher = createGithubIssueFetcher({
+            fetchImpl,
+            token: 'secret-token',
+            now: () => NOW
+        })
+        expect(await fetcher(ref)).toEqual({ kind: 'miss' })
+        expect(calls).toHaveLength(1)
+        expect(calls[0]!.url).toBe('https://api.github.com/repos/tiann/hapi')
+        expect(calls[0]!.authorization).toBeNull()
+    })
+
+    it('reuses cached publicness without a second anonymous probe', async () => {
+        const calls: string[] = []
+        const fetchImpl: typeof fetch = (async (input: string | URL | Request) => {
+            calls.push(String(input))
+            return new Response(JSON.stringify({ state: 'open' }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' }
+            })
+        }) as typeof fetch
+        const publicnessCache = new Map<string, RepoPublicnessCacheEntry>([
+            [githubRepoKey('tiann', 'hapi'), { verdict: 'public', at: NOW - 60_000 }]
+        ])
+        const fetcher = createGithubIssueFetcher({
+            fetchImpl,
+            token: 't',
+            publicnessCache,
+            now: () => NOW
+        })
+        expect(await fetcher(ref)).toEqual({ kind: 'ok', state: { state: 'open' } })
+        expect(calls).toEqual(['https://api.github.com/repos/tiann/hapi/issues/987'])
+    })
+
+    it('respects per-repo cooldown when publicness is not cached', async () => {
+        let calls = 0
+        const fetchImpl: typeof fetch = (async () => {
+            calls += 1
+            return new Response('nope', { status: 500 })
+        }) as unknown as typeof fetch
+        const repoLastNetworkAt = new Map<string, number>([
+            [githubRepoKey('tiann', 'hapi'), NOW - 1_000]
+        ])
+        const fetcher = createGithubIssueFetcher({
+            fetchImpl,
+            token: 't',
+            repoLastNetworkAt,
+            now: () => NOW,
+            repoCooldownMs: BLOCKER_RESOLUTION_REPO_COOLDOWN_MS
+        })
+        expect(await fetcher(ref)).toEqual({ kind: 'miss' })
+        expect(calls).toBe(0)
+    })
+
+    it('reports rate_limited on probe 403/429 and invokes onRateLimited', async () => {
         let notified = 0
         const fetch429 = (async () => new Response('slow down', { status: 429 })) as unknown as typeof fetch
         const fetcher = createGithubIssueFetcher({
             fetchImpl: fetch429,
             onRateLimited: () => {
                 notified += 1
-            }
+            },
+            now: () => NOW
         })
-        expect(await fetcher({
-            kind: 'github',
-            owner: 'tiann',
-            repo: 'hapi',
-            number: 1,
-            host: 'github.com'
-        })).toEqual({ kind: 'rate_limited' })
+        expect(await fetcher(ref)).toEqual({ kind: 'rate_limited' })
         expect(notified).toBe(1)
     })
 })
@@ -523,18 +636,22 @@ describe('checkBlockerReference', () => {
             { kind: 'github', owner: 'a', repo: 'b', number: 1, host: 'github.com' },
             {
                 fetchGithubIssue: async () => okOpen(),
-                getSession: () => null
-            }
+                getSession: noSession()
+            },
+            'default'
         )).toBe('open')
 
         expect(await checkBlockerReference(
             { kind: 'session', sessionId: 'x' },
             {
                 fetchGithubIssue: async () => ({ kind: 'miss' }),
-                getSession: () => session({
-                    lastNotify: { status: 'completed', at: NOW, note: null }
-                })
-            }
+                getSession: (_id, namespace) => namespace === 'default'
+                    ? session({
+                        lastNotify: { status: 'completed', at: NOW, note: null }
+                    })
+                    : null
+            },
+            'default'
         )).toBe('resolved')
     })
 })

@@ -3103,8 +3103,15 @@ export class SyncEngine {
                 deps: {
                     // 403/429 → rate_limited; the sweep stamps
                     // state.githubRateLimitedUntil (30m backoff) and fails closed.
-                    fetchGithubIssue: createGithubIssueFetcher(),
-                    getSession: (sessionId) => this.sessionCache.getSession(sessionId)
+                    // Anonymous publicness probe first; token only on public repos.
+                    fetchGithubIssue: createGithubIssueFetcher({
+                        publicnessCache: state.repoPublicness,
+                        repoLastNetworkAt: state.repoLastNetworkAt
+                    }),
+                    // Namespace-required port — prose-named peer ids must not
+                    // cross namespace boundaries (confused deputy).
+                    getSession: (sessionId, namespace) =>
+                        this.sessionCache.getSessionByNamespace(sessionId, namespace)
                 },
                 getSessionForApply: (sessionId) => this.sessionCache.getSession(sessionId),
                 applyClearance: (clearance) => {
