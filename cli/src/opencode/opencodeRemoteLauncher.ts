@@ -92,8 +92,6 @@ type OpencodeRemoteLauncherOptions = {
     resumeNativeSessionId?: string;
 };
 
-// Shown when the ACP child exits on its own. The HAPI session and queue stay
-// alive; the next message starts a fresh child for the same native session.
 export const OPENCODE_STOPPED_MESSAGE = 'OpenCode stopped. Send a message to resume this conversation.';
 
 export type AbortStatusDecision = {
@@ -511,6 +509,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         });
         // A successor earns another recovery only by completing a prompt.
         let canReplace = false;
+        let configuringOrRunningCommand = false;
+        let activeForks = 0;
         backend.setExitListener(() => {
             if (this.shouldExit || this.childExited || this.exitReason !== null) return;
             this.childExited = true;
@@ -518,11 +518,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             this.compactAbortController?.abort();
             if (this.nativeHistoryUnverified && this.activeAcpSessionId) session.interruptedHistoryId = this.activeAcpSessionId;
             session.client.holdUndeliveredOnEnd();
+            // A chat notice would invalidate the transcript proof for an unsettled rewind.
+            canReplace &&= !this.rewindInFlight && !this.runtimeGate.isBlocked() && !configuringOrRunningCommand && !activeForks;
             if (canReplace) session.sendSessionEvent({ type: 'message', message: OPENCODE_STOPPED_MESSAGE });
             void this.requestExit(canReplace ? 'replace' : 'exit', async () => {
-                // A dispatched batch settles through its own rejection;
-                // waking the dequeue now would collect a fresh batch against
-                // the dead child.
                 if (!this.promptInFlight) this.abortController.abort();
             }).catch(error => {
                 logger.warn('[opencode-remote] Failed to exit after OpenCode stopped', error);
@@ -1119,6 +1118,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         session.client.rpcHandlerManager.registerHandler(RPC_METHODS.ForkConversation, async (payload: unknown) => {
             if (this.childExited) throw new Error('OpenCode is restarting; try again in a moment.');
             const release = this.runtimeGate.enterRuntime();
+            activeForks++;
             try {
             const messageLocalId = payload !== null && typeof payload === 'object' && !Array.isArray(payload)
                 && typeof (payload as Record<string, unknown>).messageLocalId === 'string'
@@ -1126,7 +1126,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 : undefined;
             const result = await this.conversationHistory.fork(messageLocalId);
             return { ...result, opencodeHistoryCheckpoint: await this.conversationHistory.checkpointForkedSession(result.nativeSessionId) };
-            } finally { release(); }
+            } finally { activeForks--; release(); }
         });
         await registerRewindHandler();
         if (isV2 && !historyDiverged) {
@@ -1361,6 +1361,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 // completed before this point. In particular, do not route this
                 // through handleAbort(true): that method exists to interrupt an
                 // in-flight compact, while clear can only run after one finishes.
+                configuringOrRunningCommand = true;
                 if (batch.mode.operation === 'clear') {
                     await this.options.onClearRequested?.();
                     batchSettled = true;
@@ -1607,6 +1608,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     }
                     continue;
                 }
+                configuringOrRunningCommand = false;
 
                 // Inject title instructions on first prompt
                 let messageText = batch.message;
@@ -1717,10 +1719,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         }
                         continue;
                     }
-                    // Every pre-dispatch bail-out above requeued or left the
-                    // never-ACKed batch to the finally below. The hub ACK, user
-                    // echo and instruction flag move into the stdin-accepted
-                    // callback, so a batch the write never reached stays un-ACKed.
                     if (nativeUserCount === null) {
                         logger.warn('[opencode-remote] Native history unavailable; skipping fork point');
                     }
@@ -1736,7 +1734,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         }, {
                             timing: {
                                 onSent: () => {
-                                    // The write was accepted: the batch settles here.
                                     if (attachInstructions) this.instructionsSent = true;
                                     batchSettled = true;
                                     messageBuffer.addMessage(batch.message, 'user');
@@ -1800,9 +1797,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         message: truncateOpencodeProviderText(error instanceof Error ? error.message : String(error)),
                         code: details?.code
                     });
-                    // An interrupted turn already showed the stopped notice;
-                    // a provider rejection the child answered itself still
-                    // reports its own text.
                     if (!this.childExited || isDefiniteAcpError(error)) {
                         this.reportPromptFailure(error);
                     }
@@ -1850,6 +1844,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     }
                 }
             } finally {
+                configuringOrRunningCommand = false;
                 if (!batchSettled) {
                     // A taken row needs Retry even when a successor keeps the session alive.
                     if (this.childExited || promptDispatched) {

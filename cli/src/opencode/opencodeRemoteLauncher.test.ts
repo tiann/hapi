@@ -1781,7 +1781,7 @@ describe('opencodeRemoteLauncher inline model switch', () => {
         } finally { gate.release(); session.queue.close(); await pending; fetchSpy.mockRestore(); }
     });
 
-    it.each(['execute', 'recover', 'applied-ack-loss', 'unknown-success'] as const)('keeps a reconstructed Hub reservation gated during committed %s consumption', async mode => {
+    it.each(['child-exit', 'execute', 'recover', 'applied-ack-loss', 'unknown-success'] as const)('keeps a reconstructed Hub reservation gated during committed %s consumption', async mode => {
         harness.detectedVersion = 'v2'; harness.discoveredPort = 41234;
         harness.discoveredPassword = 'fixture-password'; harness.servePid = process.pid;
         const hub = createRewindHubProcess(); const gate = new OpenCodeRuntimeGate();
@@ -1816,7 +1816,7 @@ describe('opencodeRemoteLauncher inline model switch', () => {
                 '/api/session/{sessionID}/fork': {}, '/api/session/{sessionID}/revert/stage': {}, '/api/session/{sessionID}/revert/commit': {} } });
             return Response.json({ data: { id: 'acp-session-1', ...(staged ? { revert: { messageID: staged } } : {}) } });
         });
-        const { session, rpcHandlers } = createSessionStub([], { keepOpen: true }); session.sessionId = 'acp-session-1';
+        const { session, rpcHandlers, sessionEvents } = createSessionStub([], { keepOpen: true }); session.sessionId = 'acp-session-1';
         let connected: (() => void) | undefined; let nextId = ''; let nextPending = false; let earlyRelease = false;
         let rejectionStarted = false; let rejectionCount = 0; let releaseRejection!: () => void;
         const rejectionHold = new Promise<void>(resolve => { releaseRejection = resolve; });
@@ -1829,6 +1829,10 @@ describe('opencodeRemoteLauncher inline model switch', () => {
             reportOpenCodeRewind: async (report: OpenCodeRewindReport): Promise<OpenCodeRewindOperation> => {
                 if (report.operation.operationId === nextId && report.phase === 'rejected') {
                     rejectionCount++; rejectionStarted = true; await rejectionHold;
+                }
+                if (mode === 'child-exit' && report.phase === 'applied') {
+                    consumptionHeld = true;
+                    await holding;
                 }
                 const result = await hub.call('report', { report });
                 harness.clientMetadata = result.session.metadata;
@@ -1849,6 +1853,14 @@ describe('opencodeRemoteLauncher inline model switch', () => {
                 expect(connected).toBeTypeOf('function'); connected!();
             }
             await vi.waitFor(() => expect(consumptionHeld).toBe(true));
+            if (mode === 'child-exit') {
+                expect(commits).toBe(1);
+                harness.exitHandler!();
+                await expect(launcher).rejects.toThrow('OpenCode stopped');
+                expect(session.client.holdUndeliveredOnEnd).toHaveBeenCalled();
+                expect(sessionEvents).not.toContainEqual(expect.objectContaining({ message: expect.stringContaining('OpenCode stopped') }));
+                return;
+            }
             expect((await hub.call('snapshot')).session.metadata.opencodeRewind.phase).toBe('committed');
             expect(gate.isBlocked()).toBe(true);
             await hub.call('restart');
@@ -1885,7 +1897,7 @@ describe('opencodeRemoteLauncher inline model switch', () => {
             expect(stages).toBe(1); expect(commits).toBe(1);
         } finally {
             releaseConsumption(); releaseRejection(); await firstExecution?.catch(() => {});
-            harness.loadSessionImpl = null; gate.release(); session.queue.close(); await launcher; fetchSpy.mockRestore();
+            harness.loadSessionImpl = null; gate.release(); session.queue.close(); await (mode === 'child-exit' ? launcher.catch(() => {}) : launcher); fetchSpy.mockRestore();
             await hub.close();
         }
     });
@@ -9805,7 +9817,7 @@ describe('opencodeRemoteLauncher after the ACP child exits', () => {
         const rollback = vi.fn();
         await expect(opencodeRemoteLauncher(stub.session as never, {
             onModelRollback: rollback, onReasoningEffortRollback: rollback
-        })).resolves.toBe('replace');
+        })).rejects.toThrow('OpenCode stopped');
         expect(rollback).not.toHaveBeenCalled();
         expect(stub.steerIndeterminateCalls).toEqual([['one']]);
         expect(harness.promptCount).toBe(0);
