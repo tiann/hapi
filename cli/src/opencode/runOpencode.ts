@@ -14,7 +14,7 @@ import { createModeChangeHandler, createRunnerLifecycle, setControlledByUser } f
 import { registerSessionConfigRpc } from '@/agent/sessionConfigRpc';
 import { startOpencodeHookServer } from './utils/startOpencodeHookServer';
 import { startDisplayLinksLoopback } from '@/claude/utils/startHappyServer';
-import { formatMessageWithAttachments } from '@/utils/attachmentFormatter';
+import { formatUserMessageForAgent } from '@/utils/attachmentFormatter';
 import { getInvokedCwd } from '@/utils/invokedCwd';
 import { listSlashCommands } from '@/modules/common/slashCommands';
 import { resolveOpencodeSlashCommand } from './utils/slashCommands';
@@ -292,7 +292,11 @@ export async function runOpencode(opts: {
                 modelReasoningEffort: sessionModelReasoningEffort
             });
             const pushPlain = () => {
-                const formattedText = formatMessageWithAttachments(message.content.text, message.content.attachments);
+                const formattedText = formatUserMessageForAgent(
+                    message.content.text,
+                    message.content.attachments,
+                    message.meta
+                );
                 messageQueue.push(formattedText, buildMode(), localId);
             };
             try {
@@ -310,6 +314,11 @@ export async function runOpencode(opts: {
                 if (clearTransitionLatched) {
                     heldDuringClear.push({ message, localId });
                     sessionWrapperRef.current?.onThinkingChange(false);
+                    return;
+                }
+                // Peer delivery must stay literal text — never receiver control syntax (#1203).
+                if (message.meta?.sentFrom === 'peer') {
+                    pushPlain();
                     return;
                 }
                 let text = message.content.text;
@@ -478,7 +487,11 @@ export async function runOpencode(opts: {
                     text = slash.text;
                 }
 
-                const formattedText = formatMessageWithAttachments(text, message.content.attachments);
+                const formattedText = formatUserMessageForAgent(
+                    text,
+                    message.content.attachments,
+                    message.meta
+                );
                 messageQueue.push(formattedText, buildMode(), localId);
             } catch (error) {
                 logger.debug('[opencode] Failed to handle user message', error);
@@ -507,7 +520,11 @@ export async function runOpencode(opts: {
                 queuedClearLocalId = null;
                 clearTransitionLatched = false;
                 for (const held of heldDuringClear) {
-                    const formattedText = formatMessageWithAttachments(held.message.content.text, held.message.content.attachments);
+                    const formattedText = formatUserMessageForAgent(
+                        held.message.content.text,
+                        held.message.content.attachments,
+                        held.message.meta
+                    );
                     messageQueue.push(formattedText, {
                         permissionMode: currentPermissionMode,
                         model: sessionModel,

@@ -214,6 +214,19 @@ function contentForDeferredDelivery(content: unknown): unknown {
     }
 }
 
+type MessageServiceSendPayload = {
+    text: string
+    localId?: string | null
+    attachments?: AttachmentMetadata[]
+    sentFrom?: 'telegram-bot' | 'webapp' | 'hapi-system' | 'peer'
+    peer?: {
+        sourceSessionId?: string
+        sourceName?: string
+    }
+    scheduledAt?: number | null
+    deliveryMode?: MessageDeliveryMode
+}
+
 export class MessageService {
     /** One scheduled-matured SSE per localId per hub process (cleared on cancel/consume paths here). */
     private readonly scheduledMatureNotifiedLocalIds = new Set<string>()
@@ -965,14 +978,7 @@ export class MessageService {
 
     async sendMessage(
         sessionId: string,
-        payload: {
-            text: string
-            localId?: string | null
-            attachments?: AttachmentMetadata[]
-            sentFrom?: 'telegram-bot' | 'webapp' | 'hapi-system'
-            scheduledAt?: number | null
-            deliveryMode?: MessageDeliveryMode
-        }
+        payload: MessageServiceSendPayload
     ): Promise<{ actualSessionId: string; createdAt: number; inserted: boolean }> {
         const metadata = this.store.sessions.getSession(sessionId)?.metadata
         // An explicit per-session choice wins; otherwise the hub-wide default
@@ -1029,14 +1035,7 @@ export class MessageService {
 
     private async sendMessageNow(
         sessionId: string,
-        payload: {
-            text: string
-            localId?: string | null
-            attachments?: AttachmentMetadata[]
-            sentFrom?: 'telegram-bot' | 'webapp' | 'hapi-system'
-            scheduledAt?: number | null
-            deliveryMode?: MessageDeliveryMode
-        },
+        payload: MessageServiceSendPayload,
         translation?: { translatedFrom: string } | { translationFailed: true }
     ): Promise<{ actualSessionId: string; createdAt: number; inserted: boolean }> {
         // Defence-in-depth invariant for non-REST callers (Telegram bot, MCP,
@@ -1057,6 +1056,16 @@ export class MessageService {
             payload.deliveryMode,
             payload.scheduledAt
         )
+        // Omit empty peer:{} — only persist when a sourceSessionId was resolved.
+        const peer = sentFrom === 'peer'
+            && payload.peer?.sourceSessionId
+            ? {
+                sourceSessionId: payload.peer.sourceSessionId,
+                ...(payload.peer.sourceName
+                    ? { sourceName: payload.peer.sourceName }
+                    : {})
+            }
+            : undefined
 
         const content = {
             role: 'user',
@@ -1071,7 +1080,8 @@ export class MessageService {
                 // `translatedFrom`: what the user typed; `content.text` holds the English
                 // sent to the agent. `translationFailed`: the provider failed, so the
                 // original text was sent as-is.
-                ...translation
+                ...translation,
+                ...(peer ? { peer } : {})
             }
         }
 

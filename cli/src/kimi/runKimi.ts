@@ -12,7 +12,7 @@ import { createModeChangeHandler, createRunnerLifecycle, setControlledByUser } f
 import { isPermissionModeAllowedForFlavor } from '@hapi/protocol';
 import { PermissionModeSchema } from '@hapi/protocol/schemas';
 import { startDisplayLinksLoopback } from '@/claude/utils/startHappyServer';
-import { formatMessageWithAttachments } from '@/utils/attachmentFormatter';
+import { formatUserMessageForAgent } from '@/utils/attachmentFormatter';
 import { getInvokedCwd } from '@/utils/invokedCwd';
 import { resolveKimiRuntimeConfig } from './utils/config';
 import { registerKimiSessionModelHandlers } from '@/modules/common/handlers/kimiModels';
@@ -119,7 +119,11 @@ export async function runKimi(opts: {
     };
 
     session.onUserMessage((message, localId) => {
-        const formattedText = formatMessageWithAttachments(message.content.text, message.content.attachments);
+        const formattedText = formatUserMessageForAgent(
+            message.content.text,
+            message.content.attachments,
+            message.meta
+        );
         const mode: KimiMode = {
             permissionMode: currentPermissionMode,
             model: resolvedModel,
