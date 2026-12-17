@@ -845,6 +845,41 @@ export function extractSessionNotifySignal(
 }
 
 /**
+ * Find the transcript message that produced the session's current notify
+ * footer and return its original {@link NotifySummary} fields (#2966 Approach).
+ *
+ * Matching is status + authorship `at` (not the derived display note): the
+ * base formatter used to store `action` alone, so the persisted note cannot
+ * distinguish a single-cite wait from one whose summary also required
+ * approval. Newest matching message wins. Returns null when unavailable.
+ */
+export function findMatchingNotifySummaryInMessages(
+    messages: ReadonlyArray<{ content: unknown; createdAt: number }>,
+    notify: { status: string; at: number }
+): NotifySummary | null {
+    const expectedStatus = normalizeNotifyStatus(notify.status)
+    if (!expectedStatus) return null
+
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const message = messages[i]
+        if (!message) continue
+        if (message.createdAt !== notify.at) continue
+        // Reuse the same eligibility gates as list chrome / ledger ingest.
+        if (extractSessionNotifySignal(message.content, message.createdAt) == null) continue
+
+        const agentBody = unwrapRoleWrappedRecordEnvelope(message.content)
+        const agentContent = agentBody?.role === 'agent' ? agentBody.content : message.content
+        const plainText = extractAssistantPlainText(agentContent)
+        if (!plainText) continue
+        const footer = extractNotifySummary(plainText)
+        if (!footer) continue
+        if (normalizeNotifyStatus(footer.status) !== expectedStatus) continue
+        return footer
+    }
+    return null
+}
+
+/**
  * Who cleared a blocked footer (#1717 / #2888 / #2966).
  *
  * One typed discriminator drives source_kind, source_ref, provenance, and

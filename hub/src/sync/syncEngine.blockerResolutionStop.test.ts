@@ -36,6 +36,24 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
         }).reconcileBlockerResolutions()
     }
 
+    function agentFooterMessage(footer: Record<string, unknown>) {
+        return {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: {
+                        content: [{
+                            type: 'text',
+                            text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify(footer)}`
+                        }]
+                    }
+                }
+            }
+        }
+    }
+
     function insertBlockedOnPeer(peerId: string): string {
         const peer = cache().getOrCreateSession(
             peerId,
@@ -49,15 +67,31 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
             null,
             NAMESPACE
         )
+        const waitAt = NOW - 30_000
+        const note = `Blocked on peer /sessions/${peer.id}`
         // Hub-observed arrival times are required for cross-session peer
         // clearance (runner clocks can skew). Stamp them in wait-then-done
         // order so the happy path matches production ingest.
         cache().setSessionLastNotify(blocked.id, {
             status: 'blocked',
-            at: NOW - 30_000,
-            note: `Blocked on peer /sessions/${peer.id}`,
-            receivedAt: NOW - 30_000
+            at: waitAt,
+            note,
+            receivedAt: waitAt
         })
+        // Matching transcript footer — Approach recover needs status+at.
+        store.messages.addMessage(
+            blocked.id,
+            agentFooterMessage({
+                version: 1,
+                status: 'blocked',
+                action: note,
+                summary: note
+            }),
+            undefined,
+            undefined,
+            waitAt,
+            waitAt
+        )
         cache().setSessionLastNotify(peer.id, {
             status: 'done',
             at: NOW,
@@ -74,11 +108,26 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
             null,
             NAMESPACE
         )
+        const waitAt = NOW - 30_000
+        const note = 'Waiting on https://github.com/tiann/hapi/pull/987'
         cache().setSessionLastNotify(blocked.id, {
             status: 'blocked',
-            at: NOW - 30_000,
-            note: 'Waiting on https://github.com/tiann/hapi/pull/987'
+            at: waitAt,
+            note
         })
+        store.messages.addMessage(
+            blocked.id,
+            agentFooterMessage({
+                version: 1,
+                status: 'blocked',
+                action: note,
+                summary: note
+            }),
+            undefined,
+            undefined,
+            waitAt,
+            waitAt
+        )
         return blocked.id
     }
 

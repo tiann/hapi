@@ -275,6 +275,16 @@ export type BlockerResolutionDeps = {
      * would reopen runner-clock skew.
      */
     getNotifyHubObservedAt?: (sessionId: string, namespace: string) => number | null | undefined
+    /**
+     * Recover probe text from the original footer fields (action + summary)
+     * on the transcript message that matches the current notify. When this
+     * hook is provided, a null/empty result fail-closes (keep the badge) —
+     * the stored display note alone cannot establish the complete wait after
+     * an upgrade from action-preferred notes (#2967 Approach).
+     *
+     * When omitted, unit tests fall back to `notify.note`.
+     */
+    getFooterProbeText?: (session: Session) => string | null | undefined
 }
 
 export function githubRepoKey(owner: string, repo: string): string {
@@ -320,12 +330,17 @@ function isNotifyAlreadyAcked(session: Session): boolean {
  * Matches status + note + optional notify revision so a same-`at` replacement
  * (`needs_decision` overwriting `blocked`) cannot inherit an in-flight clear.
  */
+export type SessionStillHasBlockerOptions = {
+    getFooterProbeText?: (session: Session) => string | null | undefined
+}
+
 export function sessionStillHasBlocker(
     session: Session | null | undefined,
     clearance: Pick<
         BlockerClearance,
         'observedKey' | 'observedStatus' | 'observedNote' | 'observedNotifyUpdatedAt' | 'refs'
-    >
+    >,
+    options: SessionStillHasBlockerOptions = {}
 ): boolean {
     if (!session) return false
     const notify = session.lastNotify
@@ -343,7 +358,7 @@ export function sessionStillHasBlocker(
     ) {
         return false
     }
-    if (clearance.refs && !clearanceRefsStillMatch(session, clearance)) return false
+    if (clearance.refs && !clearanceRefsStillMatch(session, clearance, options)) return false
     if (isNotifyAlreadyAcked(session)) return false
     return true
 }
@@ -524,17 +539,45 @@ export async function checkBlockerReference(
 }
 
 /**
+ * Resolve the prose the evaluator should parse for wait conditions.
+ * Prefer transcript-recovered action+summary when the hook is wired;
+ * otherwise the stored display note (unit-test fallback).
+ */
+export function resolveBlockerProbeText(
+    session: Session,
+    options: {
+        getFooterProbeText?: (session: Session) => string | null | undefined
+        /** When the recovery hook is absent, fall back to this note. */
+        fallbackNote?: string | null
+    } = {}
+): string | null {
+    if (options.getFooterProbeText) {
+        const recovered = options.getFooterProbeText(session)
+        if (recovered == null) return null
+        const trimmed = recovered.trim()
+        return trimmed.length > 0 ? trimmed : null
+    }
+    const fallback = collectBlockerProbeText([options.fallbackNote ?? session.lastNotify?.note])
+    return fallback.length > 0 ? fallback : null
+}
+
+/**
  * True when re-parsing the live footer + metadata yields the same reference
  * set the clearance was computed against. Catches linked-PR swaps that leave
  * `notifyUpdatedAt` / note unchanged while changing bare-`#N` qualification.
  */
 export function clearanceRefsStillMatch(
     session: Session,
-    clearance: Pick<BlockerClearance, 'refs'>
+    clearance: Pick<BlockerClearance, 'refs'>,
+    options: SessionStillHasBlockerOptions = {}
 ): boolean {
     const notify = session.lastNotify
     if (!notify) return false
-    const text = collectBlockerProbeText([notify.note])
+    const text = resolveBlockerProbeText(session, {
+        getFooterProbeText: options.getFooterProbeText,
+        fallbackNote: notify.note
+    })
+    if (text == null) return false
     const current = parseBlockerReferences(text, {
         externalRefs: session.metadata?.externalRefs as ExternalRef[] | null | undefined,
         selfSessionId: session.id
@@ -631,13 +674,24 @@ export async function evaluateBlockedSessionDetailed(
         return { clearance: null, deferred: false }
     }
 
+    // Prefer original action+summary from the matching transcript footer.
+    // When that recovery hook is wired and returns null, keep the badge —
+    // the stored display note alone cannot establish the complete wait.
+    const text = resolveBlockerProbeText(session, {
+        getFooterProbeText: deps.getFooterProbeText,
+        fallbackNote: notify.note
+    })
+    if (text == null) {
+        deps.setGithubVerdictCache?.(null)
+        return { clearance: null, deferred: false }
+    }
     // Truncated display notes can invent the wrong `#N` after an ellipsis cut.
-    if (isClippedNotifyNote(notify.note)) {
+    // Only apply when we fell back to the stored note (no recovery hook).
+    if (!deps.getFooterProbeText && isClippedNotifyNote(notify.note)) {
         deps.setGithubVerdictCache?.(null)
         return { clearance: null, deferred: false }
     }
 
-    const text = collectBlockerProbeText([notify.note])
     const refs = parseBlockerReferences(text, {
         externalRefs: session.metadata?.externalRefs as ExternalRef[] | null | undefined,
         selfSessionId: session.id
@@ -1067,7 +1121,9 @@ export async function runBlockerResolutionSweep(
 
         // Ordering guard: the session may have moved on while we awaited GitHub.
         const latest = input.getSessionForApply?.(clearance.sessionId) ?? session
-        if (!sessionStillHasBlocker(latest, clearance)) continue
+        if (!sessionStillHasBlocker(latest, clearance, {
+            getFooterProbeText: input.deps.getFooterProbeText
+        })) continue
 
         try {
             const applied = await input.applyClearance(clearance)

@@ -629,6 +629,40 @@ describe('evaluateBlockedSession', () => {
         }), deps)).toBeNull()
     })
 
+    it('keeps the badge when the matching source footer cannot be recovered', async () => {
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => okClosed(),
+            getSession: noSession(),
+            getFooterProbeText: () => null
+        }
+        expect(await evaluateBlockedSession(session({
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 30_000,
+                note: 'Waiting on acme/app#42'
+            }
+        }), deps)).toBeNull()
+    })
+
+    it('upgrade: recovers original summary so an action-only stored note cannot hide approval', async () => {
+        // Base formatter persisted action alone; original footer also required
+        // production approval. Probe must use recovered fields, not the note.
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => okClosed(),
+            getSession: noSession(),
+            getFooterProbeText: () =>
+                'Waiting on acme/app#42\nRollout also requires production approval'
+        }
+        expect(await evaluateBlockedSession(session({
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 30_000,
+                // Ambiguous upgrade note — looks like a single-cite wait.
+                note: 'Waiting on acme/app#42'
+            }
+        }), deps)).toBeNull()
+    })
+
     it('does not auto-clear a failed footer when a cited dependency resolves', async () => {
         const deps: BlockerResolutionDeps = {
             fetchGithubIssue: async () => ({

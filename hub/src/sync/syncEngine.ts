@@ -94,7 +94,8 @@ import { ArchiveCleanupError } from './archiveCleanupError'
 import { AutomaticTitleSuggestionService } from './automaticTitleSuggestion'
 import { extractMessageEventType } from '../notifications/eventParsing'
 import { SessionEnumerationCache } from './sessionEnumerationCache'
-import { buildOperatorUnblockEvent, deliveredOperatorReplyAt, extractSessionNotifySignal, messageReceivedAt, notifySignalIdentity, operatorReplyDeliveredAt, ingestNotifySummaryFromMessage, isDeliveredOperatorReply, isOperatorReplyMessage, type OperatorUnblockClearedBy } from './workGraphNotifyIngest'
+import { buildOperatorUnblockEvent, deliveredOperatorReplyAt, extractSessionNotifySignal, findMatchingNotifySummaryInMessages, messageReceivedAt, notifySignalIdentity, operatorReplyDeliveredAt, ingestNotifySummaryFromMessage, isDeliveredOperatorReply, isOperatorReplyMessage, type OperatorUnblockClearedBy } from './workGraphNotifyIngest'
+import { collectBlockerProbeText } from './blockerReference'
 
 type BlockedAckSource = OperatorUnblockClearedBy['kind']
 import {
@@ -3097,6 +3098,30 @@ export class SyncEngine {
     }
 
     /**
+     * Recover blocker-resolution probe text from the transcript message that
+     * matches the session's current footer (#2967 Approach).
+     *
+     * Returns the joined original `action` + `summary` fields (uncapped by
+     * display-note preference). Null when no matching source footer is in the
+     * retained scan window — caller fail-closes rather than trusting the
+     * stored display note alone.
+     */
+    private recoverBlockerProbeTextFromTranscript(
+        session: { id: string; lastNotify?: { status: string; at: number; note: string | null } | null }
+    ): string | null {
+        const notify = session.lastNotify
+        if (!notify) return null
+        const messages = this.store.messages.getMessages(session.id, NOTIFY_BACKFILL_MESSAGE_SCAN_MAX)
+        const footer = findMatchingNotifySummaryInMessages(messages, {
+            status: notify.status,
+            at: notify.at
+        })
+        if (!footer) return null
+        const text = collectBlockerProbeText([footer.action, footer.summary])
+        return text.length > 0 ? text : null
+    }
+
+    /**
      * Read-side blocker-resolution sweep (#2966 Variant A).
      *
      * Parses existing notify prose, checks live GitHub / peer state, and
@@ -3155,7 +3180,12 @@ export class SyncEngine {
                             namespace
                         )
                         return stored?.lastNotifyReceivedAt ?? null
-                    }
+                    },
+                    // Original action+summary from the matching transcript
+                    // footer — stored display notes alone cannot establish
+                    // the complete wait after action-preferred upgrades.
+                    getFooterProbeText: (session) =>
+                        this.recoverBlockerProbeTextFromTranscript(session)
                 },
                 getSessionForApply: (sessionId) => this.sessionCache.getSession(sessionId),
                 applyClearance: (clearance) => {
@@ -3167,7 +3197,10 @@ export class SyncEngine {
                     // Ordering guard: never ack a session that has already
                     // left the blocking footer we evaluated against.
                     const current = this.sessionCache.getSession(clearance.sessionId)
-                    if (!sessionStillHasBlocker(current, clearance)) return false
+                    if (!sessionStillHasBlocker(current, clearance, {
+                        getFooterProbeText: (session) =>
+                            this.recoverBlockerProbeTextFromTranscript(session)
+                    })) return false
                     const ack = this.acknowledgeSessionBlocked(
                         clearance.sessionId,
                         clearance.reason,

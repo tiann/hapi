@@ -9,6 +9,7 @@ import {
     buildOperatorUnblockEvent,
     buildWorkAdFromNotify,
     extractSessionNotifySignal,
+    findMatchingNotifySummaryInMessages,
     ingestNotifySummaryFromMessage,
     isDeliveredOperatorReply,
     isOperatorReplyMessage,
@@ -1267,6 +1268,33 @@ describe('extractSessionNotifySignal (#1717 blocked session-list chrome)', () =>
             at: ts,
             note: 'need prod creds\ncannot deploy'
         })
+    })
+
+    it('findMatchingNotifySummaryInMessages recovers original action+summary by status+at', () => {
+        const footer = assistantOutput(
+            'Stuck.\nAGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({
+                version: 1,
+                status: 'blocked',
+                action: 'Waiting on acme/app#42',
+                summary: 'Rollout also requires production approval'
+            })
+        )
+        const matched = findMatchingNotifySummaryInMessages(
+            [
+                { content: footer, createdAt: ts - 1 },
+                { content: footer, createdAt: ts }
+            ],
+            { status: 'blocked', at: ts }
+        )
+        expect(matched).toMatchObject({
+            action: 'Waiting on acme/app#42',
+            summary: 'Rollout also requires production approval'
+        })
+        expect(findMatchingNotifySummaryInMessages(
+            [{ content: footer, createdAt: ts }],
+            { status: 'blocked', at: ts + 1 }
+        )).toBeNull()
     })
 
     it('falls back to summary when the footer carries no action', () => {
