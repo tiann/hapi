@@ -3111,17 +3111,14 @@ export class SyncEngine {
             await runBlockerResolutionSweep({
                 sessions: this.sessionCache.getSessions(),
                 state,
-                // Peer-only: 15m. With awareness on: 15m + token / 60m without.
-                intervalMs: blockerResolutionCheckIntervalMs(process.env, {
-                    githubChecksEnabled
-                }),
+                // Peer-only: 15m. With awareness on: 60m (anonymous 60/h).
+                intervalMs: blockerResolutionCheckIntervalMs({ githubChecksEnabled }),
                 deps: {
                     githubChecksEnabled,
                     // 403/429 → rate_limited; the sweep stamps
                     // state.githubRateLimitedUntil (30m backoff) and fails closed.
-                    // Anonymous publicness probe first; token only on public repos.
+                    // Always-anonymous issue GET — no credential in Variant A.
                     fetchGithubIssue: createGithubIssueFetcher({
-                        publicnessCache: state.repoPublicness,
                         repoLastNetworkAt: state.repoLastNetworkAt
                     }),
                     // Namespace-required port — prose-named peer ids must not

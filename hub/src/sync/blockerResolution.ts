@@ -31,65 +31,49 @@
  *
  * **Peer-session** clears run for everyone — internal lookup, no network.
  *
- * **GitHub** checks (publicness probe + issue GET) run only when hub setting
- * `githubPrAwareness` is on (tiann/hapi#1162 / settings UI — **default off**).
- * That is the operator's existing declaration that their work lives on
- * GitHub; this feature reuses it rather than minting a parallel switch. A
- * stock hub therefore makes **no** outbound GitHub requests.
+ * **GitHub** checks run only when hub setting `githubPrAwareness` is on
+ * (tiann/hapi#1162 / settings UI — **default off**). That is the operator's
+ * existing declaration that their work lives on GitHub; this feature reuses
+ * it rather than minting a parallel switch. A stock hub therefore makes
+ * **no** outbound GitHub requests.
  *
- * Within the opted-in population, a hub `GITHUB_TOKEN` / `GH_TOKEN` is still
- * optional: without one the per-session cooldown stretches to
- * {@link BLOCKER_RESOLUTION_CHECK_INTERVAL_NO_TOKEN_MS} (60 minutes) so
- * anonymous spend is ~1N/hour under the 60/h IP ceiling; with a token the
- * 15-minute interval and 5,000/h authenticated budget apply.
+ * ## Auth boundary — anonymous item GET only (Variant A)
  *
- * ## Auth boundary — public repos only (Variant A)
+ * Variant A uses **no GitHub credential at all**. A single unauthenticated
+ * `GET /repos/{owner}/{repo}/issues/{n}` both establishes public visibility
+ * and reads state atomically — there is no cached authorisation verdict that
+ * can go stale (a private-during-TTL hole). Private and nonexistent items
+ * both 404 anonymously, so the response is not an existence oracle either.
+ * There is no `Authorization` header anywhere in this feature; authenticated
+ * / private-item checks belong with a managed credential + namespace grant
+ * (#2969), not here.
  *
- * Agent prose names the repo. Pointing the hub token at that name is a
- * confused-deputy read: a 200 on a private item, then an auto-clear ack,
- * discloses closure to anyone who can see the session. Variant A closes
- * that by construction:
- *
- * 1. Anonymous `GET /repos/{owner}/{repo}` — 200 proves public; 404 means
- *    private-or-absent. The probe carries **no privilege**, so it reveals
- *    nothing an anonymous party could not already learn.
- * 2. Authenticated issue/PR GETs run **only** after a public verdict.
- * 3. Public/private verdicts are cached per repo
- *    ({@link BLOCKER_RESOLUTION_REPO_PUBLICNESS_TTL_MS}) so the anonymous
- *    60/hour budget is one probe per repo, not one per check.
- * 4. A per-repo cooldown ({@link BLOCKER_RESOLUTION_REPO_COOLDOWN_MS}) sits
- *    beside the per-session one so one chatty footer cannot enumerate the
- *    hub's budget across many repos.
- *
- * Private-item checks need an explicit namespace-level grant; that belongs
- * with structured references (Variant B / #2966), not this rollout.
+ * A per-repo cooldown ({@link BLOCKER_RESOLUTION_REPO_COOLDOWN_MS}) sits
+ * beside the per-session one so one chatty footer cannot enumerate the
+ * hub's anonymous budget across many repos.
  *
  * ## Rate limit math (why the cooldown is load-bearing)
  *
  * The inactivity tick fires every 5s (`syncEngine` `setInterval(..., 5_000)`).
- * Authenticated GitHub REST allows 5,000 requests/hour; unauthenticated is
- * 60/hour per IP. Checking 10 sessions every tick would be 7,200/hour — over
- * either ceiling. Defaults below keep worst-case traffic under budget:
+ * Unauthenticated GitHub REST is **60 requests/hour per IP** (shared with
+ * anything else on the box). Defaults below keep opted-in traffic under that:
  *
  * - at most {@link BLOCKER_RESOLUTION_MAX_PER_TICK} probes per 5s tick
  * - each session rechecked at most once per
- *   {@link BLOCKER_RESOLUTION_CHECK_INTERVAL_MS} (15 minutes) **with a token**,
- *   or {@link BLOCKER_RESOLUTION_CHECK_INTERVAL_NO_TOKEN_MS} (60 minutes)
- *   without one — see {@link blockerResolutionCheckIntervalMs}
- * - each repo re-probed / re-spent at most once per
- *   {@link BLOCKER_RESOLUTION_REPO_COOLDOWN_MS} (15 minutes), with publicness
- *   cached longer
+ *   {@link BLOCKER_RESOLUTION_CHECK_INTERVAL_MS} (60 minutes) when GitHub
+ *   checks are on — ~1N/hour; peer-only uses
+ *   {@link BLOCKER_RESOLUTION_PEER_CHECK_INTERVAL_MS} (15 minutes)
+ * - each repo re-spent at most once per
+ *   {@link BLOCKER_RESOLUTION_REPO_COOLDOWN_MS} (15 minutes)
  * - on HTTP 403 / 429: fail closed for that ref AND set a global
- *   {@link BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS} (30 minutes) during which
- *   further GitHub GETs are skipped
+ *   {@link BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS} (30 minutes)
  *
- * These figures apply to the **githubPrAwareness-opted-in** population only
- * (stock hubs never hit GitHub). With a token: the 15m cooldown wants ~4N
- * checks/hour; MAX_PER_TICK=2 caps throughput at 2×720=1,440/hour. They cross
- * near N≈360 blocked sessions — past that the per-tick cap binds first.
- * Census that motivated this was 118 (~3× headroom). Without a token:
- * ~1N/hour under the 60/h anonymous ceiling. Do not raise MAX_PER_TICK
- * without redoing the GitHub budget math.
+ * At 60m cadence the anonymous ceiling covers ~60 sessions comfortably. The
+ * motivating census was 118 blocked — at that size each session is checked
+ * roughly every two hours rather than hourly. For a symptom of "the blocker
+ * cleared hours ago", that is adequate. Do not raise MAX_PER_TICK without
+ * redoing the GitHub budget math. The 5,000/h authenticated path is
+ * intentionally absent from V1.
  */
 
 import {
@@ -110,18 +94,16 @@ import {
 } from './blockerReference'
 
 /**
- * Per-session cooldown between live checks when a GitHub token is present
- * (in-memory only — not durable). Minutes-scale on purpose: see file-level
- * rate-limit math.
+ * Per-session cooldown when GitHub checks are enabled (githubPrAwareness on).
+ * 60 minutes — anonymous 60/h IP budget → ~1N checks/hour. In-memory only.
  */
-export const BLOCKER_RESOLUTION_CHECK_INTERVAL_MS = 15 * 60 * 1000
+export const BLOCKER_RESOLUTION_CHECK_INTERVAL_MS = 60 * 60 * 1000
 
 /**
- * Per-session cooldown when githubPrAwareness is on but no GitHub token is
- * configured. Stretches the anonymous 60/hour budget to ~1N checks/hour for
- * the opted-in population.
+ * Per-session cooldown for the peer-only path (githubPrAwareness off). No
+ * network; 15 minutes is fine.
  */
-export const BLOCKER_RESOLUTION_CHECK_INTERVAL_NO_TOKEN_MS = 60 * 60 * 1000
+export const BLOCKER_RESOLUTION_PEER_CHECK_INTERVAL_MS = 15 * 60 * 1000
 
 /** Cap probes per 5s inactivity tick. */
 export const BLOCKER_RESOLUTION_MAX_PER_TICK = 2
@@ -133,16 +115,10 @@ export const BLOCKER_RESOLUTION_MAX_PER_TICK = 2
 export const BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS = 30 * 60 * 1000
 
 /**
- * Per-repo cooldown between GitHub network spends (publicness probe or issue
- * GET). Bounds enumeration from agent-named repos across the hub budget.
+ * Per-repo cooldown between anonymous issue GETs. Bounds enumeration from
+ * agent-named repos across the hub's shared anonymous budget.
  */
 export const BLOCKER_RESOLUTION_REPO_COOLDOWN_MS = 15 * 60 * 1000
-
-/**
- * How long a public / private-or-absent verdict stays cached. Public-ness
- * changes rarely; this keeps anonymous probes to roughly one per repo.
- */
-export const BLOCKER_RESOLUTION_REPO_PUBLICNESS_TTL_MS = 24 * 60 * 60 * 1000
 
 /**
  * Stable machine-readable prefix on `blocked_ack_reason` for hub auto-clears.
@@ -162,19 +138,11 @@ export type GithubIssueFetchResult =
     | { kind: 'miss' }
     | { kind: 'rate_limited' }
 
-export type RepoPublicnessVerdict = 'public' | 'private_or_absent'
-
-export type RepoPublicnessCacheEntry = {
-    verdict: RepoPublicnessVerdict
-    at: number
-}
-
 export type BlockerResolutionDeps = {
     /**
-     * Live GitHub issues GET (works for PRs too). Production fetcher must
-     * anonymous-probe publicness first; injected stubs in unit tests stand
-     * in for that combined path. Not called when {@link githubChecksEnabled}
-     * is false.
+     * Live GitHub issues GET (works for PRs too). Production fetcher is
+     * anonymous-only; injected stubs stand in for that path. Not called when
+     * {@link githubChecksEnabled} is false.
      */
     fetchGithubIssue: (ref: GithubBlockerReference) => Promise<GithubIssueFetchResult>
     /**
@@ -375,64 +343,37 @@ export async function evaluateBlockedSession(
 }
 
 export type DefaultGithubFetchOptions = {
-    token?: string | null
     fetchImpl?: typeof fetch
     /** Called when GitHub returns 403 or 429 so the sweep can back off globally. */
     onRateLimited?: () => void
-    /** Shared with sweep state — public/private-or-absent verdicts. */
-    publicnessCache?: Map<string, RepoPublicnessCacheEntry>
     /** Shared with sweep state — last network spend per repo. */
     repoLastNetworkAt?: Map<string, number>
     now?: () => number
-    publicnessTtlMs?: number
     repoCooldownMs?: number
+}
+
+const ANONYMOUS_GITHUB_HEADERS: Record<string, string> = {
+    Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+    'User-Agent': 'hapi-hub-blocker-resolution'
 }
 
 /**
  * Default github.com issues GET. Works for PRs (Issues API returns them with
  * `pull_request` set). `closed` covers both merged and closed-unmerged.
  *
- * Always anonymous-probes `GET /repos/{owner}/{repo}` first. Authenticated
- * issue GETs run only after a cached or fresh **public** verdict — the token
- * is never pointed at a private-or-absent repo (Variant A auth boundary).
+ * **Always anonymous** — visibility and state in one request. No credential,
+ * no Authorization header, no separate publicness cache (Variant A).
  *
  * 403 / 429 → `rate_limited` (fail closed + caller backs off).
- * Private-or-absent / any other non-OK / parse failure → `miss`.
+ * 404 / any other non-OK / parse failure → `miss` (private-or-absent and
+ * nonexistent are indistinguishable anonymously — no oracle).
  */
-export function resolveGithubToken(
-    env: Record<string, string | undefined> = process.env
-): string | null {
-    for (const key of ['GITHUB_TOKEN', 'GH_TOKEN'] as const) {
-        const raw = env[key]
-        if (typeof raw !== 'string') continue
-        const trimmed = raw.trim()
-        if (trimmed.length > 0) return trimmed
-    }
-    return null
-}
-
-function githubApiHeaders(token?: string | null): Record<string, string> {
-    const headers: Record<string, string> = {
-        Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-        'User-Agent': 'hapi-hub-blocker-resolution'
-    }
-    if (token) headers.Authorization = `Bearer ${token}`
-    return headers
-}
-
 export function createGithubIssueFetcher(
     options: DefaultGithubFetchOptions = {}
 ): (ref: GithubBlockerReference) => Promise<GithubIssueFetchResult> {
     const fetchImpl = options.fetchImpl ?? globalThis.fetch
-    const token = options.token === undefined
-        ? resolveGithubToken()
-        : (typeof options.token === 'string' && options.token.trim().length > 0
-            ? options.token.trim()
-            : null)
-    const publicnessCache = options.publicnessCache ?? new Map<string, RepoPublicnessCacheEntry>()
     const repoLastNetworkAt = options.repoLastNetworkAt ?? new Map<string, number>()
-    const publicnessTtlMs = options.publicnessTtlMs ?? BLOCKER_RESOLUTION_REPO_PUBLICNESS_TTL_MS
     const repoCooldownMs = options.repoCooldownMs ?? BLOCKER_RESOLUTION_REPO_COOLDOWN_MS
     const nowFn = options.now ?? Date.now
 
@@ -441,51 +382,8 @@ export function createGithubIssueFetcher(
 
         const repoKey = githubRepoKey(ref.owner, ref.repo)
         const now = nowFn()
-        let publicness = publicnessCache.get(repoKey)
-        const publicnessFresh = publicness != null && (now - publicness.at) < publicnessTtlMs
-
-        if (!publicnessFresh) {
-            const lastNetwork = repoLastNetworkAt.get(repoKey) ?? 0
-            if (now - lastNetwork < repoCooldownMs) {
-                // Cooldown without a usable verdict — fail closed rather than
-                // spend anonymous budget again for this repo.
-                return { kind: 'miss' }
-            }
-
-            const repoUrl =
-                `https://api.github.com/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}`
-            // Anonymous on purpose — a token here would turn private→200 into
-            // a privileged oracle. No Authorization header.
-            let probe: Response
-            try {
-                repoLastNetworkAt.set(repoKey, now)
-                probe = await fetchImpl(repoUrl, { headers: githubApiHeaders(null) })
-            } catch {
-                return { kind: 'miss' }
-            }
-            if (probe.status === 403 || probe.status === 429) {
-                // Shared per-IP anonymous bucket — something else on the box
-                // may have exhausted it. Name the probe so the symptom is not
-                // misread as an authenticated-token failure.
-                console.warn('[blocker-resolution] anonymous publicness probe rate-limited', {
-                    repo: repoKey,
-                    status: probe.status
-                })
-                options.onRateLimited?.()
-                return { kind: 'rate_limited' }
-            }
-            if (probe.status === 200) {
-                publicness = { verdict: 'public', at: now }
-                publicnessCache.set(repoKey, publicness)
-            } else if (probe.status === 404) {
-                publicness = { verdict: 'private_or_absent', at: now }
-                publicnessCache.set(repoKey, publicness)
-            } else {
-                return { kind: 'miss' }
-            }
-        }
-
-        if (!publicness || publicness.verdict === 'private_or_absent') {
+        const lastNetwork = repoLastNetworkAt.get(repoKey) ?? 0
+        if (now - lastNetwork < repoCooldownMs) {
             return { kind: 'miss' }
         }
 
@@ -493,17 +391,18 @@ export function createGithubIssueFetcher(
             `https://api.github.com/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/issues/${ref.number}`
         let response: Response
         try {
-            repoLastNetworkAt.set(repoKey, nowFn())
-            response = await fetchImpl(url, { headers: githubApiHeaders(token) })
+            repoLastNetworkAt.set(repoKey, now)
+            response = await fetchImpl(url, { headers: ANONYMOUS_GITHUB_HEADERS })
         } catch {
             return { kind: 'miss' }
         }
         if (response.status === 403 || response.status === 429) {
-            console.warn('[blocker-resolution] issue GET rate-limited', {
+            // Shared per-IP anonymous bucket — something else on the box may
+            // have exhausted it.
+            console.warn('[blocker-resolution] anonymous issue GET rate-limited', {
                 repo: repoKey,
                 number: ref.number,
-                status: response.status,
-                authenticated: token != null
+                status: response.status
             })
             options.onRateLimited?.()
             return { kind: 'rate_limited' }
@@ -525,9 +424,7 @@ export type BlockerResolutionSweepState = {
     lastCheckedAt: Map<string, number>
     /** Epoch ms until which GitHub GETs are skipped after 403/429. */
     githubRateLimitedUntil: number
-    /** Anonymous public / private-or-absent verdicts, keyed by owner/repo. */
-    repoPublicness: Map<string, RepoPublicnessCacheEntry>
-    /** Last GitHub network spend per owner/repo (probe or issue GET). */
+    /** Last anonymous GitHub network spend per owner/repo. */
     repoLastNetworkAt: Map<string, number>
 }
 
@@ -535,7 +432,6 @@ export function createBlockerResolutionSweepState(): BlockerResolutionSweepState
     return {
         lastCheckedAt: new Map(),
         githubRateLimitedUntil: 0,
-        repoPublicness: new Map(),
         repoLastNetworkAt: new Map()
     }
 }
@@ -664,20 +560,16 @@ export type BlockerResolutionIntervalOptions = {
 }
 
 /**
- * Per-session check interval. Peer-only (github checks off): always 15m.
- * With githubPrAwareness on: 15m with a resolvable token, 60m without
- * (anonymous 60/h budget for the opted-in population).
+ * Per-session check interval. Peer-only (github checks off): 15m.
+ * With githubPrAwareness on: 60m (anonymous 60/h budget).
  */
 export function blockerResolutionCheckIntervalMs(
-    env: Record<string, string | undefined> = process.env,
     options: BlockerResolutionIntervalOptions = {}
 ): number {
     if (options.githubChecksEnabled === false) {
-        return BLOCKER_RESOLUTION_CHECK_INTERVAL_MS
+        return BLOCKER_RESOLUTION_PEER_CHECK_INTERVAL_MS
     }
-    return resolveGithubToken(env) != null
-        ? BLOCKER_RESOLUTION_CHECK_INTERVAL_MS
-        : BLOCKER_RESOLUTION_CHECK_INTERVAL_NO_TOKEN_MS
+    return BLOCKER_RESOLUTION_CHECK_INTERVAL_MS
 }
 
 // Re-export parse helpers so tests / callers can import from one place.

@@ -3,11 +3,10 @@ import type { Session } from '@hapi/protocol/types'
 import {
     AUTO_RESOLVED_REASON_PREFIX,
     BLOCKER_RESOLUTION_CHECK_INTERVAL_MS,
-    BLOCKER_RESOLUTION_CHECK_INTERVAL_NO_TOKEN_MS,
     BLOCKER_RESOLUTION_MAX_PER_TICK,
+    BLOCKER_RESOLUTION_PEER_CHECK_INTERVAL_MS,
     BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS,
     BLOCKER_RESOLUTION_REPO_COOLDOWN_MS,
-    BLOCKER_RESOLUTION_REPO_PUBLICNESS_TTL_MS,
     blockerResolutionCheckIntervalMs,
     buildAutoResolvedReason,
     checkBlockerReference,
@@ -23,8 +22,7 @@ import {
     sessionStillHasBlocker,
     type BlockerClearance,
     type BlockerResolutionDeps,
-    type GithubIssueFetchResult,
-    type RepoPublicnessCacheEntry
+    type GithubIssueFetchResult
 } from './blockerResolution'
 
 const NOW = 1_700_000_000_000
@@ -67,18 +65,14 @@ function noSession(): BlockerResolutionDeps['getSession'] {
 }
 
 describe('rate-limit constants (reviewer-facing figures)', () => {
-    it('uses minutes-scale cooldown and a small per-tick cap', () => {
-        // 15 minutes with a token — not seconds. At 2 probes / 5s tick with a
-        // 15m per-session cooldown, steady-state GitHub traffic for N blocked
-        // sessions is about 4N/hour (N=100 → 400/hour), well under 5,000/hour.
-        // Without a token the interval stretches to 60m (~1N/hour) so the
-        // anonymous 60/hour ceiling stays usable for small installs.
-        expect(BLOCKER_RESOLUTION_CHECK_INTERVAL_MS).toBe(15 * 60 * 1000)
-        expect(BLOCKER_RESOLUTION_CHECK_INTERVAL_NO_TOKEN_MS).toBe(60 * 60 * 1000)
+    it('uses 60m GitHub cadence and 15m peer-only under the anonymous ceiling', () => {
+        // Variant A is anonymous-only (60/h per IP). At 60m per session,
+        // spend is ~1N/hour — about 60 sessions under a clean budget.
+        expect(BLOCKER_RESOLUTION_CHECK_INTERVAL_MS).toBe(60 * 60 * 1000)
+        expect(BLOCKER_RESOLUTION_PEER_CHECK_INTERVAL_MS).toBe(15 * 60 * 1000)
         expect(BLOCKER_RESOLUTION_MAX_PER_TICK).toBe(2)
         expect(BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS).toBe(30 * 60 * 1000)
         expect(BLOCKER_RESOLUTION_REPO_COOLDOWN_MS).toBe(15 * 60 * 1000)
-        expect(BLOCKER_RESOLUTION_REPO_PUBLICNESS_TTL_MS).toBe(24 * 60 * 60 * 1000)
     })
 })
 
@@ -507,16 +501,13 @@ describe('isBlockerResolutionEnabled', () => {
 })
 
 describe('blockerResolutionCheckIntervalMs', () => {
-    it('uses 15m for peer-only (github checks off), else token scales cadence', () => {
-        expect(blockerResolutionCheckIntervalMs({}, { githubChecksEnabled: false }))
+    it('uses 15m for peer-only and 60m when GitHub checks are on', () => {
+        expect(blockerResolutionCheckIntervalMs({ githubChecksEnabled: false }))
+            .toBe(BLOCKER_RESOLUTION_PEER_CHECK_INTERVAL_MS)
+        expect(blockerResolutionCheckIntervalMs({ githubChecksEnabled: true }))
             .toBe(BLOCKER_RESOLUTION_CHECK_INTERVAL_MS)
-        expect(blockerResolutionCheckIntervalMs({ GITHUB_TOKEN: 'ghs_test' }, {
-            githubChecksEnabled: true
-        })).toBe(BLOCKER_RESOLUTION_CHECK_INTERVAL_MS)
-        expect(blockerResolutionCheckIntervalMs({}, { githubChecksEnabled: true }))
-            .toBe(BLOCKER_RESOLUTION_CHECK_INTERVAL_NO_TOKEN_MS)
-        expect(blockerResolutionCheckIntervalMs({ GITHUB_TOKEN: '   ' }))
-            .toBe(BLOCKER_RESOLUTION_CHECK_INTERVAL_NO_TOKEN_MS)
+        expect(blockerResolutionCheckIntervalMs())
+            .toBe(BLOCKER_RESOLUTION_CHECK_INTERVAL_MS)
     })
 })
 
@@ -566,7 +557,7 @@ describe('githubPrAwareness gate (githubChecksEnabled)', () => {
     })
 })
 
-describe('createGithubIssueFetcher (public-only auth boundary)', () => {
+describe('createGithubIssueFetcher (anonymous item GET)', () => {
     const ref = {
         kind: 'github' as const,
         owner: 'tiann',
@@ -575,46 +566,28 @@ describe('createGithubIssueFetcher (public-only auth boundary)', () => {
         host: 'github.com' as const
     }
 
-    it('anonymous-probes the repo, then GETs issues only when public', async () => {
+    it('GETs the issue anonymously — visibility and state in one request', async () => {
         const calls: Array<{ url: string; authorization: string | null }> = []
         const fetchImpl: typeof fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-            const url = String(input)
             const headers = new Headers(init?.headers)
-            calls.push({ url, authorization: headers.get('Authorization') })
-            if (url.endsWith('/repos/tiann/hapi')) {
-                return new Response(JSON.stringify({ private: false }), {
-                    status: 200,
-                    headers: { 'Content-Type': 'application/json' }
-                })
-            }
+            calls.push({ url: String(input), authorization: headers.get('Authorization') })
             return new Response(JSON.stringify({ state: 'closed' }), {
                 status: 200,
                 headers: { 'Content-Type': 'application/json' }
             })
         }) as typeof fetch
-        const publicnessCache = new Map<string, RepoPublicnessCacheEntry>()
-        const repoLastNetworkAt = new Map<string, number>()
         const fetcher = createGithubIssueFetcher({
             fetchImpl,
-            token: 't',
-            publicnessCache,
-            repoLastNetworkAt,
+            repoLastNetworkAt: new Map(),
             now: () => NOW
         })
-        const state = await fetcher(ref)
-        expect(state).toEqual({ kind: 'ok', state: { state: 'closed' } })
-        expect(calls).toHaveLength(2)
-        expect(calls[0]!.url).toBe('https://api.github.com/repos/tiann/hapi')
+        expect(await fetcher(ref)).toEqual({ kind: 'ok', state: { state: 'closed' } })
+        expect(calls).toHaveLength(1)
+        expect(calls[0]!.url).toContain('/repos/tiann/hapi/issues/987')
         expect(calls[0]!.authorization).toBeNull()
-        expect(calls[1]!.url).toContain('/repos/tiann/hapi/issues/987')
-        expect(calls[1]!.authorization).toBe('Bearer t')
-        expect(publicnessCache.get(githubRepoKey('tiann', 'hapi'))).toEqual({
-            verdict: 'public',
-            at: NOW
-        })
     })
 
-    it('never points the token at a private-or-absent repo (404 probe → miss)', async () => {
+    it('treats 404 as miss (private and nonexistent are indistinguishable)', async () => {
         const calls: Array<{ url: string; authorization: string | null }> = []
         const fetchImpl: typeof fetch = (async (input: string | URL | Request, init?: RequestInit) => {
             const headers = new Headers(init?.headers)
@@ -623,38 +596,36 @@ describe('createGithubIssueFetcher (public-only auth boundary)', () => {
         }) as typeof fetch
         const fetcher = createGithubIssueFetcher({
             fetchImpl,
-            token: 'secret-token',
             now: () => NOW
         })
         expect(await fetcher(ref)).toEqual({ kind: 'miss' })
         expect(calls).toHaveLength(1)
-        expect(calls[0]!.url).toBe('https://api.github.com/repos/tiann/hapi')
         expect(calls[0]!.authorization).toBeNull()
     })
 
-    it('reuses cached publicness without a second anonymous probe', async () => {
-        const calls: string[] = []
-        const fetchImpl: typeof fetch = (async (input: string | URL | Request) => {
-            calls.push(String(input))
-            return new Response(JSON.stringify({ state: 'open' }), {
-                status: 200,
-                headers: { 'Content-Type': 'application/json' }
-            })
-        }) as typeof fetch
-        const publicnessCache = new Map<string, RepoPublicnessCacheEntry>([
-            [githubRepoKey('tiann', 'hapi'), { verdict: 'public', at: NOW - 60_000 }]
-        ])
-        const fetcher = createGithubIssueFetcher({
-            fetchImpl,
-            token: 't',
-            publicnessCache,
-            now: () => NOW
-        })
-        expect(await fetcher(ref)).toEqual({ kind: 'ok', state: { state: 'open' } })
-        expect(calls).toEqual(['https://api.github.com/repos/tiann/hapi/issues/987'])
+    it('never sends Authorization even if a token exists in the environment', async () => {
+        const previous = process.env.GITHUB_TOKEN
+        process.env.GITHUB_TOKEN = 'secret-must-not-leak'
+        try {
+            const calls: Array<{ authorization: string | null }> = []
+            const fetchImpl: typeof fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+                const headers = new Headers(init?.headers)
+                calls.push({ authorization: headers.get('Authorization') })
+                return new Response(JSON.stringify({ state: 'open' }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' }
+                })
+            }) as typeof fetch
+            const fetcher = createGithubIssueFetcher({ fetchImpl, now: () => NOW })
+            expect(await fetcher(ref)).toEqual({ kind: 'ok', state: { state: 'open' } })
+            expect(calls[0]!.authorization).toBeNull()
+        } finally {
+            if (previous === undefined) delete process.env.GITHUB_TOKEN
+            else process.env.GITHUB_TOKEN = previous
+        }
     })
 
-    it('respects per-repo cooldown when publicness is not cached', async () => {
+    it('respects per-repo cooldown', async () => {
         let calls = 0
         const fetchImpl: typeof fetch = (async () => {
             calls += 1
@@ -665,7 +636,6 @@ describe('createGithubIssueFetcher (public-only auth boundary)', () => {
         ])
         const fetcher = createGithubIssueFetcher({
             fetchImpl,
-            token: 't',
             repoLastNetworkAt,
             now: () => NOW,
             repoCooldownMs: BLOCKER_RESOLUTION_REPO_COOLDOWN_MS
@@ -674,7 +644,7 @@ describe('createGithubIssueFetcher (public-only auth boundary)', () => {
         expect(calls).toBe(0)
     })
 
-    it('reports rate_limited on probe 403/429 and invokes onRateLimited', async () => {
+    it('reports rate_limited on 403/429 and invokes onRateLimited', async () => {
         let notified = 0
         const fetch429 = (async () => new Response('slow down', { status: 429 })) as unknown as typeof fetch
         const fetcher = createGithubIssueFetcher({
