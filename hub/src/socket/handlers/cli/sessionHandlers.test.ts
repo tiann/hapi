@@ -1,4 +1,4 @@
-import { describe, expect, it, mock } from 'bun:test'
+import { afterEach, describe, expect, it, mock } from 'bun:test'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { Store, type StoredSession } from '../../../store'
 import type { SyncEvent } from '../../../sync/syncEngine'
@@ -194,6 +194,16 @@ describe('hub arrival survives the socket hop into ingestion (#1717)', () => {
 })
 
 describe('blocked chrome through the real socket-to-ingestion path (#1717)', () => {
+    // stop() before close: SyncEngine's 5s inactivity tick otherwise outlives
+    // the store and throws "Cannot use a closed database" between tests (#2970).
+    const live: Array<{ engine: { stop(): void }; store: Store }> = []
+    afterEach(() => {
+        for (const { engine, store } of live.splice(0)) {
+            engine.stop()
+            store.close()
+        }
+    })
+
     function footerText(status: string): string {
         return `Prose.\n\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
             version: 1, status, summary: `s-${status}`
@@ -206,6 +216,7 @@ describe('blocked chrome through the real socket-to-ingestion path (#1717)', () 
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        live.push({ engine, store })
         const session = engine.getOrCreateSession(tag, { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
         const stored = store.sessions.getSessionByNamespace(session.id, 'default')!
         const socket = new FakeSocket()

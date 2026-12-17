@@ -65,6 +65,11 @@ describe('SyncEngine.maybeAutoMigrateLegacyCursorSession', () => {
     })
 
     afterEach(() => {
+        // stop() before close: SyncEngine's 5s inactivity tick otherwise
+        // outlives the store and throws "Cannot use a closed database"
+        // between tests (tiann/hapi#2970).
+        engine.stop()
+        store.close()
         if (originalEnvFlag === undefined) {
             delete process.env.HAPI_CURSOR_LEGACY_AUTO_MIGRATE
         } else {
