@@ -106,6 +106,23 @@ describe('githubCredential', () => {
             expect(check.error).toBeNull()
         })
 
+        it('bounds both the identity and repository-visibility requests with a deadline — neither may outlast the hub\'s own response to the browser', async () => {
+            const seenSignals: Array<AbortSignal | null | undefined> = []
+            const fetchImpl = (async (url: string | URL, init?: RequestInit) => {
+                seenSignals.push(init?.signal)
+                const href = url.toString()
+                if (href.endsWith('/user')) return jsonResponse({ login: 'octocat' })
+                return jsonResponse([{ full_name: 'octocat/hello-world' }])
+            }) as unknown as typeof fetch
+
+            await checkGithubToken('token-abc', fetchImpl)
+
+            expect(seenSignals.length).toBe(2)
+            for (const signal of seenSignals) {
+                expect(signal).toBeInstanceOf(AbortSignal)
+            }
+        })
+
         it('reports expired when the expiration header is in the past, not valid', async () => {
             const fetchImpl = (async (url: string | URL) => {
                 const href = url.toString()
@@ -595,6 +612,42 @@ describe('githubCredential', () => {
             // belief must not have overwritten it.
             const onDisk = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'))
             expect(onDisk.githubCredential.token).toBe('token-from-tab-a')
+        })
+
+        it('rejects a revision that is already wrong before validation ever starts — a request whose claim is false from the start must not get a second chance to coincidentally become true', async () => {
+            dir = makeTempDir()
+            const seedFetch = (async () => jsonResponse({ login: 'octocat' })) as unknown as typeof fetch
+            await setGithubCredential(dir, 'token-A', 0, seedFetch) // revision 0 -> 1
+
+            // Disk is at revision 1. This request claims 2 -- a revision it
+            // could never have legitimately observed (revisions only ever
+            // increase by exactly 1 per write). Without an early check, this
+            // would still start (and pay for) a GitHub validation, and if an
+            // unrelated concurrent save happened to land on exactly 2 before
+            // this request's own commit check ran, the numbers would
+            // coincidentally match and this request would overwrite a
+            // credential it never observed. The fix rejects it immediately,
+            // before any network call, closing that window entirely.
+            let fetchCalled = false
+            const fetchImpl = (async () => {
+                fetchCalled = true
+                return jsonResponse({ login: 'octocat' })
+            }) as unknown as typeof fetch
+
+            let caught: unknown = null
+            try {
+                await setGithubCredential(dir, 'token-B', 2, fetchImpl)
+            } catch (error) {
+                caught = error
+            }
+
+            expect(caught).toBeInstanceOf(GithubCredentialConflictError)
+            expect((caught as GithubCredentialConflictError).status.revision).toBe(1)
+            expect(fetchCalled).toBe(false)
+
+            // token-A must still be on disk.
+            const onDisk = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'))
+            expect(onDisk.githubCredential.token).toBe('token-A')
         })
 
         it('a discarded save throws, while a discarded recheck still just returns current status — callers with no input to protect are not forced into error handling', async () => {

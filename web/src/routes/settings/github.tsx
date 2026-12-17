@@ -131,6 +131,16 @@ export default function SettingsGithubPage() {
 
     const status = statusQuery.data
     const check = status?.check ?? null
+    // `check.result` is only as fresh as `checkedAt` -- the 5-min poll
+    // re-reads stored state (no new GitHub call) and the hub's own interval
+    // can be hours away, so a token that expired after its last successful
+    // check can still read "Working" here for nearly that whole window even
+    // though the data needed to know better (expiresAt) is already on hand.
+    // Computed from wall-clock `Date.now()`, so this degrades the display on
+    // its own as soon as the known expiry passes, without waiting on the hub.
+    const expiryPassedSinceLastCheck = check?.result === 'valid'
+        && check.expiresAt !== null
+        && new Date(check.expiresAt).getTime() <= Date.now()
 
     return (
         <SettingsPageContent description={t('settings.github.description')}>
@@ -255,8 +265,10 @@ export default function SettingsGithubPage() {
 
                                     {check ? (
                                         <div className="space-y-1 rounded-lg border border-[var(--app-border)] p-3 text-sm">
-                                            <p className={`font-medium ${RESULT_COLOR[check.result]}`}>
-                                                {t(`settings.github.result.${check.result}`)}
+                                            <p className={`font-medium ${expiryPassedSinceLastCheck ? 'text-amber-600' : RESULT_COLOR[check.result]}`}>
+                                                {expiryPassedSinceLastCheck
+                                                    ? t('settings.github.result.valid.expiryPassed')
+                                                    : t(`settings.github.result.${check.result}`)}
                                             </p>
                                             {check.login && <p>{t('settings.github.identity', { login: check.login })}</p>}
                                             <p>
@@ -272,11 +284,22 @@ export default function SettingsGithubPage() {
                                                 </p>
                                             )}
                                             {check.visibleRepos.length > 0 && (
-                                                <ul className="list-disc pl-5 text-[var(--app-hint)]">
-                                                    {check.visibleRepos.slice(0, 10).map((repo) => (
-                                                        <li key={repo}>{repo}</li>
-                                                    ))}
-                                                </ul>
+                                                <>
+                                                    {check.visibleRepoCount !== null
+                                                        && check.visibleRepoCount > Math.min(10, check.visibleRepos.length) && (
+                                                        <p className="text-xs text-[var(--app-hint)]">
+                                                            {t('settings.github.visibleReposSample', {
+                                                                shown: Math.min(10, check.visibleRepos.length),
+                                                                total: check.hasMoreRepos ? `${check.visibleRepoCount}+` : String(check.visibleRepoCount),
+                                                            })}
+                                                        </p>
+                                                    )}
+                                                    <ul className="list-disc pl-5 text-[var(--app-hint)]">
+                                                        {check.visibleRepos.slice(0, 10).map((repo) => (
+                                                            <li key={repo}>{repo}</li>
+                                                        ))}
+                                                    </ul>
+                                                </>
                                             )}
                                             {check.visibleReposError && (
                                                 <p className="text-amber-600">{t('settings.github.visibleReposError')}</p>

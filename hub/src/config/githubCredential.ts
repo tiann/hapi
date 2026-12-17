@@ -20,6 +20,17 @@ import { maskSecret } from './providerCredentials'
 const GITHUB_API_BASE = 'https://api.github.com'
 const USER_AGENT = 'hapi-hub-github-credential'
 const VISIBLE_REPOS_SAMPLE_LIMIT = 20
+/**
+ * Neither GitHub request previously had a deadline. A stalled request can
+ * outlast the hub's own inbound connection to the browser -- the browser
+ * reports a failed/timed-out save while the hub is still waiting on GitHub
+ * and will commit the token once it finally responds, leaving the UI's
+ * revision belief behind what's actually on disk. Applied per request (the
+ * /user and /user/repos calls run sequentially, so a save's worst case is
+ * additive, not one combined ceiling) -- still bounds what was previously
+ * unbounded. Same convention as FCM_REQUEST_TIMEOUT_MS.
+ */
+const GITHUB_REQUEST_TIMEOUT_MS = 10_000
 
 export type GithubCredentialCheckResult = 'valid' | 'invalid' | 'expired' | 'rate_limited' | 'error'
 
@@ -168,6 +179,7 @@ async function fetchVisibleRepos(
     try {
         const response = await fetchImpl(`${GITHUB_API_BASE}/user/repos?per_page=100&sort=full_name`, {
             headers: githubHeaders(token),
+            signal: AbortSignal.timeout(GITHUB_REQUEST_TIMEOUT_MS),
         })
         if (!response.ok) return null
         const body: unknown = await response.json().catch(() => null)
@@ -245,7 +257,10 @@ export async function checkGithubToken(
 
     let response: Response
     try {
-        response = await fetchImpl(`${GITHUB_API_BASE}/user`, { headers: githubHeaders(token) })
+        response = await fetchImpl(`${GITHUB_API_BASE}/user`, {
+            headers: githubHeaders(token),
+            signal: AbortSignal.timeout(GITHUB_REQUEST_TIMEOUT_MS),
+        })
     } catch (error) {
         // Never log the raw exception here -- same rule as the returned
         // `error` field below, applied to the hub log too: a CR/LF-poisoned
@@ -555,6 +570,21 @@ async function validateAndPersist(
  * Throws {@link GithubCredentialConflictError} if `expectedRevision` no
  * longer matches — callers (the PUT route) must map that to a non-2xx
  * response rather than treating it as a plain success.
+ *
+ * Rejects a revision mismatch immediately, before the (possibly slow)
+ * network validation even starts — not just at commit time inside
+ * {@link validateAndPersist}. Without this, a request whose claimed
+ * revision never matched the stored one at the moment it arrived could
+ * still have its own commit-time check pass later: if an unrelated,
+ * legitimate concurrent save happens to advance the stored revision to
+ * exactly the number this request was (wrongly, from the start) claiming,
+ * the two numbers coincidentally line up and this request overwrites a
+ * credential it never actually observed. The commit-time check alone
+ * can't distinguish "nothing changed since I validated" from "something
+ * changed and then something else changed it again to the same number I
+ * happened to be claiming" — this early check closes that because a
+ * request's claim can only ever coincidentally become true later if it
+ * was already false at the start.
  */
 export async function setGithubCredential(
     dataDir: string,
@@ -564,6 +594,9 @@ export async function setGithubCredential(
 ): Promise<GithubCredentialStatus> {
     const settingsFile = getSettingsFile(dataDir)
     const stored = (await readSettings(settingsFile))?.githubCredential ?? null
+    if ((stored?.revision ?? 0) !== expectedRevision) {
+        throw new GithubCredentialConflictError(buildStatus(stored ?? {}))
+    }
     return validateAndPersist(dataDir, token, fetchImpl, expectedRevision, stored, 'throw')
 }
 
