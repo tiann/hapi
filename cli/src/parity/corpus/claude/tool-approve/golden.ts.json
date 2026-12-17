@@ -844,6 +844,7 @@
                     "command": "echo parity"
                   },
                   "createdAt": "<ts>",
+                  "inputInTranscript": true,
                   "tool": "Bash"
                 }
               },
@@ -865,6 +866,7 @@
                     "command": "echo parity"
                   },
                   "createdAt": "<ts>",
+                  "inputInTranscript": true,
                   "tool": "Bash"
                 }
               },
@@ -1192,6 +1194,7 @@
                   },
                   "completedAt": "<ts>",
                   "createdAt": "<ts>",
+                  "inputInTranscript": true,
                   "status": "approved",
                   "tool": "Bash"
                 }
@@ -1216,6 +1219,7 @@
                   },
                   "completedAt": "<ts>",
                   "createdAt": "<ts>",
+                  "inputInTranscript": true,
                   "status": "approved",
                   "tool": "Bash"
                 }
@@ -1243,6 +1247,7 @@
                   },
                   "completedAt": "<ts>",
                   "createdAt": "<ts>",
+                  "inputInTranscript": true,
                   "status": "approved",
                   "tool": "Bash"
                 }
@@ -1267,6 +1272,7 @@
                   },
                   "completedAt": "<ts>",
                   "createdAt": "<ts>",
+                  "inputInTranscript": true,
                   "status": "approved",
                   "tool": "Bash"
                 }

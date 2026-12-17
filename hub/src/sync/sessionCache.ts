@@ -520,7 +520,7 @@ export class SessionCache {
         })()
 
         const agentState = (() => {
-            const parsed = AgentStateSchema.safeParse(stored.agentState)
+            const parsed = AgentStateSchema.safeParse(this.store.sessions.compactAnsweredRequestInputs(sessionId, stored.agentState))
             return parsed.success ? parsed.data : null
         })()
 
