@@ -35,7 +35,7 @@ async function currentRevision(dirPath: string): Promise<number> {
  */
 function fakeRecord(
     token: string,
-    check: Pick<GithubCredentialCheck, 'result' | 'expiresAt'>,
+    check: Pick<GithubCredentialCheck, 'result' | 'expiresAt'> & Partial<Pick<GithubCredentialCheck, 'classicScopes'>>,
     confirmed: { confirmedExpiresAt?: string | null; confirmedInvalidBeforeExpiry?: boolean } = {}
 ): GithubCredentialPreviousRecord {
     const fullCheck: GithubCredentialCheck = {
@@ -193,6 +193,45 @@ describe('githubCredential', () => {
             const check = await checkGithubToken('token-abc', fetchImpl)
             expect(check.result).toBe('error')
             expect(check.error).toBe('Network error contacting GitHub')
+        })
+
+        it('preserves a previously confirmed broad-scope flag across a transient network failure — "could not ask" must not read as "confirmed narrow"', async () => {
+            const previous = fakeRecord('token-abc', { result: 'valid', expiresAt: null, classicScopes: ['repo'] })
+
+            const fetchImpl = (async () => {
+                throw new Error('ECONNRESET')
+            }) as unknown as typeof fetch
+
+            const check = await checkGithubToken('token-abc', fetchImpl, previous)
+            expect(check.result).toBe('error')
+            // The broad-scope token is still exactly as broad as it was --
+            // only "could not ask this time" happened, not "GitHub confirmed
+            // this token no longer has repo scope".
+            expect(check.classicScopes).toEqual(['repo'])
+        })
+
+        it('does not carry a classic-token scope flag over to a REPLACEMENT token on a network failure', async () => {
+            const previous = fakeRecord('token-OLD', { result: 'valid', expiresAt: null, classicScopes: ['repo'] })
+
+            const fetchImpl = (async () => {
+                throw new Error('ECONNRESET')
+            }) as unknown as typeof fetch
+
+            const check = await checkGithubToken('token-NEW', fetchImpl, previous)
+            expect(check.classicScopes).toBeNull()
+        })
+
+        it('reports error, not valid, when a 200 response body never resolves to a usable login — an unreadable identity must not read as confirmed, and must not trigger the repository probe', async () => {
+            const fetchImpl = (async (url: string | URL) => {
+                const href = url.toString()
+                if (href.endsWith('/user')) return jsonResponse({}) // 200, but no `login` field
+                throw new Error('must not probe repos for an identity that was never confirmed')
+            }) as unknown as typeof fetch
+
+            const check = await checkGithubToken('token-abc', fetchImpl)
+            expect(check.result).toBe('error')
+            expect(check.login).toBeNull()
+            expect(check.visibleRepoCount).toBeNull()
         })
 
         it('keeps a secret-bearing exception out of the hub log too, not just the returned error field', async () => {

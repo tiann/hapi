@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { apiErrorMessage, type GithubCredentialCheckResult, type GithubCredentialStatus } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/Spinner'
@@ -17,6 +17,16 @@ const GITHUB_TOKEN_CREATE_URL = 'https://github.com/settings/personal-access-tok
 // GitHub's rate budget. Catches the gap between this and the hub's own 6h
 // recheck timer; a left-open tab shouldn't show hours-stale "Working".
 const STATUS_POLL_INTERVAL_MS = 5 * 60 * 1000
+
+// Ticks a local re-render once a minute while the stored check is still
+// 'valid' with a known future expiry -- the expiry-vs-clock comparison
+// below is only evaluated at render time, and TanStack Query's structural
+// sharing means a poll that returns byte-identical status data need not
+// re-render this component at all. Without an independent tick, "Working"
+// could stay on screen on an otherwise-idle tab for however long it takes
+// something else to trigger a render, well past the moment the page
+// already had enough information to know better.
+const EXPIRY_WATCH_INTERVAL_MS = 60 * 1000
 
 const RESULT_COLOR: Record<GithubCredentialCheckResult, string> = {
     valid: 'text-green-600',
@@ -141,6 +151,18 @@ export default function SettingsGithubPage() {
     const expiryPassedSinceLastCheck = check?.result === 'valid'
         && check.expiresAt !== null
         && new Date(check.expiresAt).getTime() <= Date.now()
+
+    // See EXPIRY_WATCH_INTERVAL_MS. Only runs while there's an actual
+    // future expiry to watch for; stops itself (via the effect cleanup)
+    // once the check changes to anything else, the expiry clears, or it's
+    // already passed -- nothing to re-render for after that point.
+    const [, forceExpiryRecheck] = useState(0)
+    useEffect(() => {
+        if (check?.result !== 'valid' || check.expiresAt === null) return
+        if (new Date(check.expiresAt).getTime() <= Date.now()) return
+        const interval = setInterval(() => forceExpiryRecheck((tick) => tick + 1), EXPIRY_WATCH_INTERVAL_MS)
+        return () => clearInterval(interval)
+    }, [check?.result, check?.expiresAt])
 
     return (
         <SettingsPageContent description={t('settings.github.description')}>

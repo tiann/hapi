@@ -239,6 +239,14 @@ export async function checkGithubToken(
     const previousExpiresAt = sameCredential ? (previousRecord.check?.expiresAt ?? null) : null
     const confirmedExpiresAt = sameCredential ? (previousRecord.confirmedExpiresAt ?? null) : null
     const confirmedInvalidBeforeExpiry = sameCredential && (previousRecord.confirmedInvalidBeforeExpiry ?? false)
+    // A true network failure has no response to read `X-OAuth-Scopes` from
+    // -- "couldn't ask" is not the same fact as "GitHub says no broad
+    // scope", and treating it that way silently clears a genuine
+    // broad-scope warning for a token that's still exactly as broad as it
+    // was. Every branch that DOES get a response keeps reading the header
+    // fresh (no carry-forward there -- that's real information, trust it);
+    // only the no-response catch below falls back to this.
+    const previousClassicScopes = sameCredential ? (previousRecord.check?.classicScopes ?? null) : null
 
     if (CONTROL_CHAR_PATTERN.test(token)) {
         return {
@@ -276,7 +284,7 @@ export async function checkGithubToken(
             visibleRepos: [],
             hasMoreRepos: false,
             visibleReposError: null,
-            classicScopes: null,
+            classicScopes: previousClassicScopes,
             error: 'Network error contacting GitHub',
             checkedAt,
         }
@@ -382,6 +390,28 @@ export async function checkGithubToken(
     const login = body && typeof body === 'object' && typeof (body as { login?: unknown }).login === 'string'
         ? (body as { login: string }).login
         : null
+    // GitHub answered 2xx, but the body never arrived readable (the
+    // response body stream timed out after headers, or the JSON was
+    // malformed) -- a missing login here means the identity check could
+    // not actually confirm an account, not "confirmed, nothing to report".
+    // Reporting 'valid' anyway (as the fall-through below used to) told the
+    // owner the token works while the one thing this check exists to prove
+    // was never established, and would go on to probe repository
+    // visibility for an identity that was never confirmed.
+    if (login === null) {
+        return {
+            result: 'error',
+            login: null,
+            expiresAt,
+            visibleRepoCount: null,
+            visibleRepos: [],
+            hasMoreRepos: false,
+            visibleReposError: null,
+            classicScopes,
+            error: 'GitHub returned an unreadable identity response',
+            checkedAt,
+        }
+    }
     const expired = expiresAt !== null && new Date(expiresAt).getTime() <= Date.now()
     const repos = await fetchVisibleRepos(token, fetchImpl)
 
