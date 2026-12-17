@@ -705,14 +705,16 @@ describe('SessionRowSummary combined activity and unread indicator', () => {
 
 function expectUnread() {
     expect(screen.getByText('New activity')).toHaveClass('sr-only')
-    expect(screen.getByText(/demo|Background/, { selector: '[title]' })).toHaveClass('font-semibold')
+    // session-row-title is the intended name element. A bare [title] + /demo/
+    // match went stale when the meta path also gained a native title (#2891).
+    expect(screen.getByTestId('session-row-title')).toHaveClass('font-semibold')
 }
 
 // While work runs, the blue spinner carries unread; the at-rest bold title
 // would make a working session look finished.
 function expectRunningUnread() {
     expect(screen.getByText('New activity')).toHaveClass('sr-only')
-    expect(screen.getByText(/demo|Background/, { selector: '[title]' })).toHaveClass('font-normal')
+    expect(screen.getByTestId('session-row-title')).toHaveClass('font-normal')
 }
 
 describe('SessionRowSummary time label', () => {
