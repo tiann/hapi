@@ -124,19 +124,30 @@ async function fetchVisibleRepos(
  * persisted `error` field would leak the credential right back out through
  * the API response, settings.json, and every later status read.
  *
- * `previousExpiresAt` is the last known expiry for this same token, if any
- * (passed by the caller, which holds the pre-check settings snapshot). It
- * lets a 401 recheck recognize "this is the same expiry we already knew
- * about" even when GitHub's 401 body is the generic "Bad credentials" with
- * no expiry wording — real GitHub behavior for an expired token, not just
- * a hypothetical (cli/cli#14814) — instead of nulling out known expiry.
+ * `previousRecord` is whatever credential is currently stored, or null —
+ * the whole thing, not a plucked-out field. Its satellite data (right now,
+ * just `check.expiresAt`) only means anything in relation to the token it
+ * was computed for, so this function — the one place that reads it —
+ * decides identity (byte equality, right now) itself before using any of
+ * it, rather than trusting each caller to remember to gate it. A caller
+ * validating a genuine *replacement* token just passes the old record
+ * through unfiltered; nothing is inherited because the identity check
+ * fails, by construction, not because the caller special-cased it.
+ *
+ * This is deliberately a different question from the revision counter used
+ * elsewhere in this module: identity ("is this the same credential right
+ * now") is answered by value equality; "did anything change across time"
+ * needs a counter, because equal values can still mean something happened
+ * (see validateAndPersist). Conflating the two is how expiry-inheritance
+ * and the resurrection race were the same shape of bug one level apart.
  */
 export async function checkGithubToken(
     token: string,
     fetchImpl: FetchLike = fetch,
-    previousExpiresAt: string | null = null
+    previousRecord: Pick<StoredGithubCredential, 'token' | 'check'> | null = null
 ): Promise<GithubCredentialCheck> {
     const checkedAt = new Date().toISOString()
+    const previousExpiresAt = previousRecord?.token === token ? (previousRecord.check?.expiresAt ?? null) : null
 
     if (CONTROL_CHAR_PATTERN.test(token)) {
         return {
@@ -301,12 +312,12 @@ async function validateAndPersist(
     token: string,
     fetchImpl: FetchLike,
     revisionAtStart: number,
-    previousExpiresAt: string | null
+    previousRecord: Pick<StoredGithubCredential, 'token' | 'check'> | null
 ): Promise<GithubCredentialStatus> {
     const trimmed = token.trim()
     if (!trimmed) throw new Error('Token is required')
 
-    const check = await checkGithubToken(trimmed, fetchImpl, previousExpiresAt)
+    const check = await checkGithubToken(trimmed, fetchImpl, previousRecord)
     const settingsFile = getSettingsFile(dataDir)
     const stored = await updateSettings(settingsFile, (settings) => {
         const current = readStored(settings)
@@ -320,15 +331,22 @@ async function validateAndPersist(
     return buildStatus(stored)
 }
 
-/** Save (or replace) the token, validating it against GitHub before persisting the result. */
+/**
+ * Save (or replace) the token, validating it against GitHub before
+ * persisting the result. The currently-stored record (if any) is passed
+ * through to {@link checkGithubToken} unfiltered — whether a save is really
+ * "the same credential, rechecked" or "a fresh replacement" is an identity
+ * question that function answers itself; this caller does not special-case
+ * it.
+ */
 export async function setGithubCredential(
     dataDir: string,
     token: string,
     fetchImpl: FetchLike = fetch
 ): Promise<GithubCredentialStatus> {
     const settingsFile = getSettingsFile(dataDir)
-    const stored = (await readSettings(settingsFile))?.githubCredential
-    return validateAndPersist(dataDir, token, fetchImpl, stored?.revision ?? 0, stored?.check?.expiresAt ?? null)
+    const stored = (await readSettings(settingsFile))?.githubCredential ?? null
+    return validateAndPersist(dataDir, token, fetchImpl, stored?.revision ?? 0, stored)
 }
 
 export async function clearGithubCredential(dataDir: string): Promise<GithubCredentialStatus> {
@@ -354,10 +372,10 @@ export async function recheckGithubCredential(
 ): Promise<GithubCredentialStatus | null> {
     const settingsFile = getSettingsFile(dataDir)
     const settings = await readSettings(settingsFile)
-    const stored = settings?.githubCredential
+    const stored = settings?.githubCredential ?? null
     const token = stored?.token
     if (!token) return null
-    return validateAndPersist(dataDir, token, fetchImpl, stored?.revision ?? 0, stored?.check?.expiresAt ?? null)
+    return validateAndPersist(dataDir, token, fetchImpl, stored?.revision ?? 0, stored)
 }
 
 /** Expiry drift is the whole point (tiann/hapi#2969) — check well before a fine-grained token's default lifetime lapses. */

@@ -8,10 +8,27 @@ import {
     getGithubCredentialStatus,
     recheckGithubCredential,
     setGithubCredential,
+    type GithubCredentialCheck,
 } from './githubCredential'
 
 function makeTempDir(): string {
     return mkdtempSync(join(tmpdir(), 'hapi-github-cred-'))
+}
+
+/** A previousRecord fixture — only `expiresAt` matters for these tests, the rest are placeholders. */
+function fakeRecord(token: string, expiresAt: string | null) {
+    const check: GithubCredentialCheck = {
+        result: 'valid',
+        login: 'octocat',
+        expiresAt,
+        visibleRepoCount: null,
+        visibleRepos: [],
+        hasMoreRepos: false,
+        classicScopes: null,
+        error: null,
+        checkedAt: new Date(0).toISOString(),
+    }
+    return { token, check }
 }
 
 function jsonResponse(body: unknown, init: { status?: number; headers?: Record<string, string> } = {}): Response {
@@ -127,16 +144,26 @@ describe('githubCredential', () => {
         it('classifies a generic 401 as invalid (revoked/rotated), not expired, when the known expiry is still in the future', async () => {
             const fetchImpl = (async () => jsonResponse({ message: 'Bad credentials' }, { status: 401 })) as unknown as typeof fetch
             const futureExpiry = new Date(Date.now() + 86_400_000).toISOString()
-            const check = await checkGithubToken('revoked-token', fetchImpl, futureExpiry)
+            const check = await checkGithubToken('revoked-token', fetchImpl, fakeRecord('revoked-token', futureExpiry))
             expect(check.result).toBe('invalid')
         })
 
         it('classifies a generic 401 as expired (not invalid) when the known expiry is already in the past', async () => {
             const fetchImpl = (async () => jsonResponse({ message: 'Bad credentials' }, { status: 401 })) as unknown as typeof fetch
             const pastExpiry = new Date(Date.now() - 86_400_000).toISOString()
-            const check = await checkGithubToken('expired-token', fetchImpl, pastExpiry)
+            const check = await checkGithubToken('expired-token', fetchImpl, fakeRecord('expired-token', pastExpiry))
             expect(check.result).toBe('expired')
             expect(check.expiresAt).toBe(pastExpiry)
+        })
+
+        it('ignores the previous record\'s expiry when it belongs to a DIFFERENT token — identity is checked inside checkGithubToken itself', async () => {
+            const fetchImpl = (async () => jsonResponse({ message: 'Bad credentials' }, { status: 401 })) as unknown as typeof fetch
+            const pastExpiry = new Date(Date.now() - 86_400_000).toISOString()
+            // The previous record's expiry belongs to 'old-token', not the
+            // token actually being checked here.
+            const check = await checkGithubToken('different-token', fetchImpl, fakeRecord('old-token', pastExpiry))
+            expect(check.result).toBe('invalid')
+            expect(check.expiresAt).toBeNull()
         })
 
         it('captures classic X-OAuth-Scopes for the broad-scope warning', async () => {
@@ -221,6 +248,24 @@ describe('githubCredential', () => {
             expect(onDisk.githubCredential.token).toBeUndefined()
             expect(onDisk.githubCredential.check).toBeUndefined()
             expect(typeof onDisk.githubCredential.revision).toBe('number')
+        })
+
+        it('does not carry a stored expiry over to a REPLACEMENT token on a generic 401 — only a recheck of the same token may reuse it', async () => {
+            dir = makeTempDir()
+            const expiredFetch = (async () =>
+                jsonResponse(
+                    { login: 'octocat' },
+                    { headers: { 'github-authentication-token-expiration': '2000-01-01 00:00:00 UTC' } }
+                )
+            ) as unknown as typeof fetch
+            await setGithubCredential(dir, 'token-old-expired', expiredFetch)
+
+            // Swap in a different token that happens to be revoked/mistyped —
+            // a generic 401 with no expiry wording of its own.
+            const revokedFetch = (async () => jsonResponse({ message: 'Bad credentials' }, { status: 401 })) as unknown as typeof fetch
+            const status = await setGithubCredential(dir, 'token-new-revoked', revokedFetch)
+
+            expect(status.check?.result).toBe('invalid')
         })
 
         it('recheck is a no-op returning null when nothing is configured', async () => {
