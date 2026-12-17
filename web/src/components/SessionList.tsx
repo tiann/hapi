@@ -31,6 +31,7 @@ import { ArchiveIcon, CheckIcon, CopyIcon, InfoIcon, LoaderIcon, MarkAllReadIcon
 import { useFue } from '@/lib/use-fue'
 import { FueCallout, FueDot } from '@/components/Fue'
 import { safeCopyToClipboard } from '@/lib/clipboard'
+import { isChatShortcutEvent, matchesChatShortcut } from '@/lib/chatShortcuts'
 
 function PinnedSectionIcon(props: { className?: string }) {
     return (
@@ -2712,7 +2713,7 @@ export function SessionList(props: {
     machineLabelsById?: Record<string, string>
     machinesById?: Record<string, Machine>
     selectedSessionId?: string | null
-    searchDialog?: { onClose: () => void; onCloseAutoFocus: () => void }
+    searchDialog?: { shortcut: string | null; onClose: () => void; onCloseAutoFocus: () => void }
     keepSearchExpanded?: boolean
 }) {
     const { t } = useTranslation()
@@ -5514,6 +5515,19 @@ export function SessionList(props: {
                     if (!input) return
                     event.preventDefault()
                     input.focus()
+                }}
+                onKeyDown={(event) => {
+                    if (!matchesChatShortcut(event, dialog.shortcut)
+                        || !(event.target instanceof Element)
+                        || event.target.closest('[role="dialog"]') !== event.currentTarget) return
+                    if (event.repeat) {
+                        event.preventDefault()
+                        return
+                    }
+                    if (!isChatShortcutEvent(event.nativeEvent)) return
+                    event.preventDefault()
+                    setSearchMode(mode => mode === 'metadata' ? 'content' : 'metadata')
+                    event.currentTarget.querySelector<HTMLInputElement>('input[type="search"]')?.focus()
                 }}
                 onCloseAutoFocus={(event) => {
                     event.preventDefault()

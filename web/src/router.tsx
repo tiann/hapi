@@ -428,6 +428,7 @@ function SessionsPage() {
                     sessions={sessions}
                     selectedSessionId={selectedSessionId}
                     searchDialog={{
+                        shortcut: sessionSearchShortcut,
                         onClose: closeSearchDialog,
                         onCloseAutoFocus: () => {
                             const action = afterSearchDialogClose.current
