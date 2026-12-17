@@ -39,10 +39,12 @@ export class GeminiAudioRecorder {
   private workletNode: AudioWorkletNode | null = null;
   private scriptNode: ScriptProcessorNode | null = null;
 
+  constructor(private readonly sampleRate = 16000) {}
+
   async start(onChunk: (base64Pcm: string) => void, onError?: (error: Error) => void): Promise<void> {
     try {
       this.mediaStream = await navigator.mediaDevices.getUserMedia({
-        audio: { sampleRate: 16000, channelCount: 1 }
+        audio: { sampleRate: this.sampleRate, channelCount: 1 }
       });
 
       this.mediaStream.getTracks().forEach((track) => {
@@ -51,7 +53,7 @@ export class GeminiAudioRecorder {
         };
       });
 
-      this.audioContext = new AudioContext({ sampleRate: 16000 });
+      this.audioContext = new AudioContext({ sampleRate: this.sampleRate });
       if (this.audioContext.state === 'suspended') {
         await this.audioContext.resume();
       }

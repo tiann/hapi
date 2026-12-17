@@ -283,7 +283,7 @@ export function buildVoiceAgentConfig(options: { maxDurationSeconds?: number } =
     }
 }
 
-export type VoiceBackendType = 'elevenlabs' | 'gemini-live' | 'qwen-realtime'
+export type VoiceBackendType = 'elevenlabs' | 'gemini-live' | 'qwen-realtime' | 'openai-live'
 
 export type VoiceMode = 'assistant' | 'dictation'
 export type TranscriptionMode = 'standard' | 'realtime'
@@ -332,7 +332,8 @@ export const DEFAULT_VOICE_BACKEND: VoiceBackendType = 'elevenlabs'
 const VOICE_BACKEND_VALUES: readonly VoiceBackendType[] = [
     'elevenlabs',
     'gemini-live',
-    'qwen-realtime'
+    'qwen-realtime',
+    'openai-live'
 ] as const
 
 export type VoiceBackendEnv = Record<string, string | undefined>
@@ -349,6 +350,7 @@ export function listConfiguredVoiceBackends(env: VoiceBackendEnv): VoiceBackendT
     if (env.DASHSCOPE_API_KEY?.trim() || env.QWEN_API_KEY?.trim()) {
         backends.push('qwen-realtime')
     }
+    if (env.OPENAI_API_KEY?.trim()) backends.push('openai-live')
     return backends
 }
 

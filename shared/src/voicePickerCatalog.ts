@@ -33,7 +33,8 @@ export const QWEN_REALTIME_VOICE_OPTIONS: readonly VoicePickerOption[] = [
 export const VOICE_PICKER_STORAGE_KEYS = {
     elevenlabs: 'hapi-voice-elevenlabs',
     'gemini-live': 'hapi-voice-gemini',
-    'qwen-realtime': 'hapi-voice-qwen'
+    'qwen-realtime': 'hapi-voice-qwen',
+    'openai-live': 'hapi-voice-openai-live'
 } as const
 
 /** Legacy ElevenLabs key from #690 — read for migration. */
@@ -45,7 +46,8 @@ export const VOICE_BACKEND_PREFERENCE_STORAGE_KEY = 'hapi-voice-backend'
 export const VOICE_BACKEND_LABELS = {
     elevenlabs: 'ElevenLabs',
     'gemini-live': 'Gemini Live',
-    'qwen-realtime': 'Qwen Realtime'
+    'qwen-realtime': 'Qwen Realtime',
+    'openai-live': 'OpenAI GPT-Live'
 } as const
 
 const geminiVoiceIds = new Set(GEMINI_LIVE_VOICE_OPTIONS.map((v) => v.id))
@@ -65,4 +67,13 @@ export function resolveQwenRealtimeVoice(voiceName?: string | null): string {
         return voiceName
     }
     return QWEN_REALTIME_VOICE_OPTIONS.find((v) => v.id === 'Tina')?.id ?? QWEN_REALTIME_VOICE_OPTIONS[0].id
+}
+
+export const OPENAI_LIVE_VOICE_OPTIONS: readonly VoicePickerOption[] = [
+    { id: 'marin', label: 'Marin' },
+    { id: 'cedar', label: 'Cedar' }
+]
+
+export function resolveOpenAILiveVoice(voice?: string | null): string {
+    return OPENAI_LIVE_VOICE_OPTIONS.find(option => option.id === voice)?.id ?? 'marin'
 }

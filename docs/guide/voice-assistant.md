@@ -4,7 +4,7 @@ description: "Talk to your coding agent hands-free with the HAPI voice assistant
 
 # Voice input and assistant
 
-Control your AI coding agent with your voice. The built-in voice assistant supports three backends: **ElevenLabs** Conversational AI, **Gemini Live**, and **Qwen Realtime**. Pick whichever provider you have credentials for — the hub detects what's configured and the web app lets you switch.
+Control your AI coding agent with your voice. The built-in voice assistant supports four backends: **ElevenLabs** Conversational AI, **Gemini Live**, **Qwen Realtime**, and **OpenAI GPT-Live**. Pick whichever provider you have credentials for — the hub detects what's configured and the web app lets you switch.
 
 In the web app, for speech-to-text without a spoken assistant, open **Settings → Voice**, choose **Dictation**, then select a configured provider. Dictation records until you tap the microphone again, inserts the transcript into the composer, and never sends it automatically. Standard mode is the default. Realtime mode shows a live transcript while you speak and inserts the final result when you stop.
 
@@ -20,15 +20,15 @@ Dictation and voice-assistant provider credentials can be added in **Web Setting
 
 ```bash
 # Voice assistant backends (any of these enables the assistant)
+export OPENAI_API_KEY="..."           # GPT-Live and OpenAI dictation
 export ELEVENLABS_API_KEY="..."       # ElevenLabs ConvAI
 export GEMINI_API_KEY="..."           # Gemini Live (GOOGLE_API_KEY also works)
 export DASHSCOPE_API_KEY="..."        # Qwen Realtime (QWEN_API_KEY also works)
 
 # Optional: pin the hub's default assistant backend
-export VOICE_BACKEND="elevenlabs"     # elevenlabs | gemini-live | qwen-realtime
+export VOICE_BACKEND="elevenlabs"     # elevenlabs | gemini-live | qwen-realtime | openai-live
 
 # Dictation transcription providers (pick any you use)
-export OPENAI_API_KEY="..."           # gpt-transcribe / gpt-live-transcribe
 export ELEVENLABS_API_KEY="..."       # scribe_v2 / scribe_v2_realtime
 export DEEPGRAM_API_KEY="..."         # nova-3 standard / realtime
 export GROQ_API_KEY="..."             # whisper-large-v3
@@ -40,7 +40,7 @@ export TRANSCRIPTION_API_KEY="..."    # optional
 ```
 
 Settings-managed keys apply immediately (no hub restart). Restart is only required when you change process environment variables outside the UI. API keys are never returned in full to the browser.
-Realtime OpenAI, ElevenLabs, and Deepgram dictation sessions receive only short-lived credentials minted by the hub. Gemini Live and Qwen Realtime assistant sessions connect through hub-side WebSocket proxies, so those API keys never reach the browser either. Eligible desktop browsers with the on-device `SpeechRecognition` API expose **Browser on-device** as a realtime-only dictation provider. HAPI checks the selected language pack when dictation starts and never falls back from that option to browser-hosted recognition. Mobile and unknown browser environments fail closed because this API is experimental and some Android WebViews expose unsafe partial implementations.
+Realtime OpenAI, ElevenLabs, and Deepgram dictation sessions receive only short-lived credentials minted by the hub. Gemini Live, Qwen Realtime, and GPT-Live assistant sessions connect through hub-side WebSocket proxies, so those API keys never reach the browser either. Eligible desktop browsers with the on-device `SpeechRecognition` API expose **Browser on-device** as a realtime-only dictation provider. HAPI checks the selected language pack when dictation starts and never falls back from that option to browser-hosted recognition. Mobile and unknown browser environments fail closed because this API is experimental and some Android WebViews expose unsafe partial implementations.
 
 ## Overview
 
@@ -56,6 +56,8 @@ The assistant bridges voice communication with your active coding session, whate
 
 You need API credentials for at least one assistant backend:
 
+- **OpenAI GPT-Live** - an OpenAI API project key with access to GPT-Live and its Responses backend
+
 - **ElevenLabs** - an [ElevenLabs](https://elevenlabs.io) account with API access
 - **Gemini Live** - a Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey)
 - **Qwen Realtime** - a DashScope API key from [Alibaba Cloud Model Studio](https://www.alibabacloud.com/help/en/model-studio/get-api-key)
@@ -63,6 +65,17 @@ You need API credentials for at least one assistant backend:
 Dictation needs at least one configured transcription provider from the list above, or an OpenAI-compatible local server. In **Settings → Voice → Dictation**, the credential presets are **ElevenLabs**, **OpenAI**, and **Groq**, plus **OpenAI-compatible / local** for a self-hosted server (base URL and model are required, the API key is optional); an already-configured Deepgram key stays manageable there too. Saving a key updates the provider list without restarting the hub.
 
 ## Setup
+
+### OpenAI GPT-Live
+
+In HAPI Web, open **Settings → Voice**, select **Voice assistant**, and choose
+**OpenAI GPT-Live**. Add your OpenAI API key under the provider settings or set
+`OPENAI_API_KEY` on the hub. This is the same credential used for OpenAI dictation.
+
+The hub proxies the live audio connection and keeps the API key server-side.
+GPT-Live handles the conversation and uses a Responses model for tool calls.
+HAPI forwards the supported tools to the active coding session. OpenAI bills
+the live session and delegated Responses usage to the API project.
 
 ### ElevenLabs
 
@@ -140,7 +153,7 @@ While the assistant is connected, a voice pill in the status bar shows its state
 Everything user-facing lives under **Settings → Voice**:
 
 - **Voice mode** - Voice assistant (two-way conversation) or Dictation (speech-to-text only)
-- **Voice backend** - ElevenLabs, Gemini Live, or Qwen Realtime (shown when the hub has more than one configured)
+- **Voice backend** - ElevenLabs, Gemini Live, Qwen Realtime, or OpenAI GPT-Live (shown when the hub has more than one configured)
 - **Voice Language** - Auto-detect or a specific language; shared by the assistant and dictation
 - **Voice** - Pick the assistant's voice. ElevenLabs lists your account voices (including clones) with audio previews; Gemini Live and Qwen Realtime offer their built-in voice catalogs
 - **Opening** (assistant) - "Greet me" for a simple hello, or "Brief me" for a spoken summary of recent agent activity when you connect

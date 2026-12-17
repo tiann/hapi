@@ -17,7 +17,7 @@ export type VoicePersonalityPresetId =
     | 'direct'
     | 'custom'
 
-export type VoiceBackendKind = 'elevenlabs' | 'gemini-live' | 'qwen-realtime'
+export type VoiceBackendKind = 'elevenlabs' | 'gemini-live' | 'qwen-realtime' | 'openai-live'
 
 /** ElevenLabs ConvAI runtime TTS overrides (snake_case for API). */
 export interface ElevenLabsVoiceSettings {
@@ -441,6 +441,11 @@ export function getVoiceWireBudgetHint(backend: VoiceBackendKind): {
             return {
                 storageMaxChars: VOICE_SYSTEM_PROMPT_MAX_LENGTH,
                 wireNoteKey: 'settings.voice.wireBudget.elevenlabs'
+            }
+        case 'openai-live':
+            return {
+                storageMaxChars: VOICE_SYSTEM_PROMPT_MAX_LENGTH,
+                wireNoteKey: 'settings.voice.wireBudget.openaiLive'
             }
         case 'gemini-live':
             return {
