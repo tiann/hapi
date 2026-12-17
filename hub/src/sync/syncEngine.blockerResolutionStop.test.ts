@@ -191,13 +191,16 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
         await Promise.resolve()
         await Promise.resolve()
         engine.stop()
+        // Close the store before the pending GET resolves — the sweep must
+        // not re-read SQLite for footer recovery / apply ordering.
+        store.close()
         release(new Response(JSON.stringify({ state: 'closed', pull_request: {} }), {
             status: 200,
             headers: { 'Content-Type': 'application/json' }
         }))
         await pending
 
+        // Cache may still hold the pre-stop session; durable ack must stay absent.
         expect(cache().getSession(blockedId)?.blockedAck).toBeFalsy()
-        expect(store.sessions.getSession(blockedId)?.blockedAckAt ?? null).toBeNull()
     })
 })

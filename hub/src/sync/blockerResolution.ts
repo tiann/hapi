@@ -984,6 +984,12 @@ export type BlockerResolutionSweepState = {
     githubRequestsThisTick: number
     /** Partial GitHub verdicts per session while a multi-ref footer is deferred. */
     githubVerdictBySession: Map<string, GithubVerdictCacheEntry>
+    /**
+     * Skip re-evaluating (and transcript recovery) until this hub time.
+     * Used during global GitHub backoff so deferred waits do not decode
+     * full history windows every 5s tick.
+     */
+    githubRetryAfter: Map<string, number>
 }
 
 export function createBlockerResolutionSweepState(): BlockerResolutionSweepState {
@@ -996,7 +1002,8 @@ export function createBlockerResolutionSweepState(): BlockerResolutionSweepState
         // Same map instance — syncEngine may still pass repoLastNetworkAt.
         repoLastNetworkAt: itemLastNetworkAt,
         githubRequestsThisTick: 0,
-        githubVerdictBySession: new Map()
+        githubVerdictBySession: new Map(),
+        githubRetryAfter: new Map()
     }
 }
 
@@ -1017,6 +1024,11 @@ export type RunBlockerResolutionSweepInput = {
     applyClearance: (clearance: BlockerClearance) => boolean | Promise<boolean>
     /** Fresh session read for the ordering guard immediately before apply. */
     getSessionForApply?: (sessionId: string) => Session | null | undefined
+    /**
+     * Teardown / stop guard. Checked after awaits so a closed store is not
+     * re-read for footer recovery or apply ordering.
+     */
+    isCancelled?: () => boolean
     enabled?: boolean
 }
 
@@ -1104,8 +1116,31 @@ export async function runBlockerResolutionSweep(
     })
 
     for (const session of candidates) {
+        if (input.isCancelled?.()) return cleared
         const last = input.state.lastCheckedAt.get(session.id) ?? 0
         if (now - last < intervalMs) continue
+        const retryAfter = input.state.githubRetryAfter.get(session.id) ?? 0
+        if (now < retryAfter) continue
+        input.state.githubRetryAfter.delete(session.id)
+
+        // During global GitHub backoff, skip GitHub-shaped waits without
+        // transcript recovery; peer-only waits still evaluate.
+        if (
+            now < input.state.githubRateLimitedUntil
+            && input.deps.githubChecksEnabled !== false
+        ) {
+            const note = session.lastNotify?.note ?? ''
+            if (
+                /github\.com|\/(?:pulls?|issues)\/|\b[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\s*#|#\s*\d+/i
+                    .test(note)
+            ) {
+                input.state.githubRetryAfter.set(
+                    session.id,
+                    input.state.githubRateLimitedUntil
+                )
+                continue
+            }
+        }
 
         let detailed: EvaluateBlockedSessionResult
         try {
@@ -1118,13 +1153,27 @@ export async function runBlockerResolutionSweep(
             continue
         }
 
+        if (input.isCancelled?.()) return cleared
+
         // Budget / item-cooldown / global-backoff deferral — retry next tick.
-        if (detailed.deferred) continue
+        // During global GitHub backoff, schedule the next attempt at backoff
+        // end so transcript recovery does not re-run every 5s.
+        if (detailed.deferred) {
+            if (now < input.state.githubRateLimitedUntil) {
+                input.state.githubRetryAfter.set(
+                    session.id,
+                    input.state.githubRateLimitedUntil
+                )
+            }
+            continue
+        }
 
         input.state.lastCheckedAt.set(session.id, now)
 
         const clearance = detailed.clearance
         if (!clearance) continue
+
+        if (input.isCancelled?.()) return cleared
 
         // Ordering guard: the session may have moved on while we awaited GitHub.
         const latest = input.getSessionForApply?.(clearance.sessionId) ?? session

@@ -3174,9 +3174,20 @@ export class SyncEngine {
                     // Budget is charged in the sweep against shared state
                     // immediately before each attempt (overlap-safe with the
                     // in-flight guard above).
-                    fetchGithubIssue: createGithubIssueFetcher({
-                        itemLastNetworkAt: state.itemLastNetworkAt
-                    }),
+                    fetchGithubIssue: async (ref) => {
+                        // Re-read opt-in before each GET so a mid-sweep
+                        // disable cannot start another outbound request.
+                        let stillEnabled = false
+                        try {
+                            stillEnabled = getConfiguration().githubPrAwareness
+                        } catch {
+                            stillEnabled = false
+                        }
+                        if (!stillEnabled) return { kind: 'miss' as const }
+                        return createGithubIssueFetcher({
+                            itemLastNetworkAt: state.itemLastNetworkAt
+                        })(ref)
+                    },
                     // Namespace-required port — prose-named peer ids must not
                     // cross namespace boundaries (confused deputy).
                     getSession: (sessionId, namespace) =>
@@ -3196,6 +3207,7 @@ export class SyncEngine {
                     getFooterProbeText: (session) =>
                         this.recoverBlockerProbeTextFromTranscript(session)
                 },
+                isCancelled: () => this.blockerResolutionStopped,
                 getSessionForApply: (sessionId) => this.sessionCache.getSession(sessionId),
                 applyClearance: (clearance) => {
                     // Teardown guard: the sweep may have been awaiting a GitHub

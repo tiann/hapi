@@ -393,6 +393,54 @@ describe('evaluateBlockedSession', () => {
         expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
     })
 
+    it('keeps a to-land wait blocked when the PR closed unmerged', async () => {
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => ({
+                kind: 'ok',
+                state: { state: 'closed', pull_request: { merged_at: null } }
+            }),
+            getSession: noSession()
+        }
+        expect(await evaluateBlockedSession(session({
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 30_000,
+                note: 'Waiting for PR acme/app#42 to land'
+            }
+        }), deps)).toBeNull()
+    })
+
+    it('does not clear issue #N waits via a linked PR of the same number', async () => {
+        let fetches = 0
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => {
+                fetches += 1
+                return okClosed()
+            },
+            getSession: noSession()
+        }
+        expect(await evaluateBlockedSession(session({
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 30_000,
+                note: 'Waiting on issue #42'
+            },
+            metadata: {
+                path: '/tmp/p',
+                host: 'h',
+                lifecycleState: 'idle',
+                externalRefs: [{
+                    kind: 'github_pr',
+                    repo: 'acme/app',
+                    number: 42,
+                    url: 'https://github.com/acme/app/pull/42',
+                    role: 'primary'
+                }]
+            }
+        }), deps)).toBeNull()
+        expect(fetches).toBe(0)
+    })
+
     it('keeps "must be merged" footers blocked when the PR closes unmerged', async () => {
         const deps: BlockerResolutionDeps = {
             fetchGithubIssue: async () => ({

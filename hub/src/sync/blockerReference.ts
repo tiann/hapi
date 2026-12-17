@@ -266,6 +266,10 @@ function hasMergeVerb(fragment: string): boolean {
         || /\bmust\s+be\s+merged\b/i.test(fragment)
         || /\bbe\s+merged\b/i.test(fragment)
         || /\bmerged\b/i.test(fragment)
+        // "to land" / "lands" means the change reached the target branch —
+        // closed-unmerged must not clear.
+        || /\blands?\b/i.test(fragment)
+        || /\bto\s+land\b/i.test(fragment)
     )
 }
 
@@ -535,6 +539,18 @@ export function parseBlockerReferences(
         if (isInsideParenthetical(text, claimStart, end)) continue
         if (!refIsDependencyCondition(text, claimStart, end)) continue
         claim(claimStart, end)
+        // Explicit "issue #N" must not resolve against a linked github_pr —
+        // the number can collide across repos while the issue stays open.
+        const kindPrefix = `${match[1] ?? ''}${match[2] ?? ''}`.toLowerCase()
+        if (/\bissues?\b/.test(kindPrefix)) {
+            pushUnique(out, seen, {
+                kind: 'unresolved',
+                reason: 'unqualified_bare',
+                number,
+                at: claimStart
+            })
+            continue
+        }
         const qualified = qualifyBareNumber(number, linked)
         if (!qualified) {
             // Wait clause named this number but we cannot verify it — keep as
@@ -634,15 +650,14 @@ function findDependencyCiteSpan(
  * complete-match inversion as the outer residual gate (no condition-word
  * blacklist that free text can walk around).
  *
- * Allowed shapes: `(Lane A)`, `(#2966)` / `(PR #2966)`, bare tags (`GATE4`).
+ * Allowed shapes: `(Lane A)`, `(#2966)` / `(PR #2966)`. No bare-tag catch-all —
+ * `(approval)` / `(CI)` must keep the badge.
  */
 function isAllowedAnnotationParenthetical(inner: string): boolean {
     const trimmed = inner.trim()
     if (!trimmed) return false
     if (/^lane\s+[A-Za-z0-9]+$/i.test(trimmed)) return true
     if (/^(?:#\d+|(?:pr|issue)\s*#?\s*\d+)$/i.test(trimmed)) return true
-    // Bare tag — letters/digits/underscore only, no spaces or free prose.
-    if (/^[A-Za-z][A-Za-z0-9_]{0,15}$/.test(trimmed)) return true
     return false
 }
 
