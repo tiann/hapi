@@ -246,10 +246,11 @@ function hasMergeVerb(fragment: string): boolean {
 }
 
 /**
- * One cite token in a coordinated list (`owner/repo#N`, URL, or bare `#N`).
+ * One cite token in a coordinated list — must match the same shapes
+ * {@link parseBlockerReferences} extracts (`owner/repo#N`, URL, `PR #N`, bare `#N`).
  */
 const SHARED_LIST_CITE =
-    '(?:[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+\\s*#\\s*(?:PR\\s*)?\\d+|https?:\\/\\/\\S+\\/(?:pulls?|issues)\\/\\d+|#\\s*\\d+)'
+    '(?:[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+\\s*#\\s*(?:PR\\s*)?\\d+|https?:\\/\\/\\S+\\/(?:pulls?|issues)\\/\\d+|(?:PRs?|pull\\s*requests?|issues?)\\s*#\\s*\\d+|#\\s*\\d+)'
 
 /**
  * Trailing verb after a coordinated cite list: `A and B to merge`,
@@ -279,18 +280,18 @@ function sharedListMergePredicate(text: string, matchEnd: number): boolean {
  * entry so closing the cite alone cannot hide the badge.
  */
 const UNVERIFIABLE_OPERATOR_CONDITION_RE =
-    /\b(?:and|,)\s+(operator\s+sign[- ]?off|operator\s+approval(?!\s+on\b)|human\s+(?:approval|sign[- ]?off|decision|input)|manual\s+(?:approval|sign[- ]?off))\b/gi
+    /\b(?:and|,)\s+(?:the\s+)?(?:operator(?:'s)?\s+sign[- ]?off|operator\s+sign[- ]?off|operator\s+approval(?!\s+on\b)|human\s+(?:approval|sign[- ]?off|decision|input)|manual\s+(?:approval|sign[- ]?off))\b/gi
+
+/** Free-standing approval / sign-off phrases (e.g. a joined summary line). */
+const UNVERIFIABLE_APPROVAL_PHRASE_RE =
+    /\b(?:requires?\s+(?:(?:production|manual|human|operator)\s+)?approval|production\s+approval|operator(?:'s)?\s+sign[- ]?off|human\s+(?:approval|sign[- ]?off|decision))\b/gi
 
 function collectUnverifiableOperatorConditions(text: string): UnresolvedBlockerReference[] {
     const out: UnresolvedBlockerReference[] = []
-    UNVERIFIABLE_OPERATOR_CONDITION_RE.lastIndex = 0
-    for (const match of text.matchAll(UNVERIFIABLE_OPERATOR_CONDITION_RE)) {
-        const index = match.index ?? 0
-        // Only treat as a wait sibling when the surrounding prose is a wait clause.
-        const before = text.slice(Math.max(0, index - 80), index)
-        if (!/\b(waiting(?:\s+on|\s+for)?|blocked(?:\s+(?:on|until))?|depends\s+on|until)\b/i.test(before)) {
-            continue
-        }
+    const seenAt = new Set<number>()
+    const pushAt = (index: number) => {
+        if (seenAt.has(index)) return
+        seenAt.add(index)
         out.push({
             kind: 'unresolved',
             reason: 'unverifiable_condition',
@@ -299,6 +300,25 @@ function collectUnverifiableOperatorConditions(text: string): UnresolvedBlockerR
             at: index
         })
     }
+
+    UNVERIFIABLE_OPERATOR_CONDITION_RE.lastIndex = 0
+    for (const match of text.matchAll(UNVERIFIABLE_OPERATOR_CONDITION_RE)) {
+        const index = match.index ?? 0
+        // Only treat as a wait sibling when the surrounding prose is a wait clause.
+        const before = text.slice(Math.max(0, index - 80), index)
+        if (!/\b(waiting(?:\s+on|\s+for)?|blocked(?:\s+(?:on|until))?|depends\s+on|until)\b/i.test(before)) {
+            continue
+        }
+        pushAt(index)
+    }
+
+    // Joined action+summary (or a multi-sentence note) can put an approval
+    // condition on its own line without an "and" conjunction.
+    UNVERIFIABLE_APPROVAL_PHRASE_RE.lastIndex = 0
+    for (const match of text.matchAll(UNVERIFIABLE_APPROVAL_PHRASE_RE)) {
+        pushAt(match.index ?? 0)
+    }
+
     return out
 }
 

@@ -209,6 +209,31 @@ describe('parseBlockerReferences — fail closed on lossy prose', () => {
         )).toBe(true)
     })
 
+    it('keeps possessive operator sign-off as unresolved in a compound wait', () => {
+        const refs = parseBlockerReferences(
+            "Waiting on acme/app#42 and the operator's sign-off"
+        )
+        expect(refs.some((ref) => ref.kind === 'github' && ref.number === 42)).toBe(true)
+        expect(refs.some((ref) =>
+            ref.kind === 'unresolved' && ref.reason === 'unverifiable_condition'
+        )).toBe(true)
+    })
+
+    it('applies shared merge to prefixed PR # cites in a linked list', () => {
+        const refs = parseBlockerReferences(
+            'Waiting for PR #42 and PR #43 to merge',
+            {
+                externalRefs: [
+                    githubPr('acme/app', 42),
+                    { ...githubPr('acme/app', 43), role: 'secondary' }
+                ]
+            }
+        )
+        const github = refs.filter((ref) => ref.kind === 'github')
+        expect(github).toHaveLength(2)
+        expect(github.every((ref) => ref.kind === 'github' && ref.requiresMerge === true)).toBe(true)
+    })
+
     it('does not treat operator-approval waits as GitHub dependencies', () => {
         expect(parseBlockerReferences(
             'Waiting for operator approval on acme/app#42'

@@ -116,6 +116,15 @@ export const BLOCKER_RESOLUTION_PEER_CHECK_INTERVAL_MS = 15 * 60 * 1000
 export const BLOCKER_RESOLUTION_MAX_PER_TICK = 2
 
 /**
+ * Max GitHub cites Variant A will auto-clear in one footer. Reopenable
+ * closures need a fresh GET at clearance time; with
+ * {@link BLOCKER_RESOLUTION_MAX_PER_TICK} GETs/tick, more cites than this
+ * cannot be verified without thrashing the anonymous quota. Larger waits
+ * keep the badge (operator ack) and do not spend GETs.
+ */
+export const BLOCKER_RESOLUTION_MAX_GITHUB_REFS = BLOCKER_RESOLUTION_MAX_PER_TICK
+
+/**
  * Global backoff after GitHub 403 / 429. Fail closed for the triggering ref;
  * skip further GitHub GETs until this window elapses.
  */
@@ -259,6 +268,11 @@ export type BlockerResolutionDeps = {
      * (`last_notify_received_at`). Used for cross-session peer ordering so
      * runner clock skew cannot clear a wait with a stale peer `done`.
      * When provided, peer clearance requires comparable hub times.
+     *
+     * NULL means "notify exists, arrival unknown" (pre-column footer or merge
+     * copy) — fail closed, unlike sessionCache merge which falls back to
+     * author `at` because its failure mode is loud. Silent false-clear here
+     * would reopen runner-clock skew.
      */
     getNotifyHubObservedAt?: (sessionId: string, namespace: string) => number | null | undefined
 }
@@ -335,12 +349,22 @@ export function sessionStillHasBlocker(
 }
 
 /**
+ * Failure statuses are blocking in the list but must not auto-clear when a
+ * cited dependency resolves — the run still failed / errored.
+ */
+const FAILURE_NOTIFY_STATUSES = new Set(['failed', 'error'])
+
+/**
  * Statuses eligible for hub auto-clear. Excludes operator-action statuses
- * where a contextual link must not dismiss the decision/review ask.
+ * where a contextual link must not dismiss the decision/review ask, and
+ * failure statuses where a dependency resolving is not a successful wait.
  */
 export function isAutoClearableBlockedStatus(status: string | null | undefined): boolean {
     if (!isBlockedNotifyStatus(status)) return false
-    return !OPERATOR_ACTION_NOTIFY_STATUSES.has(normalizeNotifyStatus(status))
+    const normalized = normalizeNotifyStatus(status)
+    if (OPERATOR_ACTION_NOTIFY_STATUSES.has(normalized)) return false
+    if (FAILURE_NOTIFY_STATUSES.has(normalized)) return false
+    return true
 }
 
 /**
@@ -619,6 +643,18 @@ export async function evaluateBlockedSessionDetailed(
         selfSessionId: session.id
     })
     if (refs.length === 0) {
+        deps.setGithubVerdictCache?.(null)
+        return { clearance: null, deferred: false }
+    }
+
+    // Explicit Variant A ceiling: reopenable closures need a fresh GET at
+    // clearance, and the tick budget cannot cover more than MAX_GITHUB_REFS.
+    // Refuse without spending so oversized waits do not thrash the quota.
+    const githubRefCount = refs.filter((ref) => ref.kind === 'github').length
+    if (
+        deps.githubChecksEnabled !== false
+        && githubRefCount > BLOCKER_RESOLUTION_MAX_GITHUB_REFS
+    ) {
         deps.setGithubVerdictCache?.(null)
         return { clearance: null, deferred: false }
     }
