@@ -1306,6 +1306,7 @@ export default {
   'settings.shortcuts.description.effortIncrease': '提高当前编辑器推理强度',
   'settings.shortcuts.action.dictation': '开启或关闭语音或听写',
   'settings.shortcuts.action.scratchlist': '开启或关闭暂存清单',
+  'settings.shortcuts.action.sessionSearch': '搜索会话',
   'settings.shortcuts.record': '请按下快捷键…',
   'settings.shortcuts.unassigned': '未设置',
   'settings.shortcuts.clear': '清除',

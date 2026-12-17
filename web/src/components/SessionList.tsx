@@ -23,6 +23,7 @@ import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
 import { LinkPrDialog } from '@/components/LinkPrDialog'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { ArchiveSessionDialog } from '@/components/ArchiveSessionDialog'
 import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
 import { ProjectGroupRow } from '@/components/ProjectGroupRow'
@@ -1451,6 +1452,7 @@ export function SessionListSearch(props: {
     onDateRangeChange?: (start: string, end: string) => void
     expanded: boolean
     onExpandedChange: (expanded: boolean) => void
+    onSearchKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void
     showDateFilter?: boolean
     searchMode?: 'metadata' | 'content'
     onSearchModeChange?: (mode: 'metadata' | 'content') => void
@@ -1812,6 +1814,7 @@ export function SessionListSearch(props: {
                     type="search"
                     value={props.value}
                     onChange={(event) => props.onChange(event.target.value)}
+                    onKeyDown={props.onSearchKeyDown}
                     placeholder={searchMode === 'content'
                         ? t('sessions.search.content.placeholder')
                         : t('sessions.search.placeholder')}
@@ -2707,6 +2710,7 @@ export function SessionList(props: {
     machineLabelsById?: Record<string, string>
     machinesById?: Record<string, Machine>
     selectedSessionId?: string | null
+    searchDialog?: { returnFocusTo: HTMLElement | null; onClose: () => void }
 }) {
     const { t } = useTranslation()
     const {
@@ -2845,7 +2849,10 @@ export function SessionList(props: {
     const [contentSearchResponse, setContentSearchResponse] = useState<SessionContentSearchResponse | null>(null)
     const [contentSearchLoading, setContentSearchLoading] = useState(false)
     const [contentSearchError, setContentSearchError] = useState(false)
-    const [searchExpanded, setSearchExpanded] = useState(false)
+    const [sidebarSearchExpanded, setSearchExpanded] = useState(false)
+    const searchDialogOpen = props.searchDialog !== undefined
+    const searchExpanded = searchDialogOpen || sidebarSearchExpanded
+    const searchDialogRef = useRef<HTMLDivElement>(null)
     const [customStart, setCustomStart] = useState('')
     const [customEnd, setCustomEnd] = useState('')
     const [markAllReadOpen, setMarkAllReadOpen] = useState(false)
@@ -4490,7 +4497,61 @@ export function SessionList(props: {
     // pull-to-load-older pattern in HappyThread; desktop has no overscroll
     // bounce to make a wheel pull feel right, so it stays on live updates.
     const scrollContainerRef = useRef<HTMLDivElement>(null)
-    useTransientScrollbar(scrollContainerRef, 'left')
+    const sidebarScrollTop = useRef(0)
+    const setScrollContainer = useCallback((node: HTMLDivElement | null) => {
+        if (!searchDialogOpen) {
+            if (scrollContainerRef.current) sidebarScrollTop.current = scrollContainerRef.current.scrollTop
+            if (node) node.scrollTop = sidebarScrollTop.current
+        }
+        scrollContainerRef.current = node
+    }, [searchDialogOpen])
+    const searchResultRef = useRef<HTMLButtonElement | null>(null)
+    const clearSearchResult = useCallback(() => {
+        searchResultRef.current?.removeAttribute('data-search-highlighted')
+        searchResultRef.current = null
+    }, [])
+    useEffect(() => clearSearchResult, [clearSearchResult, searchExpanded, searchQuery, searchMode, searchDialogOpen])
+
+    const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+        if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229
+            || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+        if (event.key === 'Escape') {
+            event.preventDefault()
+            event.stopPropagation()
+            if (props.searchDialog) props.searchDialog.onClose()
+            else setSearchExpanded(false)
+            return
+        }
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Enter') return
+        if (contentSearchActive && (!contentSearchReady || contentSearchLoading || !contentSearchResponse)) return
+
+        // Use the same visible order and click behavior as the regular sidebar.
+        const rows = Array.from(scrollContainerRef.current?.querySelectorAll<HTMLButtonElement>(
+            '[data-session-row-id] > button.session-list-item'
+        ) ?? []).filter((row) => !row.disabled && !row.closest(
+            '.collapsible-panel:not([data-open]), [hidden], [inert], [aria-hidden="true"]'
+        ))
+        if (rows.length === 0) return
+
+        event.preventDefault()
+        const index = searchResultRef.current ? rows.indexOf(searchResultRef.current) : -1
+        if (event.key === 'Enter') {
+            const row = rows[index < 0 ? 0 : index]
+            row.click()
+            setSearchExpanded(false)
+            return
+        }
+
+        const next = event.key === 'ArrowDown'
+            ? (index + 1) % rows.length
+            : (index < 0 ? rows.length - 1 : (index + rows.length - 1) % rows.length)
+        clearSearchResult()
+        const row = rows[next]
+        searchResultRef.current = row
+        row.setAttribute('data-search-highlighted', '')
+        row.scrollIntoView?.({ block: 'nearest' })
+    }
+    useTransientScrollbar(scrollContainerRef, 'left', searchDialogOpen)
     const [pullState, setPullState] = useState<PullToRefreshState>('idle')
     const pullStateRef = useRef<PullToRefreshState>('idle')
     const [isRefreshing, setIsRefreshing] = useState(false)
@@ -4582,7 +4643,7 @@ export function SessionList(props: {
             container.removeEventListener('touchend', handleTouchEnd)
             container.removeEventListener('touchcancel', handleTouchCancel)
         }
-    }, [])
+    }, [searchDialogOpen])
 
     // #1717 off-viewport travel. Because the Blocked section keeps every
     // blocked row mounted at the top of the list, "make the row reachable"
@@ -4864,7 +4925,7 @@ export function SessionList(props: {
             container.removeEventListener('scroll', schedule)
             window.removeEventListener('resize', schedule)
         }
-    }, [measureOffscreenBlockers, machineFilteredSessions])
+    }, [measureOffscreenBlockers, machineFilteredSessions, searchDialogOpen])
 
     const blockedDirection: BlockedJumpDirection = blockedOffscreen.above > 0 && blockedOffscreen.below > 0
         ? 'both'
@@ -4874,7 +4935,7 @@ export function SessionList(props: {
                 ? 'down'
                 : 'none'
 
-    return (
+    const list = (
         <div ref={sessionListRef} className="flex min-h-0 w-full flex-1 flex-col">
             {deleteTarget && <SidebarDeleteDialog key={deleteTarget.id} session={deleteTarget} api={api} onClose={() => setDeleteTarget(null)} />}
             <div className="session-list-scrollbar-offset mx-auto w-full max-w-content shrink-0">
@@ -4890,7 +4951,7 @@ export function SessionList(props: {
                     // dialog closes and neither its row nor the jump pill is
                     // still mounted, so focus never falls to the document body.
                     tabIndex={-1}
-                    className="@container flex min-w-0 w-full flex-nowrap items-center gap-1 px-2 py-1 outline-none"
+                    className={cn('@container flex min-w-0 w-full flex-nowrap items-center gap-1 px-2 py-1 outline-none', searchDialogOpen && 'pr-12')}
                     // Collapse on departure from the ROW, not from the search
                     // container (#1717). The blocked controls are siblings of
                     // that container, so once it stops collapsing on focus
@@ -4902,7 +4963,7 @@ export function SessionList(props: {
                     // those two. `SessionListSearch` keeps its own handler for
                     // the standalone usage that has no row around it.
                     onBlur={(event) => {
-                        if (!searchExpanded) return
+                        if (!searchExpanded || searchDialogOpen) return
                         const related = event.relatedTarget as Element | null
                         if (related?.closest('[data-fue-callout]')) return
                         if (event.currentTarget.contains(related as Node | null)) return
@@ -4916,6 +4977,7 @@ export function SessionList(props: {
                             onChange={setSearchQuery}
                             expanded={searchExpanded}
                             onExpandedChange={setSearchExpanded}
+                            onSearchKeyDown={handleSearchKeyDown}
                             customStart={customStart}
                             customEnd={customEnd}
                             sessionActivityDates={sessionActivityDates}
@@ -5199,7 +5261,7 @@ export function SessionList(props: {
                     </span>
                 </div>
             ) : null}
-            <div ref={scrollContainerRef} className="app-scroll-y session-list-scrollbar-left scrollbar-auto-hide min-h-0 flex-1">
+            <div ref={setScrollContainer} className="app-scroll-y session-list-scrollbar-left scrollbar-auto-hide min-h-0 flex-1">
             <QuickUnpinFocusContext.Provider value={quickUnpinFocusRef}>
             <BlockedDialogHoldContext.Provider value={holdBlockedDialog}>
             <UnblockDialogRequestContext.Provider value={requestUnblockDialog}>
@@ -5446,5 +5508,33 @@ export function SessionList(props: {
                 destructive
             />
         </div>
+    )
+
+    const dialog = props.searchDialog
+    if (!dialog) return list
+    return (
+        <Dialog open onOpenChange={(open) => { if (!open) dialog.onClose() }}>
+            <DialogContent
+                ref={searchDialogRef}
+                className="flex h-[min(32rem,80dvh)] max-w-2xl flex-col overflow-hidden p-1"
+                aria-describedby={undefined}
+                onOpenAutoFocus={(event) => {
+                    const input = searchDialogRef.current?.querySelector<HTMLInputElement>('input[type="search"]')
+                    if (!input) return
+                    event.preventDefault()
+                    input.focus()
+                }}
+                onCloseAutoFocus={() => {
+                    const target = dialog.returnFocusTo?.isConnected ? dialog.returnFocusTo : headerRowRef.current
+                    target?.focus({ preventScroll: true })
+                }}
+                onEscapeKeyDown={(event) => {
+                    if (event.isComposing || event.keyCode === 229) event.preventDefault()
+                }}
+            >
+                <DialogTitle className="sr-only">{t('settings.shortcuts.action.sessionSearch')}</DialogTitle>
+                {list}
+            </DialogContent>
+        </Dialog>
     )
 }

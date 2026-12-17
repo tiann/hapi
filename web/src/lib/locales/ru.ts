@@ -1111,6 +1111,7 @@ export default {
   'settings.shortcuts.description.effortIncrease': 'Повышает текущий уровень рассуждения в поле ввода чата.',
   'settings.shortcuts.action.dictation': 'Переключить голос или диктовку',
   'settings.shortcuts.action.scratchlist': 'Переключить список черновиков',
+  'settings.shortcuts.action.sessionSearch': 'Поиск сеансов',
   'settings.shortcuts.record': 'Нажмите сочетание клавиш…',
   'settings.shortcuts.unassigned': 'Не назначено',
   'settings.shortcuts.clear': 'Очистить',

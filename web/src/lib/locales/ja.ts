@@ -1208,6 +1208,7 @@ export default {
   'settings.shortcuts.description.effortIncrease': 'チャット入力欄で現在の推論の強度を上げます。',
   'settings.shortcuts.action.dictation': '音声または音声入力を切り替え',
   'settings.shortcuts.action.scratchlist': 'スクラッチリストを切り替え',
+  'settings.shortcuts.action.sessionSearch': 'セッションを検索',
   'settings.shortcuts.record': 'ショートカットを入力…',
   'settings.shortcuts.unassigned': '未設定',
   'settings.shortcuts.clear': '解除',

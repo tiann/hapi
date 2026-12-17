@@ -576,6 +576,11 @@ html:has(.chat-scroll-y) #root {
     padding-left: 8px;
 }
 
+.session-list-item[data-search-highlighted] {
+    outline: 2px solid var(--app-link);
+    outline-offset: -2px;
+}
+
 /* Desktop sidebar: use custom width from CSS variable.
    Kept in sync with the Tailwind `split` breakpoint (see tailwind.config.ts)
    so the sidebar width/resize applies as soon as the split view appears on

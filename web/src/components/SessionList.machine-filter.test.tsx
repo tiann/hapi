@@ -647,3 +647,45 @@ describe('SessionList session filter menu', () => {
     })
 
 })
+
+
+describe('session search keyboard navigation', () => {
+    it('floats the existing search field and opens the highlighted filtered session', () => {
+        const onSelect = vi.fn()
+        const onClose = vi.fn()
+        renderWithProviders(
+            <SessionList
+                sessions={[
+                    makeSession({ id: 'prod', updatedAt: 300, metadata: { path: '/work/vela', name: 'Production' } }),
+                    makeSession({ id: 'dev', updatedAt: 200, metadata: { path: '/work/vela', name: 'Developer' } }),
+                    makeSession({ id: 'other', updatedAt: 100, metadata: { path: '/work/other', name: 'Other' } }),
+                ]}
+                searchDialog={{ returnFocusTo: null, onClose }}
+                onSelect={onSelect}
+                onNewSession={vi.fn()}
+                onRefresh={vi.fn()}
+                isLoading={false}
+                api={null}
+            />
+        )
+
+        const dialog = screen.getByRole('dialog', { name: 'Search sessions' })
+        const input = within(dialog).getByRole('searchbox')
+        expect(document.activeElement).toBe(input)
+        fireEvent.change(input, { target: { value: 'vela' } })
+        expect(screen.queryByRole('button', { name: /Other/ })).toBeNull()
+
+        const rows = Array.from(document.querySelectorAll<HTMLButtonElement>('button.session-list-item'))
+        expect(rows).toHaveLength(2)
+        fireEvent.keyDown(input, { key: 'ArrowDown' })
+        expect(rows[0].hasAttribute('data-search-highlighted')).toBe(true)
+        fireEvent.keyDown(input, { key: 'ArrowDown' })
+        expect(rows[1].hasAttribute('data-search-highlighted')).toBe(true)
+        fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+        expect(onSelect).not.toHaveBeenCalled()
+        fireEvent.keyDown(input, { key: 'Enter' })
+        expect(onSelect).toHaveBeenCalledWith(rows[1].closest('[data-session-row-id]')?.getAttribute('data-session-row-id'), undefined, undefined)
+        fireEvent.keyDown(input, { key: 'Escape' })
+        expect(onClose).toHaveBeenCalledTimes(1)
+    })
+})

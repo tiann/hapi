@@ -32,6 +32,8 @@ import { useAppContext } from '@/lib/app-context'
 import { useAppGoBack } from '@/hooks/useAppGoBack'
 import { isTelegramApp } from '@/hooks/useTelegram'
 import { useSidebarResize } from '@/hooks/useSidebarResize'
+import { useChatShortcuts } from '@/hooks/useChatShortcuts'
+import { isChatShortcutEvent, isGlobalChatShortcutInScope, matchesChatShortcut } from '@/lib/chatShortcuts'
 import {
     SESSION_FILES_PANEL_QUERY,
     SESSION_FILES_PANEL_RESIZE,
@@ -225,6 +227,9 @@ function SessionsPage() {
             setIsSidebarVisible(false)
         }
     }, [isSessionsIndex, pathname, sidebarSearch])
+    const [searchDialogTrigger, setSearchDialogTrigger] = useState<{ element: HTMLElement | null } | null>(null)
+    const closeSearchDialog = useCallback(() => setSearchDialogTrigger(null), [])
+    const { sessionSearch: sessionSearchShortcut } = useChatShortcuts()
     const sidebarHidden = !isSidebarVisible
     const shouldShowSidebar = isSessionsIndex || isSidebarVisible
     useEffect(() => {
@@ -248,6 +253,7 @@ function SessionsPage() {
         targetMessageQuery?: string,
         pendingRequestId?: string
     ) => {
+        closeSearchDialog()
         if (pendingRequestId) {
             navigate({
                 to: '/sessions/$sessionId',
@@ -280,7 +286,7 @@ function SessionsPage() {
             sessionId,
             isSessionSidebarHidden(sidebarSearch) ? { sidebar: 'hidden' } : undefined,
         ))
-    }, [navigate, sidebarSearch])
+    }, [closeSearchDialog, navigate, sidebarSearch])
     const handleNewSessionInDirectory = useCallback((args: { machineId: string | null; directory: string }) => {
         navigate({
             to: '/sessions/new',
@@ -300,6 +306,21 @@ function SessionsPage() {
         const nextHref = `${currentPathname}${nextSearch ? `?${nextSearch}` : ''}${hash}`
         router.history.replace(nextHref, state)
     }, [router, setIsSidebarVisible, sidebarHidden])
+
+    useEffect(() => {
+        if (!sessionSearchShortcut || sessions.length === 0) return
+        const onKeyDown = (event: globalThis.KeyboardEvent) => {
+            if (!isChatShortcutEvent(event) || !matchesChatShortcut(event, sessionSearchShortcut)) return
+            if (!isGlobalChatShortcutInScope(event)) return
+            if (event.target instanceof Element && event.target.closest('[role="dialog"]')) return
+
+            event.preventDefault()
+            const focused = document.activeElement
+            setSearchDialogTrigger({ element: focused instanceof HTMLElement ? focused : null })
+        }
+        window.addEventListener('keydown', onKeyDown)
+        return () => window.removeEventListener('keydown', onKeyDown)
+    }, [sessionSearchShortcut, sessions.length])
 
     return (
         <>
@@ -321,6 +342,10 @@ function SessionsPage() {
                         key={initializedHub === baseUrl ? 'last-seen-ready' : 'last-seen-pending'}
                         sessions={sessions}
                         selectedSessionId={selectedSessionId}
+                        searchDialog={searchDialogTrigger ? {
+                            returnFocusTo: searchDialogTrigger.element,
+                            onClose: closeSearchDialog,
+                        } : undefined}
                         onSelect={handleSelectSession}
                         onNewSession={() => navigate({
                             to: '/sessions/new',

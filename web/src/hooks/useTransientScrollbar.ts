@@ -11,7 +11,8 @@ export type TransientScrollbarSide = 'left' | 'right'
  */
 export function useTransientScrollbar(
     ref: RefObject<HTMLElement | null>,
-    side: TransientScrollbarSide = 'right'
+    side: TransientScrollbarSide = 'right',
+    surfaceKey?: string | number | boolean
 ): void {
     const hideTimerRef = useRef<number | null>(null)
 
@@ -159,5 +160,5 @@ export function useTransientScrollbar(
                 host.classList.remove('scrollbar-auto-hide-container')
             }
         }
-    }, [ref, side])
+    }, [ref, side, surfaceKey])
 }

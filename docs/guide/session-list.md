@@ -94,6 +94,8 @@ The iOS app also groups members under their leader with waiting/working/unread c
 
 ## Text search
 
+On the Web, press `Ctrl+K` (`⌘+K` on macOS) to open and focus session search in a dialog over the current chat. Use the up and down arrow keys to choose a result, then press Enter to open it. Enter opens the first result when none is highlighted, and Escape closes the field. Change the search shortcut under **Settings → Shortcuts**.
+
 The search field has two scopes. The icon at its left edge switches between
 them.
 

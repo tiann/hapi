@@ -1308,6 +1308,7 @@ export default {
   'settings.shortcuts.description.effortIncrease': 'Increase the current reasoning effort in the composer.',
   'settings.shortcuts.action.dictation': 'Toggle voice or dictation',
   'settings.shortcuts.action.scratchlist': 'Toggle Scratchlist',
+  'settings.shortcuts.action.sessionSearch': 'Search sessions',
   'settings.shortcuts.record': 'Press a shortcut…',
   'settings.shortcuts.unassigned': 'Unassigned',
   'settings.shortcuts.clear': 'Clear',

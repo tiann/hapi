@@ -10,6 +10,7 @@ export const DEFAULT_CHAT_SHORTCUTS = {
     effortIncrease: null,
     dictation: 'mod+shift+d',
     scratchlist: 'mod+shift+s',
+    sessionSearch: 'mod+k',
 } satisfies Record<string, string | null>
 
 export type ChatShortcutAction = keyof typeof DEFAULT_CHAT_SHORTCUTS
@@ -70,6 +71,12 @@ export function parseChatShortcuts(raw: string | null): ChatShortcuts {
         for (const action of CHAT_SHORTCUT_ACTIONS) {
             const binding = (stored as Record<string, unknown>)[action]
             if (binding === null || (typeof binding === 'string' && isAssignableChatShortcut(binding))) next[action] = binding
+        }
+        // Older configurations may already use the new default for a different action.
+        if (!('sessionSearch' in stored) && CHAT_SHORTCUT_ACTIONS.some(
+            (action) => action !== 'sessionSearch' && next[action] === next.sessionSearch
+        )) {
+            next.sessionSearch = null
         }
         const bindings = Object.values(next).filter((binding) => binding !== null)
         return new Set(bindings).size === bindings.length ? next : DEFAULT_CHAT_SHORTCUTS
