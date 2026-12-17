@@ -96,13 +96,47 @@ describe('githubCredential', () => {
             expect(check.result).toBe('rate_limited')
         })
 
-        it('reports error (not invalid) on network failure', async () => {
+        it('reports error (not invalid) on network failure without echoing raw exception text', async () => {
+            // A real exception from a call we handed the token to can embed
+            // that token (e.g. Bun's fetch rejects a CR/LF-poisoned header
+            // with an error whose message contains the whole header value).
+            // The rule is "never persist/return raw exception text from a
+            // credential-carrying call", not "only sanitize CR/LF" — so this
+            // asserts the generic message even for an unrelated exception.
             const fetchImpl = (async () => {
-                throw new Error('ECONNRESET')
+                throw new Error('ECONNRESET: a message that could, in principle, contain secret-token-abc')
             }) as unknown as typeof fetch
             const check = await checkGithubToken('token-abc', fetchImpl)
             expect(check.result).toBe('error')
-            expect(check.error).toBe('ECONNRESET')
+            expect(check.error).toBe('Network error contacting GitHub')
+        })
+
+        it('rejects a token containing CR/LF before ever calling fetch — a poisoned header must not reach the network layer', async () => {
+            let fetchCalled = false
+            const fetchImpl = (async () => {
+                fetchCalled = true
+                return jsonResponse({ login: 'octocat' })
+            }) as unknown as typeof fetch
+
+            const check = await checkGithubToken('token-abc\r\nX-Injected: evil', fetchImpl)
+            expect(check.result).toBe('invalid')
+            expect(check.error).toBe('Token contains invalid characters')
+            expect(fetchCalled).toBe(false)
+        })
+
+        it('classifies a generic 401 as invalid (revoked/rotated), not expired, when the known expiry is still in the future', async () => {
+            const fetchImpl = (async () => jsonResponse({ message: 'Bad credentials' }, { status: 401 })) as unknown as typeof fetch
+            const futureExpiry = new Date(Date.now() + 86_400_000).toISOString()
+            const check = await checkGithubToken('revoked-token', fetchImpl, futureExpiry)
+            expect(check.result).toBe('invalid')
+        })
+
+        it('classifies a generic 401 as expired (not invalid) when the known expiry is already in the past', async () => {
+            const fetchImpl = (async () => jsonResponse({ message: 'Bad credentials' }, { status: 401 })) as unknown as typeof fetch
+            const pastExpiry = new Date(Date.now() - 86_400_000).toISOString()
+            const check = await checkGithubToken('expired-token', fetchImpl, pastExpiry)
+            expect(check.result).toBe('expired')
+            expect(check.expiresAt).toBe(pastExpiry)
         })
 
         it('captures classic X-OAuth-Scopes for the broad-scope warning', async () => {
@@ -179,6 +213,14 @@ describe('githubCredential', () => {
 
             const status = await clearGithubCredential(dir)
             expect(status).toEqual({ configured: false, hint: null, broadScopeWarning: false, check: null })
+
+            // The revision marker survives the clear (so a later race can detect
+            // "something happened" even though the token round-trips to undefined)
+            // but no token/check content does.
+            const onDisk = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'))
+            expect(onDisk.githubCredential.token).toBeUndefined()
+            expect(onDisk.githubCredential.check).toBeUndefined()
+            expect(typeof onDisk.githubCredential.revision).toBe('number')
         })
 
         it('recheck is a no-op returning null when nothing is configured', async () => {
@@ -236,7 +278,7 @@ describe('githubCredential', () => {
             const status = await recheckGithubCredential(dir, raceFetch)
             expect(status?.configured).toBe(false)
             const onDisk = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'))
-            expect(onDisk.githubCredential).toBeUndefined()
+            expect(onDisk.githubCredential.token).toBeUndefined()
         })
 
         it('recheck discards its result instead of clobbering a token saved while the check was in flight', async () => {
@@ -280,7 +322,31 @@ describe('githubCredential', () => {
             const status = await setGithubCredential(dir, 'token-B', raceFetch)
             expect(status.configured).toBe(false)
             const onDisk = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'))
-            expect(onDisk.githubCredential).toBeUndefined()
+            expect(onDisk.githubCredential.token).toBeUndefined()
+        })
+
+        it('a FIRST save discards its result instead of resurrecting over a Remove that completes mid-validation — token equality alone cannot catch this (undefined -> undefined looks unchanged)', async () => {
+            dir = makeTempDir()
+            let cleared = false
+            const raceFetch = (async (url: string | URL) => {
+                const href = url.toString()
+                if (href.endsWith('/user')) {
+                    // Nothing was ever saved, so a concurrent Remove here still
+                    // leaves the stored token at `undefined` — identical to what
+                    // it was before this save started. A guard that only compares
+                    // token values would see "no change" and write anyway.
+                    await clearGithubCredential(dir as string)
+                    cleared = true
+                    return jsonResponse({ login: 'octocat' })
+                }
+                return jsonResponse([])
+            }) as unknown as typeof fetch
+
+            const status = await setGithubCredential(dir, 'token-first', raceFetch)
+            expect(cleared).toBe(true)
+            expect(status.configured).toBe(false)
+            const onDisk = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'))
+            expect(onDisk.githubCredential.token).toBeUndefined()
         })
 
         it('never reads or mixes in GITHUB_TOKEN/GH_TOKEN — every call is authorized with exactly the settings-stored token', async () => {
