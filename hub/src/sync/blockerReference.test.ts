@@ -22,6 +22,9 @@ function keysOf(refs: BlockerReference[]): string[] {
         if (ref.kind === 'github') {
             return `${ref.owner}/${ref.repo}#${ref.number}`
         }
+        if (ref.kind === 'unresolved') {
+            return `unresolved:#${ref.number}`
+        }
         return `session:${ref.sessionId}`
     }).sort()
 }
@@ -73,21 +76,29 @@ describe('parseBlockerReferences — real AGENT_NOTIFY_SUMMARY prose', () => {
 })
 
 describe('parseBlockerReferences — fail closed on lossy prose', () => {
-    it('ignores a bare #N with no linked externalRef (the #192 mis-cite case)', () => {
+    it('keeps an unqualified bare #N in a wait clause as unresolved (the #192 mis-cite case)', () => {
         // 8e8f4e6e spawn-peer remit — mis-cited as "#192" when the real PR was #1922
         const note = 'Waiting for #192 to land before continuing'
-        expect(parseBlockerReferences(note)).toEqual([])
-        expect(parseBlockerReferences(note, { externalRefs: [] })).toEqual([])
+        const refs = parseBlockerReferences(note)
+        expect(refs).toHaveLength(1)
+        expect(refs[0]).toMatchObject({ kind: 'unresolved', number: 192 })
+        expect(parseBlockerReferences(note, { externalRefs: [] })[0]).toMatchObject({
+            kind: 'unresolved',
+            number: 192
+        })
     })
 
-    it('ignores a bare #N when linked refs do not uniquely match that number', () => {
+    it('keeps a non-matching bare #N as unresolved rather than guessing a linked PR', () => {
         const note = 'Waiting for #192 to merge'
-        const refs = [
+        const linked = [
             githubPr('heavygee/hapi', 1922),
             githubPr('tiann/hapi', 987, 'https://github.com/tiann/hapi/pull/987')
         ]
-        // #192 matches neither linked number → fail closed
-        expect(parseBlockerReferences(note, { externalRefs: refs })).toEqual([])
+        // #192 matches neither linked number → unresolved condition (not a silent drop)
+        expect(parseBlockerReferences(note, { externalRefs: linked })[0]).toMatchObject({
+            kind: 'unresolved',
+            number: 192
+        })
     })
 
     it('qualifies a bare PR #N only when exactly one linked externalRef shares the number', () => {
@@ -112,7 +123,10 @@ describe('parseBlockerReferences — fail closed on lossy prose', () => {
             githubPr('acme/one', 42),
             githubPr('acme/two', 42)
         ]
-        expect(parseBlockerReferences(note, { externalRefs: refs })).toEqual([])
+        expect(parseBlockerReferences(note, { externalRefs: refs })[0]).toMatchObject({
+            kind: 'unresolved',
+            number: 42
+        })
     })
 
     it('marks a stated merge condition on the GitHub reference', () => {
@@ -143,6 +157,29 @@ describe('parseBlockerReferences — fail closed on lossy prose', () => {
         expect(parseBlockerReferences(
             'Need operator approval before rollout. Context in acme/app#42.'
         )).toEqual([])
+    })
+
+    it('ignores a contextual peer path that is not the wait condition', () => {
+        const peerId = '96f67085-aaaa-4bbb-8ccc-ddddeeeeffff'
+        expect(parseBlockerReferences(
+            `Need operator approval before rollout. Context in /sessions/${peerId}.`
+        )).toEqual([])
+    })
+
+    it('keeps an unqualified bare number inside a wait clause as unresolved', () => {
+        const refs = parseBlockerReferences('Waiting on acme/app#42 and #43')
+        expect(refs.some((ref) => ref.kind === 'github' && ref.number === 42)).toBe(true)
+        expect(refs.some((ref) => ref.kind === 'unresolved' && ref.number === 43)).toBe(true)
+    })
+
+    it('binds merge cues to their own clause in a compound wait', () => {
+        const refs = parseBlockerReferences(
+            'Waiting for acme/app#42 to close and acme/app#43 to merge'
+        )
+        const fortyTwo = refs.find((ref) => ref.kind === 'github' && ref.number === 42)
+        const fortyThree = refs.find((ref) => ref.kind === 'github' && ref.number === 43)
+        expect(fortyTwo).toMatchObject({ requiresMerge: undefined })
+        expect(fortyThree).toMatchObject({ requiresMerge: true })
     })
 
     it('ignores GHES / non-github.com URLs (Variant A host scope)', () => {

@@ -8,6 +8,8 @@ import {
     BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS,
     BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS,
     BLOCKER_RESOLUTION_REPO_COOLDOWN_MS,
+    BLOCKER_RESOLUTION_VERDICT_CACHE_TTL_MS,
+    BLOCKER_RESOLUTION_GITHUB_TIMEOUT_MS,
     blockerResolutionCheckIntervalMs,
     buildAutoResolvedReason,
     checkBlockerReference,
@@ -109,13 +111,19 @@ describe('resolveGithubBlocker', () => {
 })
 
 describe('resolveSessionBlocker', () => {
-    it('resolves archived peers and completion footers', () => {
+    it('resolves completion footers; archive alone is not completion', () => {
         expect(resolveSessionBlocker(session({
             metadata: { path: '/tmp', host: 'h', lifecycleState: 'archived' },
-            lastNotify: { status: 'blocked', at: NOW, note: 'stale' }
-        }))).toBe('resolved')
+            lastNotify: { status: 'blocked', at: NOW, note: 'still rebasing' }
+        }))).toBe('open')
 
         expect(resolveSessionBlocker(session({
+            lastNotify: { status: 'done', at: NOW, note: null }
+        }))).toBe('resolved')
+
+        // Done then archived still counts — completion evidence is the footer.
+        expect(resolveSessionBlocker(session({
+            metadata: { path: '/tmp', host: 'h', lifecycleState: 'archived' },
             lastNotify: { status: 'done', at: NOW, note: null }
         }))).toBe('resolved')
     })
@@ -439,6 +447,76 @@ describe('evaluateBlockedSession', () => {
         }
         expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
     })
+
+    it('does not clear when a contextual peer path is done but approval remains', async () => {
+        const peerId = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff'
+        let lookups = 0
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => ({ kind: 'miss' }),
+            getSession: (id) => {
+                lookups += 1
+                return id === peerId
+                    ? session({
+                        id: peerId,
+                        lastNotify: { status: 'done', at: NOW, note: null }
+                    })
+                    : null
+            }
+        }
+        const stuck = session({
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 30_000,
+                note: `Need operator approval before rollout. Context in /sessions/${peerId}.`
+            }
+        })
+        expect(await evaluateBlockedSession(stuck, deps)).toBeNull()
+        expect(lookups).toBe(0)
+    })
+
+    it('does not clear when a wait clause has an unqualified bare number', async () => {
+        let fetches = 0
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => {
+                fetches += 1
+                return okClosed()
+            },
+            getSession: noSession()
+        }
+        const stuck = session({
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 30_000,
+                note: 'Waiting on acme/app#42 and #43'
+            }
+        })
+        expect(await evaluateBlockedSession(stuck, deps)).toBeNull()
+        // #42 may be fetched, but #43 unresolved keeps the badge.
+        expect(fetches).toBeLessThanOrEqual(1)
+    })
+
+    it('does not clear when an unfinished peer is archived mid-work', async () => {
+        const peerId = 'cccccccc-dddd-4eee-8fff-000011112222'
+        const blocked = session({
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 30_000,
+                note: `Blocked on peer /sessions/${peerId} finishing the rebase`
+            }
+        })
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => ({ kind: 'miss' }),
+            getSession: (id, namespace) => id === peerId && namespace === 'default'
+                ? session({
+                    id: peerId,
+                    namespace: 'default',
+                    metadata: { path: '/tmp', host: 'h', lifecycleState: 'archived' },
+                    lastNotify: { status: 'blocked', at: NOW, note: 'mid-rebase' }
+                })
+                : null
+        }
+        expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
+    })
 })
 
 describe('sessionStillHasBlocker (ordering guard)', () => {
@@ -707,8 +785,52 @@ describe('runBlockerResolutionSweep', () => {
         expect(fetches).toBe(2)
         // Deferred — no session cooldown stamp so the next tick can finish.
         expect(state.lastCheckedAt.has('multi')).toBe(false)
-        // Partial verdicts retained for the same footer.
+        // Partial timestamped verdicts retained for the same footer.
         expect(state.githubVerdictBySession.get('multi')?.byItem.size).toBe(2)
+    })
+
+    it('revalidates an expired cached closure before clearing (reopen case)', async () => {
+        const state = createBlockerResolutionSweepState()
+        const multi = session({
+            id: 'reopen',
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 1,
+                note: 'Waiting on acme/one#1 and acme/two#2'
+            }
+        })
+        // Seed a stale closed observation for #1 past TTL.
+        state.githubVerdictBySession.set('reopen', {
+            observedKey: `notify:${NOW - 1}`,
+            note: multi.lastNotify!.note,
+            updatedAt: NOW - BLOCKER_RESOLUTION_VERDICT_CACHE_TTL_MS - 1,
+            byItem: new Map([
+                ['acme/one#1', {
+                    verdict: 'resolved',
+                    observedAt: NOW - BLOCKER_RESOLUTION_VERDICT_CACHE_TTL_MS - 1
+                }]
+            ])
+        })
+        const calls: string[] = []
+        const cleared = await runBlockerResolutionSweep({
+            sessions: [multi],
+            deps: {
+                fetchGithubIssue: async (ref) => {
+                    calls.push(`${ref.owner}/${ref.repo}#${ref.number}`)
+                    if (ref.number === 1) {
+                        return okOpen() // reopened while #2 was deferred
+                    }
+                    return okClosed()
+                },
+                getSession: noSession()
+            },
+            state,
+            now: NOW,
+            maxPerTick: 2,
+            applyClearance: () => true
+        })
+        expect(calls).toContain('acme/one#1')
+        expect(cleared).toHaveLength(0)
     })
 
     it('resumes a three-ref footer across ticks via cached verdicts (production fetcher)', async () => {
@@ -750,12 +872,13 @@ describe('runBlockerResolutionSweep', () => {
         expect(tick1).toHaveLength(0)
         expect(calls).toHaveLength(2)
 
-        // Advance past item cooldown for the third item only: first two stay
-        // cached so their cooldown never matters.
+        // Same TTL window: first two stay cached; only #3 needs a GET.
+        // (Advancing past item cooldown would also expire the verdict TTL.)
+        const tick2Now = NOW + 1_000
         const fetcher2 = createGithubIssueFetcher({
             itemLastNetworkAt: state.itemLastNetworkAt,
             itemCooldownMs: BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS,
-            now: () => NOW + BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS + 1,
+            now: () => tick2Now,
             fetchImpl: (async (input: string | URL | Request) => {
                 const url = String(input)
                 calls.push(url)
@@ -769,7 +892,7 @@ describe('runBlockerResolutionSweep', () => {
             sessions: [multi],
             deps: { fetchGithubIssue: fetcher2, getSession: noSession() },
             state,
-            now: NOW + BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS + 1,
+            now: tick2Now,
             maxPerTick: 2,
             applyClearance: () => true
         })
@@ -1025,6 +1148,67 @@ describe('createGithubIssueFetcher (anonymous item GET)', () => {
         })
         expect(await fetcher(ref)).toEqual({ kind: 'rate_limited' })
         expect(notified).toBe(1)
+    })
+
+    it('times out a stalled GitHub GET so the sweep can reach peer candidates', async () => {
+        expect(BLOCKER_RESOLUTION_GITHUB_TIMEOUT_MS).toBe(8_000)
+        const peerId = 'dddddddd-eeee-4fff-8000-111122223333'
+        const state = createBlockerResolutionSweepState()
+        const githubSession = session({
+            id: 'github-stall',
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 2,
+                note: 'Waiting on acme/slow#1'
+            }
+        })
+        const peerSession = session({
+            id: 'peer-wait',
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 1,
+                note: `Blocked on peer /sessions/${peerId}`
+            }
+        })
+        let peerLookups = 0
+        const fetcher = createGithubIssueFetcher({
+            itemLastNetworkAt: state.itemLastNetworkAt,
+            now: () => NOW,
+            timeoutMs: 30,
+            fetchImpl: (async (_input: string | URL | Request, init?: RequestInit) => {
+                await new Promise<void>((resolve, reject) => {
+                    const t = setTimeout(() => resolve(), 500)
+                    init?.signal?.addEventListener('abort', () => {
+                        clearTimeout(t)
+                        reject(new DOMException('aborted', 'AbortError'))
+                    })
+                })
+                return new Response(JSON.stringify({ state: 'closed' }), { status: 200 })
+            }) as typeof fetch
+        })
+        const cleared = await runBlockerResolutionSweep({
+            sessions: [githubSession, peerSession],
+            deps: {
+                fetchGithubIssue: fetcher,
+                getSession: (id, namespace) => {
+                    if (id === peerId && namespace === 'default') {
+                        peerLookups += 1
+                        return session({
+                            id: peerId,
+                            namespace: 'default',
+                            lastNotify: { status: 'done', at: NOW, note: null }
+                        })
+                    }
+                    return null
+                }
+            },
+            state,
+            now: NOW,
+            maxPerTick: 2,
+            applyClearance: () => true
+        })
+        expect(peerLookups).toBeGreaterThanOrEqual(1)
+        expect(cleared.some((c) => c.sessionId === 'peer-wait')).toBe(true)
     })
 })
 

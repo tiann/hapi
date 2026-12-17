@@ -5,6 +5,10 @@
  * (action / summary / note) without a schema change. Fail-closed by design:
  * bare issue/PR numbers are ignored unless a linked externalRef uniquely
  * qualifies them — the census's "#192" vs "#1922" mis-cite is exactly why.
+ *
+ * Unqualified bare numbers that appear inside a wait clause become
+ * {@link UnresolvedBlockerReference} so the evaluator keeps the badge
+ * (partial qualification must not clear a multi-item wait).
  */
 
 import type { ExternalRef } from '@hapi/protocol/types'
@@ -50,7 +54,23 @@ export type SessionBlockerReference = {
     sessionId: string
 }
 
-export type BlockerReference = GithubBlockerReference | SessionBlockerReference
+/**
+ * A wait-clause cite we cannot resolve (e.g. bare `#43` with no unique linked
+ * PR). The evaluator treats these as `unknown` so a sibling that *can* resolve
+ * never clears the footer alone.
+ */
+export type UnresolvedBlockerReference = {
+    kind: 'unresolved'
+    reason: 'unqualified_bare'
+    number: number
+    /** Match offset — uniqueness when the same bare number appears twice. */
+    at: number
+}
+
+export type BlockerReference =
+    | GithubBlockerReference
+    | SessionBlockerReference
+    | UnresolvedBlockerReference
 
 export type ParseBlockerReferencesOptions = {
     /** Linked session chips — used only to qualify otherwise-bare `#N`. */
@@ -67,8 +87,14 @@ function sessionKey(ref: SessionBlockerReference): string {
     return `session:${ref.sessionId.toLowerCase()}`
 }
 
+function unresolvedKey(ref: UnresolvedBlockerReference): string {
+    return `unresolved:#${ref.number}@${ref.at}`
+}
+
 export function blockerReferenceKey(ref: BlockerReference): string {
-    return ref.kind === 'github' ? githubKey(ref) : sessionKey(ref)
+    if (ref.kind === 'github') return githubKey(ref)
+    if (ref.kind === 'session') return sessionKey(ref)
+    return unresolvedKey(ref)
 }
 
 function pushUnique(out: BlockerReference[], seen: Set<string>, ref: BlockerReference): void {
@@ -143,20 +169,30 @@ function qualifyBareNumber(
 }
 
 /**
- * True when prose treats the GitHub cite as the *condition for proceeding*
- * (wait / blocked-on / must-merge / …). Contextual mentions ("Context in
- * acme/app#42") stay non-dependencies — closing them must not clear the footer.
+ * Slice of prose after a cite belonging to *this* clause only — cut before the
+ * next conjunction / next cite so "to merge" on #43 cannot stick to #42.
  */
-export function githubRefIsDependencyCondition(
+export function clauseWindowAfter(text: string, matchEnd: number, maxLen = 72): string {
+    const rest = text.slice(matchEnd, Math.min(text.length, matchEnd + maxLen))
+    const cut = rest.search(
+        /\s+and\s+|\s+or\s+|,\s*(?:[A-Za-z0-9_.-]+\/|#)|(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\s*#)|(?:https?:\/\/)|(?:\/sessions\/)|(?:#\s*\d+)/i
+    )
+    return cut >= 0 ? rest.slice(0, cut) : rest
+}
+
+/**
+ * True when prose treats a cite as the *condition for proceeding*.
+ * Contextual mentions ("Context in …") stay non-dependencies.
+ */
+export function refIsDependencyCondition(
     text: string,
     matchStart: number,
     matchEnd: number
 ): boolean {
     const before = text.slice(Math.max(0, matchStart - 80), matchStart)
-    const after = text.slice(matchEnd, Math.min(text.length, matchEnd + 72))
+    const after = clauseWindowAfter(text, matchEnd)
     const beforeTail = before.slice(-48)
 
-    // Explicitly contextual — not a wait condition.
     if (/\b(context(?:\s+in)?|see(?:\s+also)?|related(?:\s+to)?|for\s+context|fyi)\b/i.test(beforeTail)) {
         return false
     }
@@ -164,9 +200,8 @@ export function githubRefIsDependencyCondition(
     if (/\b(waiting(?:\s+on|\s+for)?|blocked(?:\s+(?:on|until))?|depends\s+on|until|once|when)\b/i.test(before)) {
         return true
     }
-    // Condition stated after the cite: "acme/app#42 must be merged before…"
     if (
-        /\b(must\s+be\s+merged|to\s+merge|merges?\b|be\s+merged|before\s+(?:I|we|it|rollout|continu|merge)|so\s+(?:I|we)\s+can)\b/i
+        /\b(must\s+be\s+merged|to\s+merge|merges?\b|be\s+merged|to\s+close|before\s+(?:I|we|it|rollout|continu|merge)|so\s+(?:I|we)\s+can|finishing|finish)\b/i
             .test(after)
     ) {
         return true
@@ -174,18 +209,25 @@ export function githubRefIsDependencyCondition(
     return false
 }
 
+/** @deprecated Prefer {@link refIsDependencyCondition}. */
+export function githubRefIsDependencyCondition(
+    text: string,
+    matchStart: number,
+    matchEnd: number
+): boolean {
+    return refIsDependencyCondition(text, matchStart, matchEnd)
+}
+
 /**
  * True when prose near a GitHub cite states that merge (not mere close) is
- * the clearance condition.
- *
- * Covers both "until … merges" (cue before) and "… must be merged" (cue after).
+ * the clearance condition. Verb is bound to this cite's clause window only.
  */
 export function githubRefRequiresMerge(
     text: string,
     matchStart: number,
     matchEnd: number
 ): boolean {
-    const after = text.slice(matchEnd, Math.min(text.length, matchEnd + 72))
+    const after = clauseWindowAfter(text, matchEnd)
     if (
         /\bmerges?\b/i.test(after)
         || /\bto\s+merge\b/i.test(after)
@@ -199,6 +241,7 @@ export function githubRefRequiresMerge(
     if (
         /\b(until|when|after|once|waiting(?:\s+on|\s+for)?|blocked(?:\s+until|\s+on)?)\b/i.test(before)
         && /\bmerg(?:e|es|ed|ing)\b/i.test(before + after)
+        && !/\bclos(?:e|es|ed|ing)\b/i.test(after)
     ) {
         return true
     }
@@ -211,18 +254,38 @@ function maybeGithubDependency(
     matchEnd: number,
     ref: GithubBlockerReference
 ): GithubBlockerReference | null {
-    if (!githubRefIsDependencyCondition(text, matchStart, matchEnd)) return null
+    if (!refIsDependencyCondition(text, matchStart, matchEnd)) return null
     return {
         ...ref,
         requiresMerge: githubRefRequiresMerge(text, matchStart, matchEnd) || undefined
     }
 }
 
+function maybeSessionDependency(
+    text: string,
+    matchStart: number,
+    matchEnd: number,
+    sessionId: string
+): SessionBlockerReference | null {
+    if (!refIsDependencyCondition(text, matchStart, matchEnd)) return null
+    // Peer dependency cues also accept "peer" / "session" immediately before.
+    const before = text.slice(Math.max(0, matchStart - 80), matchStart)
+    const after = clauseWindowAfter(text, matchEnd)
+    const hasPeerCue = /\b(peer|session|waiting(?:\s+on|\s+for)?|blocked(?:\s+(?:on|until))?|depends\s+on)\b/i
+        .test(before)
+        || /\b(finishing|finish|done|complete)\b/i.test(after)
+    if (!hasPeerCue && !/\b(waiting|blocked|depends|until)\b/i.test(before)) {
+        // refIsDependencyCondition already true from a generic wait cue — OK.
+    }
+    return { kind: 'session', sessionId }
+}
+
 /**
  * Parse resolvable blocker references from notify prose.
  *
  * Returns `[]` when nothing is safely resolvable — callers must leave the
- * session status alone rather than guess.
+ * session status alone rather than guess. Unqualified bare numbers inside a
+ * wait clause become `unresolved` entries (not dropped).
  */
 export function parseBlockerReferences(
     text: string,
@@ -289,8 +352,10 @@ export function parseBlockerReferences(
         const sessionId = match[1]?.toLowerCase()
         if (!sessionId || sessionId === selfId) continue
         const index = match.index ?? 0
-        claim(index, index + match[0].length)
-        pushUnique(out, seen, { kind: 'session', sessionId })
+        const end = index + match[0].length
+        claim(index, end)
+        const dep = maybeSessionDependency(text, index, end, sessionId)
+        if (dep) pushUnique(out, seen, dep)
     }
 
     // Bare UUIDs only when the surrounding prose clearly names a session
@@ -301,11 +366,13 @@ export function parseBlockerReferences(
         if (!sessionId || sessionId === selfId) continue
         const index = match.index ?? 0
         if (isClaimed(index, index + match[0].length)) continue
+        const end = index + match[0].length
+        if (!refIsDependencyCondition(text, index, end)) continue
         const before = text.slice(Math.max(0, index - 48), index).toLowerCase()
         const sessionCue = /\b(session|peer|waiting on|blocked on|depends on|\/sessions\/)\b/.test(before)
             || /\bsession\b/.test(before)
         if (!sessionCue) continue
-        claim(index, index + match[0].length)
+        claim(index, end)
         pushUnique(out, seen, { kind: 'session', sessionId })
     }
 
@@ -320,9 +387,20 @@ export function parseBlockerReferences(
         const claimStart = hashOffset >= 0 ? index + hashOffset : index
         const end = index + match[0].length
         if (isClaimed(claimStart, end)) continue
-        const qualified = qualifyBareNumber(number, linked)
-        if (!qualified) continue
+        if (!refIsDependencyCondition(text, claimStart, end)) continue
         claim(claimStart, end)
+        const qualified = qualifyBareNumber(number, linked)
+        if (!qualified) {
+            // Wait clause named this number but we cannot verify it — keep as
+            // unknown so a sibling resolved cite cannot clear alone.
+            pushUnique(out, seen, {
+                kind: 'unresolved',
+                reason: 'unqualified_bare',
+                number,
+                at: claimStart
+            })
+            continue
+        }
         const dep = maybeGithubDependency(text, claimStart, end, qualified)
         if (dep) pushUnique(out, seen, dep)
     }

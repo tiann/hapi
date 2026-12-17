@@ -93,7 +93,8 @@ import {
     parseBlockerReferences,
     type BlockerReference,
     type GithubBlockerReference,
-    type SessionBlockerReference
+    type SessionBlockerReference,
+    type UnresolvedBlockerReference
 } from './blockerReference'
 
 /**
@@ -126,6 +127,15 @@ export const BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS = 30 * 60 * 1000
  * receiving a check under the shared request budget.
  */
 export const BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS = 15 * 60 * 1000
+
+/**
+ * How long a cached GitHub closure may be reused across deferred ticks before
+ * it must be revalidated. Stale closures must not clear a badge after reopen.
+ */
+export const BLOCKER_RESOLUTION_VERDICT_CACHE_TTL_MS = 5 * 60 * 1000
+
+/** Abort anonymous GitHub GETs (headers + body) so a stall cannot block peers. */
+export const BLOCKER_RESOLUTION_GITHUB_TIMEOUT_MS = 8_000
 
 /** @deprecated Use {@link BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS}. */
 export const BLOCKER_RESOLUTION_REPO_COOLDOWN_MS = BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS
@@ -193,12 +203,18 @@ export type GithubIssueFetchResult =
     | { kind: 'rate_limited' }
     | { kind: 'deferred' }
 
+export type CachedGithubVerdict = {
+    verdict: BlockerResolutionVerdict
+    /** Epoch ms when this observation was taken from the network. */
+    observedAt: number
+}
+
 /** Short-lived per-footer GitHub verdict retained across deferred ticks. */
 export type GithubVerdictCacheEntry = {
     observedKey: string
     note: string | null
-    /** itemKey → completion verdict from a prior successful GET this footer. */
-    byItem: Map<string, BlockerResolutionVerdict>
+    /** itemKey → timestamped verdict from a prior successful GET this footer. */
+    byItem: Map<string, CachedGithubVerdict>
     updatedAt: number
 }
 
@@ -362,21 +378,22 @@ export function resolveGithubBlocker(
 /**
  * Peer dependency cleared?
  *
- * Consults the completion-evidence allowlist only: archived lifecycle or a
- * completion notify status. An operator acknowledgement of the peer's badge
- * is **not** completion — the peer can still be mid-rebase with a blocked
- * footer that a human dismissed. Missing / unrecognized → `unknown`.
+ * Consults the completion-evidence allowlist only: a completion notify status.
+ * Archiving the peer mid-work is **not** completion — the runner stops without
+ * proving the awaited rebase finished. Operator acknowledgement of the peer's
+ * badge is also not completion. Missing / unrecognized → `unknown`.
  */
 export function resolveSessionBlocker(
     peer: Session | null | undefined
 ): BlockerResolutionVerdict {
     if (!peer) return 'unknown'
-    if (peer.metadata?.lifecycleState === SESSION_LIFECYCLE_ARCHIVED) {
-        return 'resolved'
-    }
     const notify = peer.lastNotify
+    if (notify && isCompletionNotifyStatus(notify.status)) return 'resolved'
+    if (peer.metadata?.lifecycleState === SESSION_LIFECYCLE_ARCHIVED) {
+        // Archived without a completion footer — work may have been abandoned.
+        return 'open'
+    }
     if (!notify) return 'unknown'
-    if (isCompletionNotifyStatus(notify.status)) return 'resolved'
     if (isNonBlockingNotifyStatus(notify.status)) {
         // Still working (running / in_progress / …) — not completion evidence.
         return 'open'
@@ -397,6 +414,7 @@ export async function checkBlockerReference(
      */
     namespace: string
 ): Promise<BlockerResolutionVerdict> {
+    if (ref.kind === 'unresolved') return 'unknown'
     if (ref.kind === 'github') {
         if (deps.githubChecksEnabled === false) return 'unknown'
         try {
@@ -422,7 +440,18 @@ function formatRef(ref: BlockerReference): string {
     if (ref.kind === 'github') {
         return `${ref.owner}/${ref.repo}#${ref.number}`
     }
+    if (ref.kind === 'unresolved') {
+        return `unresolved:#${ref.number}`
+    }
     return `session:${ref.sessionId}`
+}
+
+function cachedVerdictStillFresh(
+    cached: CachedGithubVerdict,
+    now: number,
+    ttlMs: number
+): boolean {
+    return now - cached.observedAt < ttlMs
 }
 
 function clampReason(reason: string): string {
@@ -515,23 +544,29 @@ export async function evaluateBlockedSessionDetailed(
         && deps.githubVerdictCache.note === (notify.note ?? null)
         ? deps.githubVerdictCache
         : null
-    const byItem = new Map<string, BlockerResolutionVerdict>(cache?.byItem ?? [])
+    const byItem = new Map<string, CachedGithubVerdict>(cache?.byItem ?? [])
 
     const verdicts: Array<{ ref: BlockerReference; verdict: BlockerResolutionVerdict }> = []
     const now = deps.now ?? Date.now()
+    const cacheTtl = BLOCKER_RESOLUTION_VERDICT_CACHE_TTL_MS
 
     for (const ref of refs) {
+        if (ref.kind === 'unresolved') {
+            deps.setGithubVerdictCache?.(null)
+            return { clearance: null, deferred: false }
+        }
         if (ref.kind === 'github' && deps.githubChecksEnabled !== false) {
             const itemKey = githubItemKey(ref.owner, ref.repo, ref.number)
             const cached = byItem.get(itemKey)
-            if (cached === 'resolved') {
-                verdicts.push({ ref, verdict: 'resolved' })
-                continue
-            }
-            if (cached === 'open' || cached === 'unknown') {
+            if (cached && cachedVerdictStillFresh(cached, now, cacheTtl)) {
+                if (cached.verdict === 'resolved') {
+                    verdicts.push({ ref, verdict: 'resolved' })
+                    continue
+                }
                 deps.setGithubVerdictCache?.(null)
                 return { clearance: null, deferred: false }
             }
+            // Expired or missing — (re)validate from the network.
 
             const result = await deps.fetchGithubIssue(ref)
             if (result.kind === 'deferred') {
@@ -550,7 +585,7 @@ export async function evaluateBlockedSessionDetailed(
             const verdict = resolveGithubBlocker(result.state, {
                 requiresMerge: ref.requiresMerge === true
             })
-            byItem.set(itemKey, verdict)
+            byItem.set(itemKey, { verdict, observedAt: now })
             verdicts.push({ ref, verdict })
             if (verdict !== 'resolved') {
                 deps.setGithubVerdictCache?.(null)
@@ -593,6 +628,8 @@ export type DefaultGithubFetchOptions = {
     itemCooldownMs?: number
     /** @deprecated Prefer {@link itemCooldownMs}. */
     repoCooldownMs?: number
+    /** Request timeout covering headers + body (default {@link BLOCKER_RESOLUTION_GITHUB_TIMEOUT_MS}). */
+    timeoutMs?: number
     /**
      * Optional shared tick budget. Called immediately before each outbound
      * GET; return false to defer without spending.
@@ -628,6 +665,7 @@ export function createGithubIssueFetcher(
     const itemCooldownMs = options.itemCooldownMs
         ?? options.repoCooldownMs
         ?? BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS
+    const timeoutMs = options.timeoutMs ?? BLOCKER_RESOLUTION_GITHUB_TIMEOUT_MS
     const nowFn = options.now ?? Date.now
 
     return async (ref) => {
@@ -647,11 +685,18 @@ export function createGithubIssueFetcher(
         const url =
             `https://api.github.com/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/issues/${ref.number}`
         let response: Response
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), timeoutMs)
         try {
             itemLastNetworkAt.set(itemKey, now)
-            response = await fetchImpl(url, { headers: ANONYMOUS_GITHUB_HEADERS })
+            response = await fetchImpl(url, {
+                headers: ANONYMOUS_GITHUB_HEADERS,
+                signal: controller.signal
+            })
         } catch {
             return { kind: 'miss' }
+        } finally {
+            clearTimeout(timer)
         }
         if (response.status === 403 || response.status === 429) {
             // Shared per-IP anonymous bucket — something else on the box may
@@ -900,7 +945,12 @@ export function blockerResolutionCheckIntervalMs(
 }
 
 // Re-export parse helpers so tests / callers can import from one place.
-export type { BlockerReference, GithubBlockerReference, SessionBlockerReference }
+export type {
+    BlockerReference,
+    GithubBlockerReference,
+    SessionBlockerReference,
+    UnresolvedBlockerReference
+}
 export {
     blockerReferenceKey,
     collectBlockerProbeText,
