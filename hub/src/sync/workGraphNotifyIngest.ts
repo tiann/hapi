@@ -870,8 +870,8 @@ export const CLEARED_BY_PROVENANCE = {
     hub: 'hapi-hub/blocker-resolution'
 } as const satisfies Record<OperatorUnblockClearedBy['kind'], string>
 
-/** Stable hub actor id for #2966 ledger principal / namespaced provenance family. */
-export const HUB_UNBLOCK_ACTOR_ID = 'hapi-hub'
+/** Stable hub identity for #2966 auto-resolution ledger rows (actor + provenance). */
+export const HUB_BLOCKER_RESOLUTION_ID = 'hapi-hub/blocker-resolution'
 
 /**
  * Ledger event for an unblock (#1717).
@@ -913,11 +913,12 @@ export function buildOperatorUnblockEvent(input: {
     const provenance = CLEARED_BY_PROVENANCE[clearedBy.kind]
 
     // One discriminator → four ledger fields. Keep them in lockstep.
-    // Hub mapping matches the composed soup tip: non-human principal with
-    // on_behalf_of = owner (same accountable human as web/agent), source_ref
-    // = principalId like the web arm (actor nuance lives in provenance +
-    // principal.id). Resolved GitHub/session refs stay in the auto-resolved:
-    // reason — not in source_ref.
+    // Hub: principal.kind 'service' (A2A already has it for non-human
+    // non-agent actors). source_ref is the hub actor identity — not the
+    // accountable owner (that is on_behalf_of) and not the resolved
+    // GitHub/session ref that justified the clear (that lives in the
+    // auto-resolved: reason). Stretching 'agent' to cover the hub would
+    // collapse "a session acted" and "a non-human acted" into one token.
     const attribution = clearedBy.kind === 'agent'
         ? {
             source_kind: 'agent' as const,
@@ -931,10 +932,10 @@ export function buildOperatorUnblockEvent(input: {
         : clearedBy.kind === 'hub'
             ? {
                 source_kind: 'hub' as const,
-                source_ref: principalId,
+                source_ref: HUB_BLOCKER_RESOLUTION_ID,
                 principal: {
-                    kind: 'agent' as const,
-                    id: HUB_UNBLOCK_ACTOR_ID,
+                    kind: 'service' as const,
+                    id: HUB_BLOCKER_RESOLUTION_ID,
                     on_behalf_of: principalId
                 }
             }

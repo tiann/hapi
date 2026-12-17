@@ -1582,11 +1582,11 @@ describe('buildOperatorUnblockEvent (#1717 posterity record)', () => {
         })
         expect(hub).toMatchObject({
             source_kind: 'hub',
-            source_ref: '1',
+            source_ref: 'hapi-hub/blocker-resolution',
             provenance: 'hapi-hub/blocker-resolution',
             principal: {
-                kind: 'agent',
-                id: 'hapi-hub',
+                kind: 'service',
+                id: 'hapi-hub/blocker-resolution',
                 on_behalf_of: '1'
             }
         })
