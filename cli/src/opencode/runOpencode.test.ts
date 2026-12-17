@@ -725,6 +725,24 @@ describe('runOpencode set-session-config handler', () => {
         expect(cancel('missing')).toBe(false);
     });
 
+    it('does not suppress a retried /compact after cancellation probes on a fresh CLI', async () => {
+        await runOpencode({ startedBy: 'runner' });
+        const { onCompactAvailabilityChange, isLocalIdCancelled, messageQueue } = harness.opencodeLoopArgs[0] as {
+            onCompactAvailabilityChange: (available: boolean) => void;
+            isLocalIdCancelled: (id: string) => boolean;
+            messageQueue: MessageQueue2<OpencodeMode>;
+        };
+        onCompactAvailabilityChange(true);
+        const cancel = harness.session.onCancelQueuedMessage.mock.calls[0][0] as (id: string) => boolean;
+        const receive = harness.session.onUserMessage.mock.calls[0][0] as
+            (msg: { content: { text: string } }, id: string) => void;
+        expect(cancel('held')).toBe(false);
+        receive({ content: { text: '/compact' } }, 'held');
+        const batch = await messageQueue.waitForMessagesAndGetAsString();
+        expect(batch?.mode.operation).toBe('compact');
+        expect(isLocalIdCancelled('held')).toBe(false);
+    });
+
     it('never answers in-flight after non-deferred dequeue so /compact ack-race cancellation still records localId', async () => {
         await runOpencode({ startedBy: 'runner' });
         const { messageQueue, isLocalIdCancelled } = harness.opencodeLoopArgs[0] as {

@@ -418,6 +418,8 @@ export async function runOpencode(opts: {
                     // sibling prompt, but must still occupy its real FIFO
                     // position relative to prompts already queued ahead of
                     // it.
+                    // Retry probes cancellation before redelivery. Only a later cancel applies to this attempt.
+                    if (localId) cancelledDequeuedLocalIds.delete(localId);
                     messageQueue.pushIsolated('', { ...buildMode(), operation: 'compact' }, localId);
                     return;
                 }
