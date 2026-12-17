@@ -129,6 +129,8 @@ export default {
   'sessions.view.status.all': 'すべてのセッション',
   'sessions.view.status.active': 'アクティブのみ',
   'sessions.view.status.archived': 'アーカイブ済みのみ',
+  'sessions.view.onlineMachinesOnly': 'オンラインのマシンのみ',
+  'sessions.filter.machinesError': 'オンラインのマシンを読み込めません。再試行するか、「オンラインのマシンのみ」をオフにしてください。',
   'sessions.view.unreadOnly': '未読のみ',
   'sessions.view.reset': 'デフォルトに戻す',
   'sessions.view.fueTitle': '新機能：並べ替えとフィルター',

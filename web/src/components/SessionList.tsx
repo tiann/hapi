@@ -2918,6 +2918,7 @@ export function SessionList(props: {
     titleSuggestionAvailable?: boolean
     machineLabelsById?: Record<string, string>
     machinesById?: Record<string, Machine>
+    machineListState?: 'loading' | 'error' | 'ready'
     selectedSessionId?: string | null
 }) {
     const { t } = useTranslation()
@@ -3240,6 +3241,19 @@ export function SessionList(props: {
         () => prepareSidebarSessions(props.sessions, selectedSessionId),
         [props.sessions, selectedSessionId]
     )
+    const machineListState = listView.onlineMachinesOnly ? props.machineListState ?? 'ready' : 'ready'
+    const onlineMachines = listView.onlineMachinesOnly ? props.machinesById : undefined
+    const filterByOnlineMachine = useCallback((sessions: SessionSummary[]) => {
+        if (!listView.onlineMachinesOnly) return sessions
+        return sessions.filter(session => {
+            const machineId = session.metadata?.machineId
+            return machineId && onlineMachines?.[machineId]?.active
+        })
+    }, [listView.onlineMachinesOnly, onlineMachines])
+    const machineScopedSessions = useMemo(
+        () => filterByOnlineMachine(sidebarSessions),
+        [sidebarSessions, filterByOnlineMachine]
+    )
     const readableSessions = useMemo(
         () => props.sessions.filter(session => shouldShowSessionInSidebar(session, selectedSessionId)),
         [props.sessions, selectedSessionId]
@@ -3274,8 +3288,8 @@ export function SessionList(props: {
         setRevealBlockedSessionId(null)
     }, [blockedDialogSessionId, revealBlockedSessionId, flashBlockedSessionId, pendingBlockedScrollId])
     const allSessions = useMemo(
-        () => filterSessionsForListStatus(sidebarSessions, listView.status, filterExemptId),
-        [sidebarSessions, filterExemptId, listView.status]
+        () => filterSessionsForListStatus(machineScopedSessions, listView.status, filterExemptId),
+        [machineScopedSessions, filterExemptId, listView.status]
     )
     const unreadSessionCount = useMemo(
         () => getUnreadSessionCount(readableSessions),
@@ -3315,7 +3329,7 @@ export function SessionList(props: {
                 const results = (contentSearchResponse?.results ?? []).map(
                     (result) => sessionsById.get(result.session.id) ?? result.session
                 )
-                const prepared = prepareSidebarSessions(results, filterExemptId)
+                const prepared = filterByOnlineMachine(prepareSidebarSessions(results, filterExemptId))
                 const byStatus = filterSessionsForListStatus(prepared, listView.status, filterExemptId)
                 const unreadFiltered = listView.unreadOnly
                     ? filterUnreadSessionsOnly(byStatus, isSessionUnread, filterExemptId)
@@ -3342,7 +3356,7 @@ export function SessionList(props: {
             }
             return matched
         },
-        [allSessions, contentSearchActive, contentSearchResponse, sessionsById, hasTextQuery, isFiltering, normalizedQuery, searchMatchMode, searchScoreIndex, filterExemptId, listView.status, listView.unreadOnly, isSessionUnread, machineLabelsById, timeScopedSessions, timeRange?.start, timeRange?.end] // eslint-disable-line react-hooks/exhaustive-deps
+        [allSessions, contentSearchActive, contentSearchResponse, sessionsById, filterByOnlineMachine, hasTextQuery, isFiltering, normalizedQuery, searchMatchMode, searchScoreIndex, filterExemptId, listView.status, listView.unreadOnly, isSessionUnread, machineLabelsById, timeScopedSessions, timeRange?.start, timeRange?.end] // eslint-disable-line react-hooks/exhaustive-deps
     )
     const contentSnippetBySessionId = useMemo(() => {
         const snippets = new Map<string, string>()
@@ -3400,7 +3414,7 @@ export function SessionList(props: {
         : null
     const singleMachineItem = machineFilters.length === 1
         ? machineFilterItems[0]
-        : soleRegisteredMachine
+        : soleRegisteredMachine && (!listView.onlineMachinesOnly || soleRegisteredMachine.active)
             ? {
                 id: soleRegisteredMachine.id,
                 label: resolveMachineLabel(soleRegisteredMachine.id),
@@ -3599,14 +3613,18 @@ export function SessionList(props: {
         }
         // `filterExemptId` is `revealBlockedSessionId ?? selectedSessionId`
         // — see `restoreSelectedSessionExemption`'s own doc comment for why
-        // the two are not interchangeable. Restoring from `sidebarSessions`,
+        // the two are not interchangeable. Restoring from `machineScopedSessions`,
         // not `visibleSessions`: the saved "Active sessions only" status
         // filter (`listView.status`) already ran against the CURRENT
         // `filterExemptId` upstream of `visibleSessions`, so a jump that
         // just replaced the selected session's exemption can have already
         // erased it from `visibleSessions` too, with nothing left there to
         // restore (#1717 cold-review round 29).
-        return restoreSelectedSessionExemption(filtered, sidebarSessions, selectedSessionId, filterExemptId)
+        if (listView.onlineMachinesOnly && revealBlockedSessionId && !filtered.some(session => session.id === revealBlockedSessionId)) {
+            const target = sidebarSessions.find(session => session.id === revealBlockedSessionId)
+            if (target) filtered = [...filtered, target]
+        }
+        return restoreSelectedSessionExemption(filtered, machineScopedSessions, selectedSessionId, filterExemptId)
     }, [
         showBlockedOnly,
         isScratchlistStatusLoading,
@@ -3620,6 +3638,9 @@ export function SessionList(props: {
         showWorkingOnly,
         listView.unreadOnly,
         visibleSessions,
+        listView.onlineMachinesOnly,
+        revealBlockedSessionId,
+        machineScopedSessions,
         sidebarSessions
     ])
     const machineFilteredSessions = useMemo(
@@ -5714,7 +5735,12 @@ export function SessionList(props: {
                     </div>
                 ) : null}
 
-                {props.sessions.length > 0 && !contentSearchLoading && !contentSearchError && !contentSearchHasIncompleteResults && !isScratchlistStatusLoading && !scratchlistStatusError && (isFiltering || activeMachineFilter !== null || listView.status !== 'all' || listView.unreadOnly || showBlockedOnly) && groups.length === 0 && runningSessionTotal === 0 && globalPinnedSessions.length === 0 && blockedSectionSessions.length === 0 ? (
+                {props.sessions.length > 0 && machineListState !== 'ready' ? (
+                    <div role={machineListState === 'error' ? 'alert' : 'status'} className="px-4 py-8 text-center text-sm text-[var(--app-hint)]">
+                        {t(machineListState === 'error' ? 'sessions.filter.machinesError' : 'loading.machines')}
+                    </div>
+                ) : null}
+                {props.sessions.length > 0 && machineListState === 'ready' && !contentSearchLoading && !contentSearchError && !contentSearchHasIncompleteResults && !isScratchlistStatusLoading && !scratchlistStatusError && (isFiltering || activeMachineFilter !== null || listView.status !== 'all' || listView.unreadOnly || listView.onlineMachinesOnly || showBlockedOnly) && groups.length === 0 && runningSessionTotal === 0 && globalPinnedSessions.length === 0 && blockedSectionSessions.length === 0 ? (
                     <div className="px-4 py-8 text-center text-sm text-[var(--app-hint)]">
                         {contentSearchActive
                             ? contentSearchReady

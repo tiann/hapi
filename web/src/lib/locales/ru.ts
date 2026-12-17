@@ -92,6 +92,8 @@ export default {
   'sessions.view.status.all': 'Все сессии',
   'sessions.view.status.active': 'Только активные',
   'sessions.view.status.archived': 'Только архивные',
+  'sessions.view.onlineMachinesOnly': 'Только машины в сети',
+  'sessions.filter.machinesError': 'Не удалось загрузить список машин в сети. Повторите попытку или отключите фильтр «Только машины в сети».',
   'sessions.view.unreadOnly': 'Только непрочитанные',
   'sessions.view.reset': 'Сбросить',
   'sessions.view.fueTitle': 'Новое: сортировка и фильтр',
