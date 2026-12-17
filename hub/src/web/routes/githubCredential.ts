@@ -4,6 +4,7 @@ import { getConfiguration } from '../../configuration'
 import {
     clearGithubCredential,
     getGithubCredentialStatus,
+    GithubCredentialConflictError,
     recheckGithubCredential,
     setGithubCredential,
     type GithubCredentialStatus,
@@ -58,6 +59,9 @@ export function createGithubCredentialRoutes(
             const status = await deps.setToken(parsed.data.token)
             return c.json(status)
         } catch (error) {
+            if (error instanceof GithubCredentialConflictError) {
+                return c.json({ error: error.message, code: 'conflict', status: error.status }, 409)
+            }
             const message = error instanceof Error ? error.message : 'Failed to save token'
             return c.json({ error: message }, 500)
         }

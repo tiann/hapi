@@ -4,11 +4,19 @@ import { ApiError, type GithubCredentialCheckResult, type GithubCredentialStatus
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/Spinner'
 import { SettingsPageContent, SettingsSection } from '@/components/settings/SettingsPrimitives'
+import { getNamespaceFromToken } from '@/components/settings/SettingsNav'
 import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
 import { useTranslation } from '@/lib/use-translation'
 
 const GITHUB_TOKEN_CREATE_URL = 'https://github.com/settings/personal-access-tokens/new'
+
+// Re-read the hub's stored status every 5 min while the page is mounted —
+// this hits the hub's own GET (a settings read, no GitHub call), never a
+// fresh validation, so an open tab doesn't become a background consumer of
+// GitHub's rate budget. Catches the gap between this and the hub's own 6h
+// recheck timer; a left-open tab shouldn't show hours-stale "Working".
+const STATUS_POLL_INTERVAL_MS = 5 * 60 * 1000
 
 const RESULT_COLOR: Record<GithubCredentialCheckResult, string> = {
     valid: 'text-green-600',
@@ -20,19 +28,28 @@ const RESULT_COLOR: Record<GithubCredentialCheckResult, string> = {
 
 export default function SettingsGithubPage() {
     const { t } = useTranslation()
-    const { api } = useAppContext()
+    const { api, token } = useAppContext()
     const queryClient = useQueryClient()
     const [tokenInput, setTokenInput] = useState('')
     const [formError, setFormError] = useState<string | null>(null)
     const [actionError, setActionError] = useState<string | null>(null)
 
+    // Scoped by namespace, not just a fixed key: a same-tab account swap
+    // without a full reload must get a fresh cache entry, never render a
+    // prior owner's cached repo names to whoever is authenticated now. The
+    // hub's own GET already 403s a non-owner; `enabled` stops this page
+    // from even asking on their behalf.
+    const namespace = getNamespaceFromToken(token)
+    const isOwner = namespace === 'default'
     const statusQuery = useQuery({
-        queryKey: queryKeys.githubCredential,
+        queryKey: [...queryKeys.githubCredential, namespace],
         queryFn: () => api.fetchGithubCredential(),
+        enabled: Boolean(api) && isOwner,
+        refetchInterval: STATUS_POLL_INTERVAL_MS,
     })
 
     function applyStatus(status: GithubCredentialStatus) {
-        queryClient.setQueryData(queryKeys.githubCredential, status)
+        queryClient.setQueryData([...queryKeys.githubCredential, namespace], status)
     }
 
     const save = useMutation({
@@ -176,6 +193,9 @@ export default function SettingsGithubPage() {
                                                 <li key={repo}>{repo}</li>
                                             ))}
                                         </ul>
+                                    )}
+                                    {check.visibleReposError && (
+                                        <p className="text-amber-600">{t('settings.github.visibleReposError')}</p>
                                     )}
                                     {status.broadScopeWarning && (
                                         <p className="text-amber-600">{t('settings.github.broadScopeWarning')}</p>

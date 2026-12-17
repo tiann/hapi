@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import { Hono } from 'hono'
 import type { WebAppEnv } from '../middleware/auth'
-import type { GithubCredentialStatus } from '../../config/githubCredential'
+import { GithubCredentialConflictError, type GithubCredentialStatus } from '../../config/githubCredential'
 import { createGithubCredentialRoutes, type GithubCredentialRouteDeps } from './githubCredential'
 
 const NOT_CONFIGURED: GithubCredentialStatus = {
@@ -50,6 +50,7 @@ describe('github credential routes', () => {
                 visibleRepoCount: 1,
                 visibleRepos: ['octocat/hello-world'],
                 hasMoreRepos: false,
+                visibleReposError: null,
                 classicScopes: null,
                 error: null,
                 checkedAt: '2026-01-01T00:00:00.000Z',
@@ -107,6 +108,29 @@ describe('github credential routes', () => {
         })
         expect(response.status).toBe(500)
         expect(await response.json()).toEqual({ error: 'Token is required' })
+    })
+
+    it('maps a discarded save to 409, not 200 — a conflict must never read as success', async () => {
+        const winningStatus: GithubCredentialStatus = {
+            configured: true,
+            hint: '••••aaaa',
+            broadScopeWarning: false,
+            check: null,
+        }
+        const app = createApp({
+            setToken: async () => {
+                throw new GithubCredentialConflictError(winningStatus)
+            },
+        })
+        const response = await app.request('/api/settings/github-credential', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ token: 'token-b' }),
+        })
+        expect(response.status).toBe(409)
+        const body = await response.json() as { code?: string; status?: GithubCredentialStatus }
+        expect(body.code).toBe('conflict')
+        expect(body.status).toEqual(winningStatus)
     })
 
     it('clears the credential on DELETE', async () => {

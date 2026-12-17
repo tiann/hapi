@@ -568,6 +568,7 @@ export default {
   'settings.github.expiry': 'Expires {date}',
   'settings.github.expiry.none': 'No expiration reported',
   'settings.github.visibleRepos': 'Can see {count} repositories',
+  'settings.github.visibleReposError': 'Could not check which repositories this token can see — try "Check now" again shortly.',
   'settings.github.broadScopeWarning': 'This looks like a classic token with broad access (e.g. "repo"). Consider replacing it with a fine-grained token scoped to just the repositories you want tracked.',
   'settings.github.checkedAt': 'Last checked {time}',
   'settings.github.unvalidated': 'Saved, not checked yet.',

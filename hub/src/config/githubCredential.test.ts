@@ -6,6 +6,7 @@ import {
     checkGithubToken,
     clearGithubCredential,
     getGithubCredentialStatus,
+    GithubCredentialConflictError,
     recheckGithubCredential,
     setGithubCredential,
     type GithubCredentialCheck,
@@ -24,6 +25,7 @@ function fakeRecord(token: string, expiresAt: string | null) {
         visibleRepoCount: null,
         visibleRepos: [],
         hasMoreRepos: false,
+        visibleReposError: null,
         classicScopes: null,
         error: null,
         checkedAt: new Date(0).toISOString(),
@@ -178,7 +180,7 @@ describe('githubCredential', () => {
             expect(check.classicScopes).toEqual(['repo', 'gist'])
         })
 
-        it('still reports identity/expiry when the repo list probe fails', async () => {
+        it('still reports identity/expiry when the repo list probe fails, but explains why with visibleReposError (distinct from a confirmed zero)', async () => {
             const fetchImpl = (async (url: string | URL) => {
                 const href = url.toString()
                 if (href.endsWith('/user')) return jsonResponse({ login: 'octocat' })
@@ -187,6 +189,28 @@ describe('githubCredential', () => {
             const check = await checkGithubToken('token-abc', fetchImpl)
             expect(check.result).toBe('valid')
             expect(check.visibleRepoCount).toBeNull()
+            expect(check.visibleReposError).not.toBeNull()
+        })
+
+        it('does not set visibleReposError when the repo probe genuinely returns zero repositories', async () => {
+            const fetchImpl = (async (url: string | URL) => {
+                const href = url.toString()
+                if (href.endsWith('/user')) return jsonResponse({ login: 'octocat' })
+                return jsonResponse([])
+            }) as unknown as typeof fetch
+            const check = await checkGithubToken('token-abc', fetchImpl)
+            expect(check.visibleRepoCount).toBe(0)
+            expect(check.visibleReposError).toBeNull()
+        })
+
+        it('preserves a previously known expiry across a transient network failure instead of erasing it', async () => {
+            const fetchImpl = (async () => {
+                throw new Error('ECONNRESET')
+            }) as unknown as typeof fetch
+            const pastExpiry = new Date(Date.now() - 86_400_000).toISOString()
+            const check = await checkGithubToken('token-abc', fetchImpl, fakeRecord('token-abc', pastExpiry))
+            expect(check.result).toBe('error')
+            expect(check.expiresAt).toBe(pastExpiry)
         })
     })
 
@@ -348,7 +372,7 @@ describe('githubCredential', () => {
             expect(onDisk.githubCredential.token).toBe('token-B')
         })
 
-        it('an explicit save discards its result instead of resurrecting over a Remove that lands mid-validation', async () => {
+        it('an explicit save throws a conflict instead of resurrecting over a Remove that lands mid-validation — a discarded save must not read as success', async () => {
             dir = makeTempDir()
             const seedFetch = (async () => jsonResponse({ login: 'octocat' })) as unknown as typeof fetch
             await setGithubCredential(dir, 'token-A', seedFetch)
@@ -364,13 +388,19 @@ describe('githubCredential', () => {
                 return jsonResponse([])
             }) as unknown as typeof fetch
 
-            const status = await setGithubCredential(dir, 'token-B', raceFetch)
-            expect(status.configured).toBe(false)
+            let caught: unknown = null
+            try {
+                await setGithubCredential(dir, 'token-B', raceFetch)
+            } catch (error) {
+                caught = error
+            }
+            expect(caught).toBeInstanceOf(GithubCredentialConflictError)
+            expect((caught as GithubCredentialConflictError).status.configured).toBe(false)
             const onDisk = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'))
             expect(onDisk.githubCredential.token).toBeUndefined()
         })
 
-        it('a FIRST save discards its result instead of resurrecting over a Remove that completes mid-validation — token equality alone cannot catch this (undefined -> undefined looks unchanged)', async () => {
+        it('a FIRST save throws a conflict instead of resurrecting over a Remove that completes mid-validation — token equality alone cannot catch this (undefined -> undefined looks unchanged)', async () => {
             dir = makeTempDir()
             let cleared = false
             const raceFetch = (async (url: string | URL) => {
@@ -387,11 +417,37 @@ describe('githubCredential', () => {
                 return jsonResponse([])
             }) as unknown as typeof fetch
 
-            const status = await setGithubCredential(dir, 'token-first', raceFetch)
+            let caught: unknown = null
+            try {
+                await setGithubCredential(dir, 'token-first', raceFetch)
+            } catch (error) {
+                caught = error
+            }
             expect(cleared).toBe(true)
-            expect(status.configured).toBe(false)
+            expect(caught).toBeInstanceOf(GithubCredentialConflictError)
+            expect((caught as GithubCredentialConflictError).status.configured).toBe(false)
             const onDisk = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'))
             expect(onDisk.githubCredential.token).toBeUndefined()
+        })
+
+        it('a discarded save throws, while a discarded recheck still just returns current status — callers with no input to protect are not forced into error handling', async () => {
+            dir = makeTempDir()
+            const seedFetch = (async () => jsonResponse({ login: 'octocat' })) as unknown as typeof fetch
+            await setGithubCredential(dir, 'token-A', seedFetch)
+
+            const raceFetch = (async (url: string | URL) => {
+                const href = url.toString()
+                if (href.endsWith('/user')) {
+                    // A concurrent save replaces token-A with token-B while
+                    // this recheck of token-A is still validating.
+                    await setGithubCredential(dir as string, 'token-B', seedFetch)
+                    return jsonResponse({ login: 'octocat-stale' })
+                }
+                return jsonResponse([])
+            }) as unknown as typeof fetch
+
+            const status = await recheckGithubCredential(dir, raceFetch)
+            expect(status?.configured).toBe(true)
         })
 
         it('never reads or mixes in GITHUB_TOKEN/GH_TOKEN — every call is authorized with exactly the settings-stored token', async () => {

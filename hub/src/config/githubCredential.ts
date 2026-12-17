@@ -31,6 +31,12 @@ export interface GithubCredentialCheck {
     visibleRepoCount: number | null
     visibleRepos: string[]
     hasMoreRepos: boolean
+    /**
+     * Set when identity succeeded but the repository-visibility probe
+     * itself failed or was rate-limited (distinct from a confirmed zero:
+     * that case leaves this null and `visibleRepoCount` at `0`, not `null`).
+     */
+    visibleReposError: string | null
     /** Only present for classic PATs / OAuth tokens (`X-OAuth-Scopes`); fine-grained tokens don't send it. */
     classicScopes: string[] | null
     error: string | null
@@ -72,6 +78,20 @@ function parseExpiration(header: string | null): string | null {
     const normalized = header.trim().replace(' UTC', 'Z').replace(' ', 'T')
     const parsed = new Date(normalized)
     return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString()
+}
+
+/**
+ * The ONLY place `expiresAt` gets decided, for every branch of
+ * {@link checkGithubToken} — including the ones with no response to read a
+ * header from. Three separate rounds of review each found a different
+ * branch independently getting this wrong (401 nulling it, a replacement
+ * inheriting it, a network error nulling it); the fix is not a fourth
+ * branch-local patch, it's removing every branch's ability to decide this
+ * for itself. Fresh header wins; otherwise the previous (identity-gated)
+ * value; otherwise null.
+ */
+function resolveExpiresAt(freshHeader: string | null, previousExpiresAt: string | null): string | null {
+    return parseExpiration(freshHeader) ?? previousExpiresAt
 }
 
 function parseScopes(header: string | null): string[] | null {
@@ -153,10 +173,11 @@ export async function checkGithubToken(
         return {
             result: 'invalid',
             login: null,
-            expiresAt: null,
+            expiresAt: resolveExpiresAt(null, previousExpiresAt),
             visibleRepoCount: null,
             visibleRepos: [],
             hasMoreRepos: false,
+            visibleReposError: null,
             classicScopes: null,
             error: 'Token contains invalid characters',
             checkedAt,
@@ -171,17 +192,18 @@ export async function checkGithubToken(
         return {
             result: 'error',
             login: null,
-            expiresAt: null,
+            expiresAt: resolveExpiresAt(null, previousExpiresAt),
             visibleRepoCount: null,
             visibleRepos: [],
             hasMoreRepos: false,
+            visibleReposError: null,
             classicScopes: null,
             error: 'Network error contacting GitHub',
             checkedAt,
         }
     }
 
-    const expiresAt = parseExpiration(response.headers.get('github-authentication-token-expiration'))
+    const expiresAt = resolveExpiresAt(response.headers.get('github-authentication-token-expiration'), previousExpiresAt)
     const classicScopes = parseScopes(response.headers.get('x-oauth-scopes'))
 
     if (response.status === 401) {
@@ -207,10 +229,11 @@ export async function checkGithubToken(
         return {
             result: expired ? 'expired' : 'invalid',
             login: null,
-            expiresAt: expired ? (expiresAt ?? previousExpiresAt) : expiresAt,
+            expiresAt,
             visibleRepoCount: null,
             visibleRepos: [],
             hasMoreRepos: false,
+            visibleReposError: null,
             classicScopes,
             error: message ?? 'GitHub rejected this token (bad credentials)',
             checkedAt,
@@ -225,6 +248,7 @@ export async function checkGithubToken(
             visibleRepoCount: null,
             visibleRepos: [],
             hasMoreRepos: false,
+            visibleReposError: null,
             classicScopes,
             error: 'GitHub rate-limited this check — try again shortly',
             checkedAt,
@@ -243,6 +267,7 @@ export async function checkGithubToken(
             visibleRepoCount: null,
             visibleRepos: [],
             hasMoreRepos: false,
+            visibleReposError: null,
             classicScopes,
             error: message,
             checkedAt,
@@ -263,6 +288,11 @@ export async function checkGithubToken(
         visibleRepoCount: repos?.count ?? null,
         visibleRepos: repos?.sample ?? [],
         hasMoreRepos: repos?.hasMore ?? false,
+        // Identity succeeded even when the repos probe didn't — distinct
+        // from a confirmed zero (fetchVisibleRepos returns a count:0
+        // object for that, not null), so this is never set alongside a
+        // real repo list.
+        visibleReposError: repos === null ? 'Could not check repository visibility — try Check now again shortly.' : null,
         classicScopes,
         error: null,
         checkedAt,
@@ -290,6 +320,22 @@ export async function getGithubCredentialStatus(dataDir: string): Promise<Github
 }
 
 /**
+ * Thrown by {@link setGithubCredential} when its write was discarded
+ * because another save, Remove, or recheck committed first. `status`
+ * carries whatever is actually stored now, so a caller that wants to show
+ * the current truth (rather than just failing) still can — but the point
+ * of throwing rather than returning 200 is that a discarded save is not a
+ * success: silently returning the *winning* request's status let the
+ * *losing* tab believe its own submission had been saved and validated.
+ */
+export class GithubCredentialConflictError extends Error {
+    constructor(public readonly status: GithubCredentialStatus) {
+        super('The credential changed while this save was being validated — check the current status and try again.')
+        this.name = 'GithubCredentialConflictError'
+    }
+}
+
+/**
  * Validate `token` against GitHub (slow — a network call, run outside any
  * lock), then persist the result only if the stored credential's revision
  * still matches `revisionAtStart` by the time we get inside the settings
@@ -306,29 +352,43 @@ export async function getGithubCredentialStatus(dataDir: string): Promise<Github
  * (undefined -> undefined looks unchanged) and to any mutation that happens
  * to round-trip back to the same token value. If the subject changed
  * underneath us, discard the result instead of writing it.
+ *
+ * `onDiscard` decides what a discard means to the caller: `'throw'` (an
+ * explicit save has no way to tell "my save landed" from "someone else's
+ * did" unless the discard case is distinguishable from success — see
+ * {@link GithubCredentialConflictError}) or `'return'` (a background
+ * recheck has no input to protect; silently reporting current truth is
+ * correct there, not a bug to surface).
  */
 async function validateAndPersist(
     dataDir: string,
     token: string,
     fetchImpl: FetchLike,
     revisionAtStart: number,
-    previousRecord: Pick<StoredGithubCredential, 'token' | 'check'> | null
+    previousRecord: Pick<StoredGithubCredential, 'token' | 'check'> | null,
+    onDiscard: 'throw' | 'return'
 ): Promise<GithubCredentialStatus> {
     const trimmed = token.trim()
     if (!trimmed) throw new Error('Token is required')
 
     const check = await checkGithubToken(trimmed, fetchImpl, previousRecord)
     const settingsFile = getSettingsFile(dataDir)
+    let applied = true
     const stored = await updateSettings(settingsFile, (settings) => {
         const current = readStored(settings)
         const currentRevision = current.revision ?? 0
         if (currentRevision !== revisionAtStart) {
+            applied = false
             return { settings, result: current, write: false }
         }
         const next: StoredGithubCredential = { token: trimmed, check, revision: currentRevision + 1 }
         return { settings: { ...settings, githubCredential: next }, result: next }
     })
-    return buildStatus(stored)
+    const status = buildStatus(stored)
+    if (!applied && onDiscard === 'throw') {
+        throw new GithubCredentialConflictError(status)
+    }
+    return status
 }
 
 /**
@@ -338,6 +398,10 @@ async function validateAndPersist(
  * "the same credential, rechecked" or "a fresh replacement" is an identity
  * question that function answers itself; this caller does not special-case
  * it.
+ *
+ * Throws {@link GithubCredentialConflictError} if a concurrent mutation
+ * wins the race — callers (the PUT route) must map that to a non-2xx
+ * response rather than treating it as a plain success.
  */
 export async function setGithubCredential(
     dataDir: string,
@@ -346,7 +410,7 @@ export async function setGithubCredential(
 ): Promise<GithubCredentialStatus> {
     const settingsFile = getSettingsFile(dataDir)
     const stored = (await readSettings(settingsFile))?.githubCredential ?? null
-    return validateAndPersist(dataDir, token, fetchImpl, stored?.revision ?? 0, stored)
+    return validateAndPersist(dataDir, token, fetchImpl, stored?.revision ?? 0, stored, 'throw')
 }
 
 export async function clearGithubCredential(dataDir: string): Promise<GithubCredentialStatus> {
@@ -375,7 +439,7 @@ export async function recheckGithubCredential(
     const stored = settings?.githubCredential ?? null
     const token = stored?.token
     if (!token) return null
-    return validateAndPersist(dataDir, token, fetchImpl, stored?.revision ?? 0, stored)
+    return validateAndPersist(dataDir, token, fetchImpl, stored?.revision ?? 0, stored, 'return')
 }
 
 /** Expiry drift is the whole point (tiann/hapi#2969) — check well before a fine-grained token's default lifetime lapses. */

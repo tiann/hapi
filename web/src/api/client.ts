@@ -161,6 +161,8 @@ export interface GithubCredentialCheck {
     visibleRepoCount: number | null
     visibleRepos: string[]
     hasMoreRepos: boolean
+    /** Set when identity succeeded but the repo-visibility probe itself failed (distinct from a confirmed zero). */
+    visibleReposError: string | null
     classicScopes: string[] | null
     error: string | null
     checkedAt: string
