@@ -113,6 +113,21 @@ export function blockerReferenceKey(ref: BlockerReference): string {
     return unresolvedKey(ref)
 }
 
+/**
+ * True when `[start, end)` lies inside an unclosed `(...)` span.
+ * Annotation / smuggled-condition parentheticals are handled by the
+ * complete-match residual gate — cite extraction must not invent a second
+ * dependency from `(#2966)` or similar.
+ */
+function isInsideParenthetical(text: string, start: number, end: number): boolean {
+    const before = text.slice(0, start)
+    const lastOpen = before.lastIndexOf('(')
+    if (lastOpen < 0) return false
+    const lastClose = before.lastIndexOf(')')
+    if (lastClose > lastOpen) return false
+    return text.slice(end).includes(')')
+}
+
 function pushUnique(out: BlockerReference[], seen: Set<string>, ref: BlockerReference): void {
     const key = blockerReferenceKey(ref)
     const existing = out.find((item) => blockerReferenceKey(item) === key)
@@ -422,6 +437,7 @@ export function parseBlockerReferences(
         if (!owner || !repo || !Number.isInteger(number) || number <= 0) continue
         const index = match.index ?? 0
         const end = index + match[0].length
+        if (isInsideParenthetical(text, index, end)) continue
         claim(index, end)
         const dep = maybeGithubDependency(text, index, end, {
             kind: 'github',
@@ -441,6 +457,7 @@ export function parseBlockerReferences(
         const index = match.index ?? 0
         const end = index + match[0].length
         if (isClaimed(index, end)) continue
+        if (isInsideParenthetical(text, index, end)) continue
         claim(index, end)
         if (!refIsDependencyCondition(text, index, end)) continue
         pushUnique(out, seen, {
@@ -461,6 +478,7 @@ export function parseBlockerReferences(
         const index = match.index ?? 0
         if (isClaimed(index, index + match[0].length)) continue
         const end = index + match[0].length
+        if (isInsideParenthetical(text, index, end)) continue
         claim(index, end)
         const dep = maybeGithubDependency(text, index, end, {
             kind: 'github',
@@ -478,6 +496,7 @@ export function parseBlockerReferences(
         if (!sessionId || sessionId === selfId) continue
         const index = match.index ?? 0
         const end = index + match[0].length
+        if (isInsideParenthetical(text, index, end)) continue
         claim(index, end)
         const dep = maybeSessionDependency(text, index, end, sessionId)
         if (dep) pushUnique(out, seen, dep)
@@ -492,6 +511,7 @@ export function parseBlockerReferences(
         const index = match.index ?? 0
         if (isClaimed(index, index + match[0].length)) continue
         const end = index + match[0].length
+        if (isInsideParenthetical(text, index, end)) continue
         if (!refIsDependencyCondition(text, index, end)) continue
         const before = text.slice(Math.max(0, index - 48), index).toLowerCase()
         const sessionCue = /\b(session|peer|waiting on|blocked on|depends on|\/sessions\/)\b/.test(before)
@@ -512,6 +532,7 @@ export function parseBlockerReferences(
         const claimStart = hashOffset >= 0 ? index + hashOffset : index
         const end = index + match[0].length
         if (isClaimed(claimStart, end)) continue
+        if (isInsideParenthetical(text, claimStart, end)) continue
         if (!refIsDependencyCondition(text, claimStart, end)) continue
         claim(claimStart, end)
         const qualified = qualifyBareNumber(number, linked)
@@ -608,18 +629,26 @@ function findDependencyCiteSpan(
 }
 
 /**
- * Parentheticals allowed only as annotations (e.g. "(Lane A)"), not as
- * smuggled extra wait conditions ("(smoke tests must also pass)").
+ * Parentheticals are stripped only when the entire inner text matches a
+ * known annotation shape. Anything else is an unverified condition — same
+ * complete-match inversion as the outer residual gate (no condition-word
+ * blacklist that free text can walk around).
+ *
+ * Allowed shapes: `(Lane A)`, `(#2966)` / `(PR #2966)`, bare tags (`GATE4`).
  */
+function isAllowedAnnotationParenthetical(inner: string): boolean {
+    const trimmed = inner.trim()
+    if (!trimmed) return false
+    if (/^lane\s+[A-Za-z0-9]+$/i.test(trimmed)) return true
+    if (/^(?:#\d+|(?:pr|issue)\s*#?\s*\d+)$/i.test(trimmed)) return true
+    // Bare tag — letters/digits/underscore only, no spaces or free prose.
+    if (/^[A-Za-z][A-Za-z0-9_]{0,15}$/.test(trimmed)) return true
+    return false
+}
+
 function stripAnnotationParentheticals(text: string): string | null {
     for (const match of text.matchAll(/\(([^)]*)\)/g)) {
-        const inner = match[1] ?? ''
-        if (
-            /\b(must|also|\band\b|\bor\b|approval|sign-?off|tests?|pass(?:es|ing)?|waiting|blocked|depends)\b/i
-                .test(inner)
-        ) {
-            return null
-        }
+        if (!isAllowedAnnotationParenthetical(match[1] ?? '')) return null
     }
     return text.replace(/\s*\([^)]*\)/g, ' ')
 }

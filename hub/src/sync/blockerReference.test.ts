@@ -36,6 +36,8 @@ describe('parseBlockerReferences — real AGENT_NOTIFY_SUMMARY prose', () => {
     it('extracts a fully-qualified upstream PR from census-shaped note text', () => {
         // cursor inline model-error detect — blocked on tiann/hapi#987
         const note = 'Waiting on upstream PR tiann/hapi#987 (Lane A, maintainer-only merge)'
+        // Parser still extracts the cite; auto-clear requires a stricter
+        // complete-match annotation whitelist (see selectAutoClearable*).
         expect(keysOf(parseBlockerReferences(note))).toEqual(['tiann/hapi#987'])
     })
 
@@ -288,15 +290,38 @@ describe('selectAutoClearableBlockerReferences — complete-match single depende
         ))).toEqual(['tiann/hapi#987'])
     })
 
-    it('accepts census parenthetical annotations that are not extra conditions', () => {
+    it('accepts whitelisted annotation parentheticals (Lane / #N / bare tag)', () => {
         expect(keysOf(selectAutoClearableBlockerReferences(
-            'Waiting on upstream PR tiann/hapi#987 (Lane A, maintainer-only merge)'
+            'Waiting on upstream PR tiann/hapi#987 (Lane A)'
         ))).toEqual(['tiann/hapi#987'])
+        expect(keysOf(selectAutoClearableBlockerReferences(
+            'Waiting on acme/app#42 (#2966)'
+        ))).toEqual(['acme/app#42'])
+        expect(keysOf(selectAutoClearableBlockerReferences(
+            'Waiting on acme/app#42 (GATE4)'
+        ))).toEqual(['acme/app#42'])
     })
 
     it('rejects residual free-form conditions (smoke tests)', () => {
         expect(selectAutoClearableBlockerReferences(
             'Waiting on acme/app#42\nStaging smoke tests must also pass before rollout'
+        )).toEqual([])
+    })
+
+    it('rejects parenthetical conditions that lack indicator keywords', () => {
+        // Blacklist inversion hole: no must/also/approval words, still a wait.
+        expect(selectAutoClearableBlockerReferences(
+            'Waiting on acme/app#42 (ops flips the flag at 0600)'
+        )).toEqual([])
+        expect(selectAutoClearableBlockerReferences(
+            'Waiting on acme/app#42 (needs Jess to flip the flag)'
+        )).toEqual([])
+    })
+
+    it('rejects free-prose parentheticals even when census-shaped', () => {
+        // Former census annotation — not a whitelisted shape; keep the badge.
+        expect(selectAutoClearableBlockerReferences(
+            'Waiting on upstream PR tiann/hapi#987 (Lane A, maintainer-only merge)'
         )).toEqual([])
     })
 
