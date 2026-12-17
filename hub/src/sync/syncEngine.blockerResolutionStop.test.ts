@@ -1,0 +1,149 @@
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Store } from '../store'
+import { RpcRegistry } from '../socket/rpcRegistry'
+import {
+    createConfiguration,
+    resetConfigurationForTests
+} from '../configuration'
+import { SyncEngine } from './syncEngine'
+import type { SessionCache } from './sessionCache'
+
+/**
+ * Soup added `blockerResolutionStopped` (entry + pre-apply) without a red/green.
+ * These tests own that guard for upstream: stop() must prevent clearances even
+ * when a sweep is already awaiting a GitHub check (#2970 / #2971 teardown class).
+ */
+describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
+    const NAMESPACE = 'default'
+    const NOW = 1_700_000_000_000
+    let store: Store
+    let engine: SyncEngine
+    let previousFetch: typeof globalThis.fetch | undefined
+    let previousAwareness: string | undefined
+    let previousHome: string | undefined
+    let homeDir = ''
+
+    function cache(): SessionCache {
+        return (engine as unknown as { sessionCache: SessionCache }).sessionCache
+    }
+
+    function reconcile(): Promise<void> {
+        return (engine as unknown as {
+            reconcileBlockerResolutions: () => Promise<void>
+        }).reconcileBlockerResolutions()
+    }
+
+    function insertBlockedOnPeer(peerId: string): string {
+        const peer = cache().getOrCreateSession(
+            peerId,
+            { path: '/tmp/p', host: 'h', lifecycleState: 'idle' },
+            null,
+            NAMESPACE
+        )
+        cache().setSessionLastNotify(peer.id, {
+            status: 'done',
+            at: NOW,
+            note: null
+        })
+        const blocked = cache().getOrCreateSession(
+            'blocked-on-peer',
+            { path: '/tmp/p', host: 'h', lifecycleState: 'idle' },
+            null,
+            NAMESPACE
+        )
+        cache().setSessionLastNotify(blocked.id, {
+            status: 'blocked',
+            at: NOW - 30_000,
+            note: `Blocked on peer /sessions/${peer.id}`
+        })
+        return blocked.id
+    }
+
+    function insertBlockedOnGithub(): string {
+        const blocked = cache().getOrCreateSession(
+            'blocked-on-gh',
+            { path: '/tmp/p', host: 'h', lifecycleState: 'idle' },
+            null,
+            NAMESPACE
+        )
+        cache().setSessionLastNotify(blocked.id, {
+            status: 'blocked',
+            at: NOW - 30_000,
+            note: 'Waiting on https://github.com/tiann/hapi/pull/987'
+        })
+        return blocked.id
+    }
+
+    beforeEach(() => {
+        store = new Store(':memory:')
+        engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        previousFetch = globalThis.fetch
+        previousAwareness = process.env.HAPI_GITHUB_PR_AWARENESS
+        previousHome = process.env.HAPI_HOME
+    })
+
+    afterEach(() => {
+        engine.stop()
+        if (previousFetch) globalThis.fetch = previousFetch
+        if (previousAwareness === undefined) delete process.env.HAPI_GITHUB_PR_AWARENESS
+        else process.env.HAPI_GITHUB_PR_AWARENESS = previousAwareness
+        if (previousHome === undefined) delete process.env.HAPI_HOME
+        else process.env.HAPI_HOME = previousHome
+        if (homeDir) {
+            resetConfigurationForTests(homeDir)
+            rmSync(homeDir, { recursive: true, force: true })
+            homeDir = ''
+        } else {
+            resetConfigurationForTests()
+        }
+    })
+
+    it('does not apply a peer clearance after stop() (entry guard)', async () => {
+        const peerId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        const blockedId = insertBlockedOnPeer(peerId)
+        engine.stop()
+        await reconcile()
+        expect(cache().getSession(blockedId)?.blockedAck).toBeFalsy()
+        expect(store.sessions.getSession(blockedId)?.blockedAckAt ?? null).toBeNull()
+    })
+
+    it('still clears a peer blocker when stop() has not been called', async () => {
+        const peerId = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff'
+        const blockedId = insertBlockedOnPeer(peerId)
+        await reconcile()
+        expect(cache().getSession(blockedId)?.blockedAck).toBeTruthy()
+    })
+
+    it('does not apply a clearance resolved after stop() mid-await (pre-apply guard)', async () => {
+        homeDir = mkdtempSync(join(tmpdir(), 'hapi-blocker-stop-'))
+        process.env.HAPI_HOME = homeDir
+        process.env.HAPI_GITHUB_PR_AWARENESS = '1'
+        resetConfigurationForTests()
+        await createConfiguration()
+
+        const blockedId = insertBlockedOnGithub()
+        let release!: (response: Response) => void
+        const gate = new Promise<Response>((resolve) => {
+            release = resolve
+        })
+        globalThis.fetch = (async () => gate) as typeof fetch
+
+        const pending = reconcile()
+        // Yield so the sweep reaches the awaiting fetch before we stop.
+        await Promise.resolve()
+        await Promise.resolve()
+        await Promise.resolve()
+        engine.stop()
+        release(new Response(JSON.stringify({ state: 'closed', pull_request: {} }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' }
+        }))
+        await pending
+
+        expect(cache().getSession(blockedId)?.blockedAck).toBeFalsy()
+        expect(store.sessions.getSession(blockedId)?.blockedAckAt ?? null).toBeNull()
+    })
+})

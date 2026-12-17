@@ -380,6 +380,15 @@ export class SyncEngine {
     private readonly rpcGateway: RpcGateway
     /** In-memory cooldown for #2966 Variant A — never persisted (read-side only). */
     private readonly blockerResolutionSweepState: BlockerResolutionSweepState = createBlockerResolutionSweepState()
+    /**
+     * Set by `stop()` so an in-flight blocker-resolution sweep cannot touch the
+     * store after teardown. `clearInterval` only prevents *new* sweeps; a sweep
+     * that began before `stop()` can still be awaiting a GitHub or peer check
+     * when the store closes. Checked on entry to `reconcileBlockerResolutions`
+     * and again immediately before applying a clearance (the await window spans
+     * both). See #2970 / PR #2971 for the related inactivity-tick teardown flake.
+     */
+    private blockerResolutionStopped = false
     private inactivityTimer: NodeJS.Timeout | null = null
     /** Sessions that emitted `session-ready` (Cursor ACP or validated Pi get_state). */
     private readonly sessionReadyIds = new Set<string>()
@@ -556,6 +565,7 @@ export class SyncEngine {
     }
 
     stop(): void {
+        this.blockerResolutionStopped = true
         this.receiptService?.dispose()
         this.automaticTitleSuggestionService.stop()
         this.titleTurnCompletedIds.clear()
@@ -3095,6 +3105,7 @@ export class SyncEngine {
      * they stay distinguishable from operator acks (known Variant A limit).
      */
     private async reconcileBlockerResolutions(): Promise<void> {
+        if (this.blockerResolutionStopped) return
         if (!isBlockerResolutionEnabled()) return
         const state = this.blockerResolutionSweepState
         // Reuse hub githubPrAwareness (#1162) — default off, so stock hubs
@@ -3128,6 +3139,11 @@ export class SyncEngine {
                 },
                 getSessionForApply: (sessionId) => this.sessionCache.getSession(sessionId),
                 applyClearance: (clearance) => {
+                    // Teardown guard: the sweep may have been awaiting a GitHub
+                    // check while stop() ran, so re-check here as well as on
+                    // entry — this is the point that would write to a closed
+                    // store, and the await window sits between the two checks.
+                    if (this.blockerResolutionStopped) return false
                     // Ordering guard: never ack a session that has already
                     // left the blocking footer we evaluated against.
                     const current = this.sessionCache.getSession(clearance.sessionId)
