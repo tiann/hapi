@@ -69,8 +69,10 @@ import app.hapi.companion.ui.theme.hapi
 import app.hapi.protocol.markdown.HrefDecision
 import app.hapi.protocol.markdown.HrefPolicy
 import app.hapi.protocol.markdown.MarkdownTransforms
+import app.hapi.protocol.markdown.MarkdownTransforms.FilePathLink
 import app.hapi.protocol.markdown.MathBlockNode
 import app.hapi.protocol.markdown.MathInlineNode
+import app.hapi.protocol.markdown.SessionPathLinks
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.commonmark.ext.gfm.strikethrough.Strikethrough
@@ -111,6 +113,12 @@ interface MarkdownLinkHandler {
     fun onFilePath(path: String, line: Int?)
 
     /**
+     * A session citation (`/sessions/<id>` in text or a link target) — open
+     * that session's chat (web `SessionPathAnchor` parity).
+     */
+    fun onSessionReference(sessionId: String)
+
+    /**
      * A URL whose [HrefPolicy] decision is [HrefDecision.Allowed] or
      * [HrefDecision.ConfirmFirst]; blocked destinations never reach here --
      * they render as inert text.
@@ -120,6 +128,7 @@ interface MarkdownLinkHandler {
 
 internal object NoOpMarkdownLinkHandler : MarkdownLinkHandler {
     override fun onFilePath(path: String, line: Int?) = Unit
+    override fun onSessionReference(sessionId: String) = Unit
     override fun onUrl(url: String, decision: HrefDecision) = Unit
 }
 
@@ -574,6 +583,7 @@ private fun DrawScope.drawInlineCodeBackgrounds(layout: TextLayoutResult, color:
     }
 }
 
+/** internal for the JVM link-routing and inline-image tests. */
 internal class InlineContext(
     val colors: HapiExtendedColors,
     val handler: MarkdownLinkHandler,
@@ -660,20 +670,66 @@ private fun AnnotatedString.Builder.appendMathLiteral(latex: String, ctx: Inline
     appendCodeSpan(latex, ctx.codeSpanStyle)
 }
 
-/** Plain prose: autolink workspace file citations found by the shared detector. */
-private fun AnnotatedString.Builder.appendTextWithFilePaths(literal: String, ctx: InlineContext) {
-    val links = MarkdownTransforms.detectFilePathLinks(literal)
-    if (links.isEmpty()) {
+/**
+ * Plain prose: autolink workspace file citations and bare session citations
+ * (web plugin order: session links before file links — both detectors are
+ * disjoint by construction, session ids exclude dots while file paths require
+ * a dotted allowlisted extension).
+ */
+internal fun AnnotatedString.Builder.appendTextWithFilePaths(literal: String, ctx: InlineContext) {
+    val ordered = orderProseLinks(literal)
+    if (ordered.isEmpty()) {
         append(literal)
         return
     }
     var cursor = 0
-    for (link in links) {
+    for (link in ordered) {
         if (link.range.first > cursor) append(literal.substring(cursor, link.range.first))
-        appendFilePathLink(link.display, link.path, link.line, ctx, monospace = false)
+        when (link) {
+            is ProseLink.File -> appendFilePathLink(link.display, link.path, link.line, ctx, monospace = false)
+            is ProseLink.Citation -> appendSessionLink(link.sessionId, link.display, ctx)
+        }
         cursor = link.range.last + 1
     }
     if (cursor < literal.length) append(literal.substring(cursor))
+}
+
+/** One autolinked span of plain prose, in output order. */
+internal sealed interface ProseLink {
+    val range: IntRange
+
+    data class File(val link: FilePathLink) : ProseLink {
+        override val range get() = link.range
+        val display get() = link.display
+        val path get() = link.path
+        val line get() = link.line
+    }
+
+    data class Citation(val citation: SessionPathLinks.SessionCitation) : ProseLink {
+        override val range get() = citation.range
+        val sessionId get() = citation.sessionId
+        val display get() = citation.display
+    }
+}
+
+/**
+ * Merge the bare file-path and session-citation detectors into one list of
+ * non-overlapping spans, sorted by position.
+ *
+ * The detectors are NOT always disjoint: `hapi.sh/sessions/abc` is a complete
+ * session citation (dotted prefix segments are allowed) AND the file
+ * detector's bare `name.ext` branch matches the `hapi.sh` prefix. Like the
+ * web plugin order (session links run before file links), a citation wins:
+ * every file match intersecting a citation range is dropped first, so the
+ * merge below never has to move the cursor backwards and no text is
+ * appended twice.
+ */
+internal fun orderProseLinks(literal: String): List<ProseLink> {
+    val citations = SessionPathLinks.detectBareSessionCitations(literal)
+    val fileLinks = MarkdownTransforms.detectFilePathLinks(literal)
+        .filter { file -> citations.none { it.range.first <= file.range.last && file.range.first <= it.range.last } }
+        .map { ProseLink.File(it) }
+    return (fileLinks + citations.map { ProseLink.Citation(it) }).sortedBy { it.range.first }
 }
 
 private fun AnnotatedString.Builder.appendFilePathLink(
@@ -690,6 +746,14 @@ private fun AnnotatedString.Builder.appendFilePathLink(
         } else {
             append(display)
         }
+    }
+}
+
+/** A `/sessions/<id>` citation: ordinary link text opening that session's chat. */
+private fun AnnotatedString.Builder.appendSessionLink(sessionId: String, display: String, ctx: InlineContext) {
+    val listener = LinkInteractionListener { ctx.handler.onSessionReference(sessionId) }
+    withLink(LinkAnnotation.Clickable("hapi-session:$sessionId", ctx.linkStyles, listener)) {
+        append(display)
     }
 }
 
@@ -710,8 +774,38 @@ private fun AnnotatedString.Builder.appendCodeSpan(text: String, style: SpanStyl
     }
 }
 
-private fun AnnotatedString.Builder.appendLink(node: Link, ctx: InlineContext) {
+internal fun AnnotatedString.Builder.appendLink(node: Link, ctx: InlineContext) {
     val destination = node.destination.orEmpty()
+
+    // Resolve by href before any label shape (web A() order: file path
+    // first, session id second — markdown-text.tsx). The autolink heuristic
+    // below used to run FIRST and swallowed every link whose label equals
+    // its destination — including [/sessions/x](/sessions/x) citations and
+    // [src/a.ts](src/a.ts) file links, which it reclassified as bare URLs;
+    // scheme-less targets classify as Blocked there and rendered inert.
+    // Safe overlap-wise: URLs are unreachable here (both resolvers reject
+    // scheme-bearing targets; session ids exclude dots, file targets require
+    // an allowlisted extension).
+
+    // Explicit [label](relative/file.ext) → session file viewer.
+    val filePath = MarkdownTransforms.rewriteExplicitLinkTarget(destination)
+    if (filePath != null) {
+        val listener = LinkInteractionListener { ctx.handler.onFilePath(filePath, null) }
+        withLink(LinkAnnotation.Clickable("hapi-file:$filePath", ctx.linkStyles, listener)) {
+            appendInlineChildren(node, ctx, insideLink = true)
+        }
+        return
+    }
+
+    // Explicit [title](/sessions/<id>) → the cited session's chat.
+    val citedSession = SessionPathLinks.parseSessionPathHref(destination)
+    if (citedSession != null) {
+        val listener = LinkInteractionListener { ctx.handler.onSessionReference(citedSession) }
+        withLink(LinkAnnotation.Clickable("hapi-session:$citedSession", ctx.linkStyles, listener)) {
+            appendInlineChildren(node, ctx, insideLink = true)
+        }
+        return
+    }
 
     // Autolinked URLs (text == destination) may have swallowed trailing CJK
     // punctuation; split it back out as plain text (web parity).
@@ -721,16 +815,6 @@ private fun AnnotatedString.Builder.appendLink(node: Link, ctx: InlineContext) {
         val split = MarkdownTransforms.stripCjkAutolinkArtifacts(destination)
         appendClassifiedLink(split.url, ctx) { append(split.url) }
         if (split.trailing.isNotEmpty()) append(split.trailing)
-        return
-    }
-
-    // Explicit [label](relative/file.ext) → session file viewer.
-    val filePath = MarkdownTransforms.rewriteExplicitLinkTarget(destination)
-    if (filePath != null) {
-        val listener = LinkInteractionListener { ctx.handler.onFilePath(filePath, null) }
-        withLink(LinkAnnotation.Clickable("hapi-file:$filePath", ctx.linkStyles, listener)) {
-            appendInlineChildren(node, ctx, insideLink = true)
-        }
         return
     }
 

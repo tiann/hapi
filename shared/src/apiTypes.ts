@@ -23,6 +23,7 @@ import type {
     Machine,
     Session
 } from './schemas'
+import { BLOCKED_ACK_REASON_MAX_CHARS } from './notifyAttention'
 import type { SessionSummary } from './sessionSummary'
 
 export const CreateOrLoadMachineRequestSchema = z.object({
@@ -72,12 +73,21 @@ export const CliMessagesResponseSchema = z.object({
 
 export type CliMessagesResponse = z.infer<typeof CliMessagesResponseSchema>
 
+/** Hub policy for agent-driven session titles (tiann/hapi#271). */
+export const AgentTitlePolicySchema = z.enum(['allow_rename', 'name_once'])
+export type AgentTitlePolicy = z.infer<typeof AgentTitlePolicySchema>
+
 export const CreateSessionResponseSchema = z.object({
     session: SessionSchema,
     /** Hub opt-in for AGENT_NOTIFY_SUMMARY prompt injection (default off when omitted). */
     sessionSummaryContract: z.boolean().optional(),
     /** Hub opt-in: Cursor auto-bridge after transient model errors (default off). */
-    autoBridgeTransientModelErrors: z.boolean().optional()
+    autoBridgeTransientModelErrors: z.boolean().optional(),
+    /**
+     * Hub agent title policy. Default `allow_rename` when omitted (older hubs).
+     * `name_once` lets agents set a title only while untitled, then locks.
+     */
+    agentTitlePolicy: AgentTitlePolicySchema.optional()
 })
 
 export type CreateSessionResponse = z.infer<typeof CreateSessionResponseSchema>
@@ -94,6 +104,8 @@ export const HubSettingsResponseSchema = z.object({
     translateInputByDefault: z.boolean(),
     /** How a `deliveryMode: 'default'` message reaches a running turn. Absent on older hubs (queue). */
     followUpDefault: MessageDeliveryModeSchema.optional(),
+    /** Agent title naming vs renaming policy (default allow_rename). */
+    agentTitlePolicy: AgentTitlePolicySchema,
     peerSpawnDefaults: ResolvedPeerSpawnDefaultsSchema
 })
 
@@ -106,6 +118,7 @@ export const UpdateHubSettingsRequestSchema = z
         autoBridgeTransientModelErrors: z.boolean().optional(),
         translateInputByDefault: z.boolean().optional(),
         followUpDefault: MessageDeliveryModeSchema.optional(),
+        agentTitlePolicy: AgentTitlePolicySchema.optional(),
         peerSpawnDefaults: PeerSpawnDefaultsSchema.optional()
     })
     .refine(
@@ -115,6 +128,7 @@ export const UpdateHubSettingsRequestSchema = z
             || data.autoBridgeTransientModelErrors !== undefined
             || data.translateInputByDefault !== undefined
             || data.followUpDefault !== undefined
+            || data.agentTitlePolicy !== undefined
             || data.peerSpawnDefaults !== undefined,
         { message: 'At least one hub setting field is required' }
     )
@@ -151,7 +165,8 @@ export type AuthResponse = {
     }
 }
 
-export type SessionsResponse = { sessions: SessionSummary[]; serverTime?: number }
+/** `hubGeneration`: see `SessionCache.hubGeneration` (#1717 cold-review round 29). */
+export type SessionsResponse = { sessions: SessionSummary[]; serverTime?: number; hubGeneration?: string }
 export type ScratchlistSessionIdsResponse = { sessionIds: string[] }
 export type SessionContentMatch = {
     messageId: string
@@ -256,21 +271,29 @@ export const CursorChatStoreStatusSchema = z.object({
 
 export type CursorChatStoreStatus = z.infer<typeof CursorChatStoreStatusSchema>
 
+/** CLI-authored import/projection meta. Closed Zod object — declare fields or they strip. */
+export const CliImportedMessageMetaSchema = z.object({
+    sentFrom: z.literal('cli'),
+    // Optional Claude chain ids when a projected/imported user row carries them (#2853).
+    uuid: z.string().optional(),
+    parentUuid: z.string().nullable().optional()
+})
+
 export const CodexImportedMessageSchema = z.union([
     z.object({
         role: z.literal('user'),
         content: z.object({ type: z.literal('text'), text: z.string() }),
-        meta: z.object({ sentFrom: z.literal('cli') })
+        meta: CliImportedMessageMetaSchema
     }),
     z.object({
         role: z.literal('agent'),
         content: z.object({ type: z.literal('codex'), data: z.unknown() }),
-        meta: z.object({ sentFrom: z.literal('cli') })
+        meta: CliImportedMessageMetaSchema
     }),
     z.object({
         role: z.literal('agent'),
         content: z.object({ type: z.literal('event'), data: z.unknown() }),
-        meta: z.object({ sentFrom: z.literal('cli') })
+        meta: CliImportedMessageMetaSchema
     })
 ])
 
@@ -394,12 +417,12 @@ export const ClaudeImportedMessageSchema = z.object({
         z.object({
             role: z.literal('user'),
             content: z.object({ type: z.literal('text'), text: z.string() }),
-            meta: z.object({ sentFrom: z.literal('cli') })
+            meta: CliImportedMessageMetaSchema
         }),
         z.object({
             role: z.literal('agent'),
             content: z.object({ type: z.literal('output'), data: z.unknown() }),
-            meta: z.object({ sentFrom: z.literal('cli') })
+            meta: CliImportedMessageMetaSchema
         })
     ])
 })
@@ -546,6 +569,21 @@ export const SetSessionPinnedRequestSchema = z.object({
 })
 
 export type SetSessionPinnedRequest = z.infer<typeof SetSessionPinnedRequestSchema>
+
+/** Manual unblock (#1717). Reason is required — see `SessionBlockedAck`. */
+export const SetSessionBlockedAckRequestSchema = z.object({
+    reason: z.string().trim().min(1).max(BLOCKED_ACK_REASON_MAX_CHARS),
+    /** Timestamp of the blocker the operator was looking at when they opened
+     *  the dialog. The watermark is set to this rather than to the hub's
+     *  receive time, so a blocker that arrived while the dialog was open is
+     *  not silently covered by a reason written for an earlier one.
+     *  Optional: an older client omits it and keeps the previous behaviour. */
+    observedAt: z.number().int().nonnegative().safe().optional(),
+    /** Identity of that blocker, so the acknowledgement covers exactly it
+     *  rather than everything older than its timestamp. */
+    observedKey: z.string().max(256).optional()
+})
+export type SetSessionBlockedAckRequest = z.infer<typeof SetSessionBlockedAckRequestSchema>
 export type SessionPinMode = SetSessionPinnedRequest['mode']
 
 /**

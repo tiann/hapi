@@ -17,6 +17,33 @@ async function fixture(): Promise<CodexRuntimeRecord> {
         sessions: { sid: { threadId: 'thread', namespace: 'ns', active: true } } };
 }
 describe('shared runtime ownership', () => {
+    it('binds simultaneous successful fresh allocations while preserving cold recovery fences', async () => {
+        const first = await fixture(); first.sessions = {}; first.pendingCreations = ['root-a'];
+        const second = { ...first, id: 'other', pid: 3333, pendingCreations: ['root-b'], sessions: {} };
+        state.processes.set(first.pid, first.marker); state.processes.set(second.pid, second.marker);
+        await Promise.all([saveRuntime(first), saveRuntime(second)]);
+        // Both native mutations have returned distinct IDs, but neither root
+        // has yet completed its binding. This was the mutual-rejection window.
+        const bind = (owner: CodexRuntimeRecord, sid: string, threadId: string) => withThreadOwnership(
+            owner.codexHome, threadId, owner.id, async () => {
+                owner.sessions[sid] = { threadId, namespace: 'ns', active: true };
+                owner.pendingCreations = [];
+                await saveRuntime(owner);
+            }, undefined, 'fresh');
+        await expect(withThreadOwnership(first.codexHome, 'unknown', 'cold', async () => {})).rejects.toThrow('unconfirmed creation');
+        await Promise.all([bind(first, 'root-a', 'thread-a'), bind(second, 'root-b', 'thread-b')]);
+        expect((await readRuntimes()).map(owner => Object.values(owner.sessions)[0].threadId).sort()).toEqual(['thread-a', 'thread-b']);
+        await expect(withThreadOwnership(first.codexHome, 'thread-a', second.id, async () => {}, undefined, 'fresh'))
+            .rejects.toThrow('hapi resume root-a');
+    });
+    it('does not erase an unknown native outcome when another fresh allocation binds', async () => {
+        const owner = await fixture(); owner.pendingCreations = ['unknown-result'];
+        state.processes.set(owner.pid, undefined); await saveRuntime(owner);
+        await expect(withThreadOwnership(owner.codexHome, 'new-id', 'new', async () => 'bound', undefined, 'fresh')).resolves.toBe('bound');
+        await expect(withThreadOwnership(owner.codexHome, 'maybe-created', 'cold', async () => {})).rejects.toThrow('unconfirmed creation');
+        await expect(withThreadOwnership(owner.codexHome, 'thread', 'new', async () => {}, undefined, 'fresh')).rejects.toThrow('hapi resume sid');
+        expect((await readRuntimes())[0].pendingCreations).toEqual(['unknown-result']);
+    });
     it('uses one complete process snapshot without per-record OS probes', async () => {
         const owner = await fixture();
         const probe = vi.spyOn(state.processes, 'has');

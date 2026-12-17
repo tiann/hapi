@@ -379,7 +379,7 @@ Source: `hub/src/web/routes/hubSettings.ts`.
 
 | Method & path | Response |
 |---|---|
-| `GET /api/hub-settings` | `{sessionSummaryContract: boolean, sessionSummaryInChat: boolean, followUpDefault?: 'queue'\|'steer'}` — readable by any namespace; a hub without `followUpDefault` queues |
+| `GET /api/hub-settings` | `{sessionSummaryContract: boolean, sessionSummaryInChat: boolean, autoBridgeTransientModelErrors: boolean, translateInputByDefault: boolean, followUpDefault?: 'queue'\|'steer', agentTitlePolicy: 'allow_rename'\|'name_once', peerSpawnDefaults}` — readable by any namespace; a hub without `followUpDefault` queues |
 
 ### SSE
 
@@ -396,7 +396,7 @@ internal and must never be used by clients.
 |------|-------|------------------|
 | Codex Desktop import | `/api/codex/*` (`hub/src/web/routes/codexDesktop.ts`) | Desktop-import tooling |
 | Local session import | `GET /api/{pi,opencode,claude}/sessions?machineId=&cwd=`, `POST /api/{pi,opencode,claude}/import-sessions` `{sessionIds, machineId?, cwd?}` (`hub/src/web/routes/localSessions/`) | Import registry for local agent histories; Codex uses `/api/codex/*` |
-| Work graph | `/api/work-graph/*` (`hub/src/web/routes/workGraph.ts`) | Web-only feature |
+| Work graph | `/api/work-graph/*` (`hub/src/web/routes/workGraph.ts`), including `GET /api/work-graph/open-loops` (`min_age_ms?`, `bucket?=waiting_on_you\|half_finished`, `project?`, `limit?` 1–100) → `{openLoops, counts}` over latest elevated `work_ad` per session with status ≠ `done` | Web-only feature |
 | Web Push | `/api/push/*` (`hub/src/web/routes/push.ts`) | Browser Push API; natives use `/api/devices/register` (Android/iOS push contract) |
 | Hub settings write | `PUT /api/hub-settings` | Owner-only hub administration |
 | Session jobs | `GET /api/sessions/:id/jobs`, `PUT`/`PATCH`/`DELETE /api/sessions/:id/jobs/:jobKey`, `POST /api/sessions/:id/jobs/:jobKey/clear-stale` (requires the observed `startedAt`, `heartbeatAt` and, when present, `runId`; returns 409 if changed or still fresh) | Web job meters and controls; see [Session jobs](../../guide/session-jobs.md) |
@@ -416,6 +416,14 @@ preserves the existing name/summary fields. A manual rename alone does not lock 
 session. Agent metadata writes cannot set or clear this flag. While locked, the
 Hub preserves both `name` and `summary` across agent writes; user title saves
 remain allowed. Unlocking preserves the current title until a future update.
+
+Owner hub setting `agentTitlePolicy` (`allow_rename` default, or `name_once`)
+controls naming vs renaming. Under `name_once`, the Hub auto-sets `titleLocked`
+after the first durable **agent** title write (`change_title` / agent metadata
+`name`; not provisional `promptTitle`). Spawn labels, user renames, and
+`summary.text` that omit `titleLocked` do **not** consume the agent naming shot
+(omit preserves the existing lock). Agents cannot clear the lock; unlocking
+still allows one more agent title write, which then re-locks.
 
 `metadata.promptTitle` is an optional, Hub-owned provisional title: the first
 non-command user prompt, with whitespace collapsed and capped at 80 characters.

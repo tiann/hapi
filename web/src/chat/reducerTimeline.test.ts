@@ -42,6 +42,18 @@ function makeAgentMessage(text: string, overrides?: Partial<TracedMessage>): Tra
 }
 
 describe('reduceTimeline', () => {
+    it('clears an existing Cursor plan card in place', () => {
+        const plan = normalizeAgentRecord('plan', null, 1_700_000_000_000, {
+            type: 'codex', data: { type: 'plan', entries: [{ content: 'Previous task' }] }
+        }) as TracedMessage
+        const clear = normalizeAgentRecord('clear', null, 1_700_000_000_001, {
+            type: 'codex', data: { type: 'plan', entries: [] }
+        }) as TracedMessage
+        const { blocks } = reduceTimeline([plan, clear], makeContext())
+
+        expect(blocks).toMatchObject([{ kind: 'tool-call', tool: { input: { plan: [] }, result: { plan: [] } } }])
+    })
+
     it('renders user text as user-text block', () => {
         const text = 'Hello, this is a normal message'
         const { blocks } = reduceTimeline([makeUserMessage(text)], makeContext())
@@ -1944,6 +1956,32 @@ describe('reduceTimeline', () => {
             summary: 'Inspect README',
             activity: 'Completed: ok'
         })
+    })
+
+    it('renders display-links agent content as a dedicated timeline block', () => {
+        const href = 'https://github.com/tia' + 'nn' + '/hapi/issues/1516'
+        const { blocks } = reduceTimeline([
+            {
+                id: 'msg-links',
+                localId: null,
+                createdAt: 1_700_000_000_000,
+                role: 'agent',
+                content: [{
+                    type: 'display-links',
+                    urls: [{ href, title: 'Issue 1516' }],
+                    uuid: 'u-links',
+                    parentUUID: null
+                }],
+                isSidechain: false
+            } as TracedMessage
+        ], makeContext())
+
+        expect(blocks).toHaveLength(1)
+        expect(blocks[0]).toMatchObject({
+            kind: 'display-links',
+            urls: [{ href: 'https://github.com/tiann/hapi/issues/1516', title: 'Issue 1516' }]
+        })
+        expect(blocks[0].kind).not.toBe('user-text')
     })
 })
 

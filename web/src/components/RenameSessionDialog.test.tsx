@@ -29,7 +29,10 @@ describe('RenameSessionDialog title-lock FUE', () => {
         renderDialog()
 
         const lockButton = screen.getByRole('button', { name: 'Lock title against agent updates' })
-        expect(within(lockButton).getByRole('status', { name: 'New feature available' })).toBeInTheDocument()
+        const dot = within(lockButton).getByRole('status', { name: 'New feature available' })
+        expect(dot).toHaveClass('animate-pulse')
+        // A few pulses, not a loop: an unacknowledged dot would otherwise repaint the page every frame.
+        expect(dot.style.animationIterationCount).toBe('3')
     })
 
     it('toggles the lock and shows the explainer on first click', () => {

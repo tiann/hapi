@@ -227,34 +227,6 @@ describe('session model', () => {
         expect(merged?.model).toBe('gpt-5.4')
     })
 
-    it('deduplicates agy sessions that share an agySessionId (reopen correlation)', async () => {
-        const store = new Store(':memory:')
-        const events: SyncEvent[] = []
-        const cache = new SessionCache(store, createPublisher(events))
-
-        const oldSession = cache.getOrCreateSession(
-            'agy-dup-old',
-            { path: '/tmp/project', host: 'localhost', flavor: 'agy', agySessionId: 'brain-uuid-1' },
-            null,
-            'default'
-        )
-        const newSession = cache.getOrCreateSession(
-            'agy-dup-new',
-            { path: '/tmp/project', host: 'localhost', flavor: 'agy', agySessionId: 'brain-uuid-1' },
-            null,
-            'default'
-        )
-
-        await cache.deduplicateByAgentSessionId(newSession.id)
-
-        // The two rows sharing the brain UUID must collapse to one — reopen
-        // reactivates the archived row instead of orphaning a duplicate. Before
-        // the fix, extractAgentSessionId omitted agySessionId so it returned null
-        // and nothing merged (both rows survived).
-        const survivors = [oldSession.id, newSession.id].filter((id) => cache.getSession(id) != null)
-        expect(survivors).toHaveLength(1)
-    })
-
     it('notifies onSessionMergedAway when dedup collapses a duplicate row', async () => {
         const store = new Store(':memory:')
         const events: SyncEvent[] = []
@@ -265,13 +237,13 @@ describe('session model', () => {
 
         const oldSession = cache.getOrCreateSession(
             'agy-merge-hook-old',
-            { path: '/tmp/project', host: 'localhost', flavor: 'agy', agySessionId: 'brain-uuid-hook' },
+            { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'agy', agySessionId: 'brain-uuid-hook' },
             null,
             'default'
         )
         const newSession = cache.getOrCreateSession(
             'agy-merge-hook-new',
-            { path: '/tmp/project', host: 'localhost', flavor: 'agy', agySessionId: 'brain-uuid-hook' },
+            { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'agy', agySessionId: 'brain-uuid-hook' },
             null,
             'default'
         )
@@ -4411,7 +4383,7 @@ describe('session model', () => {
 
             const s1 = cache.getOrCreateSession(
                 'tag-1',
-                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-X' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                 null,
                 'default'
             )
@@ -4421,7 +4393,7 @@ describe('session model', () => {
 
             const s2 = cache.getOrCreateSession(
                 'tag-2',
-                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-X' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                 null,
                 'default'
             )
@@ -4437,30 +4409,6 @@ describe('session model', () => {
             expect(messages.length).toBeGreaterThanOrEqual(1)
         })
 
-        it('merges duplicate when copilotSessionId collides', async () => {
-            const store = new Store(':memory:')
-            const events: SyncEvent[] = []
-            const cache = new SessionCache(store, createPublisher(events))
-
-            const s1 = cache.getOrCreateSession(
-                'copilot-tag-1',
-                { path: '/tmp/project', host: 'localhost', flavor: 'copilot', copilotSessionId: 'copilot-thread-X' },
-                null,
-                'default'
-            )
-            const s2 = cache.getOrCreateSession(
-                'copilot-tag-2',
-                { path: '/tmp/project', host: 'localhost', flavor: 'copilot', copilotSessionId: 'copilot-thread-X' },
-                null,
-                'default'
-            )
-
-            await cache.deduplicateByAgentSessionId(s2.id)
-
-            expect(cache.getSession(s1.id)).toBeUndefined()
-            expect(cache.getSession(s2.id)).toBeDefined()
-        })
-
         it('preserves sessions with different agent session IDs', async () => {
             const store = new Store(':memory:')
             const events: SyncEvent[] = []
@@ -4468,13 +4416,13 @@ describe('session model', () => {
 
             const s1 = cache.getOrCreateSession(
                 'tag-1',
-                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-X' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                 null,
                 'default'
             )
             const s2 = cache.getOrCreateSession(
                 'tag-2',
-                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-Y' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-Y' },
                 null,
                 'default'
             )
@@ -4485,55 +4433,7 @@ describe('session model', () => {
             expect(cache.getSession(s2.id)).toBeDefined()
         })
 
-        it('does not merge the same Pi session id across different machines', async () => {
-            const store = new Store(':memory:')
-            const events: SyncEvent[] = []
-            const cache = new SessionCache(store, createPublisher(events))
-            const s1 = cache.getOrCreateSession(
-                'pi-tag-1',
-                { path: '/tmp/project', host: 'one', machineId: 'machine-1', flavor: 'pi', piSessionId: 'native-pi-id' },
-                null,
-                'default'
-            )
-            const s2 = cache.getOrCreateSession(
-                'pi-tag-2',
-                { path: '/tmp/project', host: 'two', machineId: 'machine-2', flavor: 'pi', piSessionId: 'native-pi-id' },
-                null,
-                'default'
-            )
-
-            await cache.deduplicateByAgentSessionId(s2.id)
-
-            expect(cache.getSession(s1.id)).toBeDefined()
-            expect(cache.getSession(s2.id)).toBeDefined()
-            store.close()
-        })
-
-        it('does not merge the same OpenCode session id across different machines', async () => {
-            const store = new Store(':memory:')
-            const events: SyncEvent[] = []
-            const cache = new SessionCache(store, createPublisher(events))
-            const s1 = cache.getOrCreateSession(
-                'opencode-tag-1',
-                { path: '/tmp/project', host: 'one', machineId: 'machine-1', flavor: 'opencode', opencodeSessionId: 'native-opencode-id' },
-                null,
-                'default'
-            )
-            const s2 = cache.getOrCreateSession(
-                'opencode-tag-2',
-                { path: '/tmp/project', host: 'two', machineId: 'machine-2', flavor: 'opencode', opencodeSessionId: 'native-opencode-id' },
-                null,
-                'default'
-            )
-
-            await cache.deduplicateByAgentSessionId(s2.id)
-
-            expect(cache.getSession(s1.id)).toBeDefined()
-            expect(cache.getSession(s2.id)).toBeDefined()
-            store.close()
-        })
-
-        for (const [flavor, field] of [['codex', 'codexSessionId'], ['claude', 'claudeSessionId']] as const) {
+        for (const [flavor, field] of [['codex', 'codexSessionId']] as const) {
             it(`does not merge the same ${flavor} session id across different machines`, async () => {
                 const store = new Store(':memory:')
                 const events: SyncEvent[] = []
@@ -4558,7 +4458,7 @@ describe('session model', () => {
                 store.close()
             })
 
-            it(`still merges the same ${flavor} session id when one side has no machine`, async () => {
+            it(`does not merge the same ${flavor} session id when one side has no machine`, async () => {
                 const store = new Store(':memory:')
                 const events: SyncEvent[] = []
                 const cache = new SessionCache(store, createPublisher(events))
@@ -4577,7 +4477,8 @@ describe('session model', () => {
 
                 await cache.deduplicateByAgentSessionId(s2.id)
 
-                expect([cache.getSession(s1.id), cache.getSession(s2.id)].filter(Boolean)).toHaveLength(1)
+                expect(cache.getSession(s1.id)).toBeDefined()
+                expect(cache.getSession(s2.id)).toBeDefined()
                 store.close()
             })
 
@@ -4608,6 +4509,81 @@ describe('session model', () => {
             })
         }
 
+        it('runs a dedup pass whose machine and native id would join into an in-flight key', async () => {
+            const store = new Store(':memory:')
+            const cache = new SessionCache(store, createPublisher([]))
+            const create = (tag: string, machineId: string, nativeId: string) => cache.getOrCreateSession(
+                tag,
+                { path: '/tmp/project', host: 'localhost', machineId, flavor: 'cursor', cursorSessionId: nativeId },
+                null,
+                'default'
+            )
+            const west1 = create('west-1', 'runner:west', 'thread')
+            const west2 = create('west-2', 'runner:west', 'thread')
+            const runner1 = create('runner-1', 'runner', 'west:thread')
+            const runner2 = create('runner-2', 'runner', 'west:thread')
+
+            // The first pass is still merging when the second trigger arrives;
+            // the second pair must get a pass of its own.
+            const first = cache.deduplicateByAgentSessionId(west2.id)
+            const second = cache.deduplicateByAgentSessionId(runner2.id)
+            await Promise.all([first, second])
+
+            expect([west1, west2].filter((row) => cache.getSession(row.id))).toHaveLength(1)
+            expect([runner1, runner2].filter((row) => cache.getSession(row.id))).toHaveLength(1)
+            store.close()
+        })
+
+        it('uses a known flavor\'s declared id field even when the row carries a stale id from another flavor', async () => {
+            const store = new Store(':memory:')
+            const cache = new SessionCache(store, createPublisher([]))
+            const row = (tag: string, metadata: Record<string, string>) => cache.getOrCreateSession(
+                tag,
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', ...metadata },
+                null,
+                'default'
+            )
+
+            const claude = row('claude', { flavor: 'claude', claudeSessionId: 'claude-1', codexSessionId: 'codex-1' })
+            const codex = row('codex', { flavor: 'codex', codexSessionId: 'codex-1' })
+            await cache.deduplicateByAgentSessionId(claude.id)
+            expect(cache.getSession(claude.id)).toBeDefined()
+            expect(cache.getSession(codex.id)).toBeDefined()
+
+            const claudeAgain = row('claude-again', { flavor: 'claude', claudeSessionId: 'claude-1', codexSessionId: 'codex-2' })
+            const codexWithStaleClaude = row('codex-stale-claude', { flavor: 'codex', codexSessionId: 'codex-2', claudeSessionId: 'claude-1' })
+            await cache.deduplicateByAgentSessionId(claudeAgain.id)
+            expect([cache.getSession(claude.id), cache.getSession(claudeAgain.id)].filter(Boolean)).toHaveLength(1)
+            expect(cache.getSession(codexWithStaleClaude.id)).toBeDefined()
+            store.close()
+        })
+
+        it('does not merge machine-scoped duplicates when neither row has a machine id', async () => {
+            const store = new Store(':memory:')
+            const events: SyncEvent[] = []
+            const cache = new SessionCache(store, createPublisher(events))
+            const s1 = cache.getOrCreateSession(
+                'unscoped-1',
+                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-unscoped' },
+                null,
+                'default'
+            )
+            const s2 = cache.getOrCreateSession(
+                'unscoped-2',
+                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-unscoped' },
+                null,
+                'default'
+            )
+            store.messages.addMessage(s1.id, { text: 'history from s1' }, 'local-s1')
+
+            await cache.deduplicateByAgentSessionId(s2.id)
+
+            expect(cache.getSession(s1.id)).toBeDefined()
+            expect(cache.getSession(s2.id)).toBeDefined()
+            expect(store.messages.getMessages(s2.id, 100)).toHaveLength(0)
+            store.close()
+        })
+
         it('does not merge across namespaces', async () => {
             const store = new Store(':memory:')
             const events: SyncEvent[] = []
@@ -4615,19 +4591,22 @@ describe('session model', () => {
 
             const s1 = cache.getOrCreateSession(
                 'tag-1',
-                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-X' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                 null,
                 'ns1'
             )
             const s2 = cache.getOrCreateSession(
                 'tag-2',
-                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-X' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                 null,
                 'ns2'
             )
 
+            const mergeSpy = spyOn(cache, 'mergeSessions')
             await cache.deduplicateByAgentSessionId(s2.id)
 
+            expect(mergeSpy).not.toHaveBeenCalled()
+            mergeSpy.mockRestore()
             expect(cache.getSession(s1.id)).toBeDefined()
             expect(cache.getSession(s2.id)).toBeDefined()
         })
@@ -4656,7 +4635,7 @@ describe('session model', () => {
 
             const s1 = cache.getOrCreateSession(
                 'tag-1',
-                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-X' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                 {
                     requests: { 'req-from-active-duplicate': { tool: 'Bash', arguments: {} } },
                     completedRequests: {}
@@ -4669,7 +4648,7 @@ describe('session model', () => {
 
             const s2 = cache.getOrCreateSession(
                 'tag-2',
-                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-X' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                 {
                     requests: { 'req-from-target': { tool: 'Read', arguments: {} } },
                     completedRequests: {}
@@ -4757,13 +4736,13 @@ describe('session model', () => {
             try {
                 const s1 = engine.getOrCreateSession(
                     'tag-1',
-                    { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-X' },
+                    { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                     null,
                     'default'
                 )
                 const s2 = engine.getOrCreateSession(
                     'tag-2',
-                    { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-X' },
+                    { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                     null,
                     'default'
                 )
@@ -4799,13 +4778,13 @@ describe('session model', () => {
 
             const s1 = cache.getOrCreateSession(
                 'tag-1',
-                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-X' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                 null,
                 'default'
             )
             const s2 = cache.getOrCreateSession(
                 'tag-2',
-                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-X' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                 null,
                 'default'
             )
@@ -4843,7 +4822,7 @@ describe('session model', () => {
 
             const s1 = cache.getOrCreateSession(
                 'tag-1',
-                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-X' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                 {
                     requests: {
                         'req-1': { tool: 'Bash', arguments: {} },
@@ -4855,7 +4834,7 @@ describe('session model', () => {
             )
             const s2 = cache.getOrCreateSession(
                 'tag-2',
-                { path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'thread-X' },
+                { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                 {
                     requests: {
                         'req-3': { tool: 'Bash', arguments: {} }
@@ -4882,60 +4861,82 @@ describe('session model', () => {
             expect(state.completedRequests?.['req-1']).toBeDefined()
         })
 
-        it('merges duplicate when piSessionId collides', async () => {
+        it('merges gemini id duplicates across machines', async () => {
             const store = new Store(':memory:')
-            const events: SyncEvent[] = []
-            const cache = new SessionCache(store, createPublisher(events))
-
-            const s1 = cache.getOrCreateSession(
-                'tag-1',
-                { path: '/tmp/project', host: 'localhost', flavor: 'pi', piSessionId: 'pi-sess-A' },
+            const cache = new SessionCache(store, createPublisher([]))
+            const row = (tag: string, machineId: string) => cache.getOrCreateSession(
+                tag,
+                { path: '/tmp/project', host: 'localhost', machineId, flavor: 'gemini', geminiSessionId: 'native-shared' },
                 null,
                 'default'
             )
+            const local = row('gemini-local', 'machine-1')
+            const remote = row('gemini-remote', 'machine-2')
 
-            store.messages.addMessage(s1.id, { type: 'text', text: 'hello from s1' }, 'local-1')
+            await cache.deduplicateByAgentSessionId(remote.id)
 
-            const s2 = cache.getOrCreateSession(
-                'tag-2',
-                { path: '/tmp/project', host: 'localhost', flavor: 'pi', piSessionId: 'pi-sess-A' },
-                null,
-                'default'
-            )
-
-            expect(s1.id).not.toBe(s2.id)
-
-            await cache.deduplicateByAgentSessionId(s2.id)
-
-            expect(cache.getSession(s1.id)).toBeUndefined()
-            expect(cache.getSession(s2.id)).toBeDefined()
-
-            const messages = store.messages.getMessages(s2.id, 100)
-            expect(messages.length).toBeGreaterThanOrEqual(1)
+            expect([cache.getSession(local.id), cache.getSession(remote.id)].filter(Boolean)).toHaveLength(1)
+            store.close()
         })
 
-        it('preserves sessions with different piSessionId', async () => {
+        it('keeps Kimi rows and legacy Kimi ids out of native-id dedup', async () => {
             const store = new Store(':memory:')
-            const events: SyncEvent[] = []
-            const cache = new SessionCache(store, createPublisher(events))
+            const cache = new SessionCache(store, createPublisher([]))
+            const metadata = { path: '/tmp/project', host: 'localhost', machineId: 'm1', kimiSessionId: 'kimi-1' }
+            const kimi = cache.getOrCreateSession('kimi-first', { ...metadata, flavor: 'kimi' }, null, 'default')
+            const otherKimi = cache.getOrCreateSession('kimi-second', { ...metadata, flavor: 'kimi' }, null, 'default')
+            const legacy = cache.getOrCreateSession('kimi-legacy', metadata, null, 'default')
+            const otherLegacy = cache.getOrCreateSession('kimi-other-legacy', metadata, null, 'default')
 
-            const s1 = cache.getOrCreateSession(
-                'tag-1',
-                { path: '/tmp/project', host: 'localhost', flavor: 'pi', piSessionId: 'pi-A' },
+            await cache.deduplicateByAgentSessionId(otherKimi.id)
+            await cache.deduplicateByAgentSessionId(otherLegacy.id)
+
+            expect([kimi, otherKimi, legacy, otherLegacy].filter((row) => cache.getSession(row.id))).toHaveLength(4)
+
+            const legacyCopilot = { ...metadata, copilotSessionId: 'copilot-1' }
+            const firstCopilot = cache.getOrCreateSession('legacy-copilot-first', legacyCopilot, null, 'default')
+            const secondCopilot = cache.getOrCreateSession('legacy-copilot-second', legacyCopilot, null, 'default')
+            await cache.deduplicateByAgentSessionId(secondCopilot.id)
+            expect([firstCopilot, secondCopilot].filter((row) => cache.getSession(row.id))).toHaveLength(1)
+            store.close()
+        })
+
+        it('dedups a row without a flavor by its Cursor id before a stale Antigravity id', async () => {
+            const store = new Store(':memory:')
+            const cache = new SessionCache(store, createPublisher([]))
+            const agy = cache.getOrCreateSession(
+                'agy-inactive',
+                { path: '/tmp/project', host: 'localhost', machineId: 'm1', flavor: 'agy', agySessionId: 'agy-1' },
                 null,
                 'default'
             )
-            const s2 = cache.getOrCreateSession(
-                'tag-2',
-                { path: '/tmp/project', host: 'localhost', flavor: 'pi', piSessionId: 'pi-B' },
+            const legacy = cache.getOrCreateSession(
+                'legacy-cursor',
+                { path: '/tmp/project', host: 'localhost', machineId: 'm1', cursorSessionId: 'cursor-1', agySessionId: 'agy-1' },
                 null,
                 'default'
             )
 
-            await cache.deduplicateByAgentSessionId(s2.id)
+            await cache.deduplicateByAgentSessionId(legacy.id)
 
-            expect(cache.getSession(s1.id)).toBeDefined()
-            expect(cache.getSession(s2.id)).toBeDefined()
+            expect(cache.getSession(agy.id)).toBeDefined()
+            expect(cache.getSession(legacy.id)).toBeDefined()
+            store.close()
+        })
+
+        it('dedups rows without a flavor by a Pi id on the same machine', async () => {
+            const store = new Store(':memory:')
+            const cache = new SessionCache(store, createPublisher([]))
+            const metadata = { path: '/tmp/project', host: 'localhost', machineId: 'm1', piSessionId: 'pi-1' }
+            const first = cache.getOrCreateSession('legacy-pi-first', metadata, null, 'default')
+            const second = cache.getOrCreateSession('legacy-pi-second', metadata, null, 'default')
+            const elsewhere = cache.getOrCreateSession('legacy-pi-elsewhere', { ...metadata, machineId: 'm2' }, null, 'default')
+
+            await cache.deduplicateByAgentSessionId(second.id)
+
+            expect([first, second].filter((row) => cache.getSession(row.id))).toHaveLength(1)
+            expect(cache.getSession(elsewhere.id)).toBeDefined()
+            store.close()
         })
     })
 
@@ -5573,6 +5574,28 @@ describe('DSH native-id deduplication', () => {
         expect(cache.getSession(b.id)).toBeDefined()
     })
 
+    it('runs a confirmed DSH pass whose key shape matches an in-flight Gemini pass', async () => {
+        const { store, cache } = createCache()
+        const gemini = (tag: string) => cache.getOrCreateSession(
+            tag,
+            { path: '/tmp/project', host: 'localhost', machineId: 'm1', flavor: 'gemini', geminiSessionId: 'thread' },
+            null,
+            'default'
+        )
+        const gemini1 = gemini('gemini-1')
+        const gemini2 = gemini('gemini-2')
+        const dsh1 = cache.getOrCreateSession('dsh-1', confirmedMetadata('geminiSessionId', 'thread'), null, 'default')
+        const dsh2 = cache.getOrCreateSession('dsh-2', confirmedMetadata('geminiSessionId', 'thread'), null, 'default')
+
+        const first = cache.deduplicateByAgentSessionId(gemini2.id)
+        const second = cache.deduplicateByAgentSessionId(dsh2.id)
+        await Promise.all([first, second])
+
+        expect([gemini1, gemini2].filter((row) => cache.getSession(row.id))).toHaveLength(1)
+        expect([dsh1, dsh2].filter((row) => cache.getSession(row.id))).toHaveLength(1)
+        store.close()
+    })
+
     it('keeps colliding machine/session tuples separate', async () => {
         const { store, cache } = createCache()
         const a = cache.getOrCreateSession('dsh-collision-a', confirmedMetadata('runner:west', 'thread'), null, 'default')
@@ -5664,7 +5687,7 @@ describe('DSH native-id deduplication', () => {
 
         const { cache: secondCache } = createCache()
         const codex = secondCache.getOrCreateSession('dsh-stale-codex', {
-            path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'codex-1',
+            path: '/tmp/project', host: 'localhost', flavor: 'codex', codexSessionId: 'codex-1', machineId: 'm1',
             dshSessionId: 'd1', dshConfirmedNativeId: { machineId: 'm1', sessionId: 'd1' }
         }, null, 'default')
         const dshPeer = secondCache.getOrCreateSession('dsh-stale-peer', confirmedMetadata('m1', 'd1', {

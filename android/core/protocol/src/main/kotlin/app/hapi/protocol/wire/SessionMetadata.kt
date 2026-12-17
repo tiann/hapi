@@ -49,6 +49,12 @@ data class SessionMetadata(
     val piSessionId: String? = null,
     val dshSessionId: String? = null,
     /**
+     * `metadata.codexRuntime` — an attached external Codex runtime. Only the
+     * binding is modeled: it is part of the Codex dedup identity
+     * ([NativeIdDedup]).
+     */
+    val codexRuntime: CodexRuntimeBinding? = null,
+    /**
      * Hub-owned "translate my messages to English" toggle; written only via
      * `PATCH /api/sessions/:id {translateInput}`. Absent ⇒ off.
      */
@@ -77,6 +83,30 @@ data class SessionMetadata(
      * whole session undecodable here.
      */
     val claudeRewind: JsonElement? = null,
+    /**
+     * `cursorMigrationState` (`MetadataSchema`, tiann/hapi#873) — drives the
+     * migration banner while a legacy stream-json Cursor store is transplanted
+     * to ACP: `'in_progress'` = banner spinner, `'ambiguous'` = migrator
+     * refused (manual review), absent = no migration in flight. The hub clears
+     * it in the same metadata write that flips `cursorSessionProtocol`, so the
+     * banner disappears in the same SSE patch that re-renders the chat as ACP.
+     * Nullable-with-default per the fork-extension precedent: older hubs never
+     * send it and unknown future values stay opaque strings.
+     */
+    val cursorMigrationState: String? = null,
+    /**
+     * Provider-qualified Pi selection the hub persists alongside the legacy
+     * bare modelId — disambiguates when two providers share a modelId (the
+     * session config sheet resolves the thinking-level map through it).
+     */
+    val piSelectedModel: PiSelectedModelRef? = null,
+)
+
+/** `metadata.piSelectedModel` — `{provider, modelId}` (`MetadataSchema`). */
+@Serializable
+data class PiSelectedModelRef(
+    val provider: String,
+    val modelId: String,
 )
 
 /** `metadata.summary` on the detail session (`{text, updatedAt}`). */
@@ -110,4 +140,10 @@ data class ConversationHistoryCapabilities(
     val forkCurrent: Boolean? = null,
     val forkAtMessage: Boolean? = null,
     val rewindToMessage: Boolean? = null,
+)
+
+/** `metadata.codexRuntime` subset: the binding id only. */
+@Serializable
+data class CodexRuntimeBinding(
+    val bindingId: String? = null,
 )

@@ -41,6 +41,9 @@ describe('classifyCursorAgentMessage', () => {
         expect(result).not.toBeNull()
         expect(result?.kind).toBe('connection_stalled')
         expect(result?.transient).toBe(true)
+        expect(classifyCursorAgentMessage(
+            'Error: RetriableError: Stream ended without turnEnded — connection likely dropped mid-stream'
+        )).toMatchObject({ kind: 'connection_stalled', transient: true })
     })
 
     it('classifies context_window', () => {

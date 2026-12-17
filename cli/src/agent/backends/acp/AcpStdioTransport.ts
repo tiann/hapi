@@ -14,7 +14,7 @@ import {
     registerActiveAcpTransport,
     unregisterActiveAcpTransport
 } from './agentCliGuard';
-import { matchesAcpHttp2Cancel, matchesAcpRetryBackoff } from './acpStderrErrors';
+import { isNoiseStderrLine, matchesAcpHttp2Cancel, matchesAcpRetryBackoff } from './acpStderrErrors';
 
 /** Marks transport-level failures whose request outcome is unknown (unlike an
  * explicit JSON-RPC error response). */
@@ -662,6 +662,14 @@ export class AcpStdioTransport {
         }
 
         const lowerText = text.toLowerCase();
+
+        // Noise before any keyword rule. Chromium's own log lines carry level
+        // words (ERROR) and status codes in their message part and would read
+        // as an authentication failure or a missing model; a bare `Error:` has
+        // no message at all. Neither says anything about the agent's request.
+        if (isNoiseStderrLine(text)) {
+            return 'none';
+        }
 
         // Cursor rejects `--model` / config ids with this exact stderr shape.
         // Require at least one non-space after the colon so a split before the
