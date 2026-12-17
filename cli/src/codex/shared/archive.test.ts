@@ -20,8 +20,9 @@ it('keeps a native archive confirmation that arrives during a failed retry', asy
     request.mockReturnValueOnce(retry.promise);
     const result = end(root);
     await end(root, false);
-    retry.reject(new Error('no rollout found'));
+    // No need to wait for the stalled request once the root is confirmed.
     await result;
+    retry.reject(new Error('no rollout found'));
     expect(roots.size).toBe(0);
     expect(finalize).toHaveBeenCalledExactlyOnceWith(root);
     expect(request).toHaveBeenCalledTimes(3);
@@ -67,8 +68,8 @@ it('shares the outcome of concurrent requests and accepts confirmation during th
     const second = end(root);
     await started.promise;
     await end(root, false);
-    probe.reject(new Error('offline'));
     await Promise.all([first, second]);
+    probe.reject(new Error('offline'));
     expect(finalize).toHaveBeenCalledTimes(1);
     expect(request).toHaveBeenCalledTimes(2);
 });

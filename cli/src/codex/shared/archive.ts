@@ -16,17 +16,20 @@ export function createRootEnd(
     archived: WeakSet<SharedCodexRoot>,
     finalize: (root: SharedCodexRoot) => Promise<void>
 ) {
-    const pending = new Map<SharedCodexRoot, Promise<void>>();
+    const pending = new Map<SharedCodexRoot, { done: Promise<void>; confirm: () => void }>();
 
-    async function finish(root: SharedCodexRoot): Promise<void> {
+    async function finish(root: SharedCodexRoot, confirmation: Promise<true>): Promise<void> {
         try {
             if (!archived.has(root)) {
                 try {
-                    await root.client.request('thread/archive', { threadId: root.threadId });
+                    await Promise.race([
+                        root.client.request('thread/archive', { threadId: root.threadId }),
+                        confirmation
+                    ]);
                 } catch (error) {
                     // A matching confirmation can arrive during either RPC.
                     // A missing rollout alone never proves archival.
-                    const found = archived.has(root) || await isArchived(root).catch(() => false);
+                    const found = archived.has(root) || await Promise.race([isArchived(root).catch(() => false), confirmation]);
                     if (!found && !archived.has(root)) throw error;
                 }
                 archived.add(root);
@@ -45,9 +48,15 @@ export function createRootEnd(
         const current = pending.get(root);
         // Record native notifications immediately without blocking the event
         // queue. Concurrent stop requests must await the actual outcome.
-        if (current) return nativeArchive ? current : undefined;
-        const done = finish(root);
-        pending.set(root, done);
+        if (current) {
+            if (nativeArchive) return current.done;
+            current.confirm();
+            return;
+        }
+        let confirm!: () => void;
+        const confirmation = new Promise<true>(resolve => { confirm = () => resolve(true); });
+        const done = finish(root, confirmation);
+        pending.set(root, { done, confirm });
         return done;
     };
 }
