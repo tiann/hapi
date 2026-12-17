@@ -121,6 +121,28 @@ describe('handleSessionChildExited owner guard', () => {
         }
     })
 
+    it('holds remote OpenCode input after reservation', async () => {
+        const { engine, store } = createEngine(new Map())
+        try {
+            registerMachine(engine)
+            const { id } = createOwnedSession(engine, 'offline-exit', { flavor: 'opencode' })
+            markActive(engine, id)
+            const reserved = engine.reserveOpenCodeClearSession(id, NAMESPACE)
+            if (reserved.type !== 'success') throw new Error('reservation failed')
+            await engine.sendMessage(id, { text: 'hello', localId: 'pending' })
+            expect(store.messages.getMessages(reserved.sessionId, 10)).toHaveLength(1)
+            expect(engine.handleSessionChildExited({
+                machineId: MACHINE, namespace: NAMESPACE, sid: id, pid: PID,
+                processStartMarker: START_MARKER, time: Date.now()
+            })).toBe(true)
+            markActive(engine, id)
+            expect(store.messages.lookupQueuedMessage(id, 'pending').status).toBe('indeterminate')
+            expect(store.messages.getImmediateQueuedLocalMessages(id)).toHaveLength(0)
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('marks the current owner inactive instead of waiting for the keep-alive grace', () => {
         const { engine } = createEngine()
         try {
