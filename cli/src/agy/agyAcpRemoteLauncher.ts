@@ -6,6 +6,7 @@ import { RPC_METHODS, splitAgyModelSelection } from '@hapi/protocol';
 import type { PermissionMode as ProtocolPermissionMode } from '@hapi/protocol/types';
 import { getBuiltinSlashCommands, mergeSlashCommands } from '@hapi/protocol/slashCommands';
 import { logger } from '@/ui/logger';
+import { emitReadyIfIdle } from '@/agent/readyPolicy';
 import { hashObject } from '@/utils/deterministicJson';
 import { RemoteModeDisplay } from '@/ui/ink/RemoteModeDisplay';
 import { convertAgentMessage } from '@/agent/messageConverter';
@@ -899,9 +900,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     this.syncTranscriptCursor();
                     if (!this.usesLiveWakeupRendering()) await this.advanceBackendCursor();
                     session.onThinkingChange(false);
-                    if (session.queue.size() === 0 && !this.shouldExit) {
-                        session.sendSessionEvent({ type: 'ready' });
-                    }
+                    emitReadyIfIdle(session, () => session.queue.size() > 0 || this.shouldExit);
                     return;
                 }
                 if (session.queue.size() > 0) {
@@ -976,9 +975,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         );
                     }
                     session.onThinkingChange(false);
-                    if (session.queue.size() === 0 && !this.shouldExit) {
-                        session.sendSessionEvent({ type: 'ready' });
-                    }
+                    emitReadyIfIdle(session, () => session.queue.size() > 0 || this.shouldExit);
                     return;
                 }
 
@@ -988,9 +985,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     this.pausedWakeupStepIndex = inspection.latestStepIndex;
                     if (this.usesLiveWakeupRendering()) await this.backend?.flushPendingMessageBuffers();
                     session.onThinkingChange(false);
-                    if (session.queue.size() === 0 && !this.shouldExit) {
-                        session.sendSessionEvent({ type: 'ready' });
-                    }
+                    emitReadyIfIdle(session, () => session.queue.size() > 0 || this.shouldExit);
                     return;
                 }
 
@@ -1606,9 +1601,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             }
             session.onThinkingChange(false);
             await this.permissionHandler?.cancelAll('Prompt finished');
-            if (session.queue.size() === 0 && !this.shouldExit) {
-                session.sendSessionEvent({ type: 'ready' });
-            }
+            emitReadyIfIdle(session, () => session.queue.size() > 0 || this.shouldExit);
         }
     }
 
