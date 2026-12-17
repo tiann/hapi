@@ -143,16 +143,58 @@ function qualifyBareNumber(
 }
 
 /**
+ * True when prose treats the GitHub cite as the *condition for proceeding*
+ * (wait / blocked-on / must-merge / …). Contextual mentions ("Context in
+ * acme/app#42") stay non-dependencies — closing them must not clear the footer.
+ */
+export function githubRefIsDependencyCondition(
+    text: string,
+    matchStart: number,
+    matchEnd: number
+): boolean {
+    const before = text.slice(Math.max(0, matchStart - 80), matchStart)
+    const after = text.slice(matchEnd, Math.min(text.length, matchEnd + 72))
+    const beforeTail = before.slice(-48)
+
+    // Explicitly contextual — not a wait condition.
+    if (/\b(context(?:\s+in)?|see(?:\s+also)?|related(?:\s+to)?|for\s+context|fyi)\b/i.test(beforeTail)) {
+        return false
+    }
+
+    if (/\b(waiting(?:\s+on|\s+for)?|blocked(?:\s+(?:on|until))?|depends\s+on|until|once|when)\b/i.test(before)) {
+        return true
+    }
+    // Condition stated after the cite: "acme/app#42 must be merged before…"
+    if (
+        /\b(must\s+be\s+merged|to\s+merge|merges?\b|be\s+merged|before\s+(?:I|we|it|rollout|continu|merge)|so\s+(?:I|we)\s+can)\b/i
+            .test(after)
+    ) {
+        return true
+    }
+    return false
+}
+
+/**
  * True when prose near a GitHub cite states that merge (not mere close) is
  * the clearance condition.
+ *
+ * Covers both "until … merges" (cue before) and "… must be merged" (cue after).
  */
 export function githubRefRequiresMerge(
     text: string,
     matchStart: number,
     matchEnd: number
 ): boolean {
-    const after = text.slice(matchEnd, Math.min(text.length, matchEnd + 48))
-    if (/\bmerges?\b/i.test(after) || /\bto\s+merge\b/i.test(after)) return true
+    const after = text.slice(matchEnd, Math.min(text.length, matchEnd + 72))
+    if (
+        /\bmerges?\b/i.test(after)
+        || /\bto\s+merge\b/i.test(after)
+        || /\bmust\s+be\s+merged\b/i.test(after)
+        || /\bbe\s+merged\b/i.test(after)
+        || /\bmerged\b/i.test(after)
+    ) {
+        return true
+    }
     const before = text.slice(Math.max(0, matchStart - 72), matchStart)
     if (
         /\b(until|when|after|once|waiting(?:\s+on|\s+for)?|blocked(?:\s+until|\s+on)?)\b/i.test(before)
@@ -161,6 +203,19 @@ export function githubRefRequiresMerge(
         return true
     }
     return false
+}
+
+function maybeGithubDependency(
+    text: string,
+    matchStart: number,
+    matchEnd: number,
+    ref: GithubBlockerReference
+): GithubBlockerReference | null {
+    if (!githubRefIsDependencyCondition(text, matchStart, matchEnd)) return null
+    return {
+        ...ref,
+        requiresMerge: githubRefRequiresMerge(text, matchStart, matchEnd) || undefined
+    }
 }
 
 /**
@@ -198,14 +253,14 @@ export function parseBlockerReferences(
         const index = match.index ?? 0
         const end = index + match[0].length
         claim(index, end)
-        pushUnique(out, seen, {
+        const dep = maybeGithubDependency(text, index, end, {
             kind: 'github',
             owner,
             repo,
             number,
-            host: 'github.com',
-            requiresMerge: githubRefRequiresMerge(text, index, end) || undefined
+            host: 'github.com'
         })
+        if (dep) pushUnique(out, seen, dep)
     }
 
     OWNER_REPO_HASH_RE.lastIndex = 0
@@ -219,14 +274,14 @@ export function parseBlockerReferences(
         if (isClaimed(index, index + match[0].length)) continue
         const end = index + match[0].length
         claim(index, end)
-        pushUnique(out, seen, {
+        const dep = maybeGithubDependency(text, index, end, {
             kind: 'github',
             owner: parsed.owner,
             repo: parsed.repo,
             number,
-            host: 'github.com',
-            requiresMerge: githubRefRequiresMerge(text, index, end) || undefined
+            host: 'github.com'
         })
+        if (dep) pushUnique(out, seen, dep)
     }
 
     SESSIONS_PATH_RE.lastIndex = 0
@@ -268,10 +323,8 @@ export function parseBlockerReferences(
         const qualified = qualifyBareNumber(number, linked)
         if (!qualified) continue
         claim(claimStart, end)
-        pushUnique(out, seen, {
-            ...qualified,
-            requiresMerge: githubRefRequiresMerge(text, claimStart, end) || undefined
-        })
+        const dep = maybeGithubDependency(text, claimStart, end, qualified)
+        if (dep) pushUnique(out, seen, dep)
     }
 
     return out

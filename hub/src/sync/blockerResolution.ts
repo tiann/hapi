@@ -137,27 +137,45 @@ export const BLOCKER_RESOLUTION_REPO_COOLDOWN_MS = BLOCKER_RESOLUTION_ITEM_COOLD
 export const AUTO_RESOLVED_REASON_PREFIX = 'auto-resolved:'
 
 /**
- * Peer statuses that mean the awaited work finished. `running` /
- * `in_progress` are non-blocking for human attention but are not completion.
+ * ## Completion evidence rule (Variant A)
+ *
+ * Only completion-shaped evidence closes a dependency loop. Every other
+ * observed state stays open. This is an **allowlist** — never a denylist of
+ * "statuses that mean not done", which silently admits every synonym nobody
+ * thought of (`running`, `CLOSED`≠merged, operator ack of a still-blocked
+ * peer, …).
+ *
+ * Status mapping ({@link isCompletionNotifyStatus},
+ * {@link resolveGithubBlocker}, {@link resolveSessionBlocker}) consults this
+ * rule. Call sites must not invent parallel "looks settled" shortcuts.
  */
-const PEER_COMPLETION_NOTIFY_STATUSES = new Set([
+export const COMPLETION_NOTIFY_STATUSES = [
     'done',
     'completed',
     'complete',
     'success',
     'ok'
-])
+] as const
+
+const COMPLETION_NOTIFY_STATUS_SET = new Set<string>(COMPLETION_NOTIFY_STATUSES)
 
 /**
- * Footers that mean "operator still owes a decision/review". Auto-clearing
- * on a contextual GitHub link would drop the badge while the human action
- * remains. Dependency-shaped statuses (`blocked`, `pending`, …) stay eligible.
+ * Footers that explicitly require operator input. Auto-clearing on a
+ * cited GitHub/peer dependency would drop the badge while the human action
+ * remains. Includes CLI fallbacks (`needs_input`, `blocked_on_operator`).
  */
 const OPERATOR_ACTION_NOTIFY_STATUSES = new Set([
     'needs_decision',
     'needs_review',
-    'awaiting_review'
+    'awaiting_review',
+    'needs_input',
+    'blocked_on_operator'
 ])
+
+/** Allowlist: notify status that means the awaited work finished. */
+export function isCompletionNotifyStatus(status: string | null | undefined): boolean {
+    return COMPLETION_NOTIFY_STATUS_SET.has(normalizeNotifyStatus(status))
+}
 
 export type BlockerResolutionVerdict = 'resolved' | 'open' | 'unknown'
 
@@ -174,6 +192,15 @@ export type GithubIssueFetchResult =
     | { kind: 'miss' }
     | { kind: 'rate_limited' }
     | { kind: 'deferred' }
+
+/** Short-lived per-footer GitHub verdict retained across deferred ticks. */
+export type GithubVerdictCacheEntry = {
+    observedKey: string
+    note: string | null
+    /** itemKey → completion verdict from a prior successful GET this footer. */
+    byItem: Map<string, BlockerResolutionVerdict>
+    updatedAt: number
+}
 
 export type BlockerResolutionDeps = {
     /**
@@ -196,6 +223,14 @@ export type BlockerResolutionDeps = {
      */
     githubChecksEnabled?: boolean
     now?: number
+    /**
+     * Optional short-lived GitHub verdicts for this session's current footer.
+     * Lets a multi-ref evaluate resume after a per-tick budget deferral without
+     * re-spending item cooldown on already-resolved cites.
+     */
+    githubVerdictCache?: GithubVerdictCacheEntry | null
+    /** Persist / clear the per-session partial cache after evaluate. */
+    setGithubVerdictCache?: (entry: GithubVerdictCacheEntry | null) => void
 }
 
 export function githubRepoKey(owner: string, repo: string): string {
@@ -211,6 +246,15 @@ export type BlockerClearance = {
     reason: string
     observedAt: number
     observedKey: string
+    /** Footer status at evaluate time — same-`at` replacements must not inherit. */
+    observedStatus: string
+    /** Footer note at evaluate time. */
+    observedNote: string | null
+    /**
+     * Hub notify revision (`session.notifyUpdatedAt`) when known. Same author
+     * `at` can replace status/note; revision catches that.
+     */
+    observedNotifyUpdatedAt: number | null
     refs: BlockerReference[]
 }
 
@@ -228,15 +272,33 @@ function isNotifyAlreadyAcked(session: Session): boolean {
  * True while this session still carries the exact blocking footer a clearance
  * was computed against. Re-check immediately before ack so a session that
  * moved on (new footer, done, already acked) never gets a stale auto-ack.
+ *
+ * Matches status + note + optional notify revision so a same-`at` replacement
+ * (`needs_decision` overwriting `blocked`) cannot inherit an in-flight clear.
  */
 export function sessionStillHasBlocker(
     session: Session | null | undefined,
-    clearance: Pick<BlockerClearance, 'observedKey'>
+    clearance: Pick<
+        BlockerClearance,
+        'observedKey' | 'observedStatus' | 'observedNote' | 'observedNotifyUpdatedAt'
+    >
 ): boolean {
     if (!session) return false
     const notify = session.lastNotify
     if (!notify || !isBlockedNotifyStatus(notify.status)) return false
     if (notifyBlockerKey(notify.at) !== clearance.observedKey) return false
+    if (normalizeNotifyStatus(notify.status) !== normalizeNotifyStatus(clearance.observedStatus)) {
+        return false
+    }
+    if ((notify.note ?? null) !== (clearance.observedNote ?? null)) return false
+    const liveRev = (session as Session & { notifyUpdatedAt?: number | null }).notifyUpdatedAt
+    if (
+        clearance.observedNotifyUpdatedAt != null
+        && liveRev != null
+        && liveRev !== clearance.observedNotifyUpdatedAt
+    ) {
+        return false
+    }
     if (isNotifyAlreadyAcked(session)) return false
     return true
 }
@@ -300,10 +362,10 @@ export function resolveGithubBlocker(
 /**
  * Peer dependency cleared?
  *
- * Completion requires a done-class footer (or archived lifecycle).
- * `running` / `in_progress` are non-blocking for human attention but do not
- * prove the awaited work finished — those stay `open`. Missing or
- * unrecognized state stays `unknown` (fail closed).
+ * Consults the completion-evidence allowlist only: archived lifecycle or a
+ * completion notify status. An operator acknowledgement of the peer's badge
+ * is **not** completion — the peer can still be mid-rebase with a blocked
+ * footer that a human dismissed. Missing / unrecognized → `unknown`.
  */
 export function resolveSessionBlocker(
     peer: Session | null | undefined
@@ -314,22 +376,13 @@ export function resolveSessionBlocker(
     }
     const notify = peer.lastNotify
     if (!notify) return 'unknown'
-    const status = normalizeNotifyStatus(notify.status)
-    if (PEER_COMPLETION_NOTIFY_STATUSES.has(status)) return 'resolved'
-    if (isNonBlockingNotifyStatus(status)) {
-        // Still working (running / in_progress / …) — not complete.
+    if (isCompletionNotifyStatus(notify.status)) return 'resolved'
+    if (isNonBlockingNotifyStatus(notify.status)) {
+        // Still working (running / in_progress / …) — not completion evidence.
         return 'open'
     }
     if (isBlockedNotifyStatus(notify.status)) {
-        const ack = peer.blockedAck
-        if (ack) {
-            const key = notifyBlockerKey(notify.at)
-            if (ack.keys && ack.keys.length > 0) {
-                if (ack.keys.includes(key)) return 'resolved'
-            } else if (notify.at <= ack.at) {
-                return 'resolved'
-            }
-        }
+        // Ack alone is not completion-shaped evidence.
         return 'open'
     }
     return 'unknown'
@@ -407,6 +460,21 @@ export async function evaluateBlockedSession(
     return result.clearance
 }
 
+function notifyRevisionOf(session: Session): number | null {
+    const rev = (session as Session & { notifyUpdatedAt?: number | null }).notifyUpdatedAt
+    return typeof rev === 'number' ? rev : null
+}
+
+function clearanceSnapshot(session: Session, notify: NonNullable<Session['lastNotify']>) {
+    return {
+        observedAt: notify.at,
+        observedKey: notifyBlockerKey(notify.at),
+        observedStatus: notify.status,
+        observedNote: notify.note ?? null,
+        observedNotifyUpdatedAt: notifyRevisionOf(session)
+    }
+}
+
 /**
  * Same as {@link evaluateBlockedSession}, plus whether any GitHub lookup was
  * deferred so the sweep can skip the per-session cooldown stamp.
@@ -417,12 +485,17 @@ export async function evaluateBlockedSessionDetailed(
 ): Promise<EvaluateBlockedSessionResult> {
     const notify = session.lastNotify
     if (!notify || !isAutoClearableBlockedStatus(notify.status)) {
+        deps.setGithubVerdictCache?.(null)
         return { clearance: null, deferred: false }
     }
-    if (isNotifyAlreadyAcked(session)) return { clearance: null, deferred: false }
+    if (isNotifyAlreadyAcked(session)) {
+        deps.setGithubVerdictCache?.(null)
+        return { clearance: null, deferred: false }
+    }
 
     // Truncated display notes can invent the wrong `#N` after an ellipsis cut.
     if (isClippedNotifyNote(notify.note)) {
+        deps.setGithubVerdictCache?.(null)
         return { clearance: null, deferred: false }
     }
 
@@ -431,41 +504,77 @@ export async function evaluateBlockedSessionDetailed(
         externalRefs: session.metadata?.externalRefs as ExternalRef[] | null | undefined,
         selfSessionId: session.id
     })
-    if (refs.length === 0) return { clearance: null, deferred: false }
+    if (refs.length === 0) {
+        deps.setGithubVerdictCache?.(null)
+        return { clearance: null, deferred: false }
+    }
+
+    const observedKey = notifyBlockerKey(notify.at)
+    const cache = deps.githubVerdictCache
+        && deps.githubVerdictCache.observedKey === observedKey
+        && deps.githubVerdictCache.note === (notify.note ?? null)
+        ? deps.githubVerdictCache
+        : null
+    const byItem = new Map<string, BlockerResolutionVerdict>(cache?.byItem ?? [])
 
     const verdicts: Array<{ ref: BlockerReference; verdict: BlockerResolutionVerdict }> = []
-    let deferred = false
+    const now = deps.now ?? Date.now()
+
     for (const ref of refs) {
         if (ref.kind === 'github' && deps.githubChecksEnabled !== false) {
+            const itemKey = githubItemKey(ref.owner, ref.repo, ref.number)
+            const cached = byItem.get(itemKey)
+            if (cached === 'resolved') {
+                verdicts.push({ ref, verdict: 'resolved' })
+                continue
+            }
+            if (cached === 'open' || cached === 'unknown') {
+                deps.setGithubVerdictCache?.(null)
+                return { clearance: null, deferred: false }
+            }
+
             const result = await deps.fetchGithubIssue(ref)
             if (result.kind === 'deferred') {
-                deferred = true
+                deps.setGithubVerdictCache?.({
+                    observedKey,
+                    note: notify.note ?? null,
+                    byItem,
+                    updatedAt: now
+                })
                 return { clearance: null, deferred: true }
             }
             if (result.kind === 'rate_limited' || result.kind === 'miss') {
-                return { clearance: null, deferred }
+                deps.setGithubVerdictCache?.(null)
+                return { clearance: null, deferred: false }
             }
             const verdict = resolveGithubBlocker(result.state, {
                 requiresMerge: ref.requiresMerge === true
             })
+            byItem.set(itemKey, verdict)
             verdicts.push({ ref, verdict })
-            if (verdict !== 'resolved') return { clearance: null, deferred }
+            if (verdict !== 'resolved') {
+                deps.setGithubVerdictCache?.(null)
+                return { clearance: null, deferred: false }
+            }
             continue
         }
         const verdict = await checkBlockerReference(ref, deps, session.namespace)
         verdicts.push({ ref, verdict })
-        if (verdict !== 'resolved') return { clearance: null, deferred }
+        if (verdict !== 'resolved') {
+            deps.setGithubVerdictCache?.(null)
+            return { clearance: null, deferred: false }
+        }
     }
 
+    deps.setGithubVerdictCache?.(null)
     return {
         clearance: {
             sessionId: session.id,
             reason: buildAutoResolvedReason(verdicts.map(({ ref }) => ref)),
-            observedAt: notify.at,
-            observedKey: notifyBlockerKey(notify.at),
+            ...clearanceSnapshot(session, notify),
             refs: verdicts.map(({ ref }) => ref)
         },
-        deferred
+        deferred: false
     }
 }
 
@@ -584,6 +693,14 @@ export type BlockerResolutionSweepState = {
      * @deprecated Alias of {@link itemLastNetworkAt} for older call sites.
      */
     repoLastNetworkAt: Map<string, number>
+    /**
+     * Shared GitHub GET counter for the current inactivity window. Charged
+     * immediately before each outbound attempt so overlapping sweeps (if any)
+     * cannot each hold a private budget.
+     */
+    githubRequestsThisTick: number
+    /** Partial GitHub verdicts per session while a multi-ref footer is deferred. */
+    githubVerdictBySession: Map<string, GithubVerdictCacheEntry>
 }
 
 export function createBlockerResolutionSweepState(): BlockerResolutionSweepState {
@@ -594,7 +711,9 @@ export function createBlockerResolutionSweepState(): BlockerResolutionSweepState
         loggedRateLimitedUntil: 0,
         itemLastNetworkAt,
         // Same map instance — syncEngine may still pass repoLastNetworkAt.
-        repoLastNetworkAt: itemLastNetworkAt
+        repoLastNetworkAt: itemLastNetworkAt,
+        githubRequestsThisTick: 0,
+        githubVerdictBySession: new Map()
     }
 }
 
@@ -631,7 +750,10 @@ export async function runBlockerResolutionSweep(
     const maxGithubPerTick = input.maxPerTick ?? BLOCKER_RESOLUTION_MAX_PER_TICK
     const candidates = listBlockerResolutionCandidates(input.sessions)
     const cleared: BlockerClearance[] = []
-    let githubRequests = 0
+
+    // Fresh shared budget for this sweep. Overlapping callers must also
+    // serialize (syncEngine in-flight guard) so two sweeps cannot each reset.
+    input.state.githubRequestsThisTick = 0
 
     // Observable degradation: "no clears" while in backoff must not look
     // identical to "nothing resolved". Log once per backoff window.
@@ -646,23 +768,31 @@ export async function runBlockerResolutionSweep(
         input.state.loggedRateLimitedUntil = input.state.githubRateLimitedUntil
     }
 
-    const deps: BlockerResolutionDeps = {
+    const makeDeps = (sessionId: string): BlockerResolutionDeps => ({
         ...input.deps,
         now,
+        githubVerdictCache: input.state.githubVerdictBySession.get(sessionId) ?? null,
+        setGithubVerdictCache: (entry) => {
+            if (!entry) input.state.githubVerdictBySession.delete(sessionId)
+            else input.state.githubVerdictBySession.set(sessionId, entry)
+        },
         fetchGithubIssue: async (ref) => {
+            // Skipped-by-backoff is deferral, not a completed check — do not
+            // stamp the hourly session cooldown.
             if (now < input.state.githubRateLimitedUntil) {
-                return { kind: 'rate_limited' }
-            }
-            if (githubRequests >= maxGithubPerTick) {
                 return { kind: 'deferred' }
             }
-            // Peek cooldown without spending the tick budget on a no-network
-            // deferral: production fetcher returns `deferred` before fetch.
+            // Charge immediately before the outbound attempt (shared state).
+            if (input.state.githubRequestsThisTick >= maxGithubPerTick) {
+                return { kind: 'deferred' }
+            }
+            input.state.githubRequestsThisTick += 1
             const result = await input.deps.fetchGithubIssue(ref)
-            if (result.kind === 'deferred') return result
-            // Charge after a real attempt (ok / miss / rate_limited all hit
-            // the wire or equivalent stub).
-            githubRequests += 1
+            // Item-cooldown deferral did not hit the wire — refund the charge.
+            if (result.kind === 'deferred') {
+                input.state.githubRequestsThisTick = Math.max(0, input.state.githubRequestsThisTick - 1)
+                return result
+            }
             if (result.kind === 'rate_limited') {
                 const backoff = input.rateLimitBackoffMs ?? BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS
                 const until = Math.max(input.state.githubRateLimitedUntil, now + backoff)
@@ -679,7 +809,7 @@ export async function runBlockerResolutionSweep(
             }
             return result
         }
-    }
+    })
 
     for (const session of candidates) {
         const last = input.state.lastCheckedAt.get(session.id) ?? 0
@@ -687,7 +817,7 @@ export async function runBlockerResolutionSweep(
 
         let detailed: EvaluateBlockedSessionResult
         try {
-            detailed = await evaluateBlockedSessionDetailed(session, deps)
+            detailed = await evaluateBlockedSessionDetailed(session, makeDeps(session.id))
         } catch (error) {
             console.error('[blocker-resolution] evaluate failed', {
                 sessionId: session.id,
@@ -696,7 +826,7 @@ export async function runBlockerResolutionSweep(
             continue
         }
 
-        // Budget / item-cooldown deferral — retry next tick; do not stamp.
+        // Budget / item-cooldown / global-backoff deferral — retry next tick.
         if (detailed.deferred) continue
 
         input.state.lastCheckedAt.set(session.id, now)
@@ -719,12 +849,14 @@ export async function runBlockerResolutionSweep(
         }
     }
 
-    // Drop cooldown entries for sessions that no longer exist so the Map
-    // cannot grow without bound across a long-lived hub.
-    if (input.state.lastCheckedAt.size > 0) {
+    // Drop cooldown / cache entries for sessions that no longer exist.
+    if (input.state.lastCheckedAt.size > 0 || input.state.githubVerdictBySession.size > 0) {
         const live = new Set(input.sessions.map((session) => session.id))
         for (const id of input.state.lastCheckedAt.keys()) {
             if (!live.has(id)) input.state.lastCheckedAt.delete(id)
+        }
+        for (const id of input.state.githubVerdictBySession.keys()) {
+            if (!live.has(id)) input.state.githubVerdictBySession.delete(id)
         }
     }
 

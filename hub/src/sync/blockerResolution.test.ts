@@ -140,12 +140,13 @@ describe('resolveSessionBlocker', () => {
         expect(resolveSessionBlocker(session({ lastNotify: null }))).toBe('unknown')
     })
 
-    it('treats an acked peer blocker as resolved', () => {
+    it('does not treat an acked peer blocked footer as completion', () => {
         const at = NOW - 1_000
+        // Operator dismissed the peer's badge; the rebase may still be unfinished.
         expect(resolveSessionBlocker(session({
-            lastNotify: { status: 'blocked', at, note: 'old' },
+            lastNotify: { status: 'blocked', at, note: 'still rebasing' },
             blockedAck: { at, reason: 'handled', keys: [`notify:${at}`] }
-        }))).toBe('resolved')
+        }))).toBe('open')
     })
 })
 
@@ -315,7 +316,29 @@ describe('evaluateBlockedSession', () => {
             }
         })
         expect(isAutoClearableBlockedStatus('needs_decision')).toBe(false)
+        expect(isAutoClearableBlockedStatus('needs_input')).toBe(false)
+        expect(isAutoClearableBlockedStatus('blocked_on_operator')).toBe(false)
         expect(await evaluateBlockedSession(stuck, deps)).toBeNull()
+    })
+
+    it('does not clear a blocked footer when the cite is only context for an operator action', async () => {
+        let fetches = 0
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => {
+                fetches += 1
+                return okClosed()
+            },
+            getSession: noSession()
+        }
+        const stuck = session({
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 30_000,
+                note: 'Need operator approval before rollout. Context in acme/app#42.'
+            }
+        })
+        expect(await evaluateBlockedSession(stuck, deps)).toBeNull()
+        expect(fetches).toBe(0)
     })
 
     it('skips clipped notify notes so a truncated #192… cannot clear on #192', async () => {
@@ -351,6 +374,24 @@ describe('evaluateBlockedSession', () => {
                 status: 'blocked',
                 at: NOW - 30_000,
                 note: 'Blocked until https://github.com/acme/app/pull/42 merges'
+            }
+        })
+        expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
+    })
+
+    it('keeps "must be merged" footers blocked when the PR closes unmerged', async () => {
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => ({
+                kind: 'ok',
+                state: { state: 'closed', pull_request: { merged_at: null } }
+            }),
+            getSession: noSession()
+        }
+        const blocked = session({
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 30_000,
+                note: 'acme/app#42 must be merged before rollout'
             }
         })
         expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
@@ -404,7 +445,10 @@ describe('sessionStillHasBlocker (ordering guard)', () => {
     it('is true only while the exact blocking footer remains', () => {
         const at = NOW - 30_000
         const clearance = {
-            observedKey: `notify:${at}`
+            observedKey: `notify:${at}`,
+            observedStatus: 'blocked',
+            observedNote: 'Waiting on upstream PR tiann/hapi#987',
+            observedNotifyUpdatedAt: null as number | null
         }
         expect(sessionStillHasBlocker(session(), clearance)).toBe(true)
         expect(sessionStillHasBlocker(session({
@@ -412,6 +456,10 @@ describe('sessionStillHasBlocker (ordering guard)', () => {
         }), clearance)).toBe(false)
         expect(sessionStillHasBlocker(session({
             lastNotify: { status: 'blocked', at: at + 1, note: 'newer' }
+        }), clearance)).toBe(false)
+        expect(sessionStillHasBlocker(session({
+            // Same author `at`, replaced status — must not inherit clearance.
+            lastNotify: { status: 'needs_decision', at, note: clearance.observedNote }
         }), clearance)).toBe(false)
         expect(sessionStillHasBlocker(session({
             blockedAck: { at, reason: 'gone', keys: [`notify:${at}`] }
@@ -534,12 +582,13 @@ describe('runBlockerResolutionSweep', () => {
 
             fetches = 0
             warnings.length = 0
+            const duringBackoff = session({ id: 'c', lastNotify: {
+                status: 'blocked',
+                at: NOW - 1,
+                note: 'Waiting on tiann/hapi#999'
+            } })
             await runBlockerResolutionSweep({
-                sessions: [session({ id: 'c', lastNotify: {
-                    status: 'blocked',
-                    at: NOW - 1,
-                    note: 'Waiting on tiann/hapi#999'
-                } })],
+                sessions: [duringBackoff],
                 deps: {
                     fetchGithubIssue: async () => {
                         fetches += 1
@@ -554,6 +603,8 @@ describe('runBlockerResolutionSweep', () => {
                 }
             })
             expect(fetches).toBe(0)
+            // Backoff skips are deferred — do not stamp the hourly cooldown.
+            expect(state.lastCheckedAt.has('c')).toBe(false)
             // Quiet-from-backoff must be distinguishable from quiet-from-nothing.
             expect(warnings.some((args) =>
                 typeof args[0] === 'string'
@@ -584,6 +635,25 @@ describe('runBlockerResolutionSweep', () => {
                 typeof args[0] === 'string'
                 && args[0].includes('in global backoff')
             )).toBe(false)
+            expect(state.lastCheckedAt.has('d')).toBe(false)
+
+            // First tick after backoff expires — previously unchecked candidate runs.
+            fetches = 0
+            const afterBackoff = await runBlockerResolutionSweep({
+                sessions: [duringBackoff],
+                deps: {
+                    fetchGithubIssue: async () => {
+                        fetches += 1
+                        return okClosed()
+                    },
+                    getSession: noSession()
+                },
+                state,
+                now: state.githubRateLimitedUntil + 1,
+                applyClearance: () => true
+            })
+            expect(fetches).toBe(1)
+            expect(afterBackoff).toHaveLength(1)
         } finally {
             console.warn = originalWarn
         }
@@ -637,6 +707,77 @@ describe('runBlockerResolutionSweep', () => {
         expect(fetches).toBe(2)
         // Deferred — no session cooldown stamp so the next tick can finish.
         expect(state.lastCheckedAt.has('multi')).toBe(false)
+        // Partial verdicts retained for the same footer.
+        expect(state.githubVerdictBySession.get('multi')?.byItem.size).toBe(2)
+    })
+
+    it('resumes a three-ref footer across ticks via cached verdicts (production fetcher)', async () => {
+        const calls: string[] = []
+        const state = createBlockerResolutionSweepState()
+        const fetcher = createGithubIssueFetcher({
+            itemLastNetworkAt: state.itemLastNetworkAt,
+            // Short item cooldown so tick-2 is not blocked — cache should
+            // avoid re-fetching the first two regardless.
+            itemCooldownMs: BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS,
+            now: () => NOW,
+            fetchImpl: (async (input: string | URL | Request) => {
+                const url = String(input)
+                calls.push(url)
+                return new Response(JSON.stringify({ state: 'closed' }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' }
+                })
+            }) as typeof fetch
+        })
+        const multi = session({
+            id: 'three-ref',
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 1,
+                note: 'Waiting on acme/one#1 and acme/two#2 and acme/three#3'
+            }
+        })
+        const tick1 = await runBlockerResolutionSweep({
+            sessions: [multi],
+            deps: { fetchGithubIssue: fetcher, getSession: noSession() },
+            state,
+            now: NOW,
+            maxPerTick: 2,
+            applyClearance: () => {
+                throw new Error('tick1 must defer')
+            }
+        })
+        expect(tick1).toHaveLength(0)
+        expect(calls).toHaveLength(2)
+
+        // Advance past item cooldown for the third item only: first two stay
+        // cached so their cooldown never matters.
+        const fetcher2 = createGithubIssueFetcher({
+            itemLastNetworkAt: state.itemLastNetworkAt,
+            itemCooldownMs: BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS,
+            now: () => NOW + BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS + 1,
+            fetchImpl: (async (input: string | URL | Request) => {
+                const url = String(input)
+                calls.push(url)
+                return new Response(JSON.stringify({ state: 'closed' }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' }
+                })
+            }) as typeof fetch
+        })
+        const tick2 = await runBlockerResolutionSweep({
+            sessions: [multi],
+            deps: { fetchGithubIssue: fetcher2, getSession: noSession() },
+            state,
+            now: NOW + BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS + 1,
+            maxPerTick: 2,
+            applyClearance: () => true
+        })
+        expect(tick2).toHaveLength(1)
+        // Only the third item needed a new GET.
+        expect(calls).toHaveLength(3)
+        expect(calls[2]).toContain('/issues/3')
+        expect(state.githubVerdictBySession.has('three-ref')).toBe(false)
     })
 
     it('checks two closed items in the same repository under the shared budget', async () => {

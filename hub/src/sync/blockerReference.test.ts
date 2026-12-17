@@ -129,6 +129,22 @@ describe('parseBlockerReferences — fail closed on lossy prose', () => {
         })
     })
 
+    it('marks merge requirements stated after the reference (must be merged)', () => {
+        const refs = parseBlockerReferences('acme/app#42 must be merged before rollout')
+        expect(refs).toHaveLength(1)
+        expect(refs[0]).toMatchObject({
+            kind: 'github',
+            number: 42,
+            requiresMerge: true
+        })
+    })
+
+    it('ignores a contextual GitHub cite that is not the wait condition', () => {
+        expect(parseBlockerReferences(
+            'Need operator approval before rollout. Context in acme/app#42.'
+        )).toEqual([])
+    })
+
     it('ignores GHES / non-github.com URLs (Variant A host scope)', () => {
         const note = 'Blocked on https://lhs.ghe.com/lockhouse/infra/pull/491'
         expect(parseBlockerReferences(note)).toEqual([])
@@ -146,7 +162,7 @@ describe('parseBlockerReferences — fail closed on lossy prose', () => {
     })
 
     it('dedupes the same PR cited as URL and as owner/repo#N', () => {
-        const note = 'See https://github.com/tiann/hapi/pull/987 and tiann/hapi#987'
+        const note = 'Waiting on https://github.com/tiann/hapi/pull/987 and tiann/hapi#987'
         expect(keysOf(parseBlockerReferences(note))).toEqual(['tiann/hapi#987'])
     })
 })

@@ -389,6 +389,12 @@ export class SyncEngine {
      * both). See #2970 / PR #2971 for the related inactivity-tick teardown flake.
      */
     private blockerResolutionStopped = false
+    /**
+     * Prevents overlapping blocker-resolution sweeps. The inactivity timer is
+     * 5s; a slow GitHub GET can outlive that, and two concurrent sweeps each
+     * holding a private request budget would exceed MAX_PER_TICK.
+     */
+    private blockerResolutionSweepInFlight = false
     private inactivityTimer: NodeJS.Timeout | null = null
     /** Sessions that emitted `session-ready` (Cursor ACP or validated Pi get_state). */
     private readonly sessionReadyIds = new Set<string>()
@@ -3107,6 +3113,8 @@ export class SyncEngine {
     private async reconcileBlockerResolutions(): Promise<void> {
         if (this.blockerResolutionStopped) return
         if (!isBlockerResolutionEnabled()) return
+        if (this.blockerResolutionSweepInFlight) return
+        this.blockerResolutionSweepInFlight = true
         const state = this.blockerResolutionSweepState
         // Reuse hub githubPrAwareness (#1162) — default off, so stock hubs
         // make no outbound GitHub requests. Peer clears stay ungated.
@@ -3129,8 +3137,11 @@ export class SyncEngine {
                     // 403/429 → rate_limited; the sweep stamps
                     // state.githubRateLimitedUntil (30m backoff) and fails closed.
                     // Always-anonymous issue GET — no credential in Variant A.
+                    // Budget is charged in the sweep against shared state
+                    // immediately before each attempt (overlap-safe with the
+                    // in-flight guard above).
                     fetchGithubIssue: createGithubIssueFetcher({
-                        repoLastNetworkAt: state.repoLastNetworkAt
+                        itemLastNetworkAt: state.itemLastNetworkAt
                     }),
                     // Namespace-required port — prose-named peer ids must not
                     // cross namespace boundaries (confused deputy).
@@ -3160,6 +3171,8 @@ export class SyncEngine {
             })
         } catch (error) {
             console.error('[blocker-resolution] sweep failed', error)
+        } finally {
+            this.blockerResolutionSweepInFlight = false
         }
     }
 
