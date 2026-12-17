@@ -94,7 +94,7 @@ import { ArchiveCleanupError } from './archiveCleanupError'
 import { AutomaticTitleSuggestionService } from './automaticTitleSuggestion'
 import { extractMessageEventType } from '../notifications/eventParsing'
 import { SessionEnumerationCache } from './sessionEnumerationCache'
-import { buildOperatorUnblockEvent, deliveredOperatorReplyAt, extractSessionNotifySignal, messageReceivedAt, notifySignalIdentity, operatorReplyDeliveredAt, ingestNotifySummaryFromMessage, isDeliveredOperatorReply, isOperatorReplyMessage } from './workGraphNotifyIngest'
+import { buildOperatorUnblockEvent, deliveredOperatorReplyAt, extractSessionNotifySignal, messageReceivedAt, notifySignalIdentity, operatorReplyDeliveredAt, ingestNotifySummaryFromMessage, isDeliveredOperatorReply, isOperatorReplyMessage, type OperatorUnblockClearedBy } from './workGraphNotifyIngest'
 import {
     createBlockerResolutionSweepState,
     createGithubIssueFetcher,
@@ -693,7 +693,7 @@ export class SyncEngine {
         reason: string,
         observedAt?: number,
         observedKey?: string,
-        options?: { provenance?: string }
+        options?: { clearedBy?: OperatorUnblockClearedBy }
     ): { at: number; reason: string } | null {
         const session = this.getSession(sessionId)
         if (!session) return null
@@ -718,14 +718,14 @@ export class SyncEngine {
         const ack = this.sessionCache.setSessionBlockedAck(sessionId, reason, ackAt, observedKey)
         if (!ack) return null
 
-        // The ledger records WHEN THE OPERATOR DECIDED, which is now — not the
+        // The ledger records WHEN THE CLEARER DECIDED, which is now — not the
         // blocker's own timestamp, and not `ack.at`, which is kept monotonic
         // and so may belong to a newer prompt than the one just dismissed.
         // The log sorts by event time, so either of those filed today's
         // rationale among days-old activity, or outside a recent-events window
         // entirely. What was dismissed is carried as detail instead.
         // Hub auto-resolution (#2966) reuses this path for status correction
-        // only — same ack chrome, distinct provenance, never a resume.
+        // only — same ack chrome, clearedBy: { kind: 'hub' }, never a resume.
         const decidedAt = Date.now()
         try {
             this.store.workGraph.insertEvent(session.namespace, buildOperatorUnblockEvent({
@@ -739,7 +739,7 @@ export class SyncEngine {
                 // prior fields cannot be matched back to what was dismissed.
                 observedKey: observedKey ?? null,
                 priorNotify: priorNotify,
-                provenance: options?.provenance
+                clearedBy: options?.clearedBy
             }), { ts: decidedAt })
         } catch (error) {
             // Best-effort ledger capture — never fail the operator's dismissal
@@ -3106,7 +3106,7 @@ export class SyncEngine {
                         clearance.reason,
                         clearance.observedAt,
                         clearance.observedKey,
-                        { provenance: 'hapi-hub/blocker-resolution' }
+                        { clearedBy: { kind: 'hub' } }
                     )
                     return ack != null
                 }

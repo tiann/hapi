@@ -844,20 +844,40 @@ export function extractSessionNotifySignal(
     }
 }
 
+/** Stable hub identity for #2966 auto-resolution ledger rows. */
+export const HUB_BLOCKER_RESOLUTION_ID = 'hapi-hub/blocker-resolution'
+
 /**
- * Ledger event for an operator's manual unblock (#1717).
+ * Who cleared a blocked footer (#1717 / #2888 / #2966).
+ *
+ * One typed discriminator drives source_kind, source_ref, provenance, and
+ * principal — do not add a parallel free-string provenance override. Defaults
+ * to `{ kind: 'web' }` so existing callers are unchanged.
+ *
+ * - `web`: human clicked Mark unblocked (#1717)
+ * - `agent`: the session cleared its own block via CLI/MCP (#2888)
+ * - `hub`: hub auto-resolution when a cited blocker cleared (#2966)
+ */
+export type OperatorUnblockClearedBy =
+    | { kind: 'web' }
+    | { kind: 'agent'; sessionId: string }
+    | { kind: 'hub' }
+
+/**
+ * Ledger event for an unblock (#1717).
  *
  * Pure so the recorded payload is testable without standing
- * up a SyncEngine. Carries the agent's prior claim alongside the operator's
+ * up a SyncEngine. Carries the agent's prior claim alongside the clearer's
  * rationale, so a reader can distinguish "operator disagreed with the agent"
- * from "operator resolved it elsewhere" — the two have very different
- * implications for whether the agent's judgement should be trusted next time.
+ * from "resolved elsewhere" / "hub inferred the blocker gone" — those have
+ * very different implications for whether the agent's judgement should be
+ * trusted next time.
  */
 export function buildOperatorUnblockEvent(input: {
     sessionId: string
     ownerUserId: string | number
     reason: string
-    /** When the operator made this decision — hub now, NOT the blocker's own
+    /** When the clearer decided — hub now, NOT the blocker's own
      *  timestamp. The session event log sorts by event time, so stamping a
      *  days-old blocker's time filed today's rationale among last week's
      *  activity, or outside a recent-events window entirely. */
@@ -865,29 +885,65 @@ export function buildOperatorUnblockEvent(input: {
     /** The dismissed blocker's own timestamp, kept as a detail rather than as
      *  the event's position in the log. */
     observedAt?: number | null
-    /** Identity of the blocker the operator dismissed. Recorded even when the
+    /** Identity of the blocker that was dismissed. Recorded even when the
      *  footer it named has since been replaced, so the event can still be
      *  matched back to what was actually reviewed. */
     observedKey?: string | null
     priorNotify: NotifySummary | SessionNotifySignal | null
     /**
-     * Ledger provenance. Defaults to the web session-action menu. Hub
-     * auto-resolution (#2966) passes `hapi-hub/blocker-resolution` so the
-     * event is distinguishable from a human click — without a new schema.
+     * Who cleared the block. Defaults to web. Hub auto-resolution (#2966)
+     * passes `{ kind: 'hub' }`; agent self-clear (#2888) passes
+     * `{ kind: 'agent', sessionId }`.
      */
-    provenance?: string
+    clearedBy?: OperatorUnblockClearedBy
 }): WorkGraphEventCreate {
     const principalId = String(input.ownerUserId)
     const prior = input.priorNotify
+    const clearedBy = input.clearedBy ?? { kind: 'web' as const }
+
+    // One discriminator → four ledger fields. Keep them in lockstep.
+    // Hub uses principal.kind 'service' (A2A already has it for non-human
+    // non-agent actors with on_behalf_of). source_ref is the hub's stable
+    // identity — NOT the resolved GitHub/session ref that justified the
+    // clear (that lives in reason / auto-resolved: prefix).
+    const attribution = clearedBy.kind === 'agent'
+        ? {
+            source_kind: 'agent' as const,
+            source_ref: clearedBy.sessionId,
+            provenance: 'hapi-cli/ack-blocked' as const,
+            principal: {
+                kind: 'agent' as const,
+                id: clearedBy.sessionId,
+                on_behalf_of: principalId
+            }
+        }
+        : clearedBy.kind === 'hub'
+            ? {
+                source_kind: 'hub' as const,
+                source_ref: HUB_BLOCKER_RESOLUTION_ID,
+                provenance: HUB_BLOCKER_RESOLUTION_ID,
+                principal: {
+                    kind: 'service' as const,
+                    id: HUB_BLOCKER_RESOLUTION_ID,
+                    on_behalf_of: principalId
+                }
+            }
+            : {
+                source_kind: 'operator' as const,
+                source_ref: principalId,
+                provenance: 'hapi-web/session-action-menu' as const,
+                principal: { kind: 'human' as const, id: principalId }
+            }
+
     return {
-        source_kind: 'operator',
-        source_ref: principalId,
+        source_kind: attribution.source_kind,
+        source_ref: attribution.source_ref,
         sink_kind: 'session',
         sink_ref: input.sessionId,
         event_type: 'operator_unblock',
         summary: clampUtf8(input.reason, WORK_GRAPH_MAX_SUMMARY),
         related_session_id: input.sessionId,
-        provenance: input.provenance ?? 'hapi-web/session-action-menu',
+        provenance: attribution.provenance,
         payload_json: {
             reason: clampJsonUtf8(input.reason, WORK_GRAPH_MAX_STRING),
             acknowledged_at: input.acknowledgedAt,
@@ -904,6 +960,6 @@ export function buildOperatorUnblockEvent(input: {
             prior_note: (prior && 'note' in prior ? prior.note : null) ?? null,
             prior_at: (prior && 'at' in prior ? prior.at : null) ?? null
         },
-        principal: { kind: 'human', id: principalId }
+        principal: attribution.principal
     }
 }

@@ -1557,7 +1557,7 @@ describe('buildOperatorUnblockEvent (#1717 posterity record)', () => {
         expect(event.payload_json).toMatchObject({ prior_status: null, prior_note: null, prior_at: null })
     })
 
-    it('defaults provenance to the web action menu and accepts a hub override (#2966)', () => {
+    it('defaults clearedBy to web and maps hub / agent attribution (#2888 / #2966)', () => {
         const web = buildOperatorUnblockEvent({
             sessionId: 'sess-1',
             ownerUserId: 1,
@@ -1565,7 +1565,12 @@ describe('buildOperatorUnblockEvent (#1717 posterity record)', () => {
             acknowledgedAt: 1,
             priorNotify: null
         })
-        expect(web.provenance).toBe('hapi-web/session-action-menu')
+        expect(web).toMatchObject({
+            source_kind: 'operator',
+            source_ref: '1',
+            provenance: 'hapi-web/session-action-menu',
+            principal: { kind: 'human', id: '1' }
+        })
 
         const hub = buildOperatorUnblockEvent({
             sessionId: 'sess-1',
@@ -1573,9 +1578,35 @@ describe('buildOperatorUnblockEvent (#1717 posterity record)', () => {
             reason: 'auto-resolved:tiann/hapi#987: status corrected, session not resumed',
             acknowledgedAt: 2,
             priorNotify: { status: 'blocked', at: 1, note: 'Waiting on tiann/hapi#987' },
-            provenance: 'hapi-hub/blocker-resolution'
+            clearedBy: { kind: 'hub' }
         })
-        expect(hub.provenance).toBe('hapi-hub/blocker-resolution')
+        expect(hub).toMatchObject({
+            source_kind: 'hub',
+            source_ref: 'hapi-hub/blocker-resolution',
+            provenance: 'hapi-hub/blocker-resolution',
+            principal: {
+                kind: 'service',
+                id: 'hapi-hub/blocker-resolution',
+                on_behalf_of: '1'
+            }
+        })
         expect(hub.summary?.startsWith('auto-resolved:')).toBe(true)
+        expect(WorkGraphEventCreateSchema.safeParse(hub).success).toBe(true)
+
+        const agent = buildOperatorUnblockEvent({
+            sessionId: 'sess-1',
+            ownerUserId: 42,
+            reason: 'resolved myself',
+            acknowledgedAt: 3,
+            priorNotify: null,
+            clearedBy: { kind: 'agent', sessionId: 'sess-1' }
+        })
+        expect(agent).toMatchObject({
+            source_kind: 'agent',
+            source_ref: 'sess-1',
+            provenance: 'hapi-cli/ack-blocked',
+            principal: { kind: 'agent', id: 'sess-1', on_behalf_of: '42' }
+        })
+        expect(WorkGraphEventCreateSchema.safeParse(agent).success).toBe(true)
     })
 })
