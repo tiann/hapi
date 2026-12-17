@@ -1781,7 +1781,7 @@ describe('opencodeRemoteLauncher inline model switch', () => {
         } finally { gate.release(); session.queue.close(); await pending; fetchSpy.mockRestore(); }
     });
 
-    it.each(['child-exit', 'execute', 'recover', 'applied-ack-loss', 'unknown-success'] as const)('keeps a reconstructed Hub reservation gated during committed %s consumption', async mode => {
+    it.each(['pre-commit-exit', 'child-exit', 'execute', 'recover', 'applied-ack-loss', 'unknown-success'] as const)('keeps a reconstructed Hub reservation gated during committed %s consumption', async mode => {
         harness.detectedVersion = 'v2'; harness.discoveredPort = 41234;
         harness.discoveredPassword = 'fixture-password'; harness.servePid = process.pid;
         const hub = createRewindHubProcess(); const gate = new OpenCodeRuntimeGate();
@@ -1811,6 +1811,7 @@ describe('opencodeRemoteLauncher inline model switch', () => {
             if (url.endsWith('/revert/commit')) { commits++; rows = rows.slice(0, 2); staged = undefined; return new Response(null, { status: 204 }); }
             if (url.includes('/message?')) return Response.json({ data: rows, cursor: {} });
             if (url.endsWith('/active')) return Response.json({ data: {} });
+            if (mode === 'pre-commit-exit' && staged && url.endsWith('/inbox')) harness.exitHandler!();
             if (url.endsWith('/inbox')) return Response.json({ data: [] });
             if (url.endsWith('/doc') || url.endsWith('/openapi.json')) return Response.json({ paths: {
                 '/api/session/{sessionID}/fork': {}, '/api/session/{sessionID}/revert/stage': {}, '/api/session/{sessionID}/revert/commit': {} } });
@@ -1847,6 +1848,13 @@ describe('opencodeRemoteLauncher inline model switch', () => {
             await vi.waitFor(() => expect(rpcHandlers.get('rewind-conversation')).toBeTypeOf('function'));
             const first: OpenCodeRewindOperation = await hub.call('reserve', { localId: 'two' });
             firstExecution = Promise.resolve(rpcHandlers.get('rewind-conversation')!({ messageLocalId: 'two', opencodeRewind: first }));
+            if (mode === 'pre-commit-exit') {
+                await expect(launcher).rejects.toThrow('OpenCode stopped');
+                await firstExecution;
+                expect(stages).toBe(1);
+                expect(commits).toBe(0);
+                return;
+            }
             if (mode === 'recover') {
                 expect(await firstExecution).toMatchObject({ outcome: 'unknown' });
                 await hub.call('answer', { operationId: first.operationId });
@@ -1897,7 +1905,7 @@ describe('opencodeRemoteLauncher inline model switch', () => {
             expect(stages).toBe(1); expect(commits).toBe(1);
         } finally {
             releaseConsumption(); releaseRejection(); await firstExecution?.catch(() => {});
-            harness.loadSessionImpl = null; gate.release(); session.queue.close(); await (mode === 'child-exit' ? launcher.catch(() => {}) : launcher); fetchSpy.mockRestore();
+            harness.loadSessionImpl = null; gate.release(); session.queue.close(); await (mode.endsWith('exit') ? launcher.catch(() => {}) : launcher); fetchSpy.mockRestore();
             await hub.close();
         }
     });
@@ -2905,6 +2913,20 @@ describe('opencodeRemoteLauncher inline model switch', () => {
         } finally {
             probeSpy.mockRestore();
         }
+    });
+
+    it('aborts a clear reservation on mid-reservation exit', async () => {
+        const { session } = createSessionStub([{ message: '', mode: createClearMode() }]);
+        const commit = vi.spyOn(session.queue, 'commitBatch');
+        const onClearCleanupComplete = vi.fn();
+        const onClearCleanupFailed = vi.fn();
+        await expect(opencodeRemoteLauncher(session as never, {
+            onClearRequested: async () => { harness.exitHandler!(); },
+            onClearCleanupComplete, onClearCleanupFailed
+        })).rejects.toThrow('OpenCode stopped');
+        expect(commit).not.toHaveBeenCalled();
+        expect(onClearCleanupComplete).not.toHaveBeenCalled();
+        expect(onClearCleanupFailed).toHaveBeenCalledOnce();
     });
 
     it.each(['permission', 'server'] as const)('aborts clear when %s cleanup fails', async (stage) => {
@@ -6908,12 +6930,12 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
         }
     });
 
-    it.each(['pending', 'delivered', 'unknown', 'lost-delete', 'lost-teardown-delete'] as const)('replacement reconciles a %s durable steer before Retry', async state => {
+    it.each(['pending', 'delivered', 'unknown', 'lost-delete', 'live-inbox'] as const)('replacement reconciles a %s durable steer before Retry', async state => {
         harness.detectedVersion = 'v2'; harness.discoveredPort = 48274; harness.discoveredPassword = 'test-only';
         let id = ''; let dead = false; let removed = false; let deletes = 0;
         const sessionId = 'acp-session-1';
         const nativeFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
-            if (dead && state !== 'lost-teardown-delete' && String(url).includes('48274')) throw new Error('offline');
+            if (dead && state !== 'live-inbox' && String(url).includes('48274')) throw new Error('offline');
             if (init?.method === 'POST') id = JSON.parse(String(init.body)).id;
             const item = { id, sessionID: sessionId, type: 'user', delivery: 'steer', payload: { text: 'correction' } };
             if (init?.method === 'POST' && (state === 'unknown' || state === 'lost-delete')) throw new Error('no admission evidence');
@@ -6923,7 +6945,7 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
                 if (++deletes === 1 && state.startsWith('lost-')) throw new Error('response lost');
                 return new Response(null, { status: 204 });
             }
-            if (String(url).endsWith('/inbox')) return Response.json({ data: !removed && (!dead || state === 'lost-teardown-delete' || state === 'pending' || state === 'lost-delete') ? [item] : [] });
+            if (String(url).endsWith('/inbox')) return Response.json({ data: !removed && (!dead || state === 'live-inbox' || state === 'pending' || state === 'lost-delete') ? [item] : [] });
             if (id && String(url).endsWith('/message/' + id) && state === 'delivered') return Response.json({ data: { ...item, text: 'correction' } });
             return new Response(null, { status: 404 });
         });
@@ -6940,12 +6962,13 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
             harness.exitHandler!();
             rejectPrompt(new Error('exited'));
             expect(await runPromise).toBe('replace');
+            expect(deletes).toBe(0);
             expect(await resolveSteer()).toBe('in-flight');
             harness.discoveredPort = 48275;
             stub.session.queue.reopen();
             successor = opencodeRemoteLauncher(stub.session as never, { ...launcherOptions, resumeNativeSessionId: sessionId });
-            if (state === 'lost-teardown-delete') {
-                await vi.waitFor(() => expect(deletes).toBe(2));
+            if (state === 'live-inbox') {
+                await vi.waitFor(() => expect(deletes).toBe(1));
                 expect(await resolveSteer()).toBeUndefined();
                 return;
             }

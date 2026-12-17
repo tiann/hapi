@@ -523,12 +523,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             if (canReplace) session.sendSessionEvent({ type: 'message', message: OPENCODE_STOPPED_MESSAGE });
             void this.requestExit(canReplace ? 'replace' : 'exit', async () => {
                 if (!this.promptInFlight) this.abortController.abort();
-            }).catch(error => {
-                logger.warn('[opencode-remote] Failed to exit after OpenCode stopped', error);
-            });
+            }).catch(error => logger.warn('[opencode-remote] Failed to exit after OpenCode stopped', error));
         });
 
-        const expectedSessionId = this.options.resumeNativeSessionId ?? session.sessionId;
+        const resumeSessionId = this.options.resumeNativeSessionId ?? session.sessionId;
         await backend.initialize();
 
         // Read the REST value itself before using cached metadata to select a
@@ -548,7 +546,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             }
         }
 
-        const resumeSessionId = expectedSessionId;
         // A session replacing an exited child must load that exact native
         // session: a blank replacement would lose the conversation.
         const strictResume = this.options.resumeNativeSessionId !== undefined;
@@ -557,7 +554,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         // falling back to a blank native session would show inherited
         // messages the model cannot actually see (same fence as grok).
         const currentMetadata = initialSnapshot?.metadata ?? session.client.getMetadata();
-        const strictForkResume = !initialSnapshot || currentMetadata?.forkedFrom != null || currentMetadata?.opencodeRewind != null;
+        const strictForkResume = strictResume || !initialSnapshot || currentMetadata?.forkedFrom != null || currentMetadata?.opencodeRewind != null;
         // Fork provenance persists; strict history availability is needed only
         // until the hub commits the child's first validated readiness.
         const strictHistoryVerification = currentMetadata?.opencodeForkPending === true;
@@ -578,7 +575,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     mcpServers: mcpServerList
                 });
             } catch (error) {
-                if (strictForkResume || strictResume) {
+                if (strictForkResume) {
                     throw error;
                 }
                 logger.warn('[opencode-remote] resume failed, starting new session', error);
@@ -607,9 +604,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             // OpenCode replaced the forked native id — binding readiness to a
             // different session would report a successful fork for context
             // the child never loaded.
-            throw new Error('OpenCode fork loaded a different native session');
-        }
-        if (strictResume && acpSessionId !== expectedSessionId) {
             throw new Error('OpenCode resume loaded a different native session');
         }
         let nativeBindingPublished = false;
@@ -844,7 +838,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                                 opencodeWorkerProcess: { workerId: this.workerId, pid: process.pid, startMarker: workerStartMarker } }));
                         if (!await session.client.flushMetadata()) throw new Error('Rewind runtime consumption is not durable');
                     },
-                    report: report => session.client.reportOpenCodeRewind(report),
+                    report: report => this.childExited && (report.phase === 'prepared' || report.phase === 'applied')
+                        ? Promise.reject(new Error('OpenCode stopped')) : session.client.reportOpenCodeRewind(report),
                     getAuthoritativeOperation: async () => {
                         const snapshot = await session.client.readRewindMetadata();
                         if (!snapshot) throw new Error('Cannot refresh OpenCode rewind metadata');
@@ -1273,7 +1268,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 const interrupted = session.interruptedSteers?.get(localId);
                 if (!interrupted) return this.v2Steers.get(localId)?.cancel('explicit');
                 if (interrupted.sessionId !== acpSessionId) return Promise.resolve('in-flight' as const);
-                const opts = { ...rest, ...interrupted };
+                const opts = { ...rest, ...interrupted, stopped: () => this.childExited };
                 return readOpencodeV2Input(opts).then(async state => {
                     if (state === 'pending') interrupted.admissionKnown = true;
                     const outcome = interrupted.admissionKnown && (state === 'pending' || state === 'missing')
@@ -1364,6 +1359,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 configuringOrRunningCommand = true;
                 if (batch.mode.operation === 'clear') {
                     await this.options.onClearRequested?.();
+                    if (this.childExited) return await this.options.onClearCleanupFailed?.();
                     batchSettled = true;
                     session.queue.commitBatch(batch);
                     this.clearRequested = true;
@@ -1797,9 +1793,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         message: truncateOpencodeProviderText(error instanceof Error ? error.message : String(error)),
                         code: details?.code
                     });
-                    if (!this.childExited || isDefiniteAcpError(error)) {
-                        this.reportPromptFailure(error);
-                    }
+                    if (!this.childExited || isDefiniteAcpError(error)) this.reportPromptFailure(error);
                 } finally {
                     this.promptInFlight = false;
                     this.activePromptModeHash = null;
@@ -2228,7 +2222,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         restore: (shouldRestore?: () => boolean) => Promise<'restored' | 'dropped' | 'indeterminate'>
     ): Promise<{ steered: boolean; error?: string }> {
         const rest = this.v2RestInfo!;
-        const opts = { ...rest, sessionId, text: taken.item.message, inputId: opencodeV2InputId({
+        const opts = { ...rest, stopped: () => this.childExited, sessionId, text: taken.item.message, inputId: opencodeV2InputId({
             hapiSessionId: session.client.sessionId, sessionId, localId, text: taken.item.message
         }) };
         let accepted = false;
