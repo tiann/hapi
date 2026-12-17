@@ -56,6 +56,15 @@ export interface StoredGithubCredential {
     check?: GithubCredentialCheck
     /** Bumped on every save or clear. Lets a guard detect "something changed" even when a mutation's token happens to equal what was there before (e.g. a concurrent clear-then-same-value-reset), which token equality alone cannot. */
     revision?: number
+    /**
+     * Stamped at the START of a startup recheck attempt, before the network
+     * call — independent of `check.checkedAt`, which only updates if the
+     * attempt actually completes. Without this, a hub that restarts faster
+     * than it can finish one check (network call + settings write) would
+     * see the stored check as perpetually overdue and fire a fresh startup
+     * recheck on every single restart, with no floor on the rate.
+     */
+    lastRecheckAttemptAt?: string
 }
 
 type FetchLike = typeof fetch
@@ -100,9 +109,22 @@ function parseScopes(header: string | null): string[] | null {
     return scopes.length > 0 ? scopes : null
 }
 
-function isRateLimited(response: Response): boolean {
+/**
+ * Primary rate limit zeroes `x-ratelimit-remaining`. GitHub's *secondary*
+ * limit (abuse detection, concurrent-request throttling) is a separate
+ * bucket that doesn't touch that header — it signals instead via
+ * `Retry-After` or a body message naming "secondary rate limit" / "abuse
+ * detection". Missing that case sent a throttle through the generic
+ * "could not reach GitHub" error path, the wrong actionable state for a
+ * user to see (there was no connectivity problem at all).
+ * https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
+ */
+function isRateLimited(response: Response, bodyMessage: string | null): boolean {
     if (response.status === 429) return true
-    return response.status === 403 && response.headers.get('x-ratelimit-remaining') === '0'
+    if (response.status !== 403) return false
+    if (response.headers.get('x-ratelimit-remaining') === '0') return true
+    if (response.headers.get('retry-after')) return true
+    return bodyMessage !== null && /secondary rate limit|abuse detection/i.test(bodyMessage)
 }
 
 function hasBroadScope(scopes: string[] | null): boolean {
@@ -223,8 +245,23 @@ export async function checkGithubToken(
         // still in the future, that's "invalid" (revoked), not "expired".
         // Folding revoked into expired would point the user at the wrong
         // fix (wait for renewal, when the real problem is revocation).
+        //
+        // A stored expiry is evidence with a provenance, not a fact: it
+        // means "GitHub told us this, about this token, during a check that
+        // succeeded." It may still inform *display* regardless of
+        // provenance (resolveExpiresAt above carries it forward either way)
+        // — but it may only license *reclassifying* a later generic 401 as
+        // "expired" when it was obtained from a check that itself succeeded
+        // (result 'valid' or 'expired'). One carried forward through a prior
+        // 401, a rate limit, or a network error is provenance-degraded: the
+        // clock passing it is not new evidence, whether the earlier check
+        // failed for revocation, throttling, or connectivity reasons.
         const messageSaysExpired = message !== null && /expired/i.test(message)
-        const previouslyExpired = previousExpiresAt !== null && new Date(previousExpiresAt).getTime() <= Date.now()
+        const previousCheckSucceeded = previousRecord?.token === token
+            && (previousRecord.check?.result === 'valid' || previousRecord.check?.result === 'expired')
+        const previouslyExpired = previousCheckSucceeded
+            && previousExpiresAt !== null
+            && new Date(previousExpiresAt).getTime() <= Date.now()
         const expired = messageSaysExpired || previouslyExpired
         return {
             result: expired ? 'expired' : 'invalid',
@@ -240,26 +277,28 @@ export async function checkGithubToken(
         }
     }
 
-    if (isRateLimited(response)) {
-        return {
-            result: 'rate_limited',
-            login: null,
-            expiresAt,
-            visibleRepoCount: null,
-            visibleRepos: [],
-            hasMoreRepos: false,
-            visibleReposError: null,
-            classicScopes,
-            error: 'GitHub rate-limited this check — try again shortly',
-            checkedAt,
-        }
-    }
-
     if (!response.ok) {
         const body: unknown = await response.json().catch(() => null)
         const message = body && typeof body === 'object' && typeof (body as { message?: unknown }).message === 'string'
             ? (body as { message: string }).message
-            : `GitHub returned ${response.status}`
+            : null
+        if (isRateLimited(response, message)) {
+            const retryAfter = response.headers.get('retry-after')
+            return {
+                result: 'rate_limited',
+                login: null,
+                expiresAt,
+                visibleRepoCount: null,
+                visibleRepos: [],
+                hasMoreRepos: false,
+                visibleReposError: null,
+                classicScopes,
+                error: message ?? (retryAfter
+                    ? `GitHub rate-limited this check — retry in ${retryAfter}s`
+                    : 'GitHub rate-limited this check — try again shortly'),
+                checkedAt,
+            }
+        }
         return {
             result: 'error',
             login: null,
@@ -269,7 +308,7 @@ export async function checkGithubToken(
             hasMoreRepos: false,
             visibleReposError: null,
             classicScopes,
-            error: message,
+            error: message ?? `GitHub returned ${response.status}`,
             checkedAt,
         }
     }
@@ -445,10 +484,63 @@ export async function recheckGithubCredential(
 /** Expiry drift is the whole point (tiann/hapi#2969) — check well before a fine-grained token's default lifetime lapses. */
 export const GITHUB_CREDENTIAL_RECHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
 
+/**
+ * `setInterval` only fires its first tick after a full `intervalMs` has
+ * elapsed from when it's armed — so a hub that restarts more often than
+ * that (a normal daily-driver deploy cadence) could rearm this timer every
+ * time without the first tick ever landing, leaving a stale "Working"
+ * result on screen indefinitely with no automatic recheck ever actually
+ * running. Catch up once at startup instead of waiting for the interval to
+ * decide the stored check is already overdue.
+ */
+export async function runStartupRecheckIfOverdue(
+    dataDir: string,
+    intervalMs: number,
+    fetchImpl: FetchLike = fetch
+): Promise<void> {
+    try {
+        const settingsFile = getSettingsFile(dataDir)
+        const settings = await readSettings(settingsFile)
+        const stored = settings?.githubCredential
+        if (!stored?.token) return
+
+        const checkedAtMs = stored.check?.checkedAt ? new Date(stored.check.checkedAt).getTime() : 0
+        const lastAttemptMs = stored.lastRecheckAttemptAt ? new Date(stored.lastRecheckAttemptAt).getTime() : 0
+        const lastActivityMs = Math.max(checkedAtMs, lastAttemptMs)
+        const overdue = Number.isNaN(lastActivityMs) || Date.now() - lastActivityMs >= intervalMs
+        const expiryPassed = stored.check?.expiresAt !== undefined
+            && stored.check.expiresAt !== null
+            && new Date(stored.check.expiresAt).getTime() <= Date.now()
+        if (!overdue && !expiryPassed) return
+
+        // Stamp the attempt BEFORE the network call. If the hub dies mid-check
+        // (network call or the eventual settings write never completes), the
+        // next restart still sees a fresh `lastRecheckAttemptAt` and will not
+        // consider itself overdue again until a full intervalMs has passed —
+        // floors the retry rate regardless of how often the hub restarts.
+        await updateSettings(settingsFile, (current) => {
+            const currentStored = readStored(current)
+            if (currentStored.token !== stored.token) return { settings: current, result: undefined, write: false }
+            return {
+                settings: {
+                    ...current,
+                    githubCredential: { ...currentStored, lastRecheckAttemptAt: new Date().toISOString() },
+                },
+                result: undefined,
+            }
+        })
+
+        await recheckGithubCredential(dataDir, fetchImpl)
+    } catch (error) {
+        console.error('[github-credential] startup recheck failed:', error)
+    }
+}
+
 export function startGithubCredentialRecheckTimer(
     dataDir: string,
     intervalMs: number = GITHUB_CREDENTIAL_RECHECK_INTERVAL_MS
 ): () => void {
+    void runStartupRecheckIfOverdue(dataDir, intervalMs)
     const timer = setInterval(() => {
         recheckGithubCredential(dataDir).catch((error) => {
             console.error('[github-credential] periodic recheck failed:', error)

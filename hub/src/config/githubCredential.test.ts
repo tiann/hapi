@@ -1,25 +1,28 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
     checkGithubToken,
     clearGithubCredential,
     getGithubCredentialStatus,
+    GITHUB_CREDENTIAL_RECHECK_INTERVAL_MS,
     GithubCredentialConflictError,
     recheckGithubCredential,
+    runStartupRecheckIfOverdue,
     setGithubCredential,
     type GithubCredentialCheck,
+    type GithubCredentialCheckResult,
 } from './githubCredential'
 
 function makeTempDir(): string {
     return mkdtempSync(join(tmpdir(), 'hapi-github-cred-'))
 }
 
-/** A previousRecord fixture — only `expiresAt` matters for these tests, the rest are placeholders. */
-function fakeRecord(token: string, expiresAt: string | null) {
+/** A previousRecord fixture — only `expiresAt`/`result` matter for these tests, the rest are placeholders. */
+function fakeRecord(token: string, expiresAt: string | null, result: GithubCredentialCheckResult = 'valid') {
     const check: GithubCredentialCheck = {
-        result: 'valid',
+        result,
         login: 'octocat',
         expiresAt,
         visibleRepoCount: null,
@@ -115,6 +118,24 @@ describe('githubCredential', () => {
             expect(check.result).toBe('rate_limited')
         })
 
+        it('reports rate_limited (not a generic connectivity error) on a secondary-limit 403 signalled by Retry-After', async () => {
+            // GitHub's secondary/abuse-detection limit is a separate bucket from
+            // the primary quota and does not necessarily zero x-ratelimit-remaining.
+            const fetchImpl = (async () =>
+                jsonResponse({ message: 'You have exceeded a secondary rate limit' }, { status: 403, headers: { 'retry-after': '30' } })
+            ) as unknown as typeof fetch
+            const check = await checkGithubToken('token-abc', fetchImpl)
+            expect(check.result).toBe('rate_limited')
+        })
+
+        it('reports rate_limited on a secondary-limit 403 identified only by the body message (no Retry-After, remaining not zeroed)', async () => {
+            const fetchImpl = (async () =>
+                jsonResponse({ message: 'You have exceeded a secondary rate limit. Please wait a few minutes.' }, { status: 403 })
+            ) as unknown as typeof fetch
+            const check = await checkGithubToken('token-abc', fetchImpl)
+            expect(check.result).toBe('rate_limited')
+        })
+
         it('reports error (not invalid) on network failure without echoing raw exception text', async () => {
             // A real exception from a call we handed the token to can embed
             // that token (e.g. Bun's fetch rejects a CR/LF-poisoned header
@@ -156,6 +177,24 @@ describe('githubCredential', () => {
             const check = await checkGithubToken('expired-token', fetchImpl, fakeRecord('expired-token', pastExpiry))
             expect(check.result).toBe('expired')
             expect(check.expiresAt).toBe(pastExpiry)
+        })
+
+        it('does not relabel a previously-invalid token as expired just because the clock has since passed its once-future known expiry — no new evidence arrived', async () => {
+            const fetchImpl = (async () => jsonResponse({ message: 'Bad credentials' }, { status: 401 })) as unknown as typeof fetch
+            const nowPastExpiry = new Date(Date.now() - 1000).toISOString()
+            // The previous check already diagnosed this token 'invalid' (revoked) —
+            // that expiry is provenance-degraded and must not license reclassification.
+            const check = await checkGithubToken('revoked-token', fetchImpl, fakeRecord('revoked-token', nowPastExpiry, 'invalid'))
+            expect(check.result).toBe('invalid')
+        })
+
+        it('does not relabel as expired when the carried-forward expiry came from a rate_limited or error check either — same provenance rule, not just "invalid"', async () => {
+            const fetchImpl = (async () => jsonResponse({ message: 'Bad credentials' }, { status: 401 })) as unknown as typeof fetch
+            const pastExpiry = new Date(Date.now() - 1000).toISOString()
+            const fromRateLimited = await checkGithubToken('token-x', fetchImpl, fakeRecord('token-x', pastExpiry, 'rate_limited'))
+            expect(fromRateLimited.result).toBe('invalid')
+            const fromError = await checkGithubToken('token-y', fetchImpl, fakeRecord('token-y', pastExpiry, 'error'))
+            expect(fromError.result).toBe('invalid')
         })
 
         it('ignores the previous record\'s expiry when it belongs to a DIFFERENT token — identity is checked inside checkGithubToken itself', async () => {
@@ -478,6 +517,95 @@ describe('githubCredential', () => {
                 if (previousGhToken === undefined) delete process.env.GH_TOKEN
                 else process.env.GH_TOKEN = previousGhToken
             }
+        })
+    })
+
+    describe('runStartupRecheckIfOverdue', () => {
+        function backdateCheckedAt(dirPath: string, iso: string): void {
+            const settingsPath = join(dirPath, 'settings.json')
+            const onDisk = JSON.parse(readFileSync(settingsPath, 'utf8'))
+            onDisk.githubCredential.check.checkedAt = iso
+            writeFileSync(settingsPath, JSON.stringify(onDisk))
+        }
+
+        it('is a no-op when nothing is configured', async () => {
+            dir = makeTempDir()
+            const fetchImpl = (async () => {
+                throw new Error('must not be called')
+            }) as unknown as typeof fetch
+            await runStartupRecheckIfOverdue(dir, 1000, fetchImpl)
+            const status = await getGithubCredentialStatus(dir)
+            expect(status.configured).toBe(false)
+        })
+
+        it('runs an immediate recheck when the stored check is already overdue for the interval', async () => {
+            dir = makeTempDir()
+            const seedFetch = (async () => jsonResponse({ login: 'octocat' })) as unknown as typeof fetch
+            await setGithubCredential(dir, 'token-a', seedFetch)
+            backdateCheckedAt(dir, new Date(0).toISOString())
+
+            let calls = 0
+            const countingFetch = (async () => {
+                calls += 1
+                return jsonResponse({ login: 'octocat' })
+            }) as unknown as typeof fetch
+
+            await runStartupRecheckIfOverdue(dir, 1000, countingFetch)
+            expect(calls).toBeGreaterThan(0)
+        })
+
+        it('does not recheck when the stored check is recent and the expiry has not passed', async () => {
+            dir = makeTempDir()
+            const seedFetch = (async () => jsonResponse({ login: 'octocat' })) as unknown as typeof fetch
+            await setGithubCredential(dir, 'token-a', seedFetch)
+
+            let calls = 0
+            const countingFetch = (async () => {
+                calls += 1
+                return jsonResponse({ login: 'octocat' })
+            }) as unknown as typeof fetch
+
+            await runStartupRecheckIfOverdue(dir, GITHUB_CREDENTIAL_RECHECK_INTERVAL_MS, countingFetch)
+            expect(calls).toBe(0)
+        })
+
+        it('two rapid startup attempts produce only one check — the attempt stamp floors the retry rate even across a simulated crash-restart loop', async () => {
+            dir = makeTempDir()
+            const seedFetch = (async () => jsonResponse({ login: 'octocat' })) as unknown as typeof fetch
+            await setGithubCredential(dir, 'token-a', seedFetch)
+            backdateCheckedAt(dir, new Date(0).toISOString())
+
+            // Count /user hits specifically -- one check also calls /user/repos,
+            // so counting every fetch invocation would overstate the number of
+            // *checks* performed.
+            let userCalls = 0
+            const countingFetch = (async (url: string | URL) => {
+                if (url.toString().endsWith('/user')) userCalls += 1
+                return jsonResponse({ login: 'octocat' })
+            }) as unknown as typeof fetch
+
+            // Simulates two hub restarts in quick succession, each independently
+            // deciding whether a startup recheck is overdue.
+            await runStartupRecheckIfOverdue(dir, 60_000, countingFetch)
+            await runStartupRecheckIfOverdue(dir, 60_000, countingFetch)
+            expect(userCalls).toBe(1)
+        })
+
+        it('stamps the attempt even when the check itself fails, so a persistently-failing token does not retry faster than the interval', async () => {
+            dir = makeTempDir()
+            const seedFetch = (async () => jsonResponse({ login: 'octocat' })) as unknown as typeof fetch
+            await setGithubCredential(dir, 'token-a', seedFetch)
+            backdateCheckedAt(dir, new Date(0).toISOString())
+
+            let calls = 0
+            const failingFetch = (async () => {
+                calls += 1
+                throw new Error('ECONNRESET')
+            }) as unknown as typeof fetch
+
+            await runStartupRecheckIfOverdue(dir, 60_000, failingFetch)
+            await runStartupRecheckIfOverdue(dir, 60_000, failingFetch)
+            expect(calls).toBe(1)
         })
     })
 })
