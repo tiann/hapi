@@ -1,11 +1,13 @@
 /**
  * Hub-owned GitHub credential for PR/issue awareness (tiann/hapi#2969).
  *
- * This is deliberately a *second*, settings-backed credential source — it is
- * NOT the GITHUB_TOKEN / GH_TOKEN read straight from process.env by the
- * blocker-resolution sweep. Switching that sweep over to this credential is
- * a follow-up once both have landed; this module only owns storage,
- * live validation against the GitHub REST API, and periodic re-checking.
+ * This module is settings.json-backed only. It never reads GITHUB_TOKEN /
+ * GH_TOKEN (or any other process.env credential) and never mixes one in —
+ * every GitHub API call below is authorized with exactly the token passed
+ * to it by the caller, nothing implicit. A future consumer that wants to
+ * choose between this credential and some other GitHub credential source
+ * must define that precedence itself; this module takes no position on it
+ * and does not resolve one on the caller's behalf.
  *
  * "No token", "token saved but unvalidated", "valid", "expired", and
  * "invalid" are distinct states on purpose — collapsing them to a boolean

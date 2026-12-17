@@ -282,5 +282,35 @@ describe('githubCredential', () => {
             const onDisk = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'))
             expect(onDisk.githubCredential).toBeUndefined()
         })
+
+        it('never reads or mixes in GITHUB_TOKEN/GH_TOKEN — every call is authorized with exactly the settings-stored token', async () => {
+            dir = makeTempDir()
+            const previousGithubToken = process.env.GITHUB_TOKEN
+            const previousGhToken = process.env.GH_TOKEN
+            process.env.GITHUB_TOKEN = 'env-token-must-be-ignored'
+            process.env.GH_TOKEN = 'env-token-must-be-ignored'
+            try {
+                const seenAuthHeaders: string[] = []
+                const fetchImpl = (async (url: string | URL, init?: RequestInit) => {
+                    const headers = init?.headers as Record<string, string> | undefined
+                    seenAuthHeaders.push(headers?.Authorization ?? '')
+                    const href = url.toString()
+                    if (href.endsWith('/user')) return jsonResponse({ login: 'octocat' })
+                    return jsonResponse([])
+                }) as unknown as typeof fetch
+
+                await setGithubCredential(dir, 'settings-token', fetchImpl)
+
+                expect(seenAuthHeaders.length).toBeGreaterThan(0)
+                for (const header of seenAuthHeaders) {
+                    expect(header).toBe('Bearer settings-token')
+                }
+            } finally {
+                if (previousGithubToken === undefined) delete process.env.GITHUB_TOKEN
+                else process.env.GITHUB_TOKEN = previousGithubToken
+                if (previousGhToken === undefined) delete process.env.GH_TOKEN
+                else process.env.GH_TOKEN = previousGhToken
+            }
+        })
     })
 })
