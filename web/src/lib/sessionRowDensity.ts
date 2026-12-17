@@ -22,27 +22,32 @@
  * 5. Todo digits truncate (ellipsis) — they must not be painted over by the
  *    absolute PR chip; bounded meta trail + reserve keep the trade intentional.
  * 6. Nested HoverTooltip perfection under every keyboard/overflow case is not
- *    a hard keep; `title`/aria carry detail. Pointer hover is primary discovery.
+ *    a hard keep. Pointer hover is primary discovery. Native `title`/aria
+ *    fallbacks are partial on this tip (see keyboard matrix).
  *
  * ## Out of contract for #2866
  * Configured full-width PR glyph profiles, zero paint conflict in every
  * 130%+indent combination, and member-panel overflow clipping of a focused
  * PR chip tooltip (accepted trade: chip `title` still has the full string).
+ * Combined keyboard bubble at `side=bottom` may clip at the scroller bottom
+ * (CSS-only HoverTooltip; no flip). Schedule clock fire detail is
+ * HoverTooltip-only on this tip — native `title`/aria on that icon is a
+ * follow-up, not claimed as a fallback here.
  *
  * ## Keyboard-focus affordances on the row (verify after layout moves)
  * 1. Row control `:focus-visible` → HoverTooltips
  *    (`SESSION_ROW_TOOLTIP_FOCUS_CLASS`). Placement matrix:
  *    - Permission/input alone: `side=bottom` `align=end` (icon near trail end).
  *    - Schedule alone: `side=bottom` `align=end`; copy is the fire detail only
- *      (no "Scheduled message pending" heading above `Fires …`).
+ *      (no "Scheduled message pending" heading above `Fires …`). Clock target
+ *      has no native `title`/aria on this tip (HoverTooltip only).
  *    - Both present: keyboard opens one combined bubble (`align=row`,
  *      `side=bottom`) with compact permission tools + fire detail — no
  *      pending heading, no "Approve:" lead. Hover still uses the per-icon
  *      bubbles. A 14rem sibling pair cannot both clear each other and fit
  *      280px. `side=top` would clear the bottom edge but clips under the
  *      list chrome on the first blocked row. Bottom-of-scroller rows may
- *      clip the bubble (CSS-only HoverTooltip; no flip). `title`/aria on
- *      the schedule icon still carry the fire detail (accepted trade).
+ *      clip the bubble (accepted trade; CSS-only, no flip).
  * 2. Archive / Unpin (revealed on row hover/focus) — hit boxes clear the PR chip.
  * 3. PR chip focus (`hoverGroup=help`) — bubble may clip at the member panel
  *    bottom; `title` / aria keep the full string (accepted trade).

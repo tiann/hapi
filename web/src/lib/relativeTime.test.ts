@@ -36,8 +36,10 @@ describe('formatSessionRowAbsoluteDate', () => {
         for (const locale of ['en', 'ja', 'zh-CN', 'ru'] as const) {
             const sameYear = formatSessionRowAbsoluteDate(april5, now, locale)
             const withYear = formatSessionRowAbsoluteDate(prior, now, locale)
-            expect(sameYear.length, `${locale} same-year width`).toBe(5)
-            expect(withYear.length, `${locale} prior-year width`).toBe(8)
+            expect(sameYear, `${locale} same-year`).not.toBeNull()
+            expect(withYear, `${locale} prior-year`).not.toBeNull()
+            expect(sameYear!.length, `${locale} same-year width`).toBe(5)
+            expect(withYear!.length, `${locale} prior-year width`).toBe(8)
         }
         expect(formatSessionRowAbsoluteDate(april5, now, 'en')).toBe('04/05')
         expect(formatSessionRowAbsoluteDate(april5, now, 'ja')).toBe('04/05')
@@ -125,6 +127,14 @@ describe('formatSessionRowRelativeTime', () => {
             formatSessionRowAbsoluteDate(new Date(tenDaysAgo), new Date(NOW))
         )
     })
+
+    it('omits the age for a finite past timestamp outside the Date range', () => {
+        // Just past ECMAScript Time Clip — finite, but Invalid Date / Intl RangeError.
+        const pastOutOfRange = -8.64e15 - 1
+        expect(Number.isFinite(pastOutOfRange)).toBe(true)
+        expect(formatSessionRowRelativeTime(pastOutOfRange, t)).toBeNull()
+        expect(formatSessionRowAbsoluteDate(new Date(pastOutOfRange))).toBeNull()
+    })
 })
 
 describe('formatAbsoluteDateTime', () => {
@@ -137,5 +147,9 @@ describe('formatAbsoluteDateTime', () => {
     it('returns null for non-finite values', () => {
         expect(formatAbsoluteDateTime(Number.NaN)).toBeNull()
         expect(formatAbsoluteDateTime(Number.POSITIVE_INFINITY)).toBeNull()
+    })
+
+    it('returns null for a finite out-of-range past timestamp', () => {
+        expect(formatAbsoluteDateTime(-8.64e15 - 1)).toBeNull()
     })
 })
