@@ -367,22 +367,61 @@ export function aggregateResponseGroups(
 export type BlockWithThreadMessageId = {
     block: VisibleChatBlock
     threadMessageId: string
+    /**
+     * Timestamp the rendered card carries: the response group's final
+     * activity time when this block heads a group, otherwise the block's
+     * own presentation time.
+     */
+    groupTimestamp: number
+    /** Aggregated group metadata when this block heads a multi-turn response group. */
+    aggregate?: AggregatedAssistantMeta
+    /** Raw HAPI message ids represented by the rendered card for this block. */
+    sourceMessageIds?: string[]
 }
 
 /**
- * Stable, unique IDs for assistant-ui's linear MessageRepository.
- * Uses `${kind}:${block.id}`; suffixes `~1`, `~2`, … when the same kind+id
- * appears more than once (should be rare — indicates duplicate hub rows or
- * a reducer bug, but must not crash the thread).
- *
- * Reuses `{ block, threadMessageId }` objects from `wrapperCache` when the
- * reconciled `block` reference and computed id match, so
- * `useExternalMessageConverter`'s WeakMap caches stay warm across streaming
- * appends (see PR review).
+ * Group-derived conversion inputs computed once per block list. They are
+ * carried on each wrapper so the converter callback stays a pure function
+ * of its wrapper argument.
+ */
+export type BlockConversionInputs = {
+    responseGroupTimestamps: Map<VisibleChatBlock, number>
+    aggregates: Map<string, AggregatedAssistantMeta>
+    sourceMessageIdsByBlock: Map<VisibleChatBlock, string[]>
+}
+
+/**
+ * Structural equality for plain JSON-like values: primitives by value,
+ * arrays by entries, plain objects by key set and recursive values. Used
+ * for group-derived inputs so a field later added to `UsageData` or
+ * `RoundSummary` participates instead of being silently ignored.
+ */
+function isStructurallyEqual(a: unknown, b: unknown): boolean {
+    if (a === b) return true
+    if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) return false
+    if (Array.isArray(a) || Array.isArray(b)) {
+        return Array.isArray(a)
+            && Array.isArray(b)
+            && a.length === b.length
+            && a.every((item, index) => isStructurallyEqual(item, b[index]))
+    }
+    const aRecord = a as Record<string, unknown>
+    const bRecord = b as Record<string, unknown>
+    const aKeys = Object.keys(aRecord)
+    return aKeys.length === Object.keys(bRecord).length
+        && aKeys.every((key) => key in bRecord && isStructurallyEqual(aRecord[key], bRecord[key]))
+}
+
+/**
+ * Stable, unique IDs for assistant-ui's MessageRepository: `${kind}:${block.id}`,
+ * suffixing `~1`, `~2`, … on repeats. Each wrapper carries the group-derived
+ * conversion inputs, and the cache is reused only when the block reference,
+ * id and every derived value are unchanged, so changed values reconvert.
  */
 export function assignThreadMessageIdsWithStableWrappers(
     blocks: readonly VisibleChatBlock[],
-    wrapperCache: WeakMap<VisibleChatBlock, BlockWithThreadMessageId>
+    wrapperCache: WeakMap<VisibleChatBlock, BlockWithThreadMessageId>,
+    conversionInputs?: BlockConversionInputs
 ): BlockWithThreadMessageId[] {
     const seen = new Map<string, number>()
     return blocks.map((block) => {
@@ -390,11 +429,26 @@ export function assignThreadMessageIdsWithStableWrappers(
         const occurrence = seen.get(base) ?? 0
         seen.set(base, occurrence + 1)
         const threadMessageId = occurrence === 0 ? base : `${base}~${occurrence}`
+        const groupTimestamp = conversionInputs?.responseGroupTimestamps.get(block)
+            ?? getBlockPresentationTimestamp(block)
+        const aggregate = conversionInputs?.aggregates.get(block.id)
+        const sourceMessageIds = conversionInputs?.sourceMessageIdsByBlock.get(block)
         const cached = wrapperCache.get(block)
-        if (cached?.threadMessageId === threadMessageId) {
+        if (
+            cached?.threadMessageId === threadMessageId
+            && cached.groupTimestamp === groupTimestamp
+            && isStructurallyEqual(cached.aggregate, aggregate)
+            && isStructurallyEqual(cached.sourceMessageIds, sourceMessageIds)
+        ) {
             return cached
         }
-        const next: BlockWithThreadMessageId = { block, threadMessageId }
+        const next: BlockWithThreadMessageId = {
+            block,
+            threadMessageId,
+            groupTimestamp,
+            aggregate,
+            sourceMessageIds
+        }
         wrapperCache.set(block, next)
         return next
     })
@@ -484,12 +538,52 @@ function mergeUniqueMessageIds(target: string[], ids: readonly string[]): void {
 }
 
 /**
+ * Returns the array already held by this response group's wrappers when its
+ * ordered ids are unchanged, keeping one array instance per stable group so
+ * per-block wrapper reuse checks compare by identity. Entries are keyed by
+ * every group member, so a replaced member (a late round summary rewriting
+ * the first block, for example) still finds the array the surviving members'
+ * wrappers hold instead of minting a content-equal duplicate that later
+ * updates would rescan entry by entry.
+ */
+function reuseUnchangedGroupSourceIds(
+    cache: WeakMap<VisibleChatBlock, string[]> | undefined,
+    group: readonly VisibleChatBlock[],
+    mergedIds: string[]
+): string[] {
+    if (!cache) return mergedIds
+    let compared: string[] | undefined
+    for (const member of group) {
+        const candidate = cache.get(member)
+        if (!candidate || candidate === compared) continue
+        compared = candidate
+        if (
+            candidate.length === mergedIds.length
+            && candidate.every((id, index) => id === mergedIds[index])
+        ) {
+            for (const groupMember of group) {
+                cache.set(groupMember, candidate)
+            }
+            return candidate
+        }
+    }
+    for (const member of group) {
+        cache.set(member, mergedIds)
+    }
+    return mergedIds
+}
+
+/**
  * Assistant-ui joins adjacent assistant messages into one rendered card.
  * Preserve the raw ids represented by that whole group on the first card so
- * a search hit can still locate the card after the join.
+ * a search hit can still locate the card after the join. The optional cache
+ * keeps one array instance per response group across block-list rebuilds
+ * while a group's ordered ids stay the same, regardless of which member
+ * objects the surrounding block list replaces.
  */
 export function buildSourceMessageIdsByBlock(
-    blocks: readonly VisibleChatBlock[]
+    blocks: readonly VisibleChatBlock[],
+    groupSourceIdsCache?: WeakMap<VisibleChatBlock, string[]>
 ): Map<VisibleChatBlock, string[]> {
     const sourceIdsByBlock = new Map<VisibleChatBlock, string[]>()
 
@@ -507,10 +601,11 @@ export function buildSourceMessageIdsByBlock(
             cursor += 1
         }
 
-        const sourceIds: string[] = []
+        const mergedIds: string[] = []
         for (const groupBlock of group) {
-            mergeUniqueMessageIds(sourceIds, getSourceMessageIdsForBlock(groupBlock))
+            mergeUniqueMessageIds(mergedIds, getSourceMessageIdsForBlock(groupBlock))
         }
+        const sourceIds = reuseUnchangedGroupSourceIds(groupSourceIdsCache, group, mergedIds)
         for (const groupBlock of group) {
             sourceIdsByBlock.set(groupBlock, sourceIds)
         }
@@ -1016,23 +1111,15 @@ export function useHappyRuntime(props: {
         )
     const isRunningForMessages = isRunning && !waitingForAssistantOutput
 
-    // Compute response-group aggregates once per block list so we can
-    // inject the summed metadata onto each group's first visible block.
-    // The library's `joinExternalMessages` only preserves
-    // `metadata.custom` from the first block of a joined chunk, so this
-    // is the surface that survives the join.
-    const threadIdWrapperCacheRef = useRef(
-        new WeakMap<VisibleChatBlock, BlockWithThreadMessageId>()
-    )
-    const blocksWithThreadIds = useMemo(
-        () => assignThreadMessageIdsWithStableWrappers(
-            props.blocks,
-            threadIdWrapperCacheRef.current
-        ),
-        [props.blocks]
-    )
+    // Compute response-group derived values once per block list so the
+    // wrapper assignment below can carry them on each block's wrapper. The
+    // aggregate is keyed by the group's first visible block id. The cache
+    // keeps one source-id array instance per unchanged group so the wrapper
+    // reuse check compares arrays by identity instead of rescanning their
+    // entries for every block in the group.
+    const groupSourceIdsCacheRef = useRef(new WeakMap<VisibleChatBlock, string[]>())
     const sourceMessageIdsByBlock = useMemo(
-        () => buildSourceMessageIdsByBlock(props.blocks),
+        () => buildSourceMessageIdsByBlock(props.blocks, groupSourceIdsCacheRef.current),
         [props.blocks]
     )
 
@@ -1045,15 +1132,28 @@ export function useHappyRuntime(props: {
         [props.blocks]
     )
 
+    const threadIdWrapperCacheRef = useRef(
+        new WeakMap<VisibleChatBlock, BlockWithThreadMessageId>()
+    )
+    const blocksWithThreadIds = useMemo(
+        () => assignThreadMessageIdsWithStableWrappers(
+            props.blocks,
+            threadIdWrapperCacheRef.current,
+            { aggregates, responseGroupTimestamps, sourceMessageIdsByBlock }
+        ),
+        [props.blocks, aggregates, responseGroupTimestamps, sourceMessageIdsByBlock]
+    )
+
+    // The converter is a pure function of its wrapper: response-group
+    // derived values (final group timestamp, aggregate, merged source ids)
+    // are computed per block list and carried on the wrapper, and a wrapper
+    // is replaced whenever any of them changes. Keeping the callback
+    // identity stable lets assistant-ui reuse converted results for
+    // untouched rows while rows whose derived values changed are
+    // reconverted with fresh data.
     const convertBlock = useCallback(
-        ({ block, threadMessageId }: BlockWithThreadMessageId): ThreadMessageLike => {
-            const message = toThreadMessageLike(
-                block,
-                threadMessageId,
-                responseGroupTimestamps.get(block) ?? getBlockPresentationTimestamp(block)
-            )
-            const aggregate = aggregates.get(block.id)
-            const sourceMessageIds = sourceMessageIdsByBlock.get(block)
+        ({ block, threadMessageId, groupTimestamp, aggregate, sourceMessageIds }: BlockWithThreadMessageId): ThreadMessageLike => {
+            const message = toThreadMessageLike(block, threadMessageId, groupTimestamp)
             if (!aggregate && (!sourceMessageIds || sourceMessageIds.length === 0)) return message
             const existing = message.metadata?.custom as HappyChatMessageMetadata | undefined
             return {
@@ -1075,7 +1175,7 @@ export function useHappyRuntime(props: {
                 }
             }
         },
-        [aggregates, responseGroupTimestamps, sourceMessageIdsByBlock]
+        []
     )
 
     // Use cached message converter for performance optimization
