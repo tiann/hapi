@@ -148,7 +148,7 @@ export function truncatePromptForProxy(prompt: string): string {
 
 export function buildResolvedVoiceSystemPrompt(options?: {
     language?: string
-    backend?: 'elevenlabs' | 'gemini-live' | 'qwen-realtime'
+    backend?: 'elevenlabs' | 'gemini-live' | 'qwen-realtime' | 'openai-live'
 }): string {
     const personality = loadVoicePersonalityFromStorage()
     return resolveComposedVoiceSystemPrompt(personality, {

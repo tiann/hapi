@@ -627,6 +627,14 @@ export function createVoiceRoutes(options: { dataDir?: string } = {}): Hono<WebA
         })
     })
 
+    app.post('/voice/openai-live-connection', (c) => {
+        if (!getProviderEnvironment().OPENAI_API_KEY?.trim()) {
+            return c.json({ error: 'OpenAI API key not configured' }, 400)
+        }
+        const publicUrl = process.env.HAPI_PUBLIC_URL || new URL(c.req.url).origin
+        return c.json({ wsUrl: buildVoiceWsUrl(publicUrl, '/api/voice/openai-live-ws') })
+    })
+
     // Check Qwen (DashScope) availability for Qwen Realtime voice sessions
     // The actual API key is never sent to the browser — it stays server-side in the WS proxy.
     app.post('/voice/qwen-token', async (c) => {

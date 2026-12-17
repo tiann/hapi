@@ -223,7 +223,7 @@ export interface GeminiTokenResponse {
  * Throws on network/server error or unrecognised backend value — callers must handle failures explicitly.
  */
 function isVoiceBackendType(value: string): value is VoiceBackendType {
-    return value === 'elevenlabs' || value === 'gemini-live' || value === 'qwen-realtime'
+    return value === 'elevenlabs' || value === 'gemini-live' || value === 'qwen-realtime' || value === 'openai-live'
 }
 
 export async function fetchVoiceBackend(api: ApiClient): Promise<VoiceBackendResponse> {

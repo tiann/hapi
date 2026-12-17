@@ -1269,6 +1269,7 @@ export default {
   'settings.voice.layers.resetAll': 'Сбросить идентичность и характер',
   'settings.voice.layers.composedNote': 'Промпт во время выполнения = правила платформы + ваша идентичность + характер (все бэкенды).',
   'settings.voice.wireBudget.elevenlabs': 'ElevenLabs отправляет собранные инструкции при подключении; история сессии инициализируется, затем передаётся потоком.',
+  'settings.voice.wireBudget.openaiLive': 'Хаб отправляет составленные инструкции в GPT-Live.',
   'settings.voice.wireBudget.gemini': 'Gemini Live использует те же собранные инструкции через прокси хаба.',
   'settings.voice.wireBudget.qwen': 'Qwen Realtime использует те же собранные инструкции в session.update.',
   'settings.voice.wireBudget.storage': 'Лимит локального хранилища (символов):',

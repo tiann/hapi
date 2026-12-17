@@ -1375,6 +1375,7 @@ export default {
   'settings.voice.layers.resetAll': 'アイデンティティとキャラクターをリセット',
   'settings.voice.layers.composedNote': '実行時のプロンプト = プラットフォームルール + アイデンティティ + キャラクター（すべてのバックエンド）。',
   'settings.voice.wireBudget.elevenlabs': 'ElevenLabs は、接続時に合成した指示を送信します。セッション履歴は初期化された後にストリーミングされます。',
+  'settings.voice.wireBudget.openaiLive': 'ハブは組み立てた指示を GPT-Live に送信します。',
   'settings.voice.wireBudget.gemini': 'Gemini Live は、hub プロキシ経由で同じ合成済みの指示を使用します。',
   'settings.voice.wireBudget.qwen': 'Qwen Realtime は、session.update で同じ合成済みの指示を使用します。',
   'settings.voice.wireBudget.storage': 'ローカルストレージの予算（文字数）：',

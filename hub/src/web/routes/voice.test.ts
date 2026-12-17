@@ -27,6 +27,28 @@ function createApp(dataDir?: string) {
     return app
 }
 
+test('OpenAI Live connection requires auth and returns only the Hub proxy URL', async () => {
+    const app = createApp()
+    const path = '/api/voice/openai-live-connection'
+    expect((await app.request(path, { method: 'POST' })).status).toBe(401)
+    const previous = process.env.OPENAI_API_KEY
+    try {
+        const headers = await authHeaders()
+        delete process.env.OPENAI_API_KEY
+        expect((await app.request(path, { method: 'POST', headers })).status).toBe(400)
+        process.env.OPENAI_API_KEY = 'server-only-openai-key'
+        const response = await app.request(path, { method: 'POST', headers })
+        expect(response.status).toBe(200)
+        const body = await response.json() as { wsUrl: string }
+        expect(Object.keys(body)).toEqual(['wsUrl'])
+        expect(new URL(body.wsUrl).pathname).toBe('/api/voice/openai-live-ws')
+        expect(body.wsUrl).not.toContain('server-only-openai-key')
+    } finally {
+        if (previous === undefined) delete process.env.OPENAI_API_KEY
+        else process.env.OPENAI_API_KEY = previous
+    }
+})
+
 describe('GET /api/voice/voices', () => {
     it('returns 401 without auth', async () => {
         const app = createApp()

@@ -1861,6 +1861,10 @@ export class ApiClient {
         })
     }
 
+    async fetchOpenAILiveConnection(): Promise<{ wsUrl: string }> {
+        return this.request('/api/voice/openai-live-connection', { method: 'POST' })
+    }
+
     async fetchQwenToken(): Promise<{
         allowed: boolean
         wsUrl?: string

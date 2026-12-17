@@ -75,7 +75,7 @@ export function useVoiceSettings() {
         if (backend === 'elevenlabs') {
             return dynamicVoices ?? fallback.map((voice) => ({ id: voice.id, name: voice.name, previewUrl: '', category: 'premade' }))
         }
-        if (backend === 'gemini-live' || backend === 'qwen-realtime') {
+        if (backend === 'gemini-live' || backend === 'qwen-realtime' || backend === 'openai-live') {
             return getStaticVoiceOptions(backend).map((voice) => ({ id: voice.id, name: voice.label, description: voice.description, previewUrl: '', category: 'premade' }))
         }
         return fallback.map((voice) => ({ id: voice.id, name: voice.name, previewUrl: '', category: 'premade' }))

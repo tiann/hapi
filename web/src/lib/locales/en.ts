@@ -1477,6 +1477,7 @@ export default {
   'settings.voice.layers.resetAll': 'Reset identity & character',
   'settings.voice.layers.composedNote': 'Runtime prompt = platform rules + your identity + character (all backends).',
   'settings.voice.wireBudget.elevenlabs': 'ElevenLabs sends composed instructions on connect; session history is bootstrapped then streamed.',
+  'settings.voice.wireBudget.openaiLive': 'The hub sends the composed instructions to GPT-Live.',
   'settings.voice.wireBudget.gemini': 'Gemini Live uses the same composed instructions via the hub proxy.',
   'settings.voice.wireBudget.qwen': 'Qwen Realtime uses the same composed instructions in session.update.',
   'settings.voice.wireBudget.storage': 'Local storage budget (chars):',

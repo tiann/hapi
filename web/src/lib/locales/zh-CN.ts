@@ -1475,6 +1475,7 @@ export default {
   'settings.voice.layers.resetAll': '恢复身份与性格',
   'settings.voice.layers.composedNote': '运行时提示 = 平台规则 + 身份 + 性格（所有后端）。',
   'settings.voice.wireBudget.elevenlabs': 'ElevenLabs 在连接时发送合成指令；会话历史先握手再流式推送。',
+  'settings.voice.wireBudget.openaiLive': 'Hub 会将组合后的语音指令发送给 GPT-Live。',
   'settings.voice.wireBudget.gemini': 'Gemini Live 通过 hub 代理使用相同合成指令。',
   'settings.voice.wireBudget.qwen': 'Qwen Realtime 在 session.update 中使用相同合成指令。',
   'settings.voice.wireBudget.storage': '本地存储上限（字符）：',
