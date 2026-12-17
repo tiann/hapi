@@ -5702,6 +5702,27 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
         }, runPromise };
     }
 
+    it('does not request a hold when ACP exits before native session creation', async () => {
+        const stub = createSessionStub([], { keepOpen: true });
+        harness.newSessionImpl = async () => {
+            harness.exit!();
+            throw new Error('session/new interrupted');
+        };
+        await expect(opencodeRemoteLauncher(stub.session as never)).rejects.toThrow();
+        expect(stub.session.client.holdUndeliveredOnEnd).not.toHaveBeenCalled();
+    });
+
+    it('requests a hold when ACP exits while loading an existing native session', async () => {
+        const { session } = createSessionStub([]);
+        session.sessionId = 'ses_existing';
+        harness.loadSessionImpl = async () => {
+            harness.exit!();
+            throw new Error('session/load interrupted');
+        };
+        await expect(opencodeRemoteLauncher(session as never)).rejects.toThrow('OpenCode stopped');
+        expect(session.client.holdUndeliveredOnEnd).toHaveBeenCalledOnce();
+    });
+
     it('FC1 idle', async () => {
         const stub = createSessionStub([], { keepOpen: true });
         const gate = new OpenCodeRuntimeGate();

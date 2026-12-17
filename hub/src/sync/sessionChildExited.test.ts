@@ -81,11 +81,28 @@ function markActive(engine: SyncEngine, sessionId: string, thinking = true): voi
 }
 
 describe('handleSessionChildExited owner guard', () => {
-    it('holds remote OpenCode input across reattachment when session-end was lost', () => {
+    it('leaves the first prompt queued when the runner reports exit before native session creation', () => {
         const { engine, store } = createEngine(new Map())
         try {
             registerMachine(engine)
             const { id } = createOwnedSession(engine, 'offline-exit', { flavor: 'opencode' })
+            markActive(engine, id)
+            store.messages.addMessage(id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'pending')
+            expect(engine.handleSessionChildExited({
+                machineId: MACHINE, namespace: NAMESPACE, sid: id, pid: PID,
+                processStartMarker: START_MARKER, time: Date.now()
+            })).toBe(true)
+            expect(store.messages.getImmediateQueuedLocalMessages(id)).toHaveLength(1)
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('holds remote OpenCode input across reattachment when session-end was lost', () => {
+        const { engine, store } = createEngine(new Map())
+        try {
+            registerMachine(engine)
+            const { id } = createOwnedSession(engine, 'offline-exit', { flavor: 'opencode', opencodeSessionId: 'native' })
             markActive(engine, id)
             store.messages.addMessage(id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'pending')
             expect(engine.handleSessionChildExited({
@@ -104,7 +121,7 @@ describe('handleSessionChildExited owner guard', () => {
         const { engine, store } = createEngine(new Map())
         try {
             registerMachine(engine)
-            const { id } = createOwnedSession(engine, 'offline-exit', { flavor: 'opencode' })
+            const { id } = createOwnedSession(engine, 'offline-exit', { flavor: 'opencode', opencodeSessionId: 'native' })
             markActive(engine, id)
             store.messages.addMessage(id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'pending')
             engine['sessionCache'].expireInactive(Date.now() + 310_000)
@@ -125,7 +142,7 @@ describe('handleSessionChildExited owner guard', () => {
         const { engine, store } = createEngine(new Map())
         try {
             registerMachine(engine)
-            const { id } = createOwnedSession(engine, 'offline-exit', { flavor: 'opencode' })
+            const { id } = createOwnedSession(engine, 'offline-exit', { flavor: 'opencode', opencodeSessionId: 'native' })
             markActive(engine, id)
             const reserved = engine.reserveOpenCodeClearSession(id, NAMESPACE)
             if (reserved.type !== 'success') throw new Error('reservation failed')

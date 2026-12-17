@@ -2272,7 +2272,7 @@ export class SyncEngine {
             if (ownerRegisteredAt === undefined || payload.time < ownerRegisteredAt) return false
         }
         // The CLI may have lost session-end while disconnected from the Hub.
-        if (session.metadata.flavor === 'opencode' && session.agentState?.controlledByUser !== true) {
+        if (session.metadata.flavor === 'opencode' && session.metadata.opencodeSessionId && session.agentState?.controlledByUser !== true) {
             this.sweepImmediateQueuedOnSessionEnd(session.id, payload.time, true)
         }
         if (!session.active && !session.thinking) return false
