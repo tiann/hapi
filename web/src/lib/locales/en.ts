@@ -580,7 +580,7 @@ export default {
   'settings.github.result.expired': 'Token has expired',
   'settings.github.result.rate_limited': 'Rate-limited by GitHub — will recheck automatically',
   'settings.github.result.error': 'Could not reach GitHub to check this token',
-  'settings.github.hubCredentialNote': 'This is a hub-level credential — anyone with access to this hub can use it.',
+  'settings.github.hubCredentialNote': 'Only the hub owner can manage this credential, stored in the hub\'s settings.json. It\'s currently used to verify identity and repository visibility only — session PR/issue lookups are tracked separately.',
   'dialog.archive.title': 'Archive Session',
   'dialog.archive.description': 'Are you sure you want to archive "{name}"? This will disconnect active session.',
   'dialog.archive.confirm': 'Archive',

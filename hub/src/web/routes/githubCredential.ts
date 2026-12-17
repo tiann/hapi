@@ -13,13 +13,19 @@ import type { WebAppEnv } from '../middleware/auth'
 
 const OWNER_ONLY_ERROR = 'GitHub credential settings are only available to the hub owner'
 
+// expectedRevision is required, not optional: an owner tab must always
+// declare the revision its UI last rendered, so a stale tab replacing a
+// credential it never saw is caught the same way an in-flight validation
+// race is (see setGithubCredential's doc comment). Optional would make
+// "the client forgot to send it" silently equivalent to "skip the check".
 const setGithubCredentialSchema = z.object({
-    token: z.string().trim().min(1)
+    token: z.string().trim().min(1),
+    expectedRevision: z.number().int().min(0),
 }).strict()
 
 export type GithubCredentialRouteDeps = {
     getStatus: () => Promise<GithubCredentialStatus>
-    setToken: (token: string) => Promise<GithubCredentialStatus>
+    setToken: (token: string, expectedRevision: number) => Promise<GithubCredentialStatus>
     clear: () => Promise<GithubCredentialStatus>
     recheck: () => Promise<GithubCredentialStatus>
 }
@@ -27,7 +33,7 @@ export type GithubCredentialRouteDeps = {
 function defaultDeps(dataDir: () => string): GithubCredentialRouteDeps {
     return {
         getStatus: () => getGithubCredentialStatus(dataDir()),
-        setToken: (token) => setGithubCredential(dataDir(), token),
+        setToken: (token, expectedRevision) => setGithubCredential(dataDir(), token, expectedRevision),
         clear: () => clearGithubCredential(dataDir()),
         recheck: async () => (await recheckGithubCredential(dataDir())) ?? getGithubCredentialStatus(dataDir()),
     }
@@ -56,7 +62,7 @@ export function createGithubCredentialRoutes(
             return c.json({ error: 'Invalid body — token is required' }, 400)
         }
         try {
-            const status = await deps.setToken(parsed.data.token)
+            const status = await deps.setToken(parsed.data.token, parsed.data.expectedRevision)
             return c.json(status)
         } catch (error) {
             if (error instanceof GithubCredentialConflictError) {

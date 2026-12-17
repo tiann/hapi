@@ -62,7 +62,12 @@ export default function SettingsGithubPage() {
     // reconciles anything else that may have changed. Same pattern on all
     // three mutations, not just Remove — all of them race the same poll.
     const save = useMutation({
-        mutationFn: (token: string) => api.setGithubCredential(token),
+        // The revision this tab's UI last actually rendered, not whatever
+        // the server happens to see when the request arrives — a second
+        // tab that loaded the same "unconfigured" form earlier must have
+        // its stale belief rejected, not silently replace a credential it
+        // never displayed. See setGithubCredential's doc comment.
+        mutationFn: (token: string) => api.setGithubCredential(token, statusQuery.data?.revision ?? 0),
         onMutate: async () => {
             setFormError(null)
             await queryClient.cancelQueries({ queryKey: statusQueryKey })

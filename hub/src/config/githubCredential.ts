@@ -49,6 +49,13 @@ export interface GithubCredentialStatus {
     /** True when the token looks like a classic token with broad (e.g. `repo`) access. */
     broadScopeWarning: boolean
     check: GithubCredentialCheck | null
+    /**
+     * Opaque monotonic counter. A caller that wants to save a replacement
+     * must echo this back as `expectedRevision` on the PUT — see
+     * {@link setGithubCredential}'s doc comment for why that's required
+     * rather than optional.
+     */
+    revision: number
 }
 
 export interface StoredGithubCredential {
@@ -65,6 +72,28 @@ export interface StoredGithubCredential {
      * recheck on every single restart, with no floor on the rate.
      */
     lastRecheckAttemptAt?: string
+    /**
+     * Expiry as last confirmed by a check that itself SUCCEEDED (result
+     * 'valid' or 'expired'), for this exact token. `check.expiresAt` alone
+     * is not enough: a transient failure (network error, rate limit)
+     * overwrites `check.result` to 'error'/'rate_limited' while still
+     * correctly carrying the expiry value forward, which silently erases
+     * the fact that the expiry was ever *confirmed* — leaving a later
+     * generic 401 unable to tell "confirmed expiry, clock passed it" from
+     * "no confirmed evidence at all." This field survives transient
+     * failures for the same token; it only updates on another successful
+     * check, and resets when the token changes.
+     */
+    confirmedExpiresAt?: string | null
+    /**
+     * Sticky once true: a generic 401 was observed for this token while
+     * `confirmedExpiresAt` was still in the future — genuine revocation
+     * evidence, as opposed to the clock merely catching up to a date. Once
+     * set, it must keep taking precedence over a later "the confirmed
+     * expiry has since elapsed" inference — revocation doesn't un-happen
+     * just because time passed.
+     */
+    confirmedInvalidBeforeExpiry?: boolean
 }
 
 type FetchLike = typeof fetch
@@ -183,13 +212,21 @@ async function fetchVisibleRepos(
  * (see validateAndPersist). Conflating the two is how expiry-inheritance
  * and the resurrection race were the same shape of bug one level apart.
  */
+export type GithubCredentialPreviousRecord = Pick<
+    StoredGithubCredential,
+    'token' | 'check' | 'confirmedExpiresAt' | 'confirmedInvalidBeforeExpiry'
+>
+
 export async function checkGithubToken(
     token: string,
     fetchImpl: FetchLike = fetch,
-    previousRecord: Pick<StoredGithubCredential, 'token' | 'check'> | null = null
+    previousRecord: GithubCredentialPreviousRecord | null = null
 ): Promise<GithubCredentialCheck> {
     const checkedAt = new Date().toISOString()
-    const previousExpiresAt = previousRecord?.token === token ? (previousRecord.check?.expiresAt ?? null) : null
+    const sameCredential = previousRecord?.token === token
+    const previousExpiresAt = sameCredential ? (previousRecord.check?.expiresAt ?? null) : null
+    const confirmedExpiresAt = sameCredential ? (previousRecord.confirmedExpiresAt ?? null) : null
+    const confirmedInvalidBeforeExpiry = sameCredential && (previousRecord.confirmedInvalidBeforeExpiry ?? false)
 
     if (CONTROL_CHAR_PATTERN.test(token)) {
         return {
@@ -251,18 +288,26 @@ export async function checkGithubToken(
         // succeeded." It may still inform *display* regardless of
         // provenance (resolveExpiresAt above carries it forward either way)
         // — but it may only license *reclassifying* a later generic 401 as
-        // "expired" when it was obtained from a check that itself succeeded
-        // (result 'valid' or 'expired'). One carried forward through a prior
-        // 401, a rate limit, or a network error is provenance-degraded: the
-        // clock passing it is not new evidence, whether the earlier check
-        // failed for revocation, throttling, or connectivity reasons.
+        // "expired" when it traces back to a check that itself succeeded.
+        //
+        // That is NOT the same question as "did the immediately-previous
+        // check succeed" — a transient failure (network error, rate limit)
+        // overwrites the immediately-previous check's `result` while still
+        // correctly carrying `expiresAt` forward, which would otherwise
+        // erase the fact that the expiry WAS confirmed two checks ago.
+        // `confirmedExpiresAt` tracks the provenance separately and
+        // survives transient failures for the same token; only another
+        // SUCCESSFUL check (or a token change) updates it.
+        //
+        // `confirmedInvalidBeforeExpiry` is the mirror case: once a 401 is
+        // confirmed revocation (it arrived while the confirmed expiry was
+        // still future), that stays true for this token's lifetime and
+        // keeps taking precedence even after the clock later passes —
+        // revocation doesn't un-happen just because time did.
         const messageSaysExpired = message !== null && /expired/i.test(message)
-        const previousCheckSucceeded = previousRecord?.token === token
-            && (previousRecord.check?.result === 'valid' || previousRecord.check?.result === 'expired')
-        const previouslyExpired = previousCheckSucceeded
-            && previousExpiresAt !== null
-            && new Date(previousExpiresAt).getTime() <= Date.now()
-        const expired = messageSaysExpired || previouslyExpired
+        const confirmedExpiryHasPassed = confirmedExpiresAt !== null
+            && new Date(confirmedExpiresAt).getTime() <= Date.now()
+        const expired = messageSaysExpired || (confirmedExpiryHasPassed && !confirmedInvalidBeforeExpiry)
         return {
             result: expired ? 'expired' : 'invalid',
             login: null,
@@ -350,6 +395,45 @@ function buildStatus(stored: StoredGithubCredential): GithubCredentialStatus {
         hint: token ? maskSecret(token) : null,
         broadScopeWarning: hasBroadScope(stored.check?.classicScopes ?? null),
         check: stored.check ?? null,
+        revision: stored.revision ?? 0,
+    }
+}
+
+/**
+ * Computes the new `confirmedExpiresAt`/`confirmedInvalidBeforeExpiry` pair
+ * for `token` given the just-completed `check`. Identity-gates its own
+ * inputs (mirrors {@link checkGithubToken}'s own gate) so a replacement
+ * token can never inherit a stale credential's provenance by accident —
+ * the caller passes the previous record through unfiltered, same as
+ * everywhere else in this module; there is nothing for it to reset itself.
+ */
+function deriveConfirmedState(
+    token: string,
+    check: GithubCredentialCheck,
+    previousRecord: GithubCredentialPreviousRecord | null
+): Pick<StoredGithubCredential, 'confirmedExpiresAt' | 'confirmedInvalidBeforeExpiry'> {
+    const sameCredential = previousRecord?.token === token
+    const previousConfirmedExpiresAt = sameCredential ? (previousRecord.confirmedExpiresAt ?? null) : null
+    const previousConfirmedInvalidBeforeExpiry = sameCredential && (previousRecord.confirmedInvalidBeforeExpiry ?? false)
+
+    if (check.result === 'valid' || check.result === 'expired') {
+        // A successful check is authoritative — it just told us the real
+        // expiry, superseding whatever was carried forward before it.
+        return { confirmedExpiresAt: check.expiresAt, confirmedInvalidBeforeExpiry: false }
+    }
+    if (check.result === 'invalid') {
+        const confirmedBeforeExpiry = previousConfirmedExpiresAt === null
+            || new Date(previousConfirmedExpiresAt).getTime() > Date.now()
+        return {
+            confirmedExpiresAt: previousConfirmedExpiresAt,
+            confirmedInvalidBeforeExpiry: previousConfirmedInvalidBeforeExpiry || confirmedBeforeExpiry,
+        }
+    }
+    // rate_limited / error: a transient failure. Carry both facts forward
+    // unchanged rather than letting a bad-luck moment erase them.
+    return {
+        confirmedExpiresAt: previousConfirmedExpiresAt,
+        confirmedInvalidBeforeExpiry: previousConfirmedInvalidBeforeExpiry,
     }
 }
 
@@ -404,13 +488,18 @@ async function validateAndPersist(
     token: string,
     fetchImpl: FetchLike,
     revisionAtStart: number,
-    previousRecord: Pick<StoredGithubCredential, 'token' | 'check'> | null,
+    previousRecord: GithubCredentialPreviousRecord | null,
     onDiscard: 'throw' | 'return'
 ): Promise<GithubCredentialStatus> {
     const trimmed = token.trim()
     if (!trimmed) throw new Error('Token is required')
 
     const check = await checkGithubToken(trimmed, fetchImpl, previousRecord)
+    // Computed from the SAME (token, previousRecord) pair passed to
+    // checkGithubToken above, so the write below constructs one atomic
+    // record in one place — there is no separate "and also update these
+    // two fields" step for a future change to forget.
+    const confirmed = deriveConfirmedState(trimmed, check, previousRecord)
     const settingsFile = getSettingsFile(dataDir)
     let applied = true
     const stored = await updateSettings(settingsFile, (settings) => {
@@ -420,7 +509,13 @@ async function validateAndPersist(
             applied = false
             return { settings, result: current, write: false }
         }
-        const next: StoredGithubCredential = { token: trimmed, check, revision: currentRevision + 1 }
+        const next: StoredGithubCredential = {
+            token: trimmed,
+            check,
+            revision: currentRevision + 1,
+            confirmedExpiresAt: confirmed.confirmedExpiresAt,
+            confirmedInvalidBeforeExpiry: confirmed.confirmedInvalidBeforeExpiry,
+        }
         return { settings: { ...settings, githubCredential: next }, result: next }
     })
     const status = buildStatus(stored)
@@ -438,28 +533,48 @@ async function validateAndPersist(
  * question that function answers itself; this caller does not special-case
  * it.
  *
- * Throws {@link GithubCredentialConflictError} if a concurrent mutation
- * wins the race — callers (the PUT route) must map that to a non-2xx
+ * `expectedRevision` is the revision the CALLER last observed (e.g. the
+ * `revision` on the `GithubCredentialStatus` their UI last rendered) — it
+ * is required, not optional with a fall-back-to-fresh-read default, on
+ * purpose. Re-reading the current revision here instead would answer "did
+ * anything change during THIS call's validation window", which is a
+ * different (and already-covered, see the revision-mismatch guard inside
+ * {@link validateAndPersist}) question from "is the state I'm about to
+ * replace the one my caller actually saw". Two tabs that both load an
+ * unconfigured form and then both submit, one after the other with no
+ * overlap, will both pass a fresh same-call check — only comparing against
+ * what each tab's own UI last displayed catches the second one replacing a
+ * credential it never rendered. An optional parameter here would make
+ * "forgot to pass it" silently equivalent to "skip the check".
+ *
+ * Throws {@link GithubCredentialConflictError} if `expectedRevision` no
+ * longer matches — callers (the PUT route) must map that to a non-2xx
  * response rather than treating it as a plain success.
  */
 export async function setGithubCredential(
     dataDir: string,
     token: string,
+    expectedRevision: number,
     fetchImpl: FetchLike = fetch
 ): Promise<GithubCredentialStatus> {
     const settingsFile = getSettingsFile(dataDir)
     const stored = (await readSettings(settingsFile))?.githubCredential ?? null
-    return validateAndPersist(dataDir, token, fetchImpl, stored?.revision ?? 0, stored, 'throw')
+    return validateAndPersist(dataDir, token, fetchImpl, expectedRevision, stored, 'throw')
 }
 
 export async function clearGithubCredential(dataDir: string): Promise<GithubCredentialStatus> {
     const settingsFile = getSettingsFile(dataDir)
-    await updateSettings(settingsFile, (settings) => {
+    // Return the ACTUAL persisted record, not a synthetic empty one: the
+    // real revision after a clear is the caller's new baseline for its next
+    // `expectedRevision` (see setGithubCredential) -- reporting a fake 0
+    // here would make a legitimate follow-up save fail the conflict check
+    // it was never actually at risk of.
+    const next = await updateSettings(settingsFile, (settings) => {
         const current = readStored(settings)
-        const next: StoredGithubCredential = { revision: (current.revision ?? 0) + 1 }
-        return { settings: { ...settings, githubCredential: next }, result: undefined }
+        const cleared: StoredGithubCredential = { revision: (current.revision ?? 0) + 1 }
+        return { settings: { ...settings, githubCredential: cleared }, result: cleared }
     })
-    return buildStatus({})
+    return buildStatus(next)
 }
 
 /**
@@ -508,10 +623,16 @@ export async function runStartupRecheckIfOverdue(
         const lastAttemptMs = stored.lastRecheckAttemptAt ? new Date(stored.lastRecheckAttemptAt).getTime() : 0
         const lastActivityMs = Math.max(checkedAtMs, lastAttemptMs)
         const overdue = Number.isNaN(lastActivityMs) || Date.now() - lastActivityMs >= intervalMs
-        const expiryPassed = stored.check?.expiresAt !== undefined
-            && stored.check.expiresAt !== null
-            && new Date(stored.check.expiresAt).getTime() <= Date.now()
-        if (!overdue && !expiryPassed) return
+        const expiresAtMs = stored.check?.expiresAt ? new Date(stored.check.expiresAt).getTime() : null
+        // Only an expiry that crossed AFTER our last attempt is news worth an
+        // immediate check — the same crash-loop floor as `overdue` above,
+        // applied to this trigger too. Without the `> lastActivityMs` half,
+        // an already-expired token would force a fresh GitHub request on
+        // every single restart forever (the exact failure mode the attempt
+        // stamp exists to prevent), because "expiry is in the past" stays
+        // true no matter how many times we've already attempted since.
+        const expiryJustCrossed = expiresAtMs !== null && expiresAtMs > lastActivityMs && expiresAtMs <= Date.now()
+        if (!overdue && !expiryJustCrossed) return
 
         // Stamp the attempt BEFORE the network call. If the hub dies mid-check
         // (network call or the eventual settings write never completes), the

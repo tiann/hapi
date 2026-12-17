@@ -173,6 +173,8 @@ export interface GithubCredentialStatus {
     hint: string | null
     broadScopeWarning: boolean
     check: GithubCredentialCheck | null
+    /** Echo back as `expectedRevision` on the next setGithubCredential call. */
+    revision: number
 }
 
 // Keep scoped content-search bodies comfortably below the Hub's 256 KiB
@@ -1863,10 +1865,10 @@ export class ApiClient {
         return await this.request('/api/settings/github-credential')
     }
 
-    async setGithubCredential(token: string): Promise<GithubCredentialStatus> {
+    async setGithubCredential(token: string, expectedRevision: number): Promise<GithubCredentialStatus> {
         return await this.request('/api/settings/github-credential', {
             method: 'PUT',
-            body: JSON.stringify({ token }),
+            body: JSON.stringify({ token, expectedRevision }),
         })
     }
 

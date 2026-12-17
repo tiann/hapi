@@ -13,18 +13,33 @@ import {
     setGithubCredential,
     type GithubCredentialCheck,
     type GithubCredentialCheckResult,
+    type GithubCredentialPreviousRecord,
 } from './githubCredential'
 
 function makeTempDir(): string {
     return mkdtempSync(join(tmpdir(), 'hapi-github-cred-'))
 }
 
-/** A previousRecord fixture — only `expiresAt`/`result` matter for these tests, the rest are placeholders. */
-function fakeRecord(token: string, expiresAt: string | null, result: GithubCredentialCheckResult = 'valid') {
-    const check: GithubCredentialCheck = {
-        result,
+async function currentRevision(dirPath: string): Promise<number> {
+    return (await getGithubCredentialStatus(dirPath)).revision
+}
+
+/**
+ * A previousRecord fixture. By default, `confirmedExpiresAt` is derived the
+ * same way {@link deriveConfirmedState} would from a real 'valid'/'expired'
+ * check (the common case for most tests) -- but `confirmed` can override
+ * either field explicitly, because real records can hold combinations a
+ * single check can't produce on its own (e.g. result 'invalid' with a
+ * non-null confirmedExpiresAt left over from an EARLIER successful check).
+ * That override is exactly what the provenance-survival tests need.
+ */
+function fakeRecord(
+    token: string,
+    check: Pick<GithubCredentialCheck, 'result' | 'expiresAt'>,
+    confirmed: { confirmedExpiresAt?: string | null; confirmedInvalidBeforeExpiry?: boolean } = {}
+): GithubCredentialPreviousRecord {
+    const fullCheck: GithubCredentialCheck = {
         login: 'octocat',
-        expiresAt,
         visibleRepoCount: null,
         visibleRepos: [],
         hasMoreRepos: false,
@@ -32,8 +47,15 @@ function fakeRecord(token: string, expiresAt: string | null, result: GithubCrede
         classicScopes: null,
         error: null,
         checkedAt: new Date(0).toISOString(),
+        ...check,
     }
-    return { token, check }
+    const defaultConfirmedExpiresAt = (check.result === 'valid' || check.result === 'expired') ? check.expiresAt : null
+    return {
+        token,
+        check: fullCheck,
+        confirmedExpiresAt: confirmed.confirmedExpiresAt !== undefined ? confirmed.confirmedExpiresAt : defaultConfirmedExpiresAt,
+        confirmedInvalidBeforeExpiry: confirmed.confirmedInvalidBeforeExpiry ?? false,
+    }
 }
 
 function jsonResponse(body: unknown, init: { status?: number; headers?: Record<string, string> } = {}): Response {
@@ -41,6 +63,11 @@ function jsonResponse(body: unknown, init: { status?: number; headers?: Record<s
         status: init.status ?? 200,
         headers: { 'content-type': 'application/json', ...init.headers },
     })
+}
+
+/** GitHub's expiration header format: 'YYYY-MM-DD HH:MM:SS UTC' (whole seconds, no millis). */
+function toGithubExpiryHeader(iso: string): string {
+    return new Date(iso).toISOString().slice(0, 19).replace('T', ' ') + ' UTC'
 }
 
 describe('githubCredential', () => {
@@ -164,45 +191,61 @@ describe('githubCredential', () => {
             expect(fetchCalled).toBe(false)
         })
 
-        it('classifies a generic 401 as invalid (revoked/rotated), not expired, when the known expiry is still in the future', async () => {
+        it('classifies a generic 401 as invalid (revoked/rotated), not expired, when the confirmed expiry is still in the future', async () => {
             const fetchImpl = (async () => jsonResponse({ message: 'Bad credentials' }, { status: 401 })) as unknown as typeof fetch
             const futureExpiry = new Date(Date.now() + 86_400_000).toISOString()
-            const check = await checkGithubToken('revoked-token', fetchImpl, fakeRecord('revoked-token', futureExpiry))
+            const check = await checkGithubToken('revoked-token', fetchImpl, fakeRecord('revoked-token', { result: 'valid', expiresAt: futureExpiry }))
             expect(check.result).toBe('invalid')
         })
 
-        it('classifies a generic 401 as expired (not invalid) when the known expiry is already in the past', async () => {
+        it('classifies a generic 401 as expired (not invalid) when the confirmed expiry is already in the past', async () => {
             const fetchImpl = (async () => jsonResponse({ message: 'Bad credentials' }, { status: 401 })) as unknown as typeof fetch
             const pastExpiry = new Date(Date.now() - 86_400_000).toISOString()
-            const check = await checkGithubToken('expired-token', fetchImpl, fakeRecord('expired-token', pastExpiry))
+            const check = await checkGithubToken('expired-token', fetchImpl, fakeRecord('expired-token', { result: 'valid', expiresAt: pastExpiry }))
             expect(check.result).toBe('expired')
             expect(check.expiresAt).toBe(pastExpiry)
         })
 
-        it('does not relabel a previously-invalid token as expired just because the clock has since passed its once-future known expiry — no new evidence arrived', async () => {
+        it('ASYMMETRY 1: a confirmed pre-expiry revocation keeps winning even after the clock later passes the (by-then-irrelevant) once-future expiry — no new evidence arrived', async () => {
             const fetchImpl = (async () => jsonResponse({ message: 'Bad credentials' }, { status: 401 })) as unknown as typeof fetch
             const nowPastExpiry = new Date(Date.now() - 1000).toISOString()
-            // The previous check already diagnosed this token 'invalid' (revoked) —
-            // that expiry is provenance-degraded and must not license reclassification.
-            const check = await checkGithubToken('revoked-token', fetchImpl, fakeRecord('revoked-token', nowPastExpiry, 'invalid'))
+            // Simulates the record a prior 401-while-still-future cycle would have
+            // left behind: confirmedInvalidBeforeExpiry is sticky from that
+            // diagnosis, and confirmedExpiresAt is the same date, now elapsed.
+            const check = await checkGithubToken(
+                'revoked-token',
+                fetchImpl,
+                fakeRecord('revoked-token', { result: 'invalid', expiresAt: nowPastExpiry }, {
+                    confirmedExpiresAt: nowPastExpiry,
+                    confirmedInvalidBeforeExpiry: true,
+                })
+            )
             expect(check.result).toBe('invalid')
         })
 
-        it('does not relabel as expired when the carried-forward expiry came from a rate_limited or error check either — same provenance rule, not just "invalid"', async () => {
+        it('ASYMMETRY 2: a confirmed expiry survives an intervening transient (rate_limited/error) check and still correctly licenses "expired" once elapsed — the opposite failure mode from asymmetry 1, and the one finding round 4 fixed', async () => {
             const fetchImpl = (async () => jsonResponse({ message: 'Bad credentials' }, { status: 401 })) as unknown as typeof fetch
             const pastExpiry = new Date(Date.now() - 1000).toISOString()
-            const fromRateLimited = await checkGithubToken('token-x', fetchImpl, fakeRecord('token-x', pastExpiry, 'rate_limited'))
-            expect(fromRateLimited.result).toBe('invalid')
-            const fromError = await checkGithubToken('token-y', fetchImpl, fakeRecord('token-y', pastExpiry, 'error'))
-            expect(fromError.result).toBe('invalid')
+            // The MOST RECENT check before this one was transient (not another
+            // success), but confirmedExpiresAt was never degraded by it.
+            const fromRateLimited = await checkGithubToken(
+                'token-x', fetchImpl,
+                fakeRecord('token-x', { result: 'rate_limited', expiresAt: null }, { confirmedExpiresAt: pastExpiry })
+            )
+            expect(fromRateLimited.result).toBe('expired')
+            const fromError = await checkGithubToken(
+                'token-y', fetchImpl,
+                fakeRecord('token-y', { result: 'error', expiresAt: null }, { confirmedExpiresAt: pastExpiry })
+            )
+            expect(fromError.result).toBe('expired')
         })
 
-        it('ignores the previous record\'s expiry when it belongs to a DIFFERENT token — identity is checked inside checkGithubToken itself', async () => {
+        it('ignores the previous record\'s confirmed expiry when it belongs to a DIFFERENT token — identity is checked inside checkGithubToken itself', async () => {
             const fetchImpl = (async () => jsonResponse({ message: 'Bad credentials' }, { status: 401 })) as unknown as typeof fetch
             const pastExpiry = new Date(Date.now() - 86_400_000).toISOString()
             // The previous record's expiry belongs to 'old-token', not the
             // token actually being checked here.
-            const check = await checkGithubToken('different-token', fetchImpl, fakeRecord('old-token', pastExpiry))
+            const check = await checkGithubToken('different-token', fetchImpl, fakeRecord('old-token', { result: 'valid', expiresAt: pastExpiry }))
             expect(check.result).toBe('invalid')
             expect(check.expiresAt).toBeNull()
         })
@@ -247,7 +290,7 @@ describe('githubCredential', () => {
                 throw new Error('ECONNRESET')
             }) as unknown as typeof fetch
             const pastExpiry = new Date(Date.now() - 86_400_000).toISOString()
-            const check = await checkGithubToken('token-abc', fetchImpl, fakeRecord('token-abc', pastExpiry))
+            const check = await checkGithubToken('token-abc', fetchImpl, fakeRecord('token-abc', { result: 'valid', expiresAt: pastExpiry }))
             expect(check.result).toBe('error')
             expect(check.expiresAt).toBe(pastExpiry)
         })
@@ -257,7 +300,7 @@ describe('githubCredential', () => {
         it('returns not-configured status when nothing is saved', async () => {
             dir = makeTempDir()
             const status = await getGithubCredentialStatus(dir)
-            expect(status).toEqual({ configured: false, hint: null, broadScopeWarning: false, check: null })
+            expect(status).toEqual({ configured: false, hint: null, broadScopeWarning: false, check: null, revision: 0 })
         })
 
         it('validates before persisting and masks the stored token', async () => {
@@ -268,11 +311,12 @@ describe('githubCredential', () => {
                 return jsonResponse([{ full_name: 'octocat/hello-world' }])
             }) as unknown as typeof fetch
 
-            const status = await setGithubCredential(dir, 'github_pat_abcdef1234', fetchImpl)
+            const status = await setGithubCredential(dir, 'github_pat_abcdef1234', 0, fetchImpl)
             expect(status.configured).toBe(true)
             expect(status.hint).toBe('••••1234')
             expect(status.check?.result).toBe('valid')
             expect(status.check?.login).toBe('octocat')
+            expect(status.revision).toBe(1)
 
             // Persisted settings.json never stores the plaintext hint-visible shape raw to callers.
             const onDisk = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'))
@@ -287,22 +331,26 @@ describe('githubCredential', () => {
                 return jsonResponse([])
             }) as unknown as typeof fetch
 
-            const status = await setGithubCredential(dir, 'ghp_classictoken', fetchImpl)
+            const status = await setGithubCredential(dir, 'ghp_classictoken', 0, fetchImpl)
             expect(status.broadScopeWarning).toBe(true)
         })
 
         it('rejects an empty token without writing settings', async () => {
             dir = makeTempDir()
-            await expect(setGithubCredential(dir, '   ')).rejects.toThrow('Token is required')
+            await expect(setGithubCredential(dir, '   ', 0)).rejects.toThrow('Token is required')
         })
 
-        it('clears the stored credential back to not-configured', async () => {
+        it('clears the stored credential back to not-configured, and reports the REAL persisted revision (not a synthetic 0) so a follow-up save\'s conflict check isn\'t fooled', async () => {
             dir = makeTempDir()
             const fetchImpl = (async () => jsonResponse({ login: 'octocat' })) as unknown as typeof fetch
-            await setGithubCredential(dir, 'github_pat_abcdef1234', fetchImpl)
+            await setGithubCredential(dir, 'github_pat_abcdef1234', 0, fetchImpl)
 
             const status = await clearGithubCredential(dir)
-            expect(status).toEqual({ configured: false, hint: null, broadScopeWarning: false, check: null })
+            expect(status.configured).toBe(false)
+            expect(status.hint).toBeNull()
+            expect(status.broadScopeWarning).toBe(false)
+            expect(status.check).toBeNull()
+            expect(status.revision).toBe(2)
 
             // The revision marker survives the clear (so a later race can detect
             // "something happened" even though the token round-trips to undefined)
@@ -310,7 +358,11 @@ describe('githubCredential', () => {
             const onDisk = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'))
             expect(onDisk.githubCredential.token).toBeUndefined()
             expect(onDisk.githubCredential.check).toBeUndefined()
-            expect(typeof onDisk.githubCredential.revision).toBe('number')
+            expect(onDisk.githubCredential.revision).toBe(2)
+
+            // And the follow-up save a real client would now make, using the
+            // revision clearGithubCredential just reported, must succeed.
+            await setGithubCredential(dir, 'new-token', status.revision, fetchImpl)
         })
 
         it('does not carry a stored expiry over to a REPLACEMENT token on a generic 401 — only a recheck of the same token may reuse it', async () => {
@@ -321,12 +373,12 @@ describe('githubCredential', () => {
                     { headers: { 'github-authentication-token-expiration': '2000-01-01 00:00:00 UTC' } }
                 )
             ) as unknown as typeof fetch
-            await setGithubCredential(dir, 'token-old-expired', expiredFetch)
+            const seeded = await setGithubCredential(dir, 'token-old-expired', 0, expiredFetch)
 
             // Swap in a different token that happens to be revoked/mistyped —
             // a generic 401 with no expiry wording of its own.
             const revokedFetch = (async () => jsonResponse({ message: 'Bad credentials' }, { status: 401 })) as unknown as typeof fetch
-            const status = await setGithubCredential(dir, 'token-new-revoked', revokedFetch)
+            const status = await setGithubCredential(dir, 'token-new-revoked', seeded.revision, revokedFetch)
 
             expect(status.check?.result).toBe('invalid')
         })
@@ -349,7 +401,7 @@ describe('githubCredential', () => {
                 }
                 return jsonResponse([])
             }) as unknown as typeof fetch
-            await setGithubCredential(dir, 'github_pat_abcdef1234', validFetch)
+            await setGithubCredential(dir, 'github_pat_abcdef1234', 0, validFetch)
 
             const expiredFetch = (async (url: string | URL) => {
                 const href = url.toString()
@@ -370,7 +422,7 @@ describe('githubCredential', () => {
         it('recheck discards its result instead of resurrecting a credential cleared while the check was in flight', async () => {
             dir = makeTempDir()
             const seedFetch = (async () => jsonResponse({ login: 'octocat' })) as unknown as typeof fetch
-            await setGithubCredential(dir, 'github_pat_abcdef1234', seedFetch)
+            await setGithubCredential(dir, 'github_pat_abcdef1234', 0, seedFetch)
 
             const raceFetch = (async (url: string | URL) => {
                 const href = url.toString()
@@ -392,14 +444,16 @@ describe('githubCredential', () => {
         it('recheck discards its result instead of clobbering a token saved while the check was in flight', async () => {
             dir = makeTempDir()
             const seedFetch = (async () => jsonResponse({ login: 'octocat' })) as unknown as typeof fetch
-            await setGithubCredential(dir, 'token-A', seedFetch)
+            await setGithubCredential(dir, 'token-A', 0, seedFetch)
 
             const raceFetch = (async (url: string | URL) => {
                 const href = url.toString()
                 if (href.endsWith('/user')) {
                     // A concurrent save replaces token-A with token-B while
-                    // this recheck of token-A is still validating.
-                    await setGithubCredential(dir as string, 'token-B', seedFetch)
+                    // this recheck of token-A is still validating. This is a
+                    // legitimate concurrent save, not a stale-client replay,
+                    // so it supplies the real current revision.
+                    await setGithubCredential(dir as string, 'token-B', await currentRevision(dir as string), seedFetch)
                     return jsonResponse({ login: 'octocat-stale' })
                 }
                 return jsonResponse([])
@@ -414,7 +468,8 @@ describe('githubCredential', () => {
         it('an explicit save throws a conflict instead of resurrecting over a Remove that lands mid-validation — a discarded save must not read as success', async () => {
             dir = makeTempDir()
             const seedFetch = (async () => jsonResponse({ login: 'octocat' })) as unknown as typeof fetch
-            await setGithubCredential(dir, 'token-A', seedFetch)
+            await setGithubCredential(dir, 'token-A', 0, seedFetch)
+            const revBeforeRace = await currentRevision(dir)
 
             const raceFetch = (async (url: string | URL) => {
                 const href = url.toString()
@@ -429,7 +484,7 @@ describe('githubCredential', () => {
 
             let caught: unknown = null
             try {
-                await setGithubCredential(dir, 'token-B', raceFetch)
+                await setGithubCredential(dir, 'token-B', revBeforeRace, raceFetch)
             } catch (error) {
                 caught = error
             }
@@ -458,7 +513,7 @@ describe('githubCredential', () => {
 
             let caught: unknown = null
             try {
-                await setGithubCredential(dir, 'token-first', raceFetch)
+                await setGithubCredential(dir, 'token-first', 0, raceFetch)
             } catch (error) {
                 caught = error
             }
@@ -469,17 +524,46 @@ describe('githubCredential', () => {
             expect(onDisk.githubCredential.token).toBeUndefined()
         })
 
+        it('a stale expectedRevision is rejected even with no in-flight overlap at all — a second tab holding an earlier belief must not silently win', async () => {
+            dir = makeTempDir()
+            // Two tabs both load the page while nothing is configured yet, so
+            // both capture expectedRevision=0. Tab A saves first, sequentially,
+            // completing fully (0 -> 1) before tab B ever starts its own save.
+            // There is no overlapping network call to race here -- the only
+            // thing wrong is that tab B's belief about the revision is stale.
+            const fetchA = (async () => jsonResponse({ login: 'tab-a-user' })) as unknown as typeof fetch
+            await setGithubCredential(dir, 'token-from-tab-a', 0, fetchA)
+
+            const fetchB = (async () => jsonResponse({ login: 'tab-b-user' })) as unknown as typeof fetch
+            let caught: unknown = null
+            try {
+                await setGithubCredential(dir, 'token-from-tab-b', 0, fetchB)
+            } catch (error) {
+                caught = error
+            }
+
+            expect(caught).toBeInstanceOf(GithubCredentialConflictError)
+            expect((caught as GithubCredentialConflictError).status.configured).toBe(true)
+            expect((caught as GithubCredentialConflictError).status.revision).toBe(1)
+
+            // Tab A's save must still be the one on disk -- tab B's stale
+            // belief must not have overwritten it.
+            const onDisk = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'))
+            expect(onDisk.githubCredential.token).toBe('token-from-tab-a')
+        })
+
         it('a discarded save throws, while a discarded recheck still just returns current status — callers with no input to protect are not forced into error handling', async () => {
             dir = makeTempDir()
             const seedFetch = (async () => jsonResponse({ login: 'octocat' })) as unknown as typeof fetch
-            await setGithubCredential(dir, 'token-A', seedFetch)
+            await setGithubCredential(dir, 'token-A', 0, seedFetch)
 
             const raceFetch = (async (url: string | URL) => {
                 const href = url.toString()
                 if (href.endsWith('/user')) {
                     // A concurrent save replaces token-A with token-B while
-                    // this recheck of token-A is still validating.
-                    await setGithubCredential(dir as string, 'token-B', seedFetch)
+                    // this recheck of token-A is still validating. Legitimate
+                    // concurrent save, so it supplies the real current revision.
+                    await setGithubCredential(dir as string, 'token-B', await currentRevision(dir as string), seedFetch)
                     return jsonResponse({ login: 'octocat-stale' })
                 }
                 return jsonResponse([])
@@ -505,7 +589,7 @@ describe('githubCredential', () => {
                     return jsonResponse([])
                 }) as unknown as typeof fetch
 
-                await setGithubCredential(dir, 'settings-token', fetchImpl)
+                await setGithubCredential(dir, 'settings-token', 0, fetchImpl)
 
                 expect(seenAuthHeaders.length).toBeGreaterThan(0)
                 for (const header of seenAuthHeaders) {
@@ -541,7 +625,7 @@ describe('githubCredential', () => {
         it('runs an immediate recheck when the stored check is already overdue for the interval', async () => {
             dir = makeTempDir()
             const seedFetch = (async () => jsonResponse({ login: 'octocat' })) as unknown as typeof fetch
-            await setGithubCredential(dir, 'token-a', seedFetch)
+            await setGithubCredential(dir, 'token-a', 0, seedFetch)
             backdateCheckedAt(dir, new Date(0).toISOString())
 
             let calls = 0
@@ -557,7 +641,7 @@ describe('githubCredential', () => {
         it('does not recheck when the stored check is recent and the expiry has not passed', async () => {
             dir = makeTempDir()
             const seedFetch = (async () => jsonResponse({ login: 'octocat' })) as unknown as typeof fetch
-            await setGithubCredential(dir, 'token-a', seedFetch)
+            await setGithubCredential(dir, 'token-a', 0, seedFetch)
 
             let calls = 0
             const countingFetch = (async () => {
@@ -572,7 +656,7 @@ describe('githubCredential', () => {
         it('two rapid startup attempts produce only one check — the attempt stamp floors the retry rate even across a simulated crash-restart loop', async () => {
             dir = makeTempDir()
             const seedFetch = (async () => jsonResponse({ login: 'octocat' })) as unknown as typeof fetch
-            await setGithubCredential(dir, 'token-a', seedFetch)
+            await setGithubCredential(dir, 'token-a', 0, seedFetch)
             backdateCheckedAt(dir, new Date(0).toISOString())
 
             // Count /user hits specifically -- one check also calls /user/repos,
@@ -594,7 +678,7 @@ describe('githubCredential', () => {
         it('stamps the attempt even when the check itself fails, so a persistently-failing token does not retry faster than the interval', async () => {
             dir = makeTempDir()
             const seedFetch = (async () => jsonResponse({ login: 'octocat' })) as unknown as typeof fetch
-            await setGithubCredential(dir, 'token-a', seedFetch)
+            await setGithubCredential(dir, 'token-a', 0, seedFetch)
             backdateCheckedAt(dir, new Date(0).toISOString())
 
             let calls = 0

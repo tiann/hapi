@@ -9,6 +9,7 @@ const NOT_CONFIGURED: GithubCredentialStatus = {
     hint: null,
     broadScopeWarning: false,
     check: null,
+    revision: 0,
 }
 
 function createApp(deps: Partial<GithubCredentialRouteDeps>, namespace = 'default') {
@@ -55,11 +56,14 @@ describe('github credential routes', () => {
                 error: null,
                 checkedAt: '2026-01-01T00:00:00.000Z',
             },
+            revision: 1,
         }
         let receivedToken: string | null = null
+        let receivedExpectedRevision: number | null = null
         const app = createApp({
-            setToken: async (token) => {
+            setToken: async (token, expectedRevision) => {
                 receivedToken = token
+                receivedExpectedRevision = expectedRevision
                 return saved
             },
         })
@@ -67,12 +71,13 @@ describe('github credential routes', () => {
         const response = await app.request('/api/settings/github-credential', {
             method: 'PUT',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ token: 'github_pat_abcdef' }),
+            body: JSON.stringify({ token: 'github_pat_abcdef', expectedRevision: 0 }),
         })
 
         expect(response.status).toBe(200)
         expect(await response.json()).toEqual(saved)
         expect(receivedToken as string | null).toBe('github_pat_abcdef')
+        expect(receivedExpectedRevision as number | null).toBe(0)
     })
 
     it('rejects an empty-body PUT', async () => {
@@ -85,12 +90,22 @@ describe('github credential routes', () => {
         expect(response.status).toBe(400)
     })
 
+    it('rejects a PUT missing expectedRevision — optional would make "forgot to send it" silently skip the conflict check', async () => {
+        const app = createApp({})
+        const response = await app.request('/api/settings/github-credential', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ token: 'github_pat_abcdef' }),
+        })
+        expect(response.status).toBe(400)
+    })
+
     it('rejects a whitespace-only token at the schema level (400), not deeper as a 500', async () => {
         const app = createApp({})
         const response = await app.request('/api/settings/github-credential', {
             method: 'PUT',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ token: '   \n\t  ' }),
+            body: JSON.stringify({ token: '   \n\t  ', expectedRevision: 0 }),
         })
         expect(response.status).toBe(400)
     })
@@ -104,7 +119,7 @@ describe('github credential routes', () => {
         const response = await app.request('/api/settings/github-credential', {
             method: 'PUT',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ token: 'x' }),
+            body: JSON.stringify({ token: 'x', expectedRevision: 0 }),
         })
         expect(response.status).toBe(500)
         expect(await response.json()).toEqual({ error: 'Token is required' })
@@ -116,6 +131,7 @@ describe('github credential routes', () => {
             hint: '••••aaaa',
             broadScopeWarning: false,
             check: null,
+            revision: 2,
         }
         const app = createApp({
             setToken: async () => {
@@ -125,7 +141,7 @@ describe('github credential routes', () => {
         const response = await app.request('/api/settings/github-credential', {
             method: 'PUT',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ token: 'token-b' }),
+            body: JSON.stringify({ token: 'token-b', expectedRevision: 0 }),
         })
         expect(response.status).toBe(409)
         const body = await response.json() as { code?: string; status?: GithubCredentialStatus }
