@@ -75,6 +75,7 @@ vi.mock('node:child_process', () => ({
                 })
             },
             stdin: {
+                get writableEnded() { return spawnState.stdinEnd.mock.calls.length > 0; },
                 on: vi.fn((event: string, handler: (error: Error) => void) => {
                     if (event === 'error') spawnState.stdinErrorHandlers.push(handler);
                 }),
@@ -126,6 +127,7 @@ describe('AcpStdioTransport agent CLI guard', () => {
         spawnState.kill.mockClear();
         vi.mocked(killProcessByChildProcess).mockClear();
         spawnState.exitCode = null;
+        spawnState.pid = 424242;
         spawnState.spawnCallOrder = [];
         spawnState.exitHandlers = [];
         spawnState.closeHandlers = [];
@@ -189,42 +191,6 @@ describe('AcpStdioTransport plain-text stdout', () => {
         spawnState.exitHandlers = [];
         spawnState.closeHandlers = [];
         spawnState.stdoutDataHandlers = [];
-    });
-
-    test('confirms cleanup when spawn never assigned a pid', async () => {
-        spawnState.pid = undefined;
-        try {
-            const transport = await AcpStdioTransport.create({ command: 'opencode', isolateProcessGroup: true });
-            transport.onExit(vi.fn());
-            for (const handler of spawnState.closeHandlers) handler(-2, null);
-            vi.mocked(killProcessByChildProcess).mockResolvedValueOnce(false);
-            expect(await transport.close()).toBe(true);
-        } finally { spawnState.pid = 424242; }
-    });
-
-    test.each([
-        { survives: true, treeGone: true },
-        { survives: false, treeGone: true },
-        { survives: false, treeGone: false },
-        { survives: false, treeGone: false, escaped: true }
-    ])('checks the group after private stdio closes %o', async ({ survives, treeGone, escaped = false }) => {
-        const transport = await AcpStdioTransport.create({ command: 'opencode', args: ['acp'], isolateProcessGroup: true });
-        transport.onExit(vi.fn());
-        for (const handler of spawnState.exitHandlers) handler(0, null);
-        for (const handler of spawnState.closeHandlers) handler(0, null);
-        vi.mocked(killProcessByChildProcess).mockImplementationOnce(async (...args) => {
-            if (escaped) args[5]?.add(424243);
-            return treeGone;
-        });
-        const kill = vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
-            if (_pid < 0 && !survives && signal === 0) throw Object.assign(new Error(), { code: 'ESRCH' });
-            return true;
-        });
-        try {
-            expect(await transport.close()).toBe(!survives && !escaped);
-            expect(kill).toHaveBeenCalledWith(-424242, 'SIGKILL');
-            expect(kill).toHaveBeenCalledWith(-424242, 0);
-        } finally { kill.mockRestore(); }
     });
 
     test('reports itself dead once the agent process exits', async () => {
@@ -322,16 +288,6 @@ describe('AcpStdioTransport plain-text stdout', () => {
 });
 
 describe('AcpStdioTransport stdin errors', () => {
-    test.each([false, true])('drains trailing stdout after EPIPE (%s)', async recovering => {
-        const transport = await AcpStdioTransport.create({ command: 'test-agent' });
-        const notify = vi.fn();
-        transport.onNotification(notify);
-        if (recovering) transport.onExit(vi.fn());
-        spawnState.stdinErrorHandlers[0](Object.assign(new Error('broken pipe'), { code: 'EPIPE' }));
-        for (const handler of spawnState.stdoutDataHandlers) handler('{"jsonrpc":"2.0","method":"session/update"}\n');
-        expect(notify).toHaveBeenCalledTimes(1);
-    });
-
     test('rejects pending requests when stdin emits EPIPE', async () => {
         const transport = await AcpStdioTransport.create({ command: 'test-agent' });
         const pending = transport.sendRequest('initialize', {});
@@ -823,59 +779,34 @@ describe('AcpStdioTransport closed stdin writes', () => {
     });
 });
 
-describe('AcpStdioTransport exit signal', () => {
-    afterEach(() => {
-        vi.restoreAllMocks();
-        vi.mocked(killProcessByChildProcess).mockClear();
-    });
+describe('unsolicited exit', () => {
+    afterEach(() => { spawnState.stdinEnd.mockClear(); });
 
-    test('replacement settles an untimed prompt without stdio close', async () => {
+    test('ignores exit during requested close', async () => {
         const transport = await AcpStdioTransport.create({ command: 'opencode' });
-        transport.onExit(vi.fn());
-        spawnState.stdinWrite.mockImplementation(() => true);
-        const pending = transport.sendRequest('session/prompt', {}, { timeoutMs: Infinity });
-        for (const handler of spawnState.exitHandlers) handler(1, null);
-        await expect(Promise.race([pending, new Promise(resolve => setTimeout(resolve, 500))]))
-            .rejects.toThrow(/exited/);
-    });
-
-    test('replacement signals stdin loss before configuration rejects', async () => {
-        const transport = await AcpStdioTransport.create({ command: 'opencode' });
-        const stopped = vi.fn();
-        transport.onExit(stopped);
-        spawnState.stdinWrite.mockImplementation(() => true);
-        const pending = transport.sendRequest('session/set_model');
-        for (const handler of spawnState.stdinErrorHandlers) handler(new Error('EPIPE'));
-        await expect(pending).rejects.toThrow('EPIPE');
-        expect(stopped).toHaveBeenCalledOnce();
-        for (const handler of spawnState.exitHandlers) handler(1, null);
-        expect(stopped).toHaveBeenCalledOnce();
-    });
-
-    test('reports a child exit that HAPI did not ask for', async () => {
-        const transport = await AcpStdioTransport.create({ command: 'opencode', args: ['acp'] });
-        const onExit = vi.fn();
-        transport.onExit(onExit);
-
-        for (const handler of spawnState.exitHandlers) handler(1, null);
-
         const notify = vi.fn();
-        transport.onNotification(notify);
-        for (const handler of spawnState.stdoutDataHandlers) handler('{"jsonrpc":"2.0","method":"session/update"}\n');
-        expect(notify).toHaveBeenCalledTimes(1);
-        expect(onExit).toHaveBeenCalledTimes(1);
+        transport.onExit(notify);
+        const closing = transport.close();
+        for (const handler of spawnState.exitHandlers) handler(0, null);
+        await closing;
+        expect(notify).not.toHaveBeenCalled();
     });
 
-    test('does not report an exit that follows close()', async () => {
-        const transport = await AcpStdioTransport.create({ command: 'opencode', args: ['acp'] });
-        const onExit = vi.fn();
-        transport.onExit(onExit);
-
-        const closing = transport.close();
-        for (const handler of spawnState.exitHandlers) handler(null, 'SIGTERM');
-        for (const handler of spawnState.closeHandlers) handler(null, 'SIGTERM');
-        await closing;
-
-        expect(onExit).not.toHaveBeenCalled();
+    test.each([true, false])('keeps requests pending until close (listener %s)', async listen => {
+        const transport = await AcpStdioTransport.create({ command: 'opencode' });
+        const notify = vi.fn();
+        if (listen) transport.onExit(notify);
+        const rejected = vi.fn();
+        const request = transport.sendRequest('initialize').catch(rejected);
+        for (const handler of spawnState.exitHandlers) {
+            handler(1, null);
+            handler(1, null);
+        }
+        await Promise.resolve();
+        expect(notify).toHaveBeenCalledTimes(listen ? 1 : 0);
+        expect(rejected).not.toHaveBeenCalled();
+        for (const handler of spawnState.closeHandlers) handler(1, null);
+        await request;
+        expect(rejected).toHaveBeenCalledOnce();
     });
 });

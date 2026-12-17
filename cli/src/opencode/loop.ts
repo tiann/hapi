@@ -85,33 +85,16 @@ export async function opencodeLoop(opts: OpencodeLoopOptions): Promise<void> {
             const { opencodeLocalLauncher } = await import('./opencodeLocalLauncher');
             return opencodeLocalLauncher(instance, { hookServer: opts.hookServer, hookUrl: opts.hookUrl });
         },
-        runRemote: async (instance) => {
-            const remoteOptions = {
-                onModelRollback: opts.onModelRollback,
-                onReasoningEffortRollback: opts.onReasoningEffortRollback,
-                onCompactAvailabilityChange: opts.onCompactAvailabilityChange,
-                onSteerCancelHandlerChange: opts.onSteerCancelHandlerChange,
-                isLocalIdCancelled: opts.isLocalIdCancelled,
-                onClearRequested: opts.onClearRequested,
-                onClearCleanupComplete: opts.onClearCleanupComplete,
-                onClearCleanupFailed: opts.onClearCleanupFailed
-            };
-            let reason = await opencodeRemoteLauncher(instance, remoteOptions);
-            while (reason === 'replace') {
-                // The exited launcher settled and its row settlement has not
-                // been overturned by a Stop or teardown reset since.
-                if (!instance.sessionId || !instance.queue.isClosed()) throw new Error('OpenCode stopped without a usable session or queue');
-                // Reopen rather than reset: rows queued behind the interrupted
-                // turn — including an isolated /clear — must reach the
-                // successor's dequeue loop in their original order.
-                instance.queue.reopen();
-                reason = await opencodeRemoteLauncher(instance, {
-                    ...remoteOptions,
-                    resumeNativeSessionId: instance.sessionId
-                });
-            }
-            return reason;
-        },
+        runRemote: (instance) => opencodeRemoteLauncher(instance, {
+            onModelRollback: opts.onModelRollback,
+            onReasoningEffortRollback: opts.onReasoningEffortRollback,
+            onCompactAvailabilityChange: opts.onCompactAvailabilityChange,
+            onSteerCancelHandlerChange: opts.onSteerCancelHandlerChange,
+            isLocalIdCancelled: opts.isLocalIdCancelled,
+            onClearRequested: opts.onClearRequested,
+            onClearCleanupComplete: opts.onClearCleanupComplete,
+            onClearCleanupFailed: opts.onClearCleanupFailed
+        }),
         onSessionReady: opts.onSessionReady
     });
 }

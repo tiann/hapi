@@ -96,6 +96,12 @@ export class AcpStdioTransport {
     private nextId = 1;
     private protocolError: Error | null = null;
     private guardReleased = false;
+    private exitHandler: (() => void) | null = null;
+
+    onExit(handler: () => void): void {
+        this.exitHandler = handler;
+    }
+
     private closed = false;
     private closeError: Error | null = null;
     /** True after process 'exit'; blocks new writes until 'close' drains stderr. */
@@ -103,9 +109,6 @@ export class AcpStdioTransport {
     private exitError: Error | null = null;
     /** ACP child PID when known (for lock attribution / exit logs). */
     private childPid: number | null = null;
-    private closeRequested = false;
-    private pipesClosed = false;
-    private exitHandler: (() => void) | null = null;
 
     /** Rolling join window for stderr before close-time classification. */
     private static readonly RECENT_STDERR_WINDOW = 8_000;
@@ -114,7 +117,6 @@ export class AcpStdioTransport {
 
     static async create(options: {
         command: string;
-        isolateProcessGroup?: boolean;
         args?: string[];
         env?: Record<string, string>;
         cwd?: string;
@@ -143,12 +145,12 @@ export class AcpStdioTransport {
         const process = spawn(
             options.command,
             options.args ?? [],
-            { ...buildAcpStdioSpawnOptions(options.env, options.cwd), detached: options.isolateProcessGroup }
+            buildAcpStdioSpawnOptions(options.env, options.cwd)
         ) as ChildProcessWithoutNullStreams;
-        return new AcpStdioTransport(process, false, options.command, options.isolateProcessGroup);
+        return new AcpStdioTransport(process, false, options.command);
     }
 
-    private constructor(process: ChildProcessWithoutNullStreams, shouldGuardAgentCli: boolean, command: string, private readonly isolated = false) {
+    private constructor(process: ChildProcessWithoutNullStreams, shouldGuardAgentCli: boolean, command: string) {
         this.shouldGuardAgentCli = shouldGuardAgentCli;
         this.command = command;
         this.process = process;
@@ -199,11 +201,15 @@ export class AcpStdioTransport {
             this.stderrParseBuffer = this.stderrParseBuffer.slice(-AcpStdioTransport.RECENT_STDERR_WINDOW);
         });
 
-        // Exit-aware callers must not wait for inherited pipes to drain.
-        // Others still receive final stderr at close.
+        // Block new stdin writes as soon as the process exits, but defer markClosed
+        // until 'close' so final stderr chunks can still enrich the failure.
         // Do NOT release the agent CLI guard here — exit→close is exactly when
         // list-models can race another `agent` and SIGTERM remaining ACP children.
         this.process.on('exit', (code, signal) => {
+            // close() ends stdin before waiting for exit. A protocol failure also
+            // ends stdin, but that shutdown was not requested by the caller.
+            const unexpected = this.exitHandler && !this.exited
+                && (this.protocolError || !this.process.stdin.writableEnded);
             this.exited = true;
             const attribution = this.formatExitAttribution(code, signal);
             const guardState = describeAgentAcpGuardState(this.childPid);
@@ -219,13 +225,12 @@ export class AcpStdioTransport {
             } else {
                 this.exitError = new Error(`ACP process exited (${attribution})`);
             }
-            if (this.exitHandler) this.markClosed(this.exitError);
+            if (unexpected) this.exitHandler?.();
         });
 
         // Use 'close' (not only 'exit') so final stderr chunks are drained before we
         // classify the failure — Node may fire 'exit' before the last stderr 'data'.
         this.process.on('close', (code, signal) => {
-            this.pipesClosed = true;
             this.releaseAgentCliGuard();
             this.flushStderrParseBuffer();
             const attribution = this.formatExitAttribution(code, signal);
@@ -259,11 +264,6 @@ export class AcpStdioTransport {
 
     onNotification(handler: ((method: string, params: unknown) => void) | null): void {
         this.notificationHandler = handler;
-    }
-
-    /** Signals unexpected transport loss once, before pending callers resume. */
-    onExit(handler: (() => void) | null): void {
-        this.exitHandler = handler;
     }
 
     isAlive(): boolean {
@@ -432,39 +432,13 @@ export class AcpStdioTransport {
         this.writePayload(payload);
     }
 
-    /** Ends the agent process; resolves true when shutdown is confirmed. */
+    /** Ends the agent process; resolves true once its whole process tree is confirmed gone. */
     async close(): Promise<boolean> {
-        this.closeRequested = true;
         this.process.stdin.end();
-        const observed = this.isolated ? new Set<number>() : undefined;
-        const treeGone = await killProcessByChildProcess(this.process, false, 'SIGTERM', undefined, undefined, observed);
+        const treeGone = await killProcessByChildProcess(this.process);
         this.releaseAgentCliGuard();
         this.markClosed(new Error('ACP transport closed'));
-        if (!this.exitHandler && !this.isolated) return treeGone;
-        if (!this.process.pid) return true; // Failed spawn, no child to stop.
-        // A reparented server can have private stdio and outlive both exit and close.
-        const group = this.isolated ? -this.process.pid : undefined;
-        const signalPid = (pid: number, signal: NodeJS.Signals | 0): boolean => {
-            try { process.kill(pid, signal); return true; }
-            catch (error) {
-                if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
-                throw error;
-            }
-        };
-        let groupPresent = group !== undefined && signalPid(group, 'SIGKILL');
-        if (groupPresent || this.exitHandler) {
-            for (let i = 0; i < 50 && (groupPresent || !this.pipesClosed); i++) {
-                await new Promise(resolve => setTimeout(resolve, 20));
-                groupPresent &&= signalPid(group!, 0);
-            }
-            if (!this.pipesClosed) {
-                this.process.stdout.destroy();
-                this.process.stderr.destroy();
-                return false;
-            }
-        }
-        // Even a partial scan can identify descendants outside the isolated group.
-        return observed ? !groupPresent && !Array.from(observed).some(pid => signalPid(pid, 0)) : treeGone;
+        return treeGone;
     }
 
     private formatExitAttribution(code: number | null, signal: NodeJS.Signals | null): string {
@@ -630,7 +604,6 @@ export class AcpStdioTransport {
         this.closed = true;
         this.closeError = error;
         this.rejectAllPending(error);
-        if (!this.closeRequested) this.exitHandler?.();
     }
 
     private rejectAllPending(error: Error): void {

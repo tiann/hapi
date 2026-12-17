@@ -324,11 +324,11 @@ export abstract class RemoteLauncherBase {
     protected onTerminalTeardownRejected(): void {}
 
     protected async requestExit(
-        reason: RemoteLauncherExitReason | 'replace',
+        reason: RemoteLauncherExitReason,
         handler: () => void | Promise<void>
     ): Promise<void> {
         this.onLeavingRemote();
-        if (reason !== 'replace' && !this.exitReason) {
+        if (!this.exitReason) {
             this.exitReason = reason;
         }
         this.shouldExit = true;

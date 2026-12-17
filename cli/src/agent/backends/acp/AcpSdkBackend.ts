@@ -141,8 +141,13 @@ export class AcpSdkBackend implements AgentBackend {
     private transport: AcpStdioTransport | null = null;
     private readonly extensionHandlers = new Map<string, (params: unknown, requestId: string | number | null) => Promise<unknown>>();
     private permissionHandler: ((request: PermissionRequest) => void) | null = null;
+    private exitListener?: () => void;
+
+    setExitListener(listener: () => void): void {
+        this.exitListener = listener;
+    }
+
     private stderrErrorHandler: ((error: AcpStderrError) => void) | null = null;
-    private exitListener: (() => void) | null = null;
     private readonly pendingPermissions = new Map<string, PendingPermission>();
     /**
      * HAPI id per agent tool call lifetime. Agents may reuse their ids every
@@ -312,7 +317,6 @@ export class AcpSdkBackend implements AgentBackend {
             command: this.options.command,
             args: this.options.args,
             env: this.options.env,
-            isolateProcessGroup: !!this.exitListener,
             cwd: this.options.spawnCwd
         });
         const transport = await this.transportOpening;
@@ -1331,11 +1335,6 @@ export class AcpSdkBackend implements AgentBackend {
         return this.promptGeneration;
     }
 
-    /** Set before initialize to recover on unexpected transport loss. */
-    setExitListener(listener: (() => void) | null): void {
-        this.exitListener = process.platform === 'win32' ? null : listener;
-    }
-
     isTransportAlive(): boolean {
         return this.transport?.isAlive() ?? false;
     }
@@ -1394,8 +1393,6 @@ export class AcpSdkBackend implements AgentBackend {
             clearTimeout(timer);
         }
         this.sessionInfoRefreshTimers.clear();
-        // Keep the old handler attached until the exited child's pipes finish draining.
-        const drained = this.exitListener && !this.transport.isAlive() ? await this.transport.close().catch(() => false) : undefined;
         this.clearRunningThinkingTimer();
         await this.sessionUpdateQueue;
         for (const entry of this.childHandlers.values()) {
@@ -1419,8 +1416,7 @@ export class AcpSdkBackend implements AgentBackend {
         this.settlePendingElicitations();
         let agentEnded = false;
         try {
-            agentEnded = drained ?? (await this.transport.close()) === true;
-            if (this.exitListener && !agentEnded) throw new Error('Cannot confirm ACP shutdown');
+            agentEnded = (await this.transport.close()) === true;
         } finally {
             this.transport = null;
             // Delete transition: only once the agent process tree is confirmed

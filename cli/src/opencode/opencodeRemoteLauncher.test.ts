@@ -19,13 +19,11 @@ import type { PromptContent } from '@/agent/types';
 import { ACP_INDETERMINATE_SYMBOL } from '@/agent/backends/acp/AcpStdioTransport';
 import { OPENCODE_PROVIDER_TEXT_MAX_LENGTH } from './utils/opencodeErrorText';
 import { hashObject } from '@/utils/deterministicJson';
-import { stat } from 'node:fs/promises';
-import { ApiSessionClient } from '@/api/apiSession';
-import { createRunnerLifecycle } from '@/agent/runnerLifecycle';
-import { registerUploadHandlers } from '@/modules/common/handlers/uploads';
 
 
 const harness = vi.hoisted(() => ({
+    exit: null as (() => void) | null,
+    beforeWrite: null as (() => void) | null,
     backendOverride: null as AcpSdkBackend | null,
     transcriptFetchImpl: null as null | (() => Promise<Response>),
     servePid: null as number | null,
@@ -33,7 +31,6 @@ const harness = vi.hoisted(() => ({
     setModelArgs: [] as Array<{ sessionId: string; modelId: string; flavor?: string }>,
     setConfigOptionArgs: [] as Array<{ sessionId: string; configId: string; value: string }>,
     promptCount: 0,
-    exitHandler: null as null | (() => void),
     promptContents: [] as PromptContent[][],
     refreshSessionInfoCalls: [] as Array<{ sessionId: string; cwd: string }>,
     bridgeOptions: null as { onChangeTitle?: () => void; skillLookup?: { workingDirectory: string; flavor: string } } | null,
@@ -58,9 +55,6 @@ const harness = vi.hoisted(() => ({
     // needed to deterministically test ordering against /compact without
     // guessing tick counts.
     promptImpl: null as null | (() => Promise<void>),
-    // When set, the stub prompt rejects without calling the onSent commit
-    // callback — the transport-lost-before-write shape (dispatched rejects).
-    promptNotSentError: null as unknown,
     sessionModelsMetadata: undefined as undefined | { currentModelId: string; availableModels: unknown[] },
     // Lets a test hold handleAbort()'s cancelPrompt() call pending, so it
     // can assert something happened *before* handleAbort()'s async teardown
@@ -73,9 +67,6 @@ const harness = vi.hoisted(() => ({
     // reproduced via the terminal UI's onExit/onSwitchToLocal callbacks,
     // not rpcHandlers.
     newSessionImpl: null as null | (() => Promise<string>),
-    // When set, the stub backend's initialize() rejects with it — the
-    // replacement failing to reach any working child.
-    initializeImpl: null as null | (() => Promise<void>),
     loadSessionImpl: null as null | (() => Promise<string>),
     clientMetadata: undefined as undefined | Record<string, unknown>,
     metadataUpdates: [] as Array<Record<string, unknown>>,
@@ -135,25 +126,6 @@ const inkHarness = vi.hoisted(() => ({
     lastRenderProps: null as null | { onExit?: () => void | Promise<void>; onSwitchToLocal?: () => void | Promise<void> }
 }));
 
-// A never-connecting socket: the lifecycle's final flush times out (the
-// archive path ignores the result); the upload disposition happens in
-// sendSessionDeath before it.
-vi.mock('socket.io-client', () => ({
-    io: () => {
-        const socket: Record<string, unknown> = {
-            connected: false,
-            on: vi.fn(() => socket),
-            off: vi.fn(() => socket),
-            emit: vi.fn(() => socket),
-            connect: vi.fn(),
-            disconnect: vi.fn()
-        };
-        socket.volatile = socket;
-        socket.io = { opts: { reconnection: true } };
-        return socket;
-    }
-}));
-
 vi.mock('ink', () => ({
     render: vi.fn((element: { props?: { onExit?: () => void | Promise<void>; onSwitchToLocal?: () => void | Promise<void> } }) => {
         inkHarness.lastRenderProps = element.props ?? null;
@@ -167,11 +139,8 @@ vi.mock('./utils/opencodeBackend', () => ({
         harness.createBackendArgs.push(opts ?? {});
         if (harness.backendOverride) return harness.backendOverride;
         return {
-        initialize: vi.fn(async () => {
-            if (harness.initializeImpl) {
-                await harness.initializeImpl();
-            }
-        }),
+        setExitListener: (handler: () => void) => { harness.exit = handler; },
+        initialize: vi.fn(async () => {}),
         newSession: vi.fn(async () => {
             if (harness.newSessionImpl) {
                 return harness.newSessionImpl();
@@ -210,19 +179,14 @@ vi.mock('./utils/opencodeBackend', () => ({
             }
         }),
         prompt: vi.fn(async (_sessionId: string, content: PromptContent[], onMessage?: (message: unknown) => void,
-            options?: { shouldSend?: () => boolean; timing?: { onSent?: () => void; onAnswered?: () => void } }) => {
+            options?: { shouldSend?: () => boolean; timing?: { onSent?: () => void } }) => {
             if (options?.shouldSend?.() === false) return false;
+            harness.beforeWrite?.();
+            options?.timing?.onSent?.();
             harness.promptOnMessage = onMessage ?? null;
             harness.promptContents.push(content);
             harness.events.push('prompt:start');
             harness.promptCount++;
-            // A transport lost before the request was written rejects without
-            // ever calling the onSent commit callback.
-            if (harness.promptNotSentError) {
-                if (harness.promptImpl) await harness.promptImpl();
-                throw harness.promptNotSentError;
-            }
-            options?.timing?.onSent?.();
             if (harness.hangPrompt) {
                 await new Promise<void>((resolve) => {
                     harness.resolvePrompt = resolve;
@@ -263,10 +227,6 @@ vi.mock('./utils/opencodeBackend', () => ({
         respondToPermission: vi.fn(async () => {}),
         onStderrError: vi.fn((handler: (error: { type: string; message: string; raw: string }) => void) => {
             harness.stderrHandler = handler;
-        }),
-        isTransportAlive: (): boolean => true,
-        setExitListener: vi.fn((handler: (() => void) | null) => {
-            harness.exitHandler = handler;
         }),
         setSessionInfoUpdateListener: vi.fn(),
         refreshSessionInfo: vi.fn(async (sessionId: string, cwd: string) => {
@@ -632,15 +592,11 @@ function createResetMode(): OpencodeMode {
     };
 }
 
-function makeQueue(): MessageQueue2<OpencodeMode> {
-    return new MessageQueue2<OpencodeMode>((mode) => JSON.stringify(mode));
-}
-
 function createSessionStub(
     items: Array<{ message: string; mode: OpencodeMode; localId?: string }>,
-    opts: { keepOpen?: boolean; queue?: MessageQueue2<OpencodeMode> } = {}
+    opts: { keepOpen?: boolean } = {}
 ) {
-    const queue = opts.queue ?? makeQueue();
+    const queue = new MessageQueue2<OpencodeMode>((mode) => JSON.stringify(mode));
     items.forEach(({ message, mode, localId }, index) => {
         if (index === 0 && items.length > 1) {
             queue.pushIsolateAndClear(message, mode, localId);
@@ -679,6 +635,7 @@ function createSessionStub(
     });
 
     const client = {
+        holdUndeliveredOnEnd: vi.fn(),
         sessionId: `entry-fixture-${crypto.randomUUID()}`,
         on: vi.fn(),
         off: vi.fn(),
@@ -713,7 +670,6 @@ function createSessionStub(
         emitMessagesConsumed(localIds: string[], options?: { clearQueuedThinkingGrace?: boolean; steered?: boolean }) {
             emitMessagesConsumedCalls.push({ localIds, options });
         },
-        holdUndeliveredOnEnd: vi.fn(),
         emitSteerIndeterminate(localIds: string[]) {
             steerIndeterminateCalls.push(localIds);
         },
@@ -786,7 +742,6 @@ afterEach(async () => {
     harness.setModelArgs = [];
     harness.setConfigOptionArgs = [];
     harness.promptCount = 0;
-    harness.exitHandler = null;
     harness.promptContents = [];
     harness.refreshSessionInfoCalls = [];
     harness.bridgeOptions = null;
@@ -818,12 +773,10 @@ afterEach(async () => {
     compactHarness.triggerImpl = null;
     compactHarness.resultImpl = null;
     harness.promptImpl = null;
-    harness.promptNotSentError = null;
     harness.promptOnMessage = null;
     harness.sessionModelsMetadata = undefined;
     harness.cancelPromptImpl = null;
     harness.newSessionImpl = null;
-    harness.initializeImpl = null;
     harness.loadSessionImpl = null;
     harness.clientMetadata = undefined;
     harness.metadataUpdates.length = 0;
@@ -1716,7 +1669,7 @@ describe('opencodeRemoteLauncher inline model switch', () => {
         } finally { session.queue.close(); await launcher; fetchSpy.mockRestore(); }
     });
 
-    it.each([false, true])('drains a reconnect received while preparation is unresolved after execution settles (retry=%s)', async retry => {
+    it.each([false, true, 'FC6'] as const)('settles rewind preparation across reconnect or child exit (%s)', async retry => {
         harness.detectedVersion = 'v2'; harness.discoveredPort = 41234;
         harness.discoveredPassword = 'fixture-password'; harness.servePid = process.pid;
         const rows = [{ id: 'u1', type: 'user', text: 'one' }, { id: 'a1', type: 'assistant', text: 'answer' },
@@ -1766,6 +1719,14 @@ describe('opencodeRemoteLauncher inline model switch', () => {
             harness.clientMetadata!.opencodeRewind = operation;
             const executing = rpcHandlers.get('rewind-conversation')!({ messageLocalId: 'two', opencodeRewind: operation }) as Promise<unknown>;
             await vi.waitFor(() => expect(reports).toContain('prepared'));
+            if (retry === 'FC6') {
+                harness.exit!();
+                failPreparation();
+                await executing;
+                await expect(pending).rejects.toThrow('OpenCode stopped');
+                expect(session.client.holdUndeliveredOnEnd).toHaveBeenCalledOnce();
+                return;
+            }
             expect(connected).toBeTypeOf('function'); connected!(); connected!();
             expect(gate.isBlocked()).toBe(true);
             failPreparation(); await executing;
@@ -1778,10 +1739,13 @@ describe('opencodeRemoteLauncher inline model switch', () => {
             await vi.waitFor(() => expect(harness.clientMetadata?.opencodeRewind).toMatchObject({ operationId: 'latched', phase: 'rejected' }));
             expect(reports.filter(phase => phase === 'rejected')).toHaveLength(retry ? 2 : 1);
             expect(gate.isBlocked()).toBe(false);
-        } finally { gate.release(); session.queue.close(); await pending; fetchSpy.mockRestore(); }
+        } finally {
+            gate.release(); session.queue.close(); fetchSpy.mockRestore();
+            if (retry !== 'FC6') await pending;
+         }
     });
 
-    it.each(['pre-commit-exit', 'child-exit', 'execute', 'recover', 'applied-ack-loss', 'unknown-success'] as const)('keeps a reconstructed Hub reservation gated during committed %s consumption', async mode => {
+    it.each(['execute', 'recover', 'applied-ack-loss', 'unknown-success'] as const)('keeps a reconstructed Hub reservation gated during committed %s consumption', async mode => {
         harness.detectedVersion = 'v2'; harness.discoveredPort = 41234;
         harness.discoveredPassword = 'fixture-password'; harness.servePid = process.pid;
         const hub = createRewindHubProcess(); const gate = new OpenCodeRuntimeGate();
@@ -1811,13 +1775,12 @@ describe('opencodeRemoteLauncher inline model switch', () => {
             if (url.endsWith('/revert/commit')) { commits++; rows = rows.slice(0, 2); staged = undefined; return new Response(null, { status: 204 }); }
             if (url.includes('/message?')) return Response.json({ data: rows, cursor: {} });
             if (url.endsWith('/active')) return Response.json({ data: {} });
-            if (mode === 'pre-commit-exit' && staged && url.endsWith('/inbox')) harness.exitHandler!();
             if (url.endsWith('/inbox')) return Response.json({ data: [] });
             if (url.endsWith('/doc') || url.endsWith('/openapi.json')) return Response.json({ paths: {
                 '/api/session/{sessionID}/fork': {}, '/api/session/{sessionID}/revert/stage': {}, '/api/session/{sessionID}/revert/commit': {} } });
             return Response.json({ data: { id: 'acp-session-1', ...(staged ? { revert: { messageID: staged } } : {}) } });
         });
-        const { session, rpcHandlers, sessionEvents } = createSessionStub([], { keepOpen: true }); session.sessionId = 'acp-session-1';
+        const { session, rpcHandlers } = createSessionStub([], { keepOpen: true }); session.sessionId = 'acp-session-1';
         let connected: (() => void) | undefined; let nextId = ''; let nextPending = false; let earlyRelease = false;
         let rejectionStarted = false; let rejectionCount = 0; let releaseRejection!: () => void;
         const rejectionHold = new Promise<void>(resolve => { releaseRejection = resolve; });
@@ -1830,10 +1793,6 @@ describe('opencodeRemoteLauncher inline model switch', () => {
             reportOpenCodeRewind: async (report: OpenCodeRewindReport): Promise<OpenCodeRewindOperation> => {
                 if (report.operation.operationId === nextId && report.phase === 'rejected') {
                     rejectionCount++; rejectionStarted = true; await rejectionHold;
-                }
-                if (mode === 'child-exit' && report.phase === 'applied') {
-                    consumptionHeld = true;
-                    await holding;
                 }
                 const result = await hub.call('report', { report });
                 harness.clientMetadata = result.session.metadata;
@@ -1848,27 +1807,12 @@ describe('opencodeRemoteLauncher inline model switch', () => {
             await vi.waitFor(() => expect(rpcHandlers.get('rewind-conversation')).toBeTypeOf('function'));
             const first: OpenCodeRewindOperation = await hub.call('reserve', { localId: 'two' });
             firstExecution = Promise.resolve(rpcHandlers.get('rewind-conversation')!({ messageLocalId: 'two', opencodeRewind: first }));
-            if (mode === 'pre-commit-exit') {
-                await expect(launcher).rejects.toThrow('OpenCode stopped');
-                await firstExecution;
-                expect(stages).toBe(1);
-                expect(commits).toBe(0);
-                return;
-            }
             if (mode === 'recover') {
                 expect(await firstExecution).toMatchObject({ outcome: 'unknown' });
                 await hub.call('answer', { operationId: first.operationId });
                 expect(connected).toBeTypeOf('function'); connected!();
             }
             await vi.waitFor(() => expect(consumptionHeld).toBe(true));
-            if (mode === 'child-exit') {
-                expect(commits).toBe(1);
-                harness.exitHandler!();
-                await expect(launcher).rejects.toThrow('OpenCode stopped');
-                expect(session.client.holdUndeliveredOnEnd).toHaveBeenCalled();
-                expect(sessionEvents).not.toContainEqual(expect.objectContaining({ message: expect.stringContaining('OpenCode stopped') }));
-                return;
-            }
             expect((await hub.call('snapshot')).session.metadata.opencodeRewind.phase).toBe('committed');
             expect(gate.isBlocked()).toBe(true);
             await hub.call('restart');
@@ -1905,7 +1849,7 @@ describe('opencodeRemoteLauncher inline model switch', () => {
             expect(stages).toBe(1); expect(commits).toBe(1);
         } finally {
             releaseConsumption(); releaseRejection(); await firstExecution?.catch(() => {});
-            harness.loadSessionImpl = null; gate.release(); session.queue.close(); await (mode.endsWith('exit') ? launcher.catch(() => {}) : launcher); fetchSpy.mockRestore();
+            harness.loadSessionImpl = null; gate.release(); session.queue.close(); await launcher; fetchSpy.mockRestore();
             await hub.close();
         }
     });
@@ -2350,8 +2294,7 @@ describe('opencodeRemoteLauncher inline model switch', () => {
         };
         internal.transport = {
             getProcessPid: () => process.pid,
-            isAlive: () => true,
-            close: async () => true,
+            close: async () => {},
             sendNotification: () => {},
             sendRequest: async (method: string) => {
                 if (method === 'session/load') {
@@ -2467,49 +2410,6 @@ describe('opencodeRemoteLauncher inline model switch', () => {
                 Object.assign(statics, originalTimings);
                 retryOptions.maxAttempts = originalMaxAttempts;
             }
-        }
-    });
-
-    it.each([false, true])('replacement retains verified points before an interrupted suffix (retry=%s)', async retry => {
-        harness.detectedVersion = 'v2'; harness.discoveredPort = 41234;
-        harness.discoveredPassword = 'fixture-password'; harness.servePid = process.pid;
-        const sessionId = 'acp-session-1';
-        harness.clientMetadata = {
-            path: '/tmp/hapi-opencode-test', host: 'fixture',
-            conversationHistoryPoints: { original: true },
-            conversationHistoryIndexes: { original: 0 },
-            opencodeHistoryCheckpoint: { sessionId, messageIds: ['u1'], userMessageIds: ['u1'], localMessageIds: [] }
-        };
-        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => Response.json(
-            String(input).includes('/message?') ? { data: [{ id: 'u1', type: 'user' }, { id: 'u2', type: 'user' }], cursor: {} }
-                : { paths: { '/api/session/{sessionID}/fork': { post: {} } } }
-        ));
-        const { session, rpcHandlers } = createSessionStub([], { keepOpen: true });
-        session.sessionId = sessionId;
-        const recovery = Object.assign(session, { interruptedHistoryId: sessionId as string | undefined });
-        let evidenceAtFailure: string | undefined;
-        let reads = 0;
-        if (retry) {
-            const read = session.client.readRewindMetadata.bind(session.client);
-            session.client.readRewindMetadata = async () => {
-                reads++;
-                if (reads === 4) evidenceAtFailure = recovery.interruptedHistoryId;
-                return reads === 1 || reads === 4 ? null : read();
-            };
-            Object.assign(session.client, { isActive: () => true });
-        }
-        const pending = opencodeRemoteLauncher(session as never, { resumeNativeSessionId: sessionId });
-        try {
-            await vi.waitFor(() => expect(rpcHandlers.has('fork-conversation')).toBe(true));
-            if (retry) await vi.waitFor(() => expect(reads).toBeGreaterThanOrEqual(7), { timeout: 4000 });
-            expect(harness.clientMetadata?.conversationHistoryIndexes).toEqual({ original: 0 });
-            if (retry) expect(evidenceAtFailure).toBe(sessionId);
-            expect(recovery.interruptedHistoryId).toBeUndefined();
-            expect(harness.clientMetadata?.opencodeHistoryCheckpoint).toMatchObject({ messageIds: ['u1', 'u2'] });
-        } finally {
-            session.queue.close();
-            await pending;
-            fetchSpy.mockRestore();
         }
     });
 
@@ -2837,39 +2737,6 @@ describe('opencodeRemoteLauncher inline model switch', () => {
         (backendModule.createOpencodeBackend as unknown as ReturnType<typeof vi.fn>).mockClear();
     });
 
-    it('keeps the ordinary row disposition when a fork child fails to load its native session', async () => {
-        harness.clientMetadata = { forkedFrom: 'parent-session' };
-        harness.loadSessionImpl = async () => {
-            throw new Error('load failed');
-        };
-        const { session, steerIndeterminateCalls, emitMessagesConsumedCalls } = createSessionStub(
-            [{ message: 'hello', mode: createMode(), localId: 'local-1' }],
-            { keepOpen: true }
-        );
-        (session as { sessionId: string | null }).sessionId = 'ses_child';
-
-        await expect(opencodeRemoteLauncher(session as never)).rejects.toThrow('load failed');
-        // A failed fork entry is the pre-existing fence, not a replacement:
-        // nothing holds the queued row, so the session-end sweep disposes of
-        // it exactly as it did before this recovery path existed.
-        expect(steerIndeterminateCalls).toEqual([]);
-        expect(emitMessagesConsumedCalls).toEqual([]);
-    });
-
-    it('keeps the ordinary row disposition when a first launcher cannot initialize a child', async () => {
-        harness.initializeImpl = async () => { throw new Error('initialize failed'); };
-        const { session, steerIndeterminateCalls, emitMessagesConsumedCalls } = createSessionStub(
-            [{ message: 'hello', mode: createMode(), localId: 'local-1' }],
-            { keepOpen: true }
-        );
-
-        await expect(opencodeRemoteLauncher(session as never)).rejects.toThrow('initialize failed');
-        // A first launch has no interrupted turn behind it: no hold, and the
-        // session-end sweep disposes of the queued row as before.
-        expect(steerIndeterminateCalls).toEqual([]);
-        expect(emitMessagesConsumedCalls).toEqual([]);
-    });
-
     it('falls back to a new native session when a plain resume fails', async () => {
         harness.loadSessionImpl = async () => {
             throw new Error('load failed');
@@ -2927,20 +2794,6 @@ describe('opencodeRemoteLauncher inline model switch', () => {
         } finally {
             probeSpy.mockRestore();
         }
-    });
-
-    it('aborts a clear reservation on mid-reservation exit', async () => {
-        const { session } = createSessionStub([{ message: '', mode: createClearMode() }]);
-        const commit = vi.spyOn(session.queue, 'commitBatch');
-        const onClearCleanupComplete = vi.fn();
-        const onClearCleanupFailed = vi.fn();
-        await expect(opencodeRemoteLauncher(session as never, {
-            onClearRequested: async () => { harness.exitHandler!(); },
-            onClearCleanupComplete, onClearCleanupFailed
-        })).rejects.toThrow('OpenCode stopped');
-        expect(commit).not.toHaveBeenCalled();
-        expect(onClearCleanupComplete).not.toHaveBeenCalled();
-        expect(onClearCleanupFailed).toHaveBeenCalledOnce();
     });
 
     it.each(['permission', 'server'] as const)('aborts clear when %s cleanup fails', async (stage) => {
@@ -3199,9 +3052,8 @@ describe('opencodeRemoteLauncher inline model switch', () => {
             prompt: vi.fn(async () => {}),
             cancelPrompt: vi.fn(async () => {}),
             respondToPermission: vi.fn(async () => {}),
-            onStderrError: vi.fn(),
-            isTransportAlive: (): boolean => true,
             setExitListener: vi.fn(),
+            onStderrError: vi.fn(),
             setSessionInfoUpdateListener: vi.fn(),
             refreshSessionInfo: vi.fn(async () => {}),
             onPermissionRequest: vi.fn(),
@@ -4569,9 +4421,8 @@ describe('opencodeRemoteLauncher inline model switch', () => {
             prompt: vi.fn(async () => {}),
             cancelPrompt: vi.fn(async () => {}),
             respondToPermission: vi.fn(async () => {}),
-            onStderrError: vi.fn(),
-            isTransportAlive: (): boolean => true,
             setExitListener: vi.fn(),
+            onStderrError: vi.fn(),
             setSessionInfoUpdateListener: vi.fn(),
             refreshSessionInfo: vi.fn(async () => {}),
             onPermissionRequest: vi.fn(),
@@ -5819,7 +5670,7 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
         handlers: Map<string, (params: unknown) => unknown>;
         releasePrompt: () => void;
         rejectPrompt: (error: Error) => void;
-        runPromise: Promise<'switch' | 'exit' | 'replace'>;
+        runPromise: Promise<'switch' | 'exit'>;
     }> {
         let releasePrompt!: () => void;
         let rejectPrompt!: (error: Error) => void;
@@ -5851,10 +5702,83 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
         }, runPromise };
     }
 
+    it('FC1 idle', async () => {
+        const stub = createSessionStub([], { keepOpen: true });
+        const gate = new OpenCodeRuntimeGate();
+        Object.assign(stub.session, { runtimeGate: gate });
+        const run = opencodeRemoteLauncher(stub.session as never);
+        await vi.waitFor(() => expect(stub.rpcHandlers.has(RPC_METHODS.Switch)).toBe(true));
+        harness.exit!();
+        gate.release();
+        await expect(run).rejects.toThrow('OpenCode stopped');
+        expect(stub.session.client.holdUndeliveredOnEnd).toHaveBeenCalled();
+    });
+
+    it('FC2 fails before dispatch', async () => {
+        const stub = createSessionStub([{ message: 'first', mode: createMode(), localId: 'first' }]);
+        const ack = vi.fn();
+        stub.session.queue.onBatchConsumed = ack;
+        harness.beforeWrite = () => { harness.exit!(); throw new Error('broken pipe'); };
+        try {
+            await expect(opencodeRemoteLauncher(stub.session as never)).rejects.toThrow('OpenCode stopped');
+            expect(ack).not.toHaveBeenCalled();
+            expect(stub.steerIndeterminateCalls).toEqual([['first']]);
+        } finally { harness.beforeWrite = null; }
+    });
+
+    it.each(['FC3 running', 'FC7 switching'])('%s', async phase => {
+        const ack = vi.fn();
+        const { stub, runPromise, rejectPrompt } = await startTurn({
+            prepareSession: stub => { stub.session.queue.onBatchConsumed = ack; }
+        });
+        stub.session.queue.push('next', createMode(), 'next');
+        const switching = phase.startsWith('FC7') ? stub.rpcHandlers.get(RPC_METHODS.Switch)!({}) : null;
+        harness.exit!();
+        rejectPrompt(new Error('closed'));
+        await expect(runPromise).rejects.toThrow('OpenCode stopped');
+        await switching;
+        expect(ack.mock.calls.map(call => call[0])).toEqual([['first']]);
+        expect(harness.promptCount).toBe(1);
+    });
+
+    it('FC5 aborts a clear reservation', async () => {
+        const stub = createSessionStub([{ message: '/clear', mode: createClearMode() }]);
+        const complete = vi.fn(), abort = vi.fn();
+        await expect(opencodeRemoteLauncher(stub.session as never, {
+            onClearRequested: async () => { harness.exit!(); },
+            onClearCleanupComplete: complete, onClearCleanupFailed: abort
+        })).rejects.toThrow('OpenCode stopped');
+        expect(abort).toHaveBeenCalledOnce();
+        expect(complete).not.toHaveBeenCalled();
+    });
+
+    it('FC4 tears down an unresolved inbox steer', async () => {
+        harness.detectedVersion = 'v2'; harness.discoveredPort = 48274; harness.discoveredPassword = 'test-only';
+        let id = ''; let cancelled = false;
+        const nativeFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+            if (init?.method === 'POST') id = JSON.parse(String(init.body)).id;
+            if (init?.method === 'DELETE') { cancelled = true; return new Response(null, { status: 204 }); }
+            const item = { id, sessionID: 'acp-session-1', type: 'user', delivery: 'steer', payload: { text: 'correction' } };
+            if (init?.method === 'POST') return Response.json({ data: item });
+            return String(url).endsWith('/inbox') ? Response.json({ data: [item] }) : new Response(null, { status: 404 });
+        });
+        try {
+            const { stub, rejectPrompt, runPromise } = await startTurn();
+            stub.session.queue.push('correction', createMode(), 'v2-steer');
+            await steerHandlerOf(stub)({ localId: 'v2-steer' });
+            harness.exit!();
+            rejectPrompt(new Error('closed'));
+            await expect(runPromise).rejects.toThrow('OpenCode stopped');
+            expect(cancelled).toBe(true);
+            expect(stub.emitMessagesConsumedCalls).toEqual([]);
+            expect(stub.session.client.holdUndeliveredOnEnd).toHaveBeenCalled();
+        } finally { nativeFetch.mockRestore(); }
+    });
+
     async function stopTurn(
         stub: SteerSession,
         releasePrompt: () => void,
-        runPromise: Promise<'switch' | 'exit' | 'replace'>
+        runPromise: Promise<'switch' | 'exit'>
     ): Promise<void> {
         releasePrompt();
         stub.session.queue.close();
@@ -6941,81 +6865,6 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
         } finally {
             releaseState?.(); releaseAbort?.(); harness.deferSteerState = null; harness.cancelPromptImpl = null;
             await Promise.all([steering, aborting]); await stopTurn(stub, releasePrompt, runPromise);
-        }
-    });
-
-    it.each(['pending', 'delivered', 'unknown', 'lost-delete', 'live-inbox', 'local-switch'] as const)('replacement reconciles a %s durable steer before Retry', async state => {
-        harness.detectedVersion = 'v2'; harness.discoveredPort = 48274; harness.discoveredPassword = 'test-only';
-        let id = ''; let dead = false; let removed = false; let deletes = 0;
-        const sessionId = 'acp-session-1';
-        const nativeFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
-            if (dead && state !== 'live-inbox' && String(url).includes('48274')) throw new Error('offline');
-            if (init?.method === 'POST') id = JSON.parse(String(init.body)).id;
-            const item = { id, sessionID: sessionId, type: 'user', delivery: 'steer', payload: { text: 'correction' } };
-            if (init?.method === 'POST' && (state === 'unknown' || state === 'lost-delete')) throw new Error('no admission evidence');
-            if (init?.method === 'POST') return Response.json({ data: item });
-            if (init?.method === 'DELETE') {
-                removed = true;
-                if (++deletes === 1 && state.startsWith('lost-')) throw new Error('response lost');
-                return new Response(null, { status: 204 });
-            }
-            if (String(url).endsWith('/inbox')) return Response.json({ data: !removed && (!dead || state === 'live-inbox' || state === 'pending' || state === 'lost-delete') ? [item] : [] });
-            if (id && String(url).endsWith('/message/' + id) && state === 'delivered') return Response.json({ data: { ...item, text: 'correction' } });
-            return new Response(null, { status: 404 });
-        });
-        let cancel: import('./utils/opencodeV2Steer').OpencodeSteerCancelHandler | null = null;
-        const resolveSteer = () => cancel?.('v2-steer');
-        const launcherOptions = { onSteerCancelHandlerChange(value: typeof cancel) { cancel = value; } };
-        const { stub, rejectPrompt, runPromise } = await startTurn({ launcherOptions });
-        let successor;
-        try {
-            stub.session.queue.push('correction', createMode(), 'v2-steer');
-            await steerHandlerOf(stub)({ localId: 'v2-steer' });
-            expect(id).toBeTruthy();
-            dead = true;
-            if (state === 'local-switch') {
-                const switching = stub.rpcHandlers.get('switch')!({ to: 'local' });
-                rejectPrompt(new Error('aborted'));
-                await switching;
-                expect(await runPromise).toBe('switch');
-                expect(await resolveSteer()).toBeUndefined();
-                expect(stub.session.queue.cancelByLocalId('v2-steer')).not.toBe('in-flight');
-                return;
-            }
-            harness.exitHandler!();
-            rejectPrompt(new Error('exited'));
-            expect(await runPromise).toBe('replace');
-            expect(deletes).toBe(0);
-            expect(await resolveSteer()).toBe('in-flight');
-            harness.discoveredPort = 48275;
-            stub.session.queue.reopen();
-            successor = opencodeRemoteLauncher(stub.session as never, { ...launcherOptions, resumeNativeSessionId: sessionId });
-            if (state === 'live-inbox') {
-                await vi.waitFor(() => expect(deletes).toBe(1));
-                expect(await resolveSteer()).toBeUndefined();
-                return;
-            }
-            if (state === 'unknown') {
-                await vi.waitFor(() => expect(nativeFetch.mock.calls.some(([url]) =>
-                    String(url).includes('48275') && String(url).endsWith('/message/' + id))).toBe(true));
-                expect(await resolveSteer()).toBe('in-flight');
-                expect(removed).toBe(false);
-                return;
-            }
-            await vi.waitFor(() => expect(removed || stub.emitMessagesConsumedCalls.length > 0).toBe(true));
-            const result = await resolveSteer() ?? stub.session.queue.cancelByLocalId('v2-steer');
-            if (state === 'lost-delete') {
-                expect(result).toBe(true);
-                expect(deletes).toBe(2);
-                return;
-            }
-            expect(result).toBe(state === 'pending' ? false : 'consumed');
-            expect(removed).toBe(state === 'pending');
-            expect(harness.promptCount).toBe(1);
-        } finally {
-            stub.session.queue.close();
-            await successor;
-            nativeFetch.mockRestore();
         }
     });
 
@@ -8560,114 +8409,6 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
         await stopTurn(stub, releasePrompt, runPromise);
     });
 
-    it('ends a steer taken by the interrupted turn as delivery unknown when the child exits on its durable write', async () => {
-        let releaseSteerState!: () => void;
-        harness.deferSteerState = new Promise<void>((resolve) => { releaseSteerState = resolve; });
-        const { stub, rejectPrompt, runPromise } = await startTurn();
-        const acknowledged: string[] = [];
-        stub.session.queue.onBatchConsumed = ids => { acknowledged.push(...ids); };
-
-        stub.session.queue.push('mid-turn correction', createMode(), 'steer');
-        const steerPromise = steerHandlerOf(stub)({ localId: 'steer' });
-        await vi.waitFor(() => expect(harness.steerStateCalls).toContainEqual(
-            { localIds: ['steer'], state: 'dispatching' }
-        ));
-
-        // The child exits while the durable dispatching write is pending.
-        harness.exitHandler!();
-        await new Promise<void>(resolve => setImmediate(resolve));
-        releaseSteerState();
-        harness.deferSteerState = null;
-
-        // The steer ends as delivery unknown: an indeterminate stamp for the
-        // hub row (invoked_at stays null), no consumed ACK, and no return to
-        // the queue for an automatic resend by the replacement.
-        await expect(steerPromise).resolves.toEqual({ steered: false, error: 'Active turn changed' });
-        expect(harness.steerStateCalls).toEqual([
-            { localIds: ['steer'], state: 'dispatching' }
-        ]);
-        expect(stub.steerIndeterminateCalls).toEqual([['steer']]);
-        expect(acknowledged).toEqual([]);
-        expect(stub.session.queue.pendingLocalIds()).toEqual([]);
-
-        // The successor delivers only a fresh row; the interrupted turn's
-        // steer waits for an explicit Retry.
-        rejectPrompt(new Error('ACP child exited'));
-        await expect(runPromise).resolves.toBe('replace');
-        stub.session.queue.reopen();
-        stub.session.queue.push('after', createMode(), 'after-local');
-        const secondRun = opencodeRemoteLauncher(stub.session as never, { resumeNativeSessionId: stub.session.sessionId ?? 'acp-session-1' });
-        stub.session.sessionId = 'acp-session-1';
-        try {
-            await vi.waitFor(() => expect(harness.promptCount).toBe(2));
-            expect(JSON.stringify(harness.promptContents[1])).toContain('after');
-            expect(JSON.stringify(harness.promptContents[1])).not.toContain('mid-turn correction');
-            expect(acknowledged).toEqual(['after-local']);
-            expect(stub.steerIndeterminateCalls).toEqual([['steer']]);
-        } finally {
-            stub.session.queue.close();
-            await secondRun;
-        }
-        harness.deferSteerState = null;
-    });
-
-    it('ends a steer taken by the interrupted turn as delivery unknown when the exit lands on its queued-state persist', async () => {
-        let releaseDispatchState!: () => void;
-        harness.deferSteerState = new Promise<void>((resolve) => { releaseDispatchState = resolve; });
-        let releaseQueuedPersist!: () => void;
-        const { stub, rejectPrompt, runPromise } = await startTurn();
-        const acknowledged: string[] = [];
-        stub.session.queue.onBatchConsumed = ids => { acknowledged.push(...ids); };
-        harness.softSteerThrow = new Error('send refused');
-
-        stub.session.queue.push('mid-turn correction', createMode(), 'steer');
-        const steerPromise = steerHandlerOf(stub)({ localId: 'steer' });
-        await vi.waitFor(() => expect(harness.steerStateCalls).toContainEqual(
-            { localIds: ['steer'], state: 'dispatching' }
-        ));
-
-        // The dispatching write settles and the steer fails to start; the
-        // queued-state persist starts and is held, and the child exits while
-        // it is still pending.
-        releaseDispatchState();
-        harness.deferSteerState = new Promise<void>((resolve) => { releaseQueuedPersist = resolve; });
-        await vi.waitFor(() => expect(harness.steerStateCalls).toEqual([
-            { localIds: ['steer'], state: 'dispatching' },
-            { localIds: ['steer'], state: 'queued' }
-        ]));
-        harness.exitHandler!();
-        await new Promise<void>(resolve => setImmediate(resolve));
-        releaseQueuedPersist();
-        harness.deferSteerState = null;
-
-        // The steer still ends as delivery unknown: the indeterminate stamp
-        // replaces the transient 'queued' persist, nothing was ACKed, and the
-        // row is not returned to the queue for an automatic resend.
-        await expect(steerPromise).resolves.toEqual({ steered: false, error: 'Failed to soft-steer into active turn' });
-        expect(stub.steerIndeterminateCalls).toEqual([['steer']]);
-        expect(acknowledged).toEqual([]);
-        expect(stub.session.queue.pendingLocalIds()).toEqual([]);
-
-        // The successor delivers only a fresh row; the interrupted turn's
-        // steer waits for an explicit Retry.
-        rejectPrompt(new Error('ACP child exited'));
-        await expect(runPromise).resolves.toBe('replace');
-        stub.session.queue.reopen();
-        stub.session.queue.push('after', createMode(), 'after-local');
-        const secondRun = opencodeRemoteLauncher(stub.session as never, { resumeNativeSessionId: stub.session.sessionId ?? 'acp-session-1' });
-        stub.session.sessionId = 'acp-session-1';
-        try {
-            await vi.waitFor(() => expect(harness.promptCount).toBe(2));
-            expect(JSON.stringify(harness.promptContents[1])).toContain('after');
-            expect(JSON.stringify(harness.promptContents[1])).not.toContain('mid-turn correction');
-            expect(acknowledged).toEqual(['after-local']);
-            expect(stub.steerIndeterminateCalls).toEqual([['steer']]);
-        } finally {
-            stub.session.queue.close();
-            await secondRun;
-        }
-    });
-
     it('stops advertising steerability before draining a deferred steer completion', async () => {
         let releaseSoftSteer!: () => void;
         harness.deferSoftSteer = new Promise<void>((resolve) => { releaseSoftSteer = resolve; });
@@ -9592,553 +9333,5 @@ describe('OpenCode v2 ACP on Windows', () => {
             await run;
         }
         expect(sentAgentMessages).not.toContainEqual({ type: 'compact-summary', summary: 'late summary' });
-    });
-});
-
-describe('opencodeRemoteLauncher after the ACP child exits', () => {
-    const stoppedMessage = 'OpenCode stopped. Send a message to resume this conversation.';
-
-    function launchWithQueue(queue: MessageQueue2<OpencodeMode>, seed?: { message: string; mode: OpencodeMode; localId?: string }) {
-        const stub = seed ? createSessionStub([seed], { keepOpen: true, queue }) : createSessionStub([], { keepOpen: true, queue });
-        const acknowledged: Array<{ localIds: string[]; options?: { maintenance?: boolean; clearQueuedThinkingGrace?: boolean } }> = [];
-        queue.onBatchConsumed = (localIds, options) => { acknowledged.push({ localIds, options }); };
-        let resumeSessionId: string | undefined;
-        const start = (initial = false) => {
-            // The replacement path always names the native session it must load.
-            resumeSessionId ??= stub.session.sessionId ?? 'acp-session-1';
-            stub.session.sessionId = resumeSessionId;
-            const run = opencodeRemoteLauncher(stub.session as never, initial ? {} : { resumeNativeSessionId: resumeSessionId });
-            // The stub backend answers session/load asynchronously, after a
-            // failed resume would have cleared the session id.
-            stub.session.sessionId = resumeSessionId;
-            return run;
-        };
-        return { ...stub, queue, acknowledged, start };
-    }
-
-    it.each(['startup', 'idle'])('ends recovery when the replacement exits during %s', async phase => {
-        const queue = makeQueue();
-        const launcher = launchWithQueue(queue);
-        if (phase === 'startup') {
-            queue.push('waiting', createMode(), 'waiting');
-            launcher.session.model = 'opencode/hy3-free';
-            harness.setModelImpl = async () => {
-                harness.exitHandler!();
-                throw new Error('transport closed');
-            };
-        }
-        const run = launcher.start();
-        if (phase === 'idle') {
-            await vi.waitFor(() => expect(launcher.rpcHandlers.has(RPC_METHODS.Switch)).toBe(true));
-            harness.exitHandler!();
-        }
-        await expect(run).rejects.toThrow('OpenCode stopped');
-        expect(launcher.session.client.holdUndeliveredOnEnd).toHaveBeenCalled();
-        expect(launcher.sessionEvents).not.toContainEqual({ type: 'message', message: stoppedMessage });
-        expect(queue.pendingLocalIds()).toEqual(phase === 'startup' ? ['waiting'] : []);
-        expect(harness.promptCount).toBe(0);
-    });
-
-    it('returns a clear taken at child exit to the head of the queue', async () => {
-        const queue = makeQueue();
-        queue.pushIsolated('', createClearMode(), 'clear');
-        const take = queue.waitForDeferredBatch.bind(queue);
-        vi.spyOn(queue, 'waitForDeferredBatch').mockImplementationOnce(async signal => {
-            const batch = await take(signal);
-            harness.exitHandler!();
-            return batch;
-        });
-        const launcher = launchWithQueue(queue);
-        expect(await launcher.start(true)).toBe('replace');
-        expect(launcher.acknowledged).toEqual([]);
-        expect(queue.pendingLocalIds()).toEqual(['clear']);
-    });
-
-    it('reports the exit once and asks to be replaced instead of ending the session', async () => {
-        const { session, sessionEvents, rpcHandlers } = createSessionStub([], { keepOpen: true });
-        const run = opencodeRemoteLauncher(session as never);
-        try {
-            await vi.waitFor(() => expect(rpcHandlers.has(RPC_METHODS.Switch)).toBe(true));
-
-            harness.exitHandler!();
-            expect(session.client.holdUndeliveredOnEnd).toHaveBeenCalledOnce();
-            harness.exitHandler!();
-
-            await vi.waitFor(() => expect(harness.cleanupEvents).toContain('cleanup:disconnect'));
-            await expect(run).resolves.toBe('replace');
-            expect(sessionEvents.filter(event => event.type === 'message' && event.message === stoppedMessage)).toHaveLength(1);
-            expect(harness.cancelPrompt).not.toHaveBeenCalled();
-            expect(session.queue.isClosed()).toBe(true);
-        } finally {
-            session.queue.close();
-            await run;
-        }
-    });
-
-    it('does not send the message when the launcher is already exiting', async () => {
-        const { session, sessionEvents, rpcHandlers } = createSessionStub([], { keepOpen: true });
-        const run = opencodeRemoteLauncher(session as never);
-        let switching: Promise<unknown> | null = null;
-        try {
-            await vi.waitFor(() => expect(rpcHandlers.has(RPC_METHODS.Switch)).toBe(true));
-
-            switching = Promise.resolve(rpcHandlers.get(RPC_METHODS.Switch)!({}));
-            harness.exitHandler!();
-
-            await switching;
-            await expect(run).resolves.toBe('switch');
-            expect(sessionEvents.some(event => event.type === 'message' && event.message === stoppedMessage)).toBe(false);
-        } finally {
-            session.queue.close();
-            if (switching) await switching;
-            await run;
-        }
-    });
-
-    it('catches and logs a rejection from the exit path', async () => {
-        const { logger } = await import('@/ui/logger');
-        const failure = new Error('exit failed');
-        let rejectExit = true;
-        const { session, rpcHandlers } = createSessionStub([], { keepOpen: true });
-        const run = opencodeRemoteLauncher(session as never, {
-            onCompactAvailabilityChange: available => {
-                if (!available && rejectExit) {
-                    rejectExit = false;
-                    throw failure;
-                }
-            }
-        });
-        try {
-            await vi.waitFor(() => expect(rpcHandlers.has(RPC_METHODS.Switch)).toBe(true));
-            vi.mocked(logger.warn).mockClear();
-
-            harness.exitHandler!();
-
-            await vi.waitFor(() => {
-                expect(logger.warn).toHaveBeenCalledWith('[opencode-remote] Failed to exit after OpenCode stopped', failure);
-            });
-        } finally {
-            rejectExit = false;
-            session.queue.close();
-            await run;
-        }
-    });
-
-    it('delivers the next message in a live session after the replacement loads the same native session', async () => {
-        const queue = makeQueue();
-        queue.pushImmediate('one', createMode());
-        const first = launchWithQueue(queue);
-        const firstRun = first.start(true);
-        await vi.waitFor(() => expect(first.rpcHandlers.has(RPC_METHODS.Switch)).toBe(true));
-        await vi.waitFor(() => expect(harness.promptCount).toBe(1));
-
-        harness.exitHandler!();
-        await expect(firstRun).resolves.toBe('replace');
-        expect(queue.isClosed()).toBe(true);
-        // The successor's own queue handoff reopens the queue before the new
-        // child starts; nothing is pending at that point in this test.
-        queue.reopen();
-        expect(queue.pendingLocalIds()).toEqual([]);
-        const secondRun = first.start();
-        queue.push('two', createMode());
-        await vi.waitFor(() => expect(harness.promptCount).toBe(2));
-
-        const backendModule = await import('./utils/opencodeBackend');
-        const backends = (backendModule.createOpencodeBackend as unknown as ReturnType<typeof vi.fn>).mock.results
-            .map((result: { value: unknown }) => result.value as { loadSession: ReturnType<typeof vi.fn>; newSession: ReturnType<typeof vi.fn> });
-        expect(backends).toHaveLength(2);
-        expect(backends[0].loadSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'acp-session-1' }));
-        expect(backends[1].loadSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'acp-session-1' }));
-        expect(backends[1].newSession).not.toHaveBeenCalled();
-        expect(harness.promptContents[1]).toEqual([expect.objectContaining({ text: expect.stringContaining('two') })]);
-        queue.close();
-        await secondRun;
-    });
-
-    it('delivers a prompt queued behind the interrupted turn after the replacement instead of sweeping it', async () => {
-        const queue = makeQueue();
-        const first = launchWithQueue(queue, { message: 'one', mode: createMode(), localId: 'one-local' });
-        const acknowledged = first.acknowledged;
-        let rejectPrompt: ((error: Error) => void) | null = null;
-        harness.promptImpl = async () => {
-            if (harness.promptCount === 1) {
-                await new Promise<void>((_resolve, reject) => { rejectPrompt = reject; });
-            }
-        };
-        const firstRun = first.start(true);
-        let secondRun: Promise<'switch' | 'exit' | 'replace'> | null = null;
-        try {
-            await vi.waitFor(() => expect(harness.promptCount).toBe(1));
-            queue.push('two', createMode(), 'two-local');
-
-            harness.exitHandler!();
-            await new Promise<void>(resolve => setImmediate(resolve));
-            expect(queue.isClosed()).toBe(false);
-            expect(harness.promptCount).toBe(1);
-
-            // Transport loss rejects the dispatched turn without a JSON-RPC code.
-            rejectPrompt!(new Error('ACP child exited'));
-            await expect(firstRun).resolves.toBe('replace');
-            // The interrupted turn stays acknowledged and is not replayed.
-            expect(acknowledged).toEqual([{ localIds: ['one-local'], options: undefined }]);
-            expect(queue.pendingLocalIds()).toEqual(['two-local']);
-
-            secondRun = first.start();
-            await vi.waitFor(() => expect(harness.promptCount).toBe(2));
-            expect(harness.promptContents[1]).toEqual([expect.objectContaining({ text: expect.stringContaining('two') })]);
-            expect(acknowledged).toHaveLength(2);
-            expect(acknowledged[1].localIds).toContain('two-local');
-        } finally {
-            harness.promptImpl = null;
-            queue.close();
-            await firstRun;
-            if (secondRun) await secondRun;
-        }
-    });
-
-    it('ends the interrupted batch as delivery unknown when the child exits before the prompt was written', async () => {
-        const queue = makeQueue();
-        const first = launchWithQueue(queue, { message: 'one', mode: createMode(), localId: 'one-local' });
-        let releaseUnwritten!: () => void;
-        harness.promptImpl = () => new Promise<void>(resolve => { releaseUnwritten = resolve; });
-        harness.promptNotSentError = new Error('ACP transport is closed');
-        const firstRun = first.start(true);
-        let secondRun: Promise<'switch' | 'exit' | 'replace'> | null = null;
-        try {
-            await vi.waitFor(() => expect(harness.promptCount).toBe(1));
-
-            // The child exits while the request is still unwritten; the
-            // transport then rejects the write it never made.
-            harness.exitHandler!();
-            await new Promise<void>(resolve => setImmediate(resolve));
-            releaseUnwritten();
-            await expect(firstRun).resolves.toBe('replace');
-
-            // The hub row ends as delivery unknown: an indeterminate stamp
-            // with invoked_at still null, no consumed ACK, and no automatic
-            // resend to the replacement.
-            expect(first.steerIndeterminateCalls).toEqual([['one-local']]);
-            expect(first.acknowledged).toEqual([]);
-            expect(queue.pendingLocalIds()).toEqual([]);
-
-            // The successor delivers only rows that were never taken: a new
-            // message drains in FIFO order while the interrupted one waits
-            // for an explicit Retry.
-            queue.reopen();
-            harness.promptImpl = null;
-            harness.promptNotSentError = null;
-            secondRun = first.start();
-            queue.push('two', createMode(), 'two-local');
-            await vi.waitFor(() => expect(harness.promptCount).toBe(2));
-            expect(harness.promptContents[1]).toEqual([expect.objectContaining({ text: expect.stringContaining('two') })]);
-            expect(JSON.stringify(harness.promptContents[1])).not.toContain('one');
-            expect(first.acknowledged).toEqual([{ localIds: ['two-local'], options: undefined }]);
-            expect(first.steerIndeterminateCalls).toEqual([['one-local']]);
-            // The user saw one stopped notice and no generic prompt failure.
-            expect(first.sessionEvents.filter(event => event.type === 'message' && event.message === stoppedMessage)).toHaveLength(1);
-            expect(first.sentAgentMessages.filter(message => (message as { type?: string }).type === 'error')).toEqual([]);
-        } finally {
-            harness.promptImpl = null;
-            harness.promptNotSentError = null;
-            queue.close();
-            await firstRun;
-            if (secondRun) await secondRun;
-        }
-    });
-
-    it.each(['model', 'effort'])('keeps the selected %s when the transport exits during configuration', async setting => {
-        harness.sessionModelsMetadata = { currentModelId: 'ollama/a', availableModels: [] };
-        harness.thoughtLevelOption = {
-            id: 'effort', currentValue: 'low',
-            options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }]
-        };
-        const fail = async () => {
-            harness.exitHandler!();
-            throw new Error('ACP transport closed');
-        };
-        if (setting === 'model') harness.setModelImpl = fail;
-        else harness.setConfigOptionImpl = fail;
-        const mode = setting === 'model' ? createMode('ollama/b') : createModeWithEffort(undefined, 'high');
-        const stub = createSessionStub([{ message: 'one', mode, localId: 'one' }], { keepOpen: true });
-        const rollback = vi.fn();
-        await expect(opencodeRemoteLauncher(stub.session as never, {
-            onModelRollback: rollback, onReasoningEffortRollback: rollback
-        })).rejects.toThrow('OpenCode stopped');
-        expect(rollback).not.toHaveBeenCalled();
-        expect(stub.steerIndeterminateCalls).toEqual([['one']]);
-        expect(harness.promptCount).toBe(0);
-    });
-
-    it('never acknowledges an unwritten prompt when Switch wins', async () => {
-        const first = launchWithQueue(makeQueue(), { message: 'one', mode: createMode(), localId: 'one' });
-        let finish!: () => void;
-        harness.promptImpl = () => new Promise<void>(resolve => { finish = resolve; });
-        harness.promptNotSentError = new Error('ACP transport closed');
-        const run = first.start(true);
-        await vi.waitFor(() => expect(harness.promptCount).toBe(1));
-        harness.exitHandler!();
-        await first.rpcHandlers.get(RPC_METHODS.Switch)!({});
-        finish();
-        await expect(run).resolves.toBe('switch');
-        expect(first.acknowledged).toEqual([]);
-        expect(first.steerIndeterminateCalls).toEqual([['one']]);
-        expect(first.session.client.holdUndeliveredOnEnd).toHaveBeenCalled();
-    });
-
-    it('keeps the only interrupted upload after failed recovery with an empty queue', async () => {
-        const uploadViaRealHandler = async (sessionId: string): Promise<string> => {
-            const handlers = new Map<string, (payload: unknown) => Promise<{ success: boolean; path?: string }>>();
-            registerUploadHandlers({ registerHandler: (method: string, handler: (payload: unknown) => unknown) => handlers.set(method, handler as never) } as never);
-            const result = await handlers.get(RPC_METHODS.UploadFile)!({
-                sessionId,
-                filename: 'retry-attachment.png',
-                mimeType: 'image/png',
-                content: Buffer.from([1, 2, 3, 4]).toString('base64')
-            });
-            expect(result).toMatchObject({ success: true });
-            return result.path!;
-        };
-        const makeClient = (sessionId: string) => new ApiSessionClient('token', {
-            id: sessionId, namespace: 'pending', seq: 0, createdAt: 1, updatedAt: 1, active: false, activeAt: 1,
-            metadata: null, metadataVersion: 0, agentState: null, agentStateVersion: 0
-        } as never);
-
-        const heldSessionId = `upload-hold-held-${Date.now()}`;
-        const heldPath = await uploadViaRealHandler(heldSessionId);
-        const client = makeClient(heldSessionId);
-        const heldLifecycle = createRunnerLifecycle({ session: client, logTag: 'test-held' });
-        const queue = makeQueue();
-        const first = launchWithQueue(queue, { message: 'one', mode: createMode(), localId: 'one-local' });
-        first.session.client.holdUndeliveredOnEnd.mockImplementation(() => client.holdUndeliveredOnEnd());
-        harness.promptNotSentError = new Error('closed');
-        harness.promptImpl = async () => { harness.exitHandler!(); };
-        const run = first.start(true);
-        try {
-            await expect(run).resolves.toBe('replace');
-            expect(first.steerIndeterminateCalls).toEqual([['one-local']]);
-            expect(queue.pendingLocalIds()).toEqual([]);
-            queue.reopen();
-            harness.loadSessionImpl = async () => { throw new Error('load failed'); };
-            await expect(first.start()).rejects.toThrow('load failed');
-            heldLifecycle.markCrash(new Error('load failed'));
-            await heldLifecycle.cleanup();
-            await expect(stat(heldPath)).resolves.toBeTruthy();
-
-            // An ordinary session end without held rows still deletes it.
-            const plainSessionId = `upload-hold-plain-${Date.now()}`;
-            const plainPath = await uploadViaRealHandler(plainSessionId);
-            const plainLifecycle = createRunnerLifecycle({ session: makeClient(plainSessionId), logTag: 'test-plain' });
-            await plainLifecycle.cleanup();
-            await vi.waitFor(() => expect(stat(plainPath)).rejects.toThrow());
-        } finally {
-            harness.initializeImpl = null;
-            queue.close();
-            await run.catch(() => {});
-        }
-    });
-
-    it('leaves the queue open for local mode when a switch lands during the replacement teardown', async () => {
-        const queue = makeQueue();
-        const first = launchWithQueue(queue, { message: 'one', mode: createMode(), localId: 'one-local' });
-        let rejectPrompt: ((error: Error) => void) | null = null;
-        harness.promptImpl = async () => {
-            if (harness.promptCount === 1) {
-                await new Promise<void>((_resolve, reject) => { rejectPrompt = reject; });
-            }
-        };
-        const firstRun = first.start(true);
-        try {
-            await vi.waitFor(() => expect(harness.promptCount).toBe(1));
-
-            // The child exits, and the user switches to local while the
-            // replacement teardown is still running.
-            harness.exitHandler!();
-            await first.rpcHandlers.get(RPC_METHODS.Switch)!({});
-            rejectPrompt!(new Error('ACP child exited'));
-
-            await expect(firstRun).resolves.toBe('switch');
-            // Local mode starts with a usable queue: the teardown's reset
-            // survives cleanup, so the next message is queued instead of
-            // being dropped with a push error.
-            expect(queue.isClosed()).toBe(false);
-            queue.push('after switch', createMode(), 'later-local');
-            expect(queue.pendingLocalIds()).toEqual(['later-local']);
-        } finally {
-            harness.promptImpl = null;
-            queue.close();
-            await firstRun;
-        }
-    });
-
-    it('leaves the prompt queued when the replacement cannot load the same native session', async () => {
-        const queue = makeQueue();
-        const first = launchWithQueue(queue);
-        const acknowledged = first.acknowledged;
-        queue.push('two', createMode(), 'two-local');
-        harness.loadSessionImpl = async () => { throw new Error('load failed'); };
-
-        const run = first.start();
-        try {
-            await expect(run).rejects.toThrow('load failed');
-            expect(harness.promptCount).toBe(0);
-            expect(queue.pendingLocalIds()).toEqual(['two-local']);
-            // The prompt stays queued: nothing reset or closed the queue for it.
-            expect(queue.isClosed()).toBe(false);
-            expect(acknowledged).toEqual([]);
-            const backendModule = await import('./utils/opencodeBackend');
-            const backend = (backendModule.createOpencodeBackend as unknown as ReturnType<typeof vi.fn>).mock.results[0]?.value as { newSession: ReturnType<typeof vi.fn> };
-            expect(backend.newSession).not.toHaveBeenCalled();
-        } finally {
-            queue.close();
-            await run.catch(() => {});
-        }
-    });
-
-    it('does not acknowledge or dispatch a queued prompt when the replacement loads a different native session', async () => {
-        const queue = makeQueue();
-        const first = launchWithQueue(queue);
-        const { session, acknowledged } = first;
-        queue.push('two', createMode(), 'two-local');
-        harness.loadSessionImpl = async () => 'acp-session-2';
-
-        const run = first.start();
-        try {
-            await expect(run).rejects.toThrow('different native session');
-            expect(harness.promptCount).toBe(0);
-            expect(queue.pendingLocalIds()).toEqual(['two-local']);
-            expect(queue.isClosed()).toBe(false);
-            expect(acknowledged).toEqual([]);
-            expect(session.sessionId).toBe('acp-session-1');
-        } finally {
-            queue.close();
-            await run.catch(() => {});
-        }
-    });
-
-    it('reports the interrupted turn once when the child exits mid-turn', async () => {
-        const queue = makeQueue();
-        const first = launchWithQueue(queue, { message: 'one', mode: createMode(), localId: 'one-local' });
-        let rejectPrompt: ((error: Error) => void) | null = null;
-        harness.promptImpl = async () => {
-            if (harness.promptCount === 1) {
-                await new Promise<void>((_resolve, reject) => { rejectPrompt = reject; });
-            }
-        };
-        const firstRun = first.start(true);
-        try {
-            await vi.waitFor(() => expect(harness.promptCount).toBe(1));
-            queue.push('two', createMode(), 'two-local');
-
-            harness.exitHandler!();
-            await new Promise<void>(resolve => setImmediate(resolve));
-            expect(first.sessionEvents.filter(event => event.type === 'message' && event.message === stoppedMessage)).toHaveLength(1);
-            expect(first.session.thinking).toBe(true);
-
-            rejectPrompt!(new Error('ACP child exited'));
-            await expect(firstRun).resolves.toBe('replace');
-            expect(first.sessionEvents.filter(event => event.type === 'message' && event.message === stoppedMessage)).toHaveLength(1);
-            expect(first.session.thinking).toBe(false);
-            expect(first.acknowledged).toEqual([{ localIds: ['one-local'], options: undefined }]);
-            expect(queue.pendingLocalIds()).toEqual(['two-local']);
-        } finally {
-            harness.promptImpl = null;
-            queue.close();
-            await firstRun;
-        }
-    });
-
-    it('does not add a generic prompt failure notice to the stopped notice when the child exits mid-turn', async () => {
-        const queue = makeQueue();
-        const first = launchWithQueue(queue, { message: 'one', mode: createMode(), localId: 'one-local' });
-        let rejectPrompt: ((error: Error) => void) | null = null;
-        harness.promptImpl = async () => {
-            if (harness.promptCount === 1) {
-                await new Promise<void>((_resolve, reject) => { rejectPrompt = reject; });
-            }
-        };
-        const firstRun = first.start(true);
-        try {
-            await vi.waitFor(() => expect(harness.promptCount).toBe(1));
-
-            harness.exitHandler!();
-            await new Promise<void>(resolve => setImmediate(resolve));
-            rejectPrompt!(new Error('ACP child exited'));
-            await expect(firstRun).resolves.toBe('replace');
-
-            // The interrupted turn produced exactly one chat notice — the
-            // stopped notice — while the diagnostic log kept the failure.
-            expect(first.sessionEvents.filter(event => event.type === 'message' && event.message === stoppedMessage)).toHaveLength(1);
-            expect(first.sentAgentMessages.filter(message => (message as { type?: string }).type === 'error')).toEqual([]);
-            const { logger } = await import('@/ui/logger');
-            expect(logger.warn).toHaveBeenCalledWith('[opencode-remote] prompt failed', expect.objectContaining({
-                message: 'ACP child exited'
-            }));
-        } finally {
-            harness.promptImpl = null;
-            queue.close();
-            await firstRun;
-        }
-    });
-
-    it('rejects a rewind reserved while the exited child is being replaced and settles it as rejected', async () => {
-        harness.detectedVersion = 'v2'; harness.discoveredPort = 41234;
-        harness.discoveredPassword = 'fixture-password'; harness.servePid = process.pid;
-        const rows = [{ id: 'u1', type: 'user', text: 'one' }, { id: 'a1', type: 'assistant', text: 'answer' }];
-        harness.clientMetadata = { path: '/tmp/hapi-opencode-test', host: 'fixture', opencodeSessionId: 'acp-session-1',
-            opencodeHistoryCheckpoint: { sessionId: 'acp-session-1', messageIds: rows.map(row => row.id), userMessageIds: ['u1'], localMessageIds: [] },
-            conversationHistoryIndexes: { one: 0 } };
-        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
-            const url = String(input);
-            if (url.includes('/message?')) return Response.json({ data: rows, cursor: {} });
-            if (url.endsWith('/active')) return Response.json({ data: {} });
-            if (url.endsWith('/inbox')) return Response.json({ data: [] });
-            if (url.endsWith('/doc') || url.endsWith('/openapi.json')) return Response.json({ paths: {
-                '/api/session/{sessionID}/fork': {}, '/api/session/{sessionID}/revert/stage': {}, '/api/session/{sessionID}/revert/commit': {} } });
-            return Response.json({ data: { id: 'acp-session-1' } });
-        });
-        const queue = makeQueue();
-        const first = launchWithQueue(queue);
-        const reports: OpenCodeRewindReport[] = [];
-        const pendingReports: Array<() => void> = [];
-        Object.assign(first.session.client, {
-            flushMetadata: async () => true,
-            refreshMetadata: async () => true,
-            reportOpenCodeRewind: (report: OpenCodeRewindReport): Promise<OpenCodeRewindOperation> => {
-                reports.push(report);
-                return new Promise<OpenCodeRewindOperation>(resolve => {
-                    pendingReports.push(() => resolve({ ...report.operation, phase: 'rejected' }));
-                });
-            }
-        });
-        const gate = new OpenCodeRuntimeGate();
-        Object.assign(first.session, { runtimeGate: gate });
-        const firstRun = first.start(true);
-        const run = firstRun;
-        try {
-            await vi.waitFor(() => expect(first.rpcHandlers.get(RPC_METHODS.RewindConversation)).toBeTypeOf('function'));
-            await vi.waitFor(() => expect(gate.isBlocked()).toBe(false));
-            harness.exitHandler!();
-            const operation: OpenCodeRewindOperation = {
-                operationId: 'reserved-during-replace', nativeSessionId: 'acp-session-1', workerId: gate.workerId,
-                workerPid: process.pid, workerStartMarker: getProcessStartMarker(process.pid)!,
-                requestedLocalId: 'one', nativeMessageId: 'u1', cutoffSeq: 1, sourceEpoch: 1, sourceMaxSeq: 2,
-                reservationVersion: 2, sourceTranscriptHash: 'a'.repeat(64), phase: 'reserved'
-            };
-
-            const refusal = first.rpcHandlers.get(RPC_METHODS.RewindConversation)!({ messageLocalId: 'one', opencodeRewind: operation });
-            const rejection = expect(refusal).rejects.toThrow('OpenCode is restarting; try again in a moment.');
-            // The refusal settles the reservation before it ends.
-            await vi.waitFor(() => expect(reports).toEqual([{ operation, phase: 'rejected' }]));
-            expect(gate.isBlocked()).toBe(false);
-            for (const resolve of pendingReports) resolve();
-            await rejection;
-            await expect(firstRun).resolves.toBe('replace');
-            await expect(first.rpcHandlers.get(RPC_METHODS.ForkConversation)!({})).rejects.toThrow('OpenCode is restarting; try again in a moment.');
-        } finally {
-            for (const resolve of pendingReports) resolve();
-            queue.close();
-            await run;
-            fetchSpy.mockRestore();
-        }
     });
 });

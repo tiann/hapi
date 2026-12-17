@@ -597,7 +597,7 @@ export class MessageQueue2<T> {
         return true;
     }
 
-    rememberConsumedReservation(localId: string): void {
+    private rememberConsumedReservation(localId: string): void {
         this.consumedReservations.delete(localId);
         this.consumedReservations.add(localId);
         while (this.consumedReservations.size > 256) {
@@ -689,12 +689,6 @@ export class MessageQueue2<T> {
             this.waiter = null;
             waiter(false);
         }
-    }
-
-    /** Keep queued rows in FIFO order across a launcher replacement. */
-    reopen(): void {
-        logger.debug(`[MessageQueue2] reopen() called`);
-        this.closed = false;
     }
 
     /**

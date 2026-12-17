@@ -11,7 +11,6 @@ type InputContext = {
     sessionId: string;
     inputId: string;
     text?: string;
-    stopped?: () => boolean;
     fetchImpl?: FetchLike;
 };
 
@@ -36,7 +35,6 @@ function sessionUrl(opts: InputContext): string {
 }
 
 function request(opts: InputContext, url: string, init?: RequestInit): Promise<Response> {
-    if (init?.method && opts.stopped?.()) throw new Error('OpenCode stopped');
     return (opts.fetchImpl ?? fetch)(url, {
         ...init,
         headers: {

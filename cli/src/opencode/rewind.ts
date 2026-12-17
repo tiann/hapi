@@ -180,7 +180,6 @@ export class OpenCodeRuntimeGate {
 }
 
 type Options = {
-    entrySignal?: AbortSignal;
     directory: string; hapiSessionId: string; workerId: string; gate: OpenCodeRuntimeGate;
     baseUrl: string; nativeSessionId: string; headers: Record<string, string>;
     request?: (url: string, init?: RequestInit) => Promise<Response>;
@@ -252,7 +251,6 @@ export class OpenCodeRewind {
         this.save(intent);
     }
     private async request(path: string, body?: unknown): Promise<unknown> {
-        this.options.entrySignal?.throwIfAborted();
         const r = await (this.options.request ?? fetch)(`${this.options.baseUrl}${path}`, {
             method: body === undefined ? 'GET' : 'POST', headers: { ...this.options.headers, 'content-type': 'application/json' },
             body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(15_000)
@@ -435,7 +433,6 @@ export class OpenCodeRewind {
             const finalSource = await this.observe();
             if (!finalSource.idle || finalSource.staged || hashObject(finalSource.rows) !== intent.sourceHash) return await this.unknown(intent, 'Native source changed during preparation');
             const session = `/api/session/${encodeURIComponent(operation.nativeSessionId)}`;
-            this.options.entrySignal?.throwIfAborted();
             intent.phase = 'stage-issued'; intent.pendingRequest = true; this.save(intent);
             await this.request(`${session}/revert/stage`, { messageID: operation.nativeMessageId, files: false });
             intent.pendingRequest = false; intent.phase = 'staged'; this.save(intent);
@@ -443,7 +440,6 @@ export class OpenCodeRewind {
             if (!staged.idle) return await this.unknown(intent, 'New native input while staging');
             if (!staged.staged && this.samePrefix(intent.prefix, staged.rows)) return await this.settle(intent);
             if (staged.staged !== operation.nativeMessageId || hashObject(staged.rows) !== intent.sourceHash) return await this.unknown(intent, 'Native stage ownership changed');
-            this.options.entrySignal?.throwIfAborted();
             intent.phase = 'commit-issued'; intent.pendingRequest = true; this.save(intent);
             await this.request(`${session}/revert/commit`, {});
             intent.pendingRequest = false; this.save(intent);
@@ -565,7 +561,6 @@ export class OpenCodeRewind {
                 // A recovery can itself lose an ACK. Its new request belongs
                 // to this server generation, not the already-dead old cohort.
                 intent.nativeProcess = this.options.nativeProcess;
-                this.options.entrySignal?.throwIfAborted();
                 intent.phase = 'commit-issued'; intent.pendingRequest = true; this.save(intent);
                 await this.request(`/api/session/${encodeURIComponent(operation.nativeSessionId)}/revert/commit`, {});
                 intent.pendingRequest = false; this.save(intent);

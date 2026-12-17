@@ -410,7 +410,7 @@ export async function killProcess(pid: number, force: boolean = false, deadlineM
  * `'scan_failed'` when pgrep could not be run (so callers fail closed
  * instead of verifying root-only — #1911 Opus / Overseer).
  */
-function collectProcessTree(pid: number, observed?: Set<number>): number[] | 'scan_failed' {
+function collectProcessTree(pid: number): number[] | 'scan_failed' {
   const pids: number[] = [];
 
   const result = spawn.sync('pgrep', ['-P', pid.toString()], {
@@ -428,11 +428,9 @@ function collectProcessTree(pid: number, observed?: Set<number>): number[] | 'sc
   }
   if (result.stdout) {
     const childPids = result.stdout.trim().split('\n').filter(Boolean).map(Number);
-    // Retain siblings even if a nested scan fails.
-    if (observed) for (const child of childPids) if (Number.isInteger(child) && child > 0) observed.add(child);
     for (const childPid of childPids) {
       if (!Number.isFinite(childPid) || childPid <= 0) continue;
-      const nested = collectProcessTree(childPid, observed);
+      const nested = collectProcessTree(childPid);
       if (nested === 'scan_failed') return 'scan_failed';
       pids.push(...nested);
     }
@@ -448,9 +446,9 @@ function collectProcessTree(pid: number, observed?: Set<number>): number[] | 'sc
  * then waits asynchronously for processes to die.
  */
 async function killProcessTree(pid: number, force: boolean, deadlineMs?: number,
-  signal: NodeJS.Signals = 'SIGTERM', observed?: Set<number>): Promise<boolean> {
+  signal: NodeJS.Signals = 'SIGTERM'): Promise<boolean> {
   // Collect all PIDs first (sync) - returns in child-first order
-  const pids = collectProcessTree(pid, observed);
+  const pids = collectProcessTree(pid);
   if (pids === 'scan_failed') {
     // Signal the known root anyway (partial kill > zero kill), but never claim
     // stopped without a full-tree verify (#1911 Opus Major / debian-slim no pgrep).
@@ -495,8 +493,7 @@ export async function killProcessTreeByPid(
   // 4th arg: stop deadline (signal-lease budget) when numeric, else the Windows
   // report fallback used when the 3rd arg is a signal (#1911).
   deadlineOrFallbackReport?: number | ((report: WindowsStopReport) => void),
-  fallbackReport?: (report: WindowsStopReport) => void,
-  observed?: Set<number>
+  fallbackReport?: (report: WindowsStopReport) => void
 ): Promise<boolean> {
   const deadlineMs = typeof deadlineOrFallbackReport === 'number' ? deadlineOrFallbackReport : undefined;
   const onReport = typeof signalOrReport === 'function' ? signalOrReport
@@ -508,8 +505,7 @@ export async function killProcessTreeByPid(
   if (isWindows()) {
     return stopWindowsProcessTree(n, force, onReport, deadlineMs);
   }
-  observed?.add(n);
-  return killProcessTree(n, force, deadlineMs, signal, observed);
+  return killProcessTree(n, force, deadlineMs, signal);
 }
 
 /**
@@ -557,8 +553,7 @@ export async function killProcessByChildProcess(
   force: boolean = false,
   signalOrReport: NodeJS.Signals | ((report: WindowsStopReport) => void) = 'SIGTERM',
   deadlineOrFallbackReport?: number | ((report: WindowsStopReport) => void),
-  fallbackReport?: (report: WindowsStopReport) => void,
-  observed?: Set<number>
+  fallbackReport?: (report: WindowsStopReport) => void
 ): Promise<boolean> {
   const pid = child.pid;
   if (!pid) {
@@ -568,5 +563,5 @@ export async function killProcessByChildProcess(
   // Both platforms: tree-kill + full-tree verify (win32 must not trust
   // root-only). The soft signal rides along on POSIX so job Ctrl-C stays
   // exit 130 (#1424).
-  return killProcessTreeByPid(pid, force, signalOrReport, deadlineOrFallbackReport, fallbackReport, observed);
+  return killProcessTreeByPid(pid, force, signalOrReport, deadlineOrFallbackReport, fallbackReport);
 }

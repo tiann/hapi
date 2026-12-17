@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const transportState = vi.hoisted(() => ({
-    calls: [] as Array<{ method: string; params?: unknown }>,
-    exitHandlers: [] as Array<() => void>
+    calls: [] as Array<{ method: string; params?: unknown }>
 }));
 
 vi.mock('./AcpStdioTransport', () => {
@@ -12,7 +11,6 @@ vi.mock('./AcpStdioTransport', () => {
         }
         onNotification = vi.fn();
         onStderrError = vi.fn();
-        onExit = vi.fn((handler: () => void) => { transportState.exitHandlers.push(handler); });
         registerRequestHandler = vi.fn();
         sendRequest = vi.fn(async (method: string, params?: unknown) => {
             transportState.calls.push({ method, params });
@@ -37,46 +35,6 @@ vi.mock('./AcpStdioTransport', () => {
 import { AcpSdkBackend } from './AcpSdkBackend';
 
 describe('AcpSdkBackend.initialize', () => {
-    it.each(['linux', 'win32'])('opts into early exit only on POSIX (%s)', async platform => {
-        const original = process.platform;
-        Object.defineProperty(process, 'platform', { value: platform });
-        try {
-            transportState.exitHandlers.length = 0;
-            const backend = new AcpSdkBackend({ command: 'opencode', args: ['acp'] });
-            const onExit = vi.fn();
-            backend.setExitListener(onExit);
-
-            await backend.initialize();
-            if (platform === 'win32') {
-                expect(transportState.exitHandlers).toHaveLength(0);
-                return;
-            }
-            transportState.exitHandlers[0]();
-
-            expect(onExit).toHaveBeenCalledTimes(1);
-        } finally {
-            Object.defineProperty(process, 'platform', { value: original });
-        }
-    });
-
-    it('drains the old message handler after trailing pipe updates', async () => {
-        const backend = new AcpSdkBackend({ command: 'opencode', args: ['acp'] });
-        const events: string[] = [];
-        const close = vi.fn(async () => {
-            await Promise.resolve();
-            events.push('last update');
-            return true;
-        });
-        Object.assign(backend, {
-            exitListener: vi.fn(),
-            transport: { isAlive: () => false, close },
-            messageHandler: { drainBuffers: () => events.push('drain') }
-        });
-        await backend.disconnect();
-        expect(events).toEqual(['last update', 'drain']);
-        expect(close).toHaveBeenCalledOnce();
-    });
-
     it('advertises Cursor-compatible parameterized model picker support', async () => {
         const backend = new AcpSdkBackend({ command: 'agent', args: ['acp'] });
 

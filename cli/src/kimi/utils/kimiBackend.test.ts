@@ -20,7 +20,6 @@ it.each([
     const transport = {
         onNotification: (handler: typeof notify) => { notify = handler; },
         onStderrError: vi.fn(),
-        onExit: vi.fn(),
         registerRequestHandler: vi.fn(),
         close: vi.fn(async () => true),
         sendRequest: vi.fn(async (method: string) => {
