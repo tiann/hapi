@@ -161,13 +161,17 @@ vi.mock('@/components/AssistantChat/StatusBar', () => ({ StatusBar: () => null }
 vi.mock('./PiModelPanel', () => ({ PiModelPanel: () => null }))
 vi.mock('./PiThinkingLevelPanel', () => ({ PiThinkingLevelPanel: () => null }))
 vi.mock('@/components/AssistantChat/ComposerButtons', () => ({
+    isComposerPrimaryFillHeight: () => true,
+    UnifiedButton: (props: { onSend: () => void }) => (
+        <button type="button" onClick={() => props.onSend()}>send</button>
+    ),
+    DictationButton: () => null,
     ComposerButtons: (props: {
         onSend: () => void
         expanded: boolean
         onExpandedToggle: () => void
     }) => (
         <div>
-            <button type="button" onClick={props.onSend}>send</button>
             <button type="button" onClick={props.onExpandedToggle}>
                 {props.expanded ? 'collapse' : 'expand'}
             </button>
