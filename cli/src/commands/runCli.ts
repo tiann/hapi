@@ -1,9 +1,11 @@
 import packageJson from '../../package.json'
+import { captureInvokedCwd } from '@/utils/invokedCwd'
 import { getCliArgs } from '@/utils/cliArgs'
 import { ensureLoopbackProxyBypass } from '@/utils/proxyEnv'
 import { printCliHelp } from './help'
 
 export async function runCli(): Promise<void> {
+    captureInvokedCwd()
     const args = getCliArgs()
 
     if (args[0] === '--help' || args[0] === '-h' || args[0] === 'help') {

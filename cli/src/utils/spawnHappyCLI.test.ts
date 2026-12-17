@@ -287,49 +287,61 @@ describe('spawnHappyCLI windowsHide behavior', () => {
     expect((options as SpawnOptions | undefined)?.env?.HAPI_CLI_EXECUTABLE).toBe(process.env.HAPI_CLI_EXECUTABLE);
   });
 
-  it('passes invoked workspace cwd to child processes when cwd is provided', async () => {
-    const { spawnHappyCLI } = await import('./spawnHappyCLI');
-    const childCwd = 'C:\\workspace\\project';
-
-    spawnHappyCLI(['runner', 'start-sync'], {
-      cwd: childCwd,
-      stdio: 'ignore'
+  describe.each([false, true])('invoked cwd (compiled=%s)', (compiled) => {
+    beforeEach(() => {
+      isBunCompiledMock.mockReturnValue(compiled);
     });
 
-    const options = getSpawnOptionsOrThrow();
-    expect(options.env?.HAPI_INVOKED_CWD).toBe(childCwd);
-  });
+    it('preserves a logical workspace path through a symlink', async () => {
+      const { mkdtemp, mkdir, symlink, rm } = await import('node:fs/promises');
+      const { tmpdir } = await import('node:os');
+      const { join } = await import('node:path');
+      const { spawnHappyCLI } = await import('./spawnHappyCLI');
+      delete process.env.HAPI_INVOKED_CWD;
+      const root = await mkdtemp(join(tmpdir(), 'hapi-cwd-'));
+      try {
+        const target = join(root, 'project');
+        const cwd = join(root, 'link');
+        await mkdir(target);
+        await symlink(target, cwd, 'junction');
 
-  it('prefers the explicit child cwd over an inherited HAPI_INVOKED_CWD', async () => {
-    const { spawnHappyCLI } = await import('./spawnHappyCLI');
-    const inheritedInvokedCwd = 'C:\\workspace\\other-project';
-    const childCwd = 'C:\\workspace\\project';
+        spawnHappyCLI(['codex', '--started-by', 'runner'], { cwd });
 
-    spawnHappyCLI(['runner', 'start-sync'], {
-      cwd: childCwd,
-      env: {
-        HAPI_INVOKED_CWD: inheritedInvokedCwd
-      },
-      stdio: 'ignore'
+        const options = getSpawnOptionsOrThrow();
+        expect(options.cwd).toBe(cwd);
+        expect(options.env?.HAPI_INVOKED_CWD).toBe(cwd);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
     });
 
-    const options = getSpawnOptionsOrThrow();
-    expect(options.env?.HAPI_INVOKED_CWD).toBe(childCwd);
-  });
+    it('preserves spaces in an explicit POSIX workspace name', async () => {
+      const { spawnHappyCLI } = await import('./spawnHappyCLI');
+      const cwd = '/workspace/project ';
 
-  it('keeps an existing absolute HAPI_INVOKED_CWD when no child cwd is provided', async () => {
-    const { spawnHappyCLI } = await import('./spawnHappyCLI');
-    const inheritedInvokedCwd = 'C:\\workspace\\other-project';
+      spawnHappyCLI(['codex', '--started-by', 'runner'], { cwd });
 
-    spawnHappyCLI(['runner', 'start-sync'], {
-      env: {
-        HAPI_INVOKED_CWD: inheritedInvokedCwd
-      },
-      stdio: 'ignore'
+      expect(getSpawnOptionsOrThrow().env?.HAPI_INVOKED_CWD).toBe(cwd);
     });
 
-    const options = getSpawnOptionsOrThrow();
-    expect(options.env?.HAPI_INVOKED_CWD).toBe(inheritedInvokedCwd);
+    it('prefers the explicit child cwd over an inherited HAPI_INVOKED_CWD', async () => {
+      const { spawnHappyCLI } = await import('./spawnHappyCLI');
+      const cwd = 'C:\\workspace\\project';
+      const env = { HAPI_INVOKED_CWD: 'C:\\workspace\\other-project' };
+
+      spawnHappyCLI(['codex', '--started-by', 'runner'], { cwd, env });
+
+      expect(getSpawnOptionsOrThrow().env?.HAPI_INVOKED_CWD).toBe(cwd);
+    });
+
+    it('keeps an existing absolute HAPI_INVOKED_CWD when no child cwd is provided', async () => {
+      const { spawnHappyCLI } = await import('./spawnHappyCLI');
+      const inherited = 'C:\\workspace\\other-project';
+
+      spawnHappyCLI(['runner', 'start-sync'], { env: { HAPI_INVOKED_CWD: inherited } });
+
+      expect(getSpawnOptionsOrThrow().env?.HAPI_INVOKED_CWD).toBe(inherited);
+    });
   });
 });
 
