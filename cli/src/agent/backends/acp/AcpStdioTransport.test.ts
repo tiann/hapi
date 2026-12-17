@@ -75,6 +75,7 @@ vi.mock('node:child_process', () => ({
                 })
             },
             stdin: {
+                get writableEnded() { return spawnState.stdinEnd.mock.calls.length > 0; },
                 on: vi.fn((event: string, handler: (error: Error) => void) => {
                     if (event === 'error') spawnState.stdinErrorHandlers.push(handler);
                 }),
@@ -775,5 +776,48 @@ describe('AcpStdioTransport closed stdin writes', () => {
         const transport = await AcpStdioTransport.create({ command: 'gemini' });
         await expect(transport.sendRequest('initialize')).rejects.toThrow('WritableIterable is closed');
         await expect(transport.sendRequest('session/new')).rejects.toThrow('WritableIterable is closed');
+    });
+});
+
+describe('unsolicited exit', () => {
+    afterEach(() => { spawnState.stdinEnd.mockClear(); });
+
+    test('ignores exit during requested close', async () => {
+        const transport = await AcpStdioTransport.create({ command: 'opencode' });
+        const notify = vi.fn();
+        transport.onExit(notify);
+        const closing = transport.close();
+        for (const handler of spawnState.exitHandlers) handler(0, null);
+        await closing;
+        expect(notify).not.toHaveBeenCalled();
+    });
+
+    test('ignores exit after a protocol error during requested close', async () => {
+        const transport = await AcpStdioTransport.create({ command: 'opencode' });
+        const notify = vi.fn();
+        transport.onExit(notify);
+        const closing = transport.close();
+        emitStdout('not-a-json-rpc-frame\n');
+        for (const handler of spawnState.exitHandlers) handler(null, 'SIGKILL');
+        await closing;
+        expect(notify).not.toHaveBeenCalled();
+    });
+
+    test.each([true, false])('keeps requests pending until close (listener %s)', async listen => {
+        const transport = await AcpStdioTransport.create({ command: 'opencode' });
+        const notify = vi.fn();
+        if (listen) transport.onExit(notify);
+        const rejected = vi.fn();
+        const request = transport.sendRequest('initialize').catch(rejected);
+        for (const handler of spawnState.exitHandlers) {
+            handler(1, null);
+            handler(1, null);
+        }
+        await Promise.resolve();
+        expect(notify).toHaveBeenCalledTimes(listen ? 1 : 0);
+        expect(rejected).not.toHaveBeenCalled();
+        for (const handler of spawnState.closeHandlers) handler(1, null);
+        await request;
+        expect(rejected).toHaveBeenCalledOnce();
     });
 });

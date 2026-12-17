@@ -29,6 +29,7 @@ interface OpencodeLoopOptions {
     onReasoningEffortRollback?: (effort: string | null) => void;
     onSteerCancelHandlerChange?: (handler: OpencodeSteerCancelHandler | null) => void;
     onCompactAvailabilityChange?: (available: boolean) => void;
+    onAcpExit?: () => void;
     onClearRequested?: () => Promise<void>;
     onClearCleanupComplete?: () => Promise<void>;
     onClearCleanupFailed?: () => Promise<void>;
@@ -91,6 +92,7 @@ export async function opencodeLoop(opts: OpencodeLoopOptions): Promise<void> {
             onCompactAvailabilityChange: opts.onCompactAvailabilityChange,
             onSteerCancelHandlerChange: opts.onSteerCancelHandlerChange,
             isLocalIdCancelled: opts.isLocalIdCancelled,
+            onAcpExit: opts.onAcpExit,
             onClearRequested: opts.onClearRequested,
             onClearCleanupComplete: opts.onClearCleanupComplete,
             onClearCleanupFailed: opts.onClearCleanupFailed

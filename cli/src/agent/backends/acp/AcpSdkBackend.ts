@@ -141,6 +141,12 @@ export class AcpSdkBackend implements AgentBackend {
     private transport: AcpStdioTransport | null = null;
     private readonly extensionHandlers = new Map<string, (params: unknown, requestId: string | number | null) => Promise<unknown>>();
     private permissionHandler: ((request: PermissionRequest) => void) | null = null;
+    private exitListener?: () => void;
+
+    setExitListener(listener: () => void): void {
+        this.exitListener = listener;
+    }
+
     private stderrErrorHandler: ((error: AcpStderrError) => void) | null = null;
     private readonly pendingPermissions = new Map<string, PendingPermission>();
     /**
@@ -329,6 +335,8 @@ export class AcpSdkBackend implements AgentBackend {
         this.transport.onStderrError((error) => {
             this.stderrErrorHandler?.(error);
         });
+
+        if (this.exitListener) this.transport.onExit(this.exitListener);
 
         this.transport.registerRequestHandler('session/request_permission', async (params, requestId) => {
             return await this.handlePermissionRequest(params, requestId);

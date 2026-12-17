@@ -1144,7 +1144,7 @@ export class MessageService {
     }
 
     /**
-     * Force-invoke all immediate-queued messages for a session at session end.
+     * Settle immediate queued messages at session end, retaining uncertain input for Retry.
      *
      * Called by sessionHandlers when the CLI sends 'session-end', so that
      * the floating bar is cleared without leaving queued rows pinned forever.
@@ -1171,7 +1171,8 @@ export class MessageService {
      */
     sweepImmediateQueuedOnSessionEnd(
         sessionId: string,
-        invokedAt: number
+        invokedAt: number,
+        holdUndelivered = false
     ): { localIds: string[]; invokedAt: number } | null {
         const queued = this.store.messages.getImmediateQueuedLocalMessages(sessionId)
         const localIds = queued
@@ -1183,6 +1184,11 @@ export class MessageService {
                 && !isSessionReceiptMessageLocalId(id)
             )
         if (localIds.length === 0) return null
+        if (holdUndelivered) {
+            this.store.messages.markMessagesIndeterminate(sessionId, localIds)
+            this.publisher.emit({ type: 'messages-indeterminate', sessionId, localIds })
+            return null
+        }
         // `agentDelivered: false` because that is simply what happened: the
         // sweep stamps `invoked_at` to unpin the floating bar on rows the
         // runtime never received (#1717). The `sweptAt === invokedAt` check

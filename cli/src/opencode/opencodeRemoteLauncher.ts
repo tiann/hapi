@@ -84,6 +84,7 @@ type OpencodeRemoteLauncherOptions = {
     // Called only after /clear reaches its FIFO position *and* this
     // launcher has disconnected its OpenCode backend. The caller then performs
     // the source lifecycle cleanup before requesting the fresh process.
+    onAcpExit?: () => void;
     onClearRequested?: () => Promise<void>;
     onClearCleanupComplete?: () => Promise<void>;
     onClearCleanupFailed?: () => Promise<void>;
@@ -248,6 +249,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         } : undefined,
         sessionId: this.activeAcpSessionId
     }));
+    private childExited = false;
     /** True while a normal (non-compact/clear) prompt turn is in flight — the only steerable state. */
     private promptInFlight = false;
     /** Mode hash of the prompt turn currently in flight; steers must match it. */
@@ -413,10 +415,12 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     }
 
     public async launch(): Promise<RemoteLauncherExitReason> {
-        return this.start({
+        const reason = await this.start({
             onExit: () => this.handleExitFromUi(),
             onSwitchToLocal: () => this.handleSwitchFromUi()
         });
+        if (this.childExited) throw new Error('OpenCode stopped unexpectedly');
+        return reason;
     }
 
     protected async createDisplay(context: RemoteLauncherDisplayContext): Promise<React.ReactElement> {
@@ -492,6 +496,16 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             this.handleAcpStderrError(error);
         });
 
+        backend.setExitListener(() => {
+            this.childExited = true;
+            this.options.onAcpExit?.();
+            if (this.activeAcpSessionId || session.sessionId) session.client.holdUndeliveredOnEnd();
+            this.compactAbortController?.abort();
+            // A pending inbox receipt can itself block the foreground drain before cleanup.
+            for (const entry of this.v2Steers.values()) void entry.cancel('teardown');
+            // Let an active request drain final stdout and stderr through close.
+            if (!this.promptInFlight) void this.requestExit('exit', () => this.abortController.abort());
+        });
         await backend.initialize();
 
         // Read the REST value itself before using cached metadata to select a
@@ -1212,7 +1226,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             session.sendSessionEvent({ type: 'ready' });
         };
 
-        while (!this.shouldExit) {
+        while (!this.shouldExit && !this.childExited) {
             const waitSignal = this.abortController.signal;
             await this.runtimeGate.waitUntilOpen(waitSignal);
             if (waitSignal.aborted) continue;
@@ -1243,6 +1257,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             }
 
             let batchSettled = false;
+            let promptAttempted = false;
             const requeue = () => {
                 if (this.requeueUndeliveredBatch(session, batch)) {
                     batchSettled = true;
@@ -1272,6 +1287,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 // in-flight compact, while clear can only run after one finishes.
                 if (batch.mode.operation === 'clear') {
                     await this.options.onClearRequested?.();
+                    if (this.childExited) {
+                        await this.options.onClearCleanupFailed?.();
+                        break;
+                    }
                     batchSettled = true;
                     session.queue.commitBatch(batch);
                     this.clearRequested = true;
@@ -1627,10 +1646,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                         }
                         continue;
                     }
-                    // Dispatch commit point: every pre-dispatch bail-out above
-                    // requeued or released the never-ACKed batch, so the hub
-                    // ACK and user echo only fire once the turn is really going out.
-                    messageBuffer.addMessage(batch.message, 'user');
                     if (nativeUserCount === null) {
                         logger.warn('[opencode-remote] Native history unavailable; skipping fork point');
                     }
@@ -1639,16 +1654,26 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     // failed/cancelled requests may leave partial native history.
                     this.nativeHistoryUnverified = true;
                     this.nativeInputWriters.add(nativeInput);
-                    promptDispatched = true;
-                    if (attachInstructions) this.instructionsSent = true;
-                    batchSettled = true;
-                    session.queue.commitBatch(batch);
+                    promptAttempted = true;
                     try {
                         await backend.prompt(acpSessionId, promptContent, (message: AgentMessage) => {
                             this.handleAgentMessage(message);
+                        }, {
+                            timing: {
+                                onSent: () => {
+                                    // Dispatch commit point: every pre-dispatch bail-out above
+                                    // requeued or released the never-ACKed batch, so the hub
+                                    // ACK and user echo only fire once the turn is really going out.
+                                    promptDispatched = true;
+                                    if (attachInstructions) this.instructionsSent = true;
+                                    batchSettled = true;
+                                    messageBuffer.addMessage(batch.message, 'user');
+                                    session.queue.commitBatch(batch);
+                                }
+                            }
                         });
                     } catch (error) {
-                        if (isDefiniteAcpError(error)) {
+                        if (!batchSettled || isDefiniteAcpError(error)) {
                             this.completeNativeInput(nativeInput);
                         }
                         throw error;
@@ -1703,6 +1728,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     this.reportPromptFailure(error);
                 } finally {
                     this.promptInFlight = false;
+                    if (this.childExited) await this.requestExit('exit', () => this.abortController.abort());
                     this.activePromptModeHash = null;
                     this.setSteeringActive(false);
                     await this.drainSteerOperations();
@@ -1746,6 +1772,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 }
             } finally {
                 if (!batchSettled) {
+                    if (this.childExited || promptAttempted) {
+                        const ids = batch.items.flatMap(item => item.localId ? [item.localId] : []);
+                        if (ids.length) session.client.emitSteerIndeterminate(ids);
+                    }
                     session.queue.releaseBatch(batch);
                 }
                 this.conversationHistory.setBusy(false);
@@ -1784,7 +1814,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 // a processing message. A steer accepted in that window would
                 // start a brand-new turn instead of injecting mid-turn.
                 if (this.runtimeGate.isBlocked()
-                    || !this.promptInFlight
+                    || this.childExited || !this.promptInFlight
                     || !this.activeAcpSessionId
                     || !backend
                     || this.shouldExit
@@ -1941,7 +1971,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 // Recheck everything the durable/native-history awaits could
                 // have invalidated before sending to the backend.
                 if (this.runtimeGate.isBlocked()
-                    || !this.promptInFlight
+                    || this.childExited || !this.promptInFlight
                     || this.shouldExit
                     || this.steerEpoch !== steerEpoch
                     || this.backend !== backend
@@ -2533,7 +2563,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             if (this.clearRequested) await this.options.onClearCleanupFailed?.();
             throw failures.length === 1 ? failures[0] : new AggregateError(failures, 'OpenCode cleanup failed');
         }
-        if (this.clearRequested) await this.options.onClearCleanupComplete?.();
+        if (this.clearRequested) {
+            if (this.childExited) await this.options.onClearCleanupFailed?.();
+            else await this.options.onClearCleanupComplete?.();
+        }
 
         // Signal the runner only after the native backend is gone. If an
         // awaited teardown above fails, RemoteLauncherBase propagates that
