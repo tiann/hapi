@@ -1,0 +1,143 @@
+import { describe, expect, it } from 'bun:test'
+import type { ExternalRef } from '@hapi/protocol/types'
+import {
+    collectBlockerProbeText,
+    parseBlockerReferences,
+    type BlockerReference
+} from './blockerReference'
+
+function githubPr(repo: string, number: number, url?: string): ExternalRef {
+    return {
+        kind: 'github_pr',
+        repo,
+        number,
+        url: url ?? `https://github.com/${repo}/pull/${number}`,
+        role: 'primary'
+    }
+}
+
+function keysOf(refs: BlockerReference[]): string[] {
+    return refs.map((ref) => {
+        if (ref.kind === 'github') {
+            return `${ref.owner}/${ref.repo}#${ref.number}`
+        }
+        return `session:${ref.sessionId}`
+    }).sort()
+}
+
+describe('parseBlockerReferences — real AGENT_NOTIFY_SUMMARY prose', () => {
+    it('extracts a fully-qualified upstream PR from census-shaped note text', () => {
+        // cursor inline model-error detect — blocked on tiann/hapi#987
+        const note = 'Waiting on upstream PR tiann/hapi#987 (Lane A, maintainer-only merge)'
+        expect(keysOf(parseBlockerReferences(note))).toEqual(['tiann/hapi#987'])
+    })
+
+    it('extracts a fork PR shorthand from census-shaped note text', () => {
+        // Peer #308 MCP alwaysLoad meta — blocked on heavygee/hapi#309
+        const note = 'blocked on PR heavygee/hapi#309'
+        expect(keysOf(parseBlockerReferences(note))).toEqual(['heavygee/hapi#309'])
+    })
+
+    it('extracts a github.com pull URL', () => {
+        const note = 'Blocked until https://github.com/tiann/hapi/pull/987 merges'
+        expect(keysOf(parseBlockerReferences(note))).toEqual(['tiann/hapi#987'])
+    })
+
+    it('extracts a github.com issues URL', () => {
+        const note = 'Waiting on https://github.com/tiann/hapi/issues/1996'
+        expect(keysOf(parseBlockerReferences(note))).toEqual(['tiann/hapi#1996'])
+    })
+
+    it('extracts a /sessions/<uuid> peer dependency', () => {
+        const note = 'Blocked on peer /sessions/96f67085-aaaa-4bbb-8ccc-ddddeeeeffff finishing the rebase'
+        expect(keysOf(parseBlockerReferences(note))).toEqual([
+            'session:96f67085-aaaa-4bbb-8ccc-ddddeeeeffff'
+        ])
+    })
+
+    it('extracts a bare UUID only when session/peer cue surrounds it', () => {
+        const uuid = '5d5d200a-1111-4222-8333-444455556666'
+        expect(keysOf(parseBlockerReferences(`waiting on session ${uuid}`))).toEqual([
+            `session:${uuid}`
+        ])
+        // Commit-ish UUID with no session cue must fail closed
+        expect(keysOf(parseBlockerReferences(`rebased onto ${uuid} and still stuck`))).toEqual([])
+    })
+
+    it('drops a self-session id', () => {
+        const self = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        const note = `Blocked on /sessions/${self} somehow`
+        expect(parseBlockerReferences(note, { selfSessionId: self })).toEqual([])
+    })
+})
+
+describe('parseBlockerReferences — fail closed on lossy prose', () => {
+    it('ignores a bare #N with no linked externalRef (the #192 mis-cite case)', () => {
+        // 8e8f4e6e spawn-peer remit — mis-cited as "#192" when the real PR was #1922
+        const note = 'Waiting for #192 to land before continuing'
+        expect(parseBlockerReferences(note)).toEqual([])
+        expect(parseBlockerReferences(note, { externalRefs: [] })).toEqual([])
+    })
+
+    it('ignores a bare #N when linked refs do not uniquely match that number', () => {
+        const note = 'Waiting for #192 to merge'
+        const refs = [
+            githubPr('heavygee/hapi', 1922),
+            githubPr('tiann/hapi', 987, 'https://github.com/tiann/hapi/pull/987')
+        ]
+        // #192 matches neither linked number → fail closed
+        expect(parseBlockerReferences(note, { externalRefs: refs })).toEqual([])
+    })
+
+    it('qualifies a bare PR #N only when exactly one linked externalRef shares the number', () => {
+        const note = 'blocked on PR #309'
+        const refs = [githubPr('heavygee/hapi', 309)]
+        expect(keysOf(parseBlockerReferences(note, { externalRefs: refs }))).toEqual([
+            'heavygee/hapi#309'
+        ])
+    })
+
+    it('does not qualify a bare #N when two linked refs share the same number on different repos', () => {
+        const note = 'Waiting on #42'
+        const refs = [
+            githubPr('acme/one', 42),
+            githubPr('acme/two', 42)
+        ]
+        expect(parseBlockerReferences(note, { externalRefs: refs })).toEqual([])
+    })
+
+    it('ignores GHES / non-github.com URLs (Variant A host scope)', () => {
+        const note = 'Blocked on https://lhs.ghe.com/lockhouse/infra/pull/491'
+        expect(parseBlockerReferences(note)).toEqual([])
+    })
+
+    it('ignores operator-action prose with no resolvable reference', () => {
+        const note = 'needs operator to run opunlock and confirm the CTO checkboxes'
+        expect(parseBlockerReferences(note)).toEqual([])
+    })
+
+    it('does not treat a fully-qualified owner/repo#N as a bare number needing externalRefs', () => {
+        const note = 'Waiting on tiann/hapi#987'
+        // No externalRefs required
+        expect(keysOf(parseBlockerReferences(note))).toEqual(['tiann/hapi#987'])
+    })
+
+    it('dedupes the same PR cited as URL and as owner/repo#N', () => {
+        const note = 'See https://github.com/tiann/hapi/pull/987 and tiann/hapi#987'
+        expect(keysOf(parseBlockerReferences(note))).toEqual(['tiann/hapi#987'])
+    })
+})
+
+describe('collectBlockerProbeText', () => {
+    it('joins non-empty parts and drops blanks', () => {
+        expect(collectBlockerProbeText([
+            '  waiting on tiann/hapi#987  ',
+            null,
+            undefined,
+            '',
+            'also peer /sessions/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        ])).toBe(
+            'waiting on tiann/hapi#987\nalso peer /sessions/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        )
+    })
+})

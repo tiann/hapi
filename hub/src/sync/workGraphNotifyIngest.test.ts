@@ -1556,4 +1556,26 @@ describe('buildOperatorUnblockEvent (#1717 posterity record)', () => {
         })
         expect(event.payload_json).toMatchObject({ prior_status: null, prior_note: null, prior_at: null })
     })
+
+    it('defaults provenance to the web action menu and accepts a hub override (#2966)', () => {
+        const web = buildOperatorUnblockEvent({
+            sessionId: 'sess-1',
+            ownerUserId: 1,
+            reason: 'clicked',
+            acknowledgedAt: 1,
+            priorNotify: null
+        })
+        expect(web.provenance).toBe('hapi-web/session-action-menu')
+
+        const hub = buildOperatorUnblockEvent({
+            sessionId: 'sess-1',
+            ownerUserId: 1,
+            reason: 'auto-resolved:tiann/hapi#987: status corrected, session not resumed',
+            acknowledgedAt: 2,
+            priorNotify: { status: 'blocked', at: 1, note: 'Waiting on tiann/hapi#987' },
+            provenance: 'hapi-hub/blocker-resolution'
+        })
+        expect(hub.provenance).toBe('hapi-hub/blocker-resolution')
+        expect(hub.summary?.startsWith('auto-resolved:')).toBe(true)
+    })
 })

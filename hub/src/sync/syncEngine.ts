@@ -95,6 +95,14 @@ import { AutomaticTitleSuggestionService } from './automaticTitleSuggestion'
 import { extractMessageEventType } from '../notifications/eventParsing'
 import { SessionEnumerationCache } from './sessionEnumerationCache'
 import { buildOperatorUnblockEvent, deliveredOperatorReplyAt, extractSessionNotifySignal, messageReceivedAt, notifySignalIdentity, operatorReplyDeliveredAt, ingestNotifySummaryFromMessage, isDeliveredOperatorReply, isOperatorReplyMessage } from './workGraphNotifyIngest'
+import {
+    createBlockerResolutionSweepState,
+    createGithubIssueFetcher,
+    isBlockerResolutionEnabled,
+    runBlockerResolutionSweep,
+    sessionStillHasBlocker,
+    type BlockerResolutionSweepState,
+} from './blockerResolution'
 import { MetadataSchema, type OpenCodeRewindOperation } from '@hapi/protocol/schemas'
 import type { OpenCodeRewindReport } from '@hapi/protocol/apiTypes'
 import { extractTodoWriteTodosFromMessageContent } from './todos'
@@ -367,6 +375,8 @@ export class SyncEngine {
     /** Completed turns whose final chat message may still be in transit. */
     private readonly titleTurnCompletedIds = new Set<string>()
     private readonly rpcGateway: RpcGateway
+    /** In-memory cooldown for #2966 Variant A — never persisted (read-side only). */
+    private readonly blockerResolutionSweepState: BlockerResolutionSweepState = createBlockerResolutionSweepState()
     private inactivityTimer: NodeJS.Timeout | null = null
     /** Sessions that emitted `session-ready` (Cursor ACP or validated Pi get_state). */
     private readonly sessionReadyIds = new Set<string>()
@@ -682,7 +692,8 @@ export class SyncEngine {
         sessionId: string,
         reason: string,
         observedAt?: number,
-        observedKey?: string
+        observedKey?: string,
+        options?: { provenance?: string }
     ): { at: number; reason: string } | null {
         const session = this.getSession(sessionId)
         if (!session) return null
@@ -713,6 +724,8 @@ export class SyncEngine {
         // The log sorts by event time, so either of those filed today's
         // rationale among days-old activity, or outside a recent-events window
         // entirely. What was dismissed is carried as detail instead.
+        // Hub auto-resolution (#2966) reuses this path for status correction
+        // only — same ack chrome, distinct provenance, never a resume.
         const decidedAt = Date.now()
         try {
             this.store.workGraph.insertEvent(session.namespace, buildOperatorUnblockEvent({
@@ -725,7 +738,8 @@ export class SyncEngine {
                 // been replaced: an event that records the reason with null
                 // prior fields cannot be matched back to what was dismissed.
                 observedKey: observedKey ?? null,
-                priorNotify: priorNotify
+                priorNotify: priorNotify,
+                provenance: options?.provenance
             }), { ts: decidedAt })
         } catch (error) {
             // Best-effort ledger capture — never fail the operator's dismissal
@@ -3048,6 +3062,58 @@ export class SyncEngine {
         this.messageService.releaseMatureScheduledMessages(Date.now(), held)
         void this.reconcileOpenCodeClears()
         this.reconcileDerivedToolWork()
+        // #2966 Variant A: correct stale blocked self-reports when a cited
+        // blocker has cleared. Same tick piggyback as keepalive-idle — no
+        // new scheduler. Status correction only; never auto-resumes.
+        void this.reconcileBlockerResolutions()
+    }
+
+    /**
+     * Read-side blocker-resolution sweep (#2966 Variant A).
+     *
+     * Parses existing notify prose, checks live GitHub / peer state, and
+     * acknowledges via the existing blocked-ack path when every parsed
+     * reference is confidently resolved. Does not persist a durable blocker
+     * reference (no schema) and does not wake the session.
+     *
+     * Piggybacked on the inactivity tick (same comment at expireInactive) —
+     * not a logical part of expiry, shares the 5s cadence to avoid a second
+     * timer. Per-session checks are minutes-scale; see blockerResolution.ts
+     * rate-limit math. Auto-clear reasons use the `auto-resolved:` prefix so
+     * they stay distinguishable from operator acks (known Variant A limit).
+     */
+    private async reconcileBlockerResolutions(): Promise<void> {
+        if (!isBlockerResolutionEnabled()) return
+        const state = this.blockerResolutionSweepState
+        try {
+            await runBlockerResolutionSweep({
+                sessions: this.sessionCache.getSessions(),
+                state,
+                deps: {
+                    // 403/429 → rate_limited; the sweep stamps
+                    // state.githubRateLimitedUntil (30m backoff) and fails closed.
+                    fetchGithubIssue: createGithubIssueFetcher(),
+                    getSession: (sessionId) => this.sessionCache.getSession(sessionId)
+                },
+                getSessionForApply: (sessionId) => this.sessionCache.getSession(sessionId),
+                applyClearance: (clearance) => {
+                    // Ordering guard: never ack a session that has already
+                    // left the blocking footer we evaluated against.
+                    const current = this.sessionCache.getSession(clearance.sessionId)
+                    if (!sessionStillHasBlocker(current, clearance)) return false
+                    const ack = this.acknowledgeSessionBlocked(
+                        clearance.sessionId,
+                        clearance.reason,
+                        clearance.observedAt,
+                        clearance.observedKey,
+                        { provenance: 'hapi-hub/blocker-resolution' }
+                    )
+                    return ack != null
+                }
+            })
+        } catch (error) {
+            console.error('[blocker-resolution] sweep failed', error)
+        }
     }
 
     /**
