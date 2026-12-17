@@ -3099,7 +3099,14 @@ export class SyncEngine {
         const state = this.blockerResolutionSweepState
         // Reuse hub githubPrAwareness (#1162) — default off, so stock hubs
         // make no outbound GitHub requests. Peer clears stay ungated.
-        const githubChecksEnabled = getConfiguration().githubPrAwareness
+        // Tests may fire expireInactive before createConfiguration(); match the
+        // setting default (off) rather than throwing mid-suite.
+        let githubChecksEnabled = false
+        try {
+            githubChecksEnabled = getConfiguration().githubPrAwareness
+        } catch {
+            githubChecksEnabled = false
+        }
         try {
             await runBlockerResolutionSweep({
                 sessions: this.sessionCache.getSessions(),
