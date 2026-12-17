@@ -806,6 +806,7 @@ export default {
   'tool.trace.callsSuffix': '回の呼び出し',
   'tool.result': '結果',
   'tool.duration': '所要時間',
+  'tool.exitCode': '終了コード',
   'tool.startedAt': '開始',
   'tool.completedAt': '終了',
   'tool.semanticTitle.readFile': 'ファイルを読み取り',
