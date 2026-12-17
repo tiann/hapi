@@ -14,13 +14,16 @@ import axios, { type AxiosInstance } from 'axios'
 import {
     extractAssistantPlainText,
     getPermissionModesForFlavor,
-    isMachineScopedNativeId,
+    isMachineScopedNativeIdField,
     isObject,
+    isSameNativeIdDedupIdentity,
     isSteeringSupportedForSession,
     hasActiveSteeringTurn,
     HAPI_PEER_DELIVERY_HEADER,
     HAPI_PEER_DELIVERY_HEADER_VALUE,
+    FOLLOW_SESSION_REDIRECTS_HEADER,
     type MessageDeliveryMode,
+    type NativeIdDedupIdentity,
 } from '@hapi/protocol'
 import { isSessionId } from '@hapi/protocol/apiTypes'
 import { normalizeSessionIdPrefix } from '@hapi/protocol/sessionCitation'
@@ -78,6 +81,7 @@ export type PingPeerSessionSummary = {
         path?: string | null
         machineId?: string | null
         agentSessionId?: string
+        nativeIdDedup?: NativeIdDedupIdentity
         lifecycleState?: string | null
         supersededBySessionId?: string
         piSessionId?: string
@@ -261,22 +265,23 @@ function readAgentSessionId(session: PingPeerSessionSummary): string {
     return typeof raw === 'string' ? raw.trim() : ''
 }
 
-function readAgentSessionScope(session: PingPeerSessionSummary): string | null {
-    const agentSessionId = readAgentSessionId(session).toLowerCase()
-    const flavor = session.metadata?.flavor?.trim().toLowerCase() ?? ''
-    if (!agentSessionId || !flavor) {
-        return null
+function readNativeIdDedup(session: PingPeerSessionSummary): NativeIdDedupIdentity | null {
+    return session.metadata?.nativeIdDedup ?? null
+}
+
+/** True only when hub-grade identity is present and identical across rows. */
+function agentMatchesShareIdentity(matches: PingPeerSessionSummary[]): boolean {
+    if (matches.length <= 1) return true
+    const identities = matches.map(readNativeIdDedup)
+    if (identities.some((identity) => identity === null)) {
+        return false
     }
-    // Mirror hub native-id boundaries (Pi + OpenCode + other machine-scoped flavors).
-    // Missing machineId still groups by flavor+id so same-thread hub churn can
-    // resolve; distinct machineIds keep separate scopes and stay ambiguous.
-    if (isMachineScopedNativeId(flavor)) {
-        const machineId = session.metadata?.machineId?.trim().toLowerCase() ?? ''
-        return machineId
-            ? `${flavor}:${machineId}:${agentSessionId}`
-            : `${flavor}:?:${agentSessionId}`
+    const first = identities[0]!
+    // Machine-scoped fields without a machine cannot prove sameness.
+    if (isMachineScopedNativeIdField(first.field) && !first.machineId) {
+        return false
     }
-    return `${flavor}:${agentSessionId}`
+    return identities.every((identity) => isSameNativeIdDedupIdentity(first, identity))
 }
 
 function formatPeerResolveHint(session: PingPeerSessionSummary): string {
@@ -338,8 +343,7 @@ function pickAgentSessionMatch(
     if (matches.length === 1) {
         return matches[0]!
     }
-    const scopes = matches.map(readAgentSessionScope)
-    if (scopes.some((scope) => scope === null) || new Set(scopes).size > 1) {
+    if (!agentMatchesShareIdentity(matches)) {
         throwPeerResolveAmbiguous(trimmed, matches, kind)
     }
     const sorted = sortPeersActiveThenUpdated(matches)
@@ -369,15 +373,13 @@ export function resolveSessionByPrefix(
         throw new PingPeerError('bad_args', 'session id prefix is required')
     }
 
+    // Exact hub ids stay authoritative even when a native id also matches.
     const exactHub = sessions.filter((session) => session.id === trimmed)
     if (exactHub.length === 1) {
         return exactHub[0]!
     }
 
     const hubPrefixMatches = sessions.filter((session) => session.id.startsWith(trimmed))
-    if (hubPrefixMatches.length === 1) {
-        return hubPrefixMatches[0]!
-    }
     if (hubPrefixMatches.length > 1) {
         throwPeerResolveAmbiguous(trimmed, hubPrefixMatches, 'hub id prefix')
     }
@@ -386,18 +388,58 @@ export function resolveSessionByPrefix(
     const agentExact = sessions.filter(
         (session) => readAgentSessionId(session).toLowerCase() === needleLower
     )
-    if (agentExact.length > 0) {
-        return pickAgentSessionMatch(agentExact, trimmed, 'agentSessionId')
+    const agentPrefixMatches = agentExact.length > 0
+        ? []
+        : sessions.filter((session) =>
+            readAgentSessionId(session).toLowerCase().startsWith(needleLower)
+        )
+    const agentMatches = agentExact.length > 0 ? agentExact : agentPrefixMatches
+    const agentKind = agentExact.length > 0 ? 'agentSessionId' : 'agentSessionId prefix'
+
+    if (hubPrefixMatches.length === 1) {
+        const hub = hubPrefixMatches[0]!
+        const foreignNative = agentMatches.filter((session) => session.id !== hub.id)
+        if (foreignNative.length > 0) {
+            throwPeerResolveAmbiguous(
+                trimmed,
+                [hub, ...foreignNative],
+                'hub id prefix vs agentSessionId'
+            )
+        }
+        return hub
     }
 
-    const agentPrefixMatches = sessions.filter((session) =>
-        readAgentSessionId(session).toLowerCase().startsWith(needleLower)
-    )
-    if (agentPrefixMatches.length > 0) {
-        return pickAgentSessionMatch(agentPrefixMatches, trimmed, 'agentSessionId prefix')
+    if (agentMatches.length > 0) {
+        return pickAgentSessionMatch(agentMatches, trimmed, agentKind)
     }
 
     throwPeerResolveNotFound(trimmed, sessions)
+}
+
+/** set-mode only: exact hub id or unique hub prefix — never successor / native lookup. */
+export function resolveSessionByHubIdOrPrefix(
+    sessions: PingPeerSessionSummary[],
+    prefix: string
+): PingPeerSessionSummary {
+    const trimmed = prefix.trim()
+    if (!trimmed) {
+        throw new PingPeerError('bad_args', 'session id prefix is required')
+    }
+    const exactHub = sessions.filter((session) => session.id === trimmed)
+    if (exactHub.length === 1) {
+        return exactHub[0]!
+    }
+    const hubPrefixMatches = sessions.filter((session) => session.id.startsWith(trimmed))
+    if (hubPrefixMatches.length === 1) {
+        return hubPrefixMatches[0]!
+    }
+    if (hubPrefixMatches.length > 1) {
+        throwPeerResolveAmbiguous(trimmed, hubPrefixMatches, 'hub id prefix')
+    }
+    throw new PingPeerError(
+        'not_found',
+        `no hub session matching '${trimmed}'. set-mode targets the requested hub row only — use a hub id or unique hub prefix.`
+    )
 }
 
 function buildPeerSessionNotFoundError(prefix: string): PingPeerError {
@@ -414,9 +456,12 @@ async function followSupersessionChain(
 ): Promise<PingPeerSessionSummary> {
     let current = session
     const seen = new Set<string>()
-    for (let depth = 0; depth < 10; depth += 1) {
+    while (true) {
         if (seen.has(current.id)) {
-            return current
+            throw new PingPeerError(
+                'not_found',
+                `supersession chain cycles at ${current.id.slice(0, 8)}… — try list_peers for the live id`
+            )
         }
         seen.add(current.id)
 
@@ -452,9 +497,11 @@ async function followSupersessionChain(
                 continue
             }
         }
-        return current
+        throw new PingPeerError(
+            'not_found',
+            `supersession successor ${replacement.slice(0, 8)}… is missing — try list_peers for the live id`
+        )
     }
-    return current
 }
 
 export type ResolvePeerSessionTargetOptions = {
@@ -549,12 +596,17 @@ async function getSession(
     apiUrl: string,
     jwt: string,
     sessionId: string,
-    http: AxiosInstance
+    http: AxiosInstance,
+    options: { followRedirects?: boolean } = {}
 ): Promise<PingPeerSessionSummary> {
+    const followRedirects = options.followRedirects !== false
     const response = await http.get(
         `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}`,
         {
-            headers: authHeaders(jwt),
+            headers: {
+                ...authHeaders(jwt),
+                ...(followRedirects ? { [FOLLOW_SESSION_REDIRECTS_HEADER]: '1' } : {})
+            },
             timeout: 10_000,
             validateStatus: () => true
         }
@@ -1373,10 +1425,9 @@ export async function inspectPeer(options: InspectPeerOptions): Promise<InspectP
 
     const jwt = await exchangeJwt(apiUrl, accessToken, http)
     const sessions = await listSessions(apiUrl, jwt, http)
-    const matched = await resolvePeerSessionTarget(sessions, prefix, {
-        fetchSession: (sessionId) => tryGetSession(apiUrl, jwt, sessionId, http)
-    })
-    const live = await getSession(apiUrl, jwt, matched.id, http)
+    // Permission changes stay on the requested hub row — do not follow /clear successors.
+    const matched = resolveSessionByHubIdOrPrefix(sessions, prefix)
+    const live = await getSession(apiUrl, jwt, matched.id, http, { followRedirects: false })
     const meta = live.metadata ?? matched.metadata ?? null
     const [{ messages }, machineLabels] = await Promise.all([
         fetchSessionMessages(apiUrl, jwt, matched.id, messageLimit, http),

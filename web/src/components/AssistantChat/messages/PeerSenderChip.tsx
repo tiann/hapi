@@ -47,24 +47,10 @@ export function PeerSenderChip({ sourceSessionId, sourceName }: PeerSenderChipPr
 
     const label = formatSessionMentionChipLabel(title, id)
     const tip = formatSessionMentionTooltip(null, title, id)
-    // When the sessions query has loaded rows and this id is missing, do not
-    // offer a dead navigation. Empty/loading cache keeps the link (optimistic).
-    const sourceStillListed = sessions.length === 0 || sessions.some((session) => session.id === id)
-
-    if (!sourceStillListed) {
-        return (
-            <span
-                className={cn(SESSION_MENTION_CHIP_CLASSNAME, 'min-w-0 truncate text-[var(--app-hint)]')}
-                data-hapi-peer-delivery="true"
-                data-session-id={id}
-                data-session-title={title || undefined}
-                data-hapi-peer-source-gone="true"
-                title={tip.lines.join('\n')}
-            >
-                {label}
-            </span>
-        )
-    }
+    // Prefer live list titles when present; always keep the chip navigable.
+    // /sessions/$id follows hub merge redirects (FOLLOW_SESSION_REDIRECTS_HEADER
+    // on the web client), so a merged-away sender id still opens the survivor.
+    const sourceGoneFromList = sessions.length > 0 && !liveSession
 
     return (
         <button
@@ -73,6 +59,7 @@ export function PeerSenderChip({ sourceSessionId, sourceName }: PeerSenderChipPr
             data-hapi-peer-delivery="true"
             data-session-id={id}
             data-session-title={title || undefined}
+            data-hapi-peer-source-gone={sourceGoneFromList ? 'true' : undefined}
             aria-label={tip.ariaLabel}
             title={tip.lines.join('\n')}
             onClick={() => {
