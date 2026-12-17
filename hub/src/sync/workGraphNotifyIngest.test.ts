@@ -1255,12 +1255,18 @@ describe('extractSessionNotifySignal (#1717 blocked session-list chrome)', () =>
 
     const ts = 1_700_000_000_000
 
-    it('lowercases the status and carries the action as the operator note', () => {
+    it('lowercases the status and keeps action+summary in the operator note', () => {
         const signal = extractSessionNotifySignal(
             assistantOutput('Stuck.\nAGENT_NOTIFY_SUMMARY {"version":1,"status":"BLOCKED","action":"need prod creds","summary":"cannot deploy"}'),
             ts
         )
-        expect(signal).toEqual({ status: 'blocked', at: ts, note: 'need prod creds' })
+        // Both fields can carry distinct wait conditions for blocker-resolution
+        // (#2966) — dropping summary hid approvals behind a single-cite action.
+        expect(signal).toEqual({
+            status: 'blocked',
+            at: ts,
+            note: 'need prod creds\ncannot deploy'
+        })
     })
 
     it('falls back to summary when the footer carries no action', () => {
