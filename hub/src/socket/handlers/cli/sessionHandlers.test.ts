@@ -382,11 +382,15 @@ describe('cli session handlers', () => {
         add('scheduled', Date.now() + 60000)
         const ids = ['queued', '/clear', 'held', 'preparing', 'during-cleanup']
         ids.forEach(id => add(id))
+        add('matured', Date.now() - 1000)
+        socket.trigger('messages-indeterminate', { sid: session.id, localIds: ['matured', 'queued'] })
+        expect(store.messages.lookupQueuedMessage(session.id, 'matured').status).toBe('queued')
+        expect(store.messages.lookupQueuedMessage(session.id, 'queued').status).toBe('indeterminate')
         socket.trigger('session-end', { sid: session.id, time: Date.now(), reason, holdUndelivered: true })
         const rows = store.messages.getAllMessages(session.id)
         expect(rows.filter(r => r.invokedAt === null && r.deliveryState === 'indeterminate').map(r => r.localId)).toEqual(ids)
         expect(rows.find(r => r.localId === 'written')?.invokedAt).toBe(123)
-        expect(events).toEqual([{ type: 'messages-indeterminate', sessionId: session.id, localIds: ids }])
+        expect(events).toEqual([{ type: 'messages-indeterminate', sessionId: session.id, localIds: ids.slice(1) }])
         store.close()
     })
 

@@ -606,7 +606,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         if (!data || typeof data.sid !== 'string' || !Array.isArray(data.localIds)) {
             return
         }
-        const localIds = data.localIds.filter((id): id is string => typeof id === 'string')
+        let localIds = data.localIds.filter((id): id is string => typeof id === 'string')
         if (localIds.length === 0) return
         const sessionAccess = resolveSessionAccess(data.sid)
         if (!sessionAccess.ok) {
@@ -614,6 +614,14 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             return
         }
         try {
+            if ((sessionAccess.value.metadata as Metadata | null)?.flavor === 'opencode') {
+                // An unwritten prompt can include due scheduled rows. Keep those queued for the scheduler.
+                localIds = localIds.filter(id => {
+                    const row = store.messages.lookupQueuedMessage(data.sid, id)
+                    return row.status !== 'queued' || row.scheduledAt == null
+                })
+                if (!localIds.length) return
+            }
             store.recordMessagesIndeterminate(data.sid, localIds, sessionAccess.value.namespace)
         } catch (err) {
             console.error('recordMessagesIndeterminate failed', err)
