@@ -81,6 +81,25 @@ function markActive(engine: SyncEngine, sessionId: string, thinking = true): voi
 }
 
 describe('handleSessionChildExited owner guard', () => {
+    it('holds remote OpenCode input across reattachment when session-end was lost', () => {
+        const { engine, store } = createEngine(new Map())
+        try {
+            registerMachine(engine)
+            const { id } = createOwnedSession(engine, 'offline-exit', { flavor: 'opencode' })
+            markActive(engine, id)
+            store.messages.addMessage(id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'pending')
+            expect(engine.handleSessionChildExited({
+                machineId: MACHINE, namespace: NAMESPACE, sid: id, pid: PID,
+                processStartMarker: START_MARKER, time: Date.now()
+            })).toBe(true)
+            markActive(engine, id)
+            expect(store.messages.lookupQueuedMessage(id, 'pending').status).toBe('indeterminate')
+            expect(store.messages.getImmediateQueuedLocalMessages(id)).toHaveLength(0)
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('marks the current owner inactive instead of waiting for the keep-alive grace', () => {
         const { engine } = createEngine()
         try {
