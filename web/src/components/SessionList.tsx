@@ -136,7 +136,7 @@ import {
     getSessionBlockedState,
     sessionBlockedIsError,
     sessionIsBlocked,
-    sessionIsUnread
+    isSessionUnreadInList
 } from '@/lib/sessionAttention'
 import {
     getSessionLastSeenAt,
@@ -2767,10 +2767,7 @@ export function SessionList(props: {
         refetch: refetchScratchlistSessionIds
     } = useScratchlistSessionIds(api, showScratchlistOnly)
     const isSessionUnread = useCallback(
-        (session: SessionSummary) => sessionIsUnread(session, {
-            lastSeenAt: getSessionLastSeenAt(session.id),
-            manualUnreadAt: getSessionManualUnreadAt(session.id, session.readState)
-        }),
+        (session: SessionSummary) => isSessionUnreadInList(session),
         [lastSeenVersion] // eslint-disable-line react-hooks/exhaustive-deps
     )
     const { keepUnreadSessionsVisible } = useKeepUnreadSessionsVisible()
@@ -5508,6 +5505,7 @@ export function SessionList(props: {
         <Dialog open onOpenChange={(open) => { if (!open) dialog.onClose() }}>
             <DialogContent
                 ref={searchDialogRef}
+                data-session-search-dialog
                 className="flex h-[min(32rem,80dvh)] max-w-2xl flex-col overflow-hidden p-1"
                 aria-describedby={undefined}
                 onOpenAutoFocus={(event) => {

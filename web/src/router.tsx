@@ -23,7 +23,7 @@ import {
 } from '@/lib/sessionNavigation'
 import { App } from '@/App'
 import { SessionChat } from '@/components/SessionChat'
-import { SessionList } from '@/components/SessionList'
+import { prepareSidebarSessions, SessionList } from '@/components/SessionList'
 import { SidebarShowButton } from '@/components/SidebarToggle'
 import { NewSession } from '@/components/NewSession'
 import { WorkspaceBrowser } from '@/components/WorkspaceBrowser'
@@ -33,7 +33,10 @@ import { useAppGoBack } from '@/hooks/useAppGoBack'
 import { isTelegramApp } from '@/hooks/useTelegram'
 import { useSidebarResize } from '@/hooks/useSidebarResize'
 import { useChatShortcuts } from '@/hooks/useChatShortcuts'
+import { useSessionListView } from '@/hooks/useSessionListView'
 import { isChatShortcutEvent, isGlobalChatShortcutInScope, matchesChatShortcut } from '@/lib/chatShortcuts'
+import { getNextUnreadSessionId } from '@/lib/sessionAttention'
+import { createSessionComparator } from '@/lib/sessionListOrder'
 import {
     SESSION_FILES_PANEL_QUERY,
     SESSION_FILES_PANEL_RESIZE,
@@ -230,7 +233,8 @@ function SessionsPage() {
     const [searchDialogTrigger, setSearchDialogTrigger] = useState<{ element: HTMLElement | null } | null>(null)
     const closeSearchDialog = useCallback(() => setSearchDialogTrigger(null), [])
     const afterSearchDialogClose = useRef<(() => void) | null>(null)
-    const { sessionSearch: sessionSearchShortcut } = useChatShortcuts()
+    const { sessionSearch: sessionSearchShortcut, nextUnreadSession: nextUnreadSessionShortcut } = useChatShortcuts()
+    const { view: sessionListView } = useSessionListView()
     const sidebarHidden = !isSidebarVisible
     const shouldShowSidebar = isSessionsIndex || isSidebarVisible
     useEffect(() => {
@@ -316,11 +320,24 @@ function SessionsPage() {
     }, [router, setIsSidebarVisible, sidebarHidden])
 
     useEffect(() => {
-        if (!sessionSearchShortcut || sessions.length === 0) return
+        if ((!sessionSearchShortcut && !nextUnreadSessionShortcut) || sessions.length === 0) return
         const onKeyDown = (event: globalThis.KeyboardEvent) => {
-            if (!isChatShortcutEvent(event) || !matchesChatShortcut(event, sessionSearchShortcut)) return
-            if (!isGlobalChatShortcutInScope(event)) return
-            if (event.target instanceof Element && event.target.closest('[role="dialog"]')) return
+            if (!isChatShortcutEvent(event) || !isGlobalChatShortcutInScope(event)) return
+            const dialog = event.target instanceof Element ? event.target.closest('[role="dialog"]') : null
+            if (dialog && !dialog.hasAttribute('data-session-search-dialog')) return
+
+            if (matchesChatShortcut(event, nextUnreadSessionShortcut)) {
+                event.preventDefault()
+                const orderedSessions = prepareSidebarSessions(sessions, selectedSessionId)
+                    .sort(createSessionComparator(sessionListView))
+                const nextId = getNextUnreadSessionId(orderedSessions, selectedSessionId)
+                if (nextId === null) return
+                if (searchDialogTrigger) runAfterSearchDialogCloses(() => handleSelectSession(nextId))
+                else handleSelectSession(nextId)
+                return
+            }
+
+            if (dialog || !matchesChatShortcut(event, sessionSearchShortcut)) return
 
             event.preventDefault()
             const focused = document.activeElement
@@ -328,7 +345,8 @@ function SessionsPage() {
         }
         window.addEventListener('keydown', onKeyDown)
         return () => window.removeEventListener('keydown', onKeyDown)
-    }, [sessionSearchShortcut, sessions.length])
+    }, [handleSelectSession, nextUnreadSessionShortcut, runAfterSearchDialogCloses, searchDialogTrigger,
+        selectedSessionId, sessionListView, sessionSearchShortcut, sessions])
 
     return (
         <>

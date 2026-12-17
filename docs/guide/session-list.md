@@ -103,6 +103,11 @@ The dialog keeps its query separate
 from the sidebar and opens results through the same navigation as the sidebar.
 Change the search shortcut under **Settings → Shortcuts**.
 
+Press `Ctrl+G` (`⌘+G` on macOS) to go to the next unread session across
+projects and runners. It follows your session sort order and wraps to the top.
+If a search dialog is open, it closes when you jump. Change this shortcut under
+**Settings → Shortcuts**.
+
 The search field has two scopes. The icon at its left edge switches between
 them.
 

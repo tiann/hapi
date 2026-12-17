@@ -4,6 +4,7 @@ import { BLOCKED_NOTIFY_STALE_MS } from '@hapi/protocol'
 import {
     classifySessionAttention,
     getSessionBlockedState,
+    getNextUnreadSessionId,
     sessionBlockedIsError,
     sessionIsUnread,
 } from './sessionAttention'
@@ -34,6 +35,31 @@ function makeSummary(overrides: Partial<SessionSummary> & { id: string }): Sessi
         ...overrides
     }
 }
+
+describe('getNextUnreadSessionId', () => {
+    const unread = makeSummary({ id: 'shortcut-unread' })
+    const readState = { readRevision: 1000, manualUnread: false, version: 1 }
+    const read = makeSummary({ id: 'shortcut-read', readState })
+    const markedUnread = makeSummary({
+        id: 'shortcut-marked-unread',
+        readState: { ...readState, manualUnread: true }
+    })
+
+    it('starts at the first unread session when no chat is selected', () => {
+        expect(getNextUnreadSessionId([read, unread, markedUnread], null)).toBe(unread.id)
+    })
+
+    it('skips read sessions and wraps to the top after the last unread session', () => {
+        const sessions = [unread, read, markedUnread]
+        expect(getNextUnreadSessionId(sessions, unread.id)).toBe(markedUnread.id)
+        expect(getNextUnreadSessionId(sessions, markedUnread.id)).toBe(unread.id)
+    })
+
+    it('stays on the current chat when no other session is unread', () => {
+        expect(getNextUnreadSessionId([read, unread], unread.id)).toBeNull()
+        expect(getNextUnreadSessionId([], null)).toBeNull()
+    })
+})
 
 describe('classifySessionAttention', () => {
     it('keeps permission attention on the selected session', () => {

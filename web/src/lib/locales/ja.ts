@@ -1209,6 +1209,7 @@ export default {
   'settings.shortcuts.action.dictation': '音声または音声入力を切り替え',
   'settings.shortcuts.action.scratchlist': 'スクラッチリストを切り替え',
   'settings.shortcuts.action.sessionSearch': 'セッションを検索',
+  'settings.shortcuts.action.nextUnreadSession': '次の未読セッションに移動',
   'settings.shortcuts.record': 'ショートカットを入力…',
   'settings.shortcuts.unassigned': '未設定',
   'settings.shortcuts.clear': '解除',
