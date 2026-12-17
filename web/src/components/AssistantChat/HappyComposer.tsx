@@ -1464,6 +1464,13 @@ export function HappyComposer(props: {
             if (action === 'newline') {
                 return
             }
+            // Newline/expanded Ctrl/Cmd+Enter with canSend=false must not
+            // preventDefault — RichComposerInput inserts a <br> when the
+            // parent leaves Enter unhandled (pre-#1403 newline-mode behavior).
+            const newlineSemantics = isExpanded || composerEnterBehavior === 'newline'
+            if (action === 'send' && !canSend && newlineSemantics) {
+                return
+            }
             e.preventDefault()
             if (action === 'send' && canSend) {
                 flushAndSend()
