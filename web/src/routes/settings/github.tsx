@@ -69,7 +69,12 @@ export default function SettingsGithubPage() {
         // never displayed. See setGithubCredential's doc comment.
         mutationFn: (token: string) => api.setGithubCredential(token, statusQuery.data?.revision ?? 0),
         onMutate: async () => {
+            // Both errors now render above the configured/unconfigured split
+            // (see the comment at that render site), so a stale error from
+            // a *different* mutation can outlive the view transition that
+            // made it irrelevant unless every mutation clears both on start.
             setFormError(null)
+            setActionError(null)
             await queryClient.cancelQueries({ queryKey: statusQueryKey })
         },
         onSuccess: (status) => {
@@ -87,8 +92,13 @@ export default function SettingsGithubPage() {
     })
 
     const clear = useMutation({
-        mutationFn: () => api.clearGithubCredential(),
+        // Same reasoning as save: the revision this tab last rendered, not
+        // a fresh server-side read -- otherwise a tab that loaded before
+        // another tab replaced the credential would clear that replacement
+        // out from under it on confirm, with no warning.
+        mutationFn: () => api.clearGithubCredential(statusQuery.data?.revision ?? 0),
         onMutate: async () => {
+            setFormError(null)
             setActionError(null)
             await queryClient.cancelQueries({ queryKey: statusQueryKey })
         },
@@ -105,6 +115,7 @@ export default function SettingsGithubPage() {
     const recheck = useMutation({
         mutationFn: () => api.recheckGithubCredential(),
         onMutate: async () => {
+            setFormError(null)
             setActionError(null)
             await queryClient.cancelQueries({ queryKey: statusQueryKey })
         },
@@ -127,7 +138,13 @@ export default function SettingsGithubPage() {
                 <div className="space-y-4 px-3 py-3">
                     <p className="text-sm text-[var(--app-hint)]">{t('settings.github.whatHapiDoes')}</p>
 
-                    {!statusQuery.isSuccess ? (
+                    {!isOwner ? (
+                        // The query is `enabled: isOwner`, so for a non-owner it never
+                        // settles either way (not success, not error) -- without this
+                        // check first, `!statusQuery.isSuccess` below would show the
+                        // loading spinner forever instead of an explanation.
+                        <p className="text-sm text-[var(--app-hint)]">{t('settings.github.ownerOnly')}</p>
+                    ) : !statusQuery.isSuccess ? (
                         // `status` is `undefined` both while loading AND on error — rendering the
                         // setup form in either case would let an owner submit a brand-new token
                         // before learning the hub already has one configured, silently replacing
@@ -150,6 +167,16 @@ export default function SettingsGithubPage() {
                         </div>
                     ) : (
                         <>
+                            {/* Rendered here, not inside the setup form below, so a save
+                                conflict's error stays visible even after the invalidated
+                                query resolves and flips this view from the setup form to
+                                the configured state -- otherwise the rejection message
+                                vanishes the instant the winning credential's status loads,
+                                and a fast refresh can make that look like the rejected
+                                submission actually succeeded. */}
+                            {formError && <p className="text-sm text-red-500">{formError}</p>}
+                            {actionError && <p className="text-sm text-red-500">{actionError}</p>}
+
                             {!status?.configured && (
                                 <div className="space-y-2 rounded-lg border border-[var(--app-border)] bg-[var(--app-subtle-bg)] p-3 text-sm">
                                     <p className="font-medium">{t('settings.github.guidance.title')}</p>
@@ -192,7 +219,6 @@ export default function SettingsGithubPage() {
                                         placeholder="github_pat_…"
                                         className="w-full rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-3 py-2 text-sm text-[var(--app-fg)]"
                                     />
-                                    {formError && <p className="text-sm text-red-500">{formError}</p>}
                                     <Button type="submit" disabled={save.isPending || !tokenInput.trim()}>
                                         {save.isPending && <Spinner size="sm" label={null} className="text-[var(--app-button-text)]" />}
                                         {t('settings.github.save')}
@@ -226,7 +252,6 @@ export default function SettingsGithubPage() {
                                             </Button>
                                         </div>
                                     </div>
-                                    {actionError && <p className="text-sm text-red-500">{actionError}</p>}
 
                                     {check ? (
                                         <div className="space-y-1 rounded-lg border border-[var(--app-border)] p-3 text-sm">

@@ -247,7 +247,12 @@ export async function checkGithubToken(
     try {
         response = await fetchImpl(`${GITHUB_API_BASE}/user`, { headers: githubHeaders(token) })
     } catch (error) {
-        console.error('[github-credential] fetch to GitHub failed:', error)
+        // Never log the raw exception here -- same rule as the returned
+        // `error` field below, applied to the hub log too: a CR/LF-poisoned
+        // Authorization header makes fetch throw with the token embedded in
+        // its message, and `console.error(error)` would print that message
+        // (and the stack it's attached to) straight into the hub log.
+        console.error('[github-credential] fetch to GitHub failed:', error instanceof Error ? error.name : typeof error)
         return {
             result: 'error',
             login: null,
@@ -562,8 +567,19 @@ export async function setGithubCredential(
     return validateAndPersist(dataDir, token, fetchImpl, expectedRevision, stored, 'throw')
 }
 
-export async function clearGithubCredential(dataDir: string): Promise<GithubCredentialStatus> {
+/**
+ * `expectedRevision` is required for the same reason it's required on
+ * {@link setGithubCredential}: without it, a tab that loaded the page
+ * before another tab replaced the credential would clear whichever record
+ * is current under the lock when the owner confirms Remove -- deleting a
+ * replacement it never displayed, with no warning. Throws
+ * {@link GithubCredentialConflictError} on a stale revision instead of
+ * clearing the wrong record, same discard-must-not-read-as-success rule as
+ * a discarded save.
+ */
+export async function clearGithubCredential(dataDir: string, expectedRevision: number): Promise<GithubCredentialStatus> {
     const settingsFile = getSettingsFile(dataDir)
+    let applied = true
     // Return the ACTUAL persisted record, not a synthetic empty one: the
     // real revision after a clear is the caller's new baseline for its next
     // `expectedRevision` (see setGithubCredential) -- reporting a fake 0
@@ -571,10 +587,19 @@ export async function clearGithubCredential(dataDir: string): Promise<GithubCred
     // it was never actually at risk of.
     const next = await updateSettings(settingsFile, (settings) => {
         const current = readStored(settings)
-        const cleared: StoredGithubCredential = { revision: (current.revision ?? 0) + 1 }
+        const currentRevision = current.revision ?? 0
+        if (currentRevision !== expectedRevision) {
+            applied = false
+            return { settings, result: current, write: false }
+        }
+        const cleared: StoredGithubCredential = { revision: currentRevision + 1 }
         return { settings: { ...settings, githubCredential: cleared }, result: cleared }
     })
-    return buildStatus(next)
+    const status = buildStatus(next)
+    if (!applied) {
+        throw new GithubCredentialConflictError(status)
+    }
+    return status
 }
 
 /**

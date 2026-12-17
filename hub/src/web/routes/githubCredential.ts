@@ -23,10 +23,15 @@ const setGithubCredentialSchema = z.object({
     expectedRevision: z.number().int().min(0),
 }).strict()
 
+// Same requirement, carried as a query param since DELETE has no body
+// convention elsewhere in this API. z.coerce because query values arrive
+// as strings.
+const expectedRevisionQuerySchema = z.coerce.number().int().min(0)
+
 export type GithubCredentialRouteDeps = {
     getStatus: () => Promise<GithubCredentialStatus>
     setToken: (token: string, expectedRevision: number) => Promise<GithubCredentialStatus>
-    clear: () => Promise<GithubCredentialStatus>
+    clear: (expectedRevision: number) => Promise<GithubCredentialStatus>
     recheck: () => Promise<GithubCredentialStatus>
 }
 
@@ -34,7 +39,7 @@ function defaultDeps(dataDir: () => string): GithubCredentialRouteDeps {
     return {
         getStatus: () => getGithubCredentialStatus(dataDir()),
         setToken: (token, expectedRevision) => setGithubCredential(dataDir(), token, expectedRevision),
-        clear: () => clearGithubCredential(dataDir()),
+        clear: (expectedRevision) => clearGithubCredential(dataDir(), expectedRevision),
         recheck: async () => (await recheckGithubCredential(dataDir())) ?? getGithubCredentialStatus(dataDir()),
     }
 }
@@ -77,7 +82,19 @@ export function createGithubCredentialRoutes(
         if (c.get('namespace') !== 'default') {
             return c.json({ error: OWNER_ONLY_ERROR }, 403)
         }
-        return c.json(await deps.clear())
+        const parsed = expectedRevisionQuerySchema.safeParse(c.req.query('expectedRevision'))
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid query — expectedRevision is required' }, 400)
+        }
+        try {
+            return c.json(await deps.clear(parsed.data))
+        } catch (error) {
+            if (error instanceof GithubCredentialConflictError) {
+                return c.json({ error: error.message, code: 'conflict', status: error.status }, 409)
+            }
+            const message = error instanceof Error ? error.message : 'Failed to remove credential'
+            return c.json({ error: message }, 500)
+        }
     })
 
     app.post('/settings/github-credential/recheck', async (c) => {

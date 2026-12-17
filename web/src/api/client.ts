@@ -1872,8 +1872,8 @@ export class ApiClient {
         })
     }
 
-    async clearGithubCredential(): Promise<GithubCredentialStatus> {
-        return await this.request('/api/settings/github-credential', {
+    async clearGithubCredential(expectedRevision: number): Promise<GithubCredentialStatus> {
+        return await this.request(`/api/settings/github-credential?expectedRevision=${expectedRevision}`, {
             method: 'DELETE',
         })
     }

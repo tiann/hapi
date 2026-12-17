@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it, spyOn } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -178,6 +178,26 @@ describe('githubCredential', () => {
             expect(check.error).toBe('Network error contacting GitHub')
         })
 
+        it('keeps a secret-bearing exception out of the hub log too, not just the returned error field', async () => {
+            const secretToken = 'github_pat_super-secret-abc123'
+            const errorSpy = spyOn(console, 'error').mockImplementation(() => {})
+            try {
+                const fetchImpl = (async () => {
+                    throw new Error(`Authorization header rejected: Bearer ${secretToken}`)
+                }) as unknown as typeof fetch
+                await checkGithubToken(secretToken, fetchImpl)
+
+                expect(errorSpy).toHaveBeenCalled()
+                for (const call of errorSpy.mock.calls) {
+                    for (const arg of call) {
+                        expect(String(arg)).not.toContain(secretToken)
+                    }
+                }
+            } finally {
+                errorSpy.mockRestore()
+            }
+        })
+
         it('rejects a token containing CR/LF before ever calling fetch — a poisoned header must not reach the network layer', async () => {
             let fetchCalled = false
             const fetchImpl = (async () => {
@@ -345,7 +365,7 @@ describe('githubCredential', () => {
             const fetchImpl = (async () => jsonResponse({ login: 'octocat' })) as unknown as typeof fetch
             await setGithubCredential(dir, 'github_pat_abcdef1234', 0, fetchImpl)
 
-            const status = await clearGithubCredential(dir)
+            const status = await clearGithubCredential(dir, 1)
             expect(status.configured).toBe(false)
             expect(status.hint).toBeNull()
             expect(status.broadScopeWarning).toBe(false)
@@ -363,6 +383,31 @@ describe('githubCredential', () => {
             // And the follow-up save a real client would now make, using the
             // revision clearGithubCredential just reported, must succeed.
             await setGithubCredential(dir, 'new-token', status.revision, fetchImpl)
+        })
+
+        it('a stale tab confirming Remove gets a conflict instead of deleting a replacement credential it never saw', async () => {
+            dir = makeTempDir()
+            const fetchImpl = (async () => jsonResponse({ login: 'octocat' })) as unknown as typeof fetch
+            await setGithubCredential(dir, 'token-A', 0, fetchImpl)
+            // Tab 1 loaded the page here and still believes the revision is 1.
+            const staleRevisionTab1SawEarlier = await currentRevision(dir)
+
+            // Tab 2 replaces the credential (revision 1 -> 2) before tab 1
+            // confirms Remove.
+            await setGithubCredential(dir, 'token-B', staleRevisionTab1SawEarlier, fetchImpl)
+
+            let caught: unknown = null
+            try {
+                await clearGithubCredential(dir, staleRevisionTab1SawEarlier)
+            } catch (error) {
+                caught = error
+            }
+
+            expect(caught).toBeInstanceOf(GithubCredentialConflictError)
+            expect((caught as GithubCredentialConflictError).status.configured).toBe(true)
+            // token-B must survive -- tab 1's stale Remove must not have cleared it.
+            const onDisk = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'))
+            expect(onDisk.githubCredential.token).toBe('token-B')
         })
 
         it('does not carry a stored expiry over to a REPLACEMENT token on a generic 401 — only a recheck of the same token may reuse it', async () => {
@@ -429,7 +474,7 @@ describe('githubCredential', () => {
                 if (href.endsWith('/user')) {
                     // A concurrent Remove lands while this recheck's network
                     // validation is still in flight.
-                    await clearGithubCredential(dir as string)
+                    await clearGithubCredential(dir as string, await currentRevision(dir as string))
                     return jsonResponse({ login: 'octocat' })
                 }
                 return jsonResponse([])
@@ -476,7 +521,7 @@ describe('githubCredential', () => {
                 if (href.endsWith('/user')) {
                     // A concurrent Remove lands while this save's validation
                     // of the replacement token-B is still in flight.
-                    await clearGithubCredential(dir as string)
+                    await clearGithubCredential(dir as string, revBeforeRace)
                     return jsonResponse({ login: 'octocat' })
                 }
                 return jsonResponse([])
@@ -504,7 +549,7 @@ describe('githubCredential', () => {
                     // leaves the stored token at `undefined` — identical to what
                     // it was before this save started. A guard that only compares
                     // token values would see "no change" and write anyway.
-                    await clearGithubCredential(dir as string)
+                    await clearGithubCredential(dir as string, 0)
                     cleared = true
                     return jsonResponse({ login: 'octocat' })
                 }

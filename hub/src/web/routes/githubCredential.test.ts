@@ -149,18 +149,48 @@ describe('github credential routes', () => {
         expect(body.status).toEqual(winningStatus)
     })
 
-    it('clears the credential on DELETE', async () => {
-        let cleared = false
+    it('clears the credential on DELETE, passing the expectedRevision query param through', async () => {
+        let receivedExpectedRevision: number | null = null
         const app = createApp({
-            clear: async () => {
-                cleared = true
+            clear: async (expectedRevision) => {
+                receivedExpectedRevision = expectedRevision
                 return NOT_CONFIGURED
             },
         })
-        const response = await app.request('/api/settings/github-credential', { method: 'DELETE' })
+        const response = await app.request('/api/settings/github-credential?expectedRevision=3', { method: 'DELETE' })
         expect(response.status).toBe(200)
         expect(await response.json()).toEqual(NOT_CONFIGURED)
-        expect(cleared).toBe(true)
+        expect(receivedExpectedRevision as number | null).toBe(3)
+    })
+
+    it('rejects a DELETE missing expectedRevision — a stale tab must not be able to clear a replacement credential it never saw', async () => {
+        const app = createApp({
+            clear: async () => {
+                throw new Error('should not clear')
+            },
+        })
+        const response = await app.request('/api/settings/github-credential', { method: 'DELETE' })
+        expect(response.status).toBe(400)
+    })
+
+    it('maps a discarded DELETE to 409, not 200 — same discard-must-not-read-as-success rule as a discarded save', async () => {
+        const winningStatus: GithubCredentialStatus = {
+            configured: true,
+            hint: '••••bbbb',
+            broadScopeWarning: false,
+            check: null,
+            revision: 5,
+        }
+        const app = createApp({
+            clear: async () => {
+                throw new GithubCredentialConflictError(winningStatus)
+            },
+        })
+        const response = await app.request('/api/settings/github-credential?expectedRevision=1', { method: 'DELETE' })
+        expect(response.status).toBe(409)
+        const body = await response.json() as { code?: string; status?: GithubCredentialStatus }
+        expect(body.code).toBe('conflict')
+        expect(body.status).toEqual(winningStatus)
     })
 
     it('triggers a recheck on POST .../recheck', async () => {

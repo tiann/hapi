@@ -575,6 +575,7 @@ export default {
   'settings.github.loading': 'Loading…',
   'settings.github.loadError': 'Could not load the current GitHub credential status.',
   'settings.github.retry': 'Retry',
+  'settings.github.ownerOnly': 'Only the hub owner can view or manage this credential.',
   'settings.github.result.valid': 'Working',
   'settings.github.result.invalid': 'GitHub rejected this token',
   'settings.github.result.expired': 'Token has expired',
