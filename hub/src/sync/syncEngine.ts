@@ -95,6 +95,8 @@ import { AutomaticTitleSuggestionService } from './automaticTitleSuggestion'
 import { extractMessageEventType } from '../notifications/eventParsing'
 import { SessionEnumerationCache } from './sessionEnumerationCache'
 import { buildOperatorUnblockEvent, deliveredOperatorReplyAt, extractSessionNotifySignal, messageReceivedAt, notifySignalIdentity, operatorReplyDeliveredAt, ingestNotifySummaryFromMessage, isDeliveredOperatorReply, isOperatorReplyMessage, type OperatorUnblockClearedBy } from './workGraphNotifyIngest'
+
+type BlockedAckSource = OperatorUnblockClearedBy['kind']
 import {
     createBlockerResolutionSweepState,
     createGithubIssueFetcher,
@@ -693,7 +695,11 @@ export class SyncEngine {
         reason: string,
         observedAt?: number,
         observedKey?: string,
-        options?: { clearedBy?: OperatorUnblockClearedBy }
+        /**
+         * Who cleared the block (#1717 / #2888 / #2966). Defaults to web.
+         * Hub auto-resolution passes `'hub'`; agent self-clear passes `'agent'`.
+         */
+        source: BlockedAckSource = 'web'
     ): { at: number; reason: string } | null {
         const session = this.getSession(sessionId)
         if (!session) return null
@@ -725,8 +731,13 @@ export class SyncEngine {
         // rationale among days-old activity, or outside a recent-events window
         // entirely. What was dismissed is carried as detail instead.
         // Hub auto-resolution (#2966) reuses this path for status correction
-        // only — same ack chrome, clearedBy: { kind: 'hub' }, never a resume.
+        // only — same ack chrome, source 'hub', never a resume.
         const decidedAt = Date.now()
+        const clearedBy: OperatorUnblockClearedBy = source === 'agent'
+            ? { kind: 'agent', sessionId }
+            : source === 'hub'
+                ? { kind: 'hub' }
+                : { kind: 'web' }
         try {
             this.store.workGraph.insertEvent(session.namespace, buildOperatorUnblockEvent({
                 sessionId,
@@ -739,7 +750,7 @@ export class SyncEngine {
                 // prior fields cannot be matched back to what was dismissed.
                 observedKey: observedKey ?? null,
                 priorNotify: priorNotify,
-                clearedBy: options?.clearedBy
+                clearedBy
             }), { ts: decidedAt })
         } catch (error) {
             // Best-effort ledger capture — never fail the operator's dismissal
@@ -3106,7 +3117,7 @@ export class SyncEngine {
                         clearance.reason,
                         clearance.observedAt,
                         clearance.observedKey,
-                        { clearedBy: { kind: 'hub' } }
+                        'hub'
                     )
                     return ack != null
                 }
