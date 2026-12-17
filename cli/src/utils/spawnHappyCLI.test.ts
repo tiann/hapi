@@ -315,6 +315,15 @@ describe('spawnHappyCLI windowsHide behavior', () => {
       }
     });
 
+    it('preserves spaces in an explicit POSIX workspace name', async () => {
+      const { spawnHappyCLI } = await import('./spawnHappyCLI');
+      const cwd = '/workspace/project ';
+
+      spawnHappyCLI(['codex', '--started-by', 'runner'], { cwd });
+
+      expect(getSpawnOptionsOrThrow().env?.HAPI_INVOKED_CWD).toBe(cwd);
+    });
+
     it('prefers the explicit child cwd over an inherited HAPI_INVOKED_CWD', async () => {
       const { spawnHappyCLI } = await import('./spawnHappyCLI');
       const cwd = 'C:\\workspace\\project';

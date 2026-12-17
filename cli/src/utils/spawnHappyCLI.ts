@@ -29,6 +29,7 @@ import { spawn, spawnSync, SpawnOptions, type ChildProcess } from 'child_process
 import { join, isAbsolute, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isBunCompiled, projectPath } from '@/projectPath';
+import { getInvokedCwd } from '@/utils/invokedCwd';
 import { logger } from '@/ui/logger';
 import { existsSync } from 'node:fs';
 import { DISCLAIM_RESPONSIBILITY_ENV, shouldDisclaimResponsibility } from '@/runtime/disclaimExec';
@@ -157,17 +158,11 @@ function resolveInvokedCwd(cwd: SpawnOptions['cwd']): string {
     return fileURLToPath(cwd);
   }
 
-  if (typeof cwd === 'string' && cwd.trim().length > 0) {
-    const normalizedCwd = cwd.trim();
-    return isCrossPlatformAbsolutePath(normalizedCwd) ? normalizedCwd : resolve(normalizedCwd);
+  if (typeof cwd === 'string' && cwd.length > 0) {
+    return isCrossPlatformAbsolutePath(cwd) ? cwd : resolve(cwd);
   }
 
-  const inheritedInvokedCwd = process.env.HAPI_INVOKED_CWD?.trim();
-  if (inheritedInvokedCwd && isCrossPlatformAbsolutePath(inheritedInvokedCwd)) {
-    return inheritedInvokedCwd;
-  }
-
-  return process.cwd();
+  return getInvokedCwd();
 }
 
 export function resolveHappyCliExecutable(): string {
@@ -274,10 +269,10 @@ export function spawnHappyCLI(args: string[], options: SpawnOptions = {}): Child
   if (options.cwd !== undefined) {
     finalEnv.HAPI_INVOKED_CWD = resolveInvokedCwd(options.cwd);
   } else if (!compiledMode) {
-    const invokedCwd = finalEnv.HAPI_INVOKED_CWD?.trim();
+    const invokedCwd = finalEnv.HAPI_INVOKED_CWD;
     finalEnv.HAPI_INVOKED_CWD = invokedCwd && isCrossPlatformAbsolutePath(invokedCwd)
       ? invokedCwd
-      : resolveInvokedCwd(options.cwd);
+      : getInvokedCwd();
   }
   // Set or cleared explicitly so an inherited request never leaks to a child.
   if (disclaimResponsibility) {
