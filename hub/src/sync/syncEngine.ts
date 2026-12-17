@@ -44,6 +44,7 @@ import {
     waitUntilSessionActive,
 } from './sessionJobWake'
 import { SessionReceiptService } from './sessionReceiptService'
+import { forgetSessionSteerSentAt, rememberSteerSentAt } from './steerSentAt'
 
 import { isUserInputMessage } from '../store/sessionUserActivity'
 import { EventPublisher, type SyncEventListener } from './eventPublisher'
@@ -2166,6 +2167,8 @@ export class SyncEngine {
     }
 
     handleSessionEnd(payload: { sid: string; time: number; reason?: SessionEndReason }): void {
+        // A session's unanswered steers die with it; nothing can confirm them.
+        forgetSessionSteerSentAt(payload.sid)
         const before = this.sessionCache.getSession(payload.sid)
         if (before?.metadata?.opencodeClearOperation?.state === 'reserved' && payload.reason !== 'cleared') {
             const operation = before.metadata.opencodeClearOperation
@@ -3381,6 +3384,13 @@ export class SyncEngine {
             const settled = this.store.messages.lookupQueuedMessage(sessionId, messageId)
             if (settled.status === 'invoked') return { status: 'invoked', message: settled.message }
             if (result.steered) {
+                // The CLI answered after writing the steer request: the earliest
+                // hub-observable send moment. agy never echoes steers, so its
+                // confirmation only arrives at turn end; remembering the send
+                // moment stamps `invoked_at` above the reply it caused.
+                if (session.metadata?.flavor === 'agy') {
+                    rememberSteerSentAt(sessionId, localId)
+                }
                 return { status: 'steered', localId }
             }
             failure = result.error ?? 'Steer failed'
