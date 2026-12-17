@@ -1036,6 +1036,24 @@ describe('formatPeerSessionsList', () => {
         expect(text).not.toContain('flavor=')
     })
 
+    it('dense truncation drops a whole emoji that would straddle the 72-unit cutoff', async () => {
+        const { resolvePeerSessionLabel } = await import('./pingPeer')
+        const emoji = '\u{1F600}' // 😀 — two UTF-16 units
+        const straddling = `${'a'.repeat(71)}${emoji}` // 73 units
+        const fitting = `${'a'.repeat(70)}${emoji}` // 72 units
+        const session = (name: string) => ({
+            id: 'dddddddd-4444-4444-4444-444444444444',
+            active: false,
+            updatedAt: 1,
+            metadata: { name, flavor: 'cursor' }
+        })
+        const dropped = resolvePeerSessionLabel(session(straddling), { maxChars: 72 })
+        expect(dropped).toBe('a'.repeat(71))
+        expect(dropped).not.toMatch(/\uFFFD/)
+        expect(dropped.includes('\uD83D') || dropped.includes('\uDE00')).toBe(false)
+        expect(resolvePeerSessionLabel(session(fitting), { maxChars: 72 })).toBe(fitting)
+    })
+
     it('dense overflow footer stays short', async () => {
         const { formatPeerSessionsList } = await import('./pingPeer')
         const text = formatPeerSessionsList([

@@ -702,6 +702,30 @@ const MAX_PEER_LABEL_CHARS = 255
 const MAX_DENSE_PEER_LABEL_CHARS = 72
 
 /**
+ * Truncate to at most `maxUtf16Units` UTF-16 code units without splitting a
+ * surrogate pair (JS `.slice` is unit-based and can leave a lone high surrogate).
+ */
+function truncateUtf16Safe(text: string, maxUtf16Units: number): string {
+    if (maxUtf16Units <= 0 || !text) {
+        return ''
+    }
+    if (text.length <= maxUtf16Units) {
+        return text
+    }
+    let units = 0
+    let end = 0
+    for (const ch of text) {
+        const chUnits = ch.length
+        if (units + chUnits > maxUtf16Units) {
+            break
+        }
+        units += chUnits
+        end += chUnits
+    }
+    return text.slice(0, end)
+}
+
+/**
  * Hub fetch size for peer discovery: enough rows for the requested page, plus
  * padding for caller exclusion and an overflow probe. Caps at hub max (500).
  */
@@ -733,9 +757,7 @@ export function resolvePeerSessionLabel(
     if (!collapsed) {
         return session.id.slice(0, 8)
     }
-    return collapsed.length > maxChars
-        ? collapsed.slice(0, maxChars)
-        : collapsed
+    return truncateUtf16Safe(collapsed, maxChars)
 }
 
 /**
