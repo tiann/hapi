@@ -268,6 +268,8 @@ export class SharedCodexRoot {
             if (candidate === this.threadId) return true;
             visited.add(candidate);
             if (!this.ancestry.has(candidate)) {
+                // During teardown only the cached parent chain can prove ownership.
+                if (this.closed) return false;
                 try {
                     const thread = record(record(await this.client.request('thread/read', { threadId: candidate, includeTurns: false })).thread);
                     this.ancestry.set(candidate, string(thread.parentThreadId) ?? null);
@@ -298,7 +300,7 @@ export class SharedCodexRoot {
             ids => this.session.setSteerDeliveryState(ids, 'queued'));
         await this.queue.load();
         this.projection = new SharedCodexProjection(this.session, threadId, (id, content) => this.queue.committed(id, content),
-            undefined, async () => record(await this.client.request('thread/read', { threadId, includeTurns: false })).thread,
+            undefined, async () => this.closed ? undefined : record(await this.client.request('thread/read', { threadId, includeTurns: false })).thread,
             (threadId, item) => this.asyncQuestions.observeItem(threadId, item));
         this.session.updateMetadata(metadata => ({ ...withNativeSessionId(metadata, 'codex', threadId), capabilities: {
             ...metadata.capabilities, concurrentClients: true, terminal: !this.host.attached,
@@ -413,13 +415,6 @@ export class SharedCodexRoot {
             if (id) this.ancestry.set(id, string(thread.parentThreadId) ?? null);
         }
         const eventThread = string(p.threadId) ?? string(record(p.thread).id);
-        if (this.closed) {
-            // close() disconnects to cancel pending reads, then drains events
-            // accepted before disconnect. Only project to already bound threads.
-            const projection = eventThread && eventThread !== this.threadId ? this.children.get(eventThread) : this.projection;
-            await projection?.notification(method, params, modelAtReceipt, receivedAt);
-            return;
-        }
         if (this.host.attached && ['thread/reverted', 'thread/rolledBack'].includes(method)
             && eventThread && await this.ownsThread(eventThread)) { this.invalidateHistory(); return; }
         if (eventThread && eventThread !== this.threadId) {
@@ -427,7 +422,7 @@ export class SharedCodexRoot {
             let projection = this.children.get(eventThread);
             if (!projection) {
                 projection = new SharedCodexProjection(this.session, eventThread, async () => {}, this.threadId,
-                    async () => record(await this.client.request('thread/read', { threadId: eventThread, includeTurns: false })).thread,
+                    async () => this.closed ? undefined : record(await this.client.request('thread/read', { threadId: eventThread, includeTurns: false })).thread,
                     (threadId, item) => this.asyncQuestions.observeItem(threadId, item));
                 this.children.set(eventThread, projection);
             }
@@ -438,6 +433,9 @@ export class SharedCodexRoot {
             }
             await projection.notification(method, params); return;
         }
+        // Disconnect cancels pending reads. Drain accepted transcript events
+        // without starting lifecycle or queue work on a closing root.
+        if (this.closed) return this.projection.notification(method, params, modelAtReceipt, receivedAt);
         if (method === 'turn/completed') this.session.sendSessionEvent({ type: 'ready' });
         if (method === 'thread/name/updated' && (typeof p.threadName === 'string' || p.threadName === null)) {
             const name = p.threadName ?? undefined; this.session.updateMetadata(metadata => ({ ...metadata, name }));

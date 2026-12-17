@@ -984,6 +984,9 @@ describe('shared steering availability', () => {
             await started.promise;
             const answer = { threadId: 'thread', turnId: 'turn', item: { type: 'agentMessage', id: 'answer', text: 'final reply' } };
             f.native.notify('item/completed', answer);
+            f.native.notify('thread/started', { thread: { id: 'child', parentThreadId: 'thread' } });
+            f.native.notify('item/completed', { ...answer, threadId: 'child', item: { ...answer.item, text: 'child reply' } });
+            f.native.notify('item/completed', { ...answer, threadId: 'unrelated' });
             const stopping = archive.end(f.root);
             f.native.notify('thread/archived', { threadId: 'thread' });
             await new Promise(resolve => setImmediate(resolve));
@@ -997,8 +1000,12 @@ describe('shared steering availability', () => {
             f.native.notify('item/completed', { ...answer, item: { ...answer.item, id: 'late' } });
             queue.reject(new Error('Shared Codex client detached'));
             await closing;
-            expect(f.send.mock.calls.map(([body]) => body.message)).toEqual(['final reply']);
-            expect(f.send).toHaveBeenCalledBefore(death);
+            expect(f.send.mock.calls.map(([body]) => body)).toMatchObject([
+                { type: 'message', message: 'final reply' },
+                { type: 'agent-run-trace', agentId: 'child', message: { message: 'child reply' } }
+            ]);
+            expect(f.root.client.request).not.toHaveBeenCalledWith('thread/read', expect.anything());
+            expect(f.send.mock.invocationCallOrder.at(-1)).toBeLessThan(death.mock.invocationCallOrder[0]);
         } finally {
             queue.resolve({ data: [] });
             reply.resolve();
