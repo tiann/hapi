@@ -95,7 +95,14 @@ describe('resolveSessionByPrefix', () => {
                 metadata: {
                     name: 'Stale row',
                     flavor: 'cursor',
-                    agentSessionId: '8e1f4fd4-durable-agent'
+                    machineId: 'machine-a',
+                    agentSessionId: '8e1f4fd4-durable-agent',
+                    nativeIdDedup: {
+                        field: 'cursorSessionId',
+                        value: '8e1f4fd4-durable-agent',
+                        machineId: 'machine-a',
+                        bindingId: null
+                    }
                 }
             },
             {
@@ -105,7 +112,14 @@ describe('resolveSessionByPrefix', () => {
                 metadata: {
                     name: 'Current row',
                     flavor: 'cursor',
-                    agentSessionId: '8e1f4fd4-durable-agent'
+                    machineId: 'machine-a',
+                    agentSessionId: '8e1f4fd4-durable-agent',
+                    nativeIdDedup: {
+                        field: 'cursorSessionId',
+                        value: '8e1f4fd4-durable-agent',
+                        machineId: 'machine-a',
+                        bindingId: null
+                    }
                 }
             }
         ]
@@ -119,13 +133,35 @@ describe('resolveSessionByPrefix', () => {
                 id: 'aaaaaaaa-1111-1111-1111-111111111111',
                 active: false,
                 updatedAt: 50,
-                metadata: { name: 'Old', flavor: 'cursor', agentSessionId: 'peer-agent-aaaa' }
+                metadata: {
+                    name: 'Old',
+                    flavor: 'cursor',
+                    machineId: 'machine-a',
+                    agentSessionId: 'peer-agent-aaaa',
+                    nativeIdDedup: {
+                        field: 'cursorSessionId',
+                        value: 'peer-agent-aaaa',
+                        machineId: 'machine-a',
+                        bindingId: null
+                    }
+                }
             },
             {
                 id: 'bbbbbbbb-2222-2222-2222-222222222222',
                 active: true,
                 updatedAt: 100,
-                metadata: { name: 'Live', flavor: 'cursor', agentSessionId: 'peer-agent-aaaa' }
+                metadata: {
+                    name: 'Live',
+                    flavor: 'cursor',
+                    machineId: 'machine-a',
+                    agentSessionId: 'peer-agent-aaaa',
+                    nativeIdDedup: {
+                        field: 'cursorSessionId',
+                        value: 'peer-agent-aaaa',
+                        machineId: 'machine-a',
+                        bindingId: null
+                    }
+                }
             }
         ]
         expect(resolveSessionByPrefix(withAgent, 'peer-agent').id).toBe(withAgent[1]!.id)
@@ -196,7 +232,13 @@ describe('resolveSessionByPrefix', () => {
                     name: 'Pi A',
                     flavor: 'pi',
                     machineId: 'machine-a',
-                    agentSessionId: 'pi-thread-1'
+                    agentSessionId: 'pi-thread-1',
+                    nativeIdDedup: {
+                        field: 'piSessionId',
+                        value: 'pi-thread-1',
+                        machineId: 'machine-a',
+                        bindingId: null
+                    }
                 }
             },
             {
@@ -207,7 +249,13 @@ describe('resolveSessionByPrefix', () => {
                     name: 'Pi B',
                     flavor: 'pi',
                     machineId: 'machine-b',
-                    agentSessionId: 'pi-thread-1'
+                    agentSessionId: 'pi-thread-1',
+                    nativeIdDedup: {
+                        field: 'piSessionId',
+                        value: 'pi-thread-1',
+                        machineId: 'machine-b',
+                        bindingId: null
+                    }
                 }
             }
         ]
@@ -225,7 +273,13 @@ describe('resolveSessionByPrefix', () => {
                     name: 'OpenCode A',
                     flavor: 'opencode',
                     machineId: 'machine-a',
-                    agentSessionId: 'opencode-thread-1'
+                    agentSessionId: 'opencode-thread-1',
+                    nativeIdDedup: {
+                        field: 'opencodeSessionId',
+                        value: 'opencode-thread-1',
+                        machineId: 'machine-a',
+                        bindingId: null
+                    }
                 }
             },
             {
@@ -236,12 +290,87 @@ describe('resolveSessionByPrefix', () => {
                     name: 'OpenCode B',
                     flavor: 'opencode',
                     machineId: 'machine-b',
-                    agentSessionId: 'opencode-thread-1'
+                    agentSessionId: 'opencode-thread-1',
+                    nativeIdDedup: {
+                        field: 'opencodeSessionId',
+                        value: 'opencode-thread-1',
+                        machineId: 'machine-b',
+                        bindingId: null
+                    }
                 }
             }
         ]
         expect(() => resolveSessionByPrefix(withAgent, 'opencode-thread-1'))
             .toThrowError(/agentSessionId/)
+    })
+
+    it('refuses Codex rows that share a native id but differ by runtime binding', () => {
+        const withAgent: PingPeerSessionSummary[] = [
+            {
+                id: 'aaaaaaaa-1111-1111-1111-111111111111',
+                active: true,
+                updatedAt: 50,
+                metadata: {
+                    name: 'Codex A',
+                    flavor: 'codex',
+                    machineId: 'machine-a',
+                    agentSessionId: 'codex-thread-1',
+                    nativeIdDedup: {
+                        field: 'codexSessionId',
+                        value: 'codex-thread-1',
+                        machineId: 'machine-a',
+                        bindingId: 'binding-a'
+                    }
+                }
+            },
+            {
+                id: 'bbbbbbbb-2222-2222-2222-222222222222',
+                active: true,
+                updatedAt: 100,
+                metadata: {
+                    name: 'Codex B',
+                    flavor: 'codex',
+                    machineId: 'machine-a',
+                    agentSessionId: 'codex-thread-1',
+                    nativeIdDedup: {
+                        field: 'codexSessionId',
+                        value: 'codex-thread-1',
+                        machineId: 'machine-a',
+                        bindingId: 'binding-b'
+                    }
+                }
+            }
+        ]
+        expect(() => resolveSessionByPrefix(withAgent, 'codex-thread-1'))
+            .toThrowError(/agentSessionId/)
+    })
+
+    it('refuses a prefix that hits one hub id and a different native id', () => {
+        const sessions: PingPeerSessionSummary[] = [
+            {
+                id: 'abcd1234-1111-1111-1111-111111111111',
+                active: true,
+                metadata: { name: 'Hub hit' }
+            },
+            {
+                id: 'ffffffff-2222-2222-2222-222222222222',
+                active: true,
+                metadata: {
+                    name: 'Native hit',
+                    flavor: 'cursor',
+                    machineId: 'machine-a',
+                    agentSessionId: 'abcd1234-native-thread',
+                    nativeIdDedup: {
+                        field: 'cursorSessionId',
+                        value: 'abcd1234-native-thread',
+                        machineId: 'machine-a',
+                        bindingId: null
+                    }
+                }
+            }
+        ]
+        expect(() => resolveSessionByPrefix(sessions, 'abcd1234'))
+            .toThrowError(/hub id prefix vs agentSessionId/)
     })
 })
 
@@ -320,6 +449,22 @@ describe('resolvePeerSessionTarget', () => {
         }
         const resolved = await resolvePeerSessionTarget(sessions, oldId, { fetchSession })
         expect(resolved.id).toBe(newId)
+    })
+
+    it('follows more than ten OpenCode supersession hops to the live row', async () => {
+        const ids = Array.from({ length: 12 }, (_, i) =>
+            `${String(i).padStart(8, '0')}-0000-4000-8000-000000000000`
+        )
+        const sessions: PingPeerSessionSummary[] = ids.map((id, i) => ({
+            id,
+            active: i === ids.length - 1,
+            metadata: {
+                name: 'Cleared',
+                ...(i < ids.length - 1 ? { supersededBySessionId: ids[i + 1]! } : {})
+            }
+        }))
+        const resolved = await resolvePeerSessionTarget(sessions, ids[0]!)
+        expect(resolved.id).toBe(ids[ids.length - 1]!)
     })
 })
 
