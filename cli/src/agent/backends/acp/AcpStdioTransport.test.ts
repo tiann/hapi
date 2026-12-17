@@ -322,14 +322,14 @@ describe('AcpStdioTransport plain-text stdout', () => {
 });
 
 describe('AcpStdioTransport stdin errors', () => {
-    test.each([false, true])('drains trailing stdout after EPIPE unless recovering (%s)', async recovering => {
+    test.each([false, true])('drains trailing stdout after EPIPE (%s)', async recovering => {
         const transport = await AcpStdioTransport.create({ command: 'test-agent' });
         const notify = vi.fn();
         transport.onNotification(notify);
         if (recovering) transport.onExit(vi.fn());
         spawnState.stdinErrorHandlers[0](Object.assign(new Error('broken pipe'), { code: 'EPIPE' }));
         for (const handler of spawnState.stdoutDataHandlers) handler('{"jsonrpc":"2.0","method":"session/update"}\n');
-        expect(notify).toHaveBeenCalledTimes(recovering ? 0 : 1);
+        expect(notify).toHaveBeenCalledTimes(1);
     });
 
     test('rejects pending requests when stdin emits EPIPE', async () => {
@@ -859,6 +859,10 @@ describe('AcpStdioTransport exit signal', () => {
 
         for (const handler of spawnState.exitHandlers) handler(1, null);
 
+        const notify = vi.fn();
+        transport.onNotification(notify);
+        for (const handler of spawnState.stdoutDataHandlers) handler('{"jsonrpc":"2.0","method":"session/update"}\n');
+        expect(notify).toHaveBeenCalledTimes(1);
         expect(onExit).toHaveBeenCalledTimes(1);
     });
 

@@ -2613,7 +2613,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         // Before anything that can fail: a stream left open would keep
         // reconnecting to a subprocess that is on its way out.
         this.nativeTranscript?.close();
-        this.nativeTranscript = null;
         this.eventStream?.close();
         this.eventStream = null;
         this.clearAbortHandlers(this.session.client.rpcHandlerManager);
@@ -2636,6 +2635,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 this.backend = null;
             }
         }
+        this.nativeTranscript = null;
         if (this.happyServer) {
             try {
                 this.happyServer.stop();
@@ -3212,6 +3212,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     }
 
     private handleAgentMessage(rawMessage: AgentMessage): void {
+        if (this.childExited && (this.rewindInFlight || this.runtimeGate.isBlocked())) return;
         const message = presentQuestionToolCall(rawMessage);
         // v1 ACP strips the native summary/parent metadata (and old versions
         // strip message IDs too). The native transcript owns these text streams.

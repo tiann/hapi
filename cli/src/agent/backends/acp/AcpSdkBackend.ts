@@ -1394,6 +1394,8 @@ export class AcpSdkBackend implements AgentBackend {
             clearTimeout(timer);
         }
         this.sessionInfoRefreshTimers.clear();
+        // Keep the old handler attached until the exited child's pipes finish draining.
+        const drained = this.exitListener && !this.transport.isAlive() ? await this.transport.close().catch(() => false) : undefined;
         this.clearRunningThinkingTimer();
         await this.sessionUpdateQueue;
         for (const entry of this.childHandlers.values()) {
@@ -1417,7 +1419,7 @@ export class AcpSdkBackend implements AgentBackend {
         this.settlePendingElicitations();
         let agentEnded = false;
         try {
-            agentEnded = (await this.transport.close()) === true;
+            agentEnded = drained ?? (await this.transport.close()) === true;
             if (this.exitListener && !agentEnded) throw new Error('Cannot confirm ACP shutdown');
         } finally {
             this.transport = null;

@@ -487,7 +487,6 @@ export class AcpStdioTransport {
     }
 
     private handleStdout(chunk: string): void {
-        if (this.closed && this.exitHandler) return;
         this.buffer += chunk;
         let newlineIndex = this.buffer.indexOf('\n');
 

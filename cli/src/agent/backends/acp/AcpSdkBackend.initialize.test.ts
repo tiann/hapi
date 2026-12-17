@@ -59,6 +59,24 @@ describe('AcpSdkBackend.initialize', () => {
         }
     });
 
+    it('drains the old message handler after trailing pipe updates', async () => {
+        const backend = new AcpSdkBackend({ command: 'opencode', args: ['acp'] });
+        const events: string[] = [];
+        const close = vi.fn(async () => {
+            await Promise.resolve();
+            events.push('last update');
+            return true;
+        });
+        Object.assign(backend, {
+            exitListener: vi.fn(),
+            transport: { isAlive: () => false, close },
+            messageHandler: { drainBuffers: () => events.push('drain') }
+        });
+        await backend.disconnect();
+        expect(events).toEqual(['last update', 'drain']);
+        expect(close).toHaveBeenCalledOnce();
+    });
+
     it('advertises Cursor-compatible parameterized model picker support', async () => {
         const backend = new AcpSdkBackend({ command: 'agent', args: ['acp'] });
 
