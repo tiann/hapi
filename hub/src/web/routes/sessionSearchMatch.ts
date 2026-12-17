@@ -25,8 +25,17 @@ const SCORE_PATH = 300
 const SCORE_AGENT_SESSION_ID = 200
 const SCORE_SESSION_ID = 100
 
+/**
+ * Context-independent case fold for substring search. JS `toLowerCase` maps a
+ * trailing Greek capital sigma (Σ) to final sigma (ς), so a query like ΚΟΣ
+ * would miss a title ΚΟΣΜΟΣ after separate lowercasing. Fold ς → σ (U+03C3).
+ */
+function caseFoldForSearch(value: string): string {
+    return value.toLowerCase().replace(/\u03c2/g, '\u03c3')
+}
+
 export function normalizeSessionSearchQuery(raw: string): string {
-    return raw.trim().toLowerCase()
+    return caseFoldForSearch(raw.trim())
 }
 
 export function sessionSearchFields(session: Session): SessionSearchFields {
@@ -44,7 +53,7 @@ export function sessionSearchFields(session: Session): SessionSearchFields {
 function fieldContains(haystack: string, needle: string): boolean {
     // Empty needle matches every string via includes('') — reject after title
     // normalize strips a control-only query to ''.
-    return needle.length > 0 && haystack.length > 0 && haystack.toLowerCase().includes(needle)
+    return needle.length > 0 && haystack.length > 0 && caseFoldForSearch(haystack).includes(needle)
 }
 
 /**
@@ -58,7 +67,7 @@ export function scoreSessionSearchMatch(session: Session, normalizedQuery: strin
     const fields = sessionSearchFields(session)
     // Exact id beats any metadata mention of that id (limit 1 must return the
     // session itself, not a peer whose title/path copied the UUID).
-    if (fields.id.toLowerCase() === normalizedQuery) {
+    if (caseFoldForSearch(fields.id) === normalizedQuery) {
         return SCORE_EXACT_SESSION_ID
     }
     let score = 0

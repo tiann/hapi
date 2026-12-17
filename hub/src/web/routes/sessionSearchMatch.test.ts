@@ -54,6 +54,24 @@ describe('sessionSearchMatch', () => {
         expect(normalizeSessionSearchQuery('  HeTzNeR  ')).toBe('hetzner')
     })
 
+    it('matches Greek title prefixes despite final-sigma lowercasing', () => {
+        // JS: 'ΚΟΣ'.toLowerCase() → 'κος' (ς); 'ΚΟΣΜΟΣ'.toLowerCase() → 'κοσμος' (σ…ς).
+        // Without case-fold, includes() misses a literal prefix of the title.
+        const session = createSession({
+            metadata: {
+                name: 'ΚΟΣΜΟΣ',
+                path: '/tmp/greek',
+                host: 'localhost',
+                flavor: 'codex',
+                codexSessionId: 'cx-greek'
+            }
+        })
+        const q = normalizeSessionSearchQuery('ΚΟΣ')
+        expect(q).toBe('κοσ')
+        expect(q).not.toContain('\u03c2')
+        expect(scoreSessionSearchMatch(session, q)).toBe(400)
+    })
+
     it('scores name higher than path and agentSessionId', () => {
         const byName = createSession({
             metadata: { name: 'Arthur Scout deploy (hetzner)', path: '/tmp/x', host: 'localhost', flavor: 'cursor', cursorSessionId: 'cur-1' }
