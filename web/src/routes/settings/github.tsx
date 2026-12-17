@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { ApiError, type GithubCredentialCheckResult, type GithubCredentialStatus } from '@/api/client'
+import { apiErrorMessage, type GithubCredentialCheckResult, type GithubCredentialStatus } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/Spinner'
 import { SettingsPageContent, SettingsSection } from '@/components/settings/SettingsPrimitives'
@@ -78,7 +78,11 @@ export default function SettingsGithubPage() {
             void queryClient.invalidateQueries({ queryKey: statusQueryKey })
         },
         onError: (error) => {
-            setFormError(error instanceof ApiError ? error.message : t('dialog.error.default'))
+            // A 409 conflict means someone else's write already landed with
+            // a newer revision -- refetch so the next attempt's
+            // expectedRevision isn't the same stale value that just failed.
+            setFormError(apiErrorMessage(error, t('dialog.error.default')))
+            void queryClient.invalidateQueries({ queryKey: statusQueryKey })
         },
     })
 
@@ -93,7 +97,8 @@ export default function SettingsGithubPage() {
             void queryClient.invalidateQueries({ queryKey: statusQueryKey })
         },
         onError: (error) => {
-            setActionError(error instanceof ApiError ? error.message : t('dialog.error.default'))
+            setActionError(apiErrorMessage(error, t('dialog.error.default')))
+            void queryClient.invalidateQueries({ queryKey: statusQueryKey })
         },
     })
 
@@ -108,7 +113,8 @@ export default function SettingsGithubPage() {
             void queryClient.invalidateQueries({ queryKey: statusQueryKey })
         },
         onError: (error) => {
-            setActionError(error instanceof ApiError ? error.message : t('dialog.error.default'))
+            setActionError(apiErrorMessage(error, t('dialog.error.default')))
+            void queryClient.invalidateQueries({ queryKey: statusQueryKey })
         },
     })
 
