@@ -909,6 +909,27 @@ describe('runOpencode set-session-config handler', () => {
         expect(exit).not.toHaveBeenCalled();
     });
 
+    it.each(['reserve', 'abort'])('stops retrying clear %s when ACP exits during a REST outage', async phase => {
+        vi.useFakeTimers();
+        harness.triggerClear = phase === 'reserve';
+        harness.triggerCleanupFailure = phase === 'abort';
+        const request = harness.triggerClear ? harness.reserveOpenCodeClearSession : harness.abortOpenCodeClearSession;
+        const transient = Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+        request.mockImplementationOnce(async () => {
+            const options = harness.opencodeLoopArgs.at(-1);
+            (options?.onAcpExit as (() => void) | undefined)?.();
+            throw transient;
+        }).mockRejectedValueOnce(new Error('offline'));
+        try {
+            const run = runOpencode({ startedBy: 'runner' });
+            await vi.runAllTimersAsync();
+            await run;
+            expect(request).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('retries a transient abort notification before releasing cleanup-failure ownership', async () => {
         vi.useFakeTimers();
         harness.triggerCleanupFailure = true;

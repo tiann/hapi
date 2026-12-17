@@ -84,6 +84,7 @@ type OpencodeRemoteLauncherOptions = {
     // Called only after /clear reaches its FIFO position *and* this
     // launcher has disconnected its OpenCode backend. The caller then performs
     // the source lifecycle cleanup before requesting the fresh process.
+    onAcpExit?: () => void;
     onClearRequested?: () => Promise<void>;
     onClearCleanupComplete?: () => Promise<void>;
     onClearCleanupFailed?: () => Promise<void>;
@@ -497,6 +498,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
 
         backend.setExitListener(() => {
             this.childExited = true;
+            this.options.onAcpExit?.();
             session.client.holdUndeliveredOnEnd();
             this.compactAbortController?.abort();
             // A pending inbox receipt can itself block the foreground drain before cleanup.

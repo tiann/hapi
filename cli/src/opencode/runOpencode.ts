@@ -135,6 +135,7 @@ export async function runOpencode(opts: {
     // throughout it.
     let compactSupported = false;
     let clearRequested = false;
+    const acpExit = new AbortController();
     let clearReplacementSessionId: string | null = null;
     // Once a runner-backed /clear is accepted, hold later payloads until the
     // transition commits or the queued clear is cancelled. The hub redirects
@@ -620,8 +621,10 @@ export async function runOpencode(opts: {
                     compactTeardownInProgress = true;
                 }
             },
+            onAcpExit: () => acpExit.abort(),
             onClearRequested: async () => {
                 clearReplacementSessionId = await withRetry(() => api.reserveOpenCodeClearSession(session.sessionId), {
+                    signal: acpExit.signal,
                     minDelay: 500, maxDelay: 30_000, shouldRetry: isRetryableConnectionError
                 });
             },
@@ -635,6 +638,8 @@ export async function runOpencode(opts: {
             onClearCleanupFailed: async () => {
                 if (!clearReplacementSessionId) throw new Error('OpenCode clear cleanup failed without a reservation')
                 await withRetry(() => api.abortOpenCodeClearSession(session.sessionId, clearReplacementSessionId!), {
+                    // After exit, try once with the REST timeout and let the Hub reconcile on failure.
+                    ...(acpExit.signal.aborted ? { maxAttempts: 1 } : { signal: acpExit.signal }),
                     minDelay: 500, maxDelay: 30_000, shouldRetry: isRetryableConnectionError
                 });
             },
