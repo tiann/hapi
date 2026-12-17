@@ -6944,7 +6944,7 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
         }
     });
 
-    it.each(['pending', 'delivered', 'unknown', 'lost-delete', 'live-inbox'] as const)('replacement reconciles a %s durable steer before Retry', async state => {
+    it.each(['pending', 'delivered', 'unknown', 'lost-delete', 'live-inbox', 'local-switch'] as const)('replacement reconciles a %s durable steer before Retry', async state => {
         harness.detectedVersion = 'v2'; harness.discoveredPort = 48274; harness.discoveredPassword = 'test-only';
         let id = ''; let dead = false; let removed = false; let deletes = 0;
         const sessionId = 'acp-session-1';
@@ -6973,6 +6973,15 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
             await steerHandlerOf(stub)({ localId: 'v2-steer' });
             expect(id).toBeTruthy();
             dead = true;
+            if (state === 'local-switch') {
+                const switching = stub.rpcHandlers.get('switch')!({ to: 'local' });
+                rejectPrompt(new Error('aborted'));
+                await switching;
+                expect(await runPromise).toBe('switch');
+                expect(await resolveSteer()).toBeUndefined();
+                expect(stub.session.queue.cancelByLocalId('v2-steer')).not.toBe('in-flight');
+                return;
+            }
             harness.exitHandler!();
             rejectPrompt(new Error('exited'));
             expect(await runPromise).toBe('replace');

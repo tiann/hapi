@@ -2583,18 +2583,15 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         // durable-state await must not be able to send into the backend that is
         // about to be torn down (or a replacement one).
         this.closeSteerGate({ detachStrandedSteers: true });
-        const { session } = this;
-        session.interruptedSteers ??= new Map();
+        const interrupted = this.session.interruptedSteers ??= new Map();
         this.options.onSteerCancelHandlerChange?.(localId =>
-            this.v2Steers.has(localId) || session.interruptedSteers.has(localId) ? Promise.resolve('in-flight' as const) : undefined);
+            this.v2Steers.has(localId) || interrupted.has(localId) ? Promise.resolve('in-flight' as const) : undefined);
         await Promise.all(Array.from(this.v2Steers.values(), entry => entry.cancel('teardown')));
         for (const [localId, entry] of this.v2Steers) {
-            session.interruptedSteers.set(localId, {
-                sessionId: entry.sessionId, inputId: entry.inputId, admissionKnown: entry.admissionKnown
-            });
+            const { sessionId, inputId, admissionKnown } = entry;
+            if (this.childExited || this.exitReason !== 'switch') interrupted.set(localId, { sessionId, inputId, admissionKnown });
             entry.abandon();
         }
-        this.v2Steers.clear();
         this.session.client.rpcHandlerManager.registerHandler(RPC_METHODS.SteerQueuedMessage, async () => ({
             steered: false,
             error: 'Session ending'
@@ -2647,6 +2644,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             if (!this.exitReason) this.session.queue.close();
             this.abortController.abort();
         }
+        this.v2Steers.clear();
+        if (this.exitReason === 'switch' && !interrupted.size) this.options.onSteerCancelHandlerChange?.(null);
 
         // Signal the runner only after the native backend is gone. If an
         // awaited teardown above fails, RemoteLauncherBase propagates that
