@@ -25,6 +25,7 @@ import type {
     SessionSummary,
     SyncEvent
 } from '@/types/api'
+import { clearCodexQuestionReceipts } from '@/components/ToolCard/CodexQuestionSubmission'
 import { observeSessionDetail } from '@/lib/sessionDetailRead'
 import { queryKeys } from '@/lib/query-keys'
 import { applyAgyCatalogAnnouncement } from '@/lib/agyCatalogAnnouncement'
@@ -987,18 +988,14 @@ export function useSSE(options: {
 
             if (event.type === 'session-added' || event.type === 'session-updated' || event.type === 'session-removed') {
                 if (event.type === 'session-removed') {
+                    clearCodexQuestionReceipts(event.sessionId)
                     removeSessionSummary(event.sessionId)
                     void queryClient.removeQueries({ queryKey: queryKeys.session(event.sessionId) })
                     clearMessageWindow(event.sessionId)
                     queueScratchlistStatusInvalidation()
                 } else if (isSessionRecord(event.data) && event.data.id === event.sessionId) {
-                    const incoming = event.data
-                    observeSessionDetail(queryClient, event.sessionId, incoming)
-                    queryClient.setQueryData<SessionResponse>(queryKeys.session(event.sessionId), previous => ({ session: {
-                        ...incoming,
-                        contentRevision: Math.max(previous?.session.contentRevision ?? 0, incoming.contentRevision ?? 0),
-                        readState: mergeReadState(previous?.session.readState, incoming.readState)
-                    } }))
+                    observeSessionDetail(queryClient, event.sessionId, event.data)
+                    queryClient.setQueryData<SessionResponse>(queryKeys.session(event.sessionId), { session: event.data })
                     upsertSessionSummary(event.data)
                     if (event.type === 'session-added') {
                         queueScratchlistStatusInvalidation()
