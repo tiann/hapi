@@ -360,6 +360,11 @@ describe('runBlockerResolutionSweep', () => {
     it('backs off globally after a rate_limited GitHub response', async () => {
         const state = createBlockerResolutionSweepState()
         let fetches = 0
+        const warnings: unknown[][] = []
+        const originalWarn = console.warn
+        console.warn = (...args: unknown[]) => {
+            warnings.push(args)
+        }
         const deps: BlockerResolutionDeps = {
             fetchGithubIssue: async () => {
                 fetches += 1
@@ -367,57 +372,96 @@ describe('runBlockerResolutionSweep', () => {
             },
             getSession: noSession()
         }
-        await runBlockerResolutionSweep({
-            sessions: [
-                session({ id: 'a' }),
-                session({
-                    id: 'b',
-                    lastNotify: {
-                        status: 'blocked',
-                        at: NOW - 29_000,
-                        note: 'Waiting on tiann/hapi#988'
-                    }
-                })
-            ],
-            deps,
-            state,
-            now: NOW,
-            maxPerTick: 2,
-            rateLimitBackoffMs: 30 * 60 * 1000,
-            applyClearance: () => false
-        })
-        // First candidate hits rate_limited; second should short-circuit without
-        // another network-shaped call once the sweep stamped the backoff…
-        // Both may still enter evaluate, but fetchGithubIssue wrapper returns
-        // rate_limited without calling deps after the stamp on the same `now`.
-        expect(state.githubRateLimitedUntil).toBe(NOW + 30 * 60 * 1000)
-        // First fetch from deps; subsequent github checks in the same tick use
-        // the wrapper's early return (fetches stays 1) OR may call once each
-        // before stamp — either way no clearance and backoff is set.
-        expect(fetches).toBeGreaterThanOrEqual(1)
-        expect(fetches).toBeLessThanOrEqual(2)
+        try {
+            await runBlockerResolutionSweep({
+                sessions: [
+                    session({ id: 'a' }),
+                    session({
+                        id: 'b',
+                        lastNotify: {
+                            status: 'blocked',
+                            at: NOW - 29_000,
+                            note: 'Waiting on tiann/hapi#988'
+                        }
+                    })
+                ],
+                deps,
+                state,
+                now: NOW,
+                maxPerTick: 2,
+                rateLimitBackoffMs: 30 * 60 * 1000,
+                applyClearance: () => false
+            })
+            // First candidate hits rate_limited; second should short-circuit without
+            // another network-shaped call once the sweep stamped the backoff…
+            // Both may still enter evaluate, but fetchGithubIssue wrapper returns
+            // rate_limited without calling deps after the stamp on the same `now`.
+            expect(state.githubRateLimitedUntil).toBe(NOW + 30 * 60 * 1000)
+            // First fetch from deps; subsequent github checks in the same tick use
+            // the wrapper's early return (fetches stays 1) OR may call once each
+            // before stamp — either way no clearance and backoff is set.
+            expect(fetches).toBeGreaterThanOrEqual(1)
+            expect(fetches).toBeLessThanOrEqual(2)
+            expect(warnings.some((args) =>
+                typeof args[0] === 'string'
+                && args[0].includes('entering global GitHub backoff')
+            )).toBe(true)
 
-        fetches = 0
-        await runBlockerResolutionSweep({
-            sessions: [session({ id: 'c', lastNotify: {
-                status: 'blocked',
-                at: NOW - 1,
-                note: 'Waiting on tiann/hapi#999'
-            } })],
-            deps: {
-                fetchGithubIssue: async () => {
-                    fetches += 1
-                    return okClosed()
+            fetches = 0
+            warnings.length = 0
+            await runBlockerResolutionSweep({
+                sessions: [session({ id: 'c', lastNotify: {
+                    status: 'blocked',
+                    at: NOW - 1,
+                    note: 'Waiting on tiann/hapi#999'
+                } })],
+                deps: {
+                    fetchGithubIssue: async () => {
+                        fetches += 1
+                        return okClosed()
+                    },
+                    getSession: noSession()
                 },
-                getSession: noSession()
-            },
-            state,
-            now: NOW + 1_000,
-            applyClearance: () => {
-                throw new Error('must not clear while rate-limited')
-            }
-        })
-        expect(fetches).toBe(0)
+                state,
+                now: NOW + 1_000,
+                applyClearance: () => {
+                    throw new Error('must not clear while rate-limited')
+                }
+            })
+            expect(fetches).toBe(0)
+            // Quiet-from-backoff must be distinguishable from quiet-from-nothing.
+            expect(warnings.some((args) =>
+                typeof args[0] === 'string'
+                && args[0].includes('in global backoff')
+            )).toBe(true)
+            expect(state.loggedRateLimitedUntil).toBe(state.githubRateLimitedUntil)
+
+            // Same window again — no second deferred log (once per until value).
+            warnings.length = 0
+            await runBlockerResolutionSweep({
+                sessions: [session({ id: 'd', lastNotify: {
+                    status: 'blocked',
+                    at: NOW - 2,
+                    note: 'Waiting on tiann/hapi#1000'
+                } })],
+                deps: {
+                    fetchGithubIssue: async () => {
+                        fetches += 1
+                        return okClosed()
+                    },
+                    getSession: noSession()
+                },
+                state,
+                now: NOW + 2_000,
+                applyClearance: () => false
+            })
+            expect(warnings.some((args) =>
+                typeof args[0] === 'string'
+                && args[0].includes('in global backoff')
+            )).toBe(false)
+        } finally {
+            console.warn = originalWarn
+        }
     })
 
     it('does nothing when disabled', async () => {

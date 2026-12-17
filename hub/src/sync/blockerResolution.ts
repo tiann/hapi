@@ -424,6 +424,13 @@ export type BlockerResolutionSweepState = {
     lastCheckedAt: Map<string, number>
     /** Epoch ms until which GitHub GETs are skipped after 403/429. */
     githubRateLimitedUntil: number
+    /**
+     * Last `githubRateLimitedUntil` value we logged as an active backoff.
+     * Keeps the "in backoff" warning to once per window so a 5s tick does
+     * not spam — but still distinguishes quiet-from-rate-limit from
+     * quiet-because-nothing-resolved.
+     */
+    loggedRateLimitedUntil: number
     /** Last anonymous GitHub network spend per owner/repo. */
     repoLastNetworkAt: Map<string, number>
 }
@@ -432,6 +439,7 @@ export function createBlockerResolutionSweepState(): BlockerResolutionSweepState
     return {
         lastCheckedAt: new Map(),
         githubRateLimitedUntil: 0,
+        loggedRateLimitedUntil: 0,
         repoLastNetworkAt: new Map()
     }
 }
@@ -470,6 +478,19 @@ export async function runBlockerResolutionSweep(
     const cleared: BlockerClearance[] = []
     let checked = 0
 
+    // Observable degradation: "no clears" while in backoff must not look
+    // identical to "nothing resolved". Log once per backoff window.
+    if (
+        now < input.state.githubRateLimitedUntil
+        && input.state.loggedRateLimitedUntil !== input.state.githubRateLimitedUntil
+    ) {
+        console.warn('[blocker-resolution] GitHub checks deferred — in global backoff', {
+            until: input.state.githubRateLimitedUntil,
+            remainingMs: input.state.githubRateLimitedUntil - now
+        })
+        input.state.loggedRateLimitedUntil = input.state.githubRateLimitedUntil
+    }
+
     const deps: BlockerResolutionDeps = {
         ...input.deps,
         now,
@@ -480,10 +501,17 @@ export async function runBlockerResolutionSweep(
             const result = await input.deps.fetchGithubIssue(ref)
             if (result.kind === 'rate_limited') {
                 const backoff = input.rateLimitBackoffMs ?? BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS
-                input.state.githubRateLimitedUntil = Math.max(
-                    input.state.githubRateLimitedUntil,
-                    now + backoff
-                )
+                const until = Math.max(input.state.githubRateLimitedUntil, now + backoff)
+                if (until !== input.state.githubRateLimitedUntil) {
+                    console.warn('[blocker-resolution] entering global GitHub backoff', {
+                        until,
+                        backoffMs: backoff,
+                        repo: `${ref.owner}/${ref.repo}`,
+                        number: ref.number
+                    })
+                    input.state.loggedRateLimitedUntil = 0
+                }
+                input.state.githubRateLimitedUntil = until
             }
             return result
         }
