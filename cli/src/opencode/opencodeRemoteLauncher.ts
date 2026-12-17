@@ -498,6 +498,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         backend.setExitListener(() => {
             this.childExited = true;
             session.client.holdUndeliveredOnEnd();
+            this.compactAbortController?.abort();
             // A pending inbox receipt can itself block the foreground drain before cleanup.
             for (const entry of this.v2Steers.values()) void entry.cancel('teardown');
             // Let an active request drain final stdout and stderr through close.

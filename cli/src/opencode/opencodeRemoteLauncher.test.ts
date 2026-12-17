@@ -8962,6 +8962,19 @@ describe('opencodeRemoteLauncher v2 compact verification and discovery notice', 
         expect(sentAgentMessages.some((event) => (event as { type?: string }).type === 'compact-summary')).toBe(true);
     });
 
+    it('ends with an error on child exit during a pending v2 compaction poll', async () => {
+        harness.detectedVersion = 'v2';
+        harness.discoveredPort = 41234;
+        harness.discoveredPassword = 'pw-secret';
+        harness.sessionModelsMetadata = { currentModelId: 'ollama/x', availableModels: [] };
+        compactHarness.pollImpl = ({ signal }) => new Promise((resolve) => {
+            signal?.addEventListener('abort', () => resolve({ status: 'unverified', reason: 'aborted' }));
+            harness.exit!();
+        });
+        const { session } = createSessionStub([{ message: '', mode: createCompactMode('ollama/x') }]);
+        await expect(opencodeRemoteLauncher(session as never)).rejects.toThrow('OpenCode stopped');
+    });
+
     it('v2: a plain Stop during the poll holds the barrier — waiting message, thinking kept, no abort; the suppressed outcome never renders', async () => {
         // Decisive barrier test (sandbox review round): with the buggy code
         // (phase advancing to 'verification'), a plain Stop WOULD abort the
