@@ -490,15 +490,12 @@ describe('listBlockerResolutionCandidates', () => {
 })
 
 describe('isBlockerResolutionEnabled', () => {
-    it('defaults on without a token — small installs still get peer + public clears', () => {
+    it('defaults on — kill switch only; GitHub network is gated by githubPrAwareness', () => {
         expect(isBlockerResolutionEnabled({})).toBe(true)
         expect(isBlockerResolutionEnabled({ HAPI_BLOCKER_RESOLUTION: '1' })).toBe(true)
-        expect(isBlockerResolutionEnabled({ GITHUB_TOKEN: '   ' })).toBe(true)
     })
 
-    it('still honours explicit off, with or without a token', () => {
-        expect(isBlockerResolutionEnabled({ GITHUB_TOKEN: 'ghs_test' })).toBe(true)
-        expect(isBlockerResolutionEnabled({ GH_TOKEN: 'ghs_test' })).toBe(true)
+    it('honours explicit off for the whole sweep', () => {
         expect(isBlockerResolutionEnabled({
             GITHUB_TOKEN: 'ghs_test',
             HAPI_BLOCKER_RESOLUTION: '0'
@@ -510,13 +507,62 @@ describe('isBlockerResolutionEnabled', () => {
 })
 
 describe('blockerResolutionCheckIntervalMs', () => {
-    it('uses 15m with a token and 60m without (anonymous budget)', () => {
-        expect(blockerResolutionCheckIntervalMs({ GITHUB_TOKEN: 'ghs_test' }))
+    it('uses 15m for peer-only (github checks off), else token scales cadence', () => {
+        expect(blockerResolutionCheckIntervalMs({}, { githubChecksEnabled: false }))
             .toBe(BLOCKER_RESOLUTION_CHECK_INTERVAL_MS)
-        expect(blockerResolutionCheckIntervalMs({}))
+        expect(blockerResolutionCheckIntervalMs({ GITHUB_TOKEN: 'ghs_test' }, {
+            githubChecksEnabled: true
+        })).toBe(BLOCKER_RESOLUTION_CHECK_INTERVAL_MS)
+        expect(blockerResolutionCheckIntervalMs({}, { githubChecksEnabled: true }))
             .toBe(BLOCKER_RESOLUTION_CHECK_INTERVAL_NO_TOKEN_MS)
         expect(blockerResolutionCheckIntervalMs({ GITHUB_TOKEN: '   ' }))
             .toBe(BLOCKER_RESOLUTION_CHECK_INTERVAL_NO_TOKEN_MS)
+    })
+})
+
+describe('githubPrAwareness gate (githubChecksEnabled)', () => {
+    it('never calls fetchGithubIssue when github checks are off', async () => {
+        let fetches = 0
+        const deps: BlockerResolutionDeps = {
+            githubChecksEnabled: false,
+            fetchGithubIssue: async () => {
+                fetches += 1
+                return okClosed()
+            },
+            getSession: noSession()
+        }
+        expect(await evaluateBlockedSession(session(), deps)).toBeNull()
+        expect(fetches).toBe(0)
+    })
+
+    it('still clears peer-only blockers when github checks are off', async () => {
+        const peerId = 'eeeeeeee-ffff-4000-8000-111122223333'
+        const blocked = session({
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 30_000,
+                note: `Blocked on peer /sessions/${peerId}`
+            }
+        })
+        let fetches = 0
+        const deps: BlockerResolutionDeps = {
+            githubChecksEnabled: false,
+            fetchGithubIssue: async () => {
+                fetches += 1
+                return okClosed()
+            },
+            getSession: (id, namespace) => id === peerId && namespace === 'default'
+                ? session({
+                    id: peerId,
+                    namespace: 'default',
+                    lastNotify: { status: 'done', at: NOW, note: null }
+                })
+                : null
+        }
+        const clearance = await evaluateBlockedSession(blocked, deps)
+        expect(clearance).not.toBeNull()
+        expect(fetches).toBe(0)
+        expect(clearance!.reason).toContain(peerId)
     })
 })
 

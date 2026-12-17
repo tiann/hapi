@@ -23,21 +23,25 @@
  * guessing. A proper typed distinction belongs on the structured blocker
  * reference (Variant B), not here.
  *
- * ## Enablement — on by default; token scales capacity
+ * ## Enablement — peer always; GitHub behind existing opt-in
  *
- * Default **on**. Explicit `HAPI_BLOCKER_RESOLUTION=0|false|off` forces off.
- * A hub `GITHUB_TOKEN` / `GH_TOKEN` is **not** required to start: peer-session
- * clears need no GitHub at all, and public github.com checks work
- * unauthenticated against the 60 requests/hour IP ceiling.
+ * The sweep itself defaults **on**. Explicit
+ * `HAPI_BLOCKER_RESOLUTION=0|false|off` is a **kill switch** for the whole
+ * feature (peer + GitHub), not how you opt into GitHub traffic.
  *
- * Without a token the per-session cooldown stretches to
+ * **Peer-session** clears run for everyone — internal lookup, no network.
+ *
+ * **GitHub** checks (publicness probe + issue GET) run only when hub setting
+ * `githubPrAwareness` is on (tiann/hapi#1162 / settings UI — **default off**).
+ * That is the operator's existing declaration that their work lives on
+ * GitHub; this feature reuses it rather than minting a parallel switch. A
+ * stock hub therefore makes **no** outbound GitHub requests.
+ *
+ * Within the opted-in population, a hub `GITHUB_TOKEN` / `GH_TOKEN` is still
+ * optional: without one the per-session cooldown stretches to
  * {@link BLOCKER_RESOLUTION_CHECK_INTERVAL_NO_TOKEN_MS} (60 minutes) so
- * steady-state GitHub spend is ~1N/hour — headroom under 60/h for small
- * installs (most hubs). With a token, the 15-minute interval and 5,000/h
- * authenticated budget apply. Hard-disabling without a token would leave
- * single-user installs with nothing; the 15-session figure under a 15m
- * anonymous cadence was considered and rejected in favour of a longer
- * cooldown that keeps the feature useful for everyone.
+ * anonymous spend is ~1N/hour under the 60/h IP ceiling; with a token the
+ * 15-minute interval and 5,000/h authenticated budget apply.
  *
  * ## Auth boundary — public repos only (Variant A)
  *
@@ -79,11 +83,13 @@
  *   {@link BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS} (30 minutes) during which
  *   further GitHub GETs are skipped
  *
- * With a token: the 15m cooldown wants ~4N checks/hour; MAX_PER_TICK=2 caps
- * throughput at 2×720=1,440/hour. They cross near N≈360 blocked sessions —
- * past that the per-tick cap binds first. Census that motivated this was 118
- * (~3× headroom). Without a token: ~1N/hour under the 60/h anonymous ceiling.
- * Do not raise MAX_PER_TICK without redoing the GitHub budget math.
+ * These figures apply to the **githubPrAwareness-opted-in** population only
+ * (stock hubs never hit GitHub). With a token: the 15m cooldown wants ~4N
+ * checks/hour; MAX_PER_TICK=2 caps throughput at 2×720=1,440/hour. They cross
+ * near N≈360 blocked sessions — past that the per-tick cap binds first.
+ * Census that motivated this was 118 (~3× headroom). Without a token:
+ * ~1N/hour under the 60/h anonymous ceiling. Do not raise MAX_PER_TICK
+ * without redoing the GitHub budget math.
  */
 
 import {
@@ -111,10 +117,9 @@ import {
 export const BLOCKER_RESOLUTION_CHECK_INTERVAL_MS = 15 * 60 * 1000
 
 /**
- * Per-session cooldown when no GitHub token is configured. Stretches the
- * anonymous 60/hour budget to ~1N checks/hour so small installs stay useful
- * without requiring a token (peer clears need none; public repos work
- * unauthenticated).
+ * Per-session cooldown when githubPrAwareness is on but no GitHub token is
+ * configured. Stretches the anonymous 60/hour budget to ~1N checks/hour for
+ * the opted-in population.
  */
 export const BLOCKER_RESOLUTION_CHECK_INTERVAL_NO_TOKEN_MS = 60 * 60 * 1000
 
@@ -168,7 +173,8 @@ export type BlockerResolutionDeps = {
     /**
      * Live GitHub issues GET (works for PRs too). Production fetcher must
      * anonymous-probe publicness first; injected stubs in unit tests stand
-     * in for that combined path.
+     * in for that combined path. Not called when {@link githubChecksEnabled}
+     * is false.
      */
     fetchGithubIssue: (ref: GithubBlockerReference) => Promise<GithubIssueFetchResult>
     /**
@@ -177,6 +183,13 @@ export type BlockerResolutionDeps = {
      * deputy: prose-named peer id + privileged read → ack disclosure).
      */
     getSession: (sessionId: string, namespace: string) => Session | null | undefined
+    /**
+     * When false, GitHub refs resolve as `unknown` with **no** network
+     * (hub `githubPrAwareness` off — default). Peer refs still resolve.
+     * Defaults to true so unit tests that inject a fetcher exercise the
+     * GitHub path without plumbing the setting.
+     */
+    githubChecksEnabled?: boolean
     now?: number
 }
 
@@ -288,6 +301,7 @@ export async function checkBlockerReference(
     namespace: string
 ): Promise<BlockerResolutionVerdict> {
     if (ref.kind === 'github') {
+        if (deps.githubChecksEnabled === false) return 'unknown'
         try {
             const result = await deps.fetchGithubIssue(ref)
             if (result.kind === 'rate_limited' || result.kind === 'miss') {
@@ -627,8 +641,9 @@ export async function runBlockerResolutionSweep(
 }
 
 /**
- * Default on. Explicit `HAPI_BLOCKER_RESOLUTION=0|false|off` forces off.
- * A token is optional — see module header (token scales capacity / interval).
+ * Kill switch for the whole sweep (peer + GitHub). Default on.
+ * Explicit `HAPI_BLOCKER_RESOLUTION=0|false|off` forces off. GitHub network
+ * is gated separately by hub `githubPrAwareness` — see module header.
  */
 export function isBlockerResolutionEnabled(
     env: Record<string, string | undefined> = process.env
@@ -643,13 +658,23 @@ export function isBlockerResolutionEnabled(
     return true
 }
 
+export type BlockerResolutionIntervalOptions = {
+    /** Hub `githubPrAwareness`. When false, peer-only path uses the 15m cadence. */
+    githubChecksEnabled?: boolean
+}
+
 /**
- * Per-session check interval for the current env: 15m with a resolvable
- * token, 60m without (anonymous 60/h budget).
+ * Per-session check interval. Peer-only (github checks off): always 15m.
+ * With githubPrAwareness on: 15m with a resolvable token, 60m without
+ * (anonymous 60/h budget for the opted-in population).
  */
 export function blockerResolutionCheckIntervalMs(
-    env: Record<string, string | undefined> = process.env
+    env: Record<string, string | undefined> = process.env,
+    options: BlockerResolutionIntervalOptions = {}
 ): number {
+    if (options.githubChecksEnabled === false) {
+        return BLOCKER_RESOLUTION_CHECK_INTERVAL_MS
+    }
     return resolveGithubToken(env) != null
         ? BLOCKER_RESOLUTION_CHECK_INTERVAL_MS
         : BLOCKER_RESOLUTION_CHECK_INTERVAL_NO_TOKEN_MS

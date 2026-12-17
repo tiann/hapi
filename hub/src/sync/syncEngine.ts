@@ -3097,13 +3097,19 @@ export class SyncEngine {
     private async reconcileBlockerResolutions(): Promise<void> {
         if (!isBlockerResolutionEnabled()) return
         const state = this.blockerResolutionSweepState
+        // Reuse hub githubPrAwareness (#1162) — default off, so stock hubs
+        // make no outbound GitHub requests. Peer clears stay ungated.
+        const githubChecksEnabled = getConfiguration().githubPrAwareness
         try {
             await runBlockerResolutionSweep({
                 sessions: this.sessionCache.getSessions(),
                 state,
-                // 15m with a token; 60m without (anonymous 60/h budget).
-                intervalMs: blockerResolutionCheckIntervalMs(),
+                // Peer-only: 15m. With awareness on: 15m + token / 60m without.
+                intervalMs: blockerResolutionCheckIntervalMs(process.env, {
+                    githubChecksEnabled
+                }),
                 deps: {
+                    githubChecksEnabled,
                     // 403/429 → rate_limited; the sweep stamps
                     // state.githubRateLimitedUntil (30m backoff) and fails closed.
                     // Anonymous publicness probe first; token only on public repos.
