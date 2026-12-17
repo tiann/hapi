@@ -109,6 +109,8 @@ The web and iOS session lists show members under their leader. See [Session list
 
 Resuming a session can give it a new session id. The group follows: a resumed member stays in its group, and the members of a resumed leader stay with it.
 
+From the web list, a member can leave its group or take it over; see [Leaving or taking over a group](./session-list.md#leaving-or-taking-over-a-group).
+
 HAPI records the leader when the session is created, so sessions spawned before this feature, and sessions spawned by a `hapi spawn-peer` run outside a session, are not grouped.
 
 ### Leader skill

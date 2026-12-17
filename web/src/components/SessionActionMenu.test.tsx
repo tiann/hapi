@@ -52,6 +52,21 @@ it('offers archive on a disconnected live lifecycle without hiding inactive-row 
     expect(props.onArchive).toHaveBeenCalledOnce()
 })
 
+it('offers leave group and make leader to a group member', () => {
+    const onLeaveGroup = vi.fn()
+    const onLeadGroup = vi.fn()
+    const { props } = renderMenu({ onLeaveGroup, onLeadGroup })
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Make group leader' }))
+    expect(onLeadGroup).toHaveBeenCalledOnce()
+    expect(props.onClose).toHaveBeenCalledOnce()
+})
+
+it('has no group member items without handlers', () => {
+    renderMenu()
+    expect(screen.queryByRole('menuitem', { name: 'Leave group' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Make group leader' })).toBeNull()
+})
+
 describe('SessionActionMenu - Pin action', () => {
     it('renders project and global pin actions', () => {
         const onSetPinMode = vi.fn()

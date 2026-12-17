@@ -2297,6 +2297,21 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const canDissolveGroup = menuOpen && api && groupMembers && groupMembers.length > 0
         ? getGroupDissolveTargets(s, groupMembers, api.getReadStateScope?.() ?? null).live.length > 0
         : false
+    // A member can leave its group or take it over, without archiving anything.
+    const groupLeaderId = s.metadata?.groupLeaderId
+    const handleSetGroup = async (action: 'leave' | 'lead') => {
+        if (!api) return
+        try {
+            await api.setSessionGroup(s.id, action)
+        } catch (error) {
+            addToast({
+                title: t('session.group.failed'),
+                body: error instanceof Error ? error.message : t('dialog.error.default'),
+                sessionId: s.id,
+                url: `/sessions/${s.id}`
+            })
+        }
+    }
     const primaryPrRef = getPrimaryGithubPrRef(s.metadata?.externalRefs)
     const linkedPr = useMemo(() => {
         if (!githubPrAwarenessEnabled || !primaryPrRef) return null
@@ -2516,6 +2531,8 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     : undefined}
                 onArchive={() => setArchiveOpen(true)}
                 onDissolveGroup={canDissolveGroup ? () => setDissolveOpen(true) : undefined}
+                onLeaveGroup={api && groupLeaderId ? () => void handleSetGroup('leave') : undefined}
+                onLeadGroup={api && groupLeaderId ? () => void handleSetGroup('lead') : undefined}
                 onReopen={cursorReopenDisabledReason ? undefined : () => void handleReopen()}
                 reopenDisabledReason={cursorReopenDisabledReason}
                 reopenHint={cursorReopenUnverifiedHint}

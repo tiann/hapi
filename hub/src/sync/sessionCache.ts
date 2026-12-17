@@ -253,6 +253,11 @@ function nativeIdDedupKey(field: NativeSessionIdField, machineId: string | null,
     return JSON.stringify([field, machineId, value])
 }
 
+function groupLeaderOf(metadata: unknown): string | undefined {
+    const leader = (metadata as { groupLeaderId?: unknown } | null)?.groupLeaderId
+    return typeof leader === 'string' && leader ? leader : undefined
+}
+
 export class SessionCache {
     private readonly sessions: Map<string, Session> = new Map()
     private readonly lastBroadcastAtBySessionId: Map<string, number> = new Map()
@@ -4115,10 +4120,7 @@ export class SessionCache {
      */
     private transferGroupMembership(oldSessionId: string, newSessionId: string, namespace: string): string[] {
         const refreshedSessionIds: string[] = []
-        const leaderOf = (metadata: unknown): string | undefined => {
-            const leader = (metadata as { groupLeaderId?: unknown } | null)?.groupLeaderId
-            return typeof leader === 'string' && leader ? leader : undefined
-        }
+        const leaderOf = groupLeaderOf
         const stored = (sessionId: string) => this.store.sessions.getSessionByNamespace(sessionId, namespace)
         const oldLeader = leaderOf(stored(oldSessionId)?.metadata)
         let newLeader = leaderOf(stored(newSessionId)?.metadata)
@@ -4141,6 +4143,42 @@ export class SessionCache {
             }
         }
         return refreshedSessionIds
+    }
+
+    /**
+     * Regroup from a client. Membership is display only, so nothing is archived.
+     * `leave`: a member becomes an ordinary session.
+     * `lead`: a member takes over its group, as when a merge replaces the
+     * leader with one of its members; the old leader and the other members
+     * join it. Groups stay two levels.
+     */
+    setSessionGroup(sessionId: string, action: 'leave' | 'lead'): void {
+        const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
+        if (!session) {
+            throw new Error('Session not found')
+        }
+        const namespace = session.namespace
+        const oldLeader = groupLeaderOf(this.store.sessions.getSessionByNamespace(sessionId, namespace)?.metadata)
+        if (!oldLeader) {
+            throw new Error('Session is not in a group')
+        }
+        const changed = [sessionId]
+        this.setGroupLeader(sessionId, null, namespace)
+        if (action === 'lead') {
+            for (const other of this.store.sessions.getSessionsByNamespace(namespace)) {
+                if (other.id !== sessionId && groupLeaderOf(other.metadata) === oldLeader) {
+                    this.setGroupLeader(other.id, sessionId, namespace)
+                    changed.push(other.id)
+                }
+            }
+            if (this.store.sessions.getSessionByNamespace(oldLeader, namespace)) {
+                this.setGroupLeader(oldLeader, sessionId, namespace)
+                changed.push(oldLeader)
+            }
+        }
+        for (const id of changed) {
+            this.refreshSession(id)
+        }
     }
 
     private setGroupLeader(sessionId: string, groupLeaderId: string | null, namespace: string): void {

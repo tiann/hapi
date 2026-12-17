@@ -551,6 +551,13 @@ export const RenameSessionRequestSchema = z.object({
 
 export type RenameSessionRequest = z.infer<typeof RenameSessionRequestSchema>
 
+/** `POST /api/sessions/:id/group`: a member leaves its group, or takes it over. */
+export const SessionGroupRequestSchema = z.object({
+    action: z.enum(['leave', 'lead'])
+})
+
+export type SessionGroupRequest = z.infer<typeof SessionGroupRequestSchema>
+
 export const UpdateSessionSummaryRequestSchema = z.object({
     text: z.string().trim().min(1).max(255),
     titleLocked: z.boolean().optional()

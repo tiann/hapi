@@ -5469,6 +5469,11 @@ export class SyncEngine {
         await this.sessionCache.setSessionTranslateInput(sessionId, enabled)
     }
 
+    /** A group member leaves its group, or takes it over. */
+    setSessionGroup(sessionId: string, action: 'leave' | 'lead'): void {
+        this.sessionCache.setSessionGroup(sessionId, action)
+    }
+
     async suggestSessionTitle(sessionId: string): Promise<string> {
         return await this.titleSuggestionService.suggestTitle(sessionId)
     }

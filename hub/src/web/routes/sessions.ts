@@ -19,6 +19,7 @@ import {
     isLiveLifecycleState,
     isPermissionModeAllowedForFlavor,
     RenameSessionRequestSchema,
+    SessionGroupRequestSchema,
     resolveMaxUploadBytes,
     SetSessionPinnedRequestSchema,
     ResumeSessionRequestSchema,
@@ -1722,6 +1723,29 @@ export function createSessionsRoutes(
                 return c.json({ error: message }, 409)
             }
             return c.json({ error: message }, 500)
+        }
+    })
+
+    // A member leaves its group, or takes it over. Display only: nothing is archived.
+    app.post('/sessions/:id/group', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) {
+            return engine
+        }
+        const sessionResult = requireSessionFromParam(c, engine)
+        if (sessionResult instanceof Response) {
+            return sessionResult
+        }
+        const parsed = SessionGroupRequestSchema.safeParse(await c.req.json().catch(() => null))
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body: action must be leave or lead' }, 400)
+        }
+        try {
+            engine.setSessionGroup(sessionResult.sessionId, parsed.data.action)
+            return c.json({ ok: true })
+        } catch (error) {
+            const message = error instanceof Error ? error.message : 'Failed to change the session group'
+            return c.json({ error: message }, message === 'Session is not in a group' ? 409 : 500)
         }
     })
 
