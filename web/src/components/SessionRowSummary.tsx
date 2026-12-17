@@ -493,11 +493,11 @@ export function SessionRowSummary(props: {
                                     combineKeyboardTooltips ? undefined : SESSION_ROW_TOOLTIP_FOCUS_CLASS
                                 }
                             >
-                                <span className="block">
-                                    <span className="block font-medium">{scheduledLabel}</span>
-                                    <span className="mt-1 block text-[var(--app-hint)]">
-                                        {formatScheduledTooltipDetail(s, t)}
-                                    </span>
+                                {/* Fire detail is the meaning; repeating
+                                    "Scheduled message pending" above it only
+                                    spends a line. */}
+                                <span className="block font-medium">
+                                    {formatScheduledTooltipDetail(s, t)}
                                 </span>
                             </HoverTooltip>
                         ) : hasScheduleTooltip ? (
@@ -509,6 +509,10 @@ export function SessionRowSummary(props: {
                             <HoverTooltip
                                 id={combinedTooltipId}
                                 target={<span className="inline-flex h-0 w-0 overflow-hidden" aria-hidden />}
+                                // Bottom of the row: top-of-list rows sit under
+                                // the list chrome, so side=top clips first.
+                                // Density (no pending heading / Approve lead)
+                                // keeps the bubble short enough for mid-list.
                                 side="bottom"
                                 // Row span: a 14rem end-aligned bubble on a
                                 // zero-width target at the trail clips the
@@ -525,12 +529,10 @@ export function SessionRowSummary(props: {
                                         summary={s}
                                         label={attentionLabel ?? ''}
                                         t={t}
+                                        compact
                                     />
-                                    <span className="mt-1 block">
-                                        <span className="block font-medium">{scheduledLabel}</span>
-                                        <span className="mt-1 block text-[var(--app-hint)]">
-                                            {formatScheduledTooltipDetail(s, t)}
-                                        </span>
+                                    <span className="mt-1 block text-[var(--app-hint)]">
+                                        {formatScheduledTooltipDetail(s, t)}
                                     </span>
                                 </span>
                             </HoverTooltip>

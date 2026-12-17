@@ -31,12 +31,16 @@
  *
  * ## Keyboard-focus affordances on the row (verify after layout moves)
  * 1. Row control `:focus-visible` → HoverTooltips
- *    (`SESSION_ROW_TOOLTIP_FOCUS_CLASS`). When permission/input and schedule
- *    are both present, one combined keyboard bubble carries both details
- *    (`align=row`, spanning the row). A 14rem bubble cannot both clear a
- *    sibling permission tip and fit a 280px row, so keyboard does not open
- *    the two hover bubbles. Schedule-only rows keep the schedule bubble at
- *    `align=end`.
+ *    (`SESSION_ROW_TOOLTIP_FOCUS_CLASS`). Placement matrix:
+ *    - Permission/input alone: `side=bottom` `align=end` (icon near trail end).
+ *    - Schedule alone: `side=bottom` `align=end`; copy is the fire detail only
+ *      (no "Scheduled message pending" heading above `Fires …`).
+ *    - Both present: keyboard opens one combined bubble (`align=row`,
+ *      `side=bottom`) with compact permission tools + fire detail — no
+ *      pending heading, no "Approve:" lead. Hover still uses the per-icon
+ *      bubbles. A 14rem sibling pair cannot both clear each other and fit
+ *      280px. `side=top` would clear the bottom edge but clips under the
+ *      list chrome on the first blocked row.
  * 2. Archive / Unpin (revealed on row hover/focus) — hit boxes clear the PR chip.
  * 3. PR chip focus (`hoverGroup=help`) — bubble may clip at the member panel
  *    bottom; `title` / aria keep the full string (accepted trade).
