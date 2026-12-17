@@ -2720,7 +2720,8 @@ export function SessionList(props: {
         selectedSessionId,
         machineLabelsById = {},
         machinesById = {},
-        onNewSessionInDirectory
+        onNewSessionInDirectory,
+        onSelect
     } = props
     const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null)
     const { features } = useFeatures(api)
@@ -2853,6 +2854,11 @@ export function SessionList(props: {
     const searchDialogOpen = props.searchDialog !== undefined
     const searchExpanded = searchDialogOpen || sidebarSearchExpanded
     const searchDialogRef = useRef<HTMLDivElement>(null)
+    const selectSession = useCallback((...args: Parameters<typeof onSelect>) => {
+        setSearchQuery('')
+        setSearchExpanded(false)
+        onSelect(...args)
+    }, [onSelect])
     const [customStart, setCustomStart] = useState('')
     const [customEnd, setCustomEnd] = useState('')
     const [markAllReadOpen, setMarkAllReadOpen] = useState(false)
@@ -3845,7 +3851,7 @@ export function SessionList(props: {
                                         <SessionItem
                                             onRequestDelete={setDeleteTarget}
                                             session={s}
-                                            onSelect={props.onSelect}
+                                            onSelect={selectSession}
                                             showPath={false}
                                             api={api}
                                             features={features}
@@ -4002,7 +4008,7 @@ export function SessionList(props: {
         <SessionItem
             onRequestDelete={setDeleteTarget}
             session={s}
-            onSelect={props.onSelect}
+            onSelect={selectSession}
             showPath={false}
             api={api}
             features={features}
@@ -4538,7 +4544,6 @@ export function SessionList(props: {
         if (event.key === 'Enter') {
             const row = rows[index < 0 ? 0 : index]
             row.click()
-            setSearchExpanded(false)
             return
         }
 
@@ -5364,7 +5369,7 @@ export function SessionList(props: {
                                         <SessionItem
                                             onRequestDelete={setDeleteTarget}
                                             session={s}
-                                            onSelect={props.onSelect}
+                                            onSelect={selectSession}
                                             showPath={false}
                                             api={api}
                                             features={features}
@@ -5433,7 +5438,7 @@ export function SessionList(props: {
                                         <Fragment key={s.id}>
                                         <SessionItem
                                             session={s}
-                                            onSelect={props.onSelect}
+                                            onSelect={selectSession}
                                             showPath={false}
                                             api={api}
                                             features={features}

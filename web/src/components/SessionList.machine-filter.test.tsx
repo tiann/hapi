@@ -673,7 +673,7 @@ describe('session search keyboard navigation', () => {
         const input = within(dialog).getByRole('searchbox')
         expect(document.activeElement).toBe(input)
         fireEvent.change(input, { target: { value: 'vela' } })
-        expect(screen.queryByRole('button', { name: /Other/ })).toBeNull()
+        expect(within(dialog).queryByRole('button', { name: /^other\b/i })).toBeNull()
 
         const rows = Array.from(document.querySelectorAll<HTMLButtonElement>('button.session-list-item'))
         expect(rows).toHaveLength(2)
@@ -685,7 +685,27 @@ describe('session search keyboard navigation', () => {
         expect(onSelect).not.toHaveBeenCalled()
         fireEvent.keyDown(input, { key: 'Enter' })
         expect(onSelect).toHaveBeenCalledWith(rows[1].closest('[data-session-row-id]')?.getAttribute('data-session-row-id'), undefined, undefined)
+        expect(input).toHaveValue('')
+        expect(within(dialog).getByRole('button', { name: /^other\b/i })).toBeVisible()
         fireEvent.keyDown(input, { key: 'Escape' })
         expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
+    it('clears the sidebar search when a result is clicked', () => {
+        renderSessionList([
+            makeSession({ id: 'dev', updatedAt: 200, metadata: { path: '/work/vela', name: 'Developer' } }),
+            makeSession({ id: 'other', updatedAt: 100, metadata: { path: '/work/other', name: 'Other' } }),
+        ])
+
+        fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'vela' } })
+        expect(screen.queryByRole('button', { name: /^other\b/i })).toBeNull()
+
+        fireEvent.click(screen.getByRole('button', { name: /Developer/ }))
+
+        expect(screen.queryByRole('searchbox')).toBeNull()
+        expect(screen.getByRole('button', { name: /^other\b/i })).toBeVisible()
+        fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+        expect(screen.getByRole('searchbox')).toHaveValue('')
     })
 })
