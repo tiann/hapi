@@ -383,6 +383,16 @@ describe('scroll anchor helpers', () => {
         viewport.remove()
     })
 
+    it('requires a gesture for small upward steps and ignores downward jitter', () => {
+        const metrics = { previousScrollTop: 600, scrollHeight: 1232, clientHeight: 530 }
+        for (const delta of [0.5, 1]) {
+            const up = { ...metrics, scrollTop: 600 - delta }
+            expect(getScrollIntent(up).isScrollingUp).toBe(false)
+            expect(getScrollIntent({ ...up, hasExplicitUpwardIntent: true }).isScrollingUp).toBe(true)
+            expect(getScrollIntent({ ...metrics, scrollTop: 600 + delta }).isScrollingDown).toBe(false)
+        }
+    })
+
     it('treats upward motion near the bottom as manual scroll intent', () => {
         expect(getScrollIntent({
             scrollTop: 690,
