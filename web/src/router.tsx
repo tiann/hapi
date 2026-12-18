@@ -162,7 +162,12 @@ function SessionsPage() {
     const addToast = useAddToast()
     const { sessions, isLoading, error, refetch } = useSessions(api)
     const [initializedHub, setInitializedHub] = useState<string | null>(null)
-    const { machines, isLoading: machinesLoading, isLoadingError: machinesUnavailable } = useMachines(api, true)
+    const {
+        machines,
+        isLoading: machinesLoading,
+        isLoadingError: machinesUnavailable,
+        refetch: refetchMachines
+    } = useMachines(api, true)
     const handleRefresh = useCallback(() => {
         return (async () => {
             try {
@@ -369,6 +374,7 @@ function SessionsPage() {
                         machineLabelsById={machineLabelsById}
                         machinesById={machinesById}
                         machineListState={machinesLoading ? 'loading' : machinesUnavailable ? 'error' : 'ready'}
+                        onRetryMachines={refetchMachines}
                     />
                 </div>
             </div>
