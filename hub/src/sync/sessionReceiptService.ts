@@ -374,6 +374,12 @@ export class SessionReceiptService {
         for (const receipt of waiting) {
             this.track(receipt.childSessionId, receipt.id)
             if (receipt.outcome) {
+                // A reply a `ready` marker closed after the one stored here goes out once this one has.
+                const closed = this.replyNow(receipt).closedReply
+                const stored = receipt.outcome.type === 'replied' ? receipt.outcome.text : ''
+                if (closed && closed.text !== stored) {
+                    this.heldTurnEnds.set(receipt.id, { outcome: { type: 'replied', text: closed.text }, replyId: closed.replyId })
+                }
                 this.setTimer(receipt.id, 0, () => this.check(receipt.id), 'retry')
             } else {
                 this.waitForChild(receipt.id, this.deps.getSession(receipt.childSessionId))
