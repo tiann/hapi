@@ -790,8 +790,33 @@ export class SessionCache {
             }
         }
         const nextSourceKey = signal.sourceKey ?? null
-        const sameOccurrence = prior != null
+        let sameOccurrence = prior != null
             && isCompatibleNotifyFooterEvolution(prior, signal, priorSourceKey, nextSourceKey)
+        // Persisted nfs binding is the occurrence identity that survives
+        // restart (in-memory sourceKey map is empty). Equal display notes at
+        // the same `at` must not look like a replay when the binding was for
+        // a richer cleared footer (legacy action-only projection + recovered
+        // summary) (#2967 Major).
+        const ackKeys = stored?.blockedAckKeys ?? []
+        const bindingPrefix = notifyFooterAckBindingPrefix(signal.at)
+        const bindings = ackKeys
+            .filter((entry) => entry.startsWith(bindingPrefix))
+            .map(decodeNotifyFooterAckBindingKey)
+            .filter((entry): entry is { at: number; fingerprint: string } => entry != null)
+        if (bindings.length > 0 && prior != null && prior.at === signal.at) {
+            const incomingSourceKey = nextSourceKey
+                ?? this.recoverNotifySourceKeyFromTranscript(
+                    sessionId,
+                    signal,
+                    options?.excludeMessageId
+                )
+            if (incomingSourceKey) {
+                const incomingFp = notifyFooterAckFingerprint(signal.status, incomingSourceKey)
+                if (!bindings.some((entry) => entry.fingerprint === incomingFp)) {
+                    sameOccurrence = false
+                }
+            }
+        }
         // Unchanged occurrence: skip the write + SSE fan-out. Clipped notes
         // require sourceKey agreement so a replacement beyond the clip cannot
         // look identical to the cleared footer.

@@ -165,7 +165,64 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             note: 'Waiting on acme/app#42'
         })
         expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
-            .toEqual([`notify:${at}`])
+            .toContain(`notify:${at}`)
+    })
+
+    it('drops notify:<at> after restart when a same-note replacement lacks the cleared summary (#2967)', () => {
+        // Bot Major: legacy action-only projection + recovered summary clears;
+        // after restart a distinct footer shares the display note with empty
+        // summary — equal notes skip sourceKey recovery and would keep the ack.
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, { emit: (_event: SyncEvent) => {} } as EventPublisher)
+        const at = 1_700_000_000_105
+        const session = cache.getOrCreateSession(
+            'notify-ack-restart-same-note',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const clearedKey = notifyFooterSourceKey({
+            action: 'Waiting on upstream PR',
+            summary: 'acme/app#42'
+        })
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on upstream PR',
+            sourceKey: clearedKey
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'auto-resolved:acme/app#42: status corrected, session not resumed',
+            at + 1_000,
+            `notify:${at}`
+        )
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
+            .toContain(`notify:${at}`)
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys
+            ?.some((key) => key.startsWith(`nfs:${at}:`))).toBe(true)
+
+        // Simulate hub restart: new cache, empty in-memory sourceKey map.
+        const restarted = new SessionCache(store, { emit: (_event: SyncEvent) => {} } as EventPublisher)
+        restarted.getOrCreateSession(
+            session.id,
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const replacementKey = notifyFooterSourceKey({
+            action: 'Waiting on upstream PR',
+            summary: ''
+        })
+        restarted.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on upstream PR',
+            sourceKey: replacementKey
+        })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
+            .not.toContain(`notify:${at}`)
+        expect(restarted.getSession(session.id)?.blockedAck).toBeFalsy()
     })
 
     it('drops notify:<at> when clipped display notes hide a distinct source footer', () => {
