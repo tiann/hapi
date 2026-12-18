@@ -86,7 +86,7 @@ import type {
     UsageSummaryResponse,
     UploadFileResponse
 } from '@hapi/protocol/apiTypes'
-import { fetchThroughAuthProxy } from '@/api/authProxy'
+import { fetchCredentialThroughAuthProxy, fetchThroughAuthProxy } from '@/api/authProxy'
 import { FOLLOW_SESSION_REDIRECTS_HEADER } from '@hapi/protocol'
 import type { SessionReadState, SessionReadStateRequest, AgentFlavor, MessageDeliveryMode } from '@hapi/protocol'
 import type { PasskeyListResponse, PasskeyBrowserStartRequest, PasskeyBrowserStartResponse, PasskeyBrowserExchangeResponse } from '@hapi/protocol'
@@ -395,21 +395,76 @@ export class ApiClient {
         return await res.json() as T
     }
 
+    /**
+     * Like {@link request}, but for the GitHub credential PUT/DELETE/recheck specifically --
+     * routes through {@link fetchCredentialThroughAuthProxy} instead of
+     * {@link fetchThroughAuthProxy}, which refuses outright on any intercepted redirect rather
+     * than retrying. Deliberately a separate, identically-shaped method rather than a parameter
+     * on `request` itself: the choice of which method to call is the visible, reviewable
+     * declaration that a credential-bearing body needs this protection, not a flag a future
+     * caller could pass incorrectly or forget. See fetchCredentialThroughAuthProxy's own comment
+     * for why this credential specifically warrants it where `request`'s other ~88 write call
+     * sites don't.
+     */
+    private async requestCredential<T>(
+        path: string,
+        init?: RequestInit,
+        attempt: number = 0,
+        overrideToken?: string | null
+    ): Promise<T> {
+        const headers = new Headers(init?.headers)
+        const liveToken = this.getToken ? this.getToken() : null
+        const authToken = overrideToken !== undefined
+            ? (overrideToken ?? (liveToken ?? this.token))
+            : (liveToken ?? this.token)
+        if (authToken) {
+            headers.set('authorization', `Bearer ${authToken}`)
+        }
+        headers.set(FOLLOW_SESSION_REDIRECTS_HEADER, '1')
+        if (init?.body !== undefined && !(init.body instanceof FormData) && !headers.has('content-type')) {
+            headers.set('content-type', 'application/json')
+        }
+
+        const res = await fetchCredentialThroughAuthProxy(this.buildUrl(path), {
+            ...init,
+            headers
+        })
+
+        if (res.status === 401) {
+            if (attempt === 0 && this.onUnauthorized) {
+                const refreshed = await this.onUnauthorized()
+                if (refreshed) {
+                    this.token = refreshed
+                    return await this.requestCredential<T>(path, init, attempt + 1, refreshed)
+                }
+            }
+            throw new Error('Session expired. Please sign in again.')
+        }
+
+        if (!res.ok) {
+            const body = await res.text().catch(() => '')
+            const code = parseErrorCode(body)
+            throw new ApiError(
+                `HTTP ${res.status} ${res.statusText}: ${errorBodyForMessage(body, res.headers.get('content-type'))}`,
+                res.status,
+                code,
+                body || undefined
+            )
+        }
+
+        return await res.json() as T
+    }
+
     async authenticate(
         auth: { initData: string } | { accessToken: string } | { passkeySession: string },
         options?: { signal?: AbortSignal }
     ): Promise<AuthResponse> {
-        // This body (initData/accessToken/passkeySession) is also sensitive -- opting out of
-        // fetchThroughAuthProxy's default redirect refusal below is not a claim that it's
-        // harmless, only that sign-in cannot complete behind a proxy without this retry.
-        // Refusing it here would mean the owner can never sign in at all, not that they fail
-        // safely and retry -- a materially worse failure mode than the leak risk being accepted.
         const res = await fetchThroughAuthProxy(this.buildUrl('/api/auth'), {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify(auth),
             ...(options?.signal ? { signal: options.signal } : {})
-        }, { allowBodyRedirectRetry: true })
+        })
 
         if (!res.ok) {
             let body: string
@@ -431,19 +486,13 @@ export class ApiClient {
         return await res.json() as AuthResponse
     }
 
-    /**
-     * Unauthenticated JSON POST used by the passkey login ceremony. Its body (a passkey
-     * challenge/code+verifier pair) is sensitive the same way sign-in's is -- opts out of
-     * fetchThroughAuthProxy's default redirect refusal for the same reason: passkey login cannot
-     * complete behind a proxy without this retry, and refusing it would just make the ceremony
-     * fail outright, not fail safely.
-     */
+    /** Unauthenticated JSON POST used by the passkey login ceremony. */
     private async postPublic<T>(path: string, body: unknown, label: string): Promise<T> {
         const res = await fetchThroughAuthProxy(this.buildUrl(path), {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify(body)
-        }, { allowBodyRedirectRetry: true })
+        })
         if (!res.ok) {
             const text = await res.text().catch(() => '')
             const code = parseErrorCode(text)
@@ -474,14 +523,11 @@ export class ApiClient {
     }
 
     async bind(auth: { initData: string; accessToken: string }): Promise<AuthResponse> {
-        // Same reasoning as authenticate(): this body is sensitive too, and opting out of the
-        // default redirect refusal accepts that risk rather than denying it -- binding an account
-        // cannot complete behind a proxy without this retry.
         const res = await fetchThroughAuthProxy(this.buildUrl('/api/bind'), {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify(auth)
-        }, { allowBodyRedirectRetry: true })
+        })
 
         if (!res.ok) {
             const body = await res.text().catch(() => '')
@@ -1887,20 +1933,20 @@ export class ApiClient {
     }
 
     async setGithubCredential(token: string, expectedRevision: number): Promise<GithubCredentialStatus> {
-        return await this.request('/api/settings/github-credential', {
+        return await this.requestCredential('/api/settings/github-credential', {
             method: 'PUT',
             body: JSON.stringify({ token, expectedRevision }),
         })
     }
 
     async clearGithubCredential(expectedRevision: number): Promise<GithubCredentialStatus> {
-        return await this.request(`/api/settings/github-credential?expectedRevision=${expectedRevision}`, {
+        return await this.requestCredential(`/api/settings/github-credential?expectedRevision=${expectedRevision}`, {
             method: 'DELETE',
         })
     }
 
     async recheckGithubCredential(): Promise<GithubCredentialStatus> {
-        return await this.request('/api/settings/github-credential/recheck', {
+        return await this.requestCredential('/api/settings/github-credential/recheck', {
             method: 'POST',
         })
     }

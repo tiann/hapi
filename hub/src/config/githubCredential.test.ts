@@ -753,6 +753,44 @@ describe('githubCredential', () => {
             expect(finalStatus?.check?.result).toBe('invalid')
         })
 
+        it('does not let an inferred-expiry 401\'s own fresh (but unconfirmed) date header get promoted to confirmedExpiresAt -- a later 401 with no header must not flip back to invalid because an earlier rejection happened to include a header', async () => {
+            dir = makeTempDir()
+            const pastExpiry = new Date(Date.now() - 86_400_000).toISOString()
+            const validFetchPastHeader = (async (url: string | URL) => {
+                const href = url.toString()
+                if (href.endsWith('/user')) {
+                    return jsonResponse({ login: 'octocat' }, { headers: { 'github-authentication-token-expiration': toGithubExpiryHeader(pastExpiry) } })
+                }
+                return jsonResponse([])
+            }) as unknown as typeof fetch
+            await setGithubCredential(dir, 'github_pat_abcdef1234', 0, validFetchPastHeader)
+
+            // Generic 401 (no "expired" wording) -- confirmedExpiryHasPassed
+            // fires since the confirmed date is already past, so this
+            // correctly infers 'expired'. But GitHub also sent a FRESH
+            // header on this exact (rejected) response, with a DIFFERENT,
+            // future date -- real data, but from a check that did not
+            // itself succeed, and not GitHub's own "expired" confirmation
+            // either (expiredReason stays 'inferred').
+            const futureExpiry = new Date(Date.now() + 86_400_000).toISOString()
+            const inferredExpiredFetchWithHeader = (async () =>
+                jsonResponse({ message: 'Bad credentials' }, { status: 401, headers: { 'github-authentication-token-expiration': toGithubExpiryHeader(futureExpiry) } })
+            ) as unknown as typeof fetch
+            const inferredStatus = await recheckGithubCredential(dir, inferredExpiredFetchWithHeader)
+            expect(inferredStatus?.check?.result).toBe('expired')
+            expect(inferredStatus?.check?.expiredReason).toBe('inferred')
+
+            // A later 401 with no header at all. If the previous inferred
+            // check's fresh-but-unconfirmed future date had been promoted
+            // to confirmedExpiresAt, confirmedExpiryHasPassed would now be
+            // FALSE (that date hasn't happened yet) and this would
+            // incorrectly fall to 'invalid'.
+            const genericUnauthorizedFetch2 = (async () => jsonResponse({ message: 'Bad credentials' }, { status: 401 })) as unknown as typeof fetch
+            const finalStatus2 = await recheckGithubCredential(dir, genericUnauthorizedFetch2)
+            expect(finalStatus2?.check?.result).toBe('expired')
+            expect(finalStatus2?.check?.expiredReason).toBe('inferred')
+        })
+
         it('recheck discards its result instead of resurrecting a credential cleared while the check was in flight', async () => {
             dir = makeTempDir()
             const seedFetch = (async () => jsonResponse({ login: 'octocat' })) as unknown as typeof fetch

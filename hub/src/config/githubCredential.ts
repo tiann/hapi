@@ -579,8 +579,21 @@ function deriveConfirmedState(
         return { confirmedExpiresAt: check.expiresAt, confirmedInvalidBeforeExpiry: false, confirmedExpiredWithoutDate: false }
     }
     if (check.result === 'expired') {
+        // Only a CONFIRMED expiry (GitHub's own message) may update
+        // confirmedExpiresAt. An INFERRED one is a 401 rejection plus a
+        // clock comparison -- weaker evidence than a successful check,
+        // even though `check.expiresAt` can still carry a genuinely FRESH
+        // header from this exact 401 response (GitHub sends headers on
+        // error responses too). Promoting that fresh-but-unconfirmed date
+        // would let a later 401 that happens to omit the header flip the
+        // token from 'expired' back to 'invalid' purely because the
+        // PREVIOUS 401's header moved the goalposts -- the date's
+        // freshness doesn't make it any more authoritative than the
+        // rejection it rode in on. Carry the previous confirmed date
+        // forward unchanged for 'inferred', same as 'invalid' below.
+        const confirmedExpiresAt = check.expiredReason === 'confirmed' ? check.expiresAt : previousConfirmedExpiresAt
         return {
-            confirmedExpiresAt: check.expiresAt,
+            confirmedExpiresAt,
             confirmedInvalidBeforeExpiry: false,
             // Set whenever GitHub's own message confirmed expiry, full
             // stop -- NOT gated on check.expiresAt being null. An earlier

@@ -158,12 +158,13 @@ describe('SettingsGithubPage', () => {
         expect(screen.queryByText(/recorded expiry/i)).not.toBeInTheDocument()
     })
 
-    it('labels a confirmed expiry as "Expired" even when the carried-forward date is still in the future -- GitHub\'s own message outranks a stale date, not the other way around', async () => {
+    it('falls back to the neutral "Recorded expiry" label, not "Expired", when a confirmed expiry\'s carried-forward date is still in the future -- "Expired {future date}" is just as self-contradictory to a reader as "Expires {date}" was', async () => {
         const futureDate = new Date(Date.now() + 86_400_000).toISOString()
         fetchGithubCredential.mockResolvedValue(configuredStatus({ ...BASE_CHECK, result: 'expired', expiredReason: 'confirmed', expiresAt: futureDate }))
         renderPage()
 
-        await screen.findByText(/^Expired/)
+        await screen.findByText(/^Recorded expiry: /)
+        expect(screen.queryByText(/^Expired/)).not.toBeInTheDocument()
         expect(screen.queryByText(/^Expires /)).not.toBeInTheDocument()
     })
 })

@@ -735,10 +735,12 @@ describe('ApiClient auth proxy redirect', () => {
     // itself fails) never exercised a redirect the browser CAN follow -- the
     // case that actually matters for sign-in, which cannot function at all
     // behind a proxy that legitimately redirects it. authenticate() and
-    // bind() opt into fetchThroughAuthProxy's retry via allowBodyRedirectRetry
-    // for exactly this reason; this proves that opt-out still lets a
-    // followable redirect complete, not just that an unfollowable one fails.
-    it('authenticate succeeds through a same-origin redirect the browser follows, instead of being refused like the GitHub credential PUT', async () => {
+    // bind() go through the plain, unmodified fetchThroughAuthProxy (same
+    // as ~88 other authenticated writes in this client), which always
+    // retries regardless of body -- this proves a followable redirect still
+    // completes sign-in, not just that an unfollowable one fails the same
+    // way it always did.
+    it('authenticate succeeds through a same-origin redirect the browser follows', async () => {
         fetchMock
             .mockResolvedValueOnce(opaqueRedirect())
             .mockResolvedValueOnce({ type: 'basic', status: 200, ok: true, json: async () => ({ token: 'tok', machineId: 'm' }) } as unknown as Response)
@@ -754,6 +756,22 @@ describe('ApiClient auth proxy redirect', () => {
 
         const api = new ApiClient('test-token', { baseUrl: 'https://hub.example' })
         await expect(api.bind({ initData: 'init', accessToken: 'token' })).resolves.toMatchObject({ token: 'tok' })
+    })
+
+    // Unlike authenticate()/bind() above, the GitHub credential PUT routes
+    // through requestCredential -> fetchCredentialThroughAuthProxy, which
+    // refuses ANY intercepted redirect outright, never retrying -- even one
+    // the browser could follow. This is the one case in this client that
+    // deliberately stays refused: a leaked GitHub PAT works against GitHub
+    // indefinitely and HAPI cannot revoke it, unlike a hub session token.
+    it('setGithubCredential refuses a same-origin redirect the browser could otherwise follow, unlike authenticate/bind', async () => {
+        fetchMock
+            .mockResolvedValueOnce(opaqueRedirect())
+            .mockResolvedValueOnce({ type: 'basic', status: 200, ok: true, json: async () => ({}) } as unknown as Response)
+
+        const api = new ApiClient('test-token', { baseUrl: 'https://hub.example' })
+        await expect(api.setGithubCredential('github_pat_secret', 0)).rejects.toBeInstanceOf(AuthProxyRedirectError)
+        expect(fetchMock).toHaveBeenCalledTimes(1)
     })
 
     it('getGeneratedImageBlob rejects with AuthProxyRedirectError on the 304 cache re-read', async () => {
