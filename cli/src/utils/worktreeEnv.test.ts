@@ -317,22 +317,35 @@ describe('discoverGitCommonDir', () => {
     it('returns null for a plain, non-git directory', () => {
         // Unlike every other test in this file, this one's correctness
         // depends on a fact the beforeEach's GIT_CEILING_DIRECTORIES fence
-        // can't fully supply: that no real .git exists anywhere above this
-        // fixture. The fence stops the *git subprocess* from crossing the
+        // can't supply: that no real .git exists anywhere above this
+        // fixture. The fence stops the *git subprocess* from crossing a
         // boundary, but this function's own filesystem pre-scan
         // (hasGitEntryAtOrAbove) walks the real directory tree directly
         // with lstatSync, independent of any git env var — if TMPDIR
-        // genuinely points inside a git checkout, the pre-scan still finds
-        // that real ancestor .git and this test asserts the wrong thing
-        // (undefined, not null) for a directory that, in that specific
-        // environment, really is inside a repository. Left as a known,
-        // narrow residual rather than mocking the filesystem to simulate
-        // "no ancestor exists" for one test: TMPDIR pointing inside a git
-        // checkout is a materially less plausible setup than the ones this
-        // sweep already fixed (a developer's or CI runner's real git
-        // policy), and every other test in this file is unaffected.
+        // genuinely points inside a git checkout, the pre-scan would still
+        // find that real ancestor .git and this test would assert the
+        // wrong thing (undefined, not null) for a directory that, in that
+        // specific environment, really is inside a repository. Mocks the
+        // fixture's own device ID to differ from its parent's — the same
+        // "separate filesystem" boundary the mount-boundary test below
+        // simulates — so the walk stops right after checking `dir` itself,
+        // never reaching whatever may or may not exist above it on disk.
         const dir = tempDir('hapi-worktreeEnv-nongit-');
-        expect(discoverGitCommonDir(dir)).toBeNull();
+
+        const realStatSync = vi.mocked(mockableStatSync).getMockImplementation();
+        if (!realStatSync) throw new Error('expected a default mock implementation for statSync');
+        const resolvedDir = realpathSync(dir);
+        vi.mocked(mockableStatSync).mockImplementation((path, ...rest) => {
+            const real = realStatSync(path, ...rest);
+            if (String(path) !== resolvedDir) return real;
+            return Object.assign(Object.create(Object.getPrototypeOf(real)), real, { dev: -1 });
+        });
+
+        try {
+            expect(discoverGitCommonDir(dir)).toBeNull();
+        } finally {
+            vi.mocked(mockableStatSync).mockImplementation(realStatSync);
+        }
     });
 
     it('resolves a bare repository — no .git entry anywhere, but the directory is itself the repository', () => {
