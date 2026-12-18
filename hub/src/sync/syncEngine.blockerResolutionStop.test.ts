@@ -78,7 +78,7 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
             note,
             receivedAt: waitAt
         })
-        // Matching transcript footer — Approach recover needs status+at.
+        // Matching transcript footer - Approach recover needs status+at.
         store.messages.addMessage(
             blocked.id,
             agentFooterMessage({
@@ -98,7 +98,7 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
             note: null,
             receivedAt: NOW
         })
-        // Peer completion footer without action — done+action means follow-up.
+        // Peer completion footer without action - done+action means follow-up.
         store.messages.addMessage(
             peer.id,
             agentFooterMessage({
@@ -112,7 +112,7 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
             NOW
         )
         // Eligible recorded provenance: delivered hub_prompt closed after the
-        // wait (confirm+close alone is not a producing-turn link — #2967).
+        // wait (confirm+close alone is not a producing-turn link - #2967).
         const turnStart = waitAt + 1_000
         store.turns.open(peer.id, NAMESPACE, turnStart, 'hub_prompt')
         store.messages.addMessage(
@@ -189,24 +189,47 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
         }
     })
 
-    it('does not apply a peer clearance after stop() (entry guard)', async () => {
-        const peerId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
-        const blockedId = insertBlockedOnPeer(peerId)
+    it('does not apply a GitHub clearance after stop() (entry guard)', async () => {
+        homeDir = mkdtempSync(join(tmpdir(), 'hapi-blocker-stop-entry-'))
+        process.env.HAPI_HOME = homeDir
+        process.env.HAPI_GITHUB_PR_AWARENESS = '1'
+        resetConfigurationForTests()
+        await createConfiguration()
+        globalThis.fetch = (async () => new Response(
+            JSON.stringify({ state: 'closed', pull_request: {} }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )) as unknown as typeof fetch
+        const blockedId = insertBlockedOnGithub()
         engine.stop()
         await reconcile()
         expect(cache().getSession(blockedId)?.blockedAck).toBeFalsy()
         expect(store.sessions.getSession(blockedId)?.blockedAckAt ?? null).toBeNull()
     })
 
-    it('still clears a peer blocker when stop() has not been called', async () => {
-        const peerId = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff'
-        const blockedId = insertBlockedOnPeer(peerId)
+    it('still clears a GitHub blocker when stop() has not been called', async () => {
+        homeDir = mkdtempSync(join(tmpdir(), 'hapi-blocker-stop-clear-'))
+        process.env.HAPI_HOME = homeDir
+        process.env.HAPI_GITHUB_PR_AWARENESS = '1'
+        resetConfigurationForTests()
+        await createConfiguration()
+        globalThis.fetch = (async () => new Response(
+            JSON.stringify({ state: 'closed', pull_request: {} }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )) as unknown as typeof fetch
+        const blockedId = insertBlockedOnGithub()
         await reconcile()
         expect(cache().getSession(blockedId)?.blockedAck).toBeTruthy()
     })
 
-    it('clears a peer wait when the cited session was merged into a completed survivor', async () => {
-        // Bot Minor: namespace-scoped redirect must resolve the deleted cite.
+    it('does not auto-clear a peer wait even when the cited session completed (#2992)', async () => {
+        // Peer auto-clear deferred - keep the badge; manual acknowledgement.
+        const peerId = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff'
+        const blockedId = insertBlockedOnPeer(peerId)
+        await reconcile()
+        expect(cache().getSession(blockedId)?.blockedAck).toBeFalsy()
+    })
+
+    it('does not auto-clear a peer wait after cited session merge into survivor (#2992)', async () => {
         const oldPeerId = 'dddddddd-eeee-4fff-8000-111122223333'
         const survivorId = 'eeeeeeee-ffff-4000-8111-222233334444'
         const survivor = cache().getOrCreateSession(
@@ -244,8 +267,6 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
             waitAt
         )
         const turnStart = waitAt + 1_000
-        // Produce completion on the cited peer, then merge into survivor so
-        // redirect resolution must follow the transfer (#2967).
         const oldPeer = cache().getOrCreateSession(
             oldPeerId,
             { path: '/tmp/p', host: 'h', lifecycleState: 'idle' },
@@ -296,12 +317,12 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
             thinkingConfirmedAt: turnStart + 500
         })
         await reconcile()
-        expect(cache().getSession(blocked.id)?.blockedAck).toBeTruthy()
+        expect(cache().getSession(blocked.id)?.blockedAck).toBeFalsy()
     })
 
     it('does not clear when only an undelivered hub_prompt turn exists before a delayed done', async () => {
-        // Bot Major: queue after wait, delayed done arrives, prompt cancelled —
-        // hub_prompt must not count as confirmed peer execution.
+        // Keeps the badge for peer waits; also documents that undelivered
+        // hub_prompt is not provenance even if peer auto-clear returns (#2992).
         const peerId = 'cccccccc-dddd-4eee-8fff-000011112222'
         const peer = cache().getOrCreateSession(
             peerId,
@@ -339,7 +360,7 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
         // Queued prompt after wait, cancelled before delivery.
         store.turns.open(peer.id, NAMESPACE, waitAt + 1_000, 'hub_prompt')
         store.turns.close(peer.id, waitAt + 2_000, 'idle')
-        // Delayed done arrives after the cancelled queue.
+        // Delayed done arrives after the cancelled void.
         const doneAt = NOW
         cache().setSessionLastNotify(peer.id, {
             status: 'done',
@@ -386,11 +407,11 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
         }) as unknown as typeof fetch
 
         const pending = reconcile()
-        // Sweep yields via setImmediate before evaluate — wait until the
+        // Sweep yields via setImmediate before evaluate - wait until the
         // mocked GET has actually started, then stop mid-await.
         await fetchStartedGate
         engine.stop()
-        // Close the store before the pending GET resolves — the sweep must
+        // Close the store before the pending GET resolves - the sweep must
         // not re-read SQLite for footer recovery / apply ordering.
         store.close()
         release(new Response(JSON.stringify({ state: 'closed', pull_request: {} }), {

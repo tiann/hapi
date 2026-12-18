@@ -437,17 +437,18 @@ describe('selectAutoClearableBlockerReferences — complete-match single depende
         })
     })
 
-    it('rejects peer waits that name specific work', () => {
+    it('rejects all peer waits from auto-clear (#2992)', () => {
+        // Named work, bare path, and finish scaffolding all stay manual-ack.
         const id = '96f67085-aaaa-4bbb-8ccc-ddddeeeeffff'
         expect(selectAutoClearableBlockerReferences(
             `Blocked on peer /sessions/${id} finishing the rebase`
         )).toEqual([])
-        expect(keysOf(selectAutoClearableBlockerReferences(
+        expect(selectAutoClearableBlockerReferences(
             `Blocked on peer /sessions/${id}`
-        ))).toEqual([`session:${id}`])
-        expect(keysOf(selectAutoClearableBlockerReferences(
+        )).toEqual([])
+        expect(selectAutoClearableBlockerReferences(
             `Blocked on peer /sessions/${id} finishing`
-        ))).toEqual([`session:${id}`])
+        )).toEqual([])
     })
 
     it('rejects peer waits that require merge or land', () => {
@@ -583,11 +584,13 @@ describe('selectAutoClearableBlockerReferences — complete-match single depende
         )).toEqual([])
     })
 
-    it('accepts a single peer path wait', () => {
+    it('does not auto-clear a single peer path wait (#2992)', () => {
+        // Peer auto-clear deferred — manual acknowledgement only until a
+        // durable completion↔work link exists.
         const id = '96f67085-aaaa-4bbb-8ccc-ddddeeeeffff'
-        expect(keysOf(selectAutoClearableBlockerReferences(
+        expect(selectAutoClearableBlockerReferences(
             `Blocked on peer /sessions/${id}`
-        ))).toEqual([`session:${id}`])
+        )).toEqual([])
     })
 
     it('isCompleteSingleDependencyWait requires supported scaffolding', () => {

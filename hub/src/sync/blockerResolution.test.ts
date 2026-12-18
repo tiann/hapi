@@ -316,7 +316,9 @@ describe('evaluateBlockedSession', () => {
         expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
     })
 
-    it('clears when a peer dependency is done', async () => {
+    it('does not auto-clear a peer dependency when done (#2992)', async () => {
+        // Peer path deferred: timestamps cannot prove the completion belongs
+        // to the work the waiter cited. Manual acknowledgement only.
         const peerId = 'cccccccc-dddd-4eee-8fff-000011112222'
         const blocked = session({
             lastNotify: {
@@ -335,10 +337,7 @@ describe('evaluateBlockedSession', () => {
                 })
                 : null
         }
-        const clearance = await evaluateBlockedSession(blocked, deps)
-        expect(clearance).not.toBeNull()
-        expect(clearance!.reason).toContain(peerId)
-        expect(clearance!.reason.startsWith(AUTO_RESOLVED_REASON_PREFIX)).toBe(true)
+        expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
     })
 
     it('does not clear a named-work peer wait on unrelated peer completion', async () => {
@@ -389,6 +388,9 @@ describe('evaluateBlockedSession', () => {
     })
 
     it('does not resolve a peer from another namespace (confused deputy)', async () => {
+        // Peer auto-clear deferred (#2992): no lookup is offered at all.
+        // When #2992 restores the path, namespace scoping must still hold —
+        // keep the foreign-peer fixture so the regression shape is obvious.
         const peerId = 'dddddddd-eeee-4fff-8000-111122223333'
         const blocked = session({
             namespace: 'ns-a',
@@ -414,7 +416,7 @@ describe('evaluateBlockedSession', () => {
             }
         }
         expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
-        expect(lookups).toEqual([{ id: peerId, namespace: 'ns-a' }])
+        expect(lookups).toEqual([])
     })
 
     it('skips sessions whose footer is already acked', async () => {
@@ -950,7 +952,8 @@ describe('evaluateBlockedSession', () => {
         expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
     })
 
-    it('clears when the open turn is confirmed peer execution before completion arrival', async () => {
+    it('does not auto-clear peer even with confirmed turn before completion (#2992)', async () => {
+        // Live-turn evidence is still not a durable completion↔work link.
         const peerId = 'bbbbbbbb-9999-4aaa-8bbb-cccccccccccc'
         const waitAt = NOW - 10_000
         const waitHub = waitAt + 1_000
@@ -985,9 +988,7 @@ describe('evaluateBlockedSession', () => {
             },
             peerHadProvenanceTurn: () => false
         }
-        const clearance = await evaluateBlockedSession(blocked, deps)
-        expect(clearance).not.toBeNull()
-        expect(clearance!.reason.startsWith(AUTO_RESOLVED_REASON_PREFIX)).toBe(true)
+        expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
     })
 
     it('does not clear when confirmation happens after the completion was ingested', async () => {
@@ -1064,7 +1065,7 @@ describe('evaluateBlockedSession', () => {
         expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
     })
 
-    it('clears under hub ordering only with live-turn evidence after the wait', async () => {
+    it('does not auto-clear peer under hub ordering + live-turn evidence (#2992)', async () => {
         const peerId = 'dddddddd-5555-4666-8777-888899990000'
         const waitAt = NOW - 10_000
         const waitHub = waitAt + 1_000
@@ -1098,9 +1099,7 @@ describe('evaluateBlockedSession', () => {
                 && completionHubAt === peerHubAt
                 && completionAuthorAt === peerAuthorAt
         }
-        const clearance = await evaluateBlockedSession(blocked, deps)
-        expect(clearance).not.toBeNull()
-        expect(clearance!.reason.startsWith(AUTO_RESOLVED_REASON_PREFIX)).toBe(true)
+        expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
     })
 
     it('does not clear when a later confirmed turn postdates the footer author (#2967)', async () => {
@@ -1885,45 +1884,41 @@ describe('runBlockerResolutionSweep', () => {
     })
 
     it('discards GitHub retry deadline when notify revision advances at same at', async () => {
-        const peerId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        // Same author `at`, new hub revision — stale retry key must not
+        // suppress the GitHub evaluate path.
         const state = createBlockerResolutionSweepState()
         const at = NOW - 1
         state.githubRetryAfter.set(`rev-waiter:notify:${at}`, {
             until: NOW + 60_000,
             notifyUpdatedAt: 1
         })
-        const peerWait = session({
+        const ghWait = session({
             id: 'rev-waiter',
             lastNotify: {
                 status: 'blocked',
                 at,
-                note: `Blocked on peer /sessions/${peerId}`
+                note: 'Waiting on acme/app#42'
             },
             // Same author at, replacement footer — new hub revision.
             notifyUpdatedAt: 2
         })
-        let peerLookups = 0
+        let fetches = 0
         const cleared = await runBlockerResolutionSweep({
-            sessions: [peerWait],
+            sessions: [ghWait],
             deps: {
-                fetchGithubIssue: async () => ({ kind: 'miss' }),
-                getSession: (id, namespace) => {
-                    peerLookups += 1
-                    return id === peerId && namespace === 'default'
-                        ? session({
-                            id: peerId,
-                            namespace: 'default',
-                            lastNotify: { status: 'done', at: NOW, note: null }
-                        })
-                        : null
-                }
+                fetchGithubIssue: async () => {
+                    fetches += 1
+                    return okClosed()
+                },
+                getSession: noSession()
             },
             state,
             now: NOW,
             applyClearance: () => true
         })
-        expect(peerLookups).toBeGreaterThan(0)
+        expect(fetches).toBeGreaterThan(0)
         expect(cleared).toHaveLength(1)
+        expect(cleared[0]!.sessionId).toBe('rev-waiter')
     })
 
     it('does not spend GETs on multi-dependency footers (complete-match scope)', async () => {
@@ -2285,7 +2280,7 @@ describe('githubPrAwareness gate (githubChecksEnabled)', () => {
         expect(fetches).toBe(0)
     })
 
-    it('still clears peer-only blockers when github checks are off', async () => {
+    it('does not auto-clear peer-only blockers when github checks are off (#2992)', async () => {
         const peerId = 'eeeeeeee-ffff-4000-8000-111122223333'
         const blocked = session({
             lastNotify: {
@@ -2309,10 +2304,8 @@ describe('githubPrAwareness gate (githubChecksEnabled)', () => {
                 })
                 : null
         }
-        const clearance = await evaluateBlockedSession(blocked, deps)
-        expect(clearance).not.toBeNull()
+        expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
         expect(fetches).toBe(0)
-        expect(clearance!.reason).toContain(peerId)
     })
 })
 
@@ -2430,11 +2423,12 @@ describe('createGithubIssueFetcher (anonymous item GET)', () => {
         expect(notified).toBe(1)
     })
 
-    it('times out a stalled GitHub GET so the sweep can reach peer candidates', async () => {
+    it('times out a stalled GitHub GET so the sweep can reach later GitHub candidates', async () => {
+        // Peer auto-clear is deferred (#2992); the timeout still must free
+        // the tick budget for the next GitHub waiter instead of hanging.
         expect(BLOCKER_RESOLUTION_GITHUB_TIMEOUT_MS).toBe(8_000)
-        const peerId = 'dddddddd-eeee-4fff-8000-111122223333'
         const state = createBlockerResolutionSweepState()
-        const githubSession = session({
+        const stalled = session({
             id: 'github-stall',
             lastNotify: {
                 status: 'blocked',
@@ -2442,53 +2436,47 @@ describe('createGithubIssueFetcher (anonymous item GET)', () => {
                 note: 'Waiting on acme/slow#1'
             }
         })
-        const peerSession = session({
-            id: 'peer-wait',
+        const nextGh = session({
+            id: 'github-next',
             lastNotify: {
                 status: 'blocked',
                 at: NOW - 1,
-                note: `Blocked on peer /sessions/${peerId}`
+                note: 'Waiting on acme/fast#2'
             }
         })
-        let peerLookups = 0
+        let fetchUrls: string[] = []
         const fetcher = createGithubIssueFetcher({
             itemLastNetworkAt: state.itemLastNetworkAt,
             now: () => NOW,
             timeoutMs: 30,
-            fetchImpl: (async (_input: string | URL | Request, init?: RequestInit) => {
-                await new Promise<void>((resolve, reject) => {
-                    const t = setTimeout(() => resolve(), 500)
-                    init?.signal?.addEventListener('abort', () => {
-                        clearTimeout(t)
-                        reject(new DOMException('aborted', 'AbortError'))
+            fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+                const url = String(input)
+                fetchUrls.push(url)
+                if (url.includes('/slow/')) {
+                    await new Promise<void>((resolve, reject) => {
+                        const t = setTimeout(() => resolve(), 500)
+                        init?.signal?.addEventListener('abort', () => {
+                            clearTimeout(t)
+                            reject(new DOMException('aborted', 'AbortError'))
+                        })
                     })
-                })
+                }
                 return new Response(JSON.stringify({ state: 'closed' }), { status: 200 })
             }) as typeof fetch
         })
         const cleared = await runBlockerResolutionSweep({
-            sessions: [githubSession, peerSession],
+            sessions: [stalled, nextGh],
             deps: {
                 fetchGithubIssue: fetcher,
-                getSession: (id, namespace) => {
-                    if (id === peerId && namespace === 'default') {
-                        peerLookups += 1
-                        return session({
-                            id: peerId,
-                            namespace: 'default',
-                            lastNotify: { status: 'done', at: NOW, note: null }
-                        })
-                    }
-                    return null
-                }
+                getSession: noSession()
             },
             state,
             now: NOW,
             maxPerTick: 2,
             applyClearance: () => true
         })
-        expect(peerLookups).toBeGreaterThanOrEqual(1)
-        expect(cleared.some((c) => c.sessionId === 'peer-wait')).toBe(true)
+        expect(fetchUrls.some((u) => u.includes('/fast/'))).toBe(true)
+        expect(cleared.some((c) => c.sessionId === 'github-next')).toBe(true)
     })
 
     it('aborts when the response body stalls after headers arrive', async () => {

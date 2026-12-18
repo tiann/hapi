@@ -231,13 +231,15 @@ export function sessionHadProvenanceTurnForCompletion(
               -- a later prompt's delivery before that turn closes (#2967).
               -- Cap at completionAuthorAt so enqueue/delivery after the footer
               -- was written cannot validate a delayed done (#2967).
-              -- Delivery may precede waitHub when the turn overlaps the wait;
-              -- ended_at may be after the footer.
+              -- Delivery may precede waitHub when the turn overlaps the wait.
+              -- Footer must arrive before/at turn close — a turn that already
+              -- ended cannot claim a later delayed done (#2967/#2992).
               -- Merge may clear local_id while keeping agent_delivered = 1.
               -- Confirm+close+footer timestamps alone are not a producing-turn
               -- link (#2967): a later turn can close around a delayed done.
               started_by = 'hub_prompt'
               AND ended_at IS NOT NULL
+              AND ended_at >= ?
               AND EXISTS (
                 SELECT 1 FROM messages m
                 WHERE m.session_id = session_turns.session_id
@@ -264,6 +266,7 @@ export function sessionHadProvenanceTurnForCompletion(
         completionHubAt,
         waitHubAt,
         waitHubAt,
+        completionHubAt,
         completionHubAt,
         completionAuthorAt
     ) as { ok: number } | null

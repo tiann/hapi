@@ -832,10 +832,15 @@ export function isCompleteSingleDependencyWait(
 }
 
 /**
- * Refs eligible for Variant A auto-clear: exactly one GitHub or peer
- * dependency, and the whole probe is a complete match of supported scaffolding
- * around that cite. Returns `[]` (keep the badge) for multi-dep waits,
- * unresolved siblings, or any unrecognised residual condition.
+ * Refs eligible for Variant A auto-clear: exactly one GitHub dependency, and
+ * the whole probe is a complete match of supported scaffolding around that
+ * cite. Returns `[]` (keep the badge) for multi-dep waits, unresolved
+ * siblings, peer session waits, or any unrecognised residual condition.
+ *
+ * Peer auto-clear is deferred (#2992): timestamps + delivery cannot prove the
+ * completion belongs to the work the waiter cited. Peer waits stay
+ * manual-acknowledgement-only — not offered for auto-clear, so they are not
+ * silent forever-waits created by the sweep.
  */
 export function selectAutoClearableBlockerReferences(
     text: string,
@@ -844,9 +849,9 @@ export function selectAutoClearableBlockerReferences(
     const refs = parseBlockerReferences(text, options)
     if (refs.length === 0) return []
     if (refs.some((ref) => ref.kind === 'unresolved')) return []
+    // GitHub only until #2992 supplies a durable completion↔work link.
     const clearable = refs.filter(
-        (ref): ref is GithubBlockerReference | SessionBlockerReference =>
-            ref.kind === 'github' || ref.kind === 'session'
+        (ref): ref is GithubBlockerReference => ref.kind === 'github'
     )
     if (clearable.length !== 1) return []
     const sole = clearable[0]!

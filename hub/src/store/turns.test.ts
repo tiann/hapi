@@ -205,6 +205,50 @@ describe('TurnStore', () => {
         }
     })
 
+    it('rejects a delayed footer after an unrelated delivered turn closes (#2967/#2992)', () => {
+        // Bot Approach timeline: wait T+5s, unrelated prompt delivered T+12s /
+        // turn closes T+24s, delayed done arrives T+25s (author T+20s). Delivery
+        // window + timing alone must not make the old footer eligible.
+        const { store, session } = setup()
+        try {
+            const waitHub = 5_000
+            const turnStart = 12_000
+            const deliveredAt = 12_000
+            const turnEnd = 24_000
+            const completionAuthorAt = 20_000
+            const completionHub = 25_000
+            expect(store.turns.open(session.id, 'default', turnStart, 'hub_prompt')).toBe(true)
+            store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'unrelated' } },
+                'unrelated-prompt',
+                undefined,
+                turnStart,
+                turnStart
+            )
+            store.messages.markMessagesInvoked(session.id, ['unrelated-prompt'], deliveredAt)
+            expect(store.turns.close(session.id, turnEnd, 'idle')).toBe(true)
+            store.messages.addMessage(
+                session.id,
+                { role: 'agent', content: { type: 'text', text: 'old done' } },
+                undefined,
+                undefined,
+                completionAuthorAt,
+                completionHub
+            )
+            // Timing inference would accept this today — keep the regression
+            // red for the deferred peer path (#2992) even while auto-clear is off.
+            expect(store.turns.hadProvenanceTurnForCompletion(
+                session.id,
+                waitHub,
+                completionHub,
+                completionAuthorAt
+            )).toBe(false)
+        } finally {
+            store.close()
+        }
+    })
+
     it('rejects confirmation that happens after the completion arrival (#2967)', () => {
         const { store, session } = setup()
         try {
