@@ -474,6 +474,16 @@ export function githubRefRequiresMerge(
 }
 
 /**
+ * Keep letters/numbers of any script; strip everything else (punct, symbols,
+ * marks, format/ZWJ, VS16). A P/S/Z deny-list left invisible residue on ❤️ /
+ * 👨‍👩‍👧 and false-unverifiable bare cites (#2966). One helper — two copies is
+ * how the `landed` dual-vocab hole started.
+ */
+function stripNonLetterNumberResidue(fragment: string): string {
+    return fragment.replace(/[^\p{L}\p{N}]+/gu, ' ')
+}
+
+/**
  * Strip wait-cue / cite-type scaffolding and bare-cite noise from a clause
  * window. Non-empty residue means a clearance predicate was stated beside
  * the cite. Sibling URL / slug cites in the before-window must not count as
@@ -483,38 +493,35 @@ export function githubRefRequiresMerge(
  * would collapse the bare-cite majority into `unverifiable_condition` (#2966).
  */
 function stripWaitScaffoldingResidue(fragment: string): string {
-    return fragment
-        .replace(/https?:\/\/\S+/gi, ' ')
-        .replace(
-            /\b[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\s*#\s*(?:PR\s*)?\d+)?\b/gi,
-            ' '
-        )
-        .replace(/\/sessions\/[0-9a-f-]{36}/gi, ' ')
-        .replace(
-            /\b(waiting(?:\s+on|\s+for)?|blocked(?:\s+(?:on|until))?|depends\s+on|until|once|when|after|retry\s+once)\b/gi,
-            ' '
-        )
-        .replace(/\b(?:upstream\s+)?(?:prs?|pull\s*requests?|issues?)\b/gi, ' ')
-        .replace(/\b(?:peer|session)\b/gi, ' ')
-        .replace(/\b(?:and|or)\b/gi, ' ')
-        .replace(/\b(?:please|thanks|thank\s+you|thx|ty)\b/gi, ' ')
-        // Keep letters/numbers of any script; strip everything else (punct,
-        // symbols, marks, format/ZWJ, VS16). A P/S/Z deny-list left invisible
-        // residue on ❤️ / 👨‍👩‍👧 and false-unverifiable bare cites (#2966).
-        .replace(/[^\p{L}\p{N}]+/gu, ' ')
-        .trim()
+    return stripNonLetterNumberResidue(
+        fragment
+            .replace(/https?:\/\/\S+/gi, ' ')
+            .replace(
+                /\b[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\s*#\s*(?:PR\s*)?\d+)?\b/gi,
+                ' '
+            )
+            .replace(/\/sessions\/[0-9a-f-]{36}/gi, ' ')
+            .replace(
+                /\b(waiting(?:\s+on|\s+for)?|blocked(?:\s+(?:on|until))?|depends\s+on|until|once|when|after|retry\s+once)\b/gi,
+                ' '
+            )
+            .replace(/\b(?:upstream\s+)?(?:prs?|pull\s*requests?|issues?)\b/gi, ' ')
+            .replace(/\b(?:peer|session)\b/gi, ' ')
+            .replace(/\b(?:and|or)\b/gi, ' ')
+            .replace(/\b(?:please|thanks|thank\s+you|thx|ty)\b/gi, ' ')
+    ).trim()
 }
 
 /**
- * Residual prose for complete-match: same noise strip as the unclassified
- * predicate check so trailing `.` / politeness / ZWJ emoji cannot fail the
- * scaffolding allow-list on an otherwise bare cite, while CJK residue still
- * fails the English scaffolding allow-list (keep the badge).
+ * Residual prose for complete-match: same L/N residue strip as the
+ * unclassified predicate check so trailing `.` / politeness / ZWJ emoji
+ * cannot fail the scaffolding allow-list on an otherwise bare cite, while
+ * CJK residue still fails the English scaffolding allow-list (keep the badge).
  */
 function normalizeCompleteMatchResidual(residual: string): string {
-    return residual
-        .replace(/\b(?:please|thanks|thank\s+you|thx|ty)\b/gi, ' ')
-        .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    return stripNonLetterNumberResidue(
+        residual.replace(/\b(?:please|thanks|thank\s+you|thx|ty)\b/gi, ' ')
+    )
         .replace(/\s+/g, ' ')
         .trim()
 }

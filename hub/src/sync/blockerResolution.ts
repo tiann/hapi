@@ -451,6 +451,9 @@ function pullRequestMergedAt(state: GithubIssueState): string | null {
  * Bare / close-language waits: PR-shaped items clear on any closed state;
  * ordinary issues clear only when `state_reason === "completed"` — so
  * administrative `not_planned` stale-closures do not hide the badge (#2994).
+ * Issue-vs-PR asymmetry (closed-unmerged PR still clears; not_planned does
+ * not) is deliberate Approach for this PR — recorded as the open half of
+ * #2994, not flipped here without an Approach change.
  */
 export function resolveGithubBlocker(
     state: GithubIssueState | null,
