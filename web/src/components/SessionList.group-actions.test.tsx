@@ -1,0 +1,69 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ApiClient } from '@/api/client'
+import type { SessionSummary } from '@/types/api'
+import { I18nProvider } from '@/lib/i18n-context'
+import { ToastProvider } from '@/lib/toast-context'
+import { SessionList } from './SessionList'
+
+// A group member's menu can leave the group or take it over.
+
+afterEach(() => cleanup())
+beforeEach(() => window.localStorage.clear())
+
+function makeSession(overrides: Partial<SessionSummary> & { id: string }): SessionSummary {
+    return {
+        active: true, thinking: false, activeAt: 0, updatedAt: Date.now(),
+        metadata: { path: '/work/app', name: `Title ${overrides.id}` },
+        metadataVersion: 0, agentStateVersion: 0, todosUpdatedAt: 0, todoProgress: null,
+        pendingRequestsCount: 0, pendingRequestKinds: [], pendingRequests: [], backgroundTaskCount: 0,
+        futureScheduledMessageCount: 0, nextScheduledAt: null, model: null, effort: null,
+        attachedJob: null, attachedJobUpdatedAt: 0,
+        ...overrides
+    } as SessionSummary
+}
+
+function renderList(sessions: SessionSummary[], api: Partial<ApiClient>) {
+    render(
+        <QueryClientProvider client={new QueryClient()}>
+            <ToastProvider>
+                <I18nProvider>
+                    <SessionList sessions={sessions} selectedSessionId={null} onSelect={vi.fn()}
+                        onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} renderHeader={false}
+                        api={api as ApiClient} />
+                </I18nProvider>
+            </ToastProvider>
+        </QueryClientProvider>
+    )
+}
+
+function openMenu(id: string) {
+    const button = document.querySelector(`[data-session-row-id="${id}"] button.session-list-item`)
+    if (!button) throw new Error(`row ${id} not rendered`)
+    fireEvent.contextMenu(button)
+}
+
+describe('group member actions', () => {
+    it('sends leave and lead for a member', async () => {
+        const setSessionGroup = vi.fn(async () => {})
+        // Its leader is not listed, so the member shows as an ordinary row.
+        renderList([makeSession({ id: 'member', metadata: { path: '/work/app', name: 'Member', groupLeaderId: 'old-lead' } })], { setSessionGroup })
+
+        openMenu('member')
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Make group leader' }))
+        await waitFor(() => expect(setSessionGroup).toHaveBeenCalledWith('member', 'lead'))
+
+        openMenu('member')
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Leave group' }))
+        await waitFor(() => expect(setSessionGroup).toHaveBeenCalledWith('member', 'leave'))
+    })
+
+    it('offers nothing to a session outside any group', () => {
+        renderList([makeSession({ id: 'loner' })], { setSessionGroup: vi.fn() })
+
+        openMenu('loner')
+        expect(screen.queryByRole('menuitem', { name: 'Leave group' })).toBeNull()
+        expect(screen.queryByRole('menuitem', { name: 'Make group leader' })).toBeNull()
+    })
+})

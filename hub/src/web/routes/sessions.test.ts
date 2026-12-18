@@ -82,6 +82,7 @@ function createApp(session: Session, opts?: {
     rewindConversation?: SyncEngine['rewindConversation']
     suggestSessionTitle?: SyncEngine['suggestSessionTitle']
     renameSession?: SyncEngine['renameSession']
+    setSessionGroup?: SyncEngine['setSessionGroup']
     updateSessionSummary?: SyncEngine['updateSessionSummary']
     getPrimaryAttachedJobsBySessionIds?: SyncEngine['getPrimaryAttachedJobsBySessionIds']
     allocateAttachedJobVersion?: SyncEngine['allocateAttachedJobVersion']
@@ -221,6 +222,7 @@ function createApp(session: Session, opts?: {
         rewindConversation: opts?.rewindConversation ?? (async () => ({ type: 'success' })),
         suggestSessionTitle: opts?.suggestSessionTitle ?? (async () => 'Generated title'),
         renameSession: opts?.renameSession ?? (async () => {}),
+        setSessionGroup: opts?.setSessionGroup ?? (() => {}),
         updateSessionSummary: opts?.updateSessionSummary ?? (async () => {}),
         getPrimaryAttachedJobsBySessionIds: opts?.getPrimaryAttachedJobsBySessionIds ?? (() => new Map()),
         allocateAttachedJobVersion: opts?.allocateAttachedJobVersion ?? (() => Date.now()),
@@ -476,6 +478,31 @@ describe('sessions routes', () => {
         expect(await response.json()).toEqual({ error: 'No Runner online', code: 'no_machine_online' })
         expect(clears).toBe(0)
     })
+    it.each(['leave', 'lead'] as const)('passes a group %s to the engine', async (action) => {
+        const calls: unknown[] = []
+        const { app } = createApp(createSession(), { setSessionGroup: (...args) => { calls.push(args) } })
+        const response = await app.request('/api/sessions/session-1/group', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action })
+        })
+        expect(response.status).toBe(200)
+        expect(calls).toEqual([['session-1', action]])
+    })
+
+    it('rejects an unknown group action and reports a session outside any group as a conflict', async () => {
+        const { app } = createApp(createSession(), {
+            setSessionGroup: () => { throw new Error('Session is not in a group') }
+        })
+        const bad = await app.request('/api/sessions/session-1/group', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'dissolve' })
+        })
+        expect(bad.status).toBe(400)
+        const loner = await app.request('/api/sessions/session-1/group', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'leave' })
+        })
+        expect(loner.status).toBe(409)
+        expect(await loner.json()).toEqual({ error: 'Session is not in a group' })
+    })
+
     it('accepts a lock-only save without converting a generated title to a manual name', async () => {
         const calls: unknown[] = []
         const { app } = createApp(createSession(), { renameSession: async (...args) => { calls.push(args) } })

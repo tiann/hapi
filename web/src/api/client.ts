@@ -1555,6 +1555,14 @@ export class ApiClient {
         })
     }
 
+    /** A group member leaves its group, or takes it over. */
+    async setSessionGroup(sessionId: string, action: 'leave' | 'lead'): Promise<void> {
+        await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/group`, {
+            method: 'POST',
+            body: JSON.stringify({ action })
+        })
+    }
+
     async setSessionTranslateInput(sessionId: string, enabled: boolean): Promise<void> {
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}`, {
             method: 'PATCH',
