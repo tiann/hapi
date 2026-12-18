@@ -474,10 +474,13 @@ export function githubRefRequiresMerge(
 }
 
 /**
- * Strip wait-cue / cite-type scaffolding from a clause window. Non-empty
- * residue means a clearance predicate was stated beside the cite. Sibling
- * URL / slug cites in the before-window must not count as predicate text
- * (e.g. `Waiting on <url> and owner/repo#N`).
+ * Strip wait-cue / cite-type scaffolding and bare-cite noise from a clause
+ * window. Non-empty residue means a clearance predicate was stated beside
+ * the cite. Sibling URL / slug cites in the before-window must not count as
+ * predicate text (e.g. `Waiting on <url> and owner/repo#N`).
+ *
+ * Politeness / punctuation / emoji are noise on bare cites — leaving them
+ * would collapse the bare-cite majority into `unverifiable_condition` (#2966).
  */
 function stripWaitScaffoldingResidue(fragment: string): string {
     return fragment
@@ -494,7 +497,25 @@ function stripWaitScaffoldingResidue(fragment: string): string {
         .replace(/\b(?:upstream\s+)?(?:prs?|pull\s*requests?|issues?)\b/gi, ' ')
         .replace(/\b(?:peer|session)\b/gi, ' ')
         .replace(/\b(?:and|or)\b/gi, ' ')
-        .replace(/[^A-Za-z0-9]+/g, ' ')
+        .replace(/\b(?:please|thanks|thank\s+you|thx|ty)\b/gi, ' ')
+        // Strip punctuation / symbols / separators only — keep letters from
+        // every script. An ASCII alnum allow-list erased CJK predicates and
+        // false-cleared mixed-language footers as bare cites (#2966).
+        .replace(/[\p{P}\p{S}\p{Z}\s]+/gu, ' ')
+        .trim()
+}
+
+/**
+ * Residual prose for complete-match: same noise strip as the unclassified
+ * predicate check so trailing `.` / politeness cannot fail the scaffolding
+ * allow-list on an otherwise bare cite, while CJK residue still fails the
+ * English scaffolding allow-list (keep the badge).
+ */
+function normalizeCompleteMatchResidual(residual: string): string {
+    return residual
+        .replace(/\b(?:please|thanks|thank\s+you|thx|ty)\b/gi, ' ')
+        .replace(/[\p{P}\p{S}\p{Z}\s]+/gu, ' ')
+        .replace(/\s+/g, ' ')
         .trim()
 }
 
@@ -891,9 +912,9 @@ export function isCompleteSingleDependencyWait(
     if (rejectIfParenthetical(text)) return false
     const span = findDependencyCiteSpan(text, ref)
     if (!span) return false
-    const residual = `${text.slice(0, span.start)} ${text.slice(span.end)}`
-        .replace(/\s+/g, ' ')
-        .trim()
+    const residual = normalizeCompleteMatchResidual(
+        `${text.slice(0, span.start)} ${text.slice(span.end)}`
+    )
     if (residual.length === 0) return false
     if (!SUPPORTED_SINGLE_WAIT_SCAFFOLDING_RE.test(residual)) return false
     // Second pass over the *closed* scaffolding vocabulary — the allow-list

@@ -270,11 +270,32 @@ describe('parseBlockerReferences — fail closed on lossy prose', () => {
             kind: 'github',
             requiresMerge: undefined
         })
+        // Bare-cite noise must not collapse into unverifiable.
+        for (const note of [
+            'Waiting on acme/app#42.',
+            'Waiting on acme/app#42,',
+            'Waiting on acme/app#42!',
+            'Waiting on acme/app#42 please',
+            'Waiting on acme/app#42 thanks',
+            'Waiting on acme/app#42 🙏',
+            'Waiting on acme/app#42  ',
+            'Waiting on acme/app#42\n'
+        ]) {
+            expect(selectAutoClearableBlockerReferences(note)[0]).toMatchObject({
+                kind: 'github',
+                number: 42,
+                requiresMerge: undefined
+            })
+        }
         // Predicate present but unclassified — fourth state, not "nothing".
         for (const note of [
             'Waiting until acme/app#42 ships',
             'Blocked until acme/app#42 hits main',
-            'Waiting for acme/app#42 to go in'
+            'Waiting for acme/app#42 to go in',
+            // Mixed-language: English wait-cue + CJK predicate must not erase
+            // to a bare cite and clear on closed-unmerged.
+            'Waiting on acme/app#42 需要合并后',
+            'Waiting on acme/app#42 マージ後'
         ]) {
             expect(parseBlockerReferences(note)).toEqual([
                 expect.objectContaining({

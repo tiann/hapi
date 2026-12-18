@@ -66,7 +66,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-export const SCHEMA_VERSION: number = 44
+export const SCHEMA_VERSION: number = 43
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -474,12 +474,11 @@ export class Store {
             40: () => this.migrateFromV40ToV41(),
             41: () => this.migrateFromV41ToV42(),
             // #2967 exact footer recovery by (session_id, created_at, seq).
-            // Keep SCHEMA_VERSION monotonic at 44: an intermediate branch tip
-            // stamped DBs at 44 (v43=confirmed_at, v44=index). After the
-            // #2992 strip, v42→v43 is a no-op (column never added here) and
-            // the index stays at v43→v44 so a 44-stamped DB still opens.
+            // Peer confirmed_at omitted (#2992). Fleet / live hub is at v42 —
+            // do not keep a permanent no-op v43 slot just for local dogfood
+            // DBs that briefly stamped 44 on an intermediate tip; recreate
+            // those locally instead of carving empty steps into upstream.
             42: () => this.migrateFromV42ToV43(),
-            43: () => this.migrateFromV43ToV44(),
         }
 
         if (currentVersion !== 0 && (currentVersion > SCHEMA_VERSION || !stepMigrations[currentVersion])) {
@@ -1474,21 +1473,11 @@ export class Store {
     }
 
     /**
-     * v42→v43: no-op. An intermediate #2967 tip added session_turns.confirmed_at
-     * here; peer auto-clear was deferred (#2992) so this build never creates
-     * the column. Keeping the version slot lets DBs already stamped 44 open
-     * under SCHEMA_VERSION=44 without renumbering down.
+     * v42→v43: composite index for exact footer recovery by created_at (#2967).
+     * Rollback: DROP INDEX IF EXISTS idx_messages_session_created_at;
+     * PRAGMA user_version = 42;
      */
     private migrateFromV42ToV43(): void {
-        // Intentionally empty — see migrateFromV43ToV44 for the index.
-    }
-
-    /**
-     * v43→v44: composite index for exact footer recovery by created_at (#2967).
-     * Rollback: DROP INDEX IF EXISTS idx_messages_session_created_at;
-     * PRAGMA user_version = 43;
-     */
-    private migrateFromV43ToV44(): void {
         this.ensureMessagesSessionCreatedAtIndex()
     }
 

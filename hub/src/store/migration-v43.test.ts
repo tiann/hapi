@@ -6,11 +6,13 @@ import { join } from 'node:path'
 import { SCHEMA_VERSION, Store } from './index'
 
 /**
- * SCHEMA_VERSION stays at 44 (monotonic). v42→v43 is a no-op (confirmed_at
- * never added after #2992 strip); v43→v44 creates the footer-recovery index.
+ * v42→v43: messages(session_id, created_at, seq) for exact footer recovery
+ * (#2967 / #2966). Peer confirmed_at column deliberately omitted (#2992).
+ * SCHEMA_VERSION stays at 43 — live fleet was verified at user_version=42;
+ * a permanent no-op v44 ladder is not justified for local dogfood alone.
  */
 it('adds idx_messages_session_created_at when upgrading a v42 database', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'hapi-messages-created-at-v44-migration-'))
+    const dir = mkdtempSync(join(tmpdir(), 'hapi-messages-created-at-v43-migration-'))
     try {
         const path = join(dir, 'hub.db')
         const seed = new Store(path)
@@ -29,7 +31,7 @@ it('adds idx_messages_session_created_at when upgrading a v42 database', () => {
             expect(
                 (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
             ).toBe(SCHEMA_VERSION)
-            expect(SCHEMA_VERSION).toBe(44)
+            expect(SCHEMA_VERSION).toBe(43)
             const indexes = (
                 db.prepare(`PRAGMA index_list('messages')`).all() as Array<{ name: string }>
             ).map((row) => row.name)
@@ -40,38 +42,6 @@ it('adds idx_messages_session_created_at when upgrading a v42 database', () => {
             expect(turnCols).not.toContain('confirmed_at')
         } finally {
             migrated.close()
-        }
-    } finally {
-        Bun.gc(true)
-        rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    }
-})
-
-it('opens a database already stamped at 44 without refusing (#2967 strip)', () => {
-    // Intermediate tip stamped 44; renumbering SCHEMA_VERSION down to 43
-    // would throw currentVersion > SCHEMA_VERSION. Keep 44 monotonic.
-    const dir = mkdtempSync(join(tmpdir(), 'hapi-schema-44-open-'))
-    try {
-        const path = join(dir, 'hub.db')
-        const seed = new Store(path)
-        seed.close()
-
-        const stamped = new Database(path)
-        stamped.exec('PRAGMA user_version = 44;')
-        stamped.close()
-
-        const opened = new Store(path)
-        try {
-            const db = (opened as unknown as { db: Database }).db
-            expect(
-                (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
-            ).toBe(44)
-            const indexes = (
-                db.prepare(`PRAGMA index_list('messages')`).all() as Array<{ name: string }>
-            ).map((row) => row.name)
-            expect(indexes).toContain('idx_messages_session_created_at')
-        } finally {
-            opened.close()
         }
     } finally {
         Bun.gc(true)
