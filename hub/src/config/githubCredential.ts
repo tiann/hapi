@@ -239,13 +239,16 @@ export async function checkGithubToken(
     const previousExpiresAt = sameCredential ? (previousRecord.check?.expiresAt ?? null) : null
     const confirmedExpiresAt = sameCredential ? (previousRecord.confirmedExpiresAt ?? null) : null
     const confirmedInvalidBeforeExpiry = sameCredential && (previousRecord.confirmedInvalidBeforeExpiry ?? false)
-    // A true network failure has no response to read `X-OAuth-Scopes` from
-    // -- "couldn't ask" is not the same fact as "GitHub says no broad
-    // scope", and treating it that way silently clears a genuine
-    // broad-scope warning for a token that's still exactly as broad as it
-    // was. Every branch that DOES get a response keeps reading the header
-    // fresh (no carry-forward there -- that's real information, trust it);
-    // only the no-response catch below falls back to this.
+    // A true network failure has no response to read `X-OAuth-Scopes` from,
+    // and a transient HTTP failure (rate limit, 5xx) commonly gets a real
+    // response whose error-page body carries no such header either --
+    // "couldn't ask" is not the same fact as "GitHub says no broad scope",
+    // and treating it that way silently clears a genuine broad-scope
+    // warning for a token that's still exactly as broad as it was. The
+    // success and 401 paths always use the header fresh (those responses
+    // are the real thing, trust them); the no-response catch below and the
+    // rate_limited/generic-error branches further down (see
+    // scopesForTransientFailure) are the only paths that fall back to this.
     const previousClassicScopes = sameCredential ? (previousRecord.check?.classicScopes ?? null) : null
 
     if (CONTROL_CHAR_PATTERN.test(token)) {
@@ -355,6 +358,16 @@ export async function checkGithubToken(
         const message = body && typeof body === 'object' && typeof (body as { message?: unknown }).message === 'string'
             ? (body as { message: string }).message
             : null
+        // A transient HTTP failure (rate limit, 5xx) gets a real response,
+        // but an error-page body commonly carries no `X-OAuth-Scopes`
+        // header at all -- that's "this response didn't say", not "GitHub
+        // confirmed no broad scope", same distinction as the no-response
+        // network-exception case above. `parseScopes` can't tell an absent
+        // header from one GitHub sent with an empty value (both are
+        // falsy), so this falls back to the previous value in either case
+        // -- a scopeless classic token still has to clear the warning on
+        // its own next SUCCESSFUL check, not via a failure response.
+        const scopesForTransientFailure = classicScopes ?? previousClassicScopes
         if (isRateLimited(response, message)) {
             const retryAfter = response.headers.get('retry-after')
             return {
@@ -365,7 +378,7 @@ export async function checkGithubToken(
                 visibleRepos: [],
                 hasMoreRepos: false,
                 visibleReposError: null,
-                classicScopes,
+                classicScopes: scopesForTransientFailure,
                 error: message ?? (retryAfter
                     ? `GitHub rate-limited this check — retry in ${retryAfter}s`
                     : 'GitHub rate-limited this check — try again shortly'),
@@ -380,7 +393,7 @@ export async function checkGithubToken(
             visibleRepos: [],
             hasMoreRepos: false,
             visibleReposError: null,
-            classicScopes,
+            classicScopes: scopesForTransientFailure,
             error: message ?? `GitHub returned ${response.status}`,
             checkedAt,
         }

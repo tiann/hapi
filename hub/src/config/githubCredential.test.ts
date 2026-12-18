@@ -221,6 +221,34 @@ describe('githubCredential', () => {
             expect(check.classicScopes).toBeNull()
         })
 
+        it('preserves a previously confirmed broad-scope flag across a transient HTTP failure (5xx) that omits X-OAuth-Scopes — a received response with no header is not the same fact as "no broad scope"', async () => {
+            const previous = fakeRecord('token-abc', { result: 'valid', expiresAt: null, classicScopes: ['repo'] })
+            const fetchImpl = (async () => jsonResponse({ message: 'server error' }, { status: 502 })) as unknown as typeof fetch
+
+            const check = await checkGithubToken('token-abc', fetchImpl, previous)
+            expect(check.result).toBe('error')
+            expect(check.classicScopes).toEqual(['repo'])
+        })
+
+        it('preserves a previously confirmed broad-scope flag across a rate-limited (429) response that omits X-OAuth-Scopes', async () => {
+            const previous = fakeRecord('token-abc', { result: 'valid', expiresAt: null, classicScopes: ['repo'] })
+            const fetchImpl = (async () => jsonResponse({ message: 'rate limited' }, { status: 429 })) as unknown as typeof fetch
+
+            const check = await checkGithubToken('token-abc', fetchImpl, previous)
+            expect(check.result).toBe('rate_limited')
+            expect(check.classicScopes).toEqual(['repo'])
+        })
+
+        it('trusts a fresh (even narrower) X-OAuth-Scopes header on a transient HTTP failure over the previously confirmed value — real evidence always wins over a carried-forward guess', async () => {
+            const previous = fakeRecord('token-abc', { result: 'valid', expiresAt: null, classicScopes: ['repo'] })
+            const fetchImpl = (async () =>
+                jsonResponse({ message: 'server error' }, { status: 502, headers: { 'x-oauth-scopes': 'read:user' } })
+            ) as unknown as typeof fetch
+
+            const check = await checkGithubToken('token-abc', fetchImpl, previous)
+            expect(check.classicScopes).toEqual(['read:user'])
+        })
+
         it('reports error, not valid, when a 200 response body never resolves to a usable login — an unreadable identity must not read as confirmed, and must not trigger the repository probe', async () => {
             const fetchImpl = (async (url: string | URL) => {
                 const href = url.toString()

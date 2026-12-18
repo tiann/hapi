@@ -77,7 +77,13 @@ export default function SettingsGithubPage() {
         // tab that loaded the same "unconfigured" form earlier must have
         // its stale belief rejected, not silently replace a credential it
         // never displayed. See setGithubCredential's doc comment.
-        mutationFn: (token: string) => api.setGithubCredential(token, statusQuery.data?.revision ?? 0),
+        //
+        // Reads the token from component state rather than taking it as a
+        // `mutate()` argument -- React Query Devtools (enabled in dev,
+        // web/src/main.tsx) displays a mutation's `variables` verbatim, so
+        // passing the raw PAT as the argument would leave it inspectable
+        // there even after the password field clears on success.
+        mutationFn: () => api.setGithubCredential(tokenInput.trim(), statusQuery.data?.revision ?? 0),
         onMutate: async () => {
             // Both errors now render above the configured/unconfigured split
             // (see the comment at that render site), so a stale error from
@@ -233,9 +239,8 @@ export default function SettingsGithubPage() {
                                     className="space-y-2"
                                     onSubmit={(event) => {
                                         event.preventDefault()
-                                        const trimmed = tokenInput.trim()
-                                        if (!trimmed || save.isPending) return
-                                        save.mutate(trimmed)
+                                        if (!tokenInput.trim() || save.isPending) return
+                                        save.mutate()
                                     }}
                                 >
                                     <label className="block text-sm font-medium" htmlFor="github-token-input">
