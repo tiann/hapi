@@ -1018,6 +1018,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             // cannot disconnect this backend mid-dispatch.
             session.onThinkingChange(true);
             this.turnHasModelError = false;
+            this.selfTurnSpoke = false;
             this.lastAssistantText = null;
             this.pendingTextFailure = null;
             this.pendingStderrFailure = null;
@@ -1688,7 +1689,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         // A wakeup on the backend being replaced will never report its end here.
         if (this.grokSelfTurns?.running() && !this.promptInFlight) session.onThinkingChange(false);
         this.grokSelfTurns = watchGrokSelfTurns(backend, {
-            promptInFlight: () => this.promptInFlight,
+            // A soft-steered turn still owned by the prompt is not a wakeup.
+            promptInFlight: () => this.promptInFlight || this.softSteerOutstanding(),
             onStart: () => {
                 // What a prompt left behind is not this wakeup's failure, and the prompt keeps it.
                 this.selfTurnBase = {
@@ -1916,7 +1918,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         // FALLBACK PATH ONLY — deferred until prompt settles so structural
         // RPC / stderr can win. If a structural signal already classified
         // this turn, keep lastAssistantText for priorAssistantClaimsDone.
-        if (this.turnHasModelError) {
+        if (this.turnHasModelError && !(this.grokSelfTurnRunning() && !this.promptInFlight)) {
             this.lastAssistantText = text;
             return;
         }

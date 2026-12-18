@@ -3405,6 +3405,10 @@ describe('cursorAcpRemoteLauncher', () => {
         await selfTurn('All green after the retry.');
         expect(readies()).toBe(before + 1);
 
+        // A wakeup's own capacity error is not a completion, even though the prompt already failed.
+        await selfTurn('Error: T: [resource_exhausted] capacity exceeded');
+        expect(readies()).toBe(before + 1);
+
         // Partial text followed by a retryable failure is not a completion.
         await selfTurn('Half an answer', 'Error: RetriableError: [canceled] http/2 stream closed with error code CANCEL');
         expect(readies()).toBe(before + 1);
