@@ -187,6 +187,67 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
         expect(cache().getSession(blockedId)?.blockedAck).toBeTruthy()
     })
 
+    it('clears a peer wait when the cited session was merged into a completed survivor', async () => {
+        // Bot Minor: namespace-scoped redirect must resolve the deleted cite.
+        const oldPeerId = 'dddddddd-eeee-4fff-8000-111122223333'
+        const survivorId = 'eeeeeeee-ffff-4000-8111-222233334444'
+        const survivor = cache().getOrCreateSession(
+            survivorId,
+            { path: '/tmp/p', host: 'h', lifecycleState: 'idle' },
+            null,
+            NAMESPACE
+        )
+        store.sessionRedirects.record(oldPeerId, survivor.id, NAMESPACE, NOW - 5_000)
+        const blocked = cache().getOrCreateSession(
+            'blocked-merged-peer',
+            { path: '/tmp/p', host: 'h', lifecycleState: 'idle' },
+            null,
+            NAMESPACE
+        )
+        const waitAt = NOW - 30_000
+        const note = `Blocked on peer /sessions/${oldPeerId}`
+        cache().setSessionLastNotify(blocked.id, {
+            status: 'blocked',
+            at: waitAt,
+            note,
+            receivedAt: waitAt
+        })
+        store.messages.addMessage(
+            blocked.id,
+            agentFooterMessage({
+                version: 1,
+                status: 'blocked',
+                action: note,
+                summary: note
+            }),
+            undefined,
+            undefined,
+            waitAt,
+            waitAt
+        )
+        store.turns.open(survivor.id, NAMESPACE, waitAt + 1_000, 'agent')
+        cache().setSessionLastNotify(survivor.id, {
+            status: 'done',
+            at: NOW,
+            note: null,
+            receivedAt: NOW
+        })
+        store.messages.addMessage(
+            survivor.id,
+            agentFooterMessage({
+                version: 1,
+                status: 'done',
+                summary: 'shipped'
+            }),
+            undefined,
+            undefined,
+            NOW,
+            NOW
+        )
+        await reconcile()
+        expect(cache().getSession(blocked.id)?.blockedAck).toBeTruthy()
+    })
+
     it('does not clear when only an undelivered hub_prompt turn exists before a delayed done', async () => {
         // Bot Major: queue after wait, delayed done arrives, prompt cancelled —
         // hub_prompt must not count as confirmed peer execution.

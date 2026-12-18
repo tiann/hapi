@@ -142,10 +142,54 @@ describe('TurnStore', () => {
                 completionHub
             )).toBe(false)
 
-            // Confirmed execution promotes hub_prompt → agent.
+            // Confirmed execution promotes hub_prompt → agent with confirmed_at.
             expect(store.turns.open(session.id, 'default', 4_000, 'hub_prompt')).toBe(true)
-            expect(store.turns.confirmOpenHubPrompt(session.id)).toBe(true)
+            expect(store.turns.confirmOpenHubPrompt(session.id, 4_500)).toBe(true)
             expect(store.turns.list('default', 0, 10_000).at(-1)?.trigger).toBe('agent')
+            expect(store.turns.hadProvenanceTurnForCompletion(
+                session.id,
+                waitHub,
+                completionHub
+            )).toBe(true)
+        } finally {
+            store.close()
+        }
+    })
+
+    it('rejects confirmation that happens after the completion arrival (#2967)', () => {
+        const { store, session } = setup()
+        try {
+            const waitHub = 1_000
+            const completionHub = 5_000
+            expect(store.turns.open(session.id, 'default', 2_000, 'hub_prompt')).toBe(true)
+            // Queued before completion, confirmed after — must not count.
+            expect(store.turns.confirmOpenHubPrompt(session.id, completionHub + 1_000)).toBe(true)
+            expect(store.turns.hadProvenanceTurnForCompletion(
+                session.id,
+                waitHub,
+                completionHub
+            )).toBe(false)
+        } finally {
+            store.close()
+        }
+    })
+
+    it('accepts a closed delivered hub_prompt with no thinking heartbeat (#2967)', () => {
+        const { store, session } = setup()
+        try {
+            const waitHub = 1_000
+            const completionHub = 5_000
+            expect(store.turns.open(session.id, 'default', 2_000, 'hub_prompt')).toBe(true)
+            store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'go' } },
+                'prompt-1',
+                undefined,
+                2_000,
+                2_000
+            )
+            store.messages.markMessagesInvoked(session.id, ['prompt-1'], 2_500)
+            expect(store.turns.close(session.id, 4_000, 'idle')).toBe(true)
             expect(store.turns.hadProvenanceTurnForCompletion(
                 session.id,
                 waitHub,

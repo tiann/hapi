@@ -1008,6 +1008,18 @@ export class SessionCache {
             boundaryAuthorAt
         )) {
             this.applyLastNotifyToCache(session, signal)
+            // Rewind restores an earlier footer — drop any post-rewind sourceKey
+            // (e.g. footer B) so replay of A cannot look like a replacement and
+            // undo A's dismissal (#2967).
+            this.lastNotifySourceKeys.delete(sessionId)
+            if (signal) {
+                const recovered = this.recoverNotifySourceKeyFromTranscript(sessionId, {
+                    status: signal.status,
+                    at: signal.at,
+                    note: signal.note
+                })
+                if (recovered) this.lastNotifySourceKeys.set(sessionId, recovered)
+            }
         }
     }
 
@@ -1427,12 +1439,17 @@ export class SessionCache {
         // it here hid the footer anyway, and ending compaction made the SAME
         // unanswered blocker look newly arrived (#1717 cold-review round 23).
         if (requestedThinking) {
-            session.thinkingConfirmed = !this.activeMaintenanceTurnSessionIds.has(session.id)
-            // Queued hub prompts open as hub_prompt; CLI confirmation is what
-            // proves the peer actually started executing (#2967 provenance).
-            if (session.thinkingConfirmed) {
+            const confirmed = !this.activeMaintenanceTurnSessionIds.has(session.id)
+            session.thinkingConfirmed = confirmed
+            // Queued hub prompts open as hub_prompt; CLI confirmation records
+            // confirmed_at separately from the queue timestamp (#2967).
+            if (confirmed) {
+                const peerExt = session as Session & { thinkingConfirmedAt?: number | null }
+                if (peerExt.thinkingConfirmedAt == null) {
+                    peerExt.thinkingConfirmedAt = hubNow
+                }
                 try {
-                    this.store.turns.confirmOpenHubPrompt(session.id)
+                    this.store.turns.confirmOpenHubPrompt(session.id, hubNow)
                 } catch (error) {
                     console.warn('[SessionCache] Failed to confirm hub_prompt turn', {
                         sessionId: session.id,
@@ -1445,6 +1462,7 @@ export class SessionCache {
             session.activeTurnStartedAt = hubNow
         } else if (wasThinking && !session.thinking) {
             session.activeTurnStartedAt = null
+            ;(session as Session & { thinkingConfirmedAt?: number | null }).thinkingConfirmedAt = null
             this.activeMaintenanceTurnSessionIds.delete(session.id)
         }
         if (requestedThinking || pendingThinkingUntil <= hubNow) {
@@ -1629,6 +1647,7 @@ export class SessionCache {
             // into thinking: a reply queued mid-turn must not demote an
             // already-confirmed turn back to unconfirmed.
             session.thinkingConfirmed = false
+            ;(session as Session & { thinkingConfirmedAt?: number | null }).thinkingConfirmedAt = null
         }
         this.recordTurn(session, wasThinking, session.activeTurnStartedAt ?? nextTime, 'hub_prompt', 'idle')
         session.updatedAt = Math.max(session.updatedAt, nextTime)

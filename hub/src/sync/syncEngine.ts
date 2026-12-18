@@ -3221,25 +3221,40 @@ export class SyncEngine {
                         return fetchIssue(ref)
                     },
                     // Namespace-required port — prose-named peer ids must not
-                    // cross namespace boundaries (confused deputy).
-                    getSession: (sessionId, namespace) =>
-                        this.sessionCache.getSessionByNamespace(sessionId, namespace),
-                    // Hub-observed footer arrival for cross-session peer
-                    // ordering (runner clocks can skew).
-                    getNotifyHubObservedAt: (sessionId, namespace) => {
-                        const stored = this.store.sessions.getSessionByNamespace(
+                    // cross namespace boundaries (confused deputy). Follow
+                    // merge redirects so a cited deleted id still finds the
+                    // survivor that finished the work (#2967).
+                    getSession: (sessionId, namespace) => {
+                        const access = this.sessionCache.resolveSessionAccessFollowingRedirects(
                             sessionId,
                             namespace
                         )
+                        return access.ok ? access.session : undefined
+                    },
+                    // Hub-observed footer arrival for cross-session peer
+                    // ordering (runner clocks can skew).
+                    getNotifyHubObservedAt: (sessionId, namespace) => {
+                        const access = this.sessionCache.resolveSessionAccessFollowingRedirects(
+                            sessionId,
+                            namespace
+                        )
+                        const id = access.ok ? access.sessionId : sessionId
+                        const stored = this.store.sessions.getSessionByNamespace(id, namespace)
                         return stored?.lastNotifyReceivedAt ?? null
                     },
                     // Turn that could have produced the completion for this wait.
-                    peerHadProvenanceTurn: (sessionId, _namespace, waitHubAt, completionHubAt) =>
-                        this.store.turns.hadProvenanceTurnForCompletion(
+                    peerHadProvenanceTurn: (sessionId, namespace, waitHubAt, completionHubAt) => {
+                        const access = this.sessionCache.resolveSessionAccessFollowingRedirects(
                             sessionId,
+                            namespace
+                        )
+                        const id = access.ok ? access.sessionId : sessionId
+                        return this.store.turns.hadProvenanceTurnForCompletion(
+                            id,
                             waitHubAt,
                             completionHubAt
-                        ),
+                        )
+                    },
                     // Original action+summary from the matching transcript
                     // footer — stored display notes alone cannot establish
                     // the complete wait after action-preferred upgrades.

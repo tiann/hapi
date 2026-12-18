@@ -49,10 +49,13 @@ export function openSessionTurn(
     startedAt: number,
     trigger: SessionTurnTrigger
 ): boolean {
+    // agent/patch start as confirmed execution; hub_prompt waits for CLI
+    // thinking confirm or closes with only durable delivery evidence (#2967).
+    const confirmedAt = trigger === 'hub_prompt' ? null : startedAt
     const result = db.prepare(`
-        INSERT OR IGNORE INTO session_turns (session_id, namespace, started_at, started_by)
-        VALUES (?, ?, ?, ?)
-    `).run(sessionId, namespace, startedAt, trigger)
+        INSERT OR IGNORE INTO session_turns (session_id, namespace, started_at, started_by, confirmed_at)
+        VALUES (?, ?, ?, ?, ?)
+    `).run(sessionId, namespace, startedAt, trigger, confirmedAt)
     return result.changes > 0
 }
 
@@ -152,26 +155,35 @@ export function sessionHadTurnStartingAtOrAfter(
 /**
  * Promote an open hub-queued prompt turn to confirmed agent execution.
  * `markMessageQueued` opens `hub_prompt` before delivery; CLI thinking
- * confirmation is what proves the peer actually ran (#2967).
+ * confirmation records {@link confirmedAt} separately from the queue
+ * timestamp so a later confirm cannot validate an earlier done (#2967).
  */
-export function confirmOpenHubPromptTurn(db: Database, sessionId: string): boolean {
+export function confirmOpenHubPromptTurn(
+    db: Database,
+    sessionId: string,
+    confirmedAt: number
+): boolean {
     const result = db.prepare(`
         UPDATE session_turns
-        SET started_by = 'agent'
+        SET started_by = 'agent',
+            confirmed_at = ?
         WHERE session_id = ?
           AND ended_at IS NULL
           AND started_by = 'hub_prompt'
-    `).run(sessionId)
+    `).run(confirmedAt, sessionId)
     return result.changes > 0
 }
 
 /**
  * Work-provenance for a peer completion: a turn that could have produced it.
  *
- * Accepts confirmed execution only (`agent` / `patch`). An undelivered
- * `hub_prompt` (queued, then cancelled) is not evidence the peer ran.
- *
  * Accepts:
+ * - confirmed `agent` / `patch` turns whose {@link confirmed_at} predates the
+ *   completion (queue time alone is not confirmation)
+ * - a closed `hub_prompt` with durable prompt delivery in the wait→completion
+ *   window (thinking heartbeat dropped after a real short turn)
+ *
+ * Accepts turn windows:
  * - a turn that started at/after the wait and at/before the completion arrival
  * - a turn already running when the wait began that was still open past the wait
  *
@@ -190,13 +202,33 @@ export function sessionHadProvenanceTurnForCompletion(
         SELECT 1 AS ok
         FROM session_turns
         WHERE session_id = ?
-          AND started_by IN ('agent', 'patch')
           AND started_at <= ?
           AND (
             (started_at >= ? AND started_at <= ?)
             OR (
               started_at < ?
               AND (ended_at IS NULL OR ended_at > ?)
+            )
+          )
+          AND (
+            (
+              started_by IN ('agent', 'patch')
+              AND confirmed_at IS NOT NULL
+              AND confirmed_at <= ?
+            )
+            OR (
+              started_by = 'hub_prompt'
+              AND ended_at IS NOT NULL
+              AND ended_at <= ?
+              AND EXISTS (
+                SELECT 1 FROM messages m
+                WHERE m.session_id = session_turns.session_id
+                  AND m.local_id IS NOT NULL
+                  AND m.invoked_at IS NOT NULL
+                  AND COALESCE(m.agent_delivered, 1) != 0
+                  AND m.invoked_at >= ?
+                  AND m.invoked_at <= ?
+              )
             )
           )
         LIMIT 1
@@ -206,7 +238,11 @@ export function sessionHadProvenanceTurnForCompletion(
         waitHubAt,
         completionHubAt,
         waitHubAt,
-        waitHubAt
+        waitHubAt,
+        completionHubAt,
+        completionHubAt,
+        waitHubAt,
+        completionHubAt
     ) as { ok: number } | null
     return row != null
 }

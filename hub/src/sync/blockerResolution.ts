@@ -667,15 +667,21 @@ export async function checkBlockerReference(
             if (waitHub == null || completionHub == null) {
                 peerOptions.liveTurnAfterWait = false
             } else {
-                const openTurnAt = (peer as Session & { activeTurnStartedAt?: number | null })
-                    ?.activeTurnStartedAt
-                // Open turn must be confirmed peer execution that started by
-                // completion arrival — queued-but-undelivered prompts set
-                // activeTurnStartedAt with thinkingConfirmed false (#2967).
+                const peerExt = peer as Session & {
+                    activeTurnStartedAt?: number | null
+                    thinkingConfirmedAt?: number | null
+                } | null | undefined
+                const openTurnAt = peerExt?.activeTurnStartedAt
+                const confirmedAt = peerExt?.thinkingConfirmedAt
+                // Open turn must be confirmed peer execution whose confirmation
+                // predates the completion — queue time alone is not enough
+                // (#2967 later-confirmation Major).
                 const openTurnOk =
                     peer?.thinkingConfirmed === true
                     && typeof openTurnAt === 'number'
                     && openTurnAt <= completionHub
+                    && typeof confirmedAt === 'number'
+                    && confirmedAt <= completionHub
                 const recordedOk =
                     deps.peerHadProvenanceTurn?.(
                         ref.sessionId,

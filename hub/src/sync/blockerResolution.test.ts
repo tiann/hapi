@@ -923,12 +923,16 @@ describe('evaluateBlockedSession', () => {
         const deps: BlockerResolutionDeps = {
             fetchGithubIssue: async () => ({ kind: 'miss' }),
             getSession: (id, namespace) => id === peerId && namespace === 'default'
-                ? session({
-                    id: peerId,
-                    namespace: 'default',
-                    activeTurnStartedAt: waitHub + 1_000,
-                    thinkingConfirmed: true,
-                    lastNotify: { status: 'done', at: peerAuthorAt, note: null }
+                ? ({
+                    ...session({
+                        id: peerId,
+                        namespace: 'default',
+                        activeTurnStartedAt: waitHub + 1_000,
+                        thinkingConfirmed: true,
+                        lastNotify: { status: 'done', at: peerAuthorAt, note: null }
+                    }),
+                    // Confirmation itself predates the completion arrival.
+                    thinkingConfirmedAt: waitHub + 1_500
                 } as Session)
                 : null,
             getNotifyHubObservedAt: (id) => {
@@ -941,6 +945,47 @@ describe('evaluateBlockedSession', () => {
         const clearance = await evaluateBlockedSession(blocked, deps)
         expect(clearance).not.toBeNull()
         expect(clearance!.reason.startsWith(AUTO_RESOLVED_REASON_PREFIX)).toBe(true)
+    })
+
+    it('does not clear when confirmation happens after the completion was ingested', async () => {
+        // Bot Major: queue timestamp + later thinkingConfirmed must not validate
+        // an older done that arrived before confirmation.
+        const peerId = 'cccccccc-aaaa-4bbb-8ccc-dddddddddddd'
+        const waitAt = NOW - 10_000
+        const waitHub = waitAt + 1_000
+        const peerAuthorAt = waitAt + 60_000
+        const peerHubAt = waitAt + 90_000
+        const blocked = session({
+            lastNotify: {
+                status: 'blocked',
+                at: waitAt,
+                note: `Waiting for peer /sessions/${peerId} to finish`
+            }
+        })
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => ({ kind: 'miss' }),
+            getSession: (id, namespace) => id === peerId && namespace === 'default'
+                ? ({
+                    ...session({
+                        id: peerId,
+                        namespace: 'default',
+                        // Queued before the delayed done…
+                        activeTurnStartedAt: waitHub + 5_000,
+                        thinkingConfirmed: true,
+                        lastNotify: { status: 'done', at: peerAuthorAt, note: null }
+                    }),
+                    // …but confirmed only after the done arrived.
+                    thinkingConfirmedAt: peerHubAt + 5_000
+                } as Session)
+                : null,
+            getNotifyHubObservedAt: (id) => {
+                if (id === blocked.id) return waitHub
+                if (id === peerId) return peerHubAt
+                return null
+            },
+            peerHadProvenanceTurn: () => false
+        }
+        expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
     })
 
     it('does not clear when only idle reconnect advanced activeAt after the wait', async () => {

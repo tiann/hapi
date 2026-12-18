@@ -274,6 +274,82 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             .toEqual([`notify:${at}`])
     })
 
+    it('keeps notify:<at> when rewind restores a dismissed footer after a replacement', () => {
+        // Bot Minor: dismiss A, report B (sourceKey=B), rewind restores A —
+        // map must not keep B or A's replay drops the ack.
+        const { cache, store } = makeCache()
+        const atA = 1_700_000_000_370
+        const atB = atA + 10_000
+        const session = cache.getOrCreateSession(
+            'notify-ack-rewind-restore',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const keyA = notifyFooterSourceKey({ action: 'Waiting on acme/app#42' })
+        const keyB = notifyFooterSourceKey({ action: 'Waiting on acme/app#99' })
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at: atA,
+            note: 'Waiting on acme/app#42',
+            sourceKey: keyA
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'handled out of band',
+            atA + 1_000,
+            `notify:${atA}`
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at: atB,
+            note: 'Waiting on acme/app#99',
+            sourceKey: keyB
+        })
+        // Rewind restores footer A in the projection.
+        store.messages.addMessage(
+            session.id,
+            {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: {
+                        type: 'assistant',
+                        message: {
+                            content: [{
+                                type: 'text',
+                                text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                    version: 1,
+                                    status: 'blocked',
+                                    action: 'Waiting on acme/app#42',
+                                    summary: 'Waiting on acme/app#42'
+                                })}`
+                            }]
+                        }
+                    }
+                }
+            },
+            undefined,
+            undefined,
+            atA,
+            atA
+        )
+        cache.replaceNotifyAfterTruncate(session.id, {
+            status: 'blocked',
+            at: atA,
+            note: 'Waiting on acme/app#42'
+        })
+        // Replay of A after rewind must keep the dismissal.
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at: atA,
+            note: 'Waiting on acme/app#42',
+            sourceKey: keyA
+        })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
+            .toEqual([`notify:${atA}`])
+    })
+
     it('drops notify:<at> when clipped prior recovery excludes the incoming replacement', () => {
         // Bot Minor: after restart the prior row is outside the recovery window;
         // the incoming clipped footer must not supply its own prior identity.

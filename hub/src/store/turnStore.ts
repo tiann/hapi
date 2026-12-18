@@ -25,8 +25,8 @@ export class TurnStore {
     }
 
     /** Promote open `hub_prompt` → `agent` once the CLI confirms thinking. */
-    confirmOpenHubPrompt(sessionId: string): boolean {
-        return confirmOpenHubPromptTurn(this.db, sessionId)
+    confirmOpenHubPrompt(sessionId: string, confirmedAt: number): boolean {
+        return confirmOpenHubPromptTurn(this.db, sessionId, confirmedAt)
     }
 
     close(sessionId: string, endedAt: number, reason: SessionTurnEndReason): boolean {
