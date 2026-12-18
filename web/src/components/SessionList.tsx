@@ -16,7 +16,10 @@ import {
 import { useLongPress } from '@/hooks/useLongPress'
 import { useLowRateAnimation } from '@/hooks/useLowRateAnimation'
 import { usePlatform } from '@/hooks/usePlatform'
-import { sessionArchiveMutationKey, sessionPinMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
+import {
+    archiveToastId, sessionArchiveMutationKey, sessionPinMutationKey,
+    sessionReopenMutationKey, sessionReopenMutationPrefix, useSessionActions
+} from '@/hooks/mutations/useSessionActions'
 import { useIsMutating } from '@tanstack/react-query'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
@@ -145,7 +148,7 @@ import {
     useSessionLastSeenVersion
 } from '@/lib/sessionLastSeen'
 import { useSessionRowTooltipIds } from '@/components/HoverTooltip'
-import { formatReopenError } from '@/lib/reopenError'
+import { reopenErrorFeedback } from '@/lib/reopenError'
 import { resolveCursorReopenGate } from '@/lib/sessionResume'
 import { getSessionTitle, hasSessionTitleSignal } from '@/lib/sessionTitle'
 import { isMentionableSession, SESSION_MENTION_DRAG_MIME } from '@/lib/sessionReference'
@@ -178,7 +181,7 @@ import { useScratchlistSessionIds } from '@/hooks/queries/useScratchlistSessionI
 import { CalendarIcon, formatDateValue, parseLocalDate, SessionDateRangePicker } from '@/components/SessionDateFilter'
 import { UnblockReasonDialog } from '@/components/UnblockReasonDialog'
 import { Spinner } from '@/components/Spinner'
-import { transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
+import { composerDraftWasHandedOff, transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
 import { useAddToast } from '@/lib/toast-context'
 import {
     shedToolbarSlots,
@@ -1915,6 +1918,7 @@ function CollapsiblePanel(props: { open: boolean; children: ReactNode }) {
 }
 
 type SessionItemProps = {
+    getSelectedSessionId: () => string | null | undefined
     onRequestDelete: (session: SessionSummary) => void
     session: SessionSummary
     onSelect: (sessionId: string, targetMessageId?: string, targetMessageQuery?: string, pendingRequestId?: string) => void
@@ -2110,12 +2114,12 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         s.id,
         s.metadata?.flavor ?? null
     )
-    const [reopenError, setReopenError] = useState<string | null>(null)
+    const reopening = useIsMutating({ mutationKey: sessionReopenMutationKey(s.id), exact: true }) > 0
     const holdPanel = useContext(CollapsiblePanelHoldContext)
     // `unblockOpen` belongs here with the other dialogs: without it, a row
     // revealed by the jump exemption unmounted two seconds later and took the
     // open Mark-unblocked dialog with it, mid-entry.
-    const overlayOpen = menuOpen || renameOpen || linkPrOpen || exportOpen || archiveOpen || dissolveOpen || forkFlowOpen || unblockOpen || reopenError !== null
+    const overlayOpen = menuOpen || renameOpen || linkPrOpen || exportOpen || archiveOpen || dissolveOpen || forkFlowOpen || unblockOpen
     useEffect(() => {
         if (!overlayOpen || !holdPanel) return
         holdPanel(true)
@@ -2135,23 +2139,39 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         }
     }
 
-    const handleReopen = async (onError: (message: string) => void = setReopenError) => {
-        setReopenError(null)
+    const handleReopen = async () => {
+        // An archive toast can outlive its row, so check the shared state at click time.
+        if (composerDraftWasHandedOff(s.id)) return
+        let targetId: string
         try {
-            const result = await reopenSession()
-            // resumeSession may merge the row into a freshly-spawned sessionId.
-            // Follow it so the operator lands on the live session.
-            if (result.sessionId && result.sessionId !== s.id) {
-                retargetSharePendingTransfer(s.id, result.sessionId)
-                await transferComposerDraftThenNavigate(
-                    s.id,
-                    result.sessionId,
-                    () => onSelect(result.sessionId),
-                )
-            }
+            const result = await reopenSession((id) => {
+                retargetSharePendingTransfer(s.id, id)
+                return transferComposerDraftThenNavigate(s.id, id, () => {
+                    if (props.getSelectedSessionId() === s.id) onSelect(id)
+                })
+            })
+            if (!result) return
+            targetId = result.sessionId
         } catch (error) {
-            onError(formatReopenError(error))
+            const feedback = reopenErrorFeedback(error, t)
+            addToast({
+                title: `${sessionName} · ${feedback.title}`,
+                body: feedback.description,
+                sessionId: '', url: ''
+            })
+            return
         }
+
+        const currentId = props.getSelectedSessionId()
+        addToast({
+            title: t('session.reopen.success'),
+            body: sessionName,
+            sessionId: '', url: '',
+            action: currentId === s.id || currentId === targetId ? undefined : {
+                label: t('session.reopen.enter'),
+                onClick: () => onSelect(targetId)
+            }
+        })
     }
 
     const quickUnpinPending = useIsMutating({
@@ -2237,14 +2257,9 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 url: `/sessions/${s.id}`,
                 action: {
                     label: t('session.action.reopen'),
-                    onClick: () => void handleReopen((message) => addToast({
-                        title: t('dialog.reopen.errorTitle'),
-                        body: message,
-                        sessionId: s.id,
-                        url: `/sessions/${s.id}`
-                    }))
+                    onClick: () => void handleReopen()
                 }
-            })
+            }, archiveToastId(s.id))
         } catch (error) {
             addToast({
                 title: t('dialog.archive.error'),
@@ -2421,6 +2436,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         trailingClassName={hasQuickAction ? 'session-row-trailing' : undefined}
                         showStoppedTime={showStoppedTime}
                     />
+                    {reopening ? <Spinner size="sm" label={t('session.reopen.pending')} className="text-[var(--app-link)]" /> : null}
                 </button>
                 {githubPrAwarenessEnabled && primaryPrRef ? (
                     <div
@@ -2517,7 +2533,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 onArchive={() => setArchiveOpen(true)}
                 onDissolveGroup={canDissolveGroup ? () => setDissolveOpen(true) : undefined}
                 onReopen={cursorReopenDisabledReason ? undefined : () => void handleReopen()}
-                reopenDisabledReason={cursorReopenDisabledReason}
+                reopenDisabledReason={reopening ? t('session.reopen.pending') : cursorReopenDisabledReason}
                 reopenHint={cursorReopenUnverifiedHint}
                 onDelete={() => props.onRequestDelete(s)}
                 anchorPoint={menuAnchorPoint}
@@ -2566,20 +2582,6 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         if (forkFlow.errorWasConnectFailure) forkFlow.retryPreview()
                         else forkFlow.closePreview()
                     }}
-                />
-            ) : null}
-
-            {reopenError ? (
-                <ConfirmDialog
-                    isOpen={true}
-                    onClose={() => setReopenError(null)}
-                    title={t('dialog.reopen.errorTitle')}
-                    description={reopenError}
-                    confirmLabel={t('dialog.reopen.dismiss')}
-                    confirmingLabel={t('dialog.reopen.dismiss')}
-                    onConfirm={async () => setReopenError(null)}
-                    isPending={false}
-                    centerTitle
                 />
             ) : null}
 
@@ -2690,6 +2692,18 @@ function PullRefreshIcon(props: { rotation: number }) {
     )
 }
 
+// Reopen can outlive the source row and the sidebar can be hidden while switching chats.
+export function ReopenStatus({ className }: { className?: string }) {
+    const { t } = useTranslation()
+    const reopening = useIsMutating({ mutationKey: sessionReopenMutationPrefix }) > 0
+    if (!reopening) return null
+    return (
+        <div role="status" className={cn('shrink-0 px-3 py-1 text-xs text-[var(--app-link)]', className)}>
+            {t('session.reopen.pending')}
+        </div>
+    )
+}
+
 export function SessionList(props: {
     sessions: SessionSummary[]
     onSelect: (sessionId: string, targetMessageId?: string, targetMessageQuery?: string, pendingRequestId?: string) => void
@@ -2718,6 +2732,13 @@ export function SessionList(props: {
         machinesById = {},
         onNewSessionInDirectory
     } = props
+    // A row may move or disappear while the request or draft transfer is in flight.
+    const selectedIdRef = useRef(selectedSessionId)
+    useLayoutEffect(() => {
+        selectedIdRef.current = selectedSessionId
+        return () => { selectedIdRef.current = null }
+    }, [selectedSessionId])
+    const getSelectedSessionId = useCallback(() => selectedIdRef.current, [])
     const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null)
     const { features } = useFeatures(api)
     const githubPrAwarenessEnabled = Boolean(features?.githubPrAwareness.enabled)
@@ -3839,6 +3860,7 @@ export function SessionList(props: {
                                             onRequestDelete={setDeleteTarget}
                                             session={s}
                                             onSelect={props.onSelect}
+                                            getSelectedSessionId={getSelectedSessionId}
                                             showPath={false}
                                             api={api}
                                             features={features}
@@ -3996,6 +4018,7 @@ export function SessionList(props: {
             onRequestDelete={setDeleteTarget}
             session={s}
             onSelect={props.onSelect}
+            getSelectedSessionId={getSelectedSessionId}
             showPath={false}
             api={api}
             features={features}
@@ -5176,6 +5199,7 @@ export function SessionList(props: {
             ) : singleMachineItem ? (
                 <MachineSummaryRow machine={singleMachineItem} />
             ) : null}
+            <ReopenStatus />
             </div>
 
             <div className="relative flex min-h-0 flex-1 flex-col">
@@ -5303,6 +5327,7 @@ export function SessionList(props: {
                                             onRequestDelete={setDeleteTarget}
                                             session={s}
                                             onSelect={props.onSelect}
+                                            getSelectedSessionId={getSelectedSessionId}
                                             showPath={false}
                                             api={api}
                                             features={features}
@@ -5372,6 +5397,7 @@ export function SessionList(props: {
                                         <SessionItem
                                             session={s}
                                             onSelect={props.onSelect}
+                                            getSelectedSessionId={getSelectedSessionId}
                                             showPath={false}
                                             api={api}
                                             features={features}
