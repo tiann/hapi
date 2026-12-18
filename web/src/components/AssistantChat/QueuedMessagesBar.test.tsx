@@ -248,30 +248,6 @@ describe('QueuedMessagesBar compaction confirmation', () => {
     })
 })
 
-describe('QueuedMessagesBar hook rejection', () => {
-    it('labels a hook-blocked row with its reason and keeps retry and cancel', () => {
-        mocks.messageWindowState = { messages: [
-            makeQueuedMessage(null, 'blocked', { deliveryState: 'indeterminate' }),
-            makeQueuedMessage(null, 'silent', { deliveryState: 'indeterminate' }),
-            makeQueuedMessage(null, 'unknown', { deliveryState: 'indeterminate' }),
-            makeQueuedMessage(null, 'queued'),
-        ] }
-        render(<QueryClientProvider client={new QueryClient()}>
-            <QueuedMessagesBar sessionId="session-1" api={null} pendingSchedule={null} pendingScheduleRevision={0}
-                hookRejectedMessages={{
-                    'local-blocked': { reason: 'quota low' },
-                    'local-silent': { reason: null },
-                    // Only an unresolved row can carry a rejection label.
-                    'local-queued': { reason: 'stale' }
-                }} />
-        </QueryClientProvider>)
-        expect(screen.getAllByText('queuedMessages.hookBlockedReason')).toHaveLength(1)
-        expect(screen.getAllByText('queuedMessages.hookBlocked')).toHaveLength(1)
-        expect(screen.getAllByText('queuedMessages.steerOutcomeUnknown')).toHaveLength(1)
-        expect(screen.getAllByRole('button', { name: 'queuedMessages.retryOutcome' })).toHaveLength(3)
-    })
-})
-
 describe('QueuedMessagesBar layout', () => {
     it('keeps the queue footer flush with the composer area', () => {
         renderQueuedMessage()

@@ -125,7 +125,7 @@ describe.skipIf(process.env.HAPI_RUN_SHARED_CODEX_TESTS !== '1')('installed Code
             await rm(home, { recursive: true, force: true, maxRetries: 3 });
         }
     }, 60_000);
-    it('marks a queued prompt blocked by a UserPromptSubmit hook as rejected with its reason', async () => {
+    it('reports a queued prompt blocked by a UserPromptSubmit hook with its reason', async () => {
         const home = await mkdtemp('/tmp/hapi-shared-hook-'); state.home = home;
         const ch = join(home, 'codex'); const cwd = join(home, 'work'); await mkdir(ch); await mkdir(cwd);
         const modelRequests: unknown[] = [];
@@ -160,13 +160,12 @@ describe.skipIf(process.env.HAPI_RUN_SHARED_CODEX_TESTS !== '1')('installed Code
             const { sessionId } = await Promise.race([readiness, running.then(() => { throw new Error('Runtime stopped before ready'); })]);
             const web = state.sessions.get(sessionId)!;
             web.user?.({ content: { text: 'BLOCK ME please' } }, 'blocked-1');
-            await vi.waitFor(() => expect(web.state.codexHookRejectedMessages).toEqual({ 'blocked-1': { reason: 'HAPI test hook: wait for reset.' } }), { timeout: 15_000 });
+            await vi.waitFor(() => expect(web.messages).toContainEqual({ type: 'message', message: 'A prompt hook blocked a Codex turn: HAPI test hook: wait for reset.' }), { timeout: 15_000 });
             expect(web.consumed).not.toContain('blocked-1');
             expect(modelRequests).toHaveLength(0);
             web.user?.({ content: { text: 'HELLO AFTER BLOCK' } }, 'allowed-1');
             await vi.waitFor(() => expect(web.consumed).toContain('allowed-1'), { timeout: 15_000 });
             await vi.waitFor(() => expect(web.messages).toContainEqual(expect.objectContaining({ type: 'message', message: 'MOCK ANSWER' })), { timeout: 15_000 });
-            expect(web.state.codexHookRejectedMessages).toEqual({ 'blocked-1': { reason: 'HAPI test hook: wait for reset.' } });
             expect(web.consumed).not.toContain('blocked-1');
         } finally {
             abort.abort(); await running.catch(() => {});

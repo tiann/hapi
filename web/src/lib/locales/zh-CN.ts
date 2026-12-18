@@ -994,8 +994,6 @@ export default {
   'queuedMessages.deliveryPending': '等待代理确认接收',
   'queuedMessages.steerOutcomeUnknown': '发送结果未知，请明确重试或取消',
   'queuedMessages.compactionPending': '正在压缩上下文，等待消息接收确认',
-  'queuedMessages.hookBlocked': '被 hook 拦截，可重试或取消',
-  'queuedMessages.hookBlockedReason': '被 hook 拦截：{reason}',
   'queuedMessages.retryOutcome': '重试不确定的消息发送',
   'queuedMessages.retryFailed': '重试失败',
   'queuedMessages.retryMissing': '消息已不存在',

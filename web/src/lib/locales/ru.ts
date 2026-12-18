@@ -841,8 +841,6 @@ export default {
   'queuedMessages.deliveryPending': 'Ожидание подтверждения от агента',
   'queuedMessages.steerOutcomeUnknown': 'Исход доставки неизвестен — повторите или явно отмените',
   'queuedMessages.compactionPending': 'Сжатие контекста — ожидание подтверждения приёма сообщения',
-  'queuedMessages.hookBlocked': 'Заблокировано хуком — повторите или отмените',
-  'queuedMessages.hookBlockedReason': 'Заблокировано хуком: {reason}',
   'queuedMessages.retryOutcome': 'Повторить неопределённую доставку',
   'queuedMessages.retryFailed': 'Повтор не удался',
   'queuedMessages.retryMissing': 'Сообщение больше недоступно',
