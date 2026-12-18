@@ -426,6 +426,44 @@ describe('selectAutoClearableBlockerReferences — complete-match single depende
         })
     })
 
+    it('keeps owner/repo#N unresolved when a linked GHES PR shares that identity', () => {
+        // Bot Major: shorthand must not assume github.com while a linked
+        // enterprise forge owns the same slug#N.
+        const refs = parseBlockerReferences('Waiting on acme/app#42', {
+            externalRefs: [
+                githubPr('acme/app', 42, 'https://github.example.com/acme/app/pull/42')
+            ]
+        })
+        expect(refs[0]).toMatchObject({
+            kind: 'unresolved',
+            reason: 'unqualified_bare',
+            number: 42
+        })
+        expect(selectAutoClearableBlockerReferences('Waiting on acme/app#42', {
+            externalRefs: [
+                githubPr('acme/app', 42, 'https://github.example.com/acme/app/pull/42')
+            ]
+        })).toEqual([])
+    })
+
+    it('still accepts an explicit github.com URL when a GHES link shares slug#N', () => {
+        const refs = parseBlockerReferences(
+            'Waiting on https://github.com/acme/app/pull/42',
+            {
+                externalRefs: [
+                    githubPr('acme/app', 42, 'https://github.example.com/acme/app/pull/42')
+                ]
+            }
+        )
+        expect(refs[0]).toMatchObject({
+            kind: 'github',
+            owner: 'acme',
+            repo: 'app',
+            number: 42,
+            host: 'github.com'
+        })
+    })
+
     it('rejects free-prose parentheticals even when census-shaped', () => {
         // Former census annotation — not a whitelisted shape; keep the badge.
         expect(selectAutoClearableBlockerReferences(

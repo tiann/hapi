@@ -22,6 +22,7 @@ import {
     isAutoClearableBlockedStatus,
     isBlockerResolutionEnabled,
     listBlockerResolutionCandidates,
+    peerCompletionClearsWait,
     resolveGithubBlocker,
     resolveSessionBlocker,
     runBlockerResolutionSweep,
@@ -82,6 +83,30 @@ describe('rate-limit constants (reviewer-facing figures)', () => {
         expect(BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS).toBe(30 * 60 * 1000)
         expect(BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS).toBe(15 * 60 * 1000)
         expect(BLOCKER_RESOLUTION_REPO_COOLDOWN_MS).toBe(BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS)
+    })
+})
+
+describe('peerCompletionClearsWait', () => {
+    it('keeps the badge under hub ordering without live-turn evidence', () => {
+        expect(peerCompletionClearsWait({
+            completionAuthorAt: NOW + 60_000,
+            waitedSinceAt: NOW,
+            hubObservedOrdering: true,
+            waitedSinceHubAt: NOW + 1_000,
+            peerCompletionHubAt: NOW + 90_000,
+            liveTurnAfterWait: false
+        })).toBe('open')
+    })
+
+    it('clears under hub ordering only when live-turn evidence is present', () => {
+        expect(peerCompletionClearsWait({
+            completionAuthorAt: NOW + 5_000,
+            waitedSinceAt: NOW,
+            hubObservedOrdering: true,
+            waitedSinceHubAt: NOW + 1_000,
+            peerCompletionHubAt: NOW + 5_500,
+            liveTurnAfterWait: true
+        })).toBe('resolved')
     })
 })
 
@@ -773,6 +798,74 @@ describe('evaluateBlockedSession', () => {
             }
         }
         expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
+    })
+
+    it('does not clear a tight-lag replay without live-turn evidence', async () => {
+        // Bot Major: 90s clock skew + 30s replay lag still passes the 60s window.
+        const peerId = 'cccccccc-4444-4555-8666-777788889999'
+        const waitAt = NOW - 10_000
+        const waitHub = waitAt + 1_000
+        const peerAuthorAt = waitAt + 60_000
+        const peerHubAt = waitAt + 90_000 // lag 30s — inside the 60s window
+        const blocked = session({
+            lastNotify: {
+                status: 'blocked',
+                at: waitAt,
+                note: `Waiting for peer /sessions/${peerId} to finish`
+            }
+        })
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => ({ kind: 'miss' }),
+            getSession: (id, namespace) => id === peerId && namespace === 'default'
+                ? session({
+                    id: peerId,
+                    namespace: 'default',
+                    // Stale activity — finished before the wait arrived.
+                    activeAt: waitHub - 5_000,
+                    lastNotify: { status: 'done', at: peerAuthorAt, note: null }
+                })
+                : null,
+            getNotifyHubObservedAt: (id) => {
+                if (id === blocked.id) return waitHub
+                if (id === peerId) return peerHubAt
+                return null
+            }
+        }
+        expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
+    })
+
+    it('clears under hub ordering only with live-turn evidence after the wait', async () => {
+        const peerId = 'dddddddd-5555-4666-8777-888899990000'
+        const waitAt = NOW - 10_000
+        const waitHub = waitAt + 1_000
+        const peerAuthorAt = waitAt + 5_000
+        const peerHubAt = waitAt + 5_500
+        const blocked = session({
+            lastNotify: {
+                status: 'blocked',
+                at: waitAt,
+                note: `Waiting for peer /sessions/${peerId} to finish`
+            }
+        })
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => ({ kind: 'miss' }),
+            getSession: (id, namespace) => id === peerId && namespace === 'default'
+                ? session({
+                    id: peerId,
+                    namespace: 'default',
+                    activeAt: waitHub + 2_000,
+                    lastNotify: { status: 'done', at: peerAuthorAt, note: null }
+                })
+                : null,
+            getNotifyHubObservedAt: (id) => {
+                if (id === blocked.id) return waitHub
+                if (id === peerId) return peerHubAt
+                return null
+            }
+        }
+        const clearance = await evaluateBlockedSession(blocked, deps)
+        expect(clearance).not.toBeNull()
+        expect(clearance!.reason.startsWith(AUTO_RESOLVED_REASON_PREFIX)).toBe(true)
     })
 
     it('preserves the badge when hub-observed peer times are unavailable', async () => {

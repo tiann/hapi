@@ -488,6 +488,11 @@ export type ResolveSessionBlockerOptions = {
     /** Hub arrival of the peer's current completion footer. */
     peerCompletionHubAt?: number | null
     /**
+     * Hub evidence the peer was active at/after the wait (see
+     * {@link peerCompletionClearsWait}). Required under hub ordering.
+     */
+    liveTurnAfterWait?: boolean
+    /**
      * Recover the peer's original completion footer. When wired: null → keep
      * badge; non-empty `action` means follow-up remains (contract: done +
      * action when follow-up remains) → keep badge.
@@ -501,12 +506,13 @@ export type ResolveSessionBlockerOptions = {
  * Single owning check: does this peer completion clear *this* wait?
  *
  * Not "the peer is done" and not "hub saw a done after the wait" alone —
- * both can be true for a late replay of earlier work on a fast runner clock.
- * Evidence required:
- * 1. Hub saw the completion arrive after the wait (when hub ordering is on)
- * 2. Author stamp does not predate the wait (catches plain late replay)
- * 3. Hub arrival is within {@link BLOCKER_RESOLUTION_PEER_LIVE_INGEST_MAX_LAG_MS}
- *    of the author stamp (catches replay + skewed clock where author looks new)
+ * author + receipt timestamps can both look fine for a late replay on a fast
+ * runner clock inside any lag window. Evidence required when hub ordering:
+ * 1. Hub saw the completion arrive after the wait
+ * 2. Author stamp does not predate the wait
+ * 3. Hub arrival within {@link BLOCKER_RESOLUTION_PEER_LIVE_INGEST_MAX_LAG_MS}
+ * 4. {@link liveTurnAfterWait} — hub evidence the peer was active at/after the
+ *    wait (timestamps alone never clear)
  *
  * Uncertain → keep the badge (`open` / `unknown`).
  */
@@ -516,6 +522,12 @@ export function peerCompletionClearsWait(input: {
     hubObservedOrdering?: boolean
     waitedSinceHubAt?: number | null
     peerCompletionHubAt?: number | null
+    /**
+     * Hub evidence the peer ran activity at or after the wait arrived
+     * (e.g. peer.activeAt >= waitHub). Required under hub ordering — without
+     * it, preserve the badge even when timestamps look ordered.
+     */
+    liveTurnAfterWait?: boolean
 }): BlockerResolutionVerdict {
     if (input.hubObservedOrdering) {
         const waitHub = input.waitedSinceHubAt
@@ -528,11 +540,11 @@ export function peerCompletionClearsWait(input: {
         ) {
             return 'open'
         }
-        // Live ingest: hub receipt should be near the author stamp. A large
-        // gap is the replay path (fresh received_at on an older row).
         if (peerHub - input.completionAuthorAt > BLOCKER_RESOLUTION_PEER_LIVE_INGEST_MAX_LAG_MS) {
             return 'open'
         }
+        // Timestamps alone are not enough — require live-turn evidence.
+        if (input.liveTurnAfterWait !== true) return 'open'
         return 'resolved'
     }
     if (
@@ -572,7 +584,8 @@ export function resolveSessionBlocker(
             waitedSinceAt: options.waitedSinceAt,
             hubObservedOrdering: options.hubObservedOrdering,
             waitedSinceHubAt: options.waitedSinceHubAt,
-            peerCompletionHubAt: options.peerCompletionHubAt
+            peerCompletionHubAt: options.peerCompletionHubAt,
+            liveTurnAfterWait: options.liveTurnAfterWait
         })
     }
     if (peer.metadata?.lifecycleState === SESSION_LIFECYCLE_ARCHIVED) {
@@ -621,6 +634,7 @@ export async function checkBlockerReference(
             return 'unknown'
         }
     }
+    const peer = deps.getSession(ref.sessionId, namespace)
     const peerOptions: ResolveSessionBlockerOptions = {
         ...options,
         getPeerCompletionFooter: deps.getPeerCompletionFooter
@@ -633,8 +647,18 @@ export async function checkBlockerReference(
             // Caller should pass the waiter's hub time; fall closed if missing.
             peerOptions.waitedSinceHubAt = null
         }
+        // Live-turn evidence: peer activity at/after the wait's hub arrival.
+        // Timestamps on the done footer alone never clear under hub ordering.
+        if (peerOptions.liveTurnAfterWait === undefined) {
+            const waitHub = peerOptions.waitedSinceHubAt
+            const peerActiveAt = peer?.activeAt
+            peerOptions.liveTurnAfterWait =
+                waitHub != null
+                && typeof peerActiveAt === 'number'
+                && peerActiveAt >= waitHub
+        }
     }
-    return resolveSessionBlocker(deps.getSession(ref.sessionId, namespace), peerOptions)
+    return resolveSessionBlocker(peer, peerOptions)
 }
 
 /**

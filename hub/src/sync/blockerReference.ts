@@ -238,6 +238,24 @@ function qualifyBareNumber(
     }
 }
 
+/** True when a linked non-github.com PR shares this owner/repo#N identity. */
+function ownerRepoNumberTouchesNonGithubHost(
+    owner: string,
+    repo: string,
+    number: number,
+    linked: readonly LinkedGithubPr[]
+): boolean {
+    const ownerLower = owner.toLowerCase()
+    const repoLower = repo.toLowerCase()
+    return linked.some(
+        (ref) =>
+            ref.number === number
+            && ref.owner.toLowerCase() === ownerLower
+            && ref.repo.toLowerCase() === repoLower
+            && ref.host !== 'github.com'
+    )
+}
+
 /**
  * Slice of prose after a cite belonging to *this* clause only — cut before the
  * next conjunction / next cite so "to merge" on #43 cannot stick to #42.
@@ -547,6 +565,18 @@ export function parseBlockerReferences(
         const end = index + match[0].length
         if (isInsideParenthetical(text, index, end)) continue
         claim(index, end)
+        // Host is part of PR identity: a linked GHES PR at this slug#N makes
+        // github.com shorthand ambiguous (or non-public-only). Explicit
+        // github.com URLs are handled above and already claimed.
+        if (ownerRepoNumberTouchesNonGithubHost(parsed.owner, parsed.repo, number, linked)) {
+            pushUnique(out, seen, {
+                kind: 'unresolved',
+                reason: 'unqualified_bare',
+                number,
+                at: index
+            })
+            continue
+        }
         const dep = maybeGithubDependency(text, index, end, {
             kind: 'github',
             owner: parsed.owner,

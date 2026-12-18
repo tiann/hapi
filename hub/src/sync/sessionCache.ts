@@ -32,23 +32,21 @@ export class BlockedAckMissingKeyError extends Error {
 }
 
 /**
- * True when `next` is the same footer occurrence as `prior` under display-note
- * evolution (legacy action-only note → joined action+summary after upgrade).
- * Distinct status or an unrelated note at the same `at` is a replacement.
+ * True when `next` is the same footer occurrence as `prior` for ack retention.
+ *
+ * Only exact status+note match counts. A same-`at` note that gains a second
+ * line (`action\nsummary`) is a replacement for ack purposes — the prefix
+ * heuristic hid real replacements that added a new wait condition. Upgrade
+ * re-ingest of a legacy action-only note as a joined note therefore drops
+ * the timestamp ack (badge may return once); that is preferable to inheriting
+ * an auto-clear across a distinct footer.
  */
 export function isCompatibleNotifyFooterEvolution(
     prior: { status: string; note: string | null },
     next: { status: string; note: string | null }
 ): boolean {
     if (prior.status !== next.status) return false
-    const priorNote = prior.note ?? null
-    const nextNote = next.note ?? null
-    if (priorNote === nextNote) return true
-    if (priorNote == null || nextNote == null) return false
-    // Joined note is `action\nsummary`; legacy store kept action alone.
-    if (nextNote.startsWith(`${priorNote}\n`)) return true
-    if (priorNote.startsWith(`${nextNote}\n`)) return true
-    return false
+    return (prior.note ?? null) === (next.note ?? null)
 }
 
 const QUEUED_MESSAGE_THINKING_GRACE_MS = 15_000
@@ -708,9 +706,8 @@ export class SessionCache {
         }
         // Same author `at` with a genuinely distinct footer is a replacement.
         // Timestamp-only ack keys would hide it after an auto-clear — drop just
-        // that key. Do **not** treat upgrade display-note evolution (legacy
-        // action-only → joined action+summary) as a replacement of the same
-        // occurrence, or a manual dismissal resurfaces on re-ingest.
+        // that key. Identity is exact status+note only: a same-`at` note that
+        // gains a second line is a replacement (prefix+\n would hide a new wait).
         const prior = session.lastNotify
         const sameAtReplacement = prior != null
             && prior.at === signal.at

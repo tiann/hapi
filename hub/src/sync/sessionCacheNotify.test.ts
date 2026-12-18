@@ -4,7 +4,11 @@ import { SessionBlockedAckSchema } from '@hapi/protocol/schemas'
 import { Store } from '../store'
 import { ACK_KEYS_RETENTION_LIMIT } from '../store/sessions'
 import type { EventPublisher } from './eventPublisher'
-import { BlockedAckMissingKeyError, SessionCache } from './sessionCache'
+import {
+    BlockedAckMissingKeyError,
+    isCompatibleNotifyFooterEvolution,
+    SessionCache
+} from './sessionCache'
 
 function makeCache(): { cache: SessionCache; store: Store } {
     const store = new Store(':memory:')
@@ -24,6 +28,90 @@ function seedBlocked(cache: SessionCache, tag: string): string {
     expect(cache.getSession(session.id)?.lastNotify?.status).toBe('blocked')
     return session.id
 }
+
+describe('isCompatibleNotifyFooterEvolution', () => {
+    it('treats exact status+note as the same occurrence', () => {
+        expect(isCompatibleNotifyFooterEvolution(
+            { status: 'blocked', note: 'Waiting on acme/app#42' },
+            { status: 'blocked', note: 'Waiting on acme/app#42' }
+        )).toBe(true)
+    })
+
+    it('treats a same-at note that gains a summary line as a replacement', () => {
+        // Bot Major: prefix+\n must not inherit notify:<at> after auto-clear.
+        expect(isCompatibleNotifyFooterEvolution(
+            { status: 'blocked', note: 'Waiting on acme/app#42' },
+            {
+                status: 'blocked',
+                note: 'Waiting on acme/app#42\nProduction approval still needed'
+            }
+        )).toBe(false)
+    })
+})
+
+describe('same-at notify footer replacement drops timestamp ack', () => {
+    it('drops notify:<at> when a joined note replaces an exact cleared note', () => {
+        const { cache, store } = makeCache()
+        const at = 1_700_000_000_000
+        const session = cache.getOrCreateSession(
+            'notify-ack-prefix-replace',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#42'
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'auto-resolved: github closed',
+            at + 1_000,
+            `notify:${at}`
+        )
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
+            .toEqual([`notify:${at}`])
+
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#42\nProduction approval still needed'
+        })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
+            .not.toContain(`notify:${at}`)
+    })
+
+    it('keeps notify:<at> on an exact same-note re-ingest', () => {
+        const { cache, store } = makeCache()
+        const at = 1_700_000_000_100
+        const session = cache.getOrCreateSession(
+            'notify-ack-exact-replay',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#42'
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'handled out of band',
+            at + 1_000,
+            `notify:${at}`
+        )
+
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#42'
+        })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
+            .toEqual([`notify:${at}`])
+    })
+})
 
 describe('lastNotify clearing on turn start (#1717)', () => {
     it('keeps the footer while the prompt is only QUEUED, clears on delivery', () => {
