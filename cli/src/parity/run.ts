@@ -67,17 +67,28 @@ export async function run(name: string, binary?: string) {
     // global config with a custom default branch name changed the
     // resulting branch) before relying on isolation here. A parity
     // corpus that only replays identically on the machine that recorded
-    // it isn't a parity corpus. Matches the same minimal-env discipline
-    // `minimalGitEnv()` already uses in production: `env.HOME` here is
-    // already the isolated temp dir (no `.gitconfig` ever written there),
-    // and GIT_CONFIG_GLOBAL/GIT_CONFIG_SYSTEM=/dev/null plus an explicit,
-    // empty `--template=` and explicit `-b main` close the remaining gaps
-    // that don't route through HOME at all.
+    // it isn't a parity corpus.
+    //
+    // Deliberately NOT `{ ...env, ... }`: `env` carries `scenario.env`
+    // verbatim, and scenario.json is fixture-authored content with no
+    // guarantee it stays free of GIT_DIR/GIT_WORK_TREE/GIT_COMMON_DIR/
+    // GIT_OBJECT_DIRECTORY/GIT_INDEX_FILE — any one of those redirects
+    // `git init` away from `cwd` entirely, which a spread-plus-override
+    // can't prevent since it forwards whatever `scenario.env` sets instead
+    // of excluding it by construction. Confirmed by direct repro: setting
+    // `scenario.env.GIT_DIR` to an unrelated directory made `git init`
+    // write there instead of into `cwd`, leaving the fixture without its
+    // own `.git` and silently dropping `canonicalProjectKey` from the
+    // output. Built as an explicit allowlist instead — only the handful
+    // of keys `git init` itself needs, matching `minimalGitEnv()`'s own
+    // discipline in production rather than inventing a separate one.
     if (scenario.initGit) {
-        execFileSync('git', ['init', '-q', '-b', 'main', '--template='], {
-            cwd,
-            env: { ...env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' }
-        })
+        const gitInitEnv: Record<string, string> = { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' }
+        for (const key of ['PATH', 'HOME', 'TMPDIR'] as const) {
+            const value = env[key]
+            if (value !== undefined) gitInitEnv[key] = value
+        }
+        execFileSync('git', ['init', '-q', '-b', 'main', '--template='], { cwd, env: gitInitEnv })
     }
     writeFileSync(join(home, 'settings.json'), JSON.stringify({ machineId }))
     const runner = spawn(bun, [join(parity, 'fakes/runner.ts'), 'runner', 'start-sync'], { env, cwd, stdio: ['pipe', 'pipe', 'inherit'] })

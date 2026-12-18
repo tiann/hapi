@@ -469,9 +469,16 @@ describe('discoverGitCommonDir', () => {
 
         const realStatSync = vi.mocked(mockableStatSync).getMockImplementation();
         if (!realStatSync) throw new Error('expected a default mock implementation for statSync');
+        // Keyed on the resolved (realpath'd) paths, not the raw tempDir()
+        // strings: discovery calls statSync on its own physical/resolved
+        // directory, and on a symlinked temp root (e.g. macOS's
+        // /var/folders -> /private/var/folders) that never matches the
+        // unresolved key, so neither lookup hits the mock and the walk
+        // silently falls through to the real filesystem instead of the
+        // mocked boundary.
         const devByPath = new Map([
-            [innerDir, 999],
-            [outerRepo, 1]
+            [realpathSync(innerDir), 999],
+            [realpathSync(outerRepo), 1]
         ]);
         vi.mocked(mockableStatSync).mockImplementation((path, ...rest) => {
             const real = realStatSync(path, ...rest);
