@@ -20,6 +20,13 @@ function addAgentMessage(store: Store, sessionId: string, content: unknown, crea
     })
 }
 
+function addModelLessUsage(store: Store, sessionId: string, providerId: string): void {
+    addAgentMessage(store, sessionId, {
+        type: 'output',
+        data: { type: 'assistant', message: { id: providerId, usage: { input_tokens: 10, output_tokens: 2 } } }
+    })
+}
+
 describe('usage service', () => {
     it('normalizes historical Claude input that excludes cached tokens', async () => {
         const store = new Store(':memory:')
@@ -710,6 +717,103 @@ describe('usage service', () => {
             const [summary] = await Promise.all([getUsageSummary(store, 'default', 'all'), rewind])
             expect(summary.totals.requests).toBe(1)
             expect(store.usage.getEvents([session.id]).map(event => event.sourceKey)).toEqual(['claude|kept'])
+        } finally {
+            store.close()
+        }
+    })
+
+    it('revalidates a previously indexed session if it rewinds during a later scan', async () => {
+        const store = new Store(':memory:')
+        try {
+            const first = store.sessions.getOrCreateSession(
+                'first-rewound-session', { path: '/tmp', host: 'test', flavor: 'claude' }, null, 'default'
+            )
+            const later = store.sessions.getOrCreateSession(
+                'later-scanned-session', { path: '/tmp', host: 'test', flavor: 'claude' }, null, 'default'
+            )
+            addModelLessUsage(store, first.id, 'retained')
+            store.messages.addMessage(first.id, { role: 'user', content: 'rewind from here' }, 'rewind-point')
+            addModelLessUsage(store, first.id, 'discarded')
+            addModelLessUsage(store, later.id, 'later')
+            store.sessions.touchSessionUpdatedAt(first.id, Date.now() + 1000, 'default')
+
+            const readPage = store.messages.getMessagesPage.bind(store.messages)
+            let rewound = false
+            store.messages.getMessagesPage = (id, afterSeq, limit) => {
+                if (id === later.id && !rewound) {
+                    expect(store.usage.getEvents([first.id])).toHaveLength(2)
+                    rewound = true
+                    store.messages.truncateMessagesFromLocalId(first.id, 'rewind-point')
+                }
+                return readPage(id, afterSeq, limit)
+            }
+
+            const summary = await getUsageSummary(store, 'default', 'all')
+            expect(rewound).toBe(true)
+            expect(summary.totals.requests).toBe(2)
+            expect(summary.totals.sessions).toBe(2)
+            expect(store.usage.getEvents([first.id]).map(event => event.sourceKey)).toEqual(['claude|retained'])
+        } finally {
+            store.close()
+        }
+    })
+
+    it('catches up past the shared scan cutoff for a later summary request', async () => {
+        const store = new Store(':memory:')
+        try {
+            const session = store.sessions.getOrCreateSession(
+                'joined-usage-scan', { path: '/tmp', host: 'test', flavor: 'claude' }, null, 'default'
+            )
+            addModelLessUsage(store, session.id, 'original')
+            for (let index = 0; index < 70; index += 1) {
+                store.messages.addMessage(session.id, { role: 'user', content: 'prompt' })
+            }
+            const pageStarts: number[] = []
+            const readPage = store.messages.getMessagesPage.bind(store.messages)
+            store.messages.getMessagesPage = (id, afterSeq, limit) => {
+                pageStarts.push(afterSeq)
+                return readPage(id, afterSeq, limit)
+            }
+
+            const initial = getUsageSummary(store, 'default', '7d')
+            expect(pageStarts).toEqual([0])
+            addModelLessUsage(store, session.id, 'new')
+            const [initialSummary, laterSummary, anotherRange] = await Promise.all([
+                initial,
+                getUsageSummary(store, 'default', '30d'),
+                getUsageSummary(store, 'default', 'all')
+            ])
+            expect(initialSummary.totals.requests).toBe(1)
+            expect(laterSummary.totals.requests).toBe(2)
+            expect(anotherRange.totals.requests).toBe(2)
+            expect(pageStarts).toEqual([0, 64, 71])
+        } finally {
+            store.close()
+        }
+    })
+
+    it('uses the current fallback model when an earlier session yields before a model switch', async () => {
+        const store = new Store(':memory:')
+        try {
+            const first = store.sessions.getOrCreateSession(
+                'first-long-session', { path: '/tmp', host: 'test', flavor: 'claude' }, null, 'default'
+            )
+            const later = store.sessions.getOrCreateSession(
+                'later-model-switch', { path: '/tmp', host: 'test', flavor: 'claude' }, null, 'default', 'old-model'
+            )
+            for (let index = 0; index < 70; index += 1) {
+                store.messages.addMessage(first.id, { role: 'user', content: 'prompt' })
+            }
+            store.sessions.touchSessionUpdatedAt(first.id, Date.now() + 1000, 'default')
+            const modelSwitch = new Promise<void>(resolve => setImmediate(() => {
+                store.sessions.setSessionModel(later.id, 'new-model', 'default')
+                addModelLessUsage(store, later.id, 'new-model-usage')
+                resolve()
+            }))
+
+            const [summary] = await Promise.all([getUsageSummary(store, 'default', 'all'), modelSwitch])
+            expect(summary.byModel).toEqual([expect.objectContaining({ key: 'new-model', requests: 1 })])
+            expect(store.usage.getEvents([later.id])[0]?.model).toBe('new-model')
         } finally {
             store.close()
         }

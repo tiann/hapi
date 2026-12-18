@@ -251,11 +251,13 @@ function parseUsageEvent(session: StoredSession, message: StoredMessage): UsageE
 const USAGE_SCAN_PAGE_SIZE = 64
 
 async function collectUsageEvents(store: Store, namespace: string): Promise<void> {
-    const sessions = store.sessions.getSessionsByNamespace(namespace)
-    const scanStates = store.usage.getScanStates(sessions.map((session) => session.id))
-    for (const initialSession of sessions) {
-        let session: StoredSession | null = initialSession
-        const scanState = scanStates.get(initialSession.id)
+    const sessionIds = store.sessions.getSessionsByNamespace(namespace).map(session => session.id)
+    const scanStates = store.usage.getScanStates(sessionIds)
+    for (const sessionId of sessionIds) {
+        // A preceding transcript can take time to scan. Read the fallback
+        // model with this transcript's epoch and sequence, rather than earlier.
+        let session = store.sessions.getSessionByNamespace(sessionId, namespace)
+        const scanState = scanStates.get(sessionId)
         while (session) {
             const messageEpoch = store.messages.getMessageEpoch(session.id)
             const replaceEvents = !scanState || scanState.messageEpoch !== messageEpoch
@@ -323,6 +325,28 @@ function refreshUsageIndex(store: Store, namespace: string): Promise<void> {
     const scan = collectUsageEvents(store, namespace).finally(() => scans.delete(namespace))
     activeScans.set(namespace, scan)
     return scan
+}
+
+type UsageScanTarget = {
+    sessionId: string
+    messageEpoch: number
+    throughSeq: number
+}
+
+function usageIndexCoversTargets(store: Store, namespace: string, targets: UsageScanTarget[]): boolean {
+    const scanStates = store.usage.getScanStates(targets.map(target => target.sessionId))
+    return targets.every(target => {
+        const messageEpoch = store.messages.getMessageEpoch(target.sessionId)
+        if (target.messageEpoch !== messageEpoch) {
+            // A rewind or merge replaces the sequence range that this request
+            // needs. Ordinary appends do not extend its original target.
+            target.messageEpoch = messageEpoch
+            target.throughSeq = store.messages.getMaxSeq(target.sessionId)
+        }
+        const indexed = scanStates.get(target.sessionId)
+        return (indexed?.messageEpoch === messageEpoch && indexed.lastSeq >= target.throughSeq)
+            || !store.sessions.getSessionByNamespace(target.sessionId, namespace)
+    })
 }
 
 type Totals = Omit<UsageSummaryBucket, 'key'>
@@ -398,7 +422,16 @@ export async function getUsageSummary(
 ): Promise<UsageSummaryResponse> {
     // Existing databases backfill lazily. Concurrent range or time-zone
     // requests share that work because they all use the same per-session index.
-    await refreshUsageIndex(store, namespace)
+    const targets = store.sessions.getSessionsByNamespace(namespace).map(({ id }) => ({
+        sessionId: id,
+        messageEpoch: store.messages.getMessageEpoch(id),
+        throughSeq: store.messages.getMaxSeq(id)
+    }))
+    do {
+        await refreshUsageIndex(store, namespace)
+        // A shared scan may have started before this request, or a transcript
+        // may have been rewritten after its rows were committed.
+    } while (!usageIndexCoversTargets(store, namespace, targets))
 
     const now = Date.now()
     const days = range === '30d' ? 30 : range === 'all' ? null : 7
