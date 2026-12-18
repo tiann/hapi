@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, realpathSync, statSync } from 'node:fs';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
 import type { WorktreeInfo } from '@/runner/worktree';
@@ -97,7 +97,12 @@ export function discoverGitCommonDir(dir: string): string | null | undefined {
         logger.debug(`[CANONICAL-KEY] realpath failed for ${dir} before any git probe could run`);
         return undefined;
     }
-    if (!hasGitEntryAtOrAbove(resolvedDir)) return null;
+    const gitEntryState = hasGitEntryAtOrAbove(resolvedDir);
+    if (gitEntryState === 'not-found') return null;
+    if (gitEntryState === 'indeterminate') {
+        logger.debug(`[CANONICAL-KEY] could not determine whether a .git entry exists at or above ${dir}`);
+        return undefined;
+    }
     const env = minimalGitEnv();
     const gitCommonDir = runCanonicalKeyProbe(['rev-parse', '--git-common-dir'], dir, env, 'git-common-dir');
     if (!gitCommonDir) return undefined;
@@ -111,13 +116,68 @@ export function discoverGitCommonDir(dir: string): string | null | undefined {
 // repository failed to resolve". Walks from the realpath'd directory, not
 // the possibly-symlinked original, for the same reason the relative
 // git-common-dir output is re-anchored against it elsewhere in this file.
-function hasGitEntryAtOrAbove(resolvedDir: string): boolean {
+//
+// Two things this walk must get right that a naive `existsSync` loop
+// doesn't:
+//
+// 1. `existsSync` follows symlinks, so a `.git` that's a symlink to a
+//    *currently* unavailable target (a drive not mounted right now, a
+//    momentary race) reads as "nothing here" — genuinely-not-a-repo,
+//    safe to fall back — when it's actually the same ambiguous,
+//    possibly-transient shape as every other failure this mechanism
+//    omits for: a *different* invocation, with the target reachable,
+//    would get the true git-common-dir key, leaving two sessions of the
+//    identical checkout with two disagreeing keys. Detected via
+//    `lstatSync` instead, which reports the entry exists without
+//    resolving through it; only a definitive ENOENT counts as "not
+//    found", and any other lookup error is treated as indeterminate
+//    (omit) rather than guessed at either way.
+// 2. git's own discovery stops walking at a filesystem (mount) boundary
+//    unless `GIT_DISCOVERY_ACROSS_FILESYSTEM` is set — this walk must
+//    stop at the identical boundary, or it can find an unrelated
+//    repository's `.git` across a mount point that `dir` has no actual
+//    relationship to, misreading "not applicable to dir, stably" (safe
+//    to fall back) as "ambiguous" (omit) for no reason — the one
+//    direction this check exists to avoid losing symlink-collapse
+//    behavior over. Boundaries are detected the same way git's own
+//    discovery does: comparing `stat().dev` between a directory and its
+//    parent.
+function hasGitEntryAtOrAbove(resolvedDir: string): 'found' | 'not-found' | 'indeterminate' {
     let current = resolvedDir;
+    let currentDev: number;
+    try {
+        currentDev = statSync(current).dev;
+    } catch {
+        return 'indeterminate';
+    }
     while (true) {
-        if (existsSync(join(current, '.git'))) return true;
+        const gitEntry = lstatEntryExists(join(current, '.git'));
+        if (gitEntry === 'indeterminate') return 'indeterminate';
+        if (gitEntry) return 'found';
         const parent = dirname(current);
-        if (parent === current) return false;
+        if (parent === current) return 'not-found';
+        let parentDev: number;
+        try {
+            parentDev = statSync(parent).dev;
+        } catch {
+            return 'indeterminate';
+        }
+        if (parentDev !== currentDev) return 'not-found';
         current = parent;
+        currentDev = parentDev;
+    }
+}
+
+// `lstatSync` rather than `existsSync`: does not follow a symlink, so a
+// `.git` symlink with a currently-missing target still reports as
+// "exists" here — see hasGitEntryAtOrAbove's doc comment above.
+function lstatEntryExists(path: string): boolean | 'indeterminate' {
+    try {
+        lstatSync(path);
+        return true;
+    } catch (error) {
+        const code = typeof error === 'object' && error !== null && 'code' in error ? (error as { code?: unknown }).code : undefined;
+        return code === 'ENOENT' ? false : 'indeterminate';
     }
 }
 

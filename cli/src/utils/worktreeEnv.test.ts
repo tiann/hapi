@@ -6,6 +6,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { logger } from '@/ui/logger';
 import { discoverGitCommonDir } from './worktreeEnv';
 
+// Only `statSync` needs to be mockable (for the mount-boundary test below,
+// which fakes device IDs rather than depending on a real separate mount).
+// Defaults to the real implementation for every other call in this file.
+vi.mock('node:fs', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('node:fs')>();
+    return { ...actual, statSync: vi.fn(actual.statSync) };
+});
+import { statSync as mockableStatSync } from 'node:fs';
+
 describe('discoverGitCommonDir', () => {
     const temps: string[] = [];
     const restoreEnv: Array<() => void> = [];
@@ -420,5 +429,60 @@ describe('discoverGitCommonDir', () => {
         setEnv('GIT_CONFIG_GLOBAL', expectedGitConfigGlobal);
 
         expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
+    });
+
+    it.skipIf(process.platform === 'win32')('omits, rather than falls back, when a .git entry is a symlink whose target is currently missing', () => {
+        // existsSync follows symlinks, so a `.git` symlink pointing at a
+        // temporarily unavailable target (a drive not mounted right now,
+        // a momentary race) would read as "nothing here" — the same
+        // shape as the ambiguous, possibly-transient failures this
+        // mechanism omits for everywhere else. A different invocation,
+        // once the target is reachable, would resolve the true
+        // git-common-dir key — leaving two sessions of the identical
+        // checkout with two disagreeing keys if this one instead fell
+        // back to realpath(directory). lstatSync (which doesn't follow
+        // the symlink) detects the entry regardless of whether its
+        // target currently resolves, so this correctly lands in the
+        // "found, but git itself fails" branch instead of "not found".
+        const checkoutDir = tempDir('hapi-worktreeEnv-danglinggit-checkout-');
+        symlinkSync(join(checkoutDir, 'nonexistent-gitdir-target'), join(checkoutDir, '.git'));
+
+        expect(discoverGitCommonDir(checkoutDir)).toBeUndefined();
+    });
+
+    it.skipIf(process.platform === 'win32')('treats a directory on a separate filesystem as not-a-repo rather than deferring to an unrelated ancestor repo across the mount boundary', () => {
+        // git's own discovery stops walking at a filesystem (mount)
+        // boundary unless GIT_DISCOVERY_ACROSS_FILESYSTEM is set — this
+        // walk must stop at the identical boundary (detected the same
+        // way git does: comparing stat().dev between a directory and its
+        // parent), or it can find an unrelated repository's `.git` across
+        // a mount point `dir` has no actual relationship to, misreading
+        // "not applicable to dir, stably" as "ambiguous" and losing the
+        // symlink-collapse benefit for no reason. Mocks the device IDs
+        // rather than depending on a real separate mount (e.g. /dev/shm),
+        // which isn't guaranteed to exist in every environment this runs
+        // in.
+        const outerRepo = tempDir('hapi-worktreeEnv-boundary-outer-');
+        initGitRepo(outerRepo);
+        const innerDir = join(outerRepo, 'inner-mount');
+        mkdirSync(innerDir);
+
+        const realStatSync = vi.mocked(mockableStatSync).getMockImplementation();
+        if (!realStatSync) throw new Error('expected a default mock implementation for statSync');
+        const devByPath = new Map([
+            [innerDir, 999],
+            [outerRepo, 1]
+        ]);
+        vi.mocked(mockableStatSync).mockImplementation((path, ...rest) => {
+            const real = realStatSync(path, ...rest);
+            const fakeDev = devByPath.get(String(path));
+            return fakeDev === undefined ? real : Object.assign(Object.create(Object.getPrototypeOf(real)), real, { dev: fakeDev });
+        });
+
+        try {
+            expect(discoverGitCommonDir(innerDir)).toBeNull();
+        } finally {
+            vi.mocked(mockableStatSync).mockImplementation(realStatSync);
+        }
     });
 });
