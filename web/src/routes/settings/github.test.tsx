@@ -87,12 +87,26 @@ describe('SettingsGithubPage', () => {
         // against React's own scheduling instead of reliably exercising it.
         await act(async () => {
             queryClient.setQueryData(statusQueryKey, { ...NOT_CONFIGURED, revision: 999 })
+            // The mutation's own onSuccess also triggers invalidateQueries --
+            // a follow-up refetch that, if it succeeded, would independently
+            // re-affirm the true (999) state regardless of whether
+            // applyStatus's own guard did its job, masking exactly the
+            // defect this assertion exists to catch. Failing it isolates
+            // applyStatus's behavior as the only thing that can save revision
+            // 999 from the mutation's own stale (6) response.
+            fetchGithubCredential.mockRejectedValueOnce(new Error('network blip'))
             await new Promise((resolve) => setTimeout(resolve, 0))
         })
         onlineManager.setOnline(true)
 
         await waitFor(() => expect(setGithubCredential).toHaveBeenCalled())
         expect(setGithubCredential).toHaveBeenCalledWith('github_pat_abcdef1234', 5)
+
+        // The resumed mutation's own response (revision 6, per beforeEach's
+        // mock) is now STALE relative to the concurrent write's revision 999
+        // already sitting in the cache -- applyStatus's revision guard must
+        // keep 999, not clobber it back down to the mutation's own response.
+        await waitFor(() => expect(queryClient.getQueryData(statusQueryKey)).toMatchObject({ revision: 999 }))
     })
 
     it('a remove paused offline resumes using the revision captured at click time, not the value a concurrent write left in the cache while it was paused', async () => {
@@ -108,12 +122,58 @@ describe('SettingsGithubPage', () => {
 
         await act(async () => {
             queryClient.setQueryData(statusQueryKey, { ...NOT_CONFIGURED, configured: true, hint: '••••cdef', revision: 999 })
+            // Same reasoning as the save test's matching line: a successful
+            // follow-up refetch would mask the defect this assertion exists
+            // to catch, by independently re-affirming 999 regardless of
+            // applyStatus's own guard.
+            fetchGithubCredential.mockRejectedValueOnce(new Error('network blip'))
             await new Promise((resolve) => setTimeout(resolve, 0))
         })
         onlineManager.setOnline(true)
 
         await waitFor(() => expect(clearGithubCredential).toHaveBeenCalled())
         expect(clearGithubCredential).toHaveBeenCalledWith(5)
+
+        // Same reasoning as the save test above: the resumed mutation's own
+        // response (revision 6) is stale relative to the concurrent write's
+        // revision 999 already cached -- applyStatus must keep 999.
+        await waitFor(() => expect(queryClient.getQueryData(statusQueryKey)).toMatchObject({ revision: 999 }))
+    })
+
+    it('does not let a delayed Check now response restore a credential a concurrent Remove (observed via the status poll) already took away', async () => {
+        fetchGithubCredential.mockResolvedValueOnce({ ...NOT_CONFIGURED, configured: true, hint: '••••cdef', revision: 5 })
+        const { queryClient, statusQueryKey } = renderPage()
+
+        const recheckButton = await screen.findByRole('button', { name: /check now/i })
+
+        // The recheck response is slow to arrive -- hold it open so a
+        // concurrent write from elsewhere (another tab's Remove, surfaced
+        // here via the status poll observing the newer revision, exactly
+        // as a real poll would) can land first.
+        let resolveRecheck!: (status: typeof NOT_CONFIGURED) => void
+        recheckGithubCredential.mockReturnValueOnce(new Promise((resolve) => { resolveRecheck = resolve }))
+        fireEvent.click(recheckButton)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+
+        await act(async () => {
+            queryClient.setQueryData(statusQueryKey, { ...NOT_CONFIGURED, revision: 6 })
+            await new Promise((resolve) => setTimeout(resolve, 0))
+        })
+        await screen.findByText(/create a least-privilege token/i)
+
+        // The recheck's own follow-up refetch (invalidateQueries) fails --
+        // the fix must not depend on that refetch succeeding to recover.
+        fetchGithubCredential.mockRejectedValueOnce(new Error('network blip'))
+
+        await act(async () => {
+            resolveRecheck({ ...NOT_CONFIGURED, configured: true, hint: '••••cdef', revision: 5 })
+            await new Promise((resolve) => setTimeout(resolve, 0))
+        })
+
+        // The stale (pre-removal) recheck response must not resurrect the
+        // credential the newer revision already removed.
+        expect(screen.queryByText('••••cdef')).not.toBeInTheDocument()
+        expect(screen.getByText(/create a least-privilege token/i)).toBeInTheDocument()
     })
 
     describe('page served over cleartext HTTP', () => {

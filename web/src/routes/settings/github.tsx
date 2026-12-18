@@ -91,8 +91,23 @@ export default function SettingsGithubPage() {
         retry: false,
     })
 
+    // A functional update, not a plain overwrite: a mutation's response reflects
+    // the state as of when the REQUEST was made, and a slower one (save, clear,
+    // recheck -- any of the three) can still resolve after a faster write from
+    // elsewhere (another tab, or this tab's own periodic poll observing that
+    // other write) already advanced the cache to a newer revision. Applying the
+    // slower, now-stale response unconditionally would walk the displayed state
+    // backwards -- e.g. a delayed "Check now" resurrecting a credential a
+    // concurrent Remove already took away. Revision is the server's own
+    // monotonic counter (see setGithubCredential's doc comment), so comparing it
+    // numerically is enough to tell which response is actually newer; the
+    // immediately-following invalidateQueries still reconciles everything else,
+    // but must not be the ONLY thing standing between a stale write and the
+    // screen -- that refetch can itself fail.
     function applyStatus(status: GithubCredentialStatus) {
-        queryClient.setQueryData(statusQueryKey, status)
+        queryClient.setQueryData(statusQueryKey, (current: GithubCredentialStatus | undefined) =>
+            current && current.revision > status.revision ? current : status
+        )
     }
 
     // A poll or the initial mount fetch can still be in flight when a
