@@ -263,6 +263,145 @@ function createSessionWithMode(mode?: DshMode) {
 }
 
 describe('DshRemoteLauncher', () => {
+    it('lets lifecycle close finish after startup has already failed', async () => {
+        const failure = new Error('initialization failed');
+        harness.initializeErrorQueue = [failure];
+        const launcher = new DshRemoteLauncher(createSession() as never);
+        await expect(launcher.launch()).rejects.toBe(failure);
+        await expect(launcher.close()).resolves.toBeUndefined();
+        expect(harness.backend!.disconnect).toHaveBeenCalledTimes(1);
+    });
+
+    it('closes during bridge startup without allocating a backend and waits for bridge teardown', async () => {
+        const { buildHapiMcpBridge } = await import('@/codex/utils/buildHapiMcpBridge')
+        let release!: () => void
+        const gate = new Promise<void>(resolve => { release = resolve })
+        const stop = vi.fn()
+        vi.mocked(buildHapiMcpBridge).mockImplementationOnce(async () => {
+            await gate
+            return { server: { url: 'http://unused', stop }, mcpServers: {} } as never
+        })
+        const launcher = new DshRemoteLauncher(createSession() as never)
+        const launched = launcher.launch()
+        await vi.waitFor(() => expect(buildHapiMcpBridge).toHaveBeenCalled())
+        const closed = launcher.close()
+        expect(launcher.close()).toBe(closed)
+        try {
+            expect(await settlesQuickly(closed)).toBe(false)
+        } finally { release() }
+        await Promise.all([launched, closed])
+        expect(harness.backends).toHaveLength(0)
+        expect(stop).toHaveBeenCalledTimes(1)
+    })
+
+    it('disconnects an opening ACP transport before waiting for initialize', async () => {
+        let enter!: () => void
+        const entered = new Promise<void>(resolve => { enter = resolve })
+        let cancelInitialize!: () => void
+        const initializing = new Promise<void>((_resolve, reject) => { cancelInitialize = () => reject(new Error('transport closed')) })
+        const { createDshBackend } = await import('./utils/dshBackend')
+        const original = vi.mocked(createDshBackend).getMockImplementation()!
+        vi.mocked(createDshBackend).mockImplementationOnce((...args) => {
+            const backend = original(...args)
+            vi.mocked(backend.initialize).mockImplementationOnce(async () => { enter(); await initializing })
+            vi.mocked(backend.disconnect).mockImplementationOnce(async () => { cancelInitialize() })
+            return backend
+        })
+        const launcher = new DshRemoteLauncher(createSession() as never)
+        const launched = launcher.launch()
+        await entered
+        await launcher.close()
+        await launched
+        expect(harness.backend!.disconnect).toHaveBeenCalledExactlyOnceWith({ waitForTransport: true })
+        expect(harness.backend!.newSession).not.toHaveBeenCalled()
+    })
+
+    it.each(['newSession', 'resumeSession'] as const)('aborts %s retry backoff at terminal close', async method => {
+        const session = createSession()
+        if (method === 'resumeSession') { session.sessionId = 'resume-me'; harness.supportsResume = true }
+        let enter!: () => void
+        const entered = new Promise<void>(resolve => { enter = resolve })
+        let signal: AbortSignal | undefined
+        const { createDshBackend } = await import('./utils/dshBackend')
+        const original = vi.mocked(createDshBackend).getMockImplementation()!
+        vi.mocked(createDshBackend).mockImplementationOnce((...args) => {
+            const backend = original(...args)
+            vi.mocked(backend[method]).mockImplementationOnce(async (_config, options) => {
+                signal = options?.signal
+                enter()
+                await new Promise<void>((_resolve, reject) => {
+                    if (!signal) { reject(new Error('missing lifetime signal')); return }
+                    signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+                })
+                return 'unreachable'
+            })
+            return backend
+        })
+        const launcher = new DshRemoteLauncher(session as never)
+        const launched = launcher.launch()
+        await entered
+        await launcher.close()
+        await launched
+        expect(signal?.aborted).toBe(true)
+    })
+
+    it('waits for idle backend disconnect and closes the launcher permanently', async () => {
+        const session = createSession()
+        const launcher = new DshRemoteLauncher(session as never)
+        const launched = launcher.launch()
+        await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalled())
+        let release!: () => void
+        harness.disconnectBlocker = new Promise<void>(resolve => { release = resolve })
+        const closed = launcher.close()
+        try {
+            expect(await settlesQuickly(closed)).toBe(false)
+            session.queue.push('late input', {})
+        } finally { release() }
+        await Promise.all([launched, closed])
+        expect(harness.prompts).toHaveLength(0)
+        expect(harness.backend!.disconnect).toHaveBeenCalledTimes(1)
+    })
+
+    it('interrupts the startup metadata acknowledgement wait at terminal close', async () => {
+        const session = createSession()
+        let release!: () => void
+        const pending = new Promise<boolean>(resolve => { release = () => resolve(true) })
+        session.client.flushMetadata.mockImplementationOnce(() => pending)
+        const launcher = new DshRemoteLauncher(session as never)
+        const launched = launcher.launch()
+        await vi.waitFor(() => expect(session.client.flushMetadata).toHaveBeenCalled())
+        const closed = launcher.close()
+        try {
+            expect(await settlesQuickly(closed)).toBe(true)
+        } finally { release() }
+        await Promise.all([launched, closed])
+        expect(harness.prompts).toHaveLength(0)
+    })
+
+    it('does not allocate resources when terminal close precedes launch', async () => {
+        const launcher = new DshRemoteLauncher(createSession() as never)
+        await launcher.close()
+        await expect(launcher.launch()).resolves.toBe('exit')
+        expect(harness.backends).toHaveLength(0)
+    })
+
+    it('waits for session/new to settle without publishing a late session after close', async () => {
+        let release!: () => void
+        harness.newSessionBlocker = new Promise<void>(resolve => { release = resolve })
+        const session = createSession()
+        const launcher = new DshRemoteLauncher(session as never)
+        const launched = launcher.launch()
+        await vi.waitFor(() => expect(harness.newSessionCalls).toHaveLength(1))
+        const closed = launcher.close()
+        try {
+            expect(await settlesQuickly(closed)).toBe(false)
+            expect(harness.backend!.disconnect).toHaveBeenCalledWith({ waitForTransport: true })
+        } finally { release() }
+        await Promise.all([launched, closed])
+        expect(session.onSessionFound).not.toHaveBeenCalled()
+        expect(harness.backend!.disconnect).toHaveBeenCalledTimes(1)
+    })
+
     afterEach(() => {
         harness.backend = null
         harness.backends = []
@@ -523,7 +662,7 @@ describe('DshRemoteLauncher', () => {
         expect(harness.backend?.newSession).toHaveBeenCalledWith({
             cwd: '/tmp/dsh-test',
             mcpServers: []
-        })
+        }, { signal: expect.any(AbortSignal) })
         expect(harness.prompts).toEqual([[{ type: 'text', text: 'first' }]])
         expect(session.sendAgentMessage).toHaveBeenCalledWith({
             type: 'message',
@@ -655,8 +794,8 @@ describe('DshRemoteLauncher', () => {
         expect(session.sessionId).toBe('dsh-session-1')
     })
 
-    it('flushes the re-pinned native id after an acpSessionEnded restart', async () => {
-        harness.supportsResume = true
+    it('preserves the original binding when recovery session/new succeeds after close starts', async () => {
+        harness.supportsResume = false
         let releaseFirstPrompt!: () => void
         harness.promptBlocker = new Promise<void>((resolve) => { releaseFirstPrompt = resolve })
         const queue = createQueue()
@@ -675,12 +814,58 @@ describe('DshRemoteLauncher', () => {
             harness.promptErrorQueue = [new Error('Session not found: dsh-session-1')]
             queue.push('second', {})
             await vi.waitFor(() => expect(harness.prompts).toHaveLength(2))
-            queue.push('third', {})
-            await vi.waitFor(() => expect(session.onSessionFound).toHaveBeenCalledTimes(2))
-
-            expect(session.client.flushMetadata).toHaveBeenCalledTimes(2)
+            let release!: () => void
+            harness.newSessionBlocker = new Promise<void>(resolve => { release = resolve })
+            try {
+                queue.push('third', {})
+                await vi.waitFor(() => expect(harness.newSessionCalls).toHaveLength(2))
+                const closing = launcher.close()
+                release()
+                await closing
+                await expect(done).resolves.toBe('exit')
+                expect(session.sessionId).toBe('dsh-session-1')
+                expect(session.onSessionFound).toHaveBeenCalledTimes(1)
+                expect(harness.prompts).toHaveLength(2)
+            } finally { release() }
+        } finally {
+            releaseFirstPrompt()
             queue.close()
-            await done
+            await Promise.allSettled([done])
+        }
+    })
+
+    it.each([true, false])('exits normally on archive during recovery metadata flush (resume: %s)', async resume => {
+        harness.supportsResume = resume
+        let releaseFirstPrompt!: () => void
+        harness.promptBlocker = new Promise<void>((resolve) => { releaseFirstPrompt = resolve })
+        const queue = createQueue()
+        queue.push('first', {})
+        const session = createSession(queue, 'dsh-session-1')
+        const launcher = new DshRemoteLauncher(session as never)
+        const done = launcher.launch()
+        try {
+            await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+            const killPromise = launcher.kill()
+            releaseFirstPrompt()
+            await killPromise
+
+            // A closed ACP session is detected on the next prompt; the batch
+            // after that enters the acpSessionEnded restart branch.
+            harness.promptErrorQueue = [new Error('Session not found: dsh-session-1')]
+            queue.push('second', {})
+            await vi.waitFor(() => expect(harness.prompts).toHaveLength(2))
+            let release!: () => void
+            session.client.flushMetadata.mockImplementationOnce(() => new Promise<boolean>(resolve => {
+                release = () => resolve(true)
+            }))
+            queue.push('third', {})
+            await vi.waitFor(() => expect(session.client.flushMetadata).toHaveBeenCalledTimes(2))
+            expect(session.onSessionFound).toHaveBeenCalledTimes(2)
+            try {
+                await launcher.close()
+                await expect(done).resolves.toBe('exit')
+                expect(harness.prompts).toHaveLength(2)
+            } finally { release() }
         } finally {
             releaseFirstPrompt?.()
             queue.close()
@@ -1706,7 +1891,7 @@ describe('DshRemoteLauncher', () => {
             sessionId: 'dsh-stored-1',
             cwd: '/tmp/dsh-test',
             mcpServers: []
-        })
+        }, { signal: expect.any(AbortSignal) })
         // The SAME batch ran against the dead transport and again on the
         // replacement — and the retry's answer reached the hub.
         expect(harness.prompts).toEqual([
@@ -1792,7 +1977,7 @@ describe('DshRemoteLauncher', () => {
             sessionId: 'dsh-stored-1',
             cwd: '/tmp/dsh-test',
             mcpServers: []
-        })
+        }, { signal: expect.any(AbortSignal) })
     })
 
     it('does not respawn when the prompt fails with a regular agent error', async () => {
