@@ -34,16 +34,24 @@ export function readWorktreeEnv(): WorktreeInfo | null {
  * what `--separate-git-dir` severs — there is no git-recorded answer left
  * to resolve in that case, only the relocated git directory itself, which
  * resolvePrimaryWorktreePath() refuses to mistake for a working directory.
- * Returns null rather than a best-guess basePath when that happens — absent
- * is the safe failure mode this field is built around, not a
- * plausible-looking path.
+ *
+ * Returns three distinct things, not two, because they call for different
+ * caller behavior: `null` means `dir` is not a linked worktree at all (the
+ * caller should fall back to realpathing `dir` itself — an ordinary,
+ * standalone directory); `'indeterminate'` means `dir` *is* confirmed to be
+ * a linked worktree, but its primary checkout's location could not be
+ * established. Those are not the same case — falling back to `dir` itself
+ * for the second one would realpath the linked checkout's own directory,
+ * which is a real, resolvable path that silently fails to group with the
+ * primary checkout it's actually part of. The only safe answer there is no
+ * key at all.
  */
-export function discoverWorktreeFromDirectory(dir: string): WorktreeInfo | null {
+export function discoverWorktreeFromDirectory(dir: string): WorktreeInfo | null | 'indeterminate' {
     const env = minimalGitEnv();
     const info = readWorktreeFromGit(dir, env);
     if (!info) return null;
     const primaryWorktreePath = resolvePrimaryWorktreePath(dir, env);
-    if (!primaryWorktreePath) return null;
+    if (!primaryWorktreePath) return 'indeterminate';
     return { ...info, basePath: primaryWorktreePath };
 }
 
@@ -150,10 +158,20 @@ function readWorktreeFromGit(cwd: string = getInvokedCwd(), env: NodeJS.ProcessE
  * worktree first, regardless of where its git directory physically sits.
  */
 function resolvePrimaryWorktreePath(cwd: string, env: NodeJS.ProcessEnv): string | null {
-    const output = runGit(['worktree', 'list', '--porcelain'], cwd, env);
+    // -z terminates each attribute with NUL instead of LF (confirmed: a
+    // worktree entry under -z is `worktree <path>\0HEAD ...\0branch ...\0\0`).
+    // A POSIX path may legally contain a raw newline, which plain
+    // `--porcelain` has no way to escape; splitting its output on '\n' would
+    // truncate such a path at the embedded newline, and the truncated
+    // prefix can itself be a real, existing, unrelated directory — a
+    // silently wrong match, not a parse failure.
+    const output = runGit(['worktree', 'list', '--porcelain', '-z'], cwd, env);
     if (!output) return null;
-    const firstLine = output.split('\n')[0] ?? '';
-    const match = /^worktree (.+)$/.exec(firstLine);
+    const firstField = output.split('\0')[0] ?? '';
+    // `s` (dotAll): the path this is extracting may itself contain a raw
+    // newline (the whole reason for parsing -z output instead of plain
+    // porcelain), and `.` does not match '\n' by default.
+    const match = /^worktree (.+)$/s.exec(firstField);
     if (!match) return null;
     const primaryWorktreePath = normalizePath(match[1], cwd);
 

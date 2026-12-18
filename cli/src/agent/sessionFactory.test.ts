@@ -881,6 +881,40 @@ describe('bootstrapExistingSession', () => {
         }
     })
 
+    it('omits canonicalProjectPath entirely for a linked worktree whose primary checkout is indeterminate, rather than falling back to the worktree\'s own path', () => {
+        // discoverWorktreeFromDirectory() returns 'indeterminate' (not null)
+        // for a linked worktree of a --separate-git-dir main checkout — it
+        // IS confirmed to be a worktree, just one whose primary location
+        // can't be established. Falling back to workingDirectory itself
+        // here would produce a real, resolvable path (the worktree's own
+        // directory) that silently never groups with its primary checkout.
+        const gitDataDir = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-indeterminate-gitdata-'))
+        const checkoutDir = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-indeterminate-checkout-'))
+        const worktreeContainer = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-indeterminate-wt-'))
+        try {
+            git(checkoutDir, ['init', '-q', `--separate-git-dir=${join(gitDataDir, 'repo.git')}`])
+            writeFileSync(join(checkoutDir, 'README'), 'x\n')
+            git(checkoutDir, ['add', 'README'])
+            git(checkoutDir, ['commit', '-q', '-m', 'init'])
+            const worktreeDir = join(worktreeContainer, 'feat')
+            git(checkoutDir, ['worktree', 'add', '-b', 'feat', worktreeDir])
+
+            const metadata = buildSessionMetadata({
+                flavor: 'claude',
+                startedBy: 'terminal',
+                workingDirectory: worktreeDir,
+                machineId: 'machine-1',
+                now: 123
+            })
+
+            expect(metadata).not.toHaveProperty('canonicalProjectPath')
+        } finally {
+            rmSync(gitDataDir, { recursive: true, force: true })
+            rmSync(checkoutDir, { recursive: true, force: true })
+            rmSync(worktreeContainer, { recursive: true, force: true })
+        }
+    })
+
     it('drops a native-id confirmation while preserving the resume token on reopen', async () => {
         const session = createSession()
         session.metadata = {

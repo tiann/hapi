@@ -147,9 +147,18 @@ function resolveCanonicalProjectPath(dir: string): string | undefined {
  * own nearest enclosing repository does not. Querying git directly sidesteps
  * both: there is no second, borrowed source of worktree info to verify
  * against, so there is nothing for it to disagree with.
+ *
+ * discoverWorktreeFromDirectory() can return 'indeterminate': `directory`
+ * is confirmed to be a linked worktree, but its primary checkout's own
+ * location couldn't be established. That must not fall back to realpathing
+ * `directory` itself — that's a real, resolvable path (the linked
+ * checkout's own directory), so it would silently produce a session that
+ * never groups with its own primary checkout. Omit entirely instead; only
+ * a directory that was never a worktree at all falls back to itself.
  */
 function resolveProjectCanonicalPath(directory: string): string | undefined {
     const discoveredWorktree = discoverWorktreeFromDirectory(directory)
+    if (discoveredWorktree === 'indeterminate') return undefined
     return resolveCanonicalProjectPath(discoveredWorktree?.basePath ?? directory)
 }
 
