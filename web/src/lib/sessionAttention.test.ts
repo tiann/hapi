@@ -50,16 +50,20 @@ describe('session shortcut navigation', () => {
         ]
     })
 
-    it('visits questions from oldest to newest before opening unread and recent chats', () => {
+    it('wraps pending questions locally even when other chats are unread', () => {
         const sessions = [current, unread, questions]
         const first = getSessionShortcutTarget(sessions, current.id, null)
         expect(first).toMatchObject({ sessionId: questions.id, questionId: 'first' })
         const second = getSessionShortcutTarget(sessions, questions.id, first, 'first')
         expect(second).toMatchObject({ sessionId: questions.id, questionId: 'second' })
-        const unreadTarget = getSessionShortcutTarget(sessions, questions.id, second, 'second')
+        const wrapped = getSessionShortcutTarget(sessions, questions.id, second, 'second')
+        expect(wrapped).toMatchObject({ sessionId: questions.id, questionId: 'first' })
+
+        const answered = { ...questions, pendingRequestRefs: [] }
+        const unreadTarget = getSessionShortcutTarget([current, unread, answered], questions.id, wrapped)
         expect(unreadTarget).toMatchObject({ sessionId: unread.id, questionId: undefined })
         // Opening the unread session clears its unread flag before the next shortcut.
-        const updated = [current, { ...unread, readState }, questions]
+        const updated = [current, { ...unread, readState }, answered]
         expect(getSessionShortcutTarget(updated, unread.id, unreadTarget)?.sessionId).toBe(current.id)
     })
 
@@ -68,8 +72,10 @@ describe('session shortcut navigation', () => {
             .toMatchObject({ sessionId: questions.id, questionId: 'second' })
     })
 
-    it('wraps questions locally when there is no other session', () => {
-        expect(getSessionShortcutTarget([questions], questions.id, null, 'second')?.questionId).toBe('first')
+    it('refocuses the only pending question instead of switching chats', () => {
+        const single = { ...questions, pendingRequestRefs: questions.pendingRequestRefs!.slice(0, 1) }
+        expect(getSessionShortcutTarget([single, unread], single.id, null, 'second'))
+            .toMatchObject({ sessionId: single.id, questionId: 'second' })
     })
 
     it('cycles at most ten recent sessions and ignores archived requests', () => {

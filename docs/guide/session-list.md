@@ -106,9 +106,10 @@ Change the search shortcut under **Settings → Shortcuts**.
 Press `Ctrl+G` (`⌘+G` on macOS) to cycle through sessions with unanswered agent
 questions, then unread sessions, then the 10 sessions with the most recent user
 messages (using creation time for sessions with no user messages). The shortcut
-works across projects and runners. Within a session with pending questions, each
-press focuses the next answer field or available option before moving to another
-session. Change this shortcut under **Settings → Shortcuts**.
+works across projects and runners. While the current session has pending
+questions, the shortcut cycles through its answer fields or available options
+and wraps to the first question after the last. Once the questions are resolved,
+the shortcut resumes session navigation. Change it under **Settings → Shortcuts**.
 
 The search field has two scopes. The icon at its left edge switches between
 them.

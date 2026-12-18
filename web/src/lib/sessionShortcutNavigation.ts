@@ -37,10 +37,10 @@ export function getSessionShortcutTarget(
 ): SessionShortcutTarget | null {
     const continuing = previous?.sessionId === currentId ? previous : null
     const currentQuestions = getPendingQuestionIds(sessions.find(session => session.id === currentId))
-    const currentQuestionIndex = currentQuestions.indexOf(focusedQuestionId ?? continuing?.questionId ?? '')
-    const nextQuestion = currentQuestions[currentQuestionIndex + 1]
-    if (currentId && nextQuestion) {
-        return { sessionId: currentId, questionId: nextQuestion, cycle: continuing?.cycle ?? [] }
+    if (currentId && currentQuestions.length > 0) {
+        const currentQuestionIndex = currentQuestions.indexOf(focusedQuestionId ?? continuing?.questionId ?? '')
+        const questionId = currentQuestions[(currentQuestionIndex + 1) % currentQuestions.length]
+        return { sessionId: currentId, questionId, cycle: continuing?.cycle ?? [] }
     }
 
     // Keep the current pass in order as opening a chat can clear its unread status.
@@ -59,8 +59,5 @@ export function getSessionShortcutTarget(
         }
     }
 
-    if (currentId && currentQuestions.length > 1) {
-        return { sessionId: currentId, questionId: currentQuestions[0], cycle: [] }
-    }
     return null
 }
