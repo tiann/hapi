@@ -39,7 +39,7 @@ Steer, effort and history controls apply to sessions under remote control. The w
 | Claude Code | ✓ | ✓ | Fork current point | ✓ | ✓ |
 | Codex | ✓ | ✓ (reasoning effort) | Fork (no rewind) | ✓ | ✓ |
 | Cursor Agent | ✓ (ACP sessions) | — | — | — | — |
-| Grok Build | — | ✓ | Probed | — | — |
+| Grok Build | ✓ | ✓ | Probed | — | — |
 | GitHub Copilot | — | ✓ | — | — | — |
 | Kimi | — | ✓ | — | — | — |
 | OpenCode | ✓ | ✓ (reasoning effort) | Probed (OpenCode v2) | — | ✓ |
@@ -348,6 +348,8 @@ For a new local session, HAPI supplies a UUID with `grok --session-id`, so the s
 ### Fork and rewind
 
 When the Grok CLI build advertises them, HAPI uses Grok's ACP extension methods to fork the conversation (current point or from an earlier message, via `_x.ai/session/fork`) and to rewind the conversation to an earlier prompt (via `_x.ai/rewind/*`). Capabilities are probed per session, so older builds simply hide these controls.
+
+Remote **Steer** sends the queued text with `_x.ai/interject` while a normal prompt is still running, and Grok folds it into that turn. Slash commands, a waiting approval, and a message whose mode differs from the turn stay queued. A CLI build that does not implement the method leaves the message queued for the next turn.
 
 ### Model and effort controls
 
