@@ -126,6 +126,17 @@ export const BLOCKER_RESOLUTION_PEER_CHECK_INTERVAL_MS = 15 * 60 * 1000
 export const BLOCKER_RESOLUTION_MAX_PER_TICK = 2
 
 /**
+ * Rolling hourly cap on anonymous issue GETs across sweeps. GitHub's
+ * unauthenticated IP budget is ~60/h; leave headroom for other hub callers
+ * and first-pass backlogs that would otherwise burn the quota in minutes
+ * via the per-tick allowance alone (#2967).
+ */
+export const BLOCKER_RESOLUTION_MAX_GITHUB_PER_HOUR = 50
+
+/** Window length for {@link BLOCKER_RESOLUTION_MAX_GITHUB_PER_HOUR}. */
+export const BLOCKER_RESOLUTION_GITHUB_HOUR_MS = 60 * 60 * 1000
+
+/**
  * Max GitHub cites Variant A will auto-clear in one footer. Approach scope
  * is a **single** explicitly stated dependency with a complete scaffolding
  * match; multi-cite waits keep the badge and do not spend GETs.
@@ -134,7 +145,8 @@ export const BLOCKER_RESOLUTION_MAX_GITHUB_REFS = 1
 
 /**
  * Global backoff after GitHub 403 / 429. Fail closed for the triggering ref;
- * skip further GitHub GETs until this window elapses.
+ * skip further GitHub GETs until this window elapses. Prefer GitHub's own
+ * reset / Retry-After when the fetcher supplies {@link retryAfter}.
  */
 export const BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS = 30 * 60 * 1000
 
@@ -230,11 +242,15 @@ export type GithubIssueState = {
 export type GithubIssueFetchResult =
     | { kind: 'ok'; state: GithubIssueState }
     | { kind: 'miss' }
-    | { kind: 'rate_limited' }
+    /**
+     * Anonymous quota / abuse signal. Optional {@link retryAfter} is a hub
+     * epoch ms taken from GitHub's reset / Retry-After headers when present.
+     */
+    | { kind: 'rate_limited'; retryAfter?: number }
     /**
      * Lookup skipped for now. Optional {@link retryAfter} is a hub epoch ms
-     * deadline (item cooldown / global backoff) so the sweep can defer
-     * transcript recovery until a retry can actually proceed.
+     * deadline (item cooldown / global backoff / hourly budget) so the sweep
+     * can defer transcript recovery until a retry can actually proceed.
      */
     | { kind: 'deferred'; retryAfter?: number }
 
@@ -842,6 +858,35 @@ const ANONYMOUS_GITHUB_HEADERS: Record<string, string> = {
 }
 
 /**
+ * Prefer GitHub's reset / Retry-After headers over a fixed backoff when the
+ * anonymous IP budget is exhausted. Returns a hub epoch ms, or null when the
+ * response carries no usable schedule.
+ */
+export function githubRateLimitRetryAfterMs(
+    response: { headers: Headers },
+    nowMs: number
+): number | null {
+    const retryAfter = response.headers.get('Retry-After')
+    if (retryAfter) {
+        const asSeconds = Number(retryAfter)
+        if (Number.isFinite(asSeconds) && asSeconds >= 0) {
+            return nowMs + Math.ceil(asSeconds * 1000)
+        }
+        const asDate = Date.parse(retryAfter)
+        if (Number.isFinite(asDate) && asDate > nowMs) return asDate
+    }
+    const reset = response.headers.get('X-RateLimit-Reset')
+    if (reset) {
+        const asEpochSec = Number(reset)
+        if (Number.isFinite(asEpochSec) && asEpochSec > 0) {
+            const resetMs = Math.ceil(asEpochSec * 1000)
+            if (resetMs > nowMs) return resetMs
+        }
+    }
+    return null
+}
+
+/**
  * Default github.com issues GET. Works for PRs (Issues API returns them with
  * `pull_request` set, including `merged_at` when merged).
  *
@@ -896,13 +941,17 @@ export function createGithubIssueFetcher(
             })
             if (response.status === 403 || response.status === 429) {
                 // Shared per-IP anonymous bucket — something else on the box may
-                // have exhausted it.
+                // have exhausted it. Prefer GitHub's own reset clock when present.
+                const retryAfter = githubRateLimitRetryAfterMs(response, nowFn())
                 console.warn('[blocker-resolution] anonymous issue GET rate-limited', {
                     item: itemKey,
-                    status: response.status
+                    status: response.status,
+                    retryAfter
                 })
                 options.onRateLimited?.()
-                const limited = { kind: 'rate_limited' as const }
+                const limited = retryAfter != null
+                    ? { kind: 'rate_limited' as const, retryAfter }
+                    : { kind: 'rate_limited' as const }
                 options.setSharedItemResult?.(itemKey, limited)
                 return limited
             }
@@ -956,6 +1005,14 @@ export type BlockerResolutionSweepState = {
      * cannot each hold a private budget.
      */
     githubRequestsThisTick: number
+    /**
+     * Rolling-hour anonymous GET counter. Reset when
+     * {@link githubHourWindowStartedAt} ages past
+     * {@link BLOCKER_RESOLUTION_GITHUB_HOUR_MS}.
+     */
+    githubRequestsInHour: number
+    /** Epoch ms when the current hourly budget window opened. */
+    githubHourWindowStartedAt: number
     /** Partial GitHub verdicts per session while a multi-ref footer is deferred. */
     githubVerdictBySession: Map<string, GithubVerdictCacheEntry>
     /**
@@ -983,10 +1040,39 @@ export function createBlockerResolutionSweepState(): BlockerResolutionSweepState
         // Same map instance — syncEngine may still pass repoLastNetworkAt.
         repoLastNetworkAt: itemLastNetworkAt,
         githubRequestsThisTick: 0,
+        githubRequestsInHour: 0,
+        githubHourWindowStartedAt: 0,
         githubVerdictBySession: new Map(),
         githubRetryAfter: new Map(),
         footerProbeCache: new Map()
     }
+}
+
+/**
+ * Charge one anonymous GitHub GET against the rolling hourly budget.
+ * Returns the hub epoch when the budget resets if the charge is refused.
+ */
+export function tryConsumeGithubHourlyBudget(
+    state: BlockerResolutionSweepState,
+    now: number,
+    maxPerHour: number = BLOCKER_RESOLUTION_MAX_GITHUB_PER_HOUR,
+    windowMs: number = BLOCKER_RESOLUTION_GITHUB_HOUR_MS
+): { ok: true } | { ok: false; retryAfter: number } {
+    if (
+        state.githubHourWindowStartedAt <= 0
+        || now - state.githubHourWindowStartedAt >= windowMs
+    ) {
+        state.githubHourWindowStartedAt = now
+        state.githubRequestsInHour = 0
+    }
+    if (state.githubRequestsInHour >= maxPerHour) {
+        return {
+            ok: false,
+            retryAfter: state.githubHourWindowStartedAt + windowMs
+        }
+    }
+    state.githubRequestsInHour += 1
+    return { ok: true }
 }
 
 export type RunBlockerResolutionSweepInput = {
@@ -1011,6 +1097,12 @@ export type RunBlockerResolutionSweepInput = {
      * re-read for footer recovery or apply ordering.
      */
     isCancelled?: () => boolean
+    /**
+     * Live githubPrAwareness (or test stand-in). Rechecked immediately before
+     * apply so a mid-flight opt-out cannot clear from a response that started
+     * while awareness was on (#2967). Defaults to {@link deps.githubChecksEnabled}.
+     */
+    isGithubChecksEnabled?: () => boolean
     enabled?: boolean
 }
 
@@ -1148,21 +1240,32 @@ export async function runBlockerResolutionSweep(
             if (input.state.githubRequestsThisTick >= maxGithubPerTick) {
                 return { kind: 'deferred' }
             }
+            const hourly = tryConsumeGithubHourlyBudget(input.state, now)
+            if (!hourly.ok) {
+                return { kind: 'deferred', retryAfter: hourly.retryAfter }
+            }
             input.state.githubRequestsThisTick += 1
             const result = await input.deps.fetchGithubIssue(ref)
-            // Item-cooldown deferral did not hit the wire — refund the charge.
+            // Item-cooldown deferral did not hit the wire — refund both charges.
             if (result.kind === 'deferred') {
                 input.state.githubRequestsThisTick = Math.max(0, input.state.githubRequestsThisTick - 1)
+                input.state.githubRequestsInHour = Math.max(0, input.state.githubRequestsInHour - 1)
                 return result
             }
             sharedItemResults.set(itemKey, result)
             if (result.kind === 'rate_limited') {
                 const backoff = input.rateLimitBackoffMs ?? BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS
-                const until = Math.max(input.state.githubRateLimitedUntil, now + backoff)
+                const headerUntil = result.retryAfter ?? 0
+                const until = Math.max(
+                    input.state.githubRateLimitedUntil,
+                    headerUntil,
+                    now + backoff
+                )
                 if (until !== input.state.githubRateLimitedUntil) {
                     console.warn('[blocker-resolution] entering global GitHub backoff', {
                         until,
                         backoffMs: backoff,
+                        headerRetryAfter: result.retryAfter ?? null,
                         repo: `${ref.owner}/${ref.repo}`,
                         number: ref.number
                     })
@@ -1277,6 +1380,13 @@ export async function runBlockerResolutionSweep(
         if (!sessionStillHasBlocker(latest, clearance, {
             getFooterProbeText: resolveCachedProbeText
         })) continue
+
+        // Live awareness recheck — shared/cached closures must not clear after
+        // the owner opts out while the GET was in flight (#2967).
+        const awarenessLive = input.isGithubChecksEnabled
+            ? input.isGithubChecksEnabled()
+            : input.deps.githubChecksEnabled !== false
+        if (!awarenessLive) continue
 
         try {
             const applied = await input.applyClearance(clearance)

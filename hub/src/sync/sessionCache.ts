@@ -1016,19 +1016,26 @@ export class SessionCache {
             // undo A's dismissal (#2967).
             this.lastNotifySourceKeys.delete(sessionId)
             if (signal) {
-                // Untimestamped imports can share one `at` across footers. An
-                // auto-ack of a later same-`at` footer must not hide the
-                // restored earlier wait (#2967). Distinct timestamps keep
-                // their own dismissals (operator ack of A, then B, rewind A).
-                if (
-                    previous
-                    && previous.at === signal.at
-                    && (
-                        previous.status !== signal.status
-                        || (previous.note ?? null) !== (signal.note ?? null)
-                    )
-                ) {
-                    this.dropBlockedAckKey(sessionId, notifyBlockerKey(signal.at))
+                // `notify:<at>` is shared across same-timestamp footers
+                // (untimestamped imports). Drop when ownership of that key
+                // cannot be tied to the restored wait: empty projection
+                // (prompt cleared lastNotify) or a different footer at the
+                // same `at`. Distinct timestamps keep their own keys —
+                // rewind A←B must not drop an operator ack of A (#2967).
+                const key = notifyBlockerKey(signal.at)
+                const storedKeys = this.store.sessions.getSessionByNamespace(
+                    sessionId,
+                    session.namespace
+                )?.blockedAckKeys ?? []
+                if (storedKeys.includes(key)) {
+                    const sameProjectedFooter = !!previous
+                        && previous.at === signal.at
+                        && previous.status === signal.status
+                        && (previous.note ?? null) === (signal.note ?? null)
+                    const sameAtCollision = !!previous && previous.at === signal.at
+                    if (!sameProjectedFooter && (!previous || sameAtCollision)) {
+                        this.dropBlockedAckKey(sessionId, key)
+                    }
                 }
                 const recovered = this.recoverNotifySourceKeyFromTranscript(sessionId, {
                     status: signal.status,

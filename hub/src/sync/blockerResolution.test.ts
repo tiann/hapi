@@ -5,6 +5,8 @@ import {
     AUTO_RESOLVED_REASON_PREFIX,
     BLOCKER_RESOLUTION_CHECK_INTERVAL_MS,
     BLOCKER_RESOLUTION_MAX_PER_TICK,
+    BLOCKER_RESOLUTION_MAX_GITHUB_PER_HOUR,
+    BLOCKER_RESOLUTION_GITHUB_HOUR_MS,
     BLOCKER_RESOLUTION_MAX_GITHUB_REFS,
     BLOCKER_RESOLUTION_PEER_CHECK_INTERVAL_MS,
     BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS,
@@ -19,6 +21,7 @@ import {
     createGithubIssueFetcher,
     evaluateBlockedSession,
     githubItemKey,
+    githubRateLimitRetryAfterMs,
     githubRepoKey,
     isAutoClearableBlockedStatus,
     isBlockerResolutionEnabled,
@@ -26,6 +29,7 @@ import {
     resolveGithubBlocker,
     runBlockerResolutionSweep,
     sessionStillHasBlocker,
+    tryConsumeGithubHourlyBudget,
     type BlockerClearance,
     type BlockerResolutionDeps,
     type GithubIssueFetchResult
@@ -77,6 +81,10 @@ describe('rate-limit constants (reviewer-facing figures)', () => {
         expect(BLOCKER_RESOLUTION_CHECK_INTERVAL_MS).toBe(60 * 60 * 1000)
         expect(BLOCKER_RESOLUTION_PEER_CHECK_INTERVAL_MS).toBe(15 * 60 * 1000)
         expect(BLOCKER_RESOLUTION_MAX_PER_TICK).toBe(2)
+        // Leave headroom under anonymous ~60/h so a first-pass backlog cannot
+        // exhaust the shared IP budget in a few minutes via per-tick alone.
+        expect(BLOCKER_RESOLUTION_MAX_GITHUB_PER_HOUR).toBe(50)
+        expect(BLOCKER_RESOLUTION_GITHUB_HOUR_MS).toBe(60 * 60 * 1000)
         // Complete-match scope: a single explicit dependency only.
         expect(BLOCKER_RESOLUTION_MAX_GITHUB_REFS).toBe(1)
         expect(BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS).toBe(30 * 60 * 1000)
@@ -1741,6 +1749,110 @@ describe('githubPrAwareness gate (githubChecksEnabled)', () => {
         expect(cleared).toHaveLength(1)
         expect(state.lastCheckedAt.has('opt-in-later')).toBe(true)
     })
+
+    it('does not apply clearance when awareness flips off during a pending GET (#2967)', async () => {
+        let awarenessOn = true
+        let releaseHold!: () => void
+        const hold = new Promise<void>((resolve) => {
+            releaseHold = resolve
+        })
+        let markEntered!: () => void
+        const entered = new Promise<void>((resolve) => {
+            markEntered = resolve
+        })
+        let applyCount = 0
+        const waiter = session({
+            id: 'opt-out-mid-fetch',
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 1,
+                note: 'Waiting on acme/app#42'
+            }
+        })
+        const sweep = runBlockerResolutionSweep({
+            sessions: [waiter],
+            deps: {
+                githubChecksEnabled: true,
+                fetchGithubIssue: async () => {
+                    markEntered()
+                    await hold
+                    return okClosed()
+                },
+                getSession: noSession()
+            },
+            state: createBlockerResolutionSweepState(),
+            now: NOW,
+            isGithubChecksEnabled: () => awarenessOn,
+            applyClearance: () => {
+                applyCount += 1
+                return true
+            }
+        })
+        await entered
+        awarenessOn = false
+        releaseHold()
+        const cleared = await sweep
+        expect(cleared).toHaveLength(0)
+        expect(applyCount).toBe(0)
+        expect(awarenessOn).toBe(false)
+    })
+})
+
+describe('aggregate GitHub hourly budget (#2967)', () => {
+    it('refuses charges once the rolling hour is exhausted and reports reset time', () => {
+        const state = createBlockerResolutionSweepState()
+        for (let i = 0; i < BLOCKER_RESOLUTION_MAX_GITHUB_PER_HOUR; i += 1) {
+            expect(tryConsumeGithubHourlyBudget(state, NOW + i)).toEqual({ ok: true })
+        }
+        expect(tryConsumeGithubHourlyBudget(state, NOW + 1_000)).toEqual({
+            ok: false,
+            retryAfter: NOW + BLOCKER_RESOLUTION_GITHUB_HOUR_MS
+        })
+        // After the window elapses, spend resumes from zero.
+        expect(tryConsumeGithubHourlyBudget(
+            state,
+            NOW + BLOCKER_RESOLUTION_GITHUB_HOUR_MS
+        )).toEqual({ ok: true })
+        expect(state.githubRequestsInHour).toBe(1)
+    })
+
+    it('defers later waiters once the hourly budget is spent without applying clears', async () => {
+        const state = createBlockerResolutionSweepState()
+        state.githubHourWindowStartedAt = NOW
+        state.githubRequestsInHour = BLOCKER_RESOLUTION_MAX_GITHUB_PER_HOUR
+        let fetches = 0
+        let applies = 0
+        const waiter = session({
+            id: 'hour-budget',
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 1,
+                note: 'Waiting on acme/app#42'
+            }
+        })
+        const cleared = await runBlockerResolutionSweep({
+            sessions: [waiter],
+            deps: {
+                githubChecksEnabled: true,
+                fetchGithubIssue: async () => {
+                    fetches += 1
+                    return okClosed()
+                },
+                getSession: noSession()
+            },
+            state,
+            now: NOW + 5_000,
+            applyClearance: () => {
+                applies += 1
+                return true
+            }
+        })
+        expect(fetches).toBe(0)
+        expect(applies).toBe(0)
+        expect(cleared).toHaveLength(0)
+        expect(state.githubRetryAfter.get(`hour-budget:notify:${NOW - 1}`)?.until)
+            .toBe(NOW + BLOCKER_RESOLUTION_GITHUB_HOUR_MS)
+    })
 })
 
 describe('createGithubIssueFetcher (anonymous item GET)', () => {
@@ -1855,6 +1967,26 @@ describe('createGithubIssueFetcher (anonymous item GET)', () => {
         })
         expect(await fetcher(ref)).toEqual({ kind: 'rate_limited' })
         expect(notified).toBe(1)
+    })
+
+    it('surfaces X-RateLimit-Reset as rate_limited.retryAfter when present', async () => {
+        const resetSec = Math.floor((NOW + 90_000) / 1000)
+        const fetch429 = (async () => new Response('slow down', {
+            status: 429,
+            headers: { 'X-RateLimit-Reset': String(resetSec) }
+        })) as unknown as typeof fetch
+        const fetcher = createGithubIssueFetcher({
+            fetchImpl: fetch429,
+            now: () => NOW
+        })
+        expect(await fetcher(ref)).toEqual({
+            kind: 'rate_limited',
+            retryAfter: resetSec * 1000
+        })
+        expect(githubRateLimitRetryAfterMs(
+            new Response('', { headers: { 'Retry-After': '12' } }),
+            NOW
+        )).toBe(NOW + 12_000)
     })
 
     it('times out a stalled GitHub GET so the sweep can reach later GitHub candidates', async () => {

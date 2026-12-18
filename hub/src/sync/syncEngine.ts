@@ -3232,6 +3232,13 @@ export class SyncEngine {
                     }
                 })(),
                 isCancelled: () => this.blockerResolutionStopped,
+                isGithubChecksEnabled: () => {
+                    try {
+                        return getConfiguration().githubPrAwareness
+                    } catch {
+                        return false
+                    }
+                },
                 getSessionForApply: (sessionId) => this.sessionCache.getSession(sessionId),
                 applyClearance: (clearance) => {
                     // Teardown guard: the sweep may have been awaiting a GitHub
@@ -3239,6 +3246,15 @@ export class SyncEngine {
                     // entry — this is the point that would write to a closed
                     // store, and the await window sits between the two checks.
                     if (this.blockerResolutionStopped) return false
+                    // Opt-out guard: a GET started while awareness was on must
+                    // not clear after the owner disables it mid-flight (#2967).
+                    let awarenessStillOn = false
+                    try {
+                        awarenessStillOn = getConfiguration().githubPrAwareness
+                    } catch {
+                        awarenessStillOn = false
+                    }
+                    if (!awarenessStillOn) return false
                     // Ordering guard: never ack a session that has already
                     // left the blocking footer we evaluated against.
                     const current = this.sessionCache.getSession(clearance.sessionId)
