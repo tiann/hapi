@@ -1,5 +1,6 @@
 import os from 'node:os'
 import { randomUUID } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { z } from 'zod'
 
@@ -109,6 +110,25 @@ export function buildMachineMetadata(options?: {
     }
 }
 
+/**
+ * realpath() of a session's project directory, for the hub/client-side
+ * canonical grouping key (tiann/hapi#2978) — never for display. On failure
+ * (deleted directory, permissions, a transient FS hiccup) this returns
+ * undefined rather than falling back to the unresolved `dir`: a fallback
+ * value written under a field named "canonical" would silently reintroduce
+ * the exact symlink-spelling bug this field exists to fix, just dressed up
+ * as resolved. Omitting it instead means the caller has no canonical path for
+ * this write, and grouping falls back to the existing logical-path heuristic
+ * for that row — unchanged, never worse, behavior.
+ */
+function resolveCanonicalProjectPath(dir: string): string | undefined {
+    try {
+        return realpathSync(dir)
+    } catch {
+        return undefined
+    }
+}
+
 export function buildSessionMetadata(options: {
     flavor: string
     startedBy: SessionStartedBy
@@ -120,6 +140,7 @@ export function buildSessionMetadata(options: {
     const happyLibDir = runtimePath()
     const worktreeInfo = readWorktreeEnv()
     const now = options.now ?? Date.now()
+    const canonicalProjectPath = resolveCanonicalProjectPath(worktreeInfo?.basePath ?? options.workingDirectory)
 
     const metadata: Metadata = {
         path: options.workingDirectory,
@@ -148,6 +169,7 @@ export function buildSessionMetadata(options: {
             terminal: true
         },
         worktree: worktreeInfo ?? undefined,
+        ...(canonicalProjectPath ? { canonicalProjectPath } : {}),
         ...options.metadataOverrides
     }
     // The confirmation describes one launch and an ACP-confirmed native id.

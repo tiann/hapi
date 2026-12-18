@@ -186,6 +186,14 @@ export type ExternalRefs = z.infer<typeof ExternalRefsSchema>
 
 export const MetadataSchema = z.object({
     path: z.string(),
+    // CLI-computed realpath() of the project directory (worktree.basePath for
+    // worktree sessions, path otherwise), recorded at write time on the
+    // session's own machine. Grouping-only: never shown in any UI, since
+    // `path`/`worktree.basePath` already carry the logical spelling users
+    // expect from Copy Path / New Session. Absent whenever realpath failed or
+    // this session's metadata predates the field — grouping falls back to the
+    // existing path-based heuristic for that row. tiann/hapi#2978.
+    canonicalProjectPath: z.string().optional(),
     host: z.string(),
     version: z.string().optional(),
     name: z.string().optional(),

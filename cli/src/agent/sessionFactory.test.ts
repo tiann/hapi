@@ -1,3 +1,6 @@
+import os from 'node:os'
+import { randomUUID } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Session } from '@/api/types'
 
@@ -630,6 +633,71 @@ describe('bootstrapExistingSession', () => {
         expect(getProcessStartMarkerMock).not.toHaveBeenCalled()
         expect(metadata.hostPid).toBe(process.pid)
         expect(metadata).not.toHaveProperty('hostStartMarker')
+    })
+
+    it('records the realpath of the working directory as canonicalProjectPath', () => {
+        // os.tmpdir() always exists, so realpath succeeds for real.
+        const realDir = os.tmpdir()
+        const metadata = buildSessionMetadata({
+            flavor: 'claude',
+            startedBy: 'terminal',
+            workingDirectory: realDir,
+            machineId: 'machine-1',
+            now: 123
+        })
+
+        expect(metadata.canonicalProjectPath).toBeDefined()
+        expect(metadata.canonicalProjectPath).toBe(realpathSync(realDir))
+    })
+
+    it('omits canonicalProjectPath when the directory cannot be realpathed', () => {
+        const missingDir = `${os.tmpdir()}/hapi-sessionFactory-test-missing-${randomUUID()}`
+        const metadata = buildSessionMetadata({
+            flavor: 'claude',
+            startedBy: 'terminal',
+            workingDirectory: missingDir,
+            machineId: 'machine-1',
+            now: 123
+        })
+
+        expect(metadata).not.toHaveProperty('canonicalProjectPath')
+    })
+
+    it('prefers worktree.basePath over workingDirectory when realpathing for canonicalProjectPath', () => {
+        const realBase = os.tmpdir()
+        const worktreeEnvKeys = [
+            'HAPI_WORKTREE_BASE_PATH',
+            'HAPI_WORKTREE_BRANCH',
+            'HAPI_WORKTREE_NAME',
+            'HAPI_WORKTREE_PATH',
+            'HAPI_WORKTREE_CREATED_AT'
+        ] as const
+        const originalEnv = Object.fromEntries(worktreeEnvKeys.map((key) => [key, process.env[key]]))
+        process.env.HAPI_WORKTREE_BASE_PATH = realBase
+        process.env.HAPI_WORKTREE_BRANCH = 'feat'
+        process.env.HAPI_WORKTREE_NAME = 'feat-worktree'
+        process.env.HAPI_WORKTREE_PATH = `${realBase}/feat-worktree`
+        process.env.HAPI_WORKTREE_CREATED_AT = '123'
+        try {
+            const metadata = buildSessionMetadata({
+                flavor: 'claude',
+                startedBy: 'terminal',
+                // A logical workingDirectory that does not exist on disk: if
+                // canonicalProjectPath realpathed this instead of basePath,
+                // it would be omitted rather than resolved.
+                workingDirectory: `${realBase}/some-logical-worktree-path-${randomUUID()}`,
+                machineId: 'machine-1',
+                now: 123
+            })
+
+            expect(metadata.canonicalProjectPath).toBe(realpathSync(realBase))
+        } finally {
+            for (const key of worktreeEnvKeys) {
+                const value = originalEnv[key]
+                if (value === undefined) delete process.env[key]
+                else process.env[key] = value
+            }
+        }
     })
 
     it('drops a native-id confirmation while preserving the resume token on reopen', async () => {
