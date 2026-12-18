@@ -3,9 +3,10 @@ import { queryKeys } from './query-keys'
 import { getAppSseResyncQueryKeys } from './sseResync'
 
 describe('getAppSseResyncQueryKeys', () => {
-    it('refreshes scratchlist membership after a non-resumed reconnect', () => {
+    it('refreshes sessions, machines and scratchlist membership after a replay gap', () => {
         expect(getAppSseResyncQueryKeys({ resumed: false }, false)).toEqual([
             queryKeys.sessions,
+            queryKeys.machines,
             queryKeys.scratchlistSessionIds,
             ['session']
         ])
@@ -16,6 +17,8 @@ describe('getAppSseResyncQueryKeys', () => {
     })
 
     it('still resyncs on the first connection', () => {
-        expect(getAppSseResyncQueryKeys({ resumed: true }, true)).toContainEqual(queryKeys.scratchlistSessionIds)
+        const keys = getAppSseResyncQueryKeys({ resumed: true }, true)
+        expect(keys).toContainEqual(queryKeys.machines)
+        expect(keys).toContainEqual(queryKeys.scratchlistSessionIds)
     })
 })
