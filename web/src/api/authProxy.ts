@@ -42,7 +42,9 @@ export async function fetchThroughAuthProxy(input: string, init?: RequestInit): 
  * named function rather than a flag on the shared helper: routing a call
  * through THIS function is the declaration that it carries that kind of
  * credential, not an optional parameter a future caller could forget to
- * set. Only the GitHub credential PUT/DELETE/recheck route through it.
+ * set. Only `setGithubCredential`'s PUT -- the one request that actually
+ * carries the raw PAT -- routes through it; clearing or rechecking the
+ * credential sends no body at all, so they stay on the ordinary path.
  *
  * This protects the PAT specifically. The general problem -- a
  * body-bearing retry can forward its body across origins for ANY caller,

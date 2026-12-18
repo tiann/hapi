@@ -396,7 +396,7 @@ export class ApiClient {
     }
 
     /**
-     * Like {@link request}, but for the GitHub credential PUT/DELETE/recheck specifically --
+     * Like {@link request}, but for a request that actually CARRIES the GitHub PAT in its body --
      * routes through {@link fetchCredentialThroughAuthProxy} instead of
      * {@link fetchThroughAuthProxy}, which refuses outright on any intercepted redirect rather
      * than retrying. Deliberately a separate, identically-shaped method rather than a parameter
@@ -404,7 +404,8 @@ export class ApiClient {
      * declaration that a credential-bearing body needs this protection, not a flag a future
      * caller could pass incorrectly or forget. See fetchCredentialThroughAuthProxy's own comment
      * for why this credential specifically warrants it where `request`'s other ~88 write call
-     * sites don't.
+     * sites don't. Only `setGithubCredential` (the PUT) qualifies -- clear/recheck carry no body
+     * at all, so they stay on `request` like everything else.
      */
     private async requestCredential<T>(
         path: string,
@@ -1940,13 +1941,18 @@ export class ApiClient {
     }
 
     async clearGithubCredential(expectedRevision: number): Promise<GithubCredentialStatus> {
-        return await this.requestCredential(`/api/settings/github-credential?expectedRevision=${expectedRevision}`, {
+        // Unlike setGithubCredential, this carries no body at all -- the PAT stays on the hub,
+        // never sent back in this request -- so it has nothing fetchCredentialThroughAuthProxy
+        // protects and belongs on the ordinary path like every other write.
+        return await this.request(`/api/settings/github-credential?expectedRevision=${expectedRevision}`, {
             method: 'DELETE',
         })
     }
 
     async recheckGithubCredential(): Promise<GithubCredentialStatus> {
-        return await this.requestCredential('/api/settings/github-credential/recheck', {
+        // Same reasoning as clearGithubCredential: no body, nothing the PAT guard protects here
+        // -- this re-validates whatever token is already stored server-side.
+        return await this.request('/api/settings/github-credential/recheck', {
             method: 'POST',
         })
     }

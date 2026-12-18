@@ -356,7 +356,8 @@ export default function SettingsGithubPage() {
                                                 {(() => {
                                                     if (!check.expiresAt) return t('settings.github.expiry.none')
                                                     const isPastDate = new Date(check.expiresAt).getTime() <= Date.now()
-                                                    const isConfirmedExpired = check.result === 'expired' && check.expiredReason === 'confirmed'
+                                                    const isExpiredResult = check.result === 'expired'
+                                                    const isConfirmedExpired = isExpiredResult && check.expiredReason === 'confirmed'
                                                     const date = new Date(check.expiresAt).toLocaleString()
                                                     // "Expired" asserts a cause -- reserve it for a confirmed
                                                     // expiry (GitHub's own message) whose date ALSO agrees
@@ -366,14 +367,25 @@ export default function SettingsGithubPage() {
                                                     // confirmed expiry with a still-future carried date would
                                                     // say "Expired {future date}", which looks just as
                                                     // self-contradictory to a reader as the plain "Expires
-                                                    // {date}" it replaces, so it falls to the same neutral
-                                                    // "Recorded expiry" framing as every other case whose
-                                                    // date doesn't by itself support the word "Expired": a
-                                                    // past date on a 'valid' or 'inferred' result (causally
-                                                    // unestablished -- see the headline above), or a
-                                                    // not-yet-past date on a confirmed expiry (stale).
+                                                    // {date}" it replaces, so it falls to the neutral
+                                                    // "Recorded expiry" framing instead.
+                                                    //
+                                                    // The 'inferred' case needs the same neutral framing, not
+                                                    // just when its date happens to be in the past: a 401
+                                                    // can supply its OWN fresh (but unconfirmed -- see
+                                                    // deriveConfirmedState) header with a DIFFERENT, still
+                                                    // future date while the classification itself rests on an
+                                                    // OLDER confirmed date having already passed. Rendering
+                                                    // that fresh future date as a plain "Expires {date}" sits
+                                                    // directly under "Rejected -- recorded expiry has also
+                                                    // passed", disagreeing with it outright. Any `result ===
+                                                    // 'expired'` gets the neutral label whenever its date
+                                                    // doesn't itself support the word "Expired" -- past-dated
+                                                    // 'valid'/'inferred' (causally unestablished -- see the
+                                                    // headline above), or any still-future date on an
+                                                    // 'expired' result, confirmed or not.
                                                     if (isConfirmedExpired && isPastDate) return t('settings.github.expiry.past', { date })
-                                                    if (isPastDate || isConfirmedExpired) return t('settings.github.expiry.recorded', { date })
+                                                    if (isPastDate || isExpiredResult) return t('settings.github.expiry.recorded', { date })
                                                     return t('settings.github.expiry', { date })
                                                 })()}
                                             </p>

@@ -774,6 +774,28 @@ describe('ApiClient auth proxy redirect', () => {
         expect(fetchMock).toHaveBeenCalledTimes(1)
     })
 
+    // clearGithubCredential and recheckGithubCredential carry no body at all -- the PAT isn't
+    // sent in either request, so unlike setGithubCredential they have nothing
+    // fetchCredentialThroughAuthProxy protects, and must behave like any other write: succeed
+    // through a followable redirect rather than refusing one that would have worked.
+    it('clearGithubCredential succeeds through a same-origin redirect the browser follows', async () => {
+        fetchMock
+            .mockResolvedValueOnce(opaqueRedirect())
+            .mockResolvedValueOnce({ type: 'basic', status: 200, ok: true, json: async () => ({ configured: false }) } as unknown as Response)
+
+        const api = new ApiClient('test-token', { baseUrl: 'https://hub.example' })
+        await expect(api.clearGithubCredential(0)).resolves.toMatchObject({ configured: false })
+    })
+
+    it('recheckGithubCredential succeeds through a same-origin redirect the browser follows', async () => {
+        fetchMock
+            .mockResolvedValueOnce(opaqueRedirect())
+            .mockResolvedValueOnce({ type: 'basic', status: 200, ok: true, json: async () => ({ configured: true }) } as unknown as Response)
+
+        const api = new ApiClient('test-token', { baseUrl: 'https://hub.example' })
+        await expect(api.recheckGithubCredential()).resolves.toMatchObject({ configured: true })
+    })
+
     it('getGeneratedImageBlob rejects with AuthProxyRedirectError on the 304 cache re-read', async () => {
         fetchMock
             .mockResolvedValueOnce({ type: 'basic', status: 304, ok: false } as Response)

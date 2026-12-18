@@ -167,4 +167,14 @@ describe('SettingsGithubPage', () => {
         expect(screen.queryByText(/^Expired/)).not.toBeInTheDocument()
         expect(screen.queryByText(/^Expires /)).not.toBeInTheDocument()
     })
+
+    it('falls back to "Recorded expiry", not "Expires {date}", when an inferred-expiry 401 supplies its own fresh (but unconfirmed) future date -- that date must not read as a plain future expiry directly under "recorded expiry has also passed"', async () => {
+        const futureDate = new Date(Date.now() + 86_400_000).toISOString()
+        fetchGithubCredential.mockResolvedValue(configuredStatus({ ...BASE_CHECK, result: 'expired', expiredReason: 'inferred', expiresAt: futureDate }))
+        renderPage()
+
+        await screen.findByText(/^Recorded expiry: /)
+        expect(screen.queryByText(/^Expires /)).not.toBeInTheDocument()
+        expect(screen.queryByText(/^Expired/)).not.toBeInTheDocument()
+    })
 })
