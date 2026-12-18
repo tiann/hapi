@@ -441,4 +441,22 @@ describe('SyncEngine: receipts over the real session cache', () => {
         expect(h.texts('home-new')[0]).toContain('Finished while the parent was away.')
         expect(h.store.sessionReceipts.get(receipt.id)?.state).toBe('delivered')
     })
+
+    it('a reply for a session that an OpenCode /clear replaced starts the replacement, since the old row is not resumed', async () => {
+        const h = harness()
+        h.addSession('home', { active: false, ...({ metadata: { supersededBySessionId: 'home-2' } } as object) })
+        h.addSession('home-2', { active: false })
+        h.addSession('worker')
+        h.engine.sessionReceipts.register('worker', { parentSessionId: 'home', taskLocalId: 'task-1', kind: 'turn_end' })
+        workerTakes(h.store, 'worker', 'task-1', ['Done.'])
+
+        h.engine.handleSessionEnd({ sid: 'worker', time: Date.now(), reason: 'completed' })
+        await settle()
+        await sleep(20)
+
+        expect(h.resumes).toEqual(['home-2'])
+        // The service posts to the session the receipt names; the store writes it to the replacement.
+        expect(h.receipts('home')[0]?.text).toContain('Done.')
+        expect(h.store.sessionReceipts.listUnsettled()).toEqual([])
+    })
 })
