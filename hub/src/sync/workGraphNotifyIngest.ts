@@ -889,8 +889,9 @@ function footerMatchesStoredDisplayNote(
  * exactly one footer's action is not ambiguity — recover that row's fields.
  */
 export function findMatchingNotifySummaryInMessages(
-    messages: ReadonlyArray<{ content: unknown; createdAt: number }>,
-    notify: { status: string; at: number; note?: string | null }
+    messages: ReadonlyArray<{ id?: string; content: unknown; createdAt: number }>,
+    notify: { status: string; at: number; note?: string | null },
+    options?: { excludeMessageIds?: ReadonlySet<string> }
 ): NotifySummary | null {
     const expectedStatus = normalizeNotifyStatus(notify.status)
     if (!expectedStatus) return null
@@ -899,6 +900,11 @@ export function findMatchingNotifySummaryInMessages(
     for (let i = messages.length - 1; i >= 0; i--) {
         const message = messages[i]
         if (!message) continue
+        if (
+            options?.excludeMessageIds
+            && message.id
+            && options.excludeMessageIds.has(message.id)
+        ) continue
         if (message.createdAt !== notify.at) continue
         // Reuse the same eligibility gates as list chrome / ledger ingest.
         if (extractSessionNotifySignal(message.content, message.createdAt) == null) continue

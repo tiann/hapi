@@ -518,12 +518,14 @@ export type ResolveSessionBlockerOptions = {
  * **Bounded and stated heuristic — not an exact happens-before.** Under hub
  * ordering it combines write-order bounds (hub arrival, author non-predating,
  * live-ingest lag cap) with work-provenance evidence
- * ({@link liveTurnAfterWait}: a peer turn that could have produced the
- * completion relative to the wait — not a turn that only starts after the
- * completion was ingested). Timestamps alone never prove provenance;
- * clock-skew cases may still exist. Fail closed (`open` / `unknown`) when
- * evidence is missing — never treat `resolved` as proof that the done
- * belongs to work after this wait.
+ * ({@link liveTurnAfterWait}: confirmed peer execution that could have
+ * produced this completion relative to the wait — not reconnect `activeAt`,
+ * not an undelivered `hub_prompt`, and not a turn that only starts after the
+ * completion was ingested). Evidence must bind to the subject completion, not
+ * merely to "some activity after the wait." Timestamps alone never prove
+ * provenance; clock-skew cases may still exist. Fail closed (`open` /
+ * `unknown`) when evidence is missing — never treat `resolved` as proof that
+ * the done belongs to work after this wait.
  */
 export function peerCompletionClearsWait(input: {
     completionAuthorAt: number
@@ -667,9 +669,13 @@ export async function checkBlockerReference(
             } else {
                 const openTurnAt = (peer as Session & { activeTurnStartedAt?: number | null })
                     ?.activeTurnStartedAt
-                // Open turn must have started by completion arrival (not after).
+                // Open turn must be confirmed peer execution that started by
+                // completion arrival — queued-but-undelivered prompts set
+                // activeTurnStartedAt with thinkingConfirmed false (#2967).
                 const openTurnOk =
-                    typeof openTurnAt === 'number' && openTurnAt <= completionHub
+                    peer?.thinkingConfirmed === true
+                    && typeof openTurnAt === 'number'
+                    && openTurnAt <= completionHub
                 const recordedOk =
                     deps.peerHadProvenanceTurn?.(
                         ref.sessionId,
@@ -1290,13 +1296,22 @@ export async function runBlockerResolutionSweep(
             const key = `${session.id}:${notifyBlockerKey(notify.at)}`
             const rev = notifyRevisionOf(session)
             const cached = input.state.footerProbeCache.get(key)
-            if (cached && cached.notifyUpdatedAt === rev) return cached.text
+            // Successful recoveries stick across deferred ticks; null misses
+            // must retry so an exact replay that puts the footer back in the
+            // transcript window can clear (#2967).
+            if (cached && cached.notifyUpdatedAt === rev && cached.text != null) {
+                return cached.text
+            }
             const text = input.deps.getFooterProbeText?.(session) ?? null
             evictSupersededSessionEntries(session.id, key)
-            input.state.footerProbeCache.set(key, {
-                text,
-                notifyUpdatedAt: rev
-            })
+            if (text != null) {
+                input.state.footerProbeCache.set(key, {
+                    text,
+                    notifyUpdatedAt: rev
+                })
+            } else {
+                input.state.footerProbeCache.delete(key)
+            }
             return text
         }
         : undefined
@@ -1317,7 +1332,7 @@ export async function runBlockerResolutionSweep(
                 const key = `${session.id}:${notifyBlockerKey(notify.at)}`
                 const rev = notifyRevisionOf(session)
                 const cached = input.state.footerProbeCache.get(key)
-                if (cached && cached.notifyUpdatedAt === rev) {
+                if (cached && cached.notifyUpdatedAt === rev && cached.text != null) {
                     return cached.text
                 }
                 // Cap fresh transcript recoveries per sweep so a large blocked

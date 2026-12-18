@@ -4,6 +4,7 @@ import {
     abandonSessionTurnRecovery,
     closeDanglingSessionTurns,
     closeSessionTurn,
+    confirmOpenHubPromptTurn,
     listSessionTurns,
     openSessionTurn,
     resumeInterruptedSessionTurn,
@@ -21,6 +22,11 @@ export class TurnStore {
 
     open(sessionId: string, namespace: string, startedAt: number, trigger: SessionTurnTrigger): boolean {
         return openSessionTurn(this.db, sessionId, namespace, startedAt, trigger)
+    }
+
+    /** Promote open `hub_prompt` → `agent` once the CLI confirms thinking. */
+    confirmOpenHubPrompt(sessionId: string): boolean {
+        return confirmOpenHubPromptTurn(this.db, sessionId)
     }
 
     close(sessionId: string, endedAt: number, reason: SessionTurnEndReason): boolean {

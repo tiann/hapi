@@ -71,6 +71,37 @@ describe('isCompatibleNotifyFooterEvolution', () => {
             notifyFooterSourceKey({ action: longUrl })
         )).toBe(true)
     })
+
+    it('preserves dismissal when action-only note upgrades to joined display of the same footer', () => {
+        // Bot Minor: pre-upgrade keyed dismissals stored action alone; post-upgrade
+        // re-ingest joins action+summary. Same original footer → keep notify:<at>.
+        const sourceKey = notifyFooterSourceKey({
+            action: 'Waiting on acme/app#42',
+            summary: 'Need prod creds'
+        })
+        expect(isCompatibleNotifyFooterEvolution(
+            { status: 'blocked', note: 'Waiting on acme/app#42' },
+            {
+                status: 'blocked',
+                note: 'Waiting on acme/app#42\nNeed prod creds'
+            },
+            sourceKey,
+            sourceKey
+        )).toBe(true)
+        // Distinct summary (real replacement) still drops the ack.
+        expect(isCompatibleNotifyFooterEvolution(
+            { status: 'blocked', note: 'Waiting on acme/app#42' },
+            {
+                status: 'blocked',
+                note: 'Waiting on acme/app#42\nProduction approval still needed'
+            },
+            notifyFooterSourceKey({ action: 'Waiting on acme/app#42' }),
+            notifyFooterSourceKey({
+                action: 'Waiting on acme/app#42',
+                summary: 'Production approval still needed'
+            })
+        )).toBe(false)
+    })
 })
 
 describe('same-at notify footer replacement drops timestamp ack', () => {
@@ -205,6 +236,120 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
         })
         expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
             .toEqual([`notify:${at}`])
+    })
+
+    it('keeps notify:<at> when replaying a joined note over a legacy action-only store', () => {
+        const { cache, store } = makeCache()
+        const at = 1_700_000_000_350
+        const session = cache.getOrCreateSession(
+            'notify-ack-legacy-action-replay',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const sourceKey = notifyFooterSourceKey({
+            action: 'Waiting on acme/app#42',
+            summary: 'Need prod creds'
+        })
+        // Pre-upgrade: display note was action alone; dismissal keyed on at.
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#42',
+            sourceKey
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'handled out of band',
+            at + 1_000,
+            `notify:${at}`
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#42\nNeed prod creds',
+            sourceKey
+        })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
+            .toEqual([`notify:${at}`])
+    })
+
+    it('drops notify:<at> when clipped prior recovery excludes the incoming replacement', () => {
+        // Bot Minor: after restart the prior row is outside the recovery window;
+        // the incoming clipped footer must not supply its own prior identity.
+        const { cache, store } = makeCache()
+        const at = 1_700_000_000_360
+        // Shared long prefix so clamp truncates before the distinguishing suffix.
+        const shared = `https://github.com/acme/app/pull/42?${'x'.repeat(NOTIFY_NOTE_MAX_CHARS)}`
+        const priorAction = `${shared}&prior=1`
+        const nextAction = `${shared}&next=2&condition=replacement`
+        const clipped = clampNotifyNote(priorAction)
+        expect(isClippedDisplayNotifyNote(clipped)).toBe(true)
+        // Same clipped display prefix for a distinct condition.
+        expect(clampNotifyNote(nextAction)).toBe(clipped)
+
+        const session = cache.getOrCreateSession(
+            'notify-ack-clipped-incoming-exclude',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        // Simulate restart: prior clipped note in cache, no in-memory sourceKey.
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: clipped
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'auto-resolved: github closed',
+            at + 1_000,
+            `notify:${at}`
+        )
+
+        const incoming = store.messages.addMessage(
+            session.id,
+            {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: {
+                        type: 'assistant',
+                        message: {
+                            content: [{
+                                type: 'text',
+                                text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                    version: 1,
+                                    status: 'blocked',
+                                    action: nextAction,
+                                    summary: 'Replacement condition'
+                                })}`
+                            }]
+                        }
+                    }
+                }
+            },
+            undefined,
+            undefined,
+            at,
+            at
+        )
+
+        cache.setSessionLastNotify(
+            session.id,
+            {
+                status: 'blocked',
+                at,
+                note: clipped,
+                sourceKey: notifyFooterSourceKey({
+                    action: nextAction,
+                    summary: 'Replacement condition'
+                })
+            },
+            { excludeMessageId: incoming.id }
+        )
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
+            .not.toContain(`notify:${at}`)
     })
 })
 

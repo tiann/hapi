@@ -150,7 +150,26 @@ export function sessionHadTurnStartingAtOrAfter(
 }
 
 /**
+ * Promote an open hub-queued prompt turn to confirmed agent execution.
+ * `markMessageQueued` opens `hub_prompt` before delivery; CLI thinking
+ * confirmation is what proves the peer actually ran (#2967).
+ */
+export function confirmOpenHubPromptTurn(db: Database, sessionId: string): boolean {
+    const result = db.prepare(`
+        UPDATE session_turns
+        SET started_by = 'agent'
+        WHERE session_id = ?
+          AND ended_at IS NULL
+          AND started_by = 'hub_prompt'
+    `).run(sessionId)
+    return result.changes > 0
+}
+
+/**
  * Work-provenance for a peer completion: a turn that could have produced it.
+ *
+ * Accepts confirmed execution only (`agent` / `patch`). An undelivered
+ * `hub_prompt` (queued, then cancelled) is not evidence the peer ran.
  *
  * Accepts:
  * - a turn that started at/after the wait and at/before the completion arrival
@@ -158,7 +177,8 @@ export function sessionHadTurnStartingAtOrAfter(
  *
  * Rejects a turn that only starts *after* the completion was ingested (e.g.
  * queued prompt after a replayed done) — that is not work that produced the
- * footer (#2967).
+ * footer (#2967). Evidence must bind to the subject completion, not merely
+ * to "some activity after the wait."
  */
 export function sessionHadProvenanceTurnForCompletion(
     db: Database,
@@ -170,6 +190,7 @@ export function sessionHadProvenanceTurnForCompletion(
         SELECT 1 AS ok
         FROM session_turns
         WHERE session_id = ?
+          AND started_by IN ('agent', 'patch')
           AND started_at <= ?
           AND (
             (started_at >= ? AND started_at <= ?)

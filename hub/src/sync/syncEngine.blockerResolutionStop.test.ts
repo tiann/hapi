@@ -187,6 +187,71 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
         expect(cache().getSession(blockedId)?.blockedAck).toBeTruthy()
     })
 
+    it('does not clear when only an undelivered hub_prompt turn exists before a delayed done', async () => {
+        // Bot Major: queue after wait, delayed done arrives, prompt cancelled —
+        // hub_prompt must not count as confirmed peer execution.
+        const peerId = 'cccccccc-dddd-4eee-8fff-000011112222'
+        const peer = cache().getOrCreateSession(
+            peerId,
+            { path: '/tmp/p', host: 'h', lifecycleState: 'idle' },
+            null,
+            NAMESPACE
+        )
+        const blocked = cache().getOrCreateSession(
+            'blocked-undelivered-prompt',
+            { path: '/tmp/p', host: 'h', lifecycleState: 'idle' },
+            null,
+            NAMESPACE
+        )
+        const waitAt = NOW - 30_000
+        const note = `Blocked on peer /sessions/${peer.id}`
+        cache().setSessionLastNotify(blocked.id, {
+            status: 'blocked',
+            at: waitAt,
+            note,
+            receivedAt: waitAt
+        })
+        store.messages.addMessage(
+            blocked.id,
+            agentFooterMessage({
+                version: 1,
+                status: 'blocked',
+                action: note,
+                summary: note
+            }),
+            undefined,
+            undefined,
+            waitAt,
+            waitAt
+        )
+        // Queued prompt after wait, cancelled before delivery.
+        store.turns.open(peer.id, NAMESPACE, waitAt + 1_000, 'hub_prompt')
+        store.turns.close(peer.id, waitAt + 2_000, 'idle')
+        // Delayed done arrives after the cancelled queue.
+        const doneAt = NOW
+        cache().setSessionLastNotify(peer.id, {
+            status: 'done',
+            at: doneAt,
+            note: null,
+            receivedAt: doneAt
+        })
+        store.messages.addMessage(
+            peer.id,
+            agentFooterMessage({
+                version: 1,
+                status: 'done',
+                summary: 'shipped'
+            }),
+            undefined,
+            undefined,
+            doneAt,
+            doneAt
+        )
+
+        await reconcile()
+        expect(cache().getSession(blocked.id)?.blockedAck).toBeFalsy()
+    })
+
     it('does not apply a clearance resolved after stop() mid-await (pre-apply guard)', async () => {
         homeDir = mkdtempSync(join(tmpdir(), 'hapi-blocker-stop-'))
         process.env.HAPI_HOME = homeDir

@@ -1970,10 +1970,12 @@ export class SyncEngine {
                     // Hub arrival is what the delivery boundary is compared
                     // against — the footer's own timestamp is the runner's
                     // clock, and a position is reusable and merge-renumbered.
+                    // Exclude this message from prior-source recovery so a
+                    // clipped replacement cannot supply its own identity.
                     this.sessionCache.setSessionLastNotify(session.id, {
                         ...notifySignal,
                         receivedAt: messageReceivedAt(event.message)
-                    })
+                    }, { excludeMessageId: event.message.id })
                 }
 
                 try {

@@ -127,4 +127,32 @@ describe('TurnStore', () => {
             store.close()
         }
     })
+
+    it('excludes unconfirmed hub_prompt turns from completion provenance (#2967)', () => {
+        const { store, session } = setup()
+        try {
+            const waitHub = 1_000
+            const completionHub = 5_000
+            // Queued prompt after the wait, cancelled before delivery.
+            expect(store.turns.open(session.id, 'default', 2_000, 'hub_prompt')).toBe(true)
+            expect(store.turns.close(session.id, 3_000, 'idle')).toBe(true)
+            expect(store.turns.hadProvenanceTurnForCompletion(
+                session.id,
+                waitHub,
+                completionHub
+            )).toBe(false)
+
+            // Confirmed execution promotes hub_prompt → agent.
+            expect(store.turns.open(session.id, 'default', 4_000, 'hub_prompt')).toBe(true)
+            expect(store.turns.confirmOpenHubPrompt(session.id)).toBe(true)
+            expect(store.turns.list('default', 0, 10_000).at(-1)?.trigger).toBe('agent')
+            expect(store.turns.hadProvenanceTurnForCompletion(
+                session.id,
+                waitHub,
+                completionHub
+            )).toBe(true)
+        } finally {
+            store.close()
+        }
+    })
 })

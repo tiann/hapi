@@ -857,6 +857,7 @@ describe('evaluateBlockedSession', () => {
                     namespace: 'default',
                     // Open turn started after the completion arrival.
                     activeTurnStartedAt: peerHubAt + 5_000,
+                    thinkingConfirmed: true,
                     lastNotify: { status: 'done', at: peerAuthorAt, note: null }
                 } as Session)
                 : null,
@@ -868,6 +869,78 @@ describe('evaluateBlockedSession', () => {
             peerHadProvenanceTurn: () => false
         }
         expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
+    })
+
+    it('does not clear when an undelivered queued prompt is the only live-turn evidence', async () => {
+        // Bot Major: markMessageQueued opens hub_prompt + activeTurnStartedAt
+        // with thinkingConfirmed false — that must not validate an older done.
+        const peerId = 'aaaaaaaa-8888-4999-8aaa-bbbbbbbbbbbb'
+        const waitAt = NOW - 10_000
+        const waitHub = waitAt + 1_000
+        const peerAuthorAt = waitAt + 60_000
+        const peerHubAt = waitAt + 90_000
+        const blocked = session({
+            lastNotify: {
+                status: 'blocked',
+                at: waitAt,
+                note: `Waiting for peer /sessions/${peerId} to finish`
+            }
+        })
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => ({ kind: 'miss' }),
+            getSession: (id, namespace) => id === peerId && namespace === 'default'
+                ? session({
+                    id: peerId,
+                    namespace: 'default',
+                    activeTurnStartedAt: waitHub + 5_000,
+                    thinkingConfirmed: false,
+                    lastNotify: { status: 'done', at: peerAuthorAt, note: null }
+                } as Session)
+                : null,
+            getNotifyHubObservedAt: (id) => {
+                if (id === blocked.id) return waitHub
+                if (id === peerId) return peerHubAt
+                return null
+            },
+            peerHadProvenanceTurn: () => false
+        }
+        expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
+    })
+
+    it('clears when the open turn is confirmed peer execution before completion arrival', async () => {
+        const peerId = 'bbbbbbbb-9999-4aaa-8bbb-cccccccccccc'
+        const waitAt = NOW - 10_000
+        const waitHub = waitAt + 1_000
+        const peerAuthorAt = waitAt + 5_000
+        const peerHubAt = waitAt + 5_500
+        const blocked = session({
+            lastNotify: {
+                status: 'blocked',
+                at: waitAt,
+                note: `Waiting for peer /sessions/${peerId} to finish`
+            }
+        })
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => ({ kind: 'miss' }),
+            getSession: (id, namespace) => id === peerId && namespace === 'default'
+                ? session({
+                    id: peerId,
+                    namespace: 'default',
+                    activeTurnStartedAt: waitHub + 1_000,
+                    thinkingConfirmed: true,
+                    lastNotify: { status: 'done', at: peerAuthorAt, note: null }
+                } as Session)
+                : null,
+            getNotifyHubObservedAt: (id) => {
+                if (id === blocked.id) return waitHub
+                if (id === peerId) return peerHubAt
+                return null
+            },
+            peerHadProvenanceTurn: () => false
+        }
+        const clearance = await evaluateBlockedSession(blocked, deps)
+        expect(clearance).not.toBeNull()
+        expect(clearance!.reason.startsWith(AUTO_RESOLVED_REASON_PREFIX)).toBe(true)
     })
 
     it('does not clear when only idle reconnect advanced activeAt after the wait', async () => {
@@ -1551,6 +1624,52 @@ describe('runBlockerResolutionSweep', () => {
             applyClearance: () => true
         })
         expect(probeB).toBe(1)
+    })
+
+    it('retries a null probe-cache miss after the footer reappears in transcript', async () => {
+        // Bot Minor: caching a recovery miss forever leaves the badge stuck
+        // when an exact replay later puts the footer back in the window.
+        const state = createBlockerResolutionSweepState()
+        const waiter = session({
+            id: 'probe-miss-retry',
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 1,
+                note: 'Waiting on acme/app#42'
+            }
+        })
+        let probeCalls = 0
+        let probeText: string | null = null
+        const deps = {
+            fetchGithubIssue: async () => okClosed(),
+            getSession: noSession(),
+            getFooterProbeText: () => {
+                probeCalls += 1
+                return probeText
+            }
+        }
+        const first = await runBlockerResolutionSweep({
+            sessions: [waiter],
+            deps,
+            state,
+            now: NOW,
+            intervalMs: 0,
+            applyClearance: () => true
+        })
+        expect(first).toHaveLength(0)
+        expect(probeCalls).toBe(1)
+
+        probeText = 'Waiting on acme/app#42'
+        const second = await runBlockerResolutionSweep({
+            sessions: [waiter],
+            deps,
+            state,
+            now: NOW + 5_000,
+            intervalMs: 0,
+            applyClearance: () => true
+        })
+        expect(probeCalls).toBe(2)
+        expect(second).toHaveLength(1)
     })
 
     it('discards GitHub retry deadline when notify revision advances at same at', async () => {

@@ -58,10 +58,11 @@ export function notifyFooterSourceKey(footer: {
 /**
  * True when `next` is the same footer occurrence as `prior` for ack retention.
  *
- * Exact status+note match for unclipped notes. When either note is clipped,
- * display text is lossy — require agreeing {@link sourceKey} values (original
- * action+summary). Missing keys fail closed (treat as distinct) so a
- * replacement beyond the clip boundary cannot inherit an auto-clear.
+ * Agreeing {@link sourceKey} values (original action+summary) identify the
+ * same occurrence across display-form changes: clipped notes, and legacy
+ * action-only stores upgrading to joined action+summary. Missing keys fall
+ * back to exact unclipped note match; clipped notes without keys fail closed
+ * so a replacement beyond the clip boundary cannot inherit an auto-clear.
  */
 export function isCompatibleNotifyFooterEvolution(
     prior: { status: string; note: string | null },
@@ -70,12 +71,13 @@ export function isCompatibleNotifyFooterEvolution(
     nextSourceKey?: string | null
 ): boolean {
     if (prior.status !== next.status) return false
-    if ((prior.note ?? null) !== (next.note ?? null)) return false
-    if (isClippedDisplayNotifyNote(prior.note) || isClippedDisplayNotifyNote(next.note)) {
-        if (priorSourceKey == null || nextSourceKey == null) return false
+    if (priorSourceKey != null && nextSourceKey != null) {
         return priorSourceKey === nextSourceKey
     }
-    return true
+    if (isClippedDisplayNotifyNote(prior.note) || isClippedDisplayNotifyNote(next.note)) {
+        return false
+    }
+    return (prior.note ?? null) === (next.note ?? null)
 }
 
 const QUEUED_MESSAGE_THINKING_GRACE_MS = 15_000
@@ -700,6 +702,10 @@ export class SessionCache {
             receivedAt?: number | null
             /** Unclamped action+summary identity when display note may be clipped. */
             sourceKey?: string | null
+        },
+        options?: {
+            /** Incoming message id — excluded from prior-source recovery (#2967). */
+            excludeMessageId?: string
         }
     ): void {
         const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
@@ -736,17 +742,18 @@ export class SessionCache {
         const prior = session.lastNotify
         let priorSourceKey = this.lastNotifySourceKeys.get(sessionId) ?? null
         // After restart the in-memory map is empty — recover from transcript
-        // so an exact clipped replay does not look like a replacement.
-        if (
-            priorSourceKey == null
-            && prior
-            && isClippedDisplayNotifyNote(prior.note)
-        ) {
-            priorSourceKey = this.recoverNotifySourceKeyFromTranscript(
-                sessionId,
-                prior
-            )
-            if (priorSourceKey) this.lastNotifySourceKeys.set(sessionId, priorSourceKey)
+        // so clipped / legacy action-only display forms can still match the
+        // original footer. Never use the incoming row as the prior source.
+        if (priorSourceKey == null && prior) {
+            const notesDiffer = (prior.note ?? null) !== (signal.note ?? null)
+            if (notesDiffer || isClippedDisplayNotifyNote(prior.note)) {
+                priorSourceKey = this.recoverNotifySourceKeyFromTranscript(
+                    sessionId,
+                    prior,
+                    options?.excludeMessageId
+                )
+                if (priorSourceKey) this.lastNotifySourceKeys.set(sessionId, priorSourceKey)
+            }
         }
         const nextSourceKey = signal.sourceKey ?? null
         const sameOccurrence = prior != null
@@ -781,14 +788,21 @@ export class SessionCache {
     /** Recover unclamped sourceKey from the transcript row matching this footer. */
     private recoverNotifySourceKeyFromTranscript(
         sessionId: string,
-        notify: { status: string; at: number; note: string | null }
+        notify: { status: string; at: number; note: string | null },
+        excludeMessageId?: string
     ): string | null {
         const messages = this.store.messages.getMessages(sessionId, 200)
-        const footer = findMatchingNotifySummaryInMessages(messages, {
-            status: notify.status,
-            at: notify.at,
-            note: notify.note
-        })
+        const footer = findMatchingNotifySummaryInMessages(
+            messages,
+            {
+                status: notify.status,
+                at: notify.at,
+                note: notify.note
+            },
+            excludeMessageId
+                ? { excludeMessageIds: new Set([excludeMessageId]) }
+                : undefined
+        )
         if (!footer) return null
         return notifyFooterSourceKey(footer)
     }
@@ -1414,6 +1428,18 @@ export class SessionCache {
         // unanswered blocker look newly arrived (#1717 cold-review round 23).
         if (requestedThinking) {
             session.thinkingConfirmed = !this.activeMaintenanceTurnSessionIds.has(session.id)
+            // Queued hub prompts open as hub_prompt; CLI confirmation is what
+            // proves the peer actually started executing (#2967 provenance).
+            if (session.thinkingConfirmed) {
+                try {
+                    this.store.turns.confirmOpenHubPrompt(session.id)
+                } catch (error) {
+                    console.warn('[SessionCache] Failed to confirm hub_prompt turn', {
+                        sessionId: session.id,
+                        error
+                    })
+                }
+            }
         }
         if (!requestedThinking && preserveQueuedThinking && hasUnconsumedPrompt) {
             session.activeTurnStartedAt = hubNow
