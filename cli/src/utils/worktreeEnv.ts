@@ -247,42 +247,71 @@ function physicalDir(dir: string): string | undefined {
 }
 
 // An allowlist, not a denylist: enumerating which git-behavior-changing
-// variables (GIT_DIR, GIT_WORK_TREE, GIT_CEILING_DIRECTORIES,
-// GIT_DISCOVERY_ACROSS_FILESYSTEM, ...) to strip can never be proven
-// complete, since git's env surface isn't closed and new variables can
-// alter discovery in ways nobody enumerated for. Passing only what git
-// itself needs to run is robust to every variable nobody thought of.
+// variables (GIT_DIR, GIT_WORK_TREE, GIT_DISCOVERY_ACROSS_FILESYSTEM, ...)
+// to strip can never be proven complete, since git's env surface isn't
+// closed and new variables can alter discovery in ways nobody enumerated
+// for. Passing only what git itself needs to run is robust to every
+// variable nobody thought of.
 //
-// XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL, and GIT_CONFIG_SYSTEM are on this
-// list for the opposite reason most of the others are: omitting any of
-// them is itself a behavior change, not a safe default. git reads its
-// global config from $XDG_CONFIG_HOME/git/config when that's set (falling
-// back to ~/.config/git/config), from the path GIT_CONFIG_GLOBAL names
-// instead of ~/.gitconfig when that's set, or from the path
-// GIT_CONFIG_SYSTEM names instead of /etc/gitconfig when that's set — a
-// user (or, for the system file, a shared machine's administrator) who
-// trusts a shared repository via a `safe.directory` entry stored at any
-// of those non-default locations would have that trust silently hidden
-// from this probe, surfacing as a (now uniformly-handled, but still
-// weaker) fallback for a directory that's already been explicitly
-// trusted. Verified all three by direct repro: `git config --get
-// safe.directory` finds an entry stored only at a custom location when
-// the corresponding variable is set, and finds nothing when it's
-// stripped. Unlike GIT_DIR/GIT_WORK_TREE, all three only affect *which
-// config files* git reads for the directory it's already examining —
-// never which repository it resolves to — so including them doesn't
-// reopen the redirection risk the allowlist exists to close.
+// The rule for whether a variable belongs on this list: forward every
+// variable whose *absence* makes git do MORE than the operator asked for
+// — more config loaded, or more directories searched — because that's
+// the direction that can turn a correct "no identity" into a wrong,
+// present one. A variable that only makes git do LESS when absent (most
+// of them — GIT_DIR, GIT_WORK_TREE, and anything add-only like
+// GIT_CONFIG_COUNT/KEY/VALUE) is safe to drop by default, since dropping
+// it costs only the weaker realpath(directory) fallback, never a wrong
+// key.
 //
-// This allowlist can never be proven complete for every config-location
-// variable git might ever read trust settings from — same as the
-// variables above it can't be proven complete for every
+// XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM, and
+// GIT_CONFIG_NOSYSTEM are on this list under that rule's "loads more"
+// half: git reads its global config from $XDG_CONFIG_HOME/git/config
+// when that's set (falling back to ~/.config/git/config), from the path
+// GIT_CONFIG_GLOBAL names instead of ~/.gitconfig when that's set, or
+// from the path GIT_CONFIG_SYSTEM names instead of /etc/gitconfig when
+// that's set — a user (or, for the system file, a shared machine's
+// administrator) who trusts a shared repository via a `safe.directory`
+// entry stored at any of those non-default locations would have that
+// trust silently hidden from this probe. GIT_CONFIG_NOSYSTEM is the
+// opposite direction of the same risk: it's an *opt-out* an operator or
+// CI runner sets to suppress system config entirely (hardening against
+// an untrusted system-level config), and dropping it would make this
+// probe silently re-enable exactly what was opted out of — the probe
+// doing *more* than the operator's own git would. Verified all four by
+// direct repro: `git config --get safe.directory` finds an entry stored
+// only at a custom location when the corresponding variable is set and
+// finds nothing when it's stripped; the same command with
+// GIT_CONFIG_NOSYSTEM set finds nothing regardless of GIT_CONFIG_SYSTEM.
+// Unlike GIT_DIR/GIT_WORK_TREE, none of the four redirect which
+// repository git resolves to — only which config it reads once it's
+// already examining the right one — so including them doesn't reopen
+// the redirection risk the allowlist exists to close.
+//
+// GIT_CEILING_DIRECTORIES is on this list under the rule's "searches
+// more" half, and was wrongly grouped with GIT_DIR/GIT_WORK_TREE in an
+// earlier version of this comment: it *fences* git's own upward walk at
+// a directory boundary the operator explicitly set, so dropping it lets
+// this probe walk straight past a boundary the operator's own git
+// refuses to cross — surfacing an ancestor repository's identity as the
+// key when the operator's git would say "not a git repository" for that
+// same directory. That's not a weaker fallback like the config-location
+// variables above; it's a wrong key. Verified by direct repro: the same
+// `git rev-parse --git-common-dir` that walks up and finds a repo with
+// no ceiling set fails outright once GIT_CEILING_DIRECTORIES names an
+// intermediate directory.
+//
+// This allowlist can never be proven complete for every variable git
+// might read a trust setting or discovery boundary from — same as the
+// variables outside it can't be proven complete for every
 // discovery-redirecting variable. The difference is consequence, not
-// risk: missing one of *those* could silently redirect discovery to the
-// wrong repository; missing one of *these* only costs the weaker
-// realpath(directory) fallback instead of the stronger git-identity key
-// — real, but low-stakes, and not a reason to treat every future
-// candidate as urgent.
-const MINIMAL_GIT_ENV_KEYS = ['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'windir', 'HOMEDRIVE', 'HOMEPATH', 'TEMP', 'TMP', 'XDG_CONFIG_HOME', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM'] as const;
+// risk: missing a redirecting variable could silently point discovery at
+// the wrong repository; missing one of these makes the probe either too
+// weak (a config-location variable, costing the realpath fallback) or
+// too strong (a boundary variable, costing a wrong key) relative to what
+// the operator's own git would do — real, but the first is low-stakes
+// and the second is why GIT_CEILING_DIRECTORIES isn't optional the way a
+// "nice to have" candidate would be.
+const MINIMAL_GIT_ENV_KEYS = ['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'windir', 'HOMEDRIVE', 'HOMEPATH', 'TEMP', 'TMP', 'XDG_CONFIG_HOME', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM', 'GIT_CEILING_DIRECTORIES'] as const;
 
 export function minimalGitEnv(): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = {};

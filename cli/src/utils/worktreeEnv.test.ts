@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, w
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { logger } from '@/ui/logger';
 import { discoverGitCommonDir, minimalGitEnv } from './worktreeEnv';
 
@@ -30,6 +30,26 @@ describe('discoverGitCommonDir', () => {
         for (const restore of restoreEnv.splice(0)) restore();
     });
 
+    // Hermetic by default for the whole test body — both the `git()`
+    // fixture-setup helper below AND every `discoverGitCommonDir()` call a
+    // test makes directly, since the latter builds its own `minimalGitEnv()`
+    // internally and has no per-call way to override it. An earlier version
+    // of this fix only forced GIT_CONFIG_GLOBAL/SYSTEM to /dev/null inside
+    // the `git()` helper, which covered fixture setup but left the actual
+    // assertion exposed to whatever real git config exists on the machine
+    // running the suite — confirmed as a real gap, not hypothetical, by a
+    // bot review catching it on a new bare-repo test that had no fixture
+    // step of its own to hide behind. Controlling it once here, rather than
+    // per git() invocation, means the next git call anyone adds to this
+    // file inherits the same hermeticity instead of needing its own copy.
+    // The handful of tests below that specifically exercise forwarding
+    // (`forwards GIT_CONFIG_GLOBAL/SYSTEM/...`) call `setEnv` themselves
+    // afterward to override this default with their own controlled value.
+    beforeEach(() => {
+        setEnv('GIT_CONFIG_GLOBAL', '/dev/null');
+        setEnv('GIT_CONFIG_SYSTEM', '/dev/null');
+    });
+
     function tempDir(prefix: string): string {
         const dir = mkdtempSync(join(tmpdir(), prefix));
         temps.push(dir);
@@ -41,18 +61,14 @@ describe('discoverGitCommonDir', () => {
     // test's own tempdir. See cli/src/agent/sessionFactory.test.ts's `git()`
     // helper for the direct repro that motivated this allowlist — reuses
     // the same exported `minimalGitEnv()` rather than a hand-rolled subset.
-    // GIT_CONFIG_GLOBAL/SYSTEM forced to /dev/null so this fixture's own
-    // setup doesn't depend on the machine's real git config — every call
-    // here runs before any test below sets a fake GIT_CONFIG_GLOBAL/
-    // XDG_CONFIG_HOME of its own, so this can't shadow those.
+    // GIT_CONFIG_GLOBAL/SYSTEM come from the beforeEach above, already
+    // forced to /dev/null by the time any test body runs.
     function git(cwd: string, args: string[]): void {
         execFileSync('git', args, {
             cwd,
             stdio: ['ignore', 'ignore', 'pipe'],
             env: {
                 ...minimalGitEnv(),
-                GIT_CONFIG_GLOBAL: '/dev/null',
-                GIT_CONFIG_SYSTEM: '/dev/null',
                 GIT_AUTHOR_NAME: 'test',
                 GIT_AUTHOR_EMAIL: 'test@example.com',
                 GIT_COMMITTER_NAME: 'test',
@@ -488,6 +504,74 @@ describe('discoverGitCommonDir', () => {
 
         setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
         setEnv('GIT_CONFIG_SYSTEM', expectedGitConfigSystem);
+
+        expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
+    });
+
+    it.skipIf(process.platform === 'win32')('forwards GIT_CONFIG_NOSYSTEM to the git subprocess, so an operator\'s opt-out of system config is honored, not silently reversed', () => {
+        // The opposite direction from the GIT_CONFIG_SYSTEM test above:
+        // GIT_CONFIG_NOSYSTEM is an operator- or CI-runner-set opt-out that
+        // suppresses system config entirely (hardening against an
+        // untrusted system-level config), not a relocation. Dropping it
+        // would make this probe silently re-enable exactly what the
+        // operator's own git was told to skip. Verified by direct repro:
+        // `git config --get safe.directory` finds a GIT_CONFIG_SYSTEM
+        // entry when GIT_CONFIG_NOSYSTEM is unset, finds nothing once
+        // GIT_CONFIG_NOSYSTEM is set, regardless of GIT_CONFIG_SYSTEM.
+        const realGitPath = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+        const repoRoot = tempDir('hapi-worktreeEnv-nosystem-repo-');
+        initGitRepo(repoRoot);
+
+        const fakeGitDir = tempDir('hapi-worktreeEnv-nosystem-bin-');
+        const fakeGitPath = join(fakeGitDir, 'git');
+        writeFileSync(fakeGitPath, [
+            '#!/bin/sh',
+            'if [ "$GIT_CONFIG_NOSYSTEM" != "1" ]; then',
+            '    echo "fatal: simulated dubious ownership (GIT_CONFIG_NOSYSTEM not forwarded)" >&2',
+            '    exit 128',
+            'fi',
+            `exec "${realGitPath}" "$@"`,
+            ''
+        ].join('\n'));
+        chmodSync(fakeGitPath, 0o755);
+
+        setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
+        setEnv('GIT_CONFIG_NOSYSTEM', '1');
+
+        expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
+    });
+
+    it.skipIf(process.platform === 'win32')('forwards GIT_CEILING_DIRECTORIES to the git subprocess, so an operator\'s discovery fence is honored, not walked past', () => {
+        // Unlike the config-location variables above, GIT_CEILING_DIRECTORIES
+        // doesn't change which config git reads — it fences git's own
+        // upward walk at a directory boundary the operator explicitly set.
+        // Dropping it would let this probe walk straight past a boundary
+        // the operator's own git refuses to cross, surfacing an ancestor
+        // repository's identity as the key for a directory where the
+        // operator's git would say "not a git repository". Verified by
+        // direct repro: the same `git rev-parse --git-common-dir` that
+        // walks up and finds a repo with no ceiling set fails outright once
+        // GIT_CEILING_DIRECTORIES names an intermediate directory.
+        const realGitPath = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+        const repoRoot = tempDir('hapi-worktreeEnv-ceiling-repo-');
+        initGitRepo(repoRoot);
+        const expectedCeiling = tempDir('hapi-worktreeEnv-ceiling-fence-');
+
+        const fakeGitDir = tempDir('hapi-worktreeEnv-ceiling-bin-');
+        const fakeGitPath = join(fakeGitDir, 'git');
+        writeFileSync(fakeGitPath, [
+            '#!/bin/sh',
+            `if [ "$GIT_CEILING_DIRECTORIES" != "${expectedCeiling}" ]; then`,
+            '    echo "fatal: simulated dubious ownership (GIT_CEILING_DIRECTORIES not forwarded)" >&2',
+            '    exit 128',
+            'fi',
+            `exec "${realGitPath}" "$@"`,
+            ''
+        ].join('\n'));
+        chmodSync(fakeGitPath, 0o755);
+
+        setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
+        setEnv('GIT_CEILING_DIRECTORIES', expectedCeiling);
 
         expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
     });
