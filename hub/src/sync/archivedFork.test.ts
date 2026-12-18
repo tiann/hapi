@@ -382,6 +382,37 @@ describe('archived Codex fork coordination', () => {
         } finally { f.engine.stop() }
     })
 
+    it('does not let a confirmed rejection authorize skipping the stop check on a later, unrelated ambiguous attempt', async () => {
+        // spawnConfirmedRejected must describe only the MOST RECENT spawn
+        // attempt, not persist as a standing grant. A naive fix that sets
+        // it true on a confirmed rejection but never clears it would let
+        // attempt 3's unconfirmed stop status ride on attempt 1's unrelated
+        // confirmed fact, silently skipping the safety check for attempt 2
+        // (a genuinely ambiguous failure that could have started a child).
+        const f = fixture()
+        try {
+            const actual = f.rpc.spawnSession
+            // Attempt 1: confirmed pre-launch rejection.
+            f.rpc.spawnSession = async () => ({ type: 'error', message: 'workspace missing', childStarted: false })
+            expect((await f.engine.forkConversation(f.source.id, 'ns')).type).toBe('error')
+            const childId = f.engine.getSession(f.source.id)!.metadata!.codexArchivedFork!.childSessionId
+            f.rpc.stopRunnerSession = async () => 'unknown'
+            // Attempt 2: genuinely ambiguous failure (no childStarted info).
+            f.rpc.spawnSession = async () => { throw new Error('connection lost') }
+            expect((await f.engine.forkConversation(f.source.id, 'ns')).type).toBe('error')
+            // Attempt 3: must still block on attempt 2's unresolved status,
+            // not succeed on the strength of attempt 1's stale flag.
+            f.rpc.spawnSession = actual
+            const result = await f.engine.forkConversation(f.source.id, 'ns')
+            expect(result).toEqual({
+                type: 'error',
+                message: 'Previous fork launcher outcome is unconfirmed; retry after cleanup. '
+                    + 'The source was not reopened; retry the same fork to reconcile a pending operation.'
+            })
+            expect(f.engine.getSession(childId)?.active).toBe(false)
+        } finally { f.engine.stop() }
+    })
+
     it('retries an interrupted historical fork with its reserved native boundary after sparse metadata replacement', async () => {
         const f = fixture()
         try {

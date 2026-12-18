@@ -3802,7 +3802,12 @@ export class SyncEngine {
                 { ...child.metadata!, codexSessionId: attempt.nativeSessionId }, child.metadataVersion, namespace, { touchUpdatedAt: false })
             if (updated.result !== 'success') throw new Error('Failed to bind native fork to its child')
             this.sessionCache.refreshSession(childId)
-            attempt = { ...attempt, spawnAttempted: true }
+            // Reset: this attempt's own outcome (below) is the only thing
+            // allowed to decide spawnConfirmedRejected going forward. A
+            // stale `true` surviving from an earlier, unrelated attempt
+            // would let a later genuinely-ambiguous failure be misread as
+            // confirmed on the *next* retry's stop check.
+            attempt = { ...attempt, spawnAttempted: true, spawnConfirmedRejected: false }
             this.setArchivedForkAttempt(source.id, namespace, attempt)
             const spawn = await this.rpcGateway.spawnSession(machineId, path, 'codex',
                 source.model ?? undefined, source.modelReasoningEffort ?? undefined, undefined, 'simple', undefined,
