@@ -384,4 +384,42 @@ describe('discoverGitCommonDir', () => {
 
         expect(discoverGitCommonDir(worktreeDir)).toBeUndefined();
     });
+
+    it.skipIf(process.platform === 'win32')('forwards XDG_CONFIG_HOME to the git subprocess, so a trust entry stored there is still honored', () => {
+        // git reads its global config from $XDG_CONFIG_HOME/git/config when
+        // that variable is set — a user who trusts a shared repository via
+        // a `safe.directory` entry stored only at that location would have
+        // the trust silently hidden from this probe if the variable were
+        // stripped, surfacing as a dubious-ownership failure for a
+        // directory the user already explicitly trusted. Rather than
+        // reproducing real dubious ownership (needs a UID mismatch, not
+        // constructible here), this directly tests the actual mechanism of
+        // the fix: whether the env object this code builds for the git
+        // subprocess actually carries XDG_CONFIG_HOME through. A fake
+        // `git` on PATH checks its own received environment for the
+        // variable and fails closed if it's missing — proving pass-through
+        // by the same means other tests in this file prove env isolation.
+        const realGitPath = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+        const repoRoot = tempDir('hapi-worktreeEnv-xdg-repo-');
+        initGitRepo(repoRoot);
+        const expectedXdgConfigHome = tempDir('hapi-worktreeEnv-xdg-config-home-');
+
+        const fakeGitDir = tempDir('hapi-worktreeEnv-xdg-bin-');
+        const fakeGitPath = join(fakeGitDir, 'git');
+        writeFileSync(fakeGitPath, [
+            '#!/bin/sh',
+            `if [ "$XDG_CONFIG_HOME" != "${expectedXdgConfigHome}" ]; then`,
+            '    echo "fatal: simulated dubious ownership (XDG_CONFIG_HOME not forwarded)" >&2',
+            '    exit 128',
+            'fi',
+            `exec "${realGitPath}" "$@"`,
+            ''
+        ].join('\n'));
+        chmodSync(fakeGitPath, 0o755);
+
+        setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
+        setEnv('XDG_CONFIG_HOME', expectedXdgConfigHome);
+
+        expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
+    });
 });

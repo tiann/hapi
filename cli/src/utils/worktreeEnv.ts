@@ -92,7 +92,23 @@ function physicalDir(dir: string): string | undefined {
 // complete, since git's env surface isn't closed and new variables can
 // alter discovery in ways nobody enumerated for. Passing only what git
 // itself needs to run is robust to every variable nobody thought of.
-const MINIMAL_GIT_ENV_KEYS = ['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'windir', 'HOMEDRIVE', 'HOMEPATH', 'TEMP', 'TMP'] as const;
+//
+// XDG_CONFIG_HOME is on this list for the opposite reason most of the
+// others are: omitting it is itself a behavior change, not a safe
+// default. git reads its global config from $XDG_CONFIG_HOME/git/config
+// when that variable is set (falling back to ~/.config/git/config
+// otherwise) — a user who trusts a shared repository via a
+// `safe.directory` entry stored at a non-default XDG location would have
+// that trust silently hidden from this probe without it, surfacing as a
+// dubious-ownership failure for a directory the user has already
+// explicitly trusted. Verified by direct repro: `git config --get
+// safe.directory` finds an entry stored only at a custom
+// $XDG_CONFIG_HOME/git/config when that variable is set, and finds
+// nothing when it's stripped. Unlike GIT_DIR/GIT_WORK_TREE, it only
+// affects *which config files* git reads for the directory it's already
+// examining — never which repository it resolves to — so including it
+// doesn't reopen the redirection risk the allowlist exists to close.
+const MINIMAL_GIT_ENV_KEYS = ['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'windir', 'HOMEDRIVE', 'HOMEPATH', 'TEMP', 'TMP', 'XDG_CONFIG_HOME'] as const;
 
 function minimalGitEnv(): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = {};
