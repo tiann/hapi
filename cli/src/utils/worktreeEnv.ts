@@ -20,9 +20,48 @@ export function readWorktreeEnv(): WorktreeInfo | null {
  * worktree's path is not the same thing as being part of that worktree —
  * git resolves to the nearest enclosing repository either way, which this
  * reuses rather than approximating with a path-prefix check.
+ *
+ * Runs with a minimal env (only what git itself needs — see
+ * minimalGitEnv()) so an inherited GIT_DIR/GIT_WORK_TREE/etc. from this
+ * process's own invocation can't redirect the probe at a different
+ * repository than `dir`, and overrides the probed basePath with
+ * resolvePrimaryWorktreePath()'s answer, since dirname(gitCommonDir) is
+ * wrong whenever the git directory doesn't live inside the checkout
+ * (`git init --separate-git-dir=...`). That relocation is also where git's
+ * own worktree registry runs out of information: it tracks a linked
+ * worktree's real location, but the *main* worktree's own location is
+ * normally inferred from where its git directory lives, which is exactly
+ * what `--separate-git-dir` severs — there is no git-recorded answer left
+ * to resolve in that case, only the relocated git directory itself, which
+ * resolvePrimaryWorktreePath() refuses to mistake for a working directory.
+ * Returns null rather than a best-guess basePath when that happens — absent
+ * is the safe failure mode this field is built around, not a
+ * plausible-looking path.
  */
 export function discoverWorktreeFromDirectory(dir: string): WorktreeInfo | null {
-    return readWorktreeFromGit(dir);
+    const env = minimalGitEnv();
+    const info = readWorktreeFromGit(dir, env);
+    if (!info) return null;
+    const primaryWorktreePath = resolvePrimaryWorktreePath(dir, env);
+    if (!primaryWorktreePath) return null;
+    return { ...info, basePath: primaryWorktreePath };
+}
+
+// An allowlist, not a denylist: enumerating which git-behavior-changing
+// variables (GIT_DIR, GIT_WORK_TREE, GIT_CEILING_DIRECTORIES,
+// GIT_DISCOVERY_ACROSS_FILESYSTEM, ...) to strip can never be proven
+// complete, since git's env surface isn't closed and new variables can
+// alter discovery in ways nobody enumerated for. Passing only what git
+// itself needs to run is robust to every variable nobody thought of.
+const MINIMAL_GIT_ENV_KEYS = ['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'windir', 'HOMEDRIVE', 'HOMEPATH', 'TEMP', 'TMP'] as const;
+
+function minimalGitEnv(): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = {};
+    for (const key of MINIMAL_GIT_ENV_KEYS) {
+        const value = process.env[key];
+        if (value !== undefined) env[key] = value;
+    }
+    return env;
 }
 
 function readWorktreeFromEnv(): WorktreeInfo | null {
@@ -50,18 +89,18 @@ function readWorktreeFromEnv(): WorktreeInfo | null {
     };
 }
 
-function readWorktreeFromGit(cwd: string = getInvokedCwd()): WorktreeInfo | null {
+function readWorktreeFromGit(cwd: string = getInvokedCwd(), env: NodeJS.ProcessEnv = process.env): WorktreeInfo | null {
     const start = Date.now();
     let result: WorktreeInfo | null = null;
 
     try {
-        const isInside = runGit(['rev-parse', '--is-inside-work-tree'], cwd);
+        const isInside = runGit(['rev-parse', '--is-inside-work-tree'], cwd, env);
         if (isInside !== 'true') {
             return null;
         }
 
-        const gitDir = runGit(['rev-parse', '--git-dir'], cwd);
-        const gitCommonDir = runGit(['rev-parse', '--git-common-dir'], cwd);
+        const gitDir = runGit(['rev-parse', '--git-dir'], cwd, env);
+        const gitCommonDir = runGit(['rev-parse', '--git-common-dir'], cwd, env);
         if (!gitDir || !gitCommonDir) {
             return null;
         }
@@ -72,15 +111,15 @@ function readWorktreeFromGit(cwd: string = getInvokedCwd()): WorktreeInfo | null
             return null;
         }
 
-        const worktreeRoot = runGit(['rev-parse', '--show-toplevel'], cwd);
+        const worktreeRoot = runGit(['rev-parse', '--show-toplevel'], cwd, env);
         if (!worktreeRoot) {
             return null;
         }
         const worktreePath = normalizePath(worktreeRoot, cwd);
         const basePath = dirname(resolvedGitCommonDir);
 
-        const branch = runGit(['symbolic-ref', '--short', 'HEAD'], cwd)
-            ?? runGit(['rev-parse', '--short', 'HEAD'], cwd);
+        const branch = runGit(['symbolic-ref', '--short', 'HEAD'], cwd, env)
+            ?? runGit(['rev-parse', '--short', 'HEAD'], cwd, env);
         if (!branch) {
             return null;
         }
@@ -99,12 +138,50 @@ function readWorktreeFromGit(cwd: string = getInvokedCwd()): WorktreeInfo | null
     }
 }
 
-function runGit(args: string[], cwd: string): string | null {
+/**
+ * The primary checkout's own path, from git's own worktree registry —
+ * authoritative where dirname(gitCommonDir) is not. A repository whose git
+ * directory lives outside the checkout (`git init
+ * --separate-git-dir=/elsewhere/repo.git`) has a common-dir parent that is
+ * just storage, unrelated to where the checkout's files live — and two
+ * unrelated repos that happen to store their git directories under the
+ * same parent would collide on that parent as a "shared" basePath, a false
+ * merge rather than a missed one. `git worktree list` always lists the main
+ * worktree first, regardless of where its git directory physically sits.
+ */
+function resolvePrimaryWorktreePath(cwd: string, env: NodeJS.ProcessEnv): string | null {
+    const output = runGit(['worktree', 'list', '--porcelain'], cwd, env);
+    if (!output) return null;
+    const firstLine = output.split('\n')[0] ?? '';
+    const match = /^worktree (.+)$/.exec(firstLine);
+    if (!match) return null;
+    const primaryWorktreePath = normalizePath(match[1], cwd);
+
+    // `git worktree list`'s own administrative files track a linked
+    // worktree's real location, but not the main worktree's — when the main
+    // checkout was created with `--separate-git-dir`, git has nothing to
+    // report for it except the relocated git directory itself, which it
+    // reports as the "worktree" path. That's not a working directory at
+    // all, so trusting it would produce exactly the false-merge risk this
+    // function exists to avoid (two unrelated repos whose git directories
+    // happen to share a parent would otherwise collide on it). Detect this
+    // by checking whether the reported path actually agrees with git's own
+    // notion of the common git directory it names.
+    const gitCommonDir = runGit(['rev-parse', '--git-common-dir'], cwd, env);
+    if (!gitCommonDir) return null;
+    const resolvedGitCommonDir = normalizePath(gitCommonDir, cwd);
+    if (primaryWorktreePath === resolvedGitCommonDir) return null;
+
+    return primaryWorktreePath;
+}
+
+function runGit(args: string[], cwd: string, env: NodeJS.ProcessEnv = process.env): string | null {
     try {
         const output = execFileSync('git', args, {
             cwd,
             encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'ignore']
+            stdio: ['ignore', 'pipe', 'ignore'],
+            env
         }).trim();
         return output.length > 0 ? output : null;
     } catch {
