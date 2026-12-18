@@ -408,7 +408,7 @@ export class RpcGateway {
                     return {
                         type: 'error',
                         message: obj.isResume === true
-                            ? `The workspace for this session no longer exists: ${obj.directory}. Recreate the directory at that path on the machine (e.g. restore the removed git worktree), then retry.`
+                            ? `The workspace for this session no longer exists: ${obj.directory}. Restore the workspace at that path on the machine (for example, restore the removed Git worktree) rather than creating an empty folder, then retry.`
                             : `Directory creation requires approval: ${obj.directory}`,
                         childStarted: false,
                     }

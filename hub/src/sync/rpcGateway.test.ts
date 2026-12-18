@@ -220,7 +220,10 @@ describe('RpcGateway requestToApproveDirectoryCreation messaging (tiann/hapi#295
         // Must not promise an "approve" action - this collapses to a plain
         // string with no follow-up approval flow wired up for a resume.
         expect(result.type === 'error' && result.message).not.toMatch(/approve/i)
-        expect(result.type === 'error' && result.message).toMatch(/recreate the directory/i)
+        expect(result.type === 'error' && result.message).toMatch(/restore the workspace/i)
+        // Must not read as satisfied by a bare mkdir - that passes the
+        // directory-exists check without the original repository or branch.
+        expect(result.type === 'error' && result.message).toMatch(/rather than creating an empty folder/i)
         expect(result.type === 'error' && result.childStarted).toBe(false)
     })
 
