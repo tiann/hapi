@@ -24,12 +24,17 @@ describe('isLinkedGitWorktree', () => {
         return dir;
     }
 
+    // Deliberately not `...process.env`: an ambient GIT_DIR/GIT_WORK_TREE
+    // would redirect these calls into a real repository instead of the
+    // test's own tempdir. See cli/src/agent/sessionFactory.test.ts's `git()`
+    // helper for the direct repro that motivated this allowlist.
     function git(cwd: string, args: string[]): void {
         execFileSync('git', args, {
             cwd,
             stdio: ['ignore', 'ignore', 'pipe'],
             env: {
-                ...process.env,
+                PATH: process.env.PATH,
+                HOME: process.env.HOME,
                 GIT_AUTHOR_NAME: 'test',
                 GIT_AUTHOR_EMAIL: 'test@example.com',
                 GIT_COMMITTER_NAME: 'test',
