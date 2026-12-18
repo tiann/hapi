@@ -200,6 +200,70 @@ final class TerminalViewTests: XCTestCase {
         XCTAssertFalse(inactiveModel.canOpenTerminal)
     }
 
+    func testTerminalModelResizesRetainedShellWhenSwitchingBackFromAgentAfterGridChange() async throws {
+        let conn = ScriptedTerminalConnection()
+        let transport = ScriptedTerminalTransport(connections: [conn])
+
+        let hub = try XCTUnwrap(HubSession(
+            hubUrl: "https://hub.example.com",
+            credentialStore: InMemoryCredentialStore(),
+            performer: StubHTTP()
+        ))
+        defer { hub.shutdown() }
+
+        let terminalId = hub.shellTerminalId(for: "sess-resize")
+        let model = TerminalModel(
+            hub: hub,
+            sessionId: "sess-resize",
+            canViewAgentTerminal: true,
+            canOpenShellTerminal: true,
+            initialMode: .shell,
+            makeSocketClient: {
+                TerminalSocketClient(
+                    configuration: .init(
+                        baseURL: hub.baseURL,
+                        tokenProvider: { _ in "jwt-ok" },
+                        reconnectInitialDelayMs: 50,
+                        reconnectMaxDelayMs: 100
+                    ),
+                    transport: transport
+                )
+            }
+        )
+        defer { model.stop() }
+
+        model.start()
+        conn.push(#"0{"sid":"e1","pingInterval":25000,"pingTimeout":20000}"#)
+        conn.push(#"40/terminal,{"sid":"s1"}"#)
+        try await waitUntil { conn.sentFrames.contains { $0.contains("terminal:create") } }
+        conn.push(#"42/terminal,["terminal:ready",{"terminalId":"\#(terminalId)"}]"#)
+
+        // Switch to Agent, resize the grid (e.g. rotation or font zoom), wait for agent-terminal:resize.
+        model.selectMode(.agent)
+        model.handleGridSizeChange(cols: 120, rows: 40)
+        try await waitUntil {
+            conn.sentFrames.contains { $0.contains("\"agent-terminal:resize\"") && $0.contains("\"cols\":120") }
+        }
+        XCTAssertFalse(conn.sentFrames.contains { $0.contains("\"terminal:resize\"") })
+
+        // Switch back to Shell on the same connection: must emit terminal:resize with current dims
+        // without recreating the shell.
+        model.selectMode(.shell)
+        try await waitUntil { conn.sentFrames.contains { $0.contains("\"terminal:resize\"") } }
+        XCTAssertEqual(conn.sentFrames.filter { $0.contains("\"terminal:create\"") }.count, 1)
+
+        let resizeFrame = try XCTUnwrap(conn.sentFrames.last { $0.contains("\"terminal:resize\"") })
+        let jsonPrefix = "42/terminal,"
+        XCTAssertTrue(resizeFrame.hasPrefix(jsonPrefix))
+        let payloadData = try XCTUnwrap(String(resizeFrame.dropFirst(jsonPrefix.count)).data(using: .utf8))
+        let decoded = try XCTUnwrap(try JSONSerialization.jsonObject(with: payloadData) as? [Any])
+        XCTAssertEqual(decoded.first as? String, "terminal:resize")
+        let body = try XCTUnwrap(decoded.last as? [String: Any])
+        XCTAssertEqual(body["terminalId"] as? String, terminalId)
+        XCTAssertEqual(body["cols"] as? Int, 120)
+        XCTAssertEqual(body["rows"] as? Int, 40)
+    }
+
     func testTerminalModelResetsShellEmulatorBeforeReplayOnReconnectButPreservesSameConnectionSwitch() async throws {
         let firstConn = ScriptedTerminalConnection()
         let secondConn = ScriptedTerminalConnection()
