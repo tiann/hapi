@@ -399,6 +399,33 @@ describe('selectAutoClearableBlockerReferences — complete-match single depende
         })
     })
 
+    it('does not resolve bare #N when GHES and github.com both link that number', () => {
+        const refs = parseBlockerReferences('Waiting on #42', {
+            externalRefs: [
+                githubPr('acme/app', 42, 'https://github.example.com/acme/app/pull/42'),
+                githubPr('acme/app', 42, 'https://github.com/acme/app/pull/42')
+            ]
+        })
+        expect(refs[0]).toMatchObject({
+            kind: 'unresolved',
+            reason: 'unqualified_bare',
+            number: 42
+        })
+    })
+
+    it('does not resolve bare #N against a sole GHES link', () => {
+        const refs = parseBlockerReferences('Waiting on #42', {
+            externalRefs: [
+                githubPr('acme/app', 42, 'https://github.example.com/acme/app/pull/42')
+            ]
+        })
+        expect(refs[0]).toMatchObject({
+            kind: 'unresolved',
+            reason: 'unqualified_bare',
+            number: 42
+        })
+    })
+
     it('rejects free-prose parentheticals even when census-shaped', () => {
         // Former census annotation — not a whitelisted shape; keep the badge.
         expect(selectAutoClearableBlockerReferences(

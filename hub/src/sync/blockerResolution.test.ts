@@ -743,6 +743,38 @@ describe('evaluateBlockedSession', () => {
         expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
     })
 
+    it('does not clear when late replay plus a fast peer clock looks newer than the wait', async () => {
+        const peerId = 'bbbbbbbb-3333-4444-8555-666677778888'
+        const waitAt = NOW - 10_000
+        const blocked = session({
+            lastNotify: {
+                status: 'blocked',
+                at: waitAt,
+                note: `Waiting for peer /sessions/${peerId} to finish`
+            }
+        })
+        // Real finish before the wait; runner clock +2m makes author look after
+        // the wait; hub first sees it via replay minutes later.
+        const peerAuthorAt = waitAt + 60_000
+        const peerHubAt = waitAt + 180_000
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => ({ kind: 'miss' }),
+            getSession: (id, namespace) => id === peerId && namespace === 'default'
+                ? session({
+                    id: peerId,
+                    namespace: 'default',
+                    lastNotify: { status: 'done', at: peerAuthorAt, note: null }
+                })
+                : null,
+            getNotifyHubObservedAt: (id) => {
+                if (id === blocked.id) return waitAt + 1_000
+                if (id === peerId) return peerHubAt
+                return null
+            }
+        }
+        expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
+    })
+
     it('preserves the badge when hub-observed peer times are unavailable', async () => {
         const peerId = 'aaaaaaaa-1111-4222-8333-444455556666'
         const blocked = session({

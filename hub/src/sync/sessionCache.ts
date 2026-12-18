@@ -31,6 +31,26 @@ export class BlockedAckMissingKeyError extends Error {
     }
 }
 
+/**
+ * True when `next` is the same footer occurrence as `prior` under display-note
+ * evolution (legacy action-only note → joined action+summary after upgrade).
+ * Distinct status or an unrelated note at the same `at` is a replacement.
+ */
+export function isCompatibleNotifyFooterEvolution(
+    prior: { status: string; note: string | null },
+    next: { status: string; note: string | null }
+): boolean {
+    if (prior.status !== next.status) return false
+    const priorNote = prior.note ?? null
+    const nextNote = next.note ?? null
+    if (priorNote === nextNote) return true
+    if (priorNote == null || nextNote == null) return false
+    // Joined note is `action\nsummary`; legacy store kept action alone.
+    if (nextNote.startsWith(`${priorNote}\n`)) return true
+    if (priorNote.startsWith(`${nextNote}\n`)) return true
+    return false
+}
+
 const QUEUED_MESSAGE_THINKING_GRACE_MS = 15_000
 // A turn the hub closed when it restarted is picked up again if the agent
 // carries on with it this soon after the restart, instead of starting a new one.
@@ -686,13 +706,15 @@ export class SessionCache {
         ) {
             return
         }
-        // Same author `at` with a distinct status/note is a replacement footer.
-        // Timestamp-only ack keys would hide it after an auto-clear of the
-        // previous occurrence — drop just that key; keep other dismissals.
+        // Same author `at` with a genuinely distinct footer is a replacement.
+        // Timestamp-only ack keys would hide it after an auto-clear — drop just
+        // that key. Do **not** treat upgrade display-note evolution (legacy
+        // action-only → joined action+summary) as a replacement of the same
+        // occurrence, or a manual dismissal resurfaces on re-ingest.
         const prior = session.lastNotify
         const sameAtReplacement = prior != null
             && prior.at === signal.at
-            && (prior.status !== signal.status || prior.note !== signal.note)
+            && !isCompatibleNotifyFooterEvolution(prior, signal)
         if (this.store.sessions.setSessionLastNotify(sessionId, signal, session.namespace)) {
             this.applyLastNotifyToCache(session, signal)
             if (sameAtReplacement) {

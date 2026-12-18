@@ -155,6 +155,13 @@ export const BLOCKER_RESOLUTION_VERDICT_CACHE_TTL_MS = 5 * 60 * 1000
 export const BLOCKER_RESOLUTION_GITHUB_TIMEOUT_MS = 8_000
 
 /**
+ * Max hub-arrival lag after a peer footer's author stamp for the ingest to
+ * count as live. Larger gaps are the replay signature (fresh `received_at` on
+ * an older transcript row) — keep the badge rather than trust runner clocks.
+ */
+export const BLOCKER_RESOLUTION_PEER_LIVE_INGEST_MAX_LAG_MS = 60_000
+
+/**
  * Max sessions that run transcript recovery in one sweep before yielding.
  * Remaining candidates stay eligible on the next inactivity tick.
  */
@@ -491,15 +498,59 @@ export type ResolveSessionBlockerOptions = {
 }
 
 /**
+ * Single owning check: does this peer completion clear *this* wait?
+ *
+ * Not "the peer is done" and not "hub saw a done after the wait" alone —
+ * both can be true for a late replay of earlier work on a fast runner clock.
+ * Evidence required:
+ * 1. Hub saw the completion arrive after the wait (when hub ordering is on)
+ * 2. Author stamp does not predate the wait (catches plain late replay)
+ * 3. Hub arrival is within {@link BLOCKER_RESOLUTION_PEER_LIVE_INGEST_MAX_LAG_MS}
+ *    of the author stamp (catches replay + skewed clock where author looks new)
+ *
+ * Uncertain → keep the badge (`open` / `unknown`).
+ */
+export function peerCompletionClearsWait(input: {
+    completionAuthorAt: number
+    waitedSinceAt?: number
+    hubObservedOrdering?: boolean
+    waitedSinceHubAt?: number | null
+    peerCompletionHubAt?: number | null
+}): BlockerResolutionVerdict {
+    if (input.hubObservedOrdering) {
+        const waitHub = input.waitedSinceHubAt
+        const peerHub = input.peerCompletionHubAt
+        if (waitHub == null || peerHub == null) return 'unknown'
+        if (peerHub < waitHub) return 'open'
+        if (
+            input.waitedSinceAt != null
+            && input.completionAuthorAt < input.waitedSinceAt
+        ) {
+            return 'open'
+        }
+        // Live ingest: hub receipt should be near the author stamp. A large
+        // gap is the replay path (fresh received_at on an older row).
+        if (peerHub - input.completionAuthorAt > BLOCKER_RESOLUTION_PEER_LIVE_INGEST_MAX_LAG_MS) {
+            return 'open'
+        }
+        return 'resolved'
+    }
+    if (
+        input.waitedSinceAt != null
+        && input.completionAuthorAt < input.waitedSinceAt
+    ) {
+        return 'open'
+    }
+    return 'resolved'
+}
+
+/**
  * Peer dependency cleared?
  *
- * Consults the completion-evidence allowlist only: a completion notify status
- * that does not predate the wait. Archiving mid-work is **not** completion.
- * Operator acknowledgement of the peer's badge is also not completion.
- * Missing / unrecognized → `unknown`.
- *
- * Cross-session ordering prefers hub-observed footer arrival times when
- * configured — runner clocks can skew ahead of the wait.
+ * Consults {@link peerCompletionClearsWait} — one owning evidence check for
+ * "this completion belongs to work after this wait", not session-level done.
+ * Archiving mid-work is **not** completion. Operator acknowledgement of the
+ * peer's badge is also not completion. Missing / unrecognized → `unknown`.
  */
 export function resolveSessionBlocker(
     peer: Session | null | undefined,
@@ -516,30 +567,13 @@ export function resolveSessionBlocker(
                 return 'open'
             }
         }
-        if (options.hubObservedOrdering) {
-            const waitHub = options.waitedSinceHubAt
-            const peerHub = options.peerCompletionHubAt
-            if (waitHub == null || peerHub == null) return 'unknown'
-            if (peerHub < waitHub) return 'open'
-            // Late transcript replay stamps a fresh hub arrival on an older
-            // author footer. Hub-only ordering would treat that as "after the
-            // wait"; require the completion's author time not to predate the
-            // wait, or keep the badge when ordering is uncertain.
-            if (
-                options.waitedSinceAt != null
-                && notify.at < options.waitedSinceAt
-            ) {
-                return 'open'
-            }
-            return 'resolved'
-        }
-        if (
-            options.waitedSinceAt != null
-            && notify.at < options.waitedSinceAt
-        ) {
-            return 'open'
-        }
-        return 'resolved'
+        return peerCompletionClearsWait({
+            completionAuthorAt: notify.at,
+            waitedSinceAt: options.waitedSinceAt,
+            hubObservedOrdering: options.hubObservedOrdering,
+            waitedSinceHubAt: options.waitedSinceHubAt,
+            peerCompletionHubAt: options.peerCompletionHubAt
+        })
     }
     if (peer.metadata?.lifecycleState === SESSION_LIFECYCLE_ARCHIVED) {
         // Archived without a completion footer — work may have been abandoned.

@@ -179,30 +179,36 @@ function parseOwnerRepo(slug: string): { owner: string; repo: string } | null {
     return { owner, repo }
 }
 
-function githubRefsFromExternalRefs(
+type LinkedGithubPr = {
+    owner: string
+    repo: string
+    number: number
+    /** Parsed forge host from the URL (github.com or GHES). */
+    host: string
+}
+
+function linkedGithubPrsFromExternalRefs(
     refs: readonly ExternalRef[] | null | undefined
-): GithubBlockerReference[] {
+): LinkedGithubPr[] {
     if (!refs?.length) return []
-    const out: GithubBlockerReference[] = []
+    const out: LinkedGithubPr[] = []
     for (const ref of refs) {
         if (ref.kind !== 'github_pr') continue
-        // Variant A only auto-checks github.com; GHES stays fail-closed.
         let host = 'github.com'
         try {
             host = new URL(ref.url).hostname.toLowerCase()
         } catch {
             continue
         }
-        if (host !== 'github.com' && host !== 'www.github.com') continue
+        if (host === 'www.github.com') host = 'github.com'
         const parsed = parseOwnerRepo(ref.repo)
         if (!parsed) continue
         if (!Number.isInteger(ref.number) || ref.number <= 0) continue
         out.push({
-            kind: 'github',
             owner: parsed.owner,
             repo: parsed.repo,
             number: ref.number,
-            host: 'github.com'
+            host
         })
     }
     return out
@@ -210,15 +216,26 @@ function githubRefsFromExternalRefs(
 
 /**
  * Qualify a bare `#N` against linked external refs.
- * Fail closed unless exactly one linked github.com PR shares that number.
+ *
+ * Number uniqueness is checked across **all** forge hosts first (host is part
+ * of PR identity). Only then may a sole github.com match become an anonymous
+ * Variant A lookup — a sole GHES match stays unresolved.
  */
 function qualifyBareNumber(
     number: number,
-    linked: readonly GithubBlockerReference[]
+    linked: readonly LinkedGithubPr[]
 ): GithubBlockerReference | null {
     const matches = linked.filter((ref) => ref.number === number)
     if (matches.length !== 1) return null
-    return matches[0]!
+    const sole = matches[0]!
+    if (sole.host !== 'github.com') return null
+    return {
+        kind: 'github',
+        owner: sole.owner,
+        repo: sole.repo,
+        number: sole.number,
+        host: 'github.com'
+    }
 }
 
 /**
@@ -466,7 +483,7 @@ export function parseBlockerReferences(
 
     const out: BlockerReference[] = []
     const seen = new Set<string>()
-    const linked = githubRefsFromExternalRefs(options.externalRefs)
+    const linked = linkedGithubPrsFromExternalRefs(options.externalRefs)
     const selfId = options.selfSessionId?.toLowerCase() ?? null
 
     // Mark spans already claimed by a fully-qualified match so a bare `#N`

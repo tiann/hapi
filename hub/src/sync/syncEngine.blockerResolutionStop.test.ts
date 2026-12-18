@@ -196,13 +196,19 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
         const gate = new Promise<Response>((resolve) => {
             release = resolve
         })
-        globalThis.fetch = (async () => gate) as unknown as typeof fetch
+        let fetchStarted!: () => void
+        const fetchStartedGate = new Promise<void>((resolve) => {
+            fetchStarted = resolve
+        })
+        globalThis.fetch = (async () => {
+            fetchStarted()
+            return gate
+        }) as unknown as typeof fetch
 
         const pending = reconcile()
-        // Yield so the sweep reaches the awaiting fetch before we stop.
-        await Promise.resolve()
-        await Promise.resolve()
-        await Promise.resolve()
+        // Sweep yields via setImmediate before evaluate — wait until the
+        // mocked GET has actually started, then stop mid-await.
+        await fetchStartedGate
         engine.stop()
         // Close the store before the pending GET resolves — the sweep must
         // not re-read SQLite for footer recovery / apply ordering.
