@@ -111,6 +111,9 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
             NOW,
             NOW
         )
+        // Live-turn provenance: a turn that started after the wait (not
+        // reconnect activeAt).
+        store.turns.open(peer.id, NAMESPACE, waitAt + 1_000, 'agent')
         return blocked.id
     }
 
