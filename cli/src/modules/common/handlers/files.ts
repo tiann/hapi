@@ -191,6 +191,11 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
                 lookupError ??= 'Access denied: resolved path is outside the allowed read roots'
                 continue
             }
+            // A workspace grant does not clear pending I/O on a nested mount.
+            if (inWorkspace && matchingOptionalRoots.some(root => pendingOptionalOperations.get(root.path)?.signal.aborted)) {
+                lookupError ??= 'Optional read root has pending I/O (ETIMEDOUT)'
+                continue
+            }
             if (operationRoot === roots[0]) remainingCandidateMs = undefined
             const stats = await probeCandidate(() => stat(realPath))
             if (!stats.isFile()) {
@@ -211,7 +216,8 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
             const code = (error as NodeJS.ErrnoException).code
             if (code === 'ENOENT' || code === 'ENOTDIR') continue
             const optionalIO = operationRoot !== roots[0] || (resolvingCandidate && roots.length > 1 && !isAbsolute(path))
-            if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP' || code === 'ETIMEDOUT' || (code === 'EIO' && optionalIO)) {
+            const unavailable = optionalIO && (code === 'EIO' || code === 'ESTALE')
+            if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP' || code === 'ETIMEDOUT' || unavailable) {
                 lookupError ??= getErrorMessage(error, 'Failed to read file')
                 continue
             }

@@ -406,6 +406,34 @@ describe('file RPC handlers', () => {
         } finally { release() }
     })
 
+    it('skips a busy nested root when retrying through a workspace symlink', async () => {
+        const nested = join(rootDir, 'mount')
+        const file = join(nested, 'notes.md')
+        const requested = join('linked', 'notes.md')
+        await mkdir(nested)
+        await writeFile(file, 'stalled')
+        await symlink(nested, join(rootDir, 'linked'), process.platform === 'win32' ? 'junction' : 'dir')
+        await mkdir(join(readRoot, 'linked'))
+        await writeFile(join(readRoot, requested), 'fallback')
+        vi.stubEnv('HAPI_READ_ROOTS', [nested, readRoot].join(delimiter))
+        let start!: () => void
+        let release!: () => void
+        const started = new Promise<void>(resolve => { start = resolve })
+        vi.mocked(readFile).mockImplementationOnce(() => new Promise(resolve => {
+            release = () => resolve(Buffer.from('stalled'))
+            start()
+        }))
+        vi.useFakeTimers()
+        const first = read(file)
+        await started
+        try {
+            await vi.advanceTimersByTimeAsync(5_000)
+            expect(await first).toMatchObject({ success: false, error: expect.stringContaining('ETIMEDOUT') })
+            expect(await read(requested)).toMatchObject({ success: true, content: Buffer.from('fallback').toString('base64') })
+            expect(vi.mocked(readFile).mock.calls.map(([path]) => path)).toEqual([file, join(readRoot, requested)])
+        } finally { release() }
+    })
+
     it('retains workspace symlink resolution EIO while trying later roots', async () => {
         const mount = join(fixtureDir, 'mount')
         await mkdir(mount)
@@ -577,14 +605,19 @@ describe('file RPC handlers', () => {
         expect(reads).toBe(2)
     })
 
-    it.each([undefined, 1024])('continues past optional EIO and preserves it without a match with maxBytes=%s', async maxBytes => {
+    it.each([
+        { code: 'EIO', maxBytes: undefined },
+        { code: 'EIO', maxBytes: 1024 },
+        { code: 'ESTALE', maxBytes: undefined },
+        { code: 'ESTALE', maxBytes: 1024 },
+    ])('continues past optional $code and preserves it without a match with maxBytes=$maxBytes', async ({ code, maxBytes }) => {
         await writeFile(join(readRoot, 'notes.md'), 'unreadable')
         const laterRoot = join(fixtureDir, 'later-root')
         await mkdir(laterRoot)
         await writeFile(join(laterRoot, 'notes.md'), 'allowed')
         const failedCanonical = await realpath(join(readRoot, 'notes.md'))
         const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises')
-        const error = Object.assign(new Error('EIO: input/output error'), { code: 'EIO' })
+        const error = Object.assign(new Error(code), { code })
         vi.mocked(readFile).mockImplementation((path, options) => {
             return String(path) === failedCanonical ? Promise.reject(error) : fs.readFile(path, options)
         })
@@ -594,7 +627,7 @@ describe('file RPC handlers', () => {
         vi.stubEnv('HAPI_READ_ROOTS', [readRoot, laterRoot].join(delimiter))
         expect(await read('notes.md', maxBytes)).toMatchObject({ success: true, content: Buffer.from('allowed').toString('base64') })
         await rm(join(laterRoot, 'notes.md'))
-        expect(await read('notes.md', maxBytes)).toMatchObject({ success: false, error: expect.stringContaining('EIO') })
+        expect(await read('notes.md', maxBytes)).toMatchObject({ success: false, error: expect.stringContaining(code) })
     })
 
     it.each([undefined, 1024])('skips an escaped symlink but preserves denial without a later match with maxBytes=%s', async maxBytes => {
