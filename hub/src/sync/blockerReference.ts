@@ -18,7 +18,23 @@
  * scaffolding only. Unrecognised text is unverifiable by definition — not a
  * gap in a phrase whitelist. Multi-dependency waits and any additional
  * free-form condition keep the badge.
+ *
+ * ## Canonical prose
+ *
+ * All matching runs on {@link canonicalizeBlockerProbeText} output (trim +
+ * collapse whitespace). Predicate windows and complete-match residuals share
+ * that form so padding cannot hide a merge verb from one path while the
+ * other still accepts the wait.
  */
+
+/**
+ * Single normalisation step for blocker probe prose. Call before cite
+ * extraction and predicate matching — do not special-case whitespace inside
+ * individual regexes.
+ */
+export function canonicalizeBlockerProbeText(text: string): string {
+    return text.replace(/\s+/g, ' ').trim()
+}
 
 import type { ExternalRef } from '@hapi/protocol/types'
 
@@ -445,6 +461,8 @@ export function parseBlockerReferences(
     options: ParseBlockerReferencesOptions = {}
 ): BlockerReference[] {
     if (typeof text !== 'string' || text.trim().length === 0) return []
+    text = canonicalizeBlockerProbeText(text)
+    if (text.length === 0) return []
 
     const out: BlockerReference[] = []
     const seen = new Set<string>()
@@ -704,6 +722,7 @@ export function isCompleteSingleDependencyWait(
     text: string,
     ref: GithubBlockerReference | SessionBlockerReference
 ): boolean {
+    text = canonicalizeBlockerProbeText(text)
     if (rejectIfParenthetical(text)) return false
     const span = findDependencyCiteSpan(text, ref)
     if (!span) return false
@@ -712,6 +731,10 @@ export function isCompleteSingleDependencyWait(
         .trim()
     if (residual.length === 0) return false
     if (!SUPPORTED_SINGLE_WAIT_SCAFFOLDING_RE.test(residual)) return false
+    // Second pass over the *closed* scaffolding vocabulary — the allow-list
+    // admits no free text, so this only partitions enumerated predicates
+    // (merge/land/close) away from peer completion, rather than filtering
+    // arbitrary prose.
     if (ref.kind === 'session' && PEER_UNVERIFIED_PREDICATE_RE.test(residual)) {
         return false
     }

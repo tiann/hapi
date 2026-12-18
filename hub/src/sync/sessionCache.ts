@@ -686,9 +686,63 @@ export class SessionCache {
         ) {
             return
         }
+        // Same author `at` with a distinct status/note is a replacement footer.
+        // Timestamp-only ack keys would hide it after an auto-clear of the
+        // previous occurrence — drop just that key; keep other dismissals.
+        const prior = session.lastNotify
+        const sameAtReplacement = prior != null
+            && prior.at === signal.at
+            && (prior.status !== signal.status || prior.note !== signal.note)
         if (this.store.sessions.setSessionLastNotify(sessionId, signal, session.namespace)) {
             this.applyLastNotifyToCache(session, signal)
+            if (sameAtReplacement) {
+                this.dropBlockedAckKey(sessionId, notifyBlockerKey(signal.at))
+            }
         }
+    }
+
+    /**
+     * Remove one acknowledgement key without clearing unrelated dismissals.
+     * Used when a same-`at` footer replacement must not inherit a prior clear.
+     */
+    private dropBlockedAckKey(sessionId: string, key: string): void {
+        const session = this.sessions.get(sessionId)
+        if (!session) return
+        const stored = this.store.sessions.getSessionByNamespace(sessionId, session.namespace)
+        const existing = stored?.blockedAckKeys ?? []
+        if (!existing.includes(key)) return
+        const next = existing.filter((entry) => entry !== key)
+        if (next.length === 0) {
+            if (!this.store.sessions.clearSessionBlockedAck(sessionId, session.namespace)) return
+            session.blockedAck = null
+        } else {
+            const at = stored?.blockedAckAt ?? Date.now()
+            const reason = stored?.blockedAckReason ?? ''
+            const livePendingKeys = new Set<string>()
+            if (session.lastNotify) {
+                livePendingKeys.add(notifyBlockerKey(session.lastNotify.at))
+            }
+            for (const requestId of Object.keys(session.agentState?.requests ?? {})) {
+                livePendingKeys.add(requestBlockerKey(requestId))
+            }
+            if (!this.store.sessions.setSessionBlockedAck(
+                sessionId,
+                { at, reason, keys: next, livePendingKeys },
+                session.namespace
+            )) {
+                return
+            }
+            const refreshed = this.store.sessions.getSessionByNamespace(sessionId, session.namespace)
+            session.blockedAck = refreshed?.blockedAckAt != null
+                ? {
+                    at: refreshed.blockedAckAt,
+                    reason: refreshed.blockedAckReason ?? reason,
+                    keys: refreshed.blockedAckKeys ?? null
+                }
+                : null
+        }
+        session.notifyUpdatedAt = this.readNotifyRevision(session)
+        this.publisher.emit({ type: 'session-updated', sessionId: session.id, data: session })
     }
 
     /**

@@ -691,7 +691,7 @@ describe('evaluateBlockedSession', () => {
             lastNotify: {
                 status: 'blocked',
                 at: waitAt,
-                note: `Blocked on peer /sessions/${peerId} finishing the rebase`
+                note: `Waiting for peer /sessions/${peerId} to finish`
             }
         })
         // Peer author clock is ahead of the wait, but hub saw the peer done
@@ -708,6 +708,35 @@ describe('evaluateBlockedSession', () => {
             getNotifyHubObservedAt: (id) => {
                 if (id === blocked.id) return waitAt + 5_000
                 if (id === peerId) return waitAt - 1_000
+                return null
+            }
+        }
+        expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
+    })
+
+    it('does not clear when a late peer replay arrives after a newer wait', async () => {
+        const peerId = 'aaaaaaaa-2222-4333-8444-555566667777'
+        const waitAt = NOW - 10_000
+        const blocked = session({
+            lastNotify: {
+                status: 'blocked',
+                at: waitAt,
+                note: `Waiting for peer /sessions/${peerId} to finish`
+            }
+        })
+        // Replay stamps a fresh hub arrival on an older author `done`.
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => ({ kind: 'miss' }),
+            getSession: (id, namespace) => id === peerId && namespace === 'default'
+                ? session({
+                    id: peerId,
+                    namespace: 'default',
+                    lastNotify: { status: 'done', at: waitAt - 60_000, note: null }
+                })
+                : null,
+            getNotifyHubObservedAt: (id) => {
+                if (id === blocked.id) return waitAt + 1_000
+                if (id === peerId) return waitAt + 5_000
                 return null
             }
         }

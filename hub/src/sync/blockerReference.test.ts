@@ -374,6 +374,20 @@ describe('selectAutoClearableBlockerReferences — complete-match single depende
         })
     })
 
+    it('keeps merge evidence when whitespace pads the predicate', () => {
+        const padded = `Waiting for acme/app#42${' '.repeat(72)}to merge`
+        const refs = parseBlockerReferences(padded)
+        expect(refs[0]).toMatchObject({
+            kind: 'github',
+            number: 42,
+            requiresMerge: true
+        })
+        expect(selectAutoClearableBlockerReferences(padded)).toHaveLength(1)
+        expect(selectAutoClearableBlockerReferences(padded)[0]).toMatchObject({
+            requiresMerge: true
+        })
+    })
+
     it('does not qualify explicit issue #N against a linked github_pr', () => {
         const refs = parseBlockerReferences('Waiting on issue #42', {
             externalRefs: [githubPr('acme/app', 42)]

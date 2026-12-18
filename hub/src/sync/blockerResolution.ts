@@ -96,6 +96,7 @@ import {
 import type { ExternalRef, Session } from '@hapi/protocol/types'
 import {
     blockerReferenceKey,
+    canonicalizeBlockerProbeText,
     collectBlockerProbeText,
     isClippedNotifyNote,
     parseBlockerReferences,
@@ -152,6 +153,12 @@ export const BLOCKER_RESOLUTION_VERDICT_CACHE_TTL_MS = 5 * 60 * 1000
 
 /** Abort anonymous GitHub GETs (headers + body) so a stall cannot block peers. */
 export const BLOCKER_RESOLUTION_GITHUB_TIMEOUT_MS = 8_000
+
+/**
+ * Max sessions that run transcript recovery in one sweep before yielding.
+ * Remaining candidates stay eligible on the next inactivity tick.
+ */
+export const BLOCKER_RESOLUTION_MAX_PROBE_RECOVERIES_PER_SWEEP = 8
 
 /** @deprecated Use {@link BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS}. */
 export const BLOCKER_RESOLUTION_REPO_COOLDOWN_MS = BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS
@@ -514,6 +521,16 @@ export function resolveSessionBlocker(
             const peerHub = options.peerCompletionHubAt
             if (waitHub == null || peerHub == null) return 'unknown'
             if (peerHub < waitHub) return 'open'
+            // Late transcript replay stamps a fresh hub arrival on an older
+            // author footer. Hub-only ordering would treat that as "after the
+            // wait"; require the completion's author time not to predate the
+            // wait, or keep the badge when ordering is uncertain.
+            if (
+                options.waitedSinceAt != null
+                && notify.at < options.waitedSinceAt
+            ) {
+                return 'open'
+            }
             return 'resolved'
         }
         if (
@@ -602,10 +619,12 @@ export function resolveBlockerProbeText(
     if (options.getFooterProbeText) {
         const recovered = options.getFooterProbeText(session)
         if (recovered == null) return null
-        const trimmed = recovered.trim()
-        return trimmed.length > 0 ? trimmed : null
+        const canonical = canonicalizeBlockerProbeText(recovered)
+        return canonical.length > 0 ? canonical : null
     }
-    const fallback = collectBlockerProbeText([options.fallbackNote ?? session.lastNotify?.note])
+    const fallback = canonicalizeBlockerProbeText(
+        collectBlockerProbeText([options.fallbackNote ?? session.lastNotify?.note])
+    )
     return fallback.length > 0 ? fallback : null
 }
 
@@ -1165,6 +1184,24 @@ export async function runBlockerResolutionSweep(
     // sessions on one PR clear together after a single GET.
     const sharedItemResults = new Map<string, GithubIssueFetchResult>()
 
+    const evictSupersededSessionEntries = (sessionId: string, keepKey: string) => {
+        const prefix = `${sessionId}:`
+        for (const key of input.state.footerProbeCache.keys()) {
+            if (key.startsWith(prefix) && key !== keepKey) {
+                input.state.footerProbeCache.delete(key)
+            }
+        }
+        for (const key of input.state.githubRetryAfter.keys()) {
+            if (key.startsWith(prefix) && key !== keepKey) {
+                input.state.githubRetryAfter.delete(key)
+            }
+        }
+    }
+
+    let probeRecoveriesThisSweep = 0
+    let skippedForProbeBudget = false
+    const maxProbeRecoveries = BLOCKER_RESOLUTION_MAX_PROBE_RECOVERIES_PER_SWEEP
+
     const resolveCachedProbeText = input.deps.getFooterProbeText
         ? (session: Session): string | null => {
             const notify = session.lastNotify
@@ -1174,6 +1211,7 @@ export async function runBlockerResolutionSweep(
             const cached = input.state.footerProbeCache.get(key)
             if (cached && cached.notifyUpdatedAt === rev) return cached.text
             const text = input.deps.getFooterProbeText?.(session) ?? null
+            evictSupersededSessionEntries(session.id, key)
             input.state.footerProbeCache.set(key, {
                 text,
                 notifyUpdatedAt: rev
@@ -1191,7 +1229,26 @@ export async function runBlockerResolutionSweep(
             else input.state.githubVerdictBySession.set(sessionId, entry)
         },
         // Reuse recovered probe text across budget-deferred ticks.
-        getFooterProbeText: resolveCachedProbeText,
+        getFooterProbeText: resolveCachedProbeText
+            ? (session) => {
+                const notify = session.lastNotify
+                if (!notify) return null
+                const key = `${session.id}:${notifyBlockerKey(notify.at)}`
+                const rev = notifyRevisionOf(session)
+                const cached = input.state.footerProbeCache.get(key)
+                if (cached && cached.notifyUpdatedAt === rev) {
+                    return cached.text
+                }
+                // Cap fresh transcript recoveries per sweep so a large blocked
+                // backlog cannot decode every history window before I/O yields.
+                if (probeRecoveriesThisSweep >= maxProbeRecoveries) {
+                    skippedForProbeBudget = true
+                    return null
+                }
+                probeRecoveriesThisSweep += 1
+                return resolveCachedProbeText(session)
+            }
+            : undefined,
         fetchGithubIssue: async (ref) => {
             const itemKey = githubItemKey(ref.owner, ref.repo, ref.number)
             const shared = sharedItemResults.get(itemKey)
@@ -1270,6 +1327,7 @@ export async function runBlockerResolutionSweep(
                 selfSessionId: session.id
             })
             if (clearable.some((ref) => ref.kind === 'github')) {
+                evictSupersededSessionEntries(session.id, footerKey)
                 input.state.githubRetryAfter.set(footerKey, {
                     until: input.state.githubRateLimitedUntil,
                     notifyUpdatedAt: footerRev
@@ -1277,6 +1335,11 @@ export async function runBlockerResolutionSweep(
                 continue
             }
         }
+
+        // Yield between candidates so transcript recovery cannot starve REST /
+        // Socket.IO on a large blocked backlog (same pattern as notify backfill).
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        if (input.isCancelled?.()) return cleared
 
         let detailed: EvaluateBlockedSessionResult
         try {
@@ -1291,6 +1354,12 @@ export async function runBlockerResolutionSweep(
 
         if (input.isCancelled?.()) return cleared
 
+        // Probe-recovery cap: leave unstamped so the next tick continues the backlog.
+        if (skippedForProbeBudget) {
+            skippedForProbeBudget = false
+            continue
+        }
+
         // Budget / item-cooldown / global-backoff deferral — retry next tick
         // unless a concrete retryAfter was provided (item cooldown or backoff).
         if (detailed.deferred) {
@@ -1299,6 +1368,7 @@ export async function runBlockerResolutionSweep(
                     ? input.state.githubRateLimitedUntil
                     : 0)
             if (until > now) {
+                evictSupersededSessionEntries(session.id, footerKey)
                 input.state.githubRetryAfter.set(footerKey, {
                     until,
                     notifyUpdatedAt: footerRev
