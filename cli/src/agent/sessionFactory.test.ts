@@ -8,7 +8,7 @@ import type { Session } from '@/api/types'
 
 // Matches cli/src/utils/isLinkedGitWorktree.test.ts's helper: a real repo and
 // a real linked worktree are the only way to exercise
-// discoverWorktreeFromDirectory (it shells out to git directly), not env vars.
+// discoverGitCommonDir (it shells out to git directly), not env vars.
 function git(cwd: string, args: string[]): void {
     execFileSync('git', args, {
         cwd,
@@ -236,11 +236,12 @@ describe('bootstrapExistingSession', () => {
         )
     })
 
-    it('recomputes canonicalProjectPath by rediscovering updated.path\'s own worktree via git, ignoring whatever worktree the old session had stored', async () => {
+    it('recomputes canonicalProjectKey by rediscovering updated.path\'s own repo identity via git, ignoring whatever worktree the old session had stored', async () => {
         // A real repo with a real linked worktree: resuming from inside that
-        // worktree must resolve to the repo's own base, not to whatever
-        // unrelated worktree the old session's metadata happened to store —
-        // discoverWorktreeFromDirectory never consults that stored value.
+        // worktree must resolve to the repo's own git-common-dir identity,
+        // not to whatever unrelated worktree the old session's metadata
+        // happened to store — discoverGitCommonDir never consults that
+        // stored value, only the live directory it's given.
         const repoRoot = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-reopen-repo-'))
         const worktreeContainer = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-reopen-wt-container-'))
         const unrelatedOldBase = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-reopen-old-base-'))
@@ -266,9 +267,9 @@ describe('bootstrapExistingSession', () => {
                 workingDirectory: worktreeDir
             })
 
-            expect(result.metadata.canonicalProjectPath).toBe(realpathSync(repoRoot))
-            expect(result.metadata.canonicalProjectPath).not.toBe(realpathSync(unrelatedOldBase))
-            expect(result.metadata.canonicalProjectPath).not.toBe(realpathSync(worktreeDir))
+            expect(result.metadata.canonicalProjectKey).toBe(realpathSync(join(repoRoot, '.git')))
+            expect(result.metadata.canonicalProjectKey).not.toBe(realpathSync(unrelatedOldBase))
+            expect(result.metadata.canonicalProjectKey).not.toBe(realpathSync(worktreeDir))
         } finally {
             rmSync(repoRoot, { recursive: true, force: true })
             rmSync(worktreeContainer, { recursive: true, force: true })
@@ -276,7 +277,7 @@ describe('bootstrapExistingSession', () => {
         }
     })
 
-    it('omits canonicalProjectPath on reopen when the resumed directory no longer exists', async () => {
+    it('omits canonicalProjectKey on reopen when the resumed directory no longer exists', async () => {
         const session = createSession()
         const missingWorkingDirectory = `${os.tmpdir()}/hapi-sessionFactory-reopen-missing-${randomUUID()}`
         const sessionClient = { updateMetadata: vi.fn() }
@@ -291,7 +292,7 @@ describe('bootstrapExistingSession', () => {
             workingDirectory: missingWorkingDirectory
         })
 
-        expect(result.metadata).not.toHaveProperty('canonicalProjectPath')
+        expect(result.metadata).not.toHaveProperty('canonicalProjectKey')
     })
 
     it('ignores the old session\'s stored worktree entirely when it describes a plain, non-git directory', async () => {
@@ -321,8 +322,8 @@ describe('bootstrapExistingSession', () => {
                 workingDirectory: liveWorkingDirectory
             })
 
-            expect(result.metadata.canonicalProjectPath).toBe(realpathSync(liveWorkingDirectory))
-            expect(result.metadata.canonicalProjectPath).not.toBe(realpathSync(oldWorktreeBase))
+            expect(result.metadata.canonicalProjectKey).toBe(realpathSync(liveWorkingDirectory))
+            expect(result.metadata.canonicalProjectKey).not.toBe(realpathSync(oldWorktreeBase))
         } finally {
             rmSync(oldWorktreeBase, { recursive: true, force: true })
             rmSync(liveWorkingDirectory, { recursive: true, force: true })
@@ -754,7 +755,7 @@ describe('bootstrapExistingSession', () => {
         expect(metadata).not.toHaveProperty('hostStartMarker')
     })
 
-    it('records the realpath of the working directory as canonicalProjectPath', () => {
+    it('records the realpath of the working directory as canonicalProjectKey', () => {
         // os.tmpdir() always exists, so realpath succeeds for real.
         const realDir = os.tmpdir()
         const metadata = buildSessionMetadata({
@@ -765,11 +766,11 @@ describe('bootstrapExistingSession', () => {
             now: 123
         })
 
-        expect(metadata.canonicalProjectPath).toBeDefined()
-        expect(metadata.canonicalProjectPath).toBe(realpathSync(realDir))
+        expect(metadata.canonicalProjectKey).toBeDefined()
+        expect(metadata.canonicalProjectKey).toBe(realpathSync(realDir))
     })
 
-    it('omits canonicalProjectPath when the directory cannot be realpathed', () => {
+    it('omits canonicalProjectKey when the directory cannot be realpathed', () => {
         const missingDir = `${os.tmpdir()}/hapi-sessionFactory-test-missing-${randomUUID()}`
         const metadata = buildSessionMetadata({
             flavor: 'claude',
@@ -779,10 +780,10 @@ describe('bootstrapExistingSession', () => {
             now: 123
         })
 
-        expect(metadata).not.toHaveProperty('canonicalProjectPath')
+        expect(metadata).not.toHaveProperty('canonicalProjectKey')
     })
 
-    it('resolves canonicalProjectPath to the repo base for a workingDirectory that is itself a linked git worktree', () => {
+    it('resolves canonicalProjectKey to the repo base for a workingDirectory that is itself a linked git worktree', () => {
         const repoRoot = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-write-repo-'))
         const worktreeContainer = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-write-wt-container-'))
         try {
@@ -798,15 +799,15 @@ describe('bootstrapExistingSession', () => {
                 now: 123
             })
 
-            expect(metadata.canonicalProjectPath).toBe(realpathSync(repoRoot))
-            expect(metadata.canonicalProjectPath).not.toBe(realpathSync(worktreeDir))
+            expect(metadata.canonicalProjectKey).toBe(realpathSync(join(repoRoot, '.git')))
+            expect(metadata.canonicalProjectKey).not.toBe(realpathSync(worktreeDir))
         } finally {
             rmSync(repoRoot, { recursive: true, force: true })
             rmSync(worktreeContainer, { recursive: true, force: true })
         }
     })
 
-    it('ignores HAPI_WORKTREE_* env vars entirely when resolving canonicalProjectPath (Codex attach regression)', () => {
+    it('ignores HAPI_WORKTREE_* env vars entirely when resolving canonicalProjectKey (Codex attach regression)', () => {
         // Attaching a Codex thread passes that thread's own cwd as
         // workingDirectory, which can be a repo the attaching CLI process
         // itself knows nothing about — env vars describing some OTHER
@@ -837,8 +838,8 @@ describe('bootstrapExistingSession', () => {
                 now: 123
             })
 
-            expect(metadata.canonicalProjectPath).toBe(realpathSync(attachedWorkingDirectory))
-            expect(metadata.canonicalProjectPath).not.toBe(realpathSync(os.tmpdir()))
+            expect(metadata.canonicalProjectKey).toBe(realpathSync(attachedWorkingDirectory))
+            expect(metadata.canonicalProjectKey).not.toBe(realpathSync(os.tmpdir()))
         } finally {
             rmSync(unrelatedWorktreeCheckout, { recursive: true, force: true })
             rmSync(attachedWorkingDirectory, { recursive: true, force: true })
@@ -850,7 +851,7 @@ describe('bootstrapExistingSession', () => {
         }
     })
 
-    it('resolves canonicalProjectPath to a nested independent repo\'s own base, not the outer worktree it sits inside', () => {
+    it('resolves canonicalProjectKey to a nested independent repo\'s own base, not the outer worktree it sits inside', () => {
         // A directory merely nested inside another repo's worktree is not
         // part of that worktree — git resolves to the nearest enclosing
         // repository, which here is the nested repo itself.
@@ -873,24 +874,63 @@ describe('bootstrapExistingSession', () => {
                 now: 123
             })
 
-            expect(metadata.canonicalProjectPath).toBe(realpathSync(nestedRepoDir))
-            expect(metadata.canonicalProjectPath).not.toBe(realpathSync(outerRepoRoot))
+            expect(metadata.canonicalProjectKey).toBe(realpathSync(join(nestedRepoDir, '.git')))
+            expect(metadata.canonicalProjectKey).not.toBe(realpathSync(outerRepoRoot))
         } finally {
             rmSync(outerRepoRoot, { recursive: true, force: true })
             rmSync(outerWorktreeContainer, { recursive: true, force: true })
         }
     })
 
-    it('omits canonicalProjectPath entirely for a linked worktree whose primary checkout is indeterminate, rather than falling back to the worktree\'s own path', () => {
-        // discoverWorktreeFromDirectory() returns 'indeterminate' (not null)
-        // for a linked worktree of a --separate-git-dir main checkout — it
-        // IS confirmed to be a worktree, just one whose primary location
-        // can't be established. Falling back to workingDirectory itself
-        // here would produce a real, resolvable path (the worktree's own
-        // directory) that silently never groups with its primary checkout.
-        const gitDataDir = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-indeterminate-gitdata-'))
-        const checkoutDir = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-indeterminate-checkout-'))
-        const worktreeContainer = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-indeterminate-wt-'))
+    it('resolves canonicalProjectKey to the identical value for a worktree of a repo and that repo\'s own primary checkout — the actual cross-category case #2978 reported', () => {
+        // The operator's two real reported sessions were exactly this
+        // shape: one session with no worktree metadata at all (equivalent
+        // to buildSessionMetadata's workingDirectory being the plain
+        // checkout), one a linked worktree of the same repo. An earlier
+        // version of this mechanism branched on "is this a linked
+        // worktree", using git-common-dir for the worktree case and a
+        // plain realpath(workingDirectory) fallback for the non-worktree
+        // case — which fixed every fixture that stayed within one category
+        // or the other, but left exactly this cross-category pair one path
+        // segment apart (missing the trailing `.git`), reproducing the
+        // original bug. Confirmed fixed by direct repro against the real
+        // reported directories before this was written, not assumed from
+        // the mechanism alone.
+        const repoRoot = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-cross-repo-'))
+        const worktreeContainer = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-cross-wt-'))
+        try {
+            initGitRepo(repoRoot)
+            const worktreeDir = join(worktreeContainer, 'feat')
+            git(repoRoot, ['worktree', 'add', '-b', 'feat', worktreeDir])
+
+            const primaryMetadata = buildSessionMetadata({
+                flavor: 'claude', startedBy: 'terminal', workingDirectory: repoRoot, machineId: 'machine-1', now: 123
+            })
+            const worktreeMetadata = buildSessionMetadata({
+                flavor: 'claude', startedBy: 'terminal', workingDirectory: worktreeDir, machineId: 'machine-1', now: 123
+            })
+
+            expect(primaryMetadata.canonicalProjectKey).toBeDefined()
+            expect(primaryMetadata.canonicalProjectKey).toBe(worktreeMetadata.canonicalProjectKey)
+        } finally {
+            rmSync(repoRoot, { recursive: true, force: true })
+            rmSync(worktreeContainer, { recursive: true, force: true })
+        }
+    })
+
+    it('resolves canonicalProjectKey to the identical value for the primary checkout and a linked worktree even when the git directory is relocated', () => {
+        // git init --separate-git-dir relocates the git directory. An
+        // earlier version of this mechanism tried to locate the primary
+        // checkout's own *path* in this case and, failing to find a real
+        // one (git has no administrative record of the main worktree's
+        // location once its git directory moves), omitted the key
+        // entirely for the worktree side while the non-worktree side still
+        // resolved to something — another way the two sides disagreed.
+        // This mechanism never tries to locate a working directory at all,
+        // so there is nothing to fail to locate.
+        const gitDataDir = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-relocated-gitdata-'))
+        const checkoutDir = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-relocated-checkout-'))
+        const worktreeContainer = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-relocated-wt-'))
         try {
             git(checkoutDir, ['init', '-q', `--separate-git-dir=${join(gitDataDir, 'repo.git')}`])
             writeFileSync(join(checkoutDir, 'README'), 'x\n')
@@ -899,15 +939,16 @@ describe('bootstrapExistingSession', () => {
             const worktreeDir = join(worktreeContainer, 'feat')
             git(checkoutDir, ['worktree', 'add', '-b', 'feat', worktreeDir])
 
-            const metadata = buildSessionMetadata({
-                flavor: 'claude',
-                startedBy: 'terminal',
-                workingDirectory: worktreeDir,
-                machineId: 'machine-1',
-                now: 123
+            const primaryMetadata = buildSessionMetadata({
+                flavor: 'claude', startedBy: 'terminal', workingDirectory: checkoutDir, machineId: 'machine-1', now: 123
+            })
+            const worktreeMetadata = buildSessionMetadata({
+                flavor: 'claude', startedBy: 'terminal', workingDirectory: worktreeDir, machineId: 'machine-1', now: 123
             })
 
-            expect(metadata).not.toHaveProperty('canonicalProjectPath')
+            expect(primaryMetadata.canonicalProjectKey).toBeDefined()
+            expect(primaryMetadata.canonicalProjectKey).toBe(worktreeMetadata.canonicalProjectKey)
+            expect(primaryMetadata.canonicalProjectKey).toBe(realpathSync(join(gitDataDir, 'repo.git')))
         } finally {
             rmSync(gitDataDir, { recursive: true, force: true })
             rmSync(checkoutDir, { recursive: true, force: true })

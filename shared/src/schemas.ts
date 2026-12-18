@@ -186,14 +186,20 @@ export type ExternalRefs = z.infer<typeof ExternalRefsSchema>
 
 export const MetadataSchema = z.object({
     path: z.string(),
-    // CLI-computed realpath() of the project directory (worktree.basePath for
-    // worktree sessions, path otherwise), recorded at write time on the
-    // session's own machine. Grouping-only: never shown in any UI, since
-    // `path`/`worktree.basePath` already carry the logical spelling users
-    // expect from Copy Path / New Session. Absent whenever realpath failed or
-    // this session's metadata predates the field — grouping falls back to the
-    // existing path-based heuristic for that row. tiann/hapi#2978.
-    canonicalProjectPath: z.string().optional(),
+    // Opaque, machine-scoped grouping key for the repo `path` belongs to —
+    // CLI-computed at write time via git's own common-directory identity
+    // (identical whether the session's directory is a repo's primary
+    // checkout or any linked worktree of it), with a realpath() fallback
+    // for a directory that isn't a git repo at all. NEVER a display value:
+    // despite being path-shaped (it is frequently a real but unremarkable
+    // directory like a repo's own `.git`), it is not a project directory a
+    // user should ever see — `path`/`worktree.basePath` already carry the
+    // logical spelling Copy Path / New Session and any UI label must keep
+    // showing. Compare it for equality only. Absent whenever discovery
+    // failed or this session's metadata predates the field — grouping
+    // falls back to the existing path-based heuristic for that row.
+    // tiann/hapi#2978.
+    canonicalProjectKey: z.string().optional(),
     host: z.string(),
     version: z.string().optional(),
     name: z.string().optional(),

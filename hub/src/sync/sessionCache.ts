@@ -156,16 +156,16 @@ export function mergeSessionMetadataForSessionMerge(
         changed = true
     }
 
-    // canonicalProjectPath is realpath() of the directory discoverWorktreeFromDirectory()
-    // resolves `path` to (cli/src/agent/sessionFactory.ts) — a function of
-    // `path` alone, not `worktree`, which plays no part in the basis. So
+    // canonicalProjectKey is resolveProjectCanonicalKey(path)
+    // (cli/src/agent/sessionFactory.ts) — a function of `path` alone, not
+    // `worktree`, which plays no part in the basis. So
     // this only follows the `path` carry-forward below, not the `worktree`
     // one above: carrying `worktree` forward while `path` stays the new
-    // row's own value must leave canonicalProjectPath as the new row's own
+    // row's own value must leave canonicalProjectKey as the new row's own
     // value too, or the merged pair would describe two different
     // directories. tiann/hapi#2978.
     //
-    // The machineId check is semantic, not defensive: canonicalProjectPath
+    // The machineId check is semantic, not defensive: canonicalProjectKey
     // means "this directory, on this machine". A value computed on one
     // machine is wrong by definition for a row now associated with another
     // — not merely possibly stale — so this guard can never become
@@ -175,14 +175,14 @@ export function mergeSessionMetadataForSessionMerge(
         changed = true
 
         const machineMatches = oldObj.machineId === merged.machineId
-        const oldCanonical = machineMatches && typeof oldObj.canonicalProjectPath === 'string'
-            ? oldObj.canonicalProjectPath
+        const oldCanonical = machineMatches && typeof oldObj.canonicalProjectKey === 'string'
+            ? oldObj.canonicalProjectKey
             : undefined
-        if (merged.canonicalProjectPath !== oldCanonical) {
+        if (merged.canonicalProjectKey !== oldCanonical) {
             if (oldCanonical !== undefined) {
-                merged.canonicalProjectPath = oldCanonical
+                merged.canonicalProjectKey = oldCanonical
             } else {
-                delete merged.canonicalProjectPath
+                delete merged.canonicalProjectKey
             }
             changed = true
         }

@@ -14,7 +14,7 @@ import { logger } from '@/ui/logger'
 import { runtimePath } from '@/projectPath'
 import { getInvokedCwd } from '@/utils/invokedCwd'
 import { getProcessStartMarker } from '@/utils/process'
-import { discoverWorktreeFromDirectory, readWorktreeEnv } from '@/utils/worktreeEnv'
+import { discoverGitCommonDir, readWorktreeEnv } from '@/utils/worktreeEnv'
 import { getNativeIdFields } from '@hapi/protocol'
 import { CURRENT_MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
 import { exportHapiSessionEnv } from '@/agent/hapiSessionEnv'
@@ -111,17 +111,17 @@ export function buildMachineMetadata(options?: {
 }
 
 /**
- * realpath() of a session's project directory, for the hub/client-side
- * canonical grouping key (tiann/hapi#2978) — never for display. On failure
- * (deleted directory, permissions, a transient FS hiccup) this returns
- * undefined rather than falling back to the unresolved `dir`: a fallback
- * value written under a field named "canonical" would silently reintroduce
- * the exact symlink-spelling bug this field exists to fix, just dressed up
- * as resolved. Omitting it instead means the caller has no canonical path for
+ * realpath() of `dir`, for the hub/client-side canonical grouping key
+ * (tiann/hapi#2978) — never for display. On failure (deleted directory,
+ * permissions, a transient FS hiccup) this returns undefined rather than
+ * falling back to the unresolved `dir`: a fallback value written under a
+ * field named "canonical" would silently reintroduce the exact
+ * symlink-spelling bug this field exists to fix, just dressed up as
+ * resolved. Omitting it instead means the caller has no canonical key for
  * this write, and grouping falls back to the existing logical-path heuristic
  * for that row — unchanged, never worse, behavior.
  */
-function resolveCanonicalProjectPath(dir: string): string | undefined {
+function realpathOrUndefined(dir: string): string | undefined {
     try {
         return realpathSync(dir)
     } catch {
@@ -130,36 +130,33 @@ function resolveCanonicalProjectPath(dir: string): string | undefined {
 }
 
 /**
- * canonicalProjectPath's basis for `directory` — the repo base of the git
- * worktree `directory` itself is inside, or `directory` otherwise.
+ * canonicalProjectKey's basis for `directory` — git's own common directory
+ * for the repo `directory` belongs to, or `directory` itself when it isn't
+ * inside a git repo at all.
  *
- * Deliberately rediscovers this fresh via git rather than trusting any
- * worktree info already attached to the session's metadata. That metadata's
- * worktree can describe a directory other than the one this call is about:
- * readWorktreeEnv() (used for metadata.worktree, a display field, untouched
- * here) probes this process's own invoked cwd or HAPI_WORKTREE_* env vars,
- * neither of which is guaranteed to match `directory` — e.g. attaching a
- * Codex thread passes that thread's own cwd as `directory`, which can differ
+ * Deliberately does not branch on "is `directory` a linked worktree":
+ * discoverGitCommonDir() returns the identical value whether `directory` is
+ * a repo's primary checkout or any linked worktree of it, verified by
+ * direct repro against two real, previously-reported sessions of the same
+ * project — one with no worktree metadata, one a linked worktree — so
+ * there is no separate "worktree" case to handle, and no primary-checkout
+ * *path* to locate or guess at all. An earlier version of this function did
+ * branch on that distinction and fell back to realpathing `directory`
+ * itself for the non-worktree case; that passed every synthetic fixture
+ * because none of them ever compared a non-worktree directory against a
+ * worktree of the *same* repo, and it left the originally-reported bug
+ * exactly as broken, one path segment short of the worktree case's answer.
+ *
+ * Rediscovers fresh via git rather than trusting any worktree info already
+ * attached to the session's metadata, for the same reason: that metadata's
+ * worktree can describe a directory other than `directory` itself (e.g.
+ * attaching a Codex thread passes that thread's own cwd, which can differ
  * entirely from whatever repo the attaching CLI process happens to be
- * invoked from. And a directory merely nested inside another worktree's path
- * is not the same thing as belonging to it — a path-prefix containment check
- * would wrongly accept that case, where asking git to resolve `directory`'s
- * own nearest enclosing repository does not. Querying git directly sidesteps
- * both: there is no second, borrowed source of worktree info to verify
- * against, so there is nothing for it to disagree with.
- *
- * discoverWorktreeFromDirectory() can return 'indeterminate': `directory`
- * is confirmed to be a linked worktree, but its primary checkout's own
- * location couldn't be established. That must not fall back to realpathing
- * `directory` itself — that's a real, resolvable path (the linked
- * checkout's own directory), so it would silently produce a session that
- * never groups with its own primary checkout. Omit entirely instead; only
- * a directory that was never a worktree at all falls back to itself.
+ * invoked from).
  */
-function resolveProjectCanonicalPath(directory: string): string | undefined {
-    const discoveredWorktree = discoverWorktreeFromDirectory(directory)
-    if (discoveredWorktree === 'indeterminate') return undefined
-    return resolveCanonicalProjectPath(discoveredWorktree?.basePath ?? directory)
+function resolveProjectCanonicalKey(directory: string): string | undefined {
+    const gitCommonDir = discoverGitCommonDir(directory)
+    return realpathOrUndefined(gitCommonDir ?? directory)
 }
 
 export function buildSessionMetadata(options: {
@@ -173,7 +170,7 @@ export function buildSessionMetadata(options: {
     const happyLibDir = runtimePath()
     const worktreeInfo = readWorktreeEnv()
     const now = options.now ?? Date.now()
-    const canonicalProjectPath = resolveProjectCanonicalPath(options.workingDirectory)
+    const canonicalProjectKey = resolveProjectCanonicalKey(options.workingDirectory)
 
     const metadata: Metadata = {
         path: options.workingDirectory,
@@ -202,7 +199,7 @@ export function buildSessionMetadata(options: {
             terminal: true
         },
         worktree: worktreeInfo ?? undefined,
-        ...(canonicalProjectPath ? { canonicalProjectPath } : {}),
+        ...(canonicalProjectKey ? { canonicalProjectKey } : {}),
         ...options.metadataOverrides
     }
     // The confirmation describes one launch and an ACP-confirmed native id.
@@ -532,18 +529,28 @@ export async function bootstrapExistingSession(options: {
                 ...options.metadataOverrides?.capabilities
             }
         }
-        // canonicalProjectPath on baseMetadata was computed against
+        // canonicalProjectKey on baseMetadata was computed against
         // options.workingDirectory, but preserved fields or metadataOverrides
         // can replace updated.path with a different directory afterward.
-        // Recompute from updated.path itself — resolveProjectCanonicalPath
+        // Recompute from updated.path itself — resolveProjectCanonicalKey
         // rediscovers the worktree fresh rather than reusing any value
         // already attached to the metadata, so there's no stale basis to
         // carry forward in the first place.
-        const finalCanonicalProjectPath = resolveProjectCanonicalPath(updated.path)
-        if (finalCanonicalProjectPath) {
-            updated.canonicalProjectPath = finalCanonicalProjectPath
+        //
+        // Reuse baseMetadata's own already-computed value when updated.path
+        // hasn't actually moved from options.workingDirectory, rather than
+        // re-running the git subprocess chain: buildUpdatedMetadata can be
+        // invoked more than once per bootstrap (this call, then again as
+        // session.updateMetadata's callback, possibly repeated on a CAS
+        // retry), and updated.path is the same value every time unless a
+        // caller's metadataOverrides genuinely replaces it.
+        const finalCanonicalProjectKey = updated.path === baseMetadata.path
+            ? baseMetadata.canonicalProjectKey
+            : resolveProjectCanonicalKey(updated.path)
+        if (finalCanonicalProjectKey) {
+            updated.canonicalProjectKey = finalCanonicalProjectKey
         } else {
-            delete updated.canonicalProjectPath
+            delete updated.canonicalProjectKey
         }
         // A reopen invalidates any earlier confirmation before ACP reopens the
         // native session, including one supplied through metadata overrides.

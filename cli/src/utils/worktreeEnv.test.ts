@@ -3,13 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, describe, expect, it } from 'vitest';
-import { discoverWorktreeFromDirectory } from './worktreeEnv';
+import { discoverGitCommonDir } from './worktreeEnv';
 
-function basePathOf(info: ReturnType<typeof discoverWorktreeFromDirectory>): string | undefined {
-    return info && typeof info === 'object' ? info.basePath : undefined;
-}
-
-describe('discoverWorktreeFromDirectory', () => {
+describe('discoverGitCommonDir', () => {
     const temps: string[] = [];
     const restoreEnv: Array<() => void> = [];
 
@@ -60,53 +56,106 @@ describe('discoverWorktreeFromDirectory', () => {
         });
     }
 
-    it('resolves basePath to the primary checkout for a plain (non-separated) linked worktree', () => {
-        const repoRoot = tempDir('hapi-worktreeEnv-plain-repo-');
+    it('resolves the primary checkout and a linked worktree of it to the identical key — the actual cross-category case #2978 reported', () => {
+        // The earlier (rejected) design branched on "is this directory a
+        // linked worktree": a linked worktree used git-common-dir as its
+        // basis, while a plain, non-worktree directory fell back to
+        // realpathing itself — one path segment short of the worktree
+        // case's answer. That passed every fixture that compared
+        // worktree-with-worktree or plain-with-plain, and never caught that
+        // it left a *primary checkout* and a *linked worktree of the same
+        // repo* with two different keys — which is exactly the shape of
+        // the originally reported bug (one session with no worktree
+        // metadata, one a linked worktree). This test deliberately spans
+        // that boundary rather than sampling within one side of it.
+        const repoRoot = tempDir('hapi-worktreeEnv-cross-repo-');
         initGitRepo(repoRoot);
-        const worktreeDir = join(tempDir('hapi-worktreeEnv-plain-wt-'), 'feat');
+        const worktreeDir = join(tempDir('hapi-worktreeEnv-cross-wt-'), 'feat');
         git(repoRoot, ['worktree', 'add', '-b', 'feat', worktreeDir]);
 
-        const info = discoverWorktreeFromDirectory(worktreeDir);
+        const primaryKey = discoverGitCommonDir(repoRoot);
+        const worktreeKey = discoverGitCommonDir(worktreeDir);
 
-        expect(basePathOf(info)).toBe(realpathSync(repoRoot));
+        expect(primaryKey).not.toBeNull();
+        expect(primaryKey).toBe(worktreeKey);
+        expect(primaryKey).toBe(realpathSync(join(repoRoot, '.git')));
     });
 
-    it('reports \'indeterminate\' (not null, not a fallback value) when the main checkout\'s git directory is stored separately', () => {
+    it('resolves the primary checkout and a linked worktree to the identical key when the git directory is relocated', () => {
         // git init --separate-git-dir moves the .git contents elsewhere.
-        // dirname(gitCommonDir) would wrongly resolve to that storage
-        // location's parent. `git worktree list` itself has nothing better
-        // to offer here either — it has no recorded location for the *main*
-        // worktree in this configuration, and reports the relocated git
-        // directory in its place.
-        //
-        // This is distinct from `null` ("not a worktree at all"): `dir` here
-        // IS confirmed to be a linked worktree, just one whose primary
-        // location couldn't be established. A caller that treated this the
-        // same as `null` and fell back to realpathing `dir` itself would get
-        // a real, resolvable path — the linked checkout's own directory —
-        // which silently never groups with the primary checkout it's
-        // actually part of.
+        // git-common-dir is unaffected by the relocation — querying it from
+        // the primary checkout or from a linked worktree returns the same
+        // value either way, which is the property this whole mechanism
+        // relies on instead of trying to locate or infer a working directory.
         const gitDataDir = tempDir('hapi-worktreeEnv-separate-gitdata-');
         const checkoutDir = tempDir('hapi-worktreeEnv-separate-checkout-');
-        git(checkoutDir, ['init', '-q', `--separate-git-dir=${join(gitDataDir, 'repo.git')}`]);
+        const relocatedGitDir = join(gitDataDir, 'repo.git');
+        git(checkoutDir, ['init', '-q', `--separate-git-dir=${relocatedGitDir}`]);
         writeFileSync(join(checkoutDir, 'README'), 'x\n');
         git(checkoutDir, ['add', 'README']);
         git(checkoutDir, ['commit', '-q', '-m', 'init']);
         const worktreeDir = join(tempDir('hapi-worktreeEnv-separate-wt-'), 'feat');
         git(checkoutDir, ['worktree', 'add', '-b', 'feat', worktreeDir]);
 
-        const info = discoverWorktreeFromDirectory(worktreeDir);
+        const primaryKey = discoverGitCommonDir(checkoutDir);
+        const worktreeKey = discoverGitCommonDir(worktreeDir);
 
-        expect(info).toBe('indeterminate');
+        expect(primaryKey).not.toBeNull();
+        expect(primaryKey).toBe(worktreeKey);
+        expect(primaryKey).toBe(realpathSync(relocatedGitDir));
     });
 
-    it('does not collide two unrelated repos whose separated git directories share a parent', () => {
-        // Both main checkouts use --separate-git-dir under the same parent.
-        // Neither has a real primary-worktree answer available (see the
-        // test above), so both must come back 'indeterminate' rather than
-        // either one resolving to the shared parent — which would be a
-        // false merge between two unrelated repositories, not just a missed
-        // grouping.
+    it('does not misidentify a relocated git directory literally named .git as the checkout itself', () => {
+        // Git infers a primary worktree's location from its git directory
+        // in some tooling by stripping a trailing ".git" suffix — a
+        // heuristic that misfires when the *relocated* git directory
+        // happens to be named literally ".git" (storage/app/.git), making
+        // "storage/app" look like a plausible checkout even though it has
+        // no relationship to the real one. This mechanism never performs
+        // that inference at all (no git worktree list, no suffix-stripping)
+        // — it only ever trusts git-common-dir verbatim — so there is
+        // nothing here to misidentify.
+        const storageDir = tempDir('hapi-worktreeEnv-dotgitname-storage-');
+        const checkoutDir = tempDir('hapi-worktreeEnv-dotgitname-checkout-');
+        const relocatedGitDir = join(storageDir, '.git');
+        git(checkoutDir, ['init', '-q', `--separate-git-dir=${relocatedGitDir}`]);
+        writeFileSync(join(checkoutDir, 'README'), 'x\n');
+        git(checkoutDir, ['add', 'README']);
+        git(checkoutDir, ['commit', '-q', '-m', 'init']);
+        const worktreeDir = join(tempDir('hapi-worktreeEnv-dotgitname-wt-'), 'feat');
+        git(checkoutDir, ['worktree', 'add', '-b', 'feat', worktreeDir]);
+
+        const primaryKey = discoverGitCommonDir(checkoutDir);
+        const worktreeKey = discoverGitCommonDir(worktreeDir);
+
+        expect(primaryKey).toBe(realpathSync(relocatedGitDir));
+        expect(primaryKey).toBe(worktreeKey);
+        expect(primaryKey).not.toBe(realpathSync(storageDir));
+    });
+
+    it('preserves a trailing space in a relocated git directory name', () => {
+        // A directory name ending in a space is valid on POSIX. Blanket
+        // `.trim()`-ing git subprocess output (rather than stripping only
+        // the trailing record terminator) would silently truncate it —
+        // and the truncated prefix can be a real, existing, unrelated
+        // directory, a silent wrong match rather than a parse failure.
+        const gitDataDir = tempDir('hapi-worktreeEnv-trailingspace-gitdata-');
+        const checkoutDir = tempDir('hapi-worktreeEnv-trailingspace-checkout-');
+        const relocatedGitDirWithSpace = join(gitDataDir, 'repo.git ');
+        const truncatedPrefix = join(gitDataDir, 'repo.git');
+        mkdirSync(truncatedPrefix, { recursive: true });
+        git(checkoutDir, ['init', '-q', `--separate-git-dir=${relocatedGitDirWithSpace}`]);
+        writeFileSync(join(checkoutDir, 'README'), 'x\n');
+        git(checkoutDir, ['add', 'README']);
+        git(checkoutDir, ['commit', '-q', '-m', 'init']);
+
+        const key = discoverGitCommonDir(checkoutDir);
+
+        expect(key).toBe(realpathSync(relocatedGitDirWithSpace));
+        expect(key).not.toBe(realpathSync(truncatedPrefix));
+    });
+
+    it('does not collide two unrelated repos whose relocated git directories share a parent', () => {
         const sharedGitDataDir = tempDir('hapi-worktreeEnv-shared-gitdata-');
         const repoA = tempDir('hapi-worktreeEnv-repoA-');
         const repoB = tempDir('hapi-worktreeEnv-repoB-');
@@ -118,16 +167,13 @@ describe('discoverWorktreeFromDirectory', () => {
         writeFileSync(join(repoB, 'README'), 'b\n');
         git(repoB, ['add', 'README']);
         git(repoB, ['commit', '-q', '-m', 'init']);
-        const worktreeA = join(tempDir('hapi-worktreeEnv-wtA-'), 'feat');
-        const worktreeB = join(tempDir('hapi-worktreeEnv-wtB-'), 'feat');
-        git(repoA, ['worktree', 'add', '-b', 'feat', worktreeA]);
-        git(repoB, ['worktree', 'add', '-b', 'feat', worktreeB]);
 
-        const infoA = discoverWorktreeFromDirectory(worktreeA);
-        const infoB = discoverWorktreeFromDirectory(worktreeB);
+        const keyA = discoverGitCommonDir(repoA);
+        const keyB = discoverGitCommonDir(repoB);
 
-        expect(infoA).toBe('indeterminate');
-        expect(infoB).toBe('indeterminate');
+        expect(keyA).not.toBeNull();
+        expect(keyB).not.toBeNull();
+        expect(keyA).not.toBe(keyB);
     });
 
     it('ignores inherited GIT_DIR/GIT_WORK_TREE pointing at an unrelated repo that physically contains the target', () => {
@@ -140,44 +186,18 @@ describe('discoverWorktreeFromDirectory', () => {
         const targetRepo = join(unrelatedRepo, 'nested', 'target');
         mkdirSync(targetRepo, { recursive: true });
         initGitRepo(targetRepo);
-        const worktreeDir = join(tempDir('hapi-worktreeEnv-nested-wt-'), 'feat');
-        git(targetRepo, ['worktree', 'add', '-b', 'feat', worktreeDir]);
 
         setEnv('GIT_DIR', join(unrelatedRepo, '.git'));
         setEnv('GIT_WORK_TREE', unrelatedRepo);
 
-        const info = discoverWorktreeFromDirectory(worktreeDir);
+        const key = discoverGitCommonDir(targetRepo);
 
-        expect(basePathOf(info)).toBe(realpathSync(targetRepo));
-        expect(basePathOf(info)).not.toBe(realpathSync(unrelatedRepo));
+        expect(key).toBe(realpathSync(join(targetRepo, '.git')));
+        expect(key).not.toBe(realpathSync(join(unrelatedRepo, '.git')));
     });
 
-    it('returns null for a plain, non-worktree directory', () => {
-        const repoRoot = tempDir('hapi-worktreeEnv-nonworktree-');
-        initGitRepo(repoRoot);
-
-        expect(discoverWorktreeFromDirectory(repoRoot)).toBeNull();
-    });
-
-    it('resolves the full primary checkout path even when it contains an embedded newline', () => {
-        // Splitting porcelain output on '\n' (rather than NUL, with -z)
-        // would truncate a path at an embedded newline. Constructing the
-        // truncated prefix as its own real, existing, unrelated directory
-        // proves the bug would be a silent wrong match, not a crash: the
-        // truncated prefix happily passes realpath on its own.
-        const container = tempDir('hapi-worktreeEnv-newline-container-');
-        const prefixDir = join(container, 'app');
-        mkdirSync(prefixDir, { recursive: true });
-        const trickyRepoRoot = join(container, 'app\nv2');
-        mkdirSync(trickyRepoRoot, { recursive: true });
-        initGitRepo(trickyRepoRoot);
-        const worktreeDir = join(tempDir('hapi-worktreeEnv-newline-wt-'), 'feat');
-        git(trickyRepoRoot, ['worktree', 'add', '-b', 'feat', worktreeDir]);
-
-        const info = discoverWorktreeFromDirectory(worktreeDir);
-
-        expect(info === null || info === 'indeterminate').toBe(false);
-        expect(basePathOf(info)).toBe(realpathSync(trickyRepoRoot));
-        expect(basePathOf(info)).not.toBe(realpathSync(prefixDir));
+    it('returns null for a plain, non-git directory', () => {
+        const dir = tempDir('hapi-worktreeEnv-nongit-');
+        expect(discoverGitCommonDir(dir)).toBeNull();
     });
 });

@@ -11,48 +11,43 @@ export function readWorktreeEnv(): WorktreeInfo | null {
 }
 
 /**
- * Discovers the git worktree relationship by probing `dir` itself, not this
- * process's own invoked cwd. For a directory that didn't invoke this
- * process — an attached Codex thread's own cwd, for example — that's the
- * only authoritative way to know what repository it actually belongs to:
- * borrowing the invoking process's own worktree info can describe an
- * unrelated checkout entirely, and a directory merely nested inside another
- * worktree's path is not the same thing as being part of that worktree —
- * git resolves to the nearest enclosing repository either way, which this
- * reuses rather than approximating with a path-prefix check.
+ * The repo identity for `dir` — git's own common directory, resolved
+ * against `dir` itself rather than this process's own invoked cwd. For a
+ * directory that didn't invoke this process — an attached Codex thread's
+ * own cwd, for example — that's the only authoritative way to know what
+ * repository it actually belongs to: borrowing the invoking process's own
+ * context can describe an unrelated repo entirely.
+ *
+ * Deliberately does not ask "is `dir` a linked worktree" at all, and does
+ * not try to locate a *working directory* to use as the basis — both of
+ * those were an earlier, rejected shape. Confirmed by direct repro against
+ * two real, previously-reported sessions of the same repo (one with no
+ * worktree metadata, one a linked worktree): git's own `--git-common-dir`
+ * returns byte-identical values whether queried from the primary checkout
+ * or any linked worktree of it, which is exactly the stable, repo-scoped
+ * identity this needs, with nothing to guess. Realpathing `dir` itself
+ * instead for the primary case — the first, rejected version of this fix —
+ * produces a *different* value one path segment short of the worktree
+ * case's answer (missing the trailing `.git`), so it fixed every synthetic
+ * fixture while leaving the originally-reported bug exactly as broken;
+ * caught only by checking the real reported pair, not more fixtures.
+ *
+ * The returned value is a real, existing directory (git's own metadata
+ * store), but it is not a project directory a human would recognize —
+ * callers must never display it, only compare it.
  *
  * Runs with a minimal env (only what git itself needs — see
  * minimalGitEnv()) so an inherited GIT_DIR/GIT_WORK_TREE/etc. from this
  * process's own invocation can't redirect the probe at a different
- * repository than `dir`, and overrides the probed basePath with
- * resolvePrimaryWorktreePath()'s answer, since dirname(gitCommonDir) is
- * wrong whenever the git directory doesn't live inside the checkout
- * (`git init --separate-git-dir=...`). That relocation is also where git's
- * own worktree registry runs out of information: it tracks a linked
- * worktree's real location, but the *main* worktree's own location is
- * normally inferred from where its git directory lives, which is exactly
- * what `--separate-git-dir` severs — there is no git-recorded answer left
- * to resolve in that case, only the relocated git directory itself, which
- * resolvePrimaryWorktreePath() refuses to mistake for a working directory.
- *
- * Returns three distinct things, not two, because they call for different
- * caller behavior: `null` means `dir` is not a linked worktree at all (the
- * caller should fall back to realpathing `dir` itself — an ordinary,
- * standalone directory); `'indeterminate'` means `dir` *is* confirmed to be
- * a linked worktree, but its primary checkout's location could not be
- * established. Those are not the same case — falling back to `dir` itself
- * for the second one would realpath the linked checkout's own directory,
- * which is a real, resolvable path that silently fails to group with the
- * primary checkout it's actually part of. The only safe answer there is no
- * key at all.
+ * repository than `dir`.
  */
-export function discoverWorktreeFromDirectory(dir: string): WorktreeInfo | null | 'indeterminate' {
+export function discoverGitCommonDir(dir: string): string | null {
     const env = minimalGitEnv();
-    const info = readWorktreeFromGit(dir, env);
-    if (!info) return null;
-    const primaryWorktreePath = resolvePrimaryWorktreePath(dir, env);
-    if (!primaryWorktreePath) return 'indeterminate';
-    return { ...info, basePath: primaryWorktreePath };
+    const isInside = runGit(['rev-parse', '--is-inside-work-tree'], dir, env);
+    if (isInside !== 'true') return null;
+    const gitCommonDir = runGit(['rev-parse', '--git-common-dir'], dir, env);
+    if (!gitCommonDir) return null;
+    return normalizePath(gitCommonDir, dir);
 }
 
 // An allowlist, not a denylist: enumerating which git-behavior-changing
@@ -146,53 +141,6 @@ function readWorktreeFromGit(cwd: string = getInvokedCwd(), env: NodeJS.ProcessE
     }
 }
 
-/**
- * The primary checkout's own path, from git's own worktree registry —
- * authoritative where dirname(gitCommonDir) is not. A repository whose git
- * directory lives outside the checkout (`git init
- * --separate-git-dir=/elsewhere/repo.git`) has a common-dir parent that is
- * just storage, unrelated to where the checkout's files live — and two
- * unrelated repos that happen to store their git directories under the
- * same parent would collide on that parent as a "shared" basePath, a false
- * merge rather than a missed one. `git worktree list` always lists the main
- * worktree first, regardless of where its git directory physically sits.
- */
-function resolvePrimaryWorktreePath(cwd: string, env: NodeJS.ProcessEnv): string | null {
-    // -z terminates each attribute with NUL instead of LF (confirmed: a
-    // worktree entry under -z is `worktree <path>\0HEAD ...\0branch ...\0\0`).
-    // A POSIX path may legally contain a raw newline, which plain
-    // `--porcelain` has no way to escape; splitting its output on '\n' would
-    // truncate such a path at the embedded newline, and the truncated
-    // prefix can itself be a real, existing, unrelated directory — a
-    // silently wrong match, not a parse failure.
-    const output = runGit(['worktree', 'list', '--porcelain', '-z'], cwd, env);
-    if (!output) return null;
-    const firstField = output.split('\0')[0] ?? '';
-    // `s` (dotAll): the path this is extracting may itself contain a raw
-    // newline (the whole reason for parsing -z output instead of plain
-    // porcelain), and `.` does not match '\n' by default.
-    const match = /^worktree (.+)$/s.exec(firstField);
-    if (!match) return null;
-    const primaryWorktreePath = normalizePath(match[1], cwd);
-
-    // `git worktree list`'s own administrative files track a linked
-    // worktree's real location, but not the main worktree's — when the main
-    // checkout was created with `--separate-git-dir`, git has nothing to
-    // report for it except the relocated git directory itself, which it
-    // reports as the "worktree" path. That's not a working directory at
-    // all, so trusting it would produce exactly the false-merge risk this
-    // function exists to avoid (two unrelated repos whose git directories
-    // happen to share a parent would otherwise collide on it). Detect this
-    // by checking whether the reported path actually agrees with git's own
-    // notion of the common git directory it names.
-    const gitCommonDir = runGit(['rev-parse', '--git-common-dir'], cwd, env);
-    if (!gitCommonDir) return null;
-    const resolvedGitCommonDir = normalizePath(gitCommonDir, cwd);
-    if (primaryWorktreePath === resolvedGitCommonDir) return null;
-
-    return primaryWorktreePath;
-}
-
 function runGit(args: string[], cwd: string, env: NodeJS.ProcessEnv = process.env): string | null {
     try {
         const output = execFileSync('git', args, {
@@ -200,8 +148,17 @@ function runGit(args: string[], cwd: string, env: NodeJS.ProcessEnv = process.en
             encoding: 'utf8',
             stdio: ['ignore', 'pipe', 'ignore'],
             env
-        }).trim();
-        return output.length > 0 ? output : null;
+        });
+        // Strip only the trailing record terminator, not every leading and
+        // trailing whitespace character: these are path-valued outputs on
+        // POSIX, where a trailing space in a directory name is legal. A
+        // blanket `.trim()` would silently corrupt that path into a
+        // different, truncated one that can itself be a real, existing,
+        // unrelated directory — the same risk as the other sites in this
+        // field's lifetime, just at the string-handling layer instead of a
+        // logic one.
+        const trimmed = output.replace(/\r?\n$/, '');
+        return trimmed.length > 0 ? trimmed : null;
     } catch {
         return null;
     }

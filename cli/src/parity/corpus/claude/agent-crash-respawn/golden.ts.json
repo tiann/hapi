@@ -109,7 +109,7 @@
               "agentState": {},
               "id": "<uuid:1>",
               "metadata": {
-                "canonicalProjectPath": "<tmp>/project",
+                "canonicalProjectKey": "<tmp>/project",
                 "capabilities": {
                   "terminal": true
                 },
@@ -143,7 +143,7 @@
         "args": [
           {
             "metadata": {
-              "canonicalProjectPath": "<tmp>/project",
+              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "terminal": true
               },
@@ -176,7 +176,7 @@
         "ack": [
           {
             "metadata": {
-              "canonicalProjectPath": "<tmp>/project",
+              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "terminal": true
               },
@@ -207,7 +207,7 @@
           {
             "expectedVersion": 2,
             "metadata": {
-              "canonicalProjectPath": "<tmp>/project",
+              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "terminal": true
               },
@@ -239,7 +239,7 @@
         "ack": [
           {
             "metadata": {
-              "canonicalProjectPath": "<tmp>/project",
+              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
@@ -276,7 +276,7 @@
           {
             "expectedVersion": 3,
             "metadata": {
-              "canonicalProjectPath": "<tmp>/project",
+              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
@@ -314,7 +314,7 @@
         "ack": [
           {
             "metadata": {
-              "canonicalProjectPath": "<tmp>/project",
+              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
@@ -352,7 +352,7 @@
           {
             "expectedVersion": 4,
             "metadata": {
-              "canonicalProjectPath": "<tmp>/project",
+              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
@@ -391,7 +391,7 @@
         "ack": [
           {
             "metadata": {
-              "canonicalProjectPath": "<tmp>/project",
+              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
@@ -435,7 +435,7 @@
           {
             "expectedVersion": 5,
             "metadata": {
-              "canonicalProjectPath": "<tmp>/project",
+              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
@@ -712,7 +712,7 @@
         "ack": [
           {
             "metadata": {
-              "canonicalProjectPath": "<tmp>/project",
+              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
@@ -762,7 +762,7 @@
           {
             "expectedVersion": 6,
             "metadata": {
-              "canonicalProjectPath": "<tmp>/project",
+              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
@@ -813,7 +813,7 @@
         "ack": [
           {
             "metadata": {
-              "canonicalProjectPath": "<tmp>/project",
+              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
@@ -863,7 +863,7 @@
           {
             "expectedVersion": 7,
             "metadata": {
-              "canonicalProjectPath": "<tmp>/project",
+              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
@@ -914,7 +914,7 @@
         "ack": [
           {
             "metadata": {
-              "canonicalProjectPath": "<tmp>/project",
+              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
@@ -965,7 +965,7 @@
           {
             "expectedVersion": 8,
             "metadata": {
-              "canonicalProjectPath": "<tmp>/project",
+              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
@@ -1017,7 +1017,7 @@
         "ack": [
           {
             "metadata": {
-              "canonicalProjectPath": "<tmp>/project",
+              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
@@ -1072,7 +1072,7 @@
           {
             "expectedVersion": 9,
             "metadata": {
-              "canonicalProjectPath": "<tmp>/project",
+              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
@@ -1328,7 +1328,7 @@
             "metadata": {
               "archiveReason": "Hub restart",
               "archivedBy": "cli",
-              "canonicalProjectPath": "<tmp>/project",
+              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
@@ -1385,7 +1385,7 @@
             "metadata": {
               "archiveReason": "Hub restart",
               "archivedBy": "cli",
-              "canonicalProjectPath": "<tmp>/project",
+              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
