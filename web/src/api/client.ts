@@ -158,6 +158,13 @@ export interface GithubCredentialCheck {
     login: string | null
     /** ISO 8601, or null when GitHub reported no expiry. */
     expiresAt: string | null
+    /**
+     * Only meaningful when `result === 'expired'`. 'confirmed' when
+     * GitHub's own rejection message said so; 'inferred' when classified
+     * purely by comparing the recorded expiry to the clock, with no
+     * evidence of whether a rejection or the expiry happened first.
+     */
+    expiredReason: 'confirmed' | 'inferred' | null
     visibleRepoCount: number | null
     visibleRepos: string[]
     hasMoreRepos: boolean

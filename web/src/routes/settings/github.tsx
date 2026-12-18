@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { apiErrorMessage, type GithubCredentialCheckResult, type GithubCredentialStatus } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/Spinner'
@@ -43,6 +43,15 @@ export default function SettingsGithubPage() {
     const [tokenInput, setTokenInput] = useState('')
     const [formError, setFormError] = useState<string | null>(null)
     const [actionError, setActionError] = useState<string | null>(null)
+    // Snapshot of the token the owner actually confirmed by clicking Save --
+    // a plain ref, not state, so an edit to the (still-interactive) input
+    // after confirming cannot change what a PAUSED mutation sends once it
+    // resumes. mutate() with no argument (see save.mutationFn) means the
+    // alternative -- reading tokenInput live -- would use whatever is in
+    // the field at RESUME time, not what was CONFIRMED, if the mutation
+    // pauses on a network drop (the default networkMode) and the owner
+    // edits the field during that window.
+    const confirmedTokenRef = useRef('')
 
     // Scoped by namespace, not just a fixed key: a same-tab account swap
     // without a full reload must get a fresh cache entry, never render a
@@ -78,12 +87,17 @@ export default function SettingsGithubPage() {
         // its stale belief rejected, not silently replace a credential it
         // never displayed. See setGithubCredential's doc comment.
         //
-        // Reads the token from component state rather than taking it as a
-        // `mutate()` argument -- React Query Devtools (enabled in dev,
-        // web/src/main.tsx) displays a mutation's `variables` verbatim, so
-        // passing the raw PAT as the argument would leave it inspectable
-        // there even after the password field clears on success.
-        mutationFn: () => api.setGithubCredential(tokenInput.trim(), statusQuery.data?.revision ?? 0),
+        // Reads the token from a ref, not from `tokenInput` state and not
+        // as a `mutate()` argument. Not state: `tokenInput` stays editable
+        // while a mutation is paused (offline) or in flight, so reading it
+        // live here would send whatever the field holds when the mutation
+        // finally RUNS, not what the owner actually CONFIRMED by clicking
+        // Save -- see confirmedTokenRef. Not an argument: React Query
+        // Devtools (enabled in dev, web/src/main.tsx) displays a
+        // mutation's `variables` verbatim, so passing the raw PAT as the
+        // argument would leave it inspectable there even after the
+        // password field clears on success.
+        mutationFn: () => api.setGithubCredential(confirmedTokenRef.current, statusQuery.data?.revision ?? 0),
         onMutate: async () => {
             // Both errors now render above the configured/unconfigured split
             // (see the comment at that render site), so a stale error from
@@ -239,7 +253,9 @@ export default function SettingsGithubPage() {
                                     className="space-y-2"
                                     onSubmit={(event) => {
                                         event.preventDefault()
-                                        if (!tokenInput.trim() || save.isPending) return
+                                        const trimmed = tokenInput.trim()
+                                        if (!trimmed || save.isPending) return
+                                        confirmedTokenRef.current = trimmed
                                         save.mutate()
                                     }}
                                 >
@@ -295,12 +311,27 @@ export default function SettingsGithubPage() {
                                             <p className={`font-medium ${expiryPassedSinceLastCheck ? 'text-amber-600' : RESULT_COLOR[check.result]}`}>
                                                 {expiryPassedSinceLastCheck
                                                     ? t('settings.github.result.valid.expiryPassed')
-                                                    : t(`settings.github.result.${check.result}`)}
+                                                    : check.result === 'expired' && check.expiredReason === 'inferred'
+                                                        // GitHub's own 401 never said "expired" here -- this
+                                                        // classification came from comparing the recorded
+                                                        // expiry to the clock, with no evidence of whether
+                                                        // the rejection or the expiry came first (it could be
+                                                        // a live revocation that happens to postdate the
+                                                        // recorded expiry). "Token has expired" would assert
+                                                        // a cause the hub never established; say only what's
+                                                        // actually known.
+                                                        ? t('settings.github.result.expired.inferred')
+                                                        : t(`settings.github.result.${check.result}`)}
                                             </p>
                                             {check.login && <p>{t('settings.github.identity', { login: check.login })}</p>}
                                             <p>
                                                 {check.expiresAt
-                                                    ? t('settings.github.expiry', { date: new Date(check.expiresAt).toLocaleString() })
+                                                    ? t(
+                                                        new Date(check.expiresAt).getTime() <= Date.now()
+                                                            ? 'settings.github.expiry.past'
+                                                            : 'settings.github.expiry',
+                                                        { date: new Date(check.expiresAt).toLocaleString() }
+                                                    )
                                                     : t('settings.github.expiry.none')}
                                             </p>
                                             {check.visibleRepoCount !== null && (

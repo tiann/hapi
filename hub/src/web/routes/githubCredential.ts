@@ -40,7 +40,10 @@ function defaultDeps(dataDir: () => string): GithubCredentialRouteDeps {
         getStatus: () => getGithubCredentialStatus(dataDir()),
         setToken: (token, expectedRevision) => setGithubCredential(dataDir(), token, expectedRevision),
         clear: (expectedRevision) => clearGithubCredential(dataDir(), expectedRevision),
-        recheck: async () => (await recheckGithubCredential(dataDir())) ?? getGithubCredentialStatus(dataDir()),
+        // 'throw': this is the manual "Check now" caller, who's waiting on
+        // THIS check's own answer, not whichever write happened to win a
+        // race against it. See recheckGithubCredential's doc comment.
+        recheck: async () => (await recheckGithubCredential(dataDir(), fetch, 'throw')) ?? getGithubCredentialStatus(dataDir()),
     }
 }
 
@@ -101,7 +104,15 @@ export function createGithubCredentialRoutes(
         if (c.get('namespace') !== 'default') {
             return c.json({ error: OWNER_ONLY_ERROR }, 403)
         }
-        return c.json(await deps.recheck())
+        try {
+            return c.json(await deps.recheck())
+        } catch (error) {
+            if (error instanceof GithubCredentialConflictError) {
+                return c.json({ error: error.message, code: 'conflict', status: error.status }, 409)
+            }
+            const message = error instanceof Error ? error.message : 'Failed to recheck credential'
+            return c.json({ error: message }, 500)
+        }
     })
 
     return app

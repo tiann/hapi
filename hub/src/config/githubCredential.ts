@@ -39,6 +39,20 @@ export interface GithubCredentialCheck {
     login: string | null
     /** ISO 8601, or null when GitHub reported no expiry (e.g. a classic PAT without one set). */
     expiresAt: string | null
+    /**
+     * Only meaningful when `result === 'expired'`; `null` otherwise.
+     * `expiresAt`/`confirmedExpiresAt` already distinguish WHERE an expiry
+     * value came from (a fresh header vs. carried forward); this
+     * distinguishes something different -- WHAT a classification of
+     * 'expired' is actually licensed by. 'confirmed' means GitHub's own
+     * rejection message said so. 'inferred' means the hub reasoned it from
+     * comparing a recorded expiry to the clock, with no message and no
+     * earlier-caught revocation either -- two true observations (GitHub
+     * rejected it; the recorded expiry has passed) with no evidence of
+     * their causal order. Presenting both with the same certainty would
+     * assert a cause the hub never actually established.
+     */
+    expiredReason: 'confirmed' | 'inferred' | null
     visibleRepoCount: number | null
     visibleRepos: string[]
     hasMoreRepos: boolean
@@ -256,6 +270,7 @@ export async function checkGithubToken(
             result: 'invalid',
             login: null,
             expiresAt: resolveExpiresAt(null, previousExpiresAt),
+            expiredReason: null,
             visibleRepoCount: null,
             visibleRepos: [],
             hasMoreRepos: false,
@@ -283,6 +298,7 @@ export async function checkGithubToken(
             result: 'error',
             login: null,
             expiresAt: resolveExpiresAt(null, previousExpiresAt),
+            expiredReason: null,
             visibleRepoCount: null,
             visibleRepos: [],
             hasMoreRepos: false,
@@ -339,10 +355,16 @@ export async function checkGithubToken(
         const confirmedExpiryHasPassed = confirmedExpiresAt !== null
             && new Date(confirmedExpiresAt).getTime() <= Date.now()
         const expired = messageSaysExpired || (confirmedExpiryHasPassed && !confirmedInvalidBeforeExpiry)
+        // GitHub's own word is confirmation; the clock-comparison fallback
+        // is an inference from two true facts (rejected; recorded expiry
+        // passed) with no evidence of which caused which -- see
+        // GithubCredentialCheck.expiredReason's doc comment.
+        const expiredReason: 'confirmed' | 'inferred' | null = !expired ? null : (messageSaysExpired ? 'confirmed' : 'inferred')
         return {
             result: expired ? 'expired' : 'invalid',
             login: null,
             expiresAt,
+            expiredReason,
             visibleRepoCount: null,
             visibleRepos: [],
             hasMoreRepos: false,
@@ -374,6 +396,7 @@ export async function checkGithubToken(
                 result: 'rate_limited',
                 login: null,
                 expiresAt,
+                expiredReason: null,
                 visibleRepoCount: null,
                 visibleRepos: [],
                 hasMoreRepos: false,
@@ -389,6 +412,7 @@ export async function checkGithubToken(
             result: 'error',
             login: null,
             expiresAt,
+            expiredReason: null,
             visibleRepoCount: null,
             visibleRepos: [],
             hasMoreRepos: false,
@@ -416,6 +440,7 @@ export async function checkGithubToken(
             result: 'error',
             login: null,
             expiresAt,
+            expiredReason: null,
             visibleRepoCount: null,
             visibleRepos: [],
             hasMoreRepos: false,
@@ -429,9 +454,14 @@ export async function checkGithubToken(
     const repos = await fetchVisibleRepos(token, fetchImpl)
 
     return {
+        // A 2xx response never carries an "expired" message -- GitHub
+        // accepted the credential at the transport level, so a past
+        // recorded expiry here is always this function's own inference
+        // from the clock, never something GitHub itself asserted.
         result: expired ? 'expired' : 'valid',
         login,
         expiresAt,
+        expiredReason: expired ? 'inferred' : null,
         visibleRepoCount: repos?.count ?? null,
         visibleRepos: repos?.sample ?? [],
         hasMoreRepos: repos?.hasMore ?? false,
@@ -685,16 +715,30 @@ export async function clearGithubCredential(dataDir: string, expectedRevision: n
  * runs every 6h) check was in flight, the result is discarded rather than
  * resurrecting stale state.
  */
+/**
+ * `onDiscard` defaults to `'return'` (silently report current status) for
+ * the periodic timer and the startup catch-up check below, which have no
+ * caller waiting on a specific answer. The manual "Check now" route is
+ * different: a human clicked a button expecting *this* check's own
+ * result. If a concurrent write (a save, or another check) commits first
+ * and this one's write is discarded, silently returning the WINNING
+ * write's status would present someone else's answer as if it were the
+ * caller's own fresh check — most dangerously, a scheduled check that
+ * just confirmed "Working" could silently paper over a manual check that
+ * was busy discovering a revocation. Pass `'throw'` for that caller so
+ * the route can map the discard to a conflict instead.
+ */
 export async function recheckGithubCredential(
     dataDir: string,
-    fetchImpl: FetchLike = fetch
+    fetchImpl: FetchLike = fetch,
+    onDiscard: 'throw' | 'return' = 'return'
 ): Promise<GithubCredentialStatus | null> {
     const settingsFile = getSettingsFile(dataDir)
     const settings = await readSettings(settingsFile)
     const stored = settings?.githubCredential ?? null
     const token = stored?.token
     if (!token) return null
-    return validateAndPersist(dataDir, token, fetchImpl, stored?.revision ?? 0, stored, 'return')
+    return validateAndPersist(dataDir, token, fetchImpl, stored?.revision ?? 0, stored, onDiscard)
 }
 
 /** Expiry drift is the whole point (tiann/hapi#2969) — check well before a fine-grained token's default lifetime lapses. */

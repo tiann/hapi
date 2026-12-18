@@ -40,6 +40,7 @@ function fakeRecord(
 ): GithubCredentialPreviousRecord {
     const fullCheck: GithubCredentialCheck = {
         login: 'octocat',
+        expiredReason: null,
         visibleRepoCount: null,
         visibleRepos: [],
         hasMoreRepos: false,
@@ -137,6 +138,10 @@ describe('githubCredential', () => {
 
             const check = await checkGithubToken('token-abc', fetchImpl)
             expect(check.result).toBe('expired')
+            // A 2xx response never carries an "expired" message -- GitHub
+            // accepted the credential; this is the hub's own inference
+            // from comparing the header to the clock, not a GitHub assertion.
+            expect(check.expiredReason).toBe('inferred')
         })
 
         it('reports invalid (not error or rate_limited) on 401 — bad credentials is a distinct state', async () => {
@@ -152,6 +157,8 @@ describe('githubCredential', () => {
             ) as unknown as typeof fetch
             const check = await checkGithubToken('expired-token', fetchImpl)
             expect(check.result).toBe('expired')
+            // GitHub's own words confirmed it -- the strongest provenance.
+            expect(check.expiredReason).toBe('confirmed')
         })
 
         it('reports rate_limited (not invalid) on 403 with zero remaining quota', async () => {
@@ -308,6 +315,14 @@ describe('githubCredential', () => {
             const check = await checkGithubToken('expired-token', fetchImpl, fakeRecord('expired-token', { result: 'valid', expiresAt: pastExpiry }))
             expect(check.result).toBe('expired')
             expect(check.expiresAt).toBe(pastExpiry)
+            // 'Bad credentials' says nothing about expiry -- this is purely
+            // the clock-comparison inference, not a GitHub confirmation.
+            // That's exactly the ambiguity finding #341 (round 10) named:
+            // the hub observed a rejection and a passed expiry, but has no
+            // evidence either one CAUSED the other (e.g. a live revocation
+            // that happens to postdate the recorded expiry would look
+            // identical from here).
+            expect(check.expiredReason).toBe('inferred')
         })
 
         it('ASYMMETRY 1: a confirmed pre-expiry revocation keeps winning even after the clock later passes the (by-then-irrelevant) once-future expiry — no new evidence arrived', async () => {
@@ -592,6 +607,40 @@ describe('githubCredential', () => {
 
             const onDisk = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'))
             expect(onDisk.githubCredential.token).toBe('token-B')
+        })
+
+        it('a manual recheck (onDiscard: "throw") throws a conflict instead of silently reporting a concurrent write\'s result as its own — a human waiting on THIS check must not be shown someone else\'s answer', async () => {
+            dir = makeTempDir()
+            const seedFetch = (async () => jsonResponse({ login: 'octocat' })) as unknown as typeof fetch
+            await setGithubCredential(dir, 'token-A', 0, seedFetch)
+
+            const raceFetch = (async (url: string | URL) => {
+                const href = url.toString()
+                if (href.endsWith('/user')) {
+                    // A scheduled check of the same credential commits
+                    // while this manual "Check now" is still validating --
+                    // reporting the scheduled check's "Working" as if it
+                    // were the manual check's own answer would hide the
+                    // very thing the owner clicked the button to find out.
+                    await setGithubCredential(dir as string, 'token-A', await currentRevision(dir as string), seedFetch)
+                    return jsonResponse({ message: 'Bad credentials' }, { status: 401 })
+                }
+                return jsonResponse([])
+            }) as unknown as typeof fetch
+
+            let caught: unknown = null
+            try {
+                await recheckGithubCredential(dir, raceFetch, 'throw')
+            } catch (error) {
+                caught = error
+            }
+
+            expect(caught).toBeInstanceOf(GithubCredentialConflictError)
+            // The scheduled check's result (still "Working") must be what
+            // a background caller would see -- this isn't about data
+            // correctness, only about the manual caller not being told
+            // it's their own answer.
+            expect((caught as GithubCredentialConflictError).status.check?.result).toBe('valid')
         })
 
         it('an explicit save throws a conflict instead of resurrecting over a Remove that lands mid-validation — a discarded save must not read as success', async () => {

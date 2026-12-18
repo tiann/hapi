@@ -48,6 +48,7 @@ describe('github credential routes', () => {
                 result: 'valid',
                 login: 'octocat',
                 expiresAt: null,
+                expiredReason: null,
                 visibleRepoCount: 1,
                 visibleRepos: ['octocat/hello-world'],
                 hasMoreRepos: false,
@@ -204,6 +205,26 @@ describe('github credential routes', () => {
         const response = await app.request('/api/settings/github-credential/recheck', { method: 'POST' })
         expect(response.status).toBe(200)
         expect(rechecked).toBe(true)
+    })
+
+    it('maps a discarded manual recheck to 409 — the owner must not be shown a concurrent write\'s result as their own', async () => {
+        const winningStatus: GithubCredentialStatus = {
+            configured: true,
+            hint: '••••cccc',
+            broadScopeWarning: false,
+            check: null,
+            revision: 3,
+        }
+        const app = createApp({
+            recheck: async () => {
+                throw new GithubCredentialConflictError(winningStatus)
+            },
+        })
+        const response = await app.request('/api/settings/github-credential/recheck', { method: 'POST' })
+        expect(response.status).toBe(409)
+        const body = await response.json() as { code?: string; status?: GithubCredentialStatus }
+        expect(body.code).toBe('conflict')
+        expect(body.status).toEqual(winningStatus)
     })
 
     it('rejects every verb for non-default namespaces (hub-owner-only credential)', async () => {
