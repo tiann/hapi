@@ -226,7 +226,16 @@ function runGit(args: string[], cwd: string, env: NodeJS.ProcessEnv = process.en
         // unrelated directory — the same risk as the other sites in this
         // field's lifetime, just at the string-handling layer instead of a
         // logic one.
-        const trimmed = output.replace(/\r?\n$/, '');
+        //
+        // Strips a bare `\n` only, never an optional leading `\r` too: git's
+        // plumbing commands (rev-parse included) always terminate with a
+        // bare LF on every platform, by long-standing design, specifically
+        // so scripts can parse the output predictably — never CRLF. So any
+        // `\r` immediately before that final `\n` can only be a real,
+        // legal-on-POSIX trailing carriage return that's part of the path
+        // itself, never git's own line ending. Consuming it as if it were
+        // would truncate the path the same way a blanket `.trim()` would.
+        const trimmed = output.replace(/\n$/, '');
         return trimmed.length > 0 ? trimmed : null;
     } catch {
         return null;

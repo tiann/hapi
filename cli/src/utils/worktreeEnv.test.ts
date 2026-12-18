@@ -163,6 +163,58 @@ describe('discoverGitCommonDir', () => {
         expect(key).not.toBe(realpathSync(truncatedPrefix));
     });
 
+    it.skipIf(process.platform === 'win32')('preserves a trailing carriage return in git-common-dir output', () => {
+        // A directory name ending in a literal carriage return is valid on
+        // POSIX, and git's plumbing commands always terminate their own
+        // output with a bare LF on every platform — never CRLF —
+        // specifically so scripts can parse it predictably. So a `\r`
+        // immediately before that final `\n` can only be a real character
+        // from the path itself; consuming an optional leading `\r` as if it
+        // might be git's own line ending (rather than stripping just the
+        // bare `\n`) would truncate the path into a different, real,
+        // existing, unrelated directory — the same risk the trailing-space
+        // test above covers, one character class over.
+        //
+        // Not constructed via `--separate-git-dir`: tried that first, and
+        // found git's own `.git` pointer-file reader strips a trailing `\r`
+        // from the *value* it reads back (treating it as a CRLF artifact of
+        // the pointer file's own line ending), so that specific mechanism
+        // can never actually deliver a `\r`-terminated path to rev-parse's
+        // stdout in the first place — confirmed by direct repro before
+        // writing this test. A fake `git` on PATH exercises the actual
+        // claim (this code's own output-handling for a byte sequence git's
+        // stdout could emit) without depending on which git subcommand, if
+        // any, can really produce it end-to-end today.
+        const realGitPath = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+        const gitDataDir = tempDir('hapi-worktreeEnv-trailingcr-gitdata-');
+        const realDirWithCr = join(gitDataDir, 'repo.git\r');
+        const truncatedPrefix = join(gitDataDir, 'repo.git');
+        mkdirSync(realDirWithCr, { recursive: true });
+        mkdirSync(truncatedPrefix, { recursive: true });
+
+        const checkoutDir = tempDir('hapi-worktreeEnv-trailingcr-checkout-');
+        initGitRepo(checkoutDir);
+
+        const fakeGitDir = tempDir('hapi-worktreeEnv-trailingcr-bin-');
+        const fakeGitPath = join(fakeGitDir, 'git');
+        writeFileSync(fakeGitPath, [
+            '#!/bin/sh',
+            'if [ "$1" = "rev-parse" ] && [ "$2" = "--git-common-dir" ]; then',
+            `    printf '%s\\r\\n' "${truncatedPrefix}"`,
+            '    exit 0',
+            'fi',
+            `exec "${realGitPath}" "$@"`,
+            ''
+        ].join('\n'));
+        chmodSync(fakeGitPath, 0o755);
+        setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
+
+        const key = discoverGitCommonDir(checkoutDir);
+
+        expect(key).toBe(realpathSync(realDirWithCr));
+        expect(key).not.toBe(realpathSync(truncatedPrefix));
+    });
+
     it('does not collide two unrelated repos whose relocated git directories share a parent', () => {
         const sharedGitDataDir = tempDir('hapi-worktreeEnv-shared-gitdata-');
         const repoA = tempDir('hapi-worktreeEnv-repoA-');
