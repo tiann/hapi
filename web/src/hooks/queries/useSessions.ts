@@ -30,7 +30,7 @@ export function useSessions(api: ApiClient | null, options: UseSessionsOptions =
             const current = queryClient.getQueryData<SessionsResponse>(queryKeys.sessions)
             const cached = new Map(current?.sessions.map(s => [s.id, s]))
             const fetched = response.sessions.map(session => reconcileDelayedListSession(cached.get(session.id), session))
-            const sessions = applySessionMembership(fetched, cached, events)
+            const sessions = applySessionMembership(queryClient, fetched, cached, events)
             sessions.sort(compareSessionSummaries)
             return reconcileAttachedJobsFromCache({ ...response, sessions }, current)
         },

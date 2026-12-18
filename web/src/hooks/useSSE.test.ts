@@ -139,6 +139,37 @@ describe('useSSE connection liveness (mobile suspend/resume)', () => {
         }
     )
 
+    it.each(['missing', 'inactive'])('keeps a live addition active on first load when REST reports it as %s', async state => {
+        const { queryClient } = renderUseSSE()
+        const source = FakeEventSource.instances[0]!
+        source.simulateOpen()
+        const child = makeSummary({ id: 'child', active: false, thinkingRevision: 1, hubGeneration: 'hub' })
+        let resolve!: (response: SessionsResponse) => void
+        const getSessions = () => new Promise<SessionsResponse>(done => { resolve = done })
+        const api = { getSessions } as unknown as ApiClient
+        const wrapper = ({ children }: { children: ReactNode }) =>
+            createElement(QueryClientProvider, { client: queryClient }, children)
+        const { result } = renderHook(() => useSessions(api, { enabled: false }), { wrapper })
+
+        await act(async () => {
+            const pending = result.current.refetch()
+            source.simulateMessage({
+                type: 'session-added', sessionId: child.id,
+                data: { ...child, namespace: 'test', seq: 1, createdAt: 1, thinkingAt: 0, agentState: null }
+            })
+            source.simulateMessage({
+                type: 'session-updated', sessionId: child.id,
+                data: { active: true, activeAt: 3000, thinkingRevision: 2, hubGeneration: 'hub' }
+            })
+            expect(queryClient.getQueryData(queryKeys.sessions)).toBeUndefined()
+            resolve({ sessions: state === 'missing' ? [] : [child] })
+            await pending
+        })
+        expect(queryClient.getQueryData<SessionsResponse>(queryKeys.sessions)?.sessions).toMatchObject([
+            { id: child.id, active: true, activeAt: 3000, thinkingRevision: 2 }
+        ])
+    })
+
     it('reconnects on visibility resume when a heartbeat interval was missed', () => {
         const onDisconnect = vi.fn()
         const { unmount } = renderUseSSE({ onDisconnect })

@@ -1,6 +1,8 @@
 import type { QueryClient } from '@tanstack/react-query'
 import { toSessionSummary } from '@hapi/protocol'
-import type { Session, SessionsResponse, SessionSummary } from '@/types/api'
+import type { Session, SessionResponse, SessionsResponse, SessionSummary } from '@/types/api'
+import { queryKeys } from '@/lib/query-keys'
+import { reconcileDelayedListSession } from '@/lib/sessionPatch'
 
 // A row can appear and disappear between two cache snapshots. Track the
 // last explicit membership event for each ID over each request's lifetime.
@@ -26,6 +28,7 @@ export async function readSessionList(client: QueryClient, read: () => Promise<S
 }
 
 export function applySessionMembership(
+    client: QueryClient,
     sessions: SessionSummary[],
     cached: ReadonlyMap<string, SessionSummary>,
     events: Membership
@@ -35,9 +38,21 @@ export function applySessionMembership(
     for (const [id, session] of events) {
         if (!session) {
             rows.delete(id)
-        } else if (!rows.has(id)) {
-            rows.set(id, cached.get(id) ?? toSessionSummary(session))
+            continue
         }
+        // On first load, only the detail cache receives patches after the add.
+        // Use it as the live side of the usual revision check even if REST
+        // already includes an older snapshot of this session.
+        const fetched = rows.get(id)
+        const summary = cached.get(id)
+        if (summary) {
+            if (!fetched) rows.set(id, summary)
+            continue
+        }
+        const live = toSessionSummary(
+            client.getQueryData<SessionResponse>(queryKeys.session(id))?.session ?? session
+        )
+        rows.set(id, fetched ? reconcileDelayedListSession(live, fetched) : live)
     }
     return [...rows.values()]
 }
