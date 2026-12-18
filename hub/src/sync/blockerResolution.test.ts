@@ -1079,13 +1079,15 @@ describe('evaluateBlockedSession', () => {
         const deps: BlockerResolutionDeps = {
             fetchGithubIssue: async () => ({ kind: 'miss' }),
             getSession: (id, namespace) => id === peerId && namespace === 'default'
-                ? session({
-                    id: peerId,
-                    namespace: 'default',
-                    activeTurnStartedAt: laterTurnAt,
-                    thinkingConfirmed: true,
-                    thinkingConfirmedAt: laterTurnAt + 100,
-                    lastNotify: { status: 'done', at: peerAuthorAt, note: null }
+                ? ({
+                    ...session({
+                        id: peerId,
+                        namespace: 'default',
+                        activeTurnStartedAt: laterTurnAt,
+                        thinkingConfirmed: true,
+                        lastNotify: { status: 'done', at: peerAuthorAt, note: null }
+                    }),
+                    thinkingConfirmedAt: laterTurnAt + 100
                 } as Session)
                 : null,
             getNotifyHubObservedAt: (id) => {
