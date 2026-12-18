@@ -28,6 +28,10 @@ vi.mock('./utils/grokBackend', async (importOriginal) => ({
     createGrokBackend: vi.fn(() => {
         const backend = {
             initialize: vi.fn(async () => {}),
+            registerExtensionRequestHandler: vi.fn(),
+            flushPendingMessageBuffers: vi.fn(async () => {}),
+            flushPendingMessageBuffersInOrder: vi.fn(async (after?: () => unknown) => after?.()),
+            openIdleMessageHandler: vi.fn(),
             newSession: vi.fn(async () => {
                 harness.newSessionCalls += 1
                 return 'grok-new-session'
@@ -347,6 +351,27 @@ describe('grokRemoteLauncher runtime config', () => {
 
             expect(session.sendSessionEvent).not.toHaveBeenCalledWith({ type: 'message', message: 'Model not found.' })
             expect(session.sendSessionEvent).toHaveBeenCalledWith({ type: 'message', message: 'ERROR stream failed' })
+        } finally {
+            session.queue.close()
+            await running
+        }
+    })
+
+    it('shows a turn Grok starts by itself and marks its end (#2930)', async () => {
+        const { session } = createSession(true)
+        const waiting = vi.spyOn(session.queue, 'waitForMessagesAndGetAsString')
+        const running = grokRemoteLauncher(session as never, {})
+        try {
+            await vi.waitFor(() => expect(waiting).toHaveBeenCalled())
+            const backend = harness.backends.at(-1)!
+            const handler = (method: string) => backend.registerExtensionRequestHandler.mock.calls
+                .find(([name]) => name === method)![1] as (params: unknown) => Promise<unknown>
+            await handler('_x.ai/queue/changed')({ sessionId: 's', entries: [], runningPromptId: 'remote-turn-1', runningKind: 'prompt' })
+            expect(session.thinking).toBe(true)
+            await handler('_x.ai/session_notification')({ sessionId: 's', update: { sessionUpdate: 'turn_completed', prompt_id: 'task-completed-1' } })
+            expect(backend.flushPendingMessageBuffersInOrder).toHaveBeenCalled()
+            expect(session.thinking).toBe(false)
+            expect(session.sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' })
         } finally {
             session.queue.close()
             await running
