@@ -35,7 +35,7 @@ it.each([{ cached: undefined }, { cached: [] }, { cached: [{ id: 'mint', active:
             )
         })
         await waitFor(() => expect(result.current.error).toBe('Unavailable'))
-        expect(result.current.isLoadingError).toBe(cached === undefined)
+        expect(result.current.listState).toBe(cached === undefined ? 'error' : 'stale')
         expect(result.current.machines).toEqual(cached ?? [])
     }
 )
