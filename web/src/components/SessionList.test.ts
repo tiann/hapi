@@ -2015,6 +2015,56 @@ describe('groupSessionsByDirectory symlink coalesce', () => {
         expect(groups[0]?.sessions.map((s) => s.id).sort()).toEqual(['lower', 'upper'])
     })
 
+    it('never hands Copy Path / New Session a path nobody has, even when the alias heuristic false-merges', () => {
+        // Same evidence shape as the legitimate symlink-alias case this
+        // resolver exists for (valid sibling-worktree relationship + matching
+        // last-two-segment display name) but on an unrelated drive — proof
+        // that resolveSessionGroupDirectory's grouping key cannot tell these
+        // apart from available metadata alone (see its docstring). The group
+        // KEY may still mis-group them; actionPath must never inherit that.
+        const unrelated = makeSession({
+            id: 'unrelated',
+            metadata: {
+                machineId: 'machine-win',
+                path: 'C:/Users/me/coding/hapi-worktrees/feat',
+                worktree: {
+                    basePath: 'D:/mirror/coding/hapi',
+                    branch: 'feat',
+                    name: 'feat',
+                    worktreePath: 'D:/mirror/coding/hapi-worktrees/feat',
+                },
+            },
+        })
+
+        expect(resolveSessionGroupDirectory(unrelated.metadata ?? {})).toBe('C:/Users/me/coding/hapi')
+
+        const groups = groupSessionsByDirectory([unrelated])
+        expect(groups[0]?.actionPath).toBe('D:/mirror/coding/hapi')
+    })
+
+    it('sources actionPath from a real session even when the group spans an alias', () => {
+        const homeSpelling = makeSession({
+            id: 'home',
+            updatedAt: 2,
+            metadata: { machineId: 'machine-oos', path: '/home/me/coding/hapi', name: 'main', flavor: 'claude' },
+        })
+        const sibling = makeSession({
+            id: 'sibling',
+            updatedAt: 1,
+            metadata: {
+                machineId: 'machine-oos',
+                path: '/home/me/coding/hapi-worktrees/feat',
+                worktree: { basePath: '/work/coding/hapi', branch: 'feat', name: 'feat', worktreePath: '/work/coding/hapi-worktrees/feat' },
+            },
+        })
+
+        const groups = groupSessionsByDirectory([homeSpelling, sibling])
+        expect(groups).toHaveLength(1)
+        // The representative session's own, un-rewritten path — a real
+        // directory an actual session reported, never a derived string.
+        expect(groups[0]?.actionPath).toBe('/home/me/coding/hapi')
+    })
+
     it('groups UNC roots that differ only by slash style', () => {
         const backslash = makeSession({
             id: 'bs',

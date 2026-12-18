@@ -163,6 +163,49 @@ describe('SessionList session groups', () => {
         expect(within(memberRow).queryByText(/coding\/proj/)).not.toBeInTheDocument()
     })
 
+    it('does not label a member as elsewhere when it differs from its leader only by Windows path case', () => {
+        // resolveSessionGroupDirectory deliberately preserves each session's
+        // own casing for display (that's what groupSessionsByDirectory's
+        // Windows case-folded map key is already built to tolerate). Comparing
+        // the raw strings here instead of through the same fold reintroduces
+        // a spurious "elsewhere" tag for a member that the bucket key already
+        // treats as the same project.
+        const sessions = [
+            makeSession({
+                id: 'leader',
+                active: true,
+                updatedAt: 300,
+                metadata: {
+                    path: 'C:/Users/Me/coding/hapi',
+                    name: 'Release leader',
+                    flavor: 'claude',
+                    worktree: { name: 'main', branch: 'main', basePath: 'C:/Users/Me/coding/hapi', worktreePath: 'C:/Users/Me/coding/hapi' },
+                },
+            }),
+            makeSession({
+                id: 'member-lowercase',
+                active: true,
+                updatedAt: 200,
+                metadata: {
+                    path: 'c:/users/me/coding/hapi/worktrees/feat',
+                    name: 'Feature branch',
+                    flavor: 'claude',
+                    groupLeaderId: 'leader',
+                    worktree: { name: 'feat', branch: 'feat', basePath: 'c:/users/me/coding/hapi', worktreePath: 'c:/users/me/coding/hapi/worktrees/feat' },
+                },
+            }),
+        ]
+        renderList(sessions)
+
+        const toggle = screen.getByRole('button', { name: /1 member\b/ })
+        fireEvent.click(toggle)
+
+        const members = within(screen.getByTestId('session-group-members'))
+        const memberRow = members.getByRole('button', { name: /Feature branch/ })
+        expect(memberRow).toBeInTheDocument()
+        expect(within(memberRow).queryByText(/coding\/hapi/i)).not.toBeInTheDocument()
+    })
+
     it('floats a waiting member into Blocked instead of reporting it as waiting on the folded leader (#2730)', () => {
         renderList(groupSessions({ pendingRequestsCount: 1, pendingRequestKinds: ['permission'] }))
 

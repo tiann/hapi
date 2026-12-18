@@ -27,6 +27,8 @@ export function isArchivable(session: SessionSummary): boolean {
 export function ProjectGroupRow(props: {
     className: string
     directory: string
+    /** Real, un-rewritten path for the long-press Copy Path action — see `SessionGroup.actionPath`. */
+    actionPath: string
     displayName: string
     sessions: SessionSummary[]
     api: ApiClient | null
@@ -35,7 +37,7 @@ export function ProjectGroupRow(props: {
     onNewSession?: () => void
     children: ReactNode
 }) {
-    const { directory, displayName, api, onClick, onNewSession } = props
+    const { directory, actionPath, displayName, api, onClick, onNewSession } = props
     const { t } = useTranslation()
     const { haptic } = usePlatform()
     const addToast = useAddToast()
@@ -140,7 +142,7 @@ export function ProjectGroupRow(props: {
                         role="menuitem"
                         className={itemClassName}
                         onClick={run(() => {
-                            safeCopyToClipboard(directory).then(
+                            safeCopyToClipboard(actionPath).then(
                                 () => haptic.notification('success'),
                                 () => haptic.notification('error')
                             )

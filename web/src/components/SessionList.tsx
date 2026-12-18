@@ -152,7 +152,8 @@ import { isMentionableSession, SESSION_MENTION_DRAG_MIME } from '@/lib/sessionRe
 import { getWorktreeSessionLabel } from '@/lib/sessionWorktreeLabel'
 import {
     disambiguateProjectGroupTitles,
-    getSessionProjectLabel
+    getSessionProjectLabel,
+    getSessionProjectPath
 } from '@/lib/sessionProjectLabel'
 import { retargetSharePendingTransfer } from '@/lib/sharePendingState'
 import { getPathDisplayName } from '@/utils/path'
@@ -224,6 +225,18 @@ export { getWorktreeSessionLabel } from '@/lib/sessionWorktreeLabel'
 type SessionGroup = {
     key: string
     directory: string
+    /**
+     * A real, un-rewritten path belonging to one actual session in this
+     * group — the only safe target for Copy Path / New Session. `directory`
+     * is a heuristic alias-resolution and can coalesce an unrelated
+     * directory into this group's label (see the comment on
+     * `resolveSessionGroupDirectory`); that is an acceptable cosmetic
+     * mis-grouping, but handing its output to an action that creates a
+     * session or copies a path for the operator to use is not — a wrong
+     * grouping key costs a misplaced row, a wrong action path costs the
+     * operator acting on a directory nobody actually has.
+     */
+    actionPath: string
     displayName: string
     machineId: string | null
     sessions: SessionSummary[]
@@ -658,6 +671,20 @@ function pathComparisonKey(path: string): string {
     return usesWindowsSeparators(path) ? normalized.toLowerCase() : normalized
 }
 
+/**
+ * Key for comparing two `resolveSessionGroupDirectory` outputs for identity
+ * (same project?) rather than display. `resolveSessionGroupDirectory`
+ * deliberately preserves each session's own casing/separator spelling for
+ * display, so two directories that `groupSessionsByDirectory` puts in the
+ * same bucket can still differ as raw strings (e.g. `C:/Users/Me/...` vs
+ * `c:/users/me/...` on Windows). Comparing through this key instead of `!==`
+ * on the raw directory avoids reintroducing that mismatch at a second
+ * comparison site.
+ */
+function directoryGroupKey(directory: string): string {
+    return usesWindowsSeparators(directory) ? pathComparisonKey(directory) : directory
+}
+
 function pathIsUnder(parent: string, child: string): boolean {
     const parentNorm = pathComparisonKey(parent)
     const childNorm = pathComparisonKey(child)
@@ -676,17 +703,44 @@ export type SessionGroupDirectorySource = {
 }
 
 /**
- * Directory used as the sidebar project-group key.
+ * Directory used as the sidebar project-group KEY and display label only —
+ * never for an action. See `SessionGroup.actionPath` for the real,
+ * un-rewritten path Copy Path / New Session must use instead.
  *
  * Prefer worktree.basePath when the session path lives under it. When basePath
  * is a realpath of a symlink prefix (CLI realpaths worktreePath/basePath while
  * metadata.path may still use the logical spelling), require worktreePath to
- * sit under basePath before rewriting the group root from path — display-name
- * collision alone is not alias evidence.
+ * sit under basePath (or match HAPI's sibling `<repo>-worktrees/<name>`
+ * layout) before rewriting the group root from path.
+ *
+ * That alias-evidence gate is NOT sufficient on its own: once it passes, the
+ * actual rewrite below still has to locate the matching occurrence of the
+ * worktree suffix inside `path`, and does so by comparing only the last two
+ * path segments (`getPathDisplayName`) of the candidate against basePath's.
+ * This is provably indistinguishable from a false positive — two sessions on
+ * the same machine, one with `basePath=/work/coding/hapi` and a sibling
+ * worktree, the other an unrelated checkout at
+ * `C:/Users/me/coding/hapi-worktrees/feat` with its own unrelated
+ * `basePath=D:/mirror/coding/hapi`, produce the IDENTICAL evidence shape
+ * (valid sibling-worktree relationship + matching last-two-segment display
+ * name) as the legitimate symlink-alias case this function exists to fix.
+ * Requiring more than two matching segments would reject the legitimate
+ * case too: `/work/coding/hapi` vs `/home/<user>/coding/hapi` only share
+ * `coding/hapi` — there is no stronger signal available in
+ * `SessionGroupDirectorySource` to add. Closing this for real needs either
+ * cross-session evidence (resolving on the whole known session set, not one
+ * session's metadata) or a hub-side canonical key recorded at write time
+ * (tracked as tiann/hapi#2978) — not a tighter regex here. Do not "fix" this
+ * by narrowing the display-name match; that breaks the symlink case instead
+ * of closing the collision. The reason this is only a cosmetic mis-grouping
+ * risk rather than a targeting one is that nothing derived from this
+ * function's return value ever reaches Copy Path, New Session, or any other
+ * action — see `actionPath`.
  */
 export function resolveSessionGroupDirectory(source: SessionGroupDirectorySource): string {
-    // Do not trim(): trailing/leading spaces are valid POSIX path characters and
-    // group.directory feeds Copy Path / New Session.
+    // Do not trim(): trailing/leading spaces are valid POSIX path characters
+    // and this value feeds the group header and the "elsewhere" label — see
+    // the docstring above for why it must never feed an action.
     const path = source.path ?? ''
     const basePath = source.worktree?.basePath ?? ''
     const worktreePath = source.worktree?.worktreePath ?? ''
@@ -1123,18 +1177,18 @@ export function groupSessionsByDirectory(
     order: Pick<SessionListView, 'sort' | 'activeFirst'> = LEGACY_LIST_ORDER
 ): SessionGroup[] {
     const compare = createSessionComparator(order)
-    const groups = new Map<string, { directory: string; machineId: string | null; sessions: SessionSummary[] }>()
+    const groups = new Map<string, { directory: string; actionPath: string; machineId: string | null; sessions: SessionSummary[] }>()
 
     sessions.forEach(session => {
         const directory = resolveSessionGroupDirectory(session.metadata ?? {})
         const machineId = session.metadata?.machineId ?? null
-        const directoryKey = usesWindowsSeparators(directory)
-            ? pathComparisonKey(directory)
-            : directory
-        const key = `${machineId ?? UNKNOWN_MACHINE_ID}::${directoryKey}`
+        const key = `${machineId ?? UNKNOWN_MACHINE_ID}::${directoryGroupKey(directory)}`
         if (!groups.has(key)) {
             groups.set(key, {
                 directory,
+                // The group's representative session's own, un-rewritten path —
+                // see the comment on SessionGroup.actionPath.
+                actionPath: getSessionProjectPath(session.metadata) ?? 'Other',
                 machineId,
                 sessions: []
             })
@@ -1159,6 +1213,7 @@ export function groupSessionsByDirectory(
             return {
                 key,
                 directory: group.directory,
+                actionPath: group.actionPath,
                 displayName,
                 machineId: group.machineId,
                 sessions: sortedSessions,
@@ -3981,8 +4036,8 @@ export function SessionList(props: {
     }
 
     const getNewSessionInGroup = (group: SessionGroup) => (
-        onNewSessionInDirectory && group.directory !== 'Other'
-            ? () => onNewSessionInDirectory({ machineId: group.machineId, directory: group.directory })
+        onNewSessionInDirectory && group.actionPath !== 'Other'
+            ? () => onNewSessionInDirectory({ machineId: group.machineId, directory: group.actionPath })
             : undefined
     )
 
@@ -4017,6 +4072,7 @@ export function SessionList(props: {
                 <ProjectGroupRow
                     className="group/project sticky top-0 z-10 flex min-w-0 w-full select-none items-center gap-1.5 rounded-lg bg-[var(--app-bg)] px-2 py-1.5 text-left transition-colors hover:bg-[var(--app-secondary-bg)]"
                     directory={group.directory}
+                    actionPath={group.actionPath}
                     displayName={fullDisplayName}
                     sessions={projectSessionsByKey.get(group.key) ?? group.sessions}
                     api={api}
@@ -4036,7 +4092,7 @@ export function SessionList(props: {
                             </>
                         ) : null}
                     </div>
-                    <CopyPathButton path={group.directory} className="opacity-0 group-hover/project:opacity-100 focus-visible:opacity-100 transition-opacity duration-150" />
+                    <CopyPathButton path={group.actionPath} className="opacity-0 group-hover/project:opacity-100 focus-visible:opacity-100 transition-opacity duration-150" />
                     {renderNewSessionInGroupButton(group)}
                 </ProjectGroupRow>
             </div>
@@ -4139,6 +4195,12 @@ export function SessionList(props: {
         if (members.length === 0) return null
         const open = isMemberListOpen(leader.id, members)
         const leaderProject = resolveSessionGroupDirectory(leader.metadata ?? {})
+        // Compare through the fold groupSessionsByDirectory's key already uses
+        // (case/separator-insensitive on Windows): resolveSessionGroupDirectory
+        // preserves each session's own casing for display, so two sessions the
+        // bucket key already treats as the same project can still differ here
+        // as raw strings.
+        const leaderProjectKey = directoryGroupKey(leaderProject)
         const leaderMachineId = leader.metadata?.machineId ?? null
         // The leader row carries the count and the toggle; members indent
         // under its title so they read as nested.
@@ -4159,7 +4221,7 @@ export function SessionList(props: {
                             return (
                                 <Fragment key={member.id}>
                                     {renderGroupSessionItem(member, {
-                                        projectLabel: memberProject !== leaderProject
+                                        projectLabel: directoryGroupKey(memberProject) !== leaderProjectKey
                                             ? getSessionProjectLabel(memberProject)
                                             : undefined,
                                         machineLabel: memberMachineId !== leaderMachineId
@@ -4231,6 +4293,7 @@ export function SessionList(props: {
                 <ProjectGroupRow
                     className="group/project sticky top-0 z-10 flex min-w-0 w-full select-none cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--app-bg)] px-2 py-1.5 text-left transition-colors hover:bg-[var(--app-secondary-bg)]"
                     directory={group.directory}
+                    actionPath={group.actionPath}
                     displayName={fullDisplayName}
                     sessions={projectSessionsByKey.get(group.key) ?? group.sessions}
                     api={api}
@@ -4253,7 +4316,7 @@ export function SessionList(props: {
                             </>
                         ) : null}
                     </div>
-                    <CopyPathButton path={group.directory} className="opacity-0 group-hover/project:opacity-100 focus-visible:opacity-100 transition-opacity duration-150" />
+                    <CopyPathButton path={group.actionPath} className="opacity-0 group-hover/project:opacity-100 focus-visible:opacity-100 transition-opacity duration-150" />
                     {renderNewSessionInGroupButton(group)}
                     {isCollapsed && hasAttention ? (
                         <span
@@ -5489,7 +5552,7 @@ export function SessionList(props: {
                                             selected={s.id === selectedSessionId}
                                             showDetailedStatus={showDetailedStatus}
                                             inRunningSection
-                                            projectLabel={getSessionProjectLabel(s.metadata?.worktree?.basePath ?? s.metadata?.path ?? 'Other')}
+                                            projectLabel={getSessionProjectLabel(resolveSessionGroupDirectory(s.metadata ?? {}))}
                                             machineLabel={resolveMachineLabel(s.metadata?.machineId ?? null)}
                                             lastSeenVersion={lastSeenVersion}
                                             flashHighlight={s.id === flashBlockedSessionId}
