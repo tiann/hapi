@@ -5,27 +5,31 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Session } from '@/api/types'
+import { minimalGitEnv } from '@/utils/worktreeEnv'
 
 // Matches cli/src/utils/isLinkedGitWorktree.test.ts's helper: a real repo and
 // a real linked worktree are the only way to exercise
 // discoverGitCommonDir (it shells out to git directly), not env vars.
 //
-// Deliberately NOT `...process.env`: an ambient GIT_DIR/GIT_WORK_TREE/
+// Deliberately not `...process.env`: an ambient GIT_DIR/GIT_WORK_TREE/
 // GIT_COMMON_DIR/GIT_OBJECT_DIRECTORY/GIT_INDEX_FILE (left over from a
 // filter-branch, bisect, or rebase in the shell these tests run in) would
 // redirect `git init`/`add`/`commit` away from the test's own tempdir and
 // into whatever repository that variable names — confirmed by direct
 // repro, exporting GIT_DIR before running this suite made every `git add`
-// in it fail outright rather than touch the tempdir. An explicit allowlist
-// excludes those by construction; a spread forwards whatever happens to be
-// set in the environment the suite runs in.
+// in it fail outright rather than touch the tempdir. Reuses the same
+// `minimalGitEnv()` allowlist production uses, rather than a hand-rolled
+// `PATH`/`HOME`-only subset: an earlier version of this fix inlined just
+// those two keys in four separate test files, which is exactly how a
+// future git-spawning test would copy a fifth variant missing the same
+// Windows keys (`USERPROFILE`/`SystemRoot`/etc.) that subset silently
+// dropped — one shared, exported allowlist instead.
 function git(cwd: string, args: string[]): void {
     execFileSync('git', args, {
         cwd,
         stdio: ['ignore', 'ignore', 'pipe'],
         env: {
-            PATH: process.env.PATH,
-            HOME: process.env.HOME,
+            ...minimalGitEnv(),
             GIT_AUTHOR_NAME: 'test',
             GIT_AUTHOR_EMAIL: 'test@example.com',
             GIT_COMMITTER_NAME: 'test',

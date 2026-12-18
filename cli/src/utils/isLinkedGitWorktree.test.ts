@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, describe, expect, it } from 'vitest';
 import { isLinkedGitWorktree } from './isLinkedGitWorktree';
+import { minimalGitEnv } from './worktreeEnv';
 
 describe('isLinkedGitWorktree', () => {
     const temps: string[] = [];
@@ -27,14 +28,14 @@ describe('isLinkedGitWorktree', () => {
     // Deliberately not `...process.env`: an ambient GIT_DIR/GIT_WORK_TREE
     // would redirect these calls into a real repository instead of the
     // test's own tempdir. See cli/src/agent/sessionFactory.test.ts's `git()`
-    // helper for the direct repro that motivated this allowlist.
+    // helper for the direct repro that motivated this allowlist — reuses
+    // the same exported `minimalGitEnv()` rather than a hand-rolled subset.
     function git(cwd: string, args: string[]): void {
         execFileSync('git', args, {
             cwd,
             stdio: ['ignore', 'ignore', 'pipe'],
             env: {
-                PATH: process.env.PATH,
-                HOME: process.env.HOME,
+                ...minimalGitEnv(),
                 GIT_AUTHOR_NAME: 'test',
                 GIT_AUTHOR_EMAIL: 'test@example.com',
                 GIT_COMMITTER_NAME: 'test',

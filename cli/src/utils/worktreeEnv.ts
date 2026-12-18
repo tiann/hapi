@@ -259,7 +259,7 @@ function physicalDir(dir: string): string | undefined {
 // candidate as urgent.
 const MINIMAL_GIT_ENV_KEYS = ['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'windir', 'HOMEDRIVE', 'HOMEPATH', 'TEMP', 'TMP', 'XDG_CONFIG_HOME', 'GIT_CONFIG_GLOBAL'] as const;
 
-function minimalGitEnv(): NodeJS.ProcessEnv {
+export function minimalGitEnv(): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = {};
     for (const key of MINIMAL_GIT_ENV_KEYS) {
         const value = process.env[key];

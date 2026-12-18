@@ -4,6 +4,7 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildCliArgs, classifyRecoveredProcessGeneration, createSpawnDeduplicator, probeRecoveredProcessGeneration, releaseRecoveredSpawnDedupe } from './run'
+import { minimalGitEnv } from '@/utils/worktreeEnv'
 
 describe('buildCliArgs', () => {
     it('adds --permission-mode for valid permission mode', () => {
@@ -232,10 +233,11 @@ describe('buildCliArgs', () => {
         // Deliberately not `...process.env`: an ambient GIT_DIR/GIT_WORK_TREE
         // would redirect these calls into a real repository instead of the
         // test's own tempdir. See cli/src/agent/sessionFactory.test.ts's
-        // `git()` helper for the direct repro that motivated this allowlist.
+        // `git()` helper for the direct repro that motivated this allowlist —
+        // reuses the same exported `minimalGitEnv()` rather than a
+        // hand-rolled subset.
         const gitEnv = {
-            PATH: process.env.PATH,
-            HOME: process.env.HOME,
+            ...minimalGitEnv(),
             GIT_AUTHOR_NAME: 'test',
             GIT_AUTHOR_EMAIL: 'test@example.com',
             GIT_COMMITTER_NAME: 'test',

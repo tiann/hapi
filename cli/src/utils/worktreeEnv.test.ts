@@ -4,7 +4,7 @@ import { basename, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { logger } from '@/ui/logger';
-import { discoverGitCommonDir } from './worktreeEnv';
+import { discoverGitCommonDir, minimalGitEnv } from './worktreeEnv';
 
 // Only `statSync` needs to be mockable (for the mount-boundary test below,
 // which fakes device IDs rather than depending on a real separate mount).
@@ -39,14 +39,14 @@ describe('discoverGitCommonDir', () => {
     // Deliberately not `...process.env`: an ambient GIT_DIR/GIT_WORK_TREE
     // would redirect these calls into a real repository instead of the
     // test's own tempdir. See cli/src/agent/sessionFactory.test.ts's `git()`
-    // helper for the direct repro that motivated this allowlist.
+    // helper for the direct repro that motivated this allowlist — reuses
+    // the same exported `minimalGitEnv()` rather than a hand-rolled subset.
     function git(cwd: string, args: string[]): void {
         execFileSync('git', args, {
             cwd,
             stdio: ['ignore', 'ignore', 'pipe'],
             env: {
-                PATH: process.env.PATH,
-                HOME: process.env.HOME,
+                ...minimalGitEnv(),
                 GIT_AUTHOR_NAME: 'test',
                 GIT_AUTHOR_EMAIL: 'test@example.com',
                 GIT_COMMITTER_NAME: 'test',
