@@ -464,6 +464,36 @@ export function inspectAgyReactiveSteps(
     return { state: 'running', latestStepIndex: last.step_index };
 }
 
+/** Tools whose work agy keeps `session/prompt` open for after its final reply. */
+const AGY_PROMPT_HOLDING_TOOLS = new Set([
+    'invoke_subagent',
+    'manage_task',
+    'run_workflow',
+    'schedule',
+    'swarm',
+    'swarm_wait'
+]);
+
+/**
+ * True when the user prompt after `turnStartStepIndex` ends in a finished
+ * reply that leaves agy nothing to wait for: the turn has its own user input
+ * and ends in a DONE reply without tool calls, and nothing in the whole
+ * conversation is RUNNING or ran a subagent, swarm, workflow, task or
+ * schedule, work agy may still keep in its process. Unexpected rows count
+ * as not done.
+ */
+export function isAgyTurnDoneInTranscript(steps: AgyTranscriptStep[], turnStartStepIndex: number): boolean {
+    if (steps.some((step) => step.tool_calls !== undefined && !Array.isArray(step.tool_calls))) return false;
+    const turnSteps = steps.filter((step) => step.step_index > turnStartStepIndex);
+    const last = turnSteps.at(-1);
+    if (!last || last.source !== 'MODEL' || last.type !== 'PLANNER_RESPONSE' || last.status !== 'DONE') return false;
+    if (last.tool_calls?.length) return false;
+    // Not a wakeup reply written before agy recorded this prompt.
+    if (!turnSteps.some((step) => step.source === 'USER_EXPLICIT' && step.type === 'USER_INPUT')) return false;
+    return steps.every((step) => step.status !== 'RUNNING'
+        && !step.tool_calls?.some((call) => AGY_PROMPT_HOLDING_TOOLS.has(call.name)));
+}
+
 function stripAgyStepTimestamps(content: string): string {
     return content.replace(/^(?:Created At: [^\n]*\n(?:Completed At: [^\n]*\n)?)+/, '');
 }

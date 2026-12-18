@@ -45,6 +45,7 @@ import {
     extractAgyBackgroundTaskIds,
     inspectAgyReactiveSteps,
     inspectSyntheticBackgroundCommandMatch,
+    isAgyTurnDoneInTranscript,
     readAgyTranscriptStepsAfter,
     readLatestAgyTranscriptStepIndex,
     resolveAgyBackgroundTaskIds,
@@ -74,6 +75,7 @@ type UsageMessage = Extract<AgentMessage, { type: 'usage' }>;
 
 const STEER_CANCEL_GRACE_MS = 3_000;
 const CANCEL_HARD_STOP_MS = 10_000;
+const STALLED_TURN_MS = 60_000;
 const PROMPT_SEND_POLL_MS = 50;
 const ECHO_BUFFER_LIMIT = 64 * 1024;
 const REACTIVE_POLL_MS = 350;
@@ -325,6 +327,8 @@ type AgyTurn = {
     usage: UsageMessage | null;
     // Any agent output proves agy accepted the prompt.
     sawActivity: boolean;
+    // HAPI ended the turn because agy never answered its finished prompt.
+    stalled: boolean;
     acknowledge: () => void;
     steers: Promise<void>[];
     // Steers agy may have taken; one put back in the queue no longer counts.
@@ -353,6 +357,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private readonly buildMcpBridge: typeof buildHapiMcpBridge;
     private readonly steerCancelGraceMs: number;
     private readonly cancelHardStopMs: number;
+    private readonly stalledTurnMs: number;
     private readonly killSettleMs?: number;
     private readonly brainDir: string;
     private readonly reactivePollMs: number;
@@ -435,6 +440,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         buildMcpBridge?: typeof buildHapiMcpBridge;
         steerCancelGraceMs?: number;
         cancelHardStopMs?: number;
+        stalledTurnMs?: number;
         killSettleMs?: number;
         brainDir?: string;
         reactivePollMs?: number;
@@ -449,6 +455,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         this.buildMcpBridge = opts.buildMcpBridge ?? buildHapiMcpBridge;
         this.steerCancelGraceMs = opts.steerCancelGraceMs ?? STEER_CANCEL_GRACE_MS;
         this.cancelHardStopMs = opts.cancelHardStopMs ?? CANCEL_HARD_STOP_MS;
+        this.stalledTurnMs = opts.stalledTurnMs ?? STALLED_TURN_MS;
         this.killSettleMs = opts.killSettleMs;
         this.brainDir = opts.brainDir ?? defaultAgyBrainDir();
         this.reactivePollMs = opts.reactivePollMs ?? REACTIVE_POLL_MS;
@@ -1385,6 +1392,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             transcriptNumTurns: undefined,
             usage: null,
             sawActivity: false,
+            stalled: false,
             // AgySession does not acknowledge on dequeue so startup failures
             // leave messages queued. A prompt counts as delivered once
             // `session/prompt` is dispatched (agy 1.5.11 suppresses
@@ -1514,6 +1522,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 this.messageBuffer.addMessage(message, 'user');
             }
             session.client.updateAgentState((state) => ({ ...state, steeringActive: true }));
+            // A wakeup reattach has no user input of its own to tie a reply to.
+            const stopStallWatch = internalWakeup ? () => {} : this.watchStalledTurn(turn, backend, acpSessionId);
             try {
                 await backend.prompt(acpSessionId, prompt, (update) => this.handleTurnUpdate(turn, update), {
                     ...(live ? { beforeHandlerSwap: beginWindow } : {}),
@@ -1527,6 +1537,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                             if (!turn.aborted) turn.acknowledge();
                         },
                         onAnswered: () => {
+                            stopStallWatch();
                             turn.answeredAt = Date.now();
                             turn.answerMain();
                         }
@@ -1542,11 +1553,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             } catch (error) {
                 logger.warn('[agy-acp] prompt failed', error);
                 if (isAcpIndeterminateError(error)) this.backendLost = true;
-                if (!turn.aborted) {
+                if (!turn.aborted && !turn.stalled) {
                     this.reportTurnError(`Antigravity prompt failed: ${errorMessage(error)}`);
                 }
                 if (!turn.sawActivity && turn.steersTaken === 0) restoreIfUserTurn();
                 else turn.acknowledge();
+            } finally {
+                stopStallWatch();
             }
             // A steer makes agy answer the request it interrupts right away
             // (end_turn) while the turn goes on under the steer, so the turn
@@ -2512,6 +2525,44 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             }
         }, PROMPT_SEND_POLL_MS);
         timer.unref?.();
+    }
+
+    /**
+     * agy can record its final reply as DONE yet never answer `session/prompt`
+     * (google-antigravity/antigravity-cli#1041, #1916), and it ignores
+     * `session/cancel` then. Once agy's transcript shows that end and agy has
+     * been silent for a while, the turn is closed by stopping agy; the next
+     * prompt resumes the conversation.
+     */
+    private watchStalledTurn(turn: AgyTurn, backend: AcpSdkBackend, acpSessionId: string): () => void {
+        const stalled = (): boolean => {
+            if (this.turn !== turn || this.backend !== backend || turn.aborted) return false;
+            // Until agy has the prompt, the transcript still ends in the previous reply.
+            if (turn.sentAt === null) return false;
+            if (Date.now() - Math.max(turn.sentAt, backend.getLastSessionUpdateAt()) < this.stalledTurnMs) return false;
+            if (turn.openCommands.size > 0 || turn.steers.length > 0 || this.backgroundCommands.length > 0) return false;
+            if (this.permissionHandler?.hasPendingRequests() || !backend.isPromptRequestInFlight()) return false;
+            return isAgyTurnDoneInTranscript(readAgyTranscriptStepsAfter(this.brainDir, acpSessionId, -1), turn.turnStartStepIndex);
+        };
+        const timer = setInterval(() => {
+            try {
+                if (!stalled()) return;
+            } catch (error) {
+                logger.debug('[agy-acp] stalled-turn check failed', error);
+                return;
+            }
+            clearInterval(timer);
+            logger.warn('[agy-acp] agy finished its reply but did not end the turn; restarting it');
+            this.session.sendSessionEvent({
+                type: 'message',
+                message: 'Antigravity finished but did not end the turn; restarting it.'
+            });
+            turn.stalled = true;
+            this.backendLost = true;
+            void this.retireBackend(backend);
+        }, Math.min(this.stalledTurnMs, 5_000));
+        timer.unref?.();
+        return () => clearInterval(timer);
     }
 
     private restartIfCancelIgnored(backend: AcpSdkBackend, turn: AgyTurn): void {
