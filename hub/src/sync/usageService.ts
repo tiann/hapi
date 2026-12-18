@@ -328,35 +328,51 @@ function refreshUsageIndex(store: Store, namespace: string): Promise<void> {
 }
 
 type UsageScanTarget = {
-    sessionId: string
     messageEpoch: number
     throughSeq: number
 }
 
-function usageIndexCoversTargets(store: Store, namespace: string, targets: UsageScanTarget[]): boolean {
-    const scanStates = store.usage.getScanStates(targets.map(target => target.sessionId))
-    return targets.every(target => {
-        const messageEpoch = store.messages.getMessageEpoch(target.sessionId)
+function snapshotUsageTarget(store: Store, sessionId: string): UsageScanTarget {
+    return {
+        messageEpoch: store.messages.getMessageEpoch(sessionId),
+        throughSeq: store.messages.getMaxSeq(sessionId)
+    }
+}
+
+function usageIndexCoversTargets(store: Store, namespace: string, targets: Map<string, UsageScanTarget>): boolean {
+    const scanStates = store.usage.getScanStates([...targets.keys()])
+    let transcriptChanged = false
+    let covered = true
+    for (const [sessionId, target] of targets) {
+        const messageEpoch = store.messages.getMessageEpoch(sessionId)
         if (target.messageEpoch !== messageEpoch) {
-            // A rewind or merge replaces the sequence range that this request
-            // needs. Ordinary appends do not extend its original target.
+            // A rewrite replaces the sequence range this request needs.
+            // Ordinary appends do not extend the original target.
             target.messageEpoch = messageEpoch
-            target.throughSeq = store.messages.getMaxSeq(target.sessionId)
+            target.throughSeq = store.messages.getMaxSeq(sessionId)
+            transcriptChanged = true
         }
-        const indexed = scanStates.get(target.sessionId)
-        if (indexed?.messageEpoch === messageEpoch && indexed.lastSeq >= target.throughSeq) return true
-        if (store.sessions.getSessionByNamespace(target.sessionId, namespace)) return false
+        const indexed = scanStates.get(sessionId)
+        if (indexed?.messageEpoch === messageEpoch && indexed.lastSeq >= target.throughSeq) continue
+        if (!store.sessions.getSessionByNamespace(sessionId, namespace)) {
+            targets.delete(sessionId)
+            transcriptChanged = true
+            continue
+        }
+        covered = false
+    }
 
-        const replacement = store.sessionRedirects.resolve(target.sessionId, namespace)
-        if (!replacement || !store.sessions.getSessionByNamespace(replacement, namespace)) return true
+    if (transcriptChanged) {
+        // A merge can move history to a newly created session before the
+        // source is deleted or its redirect is recorded.
+        for (const { id } of store.sessions.getSessionsByNamespace(namespace)) {
+            if (targets.has(id)) continue
+            targets.set(id, snapshotUsageTarget(store, id))
+            covered = false
+        }
+    }
 
-        // Merges resequence the moved history, so the old cursor cannot be
-        // compared with the survivor's. Check coverage against its new range.
-        target.sessionId = replacement
-        target.messageEpoch = store.messages.getMessageEpoch(replacement)
-        target.throughSeq = store.messages.getMaxSeq(replacement)
-        return false
-    })
+    return covered
 }
 
 type Totals = Omit<UsageSummaryBucket, 'key'>
@@ -432,11 +448,9 @@ export async function getUsageSummary(
 ): Promise<UsageSummaryResponse> {
     // Existing databases backfill lazily. Concurrent range or time-zone
     // requests share that work because they all use the same per-session index.
-    const targets = store.sessions.getSessionsByNamespace(namespace).map(({ id }) => ({
-        sessionId: id,
-        messageEpoch: store.messages.getMessageEpoch(id),
-        throughSeq: store.messages.getMaxSeq(id)
-    }))
+    const targets = new Map(store.sessions.getSessionsByNamespace(namespace).map(({ id }) => (
+        [id, snapshotUsageTarget(store, id)] as const
+    )))
     do {
         await refreshUsageIndex(store, namespace)
         // A shared scan may have started before this request, or a transcript

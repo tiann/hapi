@@ -722,7 +722,7 @@ describe('usage service', () => {
         }
     })
 
-    it('indexes history moved into a replacement session while a paged scan yields', async () => {
+    it.each([false, true])('indexes history moved during a paged scan (merge already deleted source: %s)', async (deleteSource) => {
         const store = new Store(':memory:')
         try {
             const metadata = { path: '/tmp', host: 'test', flavor: 'claude' }
@@ -736,8 +736,11 @@ describe('usage service', () => {
                 const target = store.sessions.getOrCreateSession('usage-resume-target', metadata, null, 'default')
                 addModelLessUsage(store, target.id, 'existing')
                 store.messages.mergeSessionMessages(source.id, target.id)
-                store.sessionRedirects.record(source.id, target.id, 'default')
-                store.sessions.deleteSession(source.id, 'default')
+                store.usage.transferSession(source.id, target.id)
+                if (deleteSource) {
+                    store.sessionRedirects.record(source.id, target.id, 'default')
+                    store.sessions.deleteSession(source.id, 'default')
+                }
                 resolve(target.id)
             }))
 
