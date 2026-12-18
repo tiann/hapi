@@ -567,6 +567,7 @@ export default {
   'settings.github.identity': 'Authenticated as {login}',
   'settings.github.expiry': 'Expires {date}',
   'settings.github.expiry.past': 'Expired {date}',
+  'settings.github.expiry.recorded': 'Recorded expiry: {date}',
   'settings.github.expiry.none': 'No expiration reported',
   'settings.github.visibleRepos': 'Can see {count} repositories',
   'settings.github.visibleReposSample': 'Showing {shown} of {total}:',

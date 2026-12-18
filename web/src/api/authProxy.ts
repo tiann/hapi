@@ -17,10 +17,24 @@ export async function fetchThroughAuthProxy(input: string, init?: RequestInit): 
         return first
     }
 
-    // The hub never redirects, so the 3xx came from something in front of it. A gateway that
-    // redirects before forwarding has not passed the request on, so one retry with the caller's
-    // init is safe and lets ordinary redirects (http -> https) succeed. Only a failing retry
-    // means the browser could not follow the redirect (e.g. cross-origin without CORS).
+    // The hub never redirects, so the 3xx came from something in front of it. A bodyless
+    // request (the GET calls below) is safe to retry with the caller's plain init regardless of
+    // the real status: an ordinary gateway redirect (http -> https) is 301/302, which drops any
+    // body anyway, so there's nothing a 307/308 could do here that a 301/302 couldn't.
+    //
+    // A request carrying a body is a different case. `redirect: 'manual'` reports this as
+    // `type: 'opaqueredirect'` -- status 0, no headers -- so the real 3xx code is unreadable by
+    // design; there's no way to confirm it was a body-dropping 301/302 rather than a
+    // body-preserving 307/308. A 307/308 retry resent with `redirect: 'follow'` would forward
+    // that body, secret-bearing or not, to whatever the redirect points at. Refuse the retry
+    // outright instead of risking it -- a bodyless redirect never needed this path anyway, and a
+    // body-bearing one failing loudly here is the safe direction to be wrong in.
+    if (init?.body !== undefined) {
+        throw new AuthProxyRedirectError(new URL(input, window.location.href).origin)
+    }
+
+    // Only a failing retry means the browser could not follow the redirect (e.g. cross-origin
+    // without CORS).
     try {
         return await fetch(input, init)
     } catch (e) {

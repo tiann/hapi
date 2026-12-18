@@ -356,7 +356,17 @@ export default function SettingsGithubPage() {
                                                 {check.expiresAt
                                                     ? t(
                                                         new Date(check.expiresAt).getTime() <= Date.now()
-                                                            ? 'settings.github.expiry.past'
+                                                            // "Expired" asserts a cause -- reserve it for a
+                                                            // confirmed expiry. A 'valid' result (GitHub
+                                                            // accepted the request despite a stale header) or
+                                                            // an 'inferred' one (rejection + a passed date,
+                                                            // causally unestablished -- see the headline above)
+                                                            // get the neutral framing instead: the date is
+                                                            // real, but calling it "Expired" here would assert
+                                                            // more than either case has actually shown.
+                                                            ? (check.result === 'expired' && check.expiredReason === 'confirmed'
+                                                                ? 'settings.github.expiry.past'
+                                                                : 'settings.github.expiry.recorded')
                                                             : 'settings.github.expiry',
                                                         { date: new Date(check.expiresAt).toLocaleString() }
                                                     )

@@ -668,6 +668,43 @@ describe('githubCredential', () => {
             expect(status?.check?.expiredReason).toBe('confirmed')
         })
 
+        it('persists confirmedExpiredWithoutDate even when a STALE carried-forward date is also present on the confirming check -- the date being carried, not fresh, must not suppress the confirmation', async () => {
+            dir = makeTempDir()
+            const futureExpiry = new Date(Date.now() + 86_400_000).toISOString()
+            // Establishes a confirmedExpiresAt that is still in the future --
+            // confirmedExpiryHasPassed alone would stay false for the rest of
+            // this test, so a correct result has to come from
+            // confirmedExpiredWithoutDate, not from the date-based fallback.
+            const validFetch = (async (url: string | URL) => {
+                const href = url.toString()
+                if (href.endsWith('/user')) {
+                    return jsonResponse({ login: 'octocat' }, { headers: { 'github-authentication-token-expiration': toGithubExpiryHeader(futureExpiry) } })
+                }
+                return jsonResponse([])
+            }) as unknown as typeof fetch
+            await setGithubCredential(dir, 'github_pat_abcdef1234', 0, validFetch)
+
+            // GitHub's own message confirms expiry, but sends no fresh date
+            // header this time -- resolveExpiresAt carries the OLD future
+            // date forward, so this check's own expiresAt is non-null despite
+            // being a genuinely dateless confirmation. A version of
+            // confirmedExpiredWithoutDate gated on "expiresAt === null" would
+            // miss this and stay false.
+            const explicitlyExpiredFetch = (async () =>
+                jsonResponse({ message: 'This fine-grained personal access token has expired.' }, { status: 401 })
+            ) as unknown as typeof fetch
+            await recheckGithubCredential(dir, explicitlyExpiredFetch)
+
+            // A later 401 with no message and no fresh date -- the carried
+            // date is still in the future, so confirmedExpiryHasPassed is
+            // false and cannot explain a correct "expired" result on its
+            // own. Only confirmedExpiredWithoutDate can.
+            const genericUnauthorizedFetch = (async () => jsonResponse({ message: 'Bad credentials' }, { status: 401 })) as unknown as typeof fetch
+            const status = await recheckGithubCredential(dir, genericUnauthorizedFetch)
+            expect(status?.check?.result).toBe('expired')
+            expect(status?.check?.expiredReason).toBe('confirmed')
+        })
+
         it('recheck discards its result instead of resurrecting a credential cleared while the check was in flight', async () => {
             dir = makeTempDir()
             const seedFetch = (async () => jsonResponse({ login: 'octocat' })) as unknown as typeof fetch

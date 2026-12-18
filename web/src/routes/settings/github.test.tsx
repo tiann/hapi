@@ -3,7 +3,7 @@ import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
 import { queryKeys } from '@/lib/query-keys'
-import type { GithubCredentialStatus } from '@/api/client'
+import type { GithubCredentialCheck, GithubCredentialStatus } from '@/api/client'
 import SettingsGithubPage from './github'
 
 // A fine-grained check doesn't matter here, only that the payload decodes to
@@ -113,5 +113,48 @@ describe('SettingsGithubPage', () => {
 
         await waitFor(() => expect(clearGithubCredential).toHaveBeenCalled())
         expect(clearGithubCredential).toHaveBeenCalledWith(5)
+    })
+
+    function configuredStatus(check: GithubCredentialCheck): GithubCredentialStatus {
+        return { configured: true, hint: '••••cdef', broadScopeWarning: false, check, revision: 1 }
+    }
+
+    const PAST = new Date(Date.now() - 86_400_000).toISOString()
+    const BASE_CHECK: GithubCredentialCheck = {
+        result: 'valid',
+        login: 'octocat',
+        expiresAt: PAST,
+        expiredReason: null,
+        visibleRepoCount: 0,
+        visibleRepos: [],
+        hasMoreRepos: false,
+        visibleReposError: null,
+        classicScopes: null,
+        error: null,
+        checkedAt: new Date(0).toISOString(),
+    }
+
+    it('labels a past expiry as a neutral "recorded" date, not "Expired", when GitHub accepted the request despite the stale header', async () => {
+        fetchGithubCredential.mockResolvedValue(configuredStatus({ ...BASE_CHECK, result: 'valid', expiredReason: null, expiresAt: PAST }))
+        renderPage()
+
+        await screen.findByText(/^Recorded expiry: /)
+        expect(screen.queryByText(/^Expired/)).not.toBeInTheDocument()
+    })
+
+    it('labels a past expiry as a neutral "recorded" date, not "Expired", when the result was only inferred from the clock, not confirmed by GitHub', async () => {
+        fetchGithubCredential.mockResolvedValue(configuredStatus({ ...BASE_CHECK, result: 'expired', expiredReason: 'inferred', expiresAt: PAST }))
+        renderPage()
+
+        await screen.findByText(/^Recorded expiry: /)
+        expect(screen.queryByText(/^Expired/)).not.toBeInTheDocument()
+    })
+
+    it('reserves the "Expired" date label for a GitHub-confirmed expiry', async () => {
+        fetchGithubCredential.mockResolvedValue(configuredStatus({ ...BASE_CHECK, result: 'expired', expiredReason: 'confirmed', expiresAt: PAST }))
+        renderPage()
+
+        await screen.findByText(/^Expired/)
+        expect(screen.queryByText(/recorded expiry/i)).not.toBeInTheDocument()
     })
 })

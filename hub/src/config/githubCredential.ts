@@ -135,14 +135,18 @@ export interface StoredGithubCredential {
     confirmedInvalidBeforeExpiry?: boolean
     /**
      * Sticky once true: GitHub's own 401 message confirmed this token is
-     * expired, but gave no expiration header to attach a date to --
-     * `confirmedExpiresAt` can't represent that (it's a date-or-nothing
-     * field, so "confirmed expired, unknown date" and "no evidence at
-     * all" both collapse to `null`). Without this, the very next 401 that
-     * lacks its own message or date evidence would reclassify as
-     * 'invalid', discarding a GitHub-confirmed diagnosis for a weaker
-     * default. A token doesn't un-expire; reset only by a genuine 'valid'
-     * check or a token change, same as the other confirmed-state fields.
+     * expired. Set independently of `confirmedExpiresAt`, which can't
+     * represent "confirmed expired, no date" on its own (a date-or-nothing
+     * field, so that case and "no evidence at all" both collapse to
+     * `null`) -- AND which can hold a STALE carried-forward date even on a
+     * dateless confirmation (resolveExpiresAt carries the last known value
+     * forward when no fresh header arrives), so gating this flag on
+     * `expiresAt === null` would miss that case too. Without this, the
+     * very next 401 that lacks its own message or date evidence would
+     * reclassify as 'invalid', discarding a GitHub-confirmed diagnosis for
+     * a weaker default. A token doesn't un-expire; reset only by a genuine
+     * 'valid' check or a token change, same as the other confirmed-state
+     * fields.
      */
     confirmedExpiredWithoutDate?: boolean
 }
@@ -568,11 +572,21 @@ function deriveConfirmedState(
         return {
             confirmedExpiresAt: check.expiresAt,
             confirmedInvalidBeforeExpiry: false,
-            // Set only for the exact shape that needs it: GitHub's own
-            // message confirmed expiry, but no date arrived to populate
-            // confirmedExpiresAt with. Once a real date exists, that field
-            // alone carries the fact and this flag isn't needed.
-            confirmedExpiredWithoutDate: check.expiredReason === 'confirmed' && check.expiresAt === null,
+            // Set whenever GitHub's own message confirmed expiry, full
+            // stop -- NOT gated on check.expiresAt being null. An earlier
+            // version gated on that too, reasoning "once a real date
+            // exists, that field alone carries the fact" -- but
+            // check.expiresAt can be a STALE date carried forward by
+            // resolveExpiresAt from a previous successful check, not
+            // evidence from THIS confirmation. Gating on it being null
+            // meant a token with an old recorded date lost its "GitHub
+            // said so" confirmation the moment that date-carrying path
+            // intersected with a dateless "expired" message -- exactly
+            // the carried-value-standing-in-for-two-facts shape this
+            // module keeps hitting (see confirmedExpiresAt's own doc
+            // comment). The two facts are independent: whether a date is
+            // known, and whether GitHub's own words confirmed expiry.
+            confirmedExpiredWithoutDate: check.expiredReason === 'confirmed',
         }
     }
     if (check.result === 'invalid') {

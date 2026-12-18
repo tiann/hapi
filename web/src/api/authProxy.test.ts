@@ -49,6 +49,23 @@ describe('fetchThroughAuthProxy', () => {
         expect(fetchMock.mock.calls[1][1]).not.toHaveProperty('redirect')
     })
 
+    it('refuses to retry an opaqueredirect for a body-bearing request, instead of risking a 307/308 forwarding that body to the redirect target', async () => {
+        // redirect: 'manual' reports an intercepted redirect as
+        // type:'opaqueredirect' regardless of its real status -- there is
+        // no way to tell a body-dropping 301/302 apart from a
+        // body-preserving 307/308 at this point. A request with a body
+        // (e.g. a PUT carrying a secret) can't safely retry on that
+        // ambiguity, so it must throw instead of ever attempting the
+        // second fetch.
+        fetchMock.mockResolvedValueOnce(opaqueRedirect())
+
+        const init: RequestInit = { method: 'PUT', body: JSON.stringify({ token: 'github_pat_secret' }) }
+        const error = await fetchThroughAuthProxy('https://h.example/api/settings/github-credential', init).catch((e) => e)
+
+        expect(error).toBeInstanceOf(AuthProxyRedirectError)
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
     it('throws AuthProxyRedirectError when the retry rejects with a TypeError', async () => {
         fetchMock
             .mockResolvedValueOnce(opaqueRedirect())
