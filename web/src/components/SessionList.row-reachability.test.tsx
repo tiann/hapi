@@ -93,12 +93,15 @@ function expandEveryFold(root: HTMLElement) {
     throw new Error('expandEveryFold did not reach a fixed point — a toggle re-closes itself on click')
 }
 
-function renderedSessionIds(): Set<string> {
-    return new Set(
-        Array.from(document.querySelectorAll('[data-session-row-id]'))
-            .map((el) => el.getAttribute('data-session-row-id'))
-            .filter((id): id is string => id !== null)
-    )
+// Array, not a Set — a session floated into two sections at once (e.g. a
+// double-render in both Blocked and its project folder) would collapse to
+// one entry in a Set and the property would pass despite the duplicate.
+// Sorting then comparing arrays catches both a missing id and a repeated one.
+function renderedSessionIds(): string[] {
+    return Array.from(document.querySelectorAll('[data-session-row-id]'))
+        .map((el) => el.getAttribute('data-session-row-id'))
+        .filter((id): id is string => id !== null)
+        .sort()
 }
 
 describe('SessionList row reachability', () => {
@@ -150,7 +153,7 @@ describe('SessionList row reachability', () => {
         expandEveryFold(container)
 
         const rendered = renderedSessionIds()
-        const expected = new Set(sessions.map((s) => s.id))
+        const expected = sessions.map((s) => s.id).sort()
         expect(rendered).toEqual(expected)
     })
 })
