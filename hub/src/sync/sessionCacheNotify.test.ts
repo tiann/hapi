@@ -350,6 +350,67 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             .toEqual([`notify:${atA}`])
     })
 
+    it('drops notify:<at> when rewind restores a different same-timestamp footer (#2967)', () => {
+        // Bot Major: untimestamped imports share `at`. Auto-clear of B must
+        // not hide restored A when both stamped at T.
+        const { cache, store } = makeCache()
+        const at = 1_700_000_000_380
+        const session = cache.getOrCreateSession(
+            'notify-ack-rewind-same-at',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const keyB = notifyFooterSourceKey({ action: 'Waiting on acme/app#99' })
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#99',
+            sourceKey: keyB
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'auto-resolved:acme/app#99: status corrected, session not resumed',
+            at + 1_000,
+            `notify:${at}`
+        )
+        store.messages.addMessage(
+            session.id,
+            {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: {
+                        type: 'assistant',
+                        message: {
+                            content: [{
+                                type: 'text',
+                                text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                    version: 1,
+                                    status: 'blocked',
+                                    action: 'Waiting on acme/app#42',
+                                    summary: 'Waiting on acme/app#42'
+                                })}`
+                            }]
+                        }
+                    }
+                }
+            },
+            undefined,
+            undefined,
+            at,
+            at
+        )
+        cache.replaceNotifyAfterTruncate(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#42'
+        })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
+            .toBeNull()
+        expect(cache.getSession(session.id)?.blockedAck).toBeFalsy()
+    })
+
     it('drops notify:<at> when clipped prior recovery excludes the incoming replacement', () => {
         // Bot Minor: after restart the prior row is outside the recovery window;
         // the incoming clipped footer must not supply its own prior identity.

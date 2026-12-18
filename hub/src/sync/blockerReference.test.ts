@@ -465,6 +465,19 @@ describe('selectAutoClearableBlockerReferences — complete-match single depende
         ))).toEqual(['acme/app#42'])
     })
 
+    it('requires merge evidence for landed waits (#2967)', () => {
+        const refs = parseBlockerReferences('Blocked until acme/app#42 landed')
+        expect(refs).toHaveLength(1)
+        expect(refs[0]).toMatchObject({
+            kind: 'github',
+            number: 42,
+            requiresMerge: true
+        })
+        expect(keysOf(selectAutoClearableBlockerReferences(
+            'Blocked until acme/app#42 landed'
+        ))).toEqual(['acme/app#42'])
+    })
+
     it('requires merge evidence for to-land waits', () => {
         const refs = parseBlockerReferences('Waiting for PR acme/app#42 to land')
         expect(refs).toHaveLength(1)

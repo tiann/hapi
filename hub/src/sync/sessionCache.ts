@@ -1009,12 +1009,27 @@ export class SessionCache {
             boundaryAt,
             boundaryAuthorAt
         )) {
+            const previous = session.lastNotify
             this.applyLastNotifyToCache(session, signal)
             // Rewind restores an earlier footer — drop any post-rewind sourceKey
             // (e.g. footer B) so replay of A cannot look like a replacement and
             // undo A's dismissal (#2967).
             this.lastNotifySourceKeys.delete(sessionId)
             if (signal) {
+                // Untimestamped imports can share one `at` across footers. An
+                // auto-ack of a later same-`at` footer must not hide the
+                // restored earlier wait (#2967). Distinct timestamps keep
+                // their own dismissals (operator ack of A, then B, rewind A).
+                if (
+                    previous
+                    && previous.at === signal.at
+                    && (
+                        previous.status !== signal.status
+                        || (previous.note ?? null) !== (signal.note ?? null)
+                    )
+                ) {
+                    this.dropBlockedAckKey(sessionId, notifyBlockerKey(signal.at))
+                }
                 const recovered = this.recoverNotifySourceKeyFromTranscript(sessionId, {
                     status: signal.status,
                     at: signal.at,

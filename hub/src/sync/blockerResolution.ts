@@ -1260,7 +1260,12 @@ export async function runBlockerResolutionSweep(
             continue
         }
 
-        input.state.lastCheckedAt.set(session.id, now)
+        // Stamp cooldown only after an enabled GitHub check path. While
+        // awareness is off the evaluate is a no-op; stamping would delay the
+        // first real GET nearly a full 60m interval after opt-in (#2967).
+        if (input.deps.githubChecksEnabled !== false) {
+            input.state.lastCheckedAt.set(session.id, now)
+        }
 
         const clearance = detailed.clearance
         if (!clearance) continue

@@ -326,9 +326,9 @@ function hasMergeVerb(fragment: string): boolean {
         || /\bto\s+merge\b/i.test(fragment)
         || /\bmust\s+be\s+merged\b/i.test(fragment)
         || /\bbe\s+merged\b/i.test(fragment)
-        // "to land" / "lands" / "landing" means the change reached the target
-        // branch — closed-unmerged must not clear.
-        || /\bland(?:s|ing)?\b/i.test(fragment)
+        // "to land" / "lands" / "landing" / "landed" means the change reached
+        // the target branch — closed-unmerged must not clear (#2967).
+        || /\bland(?:s|ing|ed)?\b/i.test(fragment)
         || /\bto\s+land\b/i.test(fragment)
     )
 }

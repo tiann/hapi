@@ -72,6 +72,27 @@ describe('getMessagesByCreatedAt', () => {
             store.close()
         }
     })
+
+    it('fail-closes when too many rows share one created_at (#2967)', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'by-created-at-cap')
+        try {
+            const stamp = 1_700_000_100_000
+            for (let i = 0; i < 65; i += 1) {
+                store.messages.addMessage(
+                    session.id,
+                    { role: 'agent', content: { type: 'text', text: `shared-${i}` } },
+                    undefined,
+                    null,
+                    stamp,
+                    stamp
+                )
+            }
+            expect(store.messages.getMessagesByCreatedAt(session.id, stamp)).toEqual([])
+        } finally {
+            store.close()
+        }
+    })
 })
 
 describe('cancelQueuedMessage', () => {

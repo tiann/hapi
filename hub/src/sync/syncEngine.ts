@@ -3167,11 +3167,18 @@ export class SyncEngine {
         } catch {
             githubChecksEnabled = false
         }
+        // Peer auto-clear deferred (#2992). With awareness off the sweep has
+        // nothing to clear — skip so lastCheckedAt is not stamped and the
+        // first tick after opt-in can run immediately (#2967).
+        if (!githubChecksEnabled) {
+            this.blockerResolutionSweepInFlight = false
+            return
+        }
         try {
             await runBlockerResolutionSweep({
                 sessions: this.sessionCache.getSessions(),
                 state,
-                // Peer-only: 15m. With awareness on: 60m (anonymous 60/h).
+                // Awareness on: 60m (anonymous 60/h).
                 intervalMs: blockerResolutionCheckIntervalMs({ githubChecksEnabled }),
                 deps: (() => {
                     const sharedItemResults = new Map<
@@ -3202,7 +3209,10 @@ export class SyncEngine {
                         } catch {
                             stillEnabled = false
                         }
-                        if (!stillEnabled) return { kind: 'miss' as const }
+                        // Mid-sweep opt-out: defer rather than miss so we do
+                        // not stamp lastCheckedAt and delay the first GET
+                        // after re-enabling (#2967).
+                        if (!stillEnabled) return { kind: 'deferred' as const }
                         return fetchIssue(ref)
                     },
                     // Namespace-required port kept for future peer work (#2992);

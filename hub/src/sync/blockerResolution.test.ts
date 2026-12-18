@@ -149,6 +149,19 @@ describe('resolveGithubBlocker', () => {
         )).toBe('resolved')
     })
 
+    it('keeps Blocked until … landed open when closed unmerged (#2967)', () => {
+        const refs = selectAutoClearableBlockerReferences('Blocked until acme/app#42 landed')
+        expect(refs[0]).toMatchObject({ kind: 'github', requiresMerge: true })
+        const ref = refs[0] as { requiresMerge?: boolean; requiresPullRequest?: boolean }
+        expect(resolveGithubBlocker(
+            { state: 'closed', pull_request: { merged_at: null } },
+            {
+                requiresMerge: ref.requiresMerge === true,
+                requiresPullRequest: ref.requiresPullRequest === true
+            }
+        )).toBe('open')
+    })
+
     it('treats open as open and missing/odd as unknown', () => {
         expect(resolveGithubBlocker({ state: 'open' })).toBe('open')
         expect(resolveGithubBlocker(null)).toBe('unknown')
@@ -1685,6 +1698,48 @@ describe('githubPrAwareness gate (githubChecksEnabled)', () => {
         }
         expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
         expect(fetches).toBe(0)
+    })
+
+    it('does not stamp lastCheckedAt while github checks are off (#2967)', async () => {
+        const state = createBlockerResolutionSweepState()
+        const waiter = session({
+            id: 'opt-in-later',
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 1,
+                note: 'Waiting on acme/app#42'
+            }
+        })
+        await runBlockerResolutionSweep({
+            sessions: [waiter],
+            deps: {
+                githubChecksEnabled: false,
+                fetchGithubIssue: async () => okClosed(),
+                getSession: noSession()
+            },
+            state,
+            now: NOW,
+            applyClearance: () => true
+        })
+        expect(state.lastCheckedAt.has('opt-in-later')).toBe(false)
+        let fetches = 0
+        const cleared = await runBlockerResolutionSweep({
+            sessions: [waiter],
+            deps: {
+                githubChecksEnabled: true,
+                fetchGithubIssue: async () => {
+                    fetches += 1
+                    return okClosed()
+                },
+                getSession: noSession()
+            },
+            state,
+            now: NOW + 1_000,
+            applyClearance: () => true
+        })
+        expect(fetches).toBe(1)
+        expect(cleared).toHaveLength(1)
+        expect(state.lastCheckedAt.has('opt-in-later')).toBe(true)
     })
 })
 
