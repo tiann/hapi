@@ -637,12 +637,36 @@ describe('discoverGitCommonDir', () => {
         // checkout with two disagreeing keys if this one instead fell
         // back to realpath(directory). lstatSync (which doesn't follow
         // the symlink) detects the entry regardless of whether its
-        // target currently resolves, so this correctly lands in the
-        // "found, but git itself fails" branch instead of "not found".
+        // target currently resolves; the walk then checks the symlink's
+        // own reachability directly and lands on "indeterminate" (omit)
+        // without ever needing to ask git at all.
         const checkoutDir = tempDir('hapi-worktreeEnv-danglinggit-checkout-');
         symlinkSync(join(checkoutDir, 'nonexistent-gitdir-target'), join(checkoutDir, '.git'));
 
         expect(discoverGitCommonDir(checkoutDir)).toBeUndefined();
+    });
+
+    it.skipIf(process.platform === 'win32')('omits, rather than inheriting the enclosing repository\'s key, when a nested checkout\'s own .git symlink is dangling', () => {
+        // The case the standalone test above can't exercise: a directory
+        // nested inside another, real repository, whose own .git symlink
+        // is currently dangling. Confirmed by direct repro against real
+        // git before trusting it here: `git rev-parse --git-common-dir`
+        // run from inside a nested checkout with a dangling .git symlink
+        // does NOT fail — git's own setup code treats the failed stat as
+        // nonfatal and keeps walking upward, succeeding with the
+        // *enclosing* repository's common dir instead. Without the
+        // reachability check added alongside this test, this directory
+        // would get a present, wrong key (the outer repo's) instead of
+        // omitting — exactly the "two disagreeing keys for one directory"
+        // shape this whole mechanism exists to avoid, just reached via a
+        // dangling symlink instead of a git-init transition.
+        const outerRepo = tempDir('hapi-worktreeEnv-nesteddangle-outer-');
+        initGitRepo(outerRepo);
+        const nestedDir = join(outerRepo, 'nested');
+        mkdirSync(nestedDir);
+        symlinkSync(join(nestedDir, 'nonexistent-gitdir-target'), join(nestedDir, '.git'));
+
+        expect(discoverGitCommonDir(nestedDir)).toBeUndefined();
     });
 
     it.skipIf(process.platform === 'win32')('treats a directory on a separate filesystem as not-a-repo rather than deferring to an unrelated ancestor repo across the mount boundary', () => {

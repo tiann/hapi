@@ -145,6 +145,23 @@ export function discoverGitCommonDir(dir: string): string | null | undefined {
 //    behavior over. Boundaries are detected the same way git's own
 //    discovery does: comparing `stat().dev` between a directory and its
 //    parent.
+// 3. A dangling `.git` symlink can't simply be treated as "found, let the
+//    git subprocess sort it out": for a directory that's its own repo
+//    with nothing above it, git's probe does fail there, landing on the
+//    omit path correctly — but for a directory NESTED inside another
+//    checkout, git's own setup code treats the failed stat as nonfatal
+//    and keeps walking upward, landing on the ENCLOSING repository's real
+//    identity instead of failing at all (confirmed against git's own
+//    source: https://github.com/git/git/blob/v2.47.3/setup.c#L1491-L1565,
+//    and by direct repro — `git rev-parse --git-common-dir` from inside a
+//    nested checkout whose own `.git` symlink is dangling returns the
+//    *outer* repo's common dir, exit 0, not a failure). That's a present,
+//    wrong key — the outer's, for a directory that has (or will again
+//    have) its own identity the moment the symlink target returns — not
+//    the safe, weaker omission this mechanism exists to prefer. So a
+//    `.git` entry that's specifically a symlink must have its *target*
+//    checked for reachability before this walk trusts "found" at all;
+//    a file or directory `.git` has no such target to check.
 function hasGitEntryAtOrAbove(resolvedDir: string): 'found' | 'not-found' | 'indeterminate' {
     let current = resolvedDir;
     let currentDev: number;
@@ -154,9 +171,16 @@ function hasGitEntryAtOrAbove(resolvedDir: string): 'found' | 'not-found' | 'ind
         return 'indeterminate';
     }
     while (true) {
-        const gitEntry = lstatEntryExists(join(current, '.git'));
+        const gitPath = join(current, '.git');
+        const gitEntry = lstatEntryExists(gitPath);
         if (gitEntry === 'indeterminate') return 'indeterminate';
-        if (gitEntry) return 'found';
+        if (gitEntry) {
+            const dangling = dotGitSymlinkIsDangling(gitPath);
+            if (dangling === 'indeterminate') return 'indeterminate';
+            // Don't let 'found' stand for a dangling symlink: see point 3
+            // in this function's own doc comment above.
+            return dangling ? 'indeterminate' : 'found';
+        }
         const bareSignature = bareRepoSignatureAt(current);
         if (bareSignature === 'indeterminate') return 'indeterminate';
         if (bareSignature === 'found') return 'found';
@@ -204,6 +228,29 @@ function lstatEntryExists(path: string): boolean | 'indeterminate' {
     } catch (error) {
         const code = typeof error === 'object' && error !== null && 'code' in error ? (error as { code?: unknown }).code : undefined;
         return code === 'ENOENT' ? false : 'indeterminate';
+    }
+}
+
+// Only a `.git` *symlink* can be "dangling" — a file or directory `.git`
+// has no separate target to lose. `lstatSync` first (never follows),
+// then `statSync` (always follows) only if that confirms it's actually a
+// symlink: calling `statSync` on a `.git` file or directory would be
+// harmless but pointless, since there's nothing for it to resolve.
+function dotGitSymlinkIsDangling(path: string): boolean | 'indeterminate' {
+    let isSymlink: boolean;
+    try {
+        isSymlink = lstatSync(path).isSymbolicLink();
+    } catch (error) {
+        const code = typeof error === 'object' && error !== null && 'code' in error ? (error as { code?: unknown }).code : undefined;
+        return code === 'ENOENT' ? false : 'indeterminate';
+    }
+    if (!isSymlink) return false;
+    try {
+        statSync(path);
+        return false;
+    } catch (error) {
+        const code = typeof error === 'object' && error !== null && 'code' in error ? (error as { code?: unknown }).code : undefined;
+        return code === 'ENOENT' ? true : 'indeterminate';
     }
 }
 
