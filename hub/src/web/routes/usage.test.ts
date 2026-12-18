@@ -50,19 +50,19 @@ describe('GET /api/usage/summary', () => {
             }
             const readPage = store.messages.getMessagesPage.bind(store.messages)
             store.messages.getMessagesPage = (...args) => {
-                Bun.sleepSync(140)
+                Bun.sleepSync(550)
                 return readPage(...args)
             }
             const started = performance.now()
             const response = await fetch(new URL('/api/usage/summary', server.url))
             expect(response.status).toBe(200)
             expect(await response.json()).toHaveProperty('totals')
-            expect(performance.now() - started).toBeGreaterThan(1000)
+            expect(performance.now() - started).toBeGreaterThan(5000)
         } finally {
             await server.stop(true)
             store.close()
         }
-    })
+    }, 15_000)
 
     it('rejects non-default namespaces', async () => {
         const store = new Store(':memory:')
