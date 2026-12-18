@@ -104,7 +104,16 @@ export function discoverGitCommonDir(dir: string): string | null | undefined {
         return undefined;
     }
     const env = minimalGitEnv();
-    const gitCommonDir = runCanonicalKeyProbe(['rev-parse', '--git-common-dir'], dir, env, 'git-common-dir');
+    // resolvedDir, not dir: hasGitEntryAtOrAbove already scanned from
+    // resolvedDir, and the relative-path re-anchoring below assumes git
+    // computed its output relative to that same directory. Running the
+    // subprocess against the original `dir` instead would let a symlink
+    // retargeted between the scan above and this call (a narrow race)
+    // probe a *different* checkout while still re-anchoring its result
+    // against the one scanned moments earlier — silently persisting the
+    // old checkout's identity as the key for whatever the symlink now
+    // points to.
+    const gitCommonDir = runCanonicalKeyProbe(['rev-parse', '--git-common-dir'], resolvedDir, env, 'git-common-dir');
     if (!gitCommonDir) return undefined;
     return normalizePath(gitCommonDir, resolvedDir);
 }
