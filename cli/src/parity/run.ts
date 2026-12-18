@@ -1,5 +1,5 @@
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
-import { watch, readdirSync, mkdirSync, mkdtempSync, existsSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { watch, readdirSync, mkdirSync, mkdtempSync, existsSync, writeFileSync, readFileSync, rmSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -32,7 +32,17 @@ export async function run(name: string, binary?: string) {
         hubScript: (ScriptStep & { until?: Fence | Fence[]; release?: { after: Fence; marker: string }[]
             settledAlive?: Record<string, unknown>; expectAck?: unknown })[] } =
         JSON.parse(readFileSync(join(directory, 'scenario.json'), 'utf8'))
-    const out = mkdtempSync(join(tmpdir(), 'hapi-parity-'))
+    // realpathSync, not the raw mkdtempSync string: on a symlinked temp
+    // root (e.g. macOS's /var/folders -> /private/var/folders),
+    // canonicalProjectKey resolves through the symlink (discoverGitCommonDir
+    // always realpaths), but normalize.ts's placeholder substitution is a
+    // literal string match against `out` — if `out` itself still carried
+    // the symlinked spelling, the resolved key wouldn't match it and the
+    // placeholder substitution would silently miss, leaking a real absolute
+    // path into normalized output instead of `<tmp>`. Realpathing once here
+    // keeps every downstream path (home, cwd, the git scenario's .git) and
+    // the facts passed to normalize() in the same, already-resolved spelling.
+    const out = realpathSync(mkdtempSync(join(tmpdir(), 'hapi-parity-')))
     const home = join(out, 'hapi')
     mkdirSync(home)
     const cwd = join(out, 'project')
@@ -50,7 +60,17 @@ export async function run(name: string, binary?: string) {
         HAPI_RUNNER_HTTP_TIMEOUT: String(scenario.timeoutMs),
         CLI_API_TOKEN: token, HAPI_HOSTNAME: 'parity', HAPI_CLAUDE_PATH: join(parity, 'fakes/fake-claude.ts'),
         PARITY_AGENT_SCRIPT: join(directory, scenario.agentScript), PARITY_OUT: out, TZ: 'UTC', LC_ALL: 'C',
-        HAPI_CLI_EXECUTABLE: join(cli, 'bin/hapi.cjs')
+        HAPI_CLI_EXECUTABLE: join(cli, 'bin/hapi.cjs'),
+        // Most scenarios deliberately run from a plain, non-git `cwd` and
+        // expect canonicalProjectKey absent. If TMPDIR happens to point
+        // inside (or be) a real git checkout on the machine recording or
+        // replaying this scenario, the CLI's own git-common-dir probe would
+        // otherwise walk straight past `out` and resolve that ancestor's
+        // real key instead of omitting — fencing discovery at `out` keeps
+        // every scenario's result independent of where the box running the
+        // suite keeps its temp files, the same fix already applied to this
+        // repo's own unit test fixtures.
+        GIT_CEILING_DIRECTORIES: out
     }
     // Opt-in per scenario: most scenarios deliberately run from a plain,
     // non-git directory (that's realistic too — not every session starts

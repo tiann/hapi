@@ -807,12 +807,13 @@ describe('bootstrapExistingSession', () => {
         // control. The symlink-collapse benefit this fallback bought for
         // plain non-git folders was real but weaker than that cost — see
         // resolveProjectCanonicalKey's own doc comment for the full
-        // reasoning. os.tmpdir() itself is never a git repo, but if TMPDIR
-        // points inside one (a developer's own machine setup, not anything
-        // this test controls), the key-absence assertion below would
-        // resolve that ancestor's real key instead of omitting — fenced
-        // the same way as the sibling "omits before git init" test above.
-        const realDir = os.tmpdir()
+        // reasoning. A fresh child of os.tmpdir(), not os.tmpdir() itself:
+        // if TMPDIR is ITSELF a checkout root, the probe finds its .git
+        // directly — before ever reaching the ceiling fence at the parent,
+        // since the ceiling only stops a walk from crossing a boundary, not
+        // from finding something already present at the directory it starts
+        // from. A fresh, guaranteed-empty child sidesteps that entirely.
+        const realDir = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-nongit-'))
         const originalCeiling = process.env.GIT_CEILING_DIRECTORIES
         process.env.GIT_CEILING_DIRECTORIES = dirname(realDir)
         try {
@@ -828,6 +829,7 @@ describe('bootstrapExistingSession', () => {
         } finally {
             if (originalCeiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES
             else process.env.GIT_CEILING_DIRECTORIES = originalCeiling
+            rmSync(realDir, { recursive: true, force: true })
         }
     })
 
