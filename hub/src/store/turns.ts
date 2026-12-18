@@ -217,9 +217,11 @@ export function sessionHadProvenanceTurnForCompletion(
               AND confirmed_at <= ?
             )
             OR (
+              -- Closed hub_prompt with durable delivery in the wait→completion
+              -- window. ended_at may be AFTER the footer (idle heartbeat after
+              -- done) — do not require ended_at <= completionHub (#2967).
               started_by = 'hub_prompt'
               AND ended_at IS NOT NULL
-              AND ended_at <= ?
               AND EXISTS (
                 SELECT 1 FROM messages m
                 WHERE m.session_id = session_turns.session_id
@@ -239,7 +241,6 @@ export function sessionHadProvenanceTurnForCompletion(
         completionHubAt,
         waitHubAt,
         waitHubAt,
-        completionHubAt,
         completionHubAt,
         waitHubAt,
         completionHubAt

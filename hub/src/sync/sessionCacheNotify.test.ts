@@ -1786,6 +1786,78 @@ describe('blocked acknowledgement across a session merge (#1717)', () => {
         expect(cache.getSession(target)?.lastNotify?.note).toBe('needs a key')
     })
 
+    it('keeps a transferred dismissal when the destination had a stale sourceKey', async () => {
+        // Bot Minor: dest cached key for footer B; merge copies dismissed A —
+        // replay of A must not look like a replacement against B's key.
+        const { cache, store } = makeCache()
+        const source = makeSession(cache, 'merge-sourcekey-source')
+        const target = makeSession(cache, 'merge-sourcekey-target')
+        const atA = 1_700_000_000_500
+        const atB = atA - 10_000
+        const keyA = notifyFooterSourceKey({ action: 'Waiting on acme/app#42' })
+        const keyB = notifyFooterSourceKey({ action: 'Waiting on acme/app#99' })
+        cache.setSessionLastNotify(target, {
+            status: 'blocked',
+            at: atB,
+            note: 'Waiting on acme/app#99',
+            sourceKey: keyB
+        })
+        cache.setSessionLastNotify(source, {
+            status: 'blocked',
+            at: atA,
+            note: 'Waiting on acme/app#42',
+            sourceKey: keyA
+        })
+        cache.setSessionBlockedAck(
+            source,
+            'handled out of band',
+            atA + 1_000,
+            `notify:${atA}`
+        )
+        store.messages.addMessage(
+            source,
+            {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: {
+                        type: 'assistant',
+                        message: {
+                            content: [{
+                                type: 'text',
+                                text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                    version: 1,
+                                    status: 'blocked',
+                                    action: 'Waiting on acme/app#42',
+                                    summary: 'Waiting on acme/app#42'
+                                })}`
+                            }]
+                        }
+                    }
+                }
+            },
+            undefined,
+            undefined,
+            atA,
+            atA
+        )
+
+        await cache.mergeSessionHistory(source, target, 'default')
+        expect(cache.getSession(target)?.lastNotify?.at).toBe(atA)
+        expect(store.sessions.getSessionByNamespace(target, 'default')?.blockedAckKeys)
+            .toContain(`notify:${atA}`)
+
+        // Replay of transferred A must keep the dismissal.
+        cache.setSessionLastNotify(target, {
+            status: 'blocked',
+            at: atA,
+            note: 'Waiting on acme/app#42',
+            sourceKey: keyA
+        })
+        expect(store.sessions.getSessionByNamespace(target, 'default')?.blockedAckKeys)
+            .toContain(`notify:${atA}`)
+    })
+
     it('does not resurrect a footer the destination already answered', async () => {
         // The destination's notify is null because `markMessageQueued` cleared
         // it when the operator replied — not because it never had one. Copying

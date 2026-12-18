@@ -189,12 +189,38 @@ describe('TurnStore', () => {
                 2_000
             )
             store.messages.markMessagesInvoked(session.id, ['prompt-1'], 2_500)
-            expect(store.turns.close(session.id, 4_000, 'idle')).toBe(true)
+            // Footer arrives, then idle closes the turn after completionHub.
+            expect(store.turns.close(session.id, completionHub + 1_000, 'idle')).toBe(true)
             expect(store.turns.hadProvenanceTurnForCompletion(
                 session.id,
                 waitHub,
                 completionHub
             )).toBe(true)
+        } finally {
+            store.close()
+        }
+    })
+
+    it('rejects an still-open delivered hub_prompt until the turn closes (#2967)', () => {
+        const { store, session } = setup()
+        try {
+            const waitHub = 1_000
+            const completionHub = 5_000
+            expect(store.turns.open(session.id, 'default', 2_000, 'hub_prompt')).toBe(true)
+            store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'go' } },
+                'prompt-1',
+                undefined,
+                2_000,
+                2_000
+            )
+            store.messages.markMessagesInvoked(session.id, ['prompt-1'], 2_500)
+            expect(store.turns.hadProvenanceTurnForCompletion(
+                session.id,
+                waitHub,
+                completionHub
+            )).toBe(false)
         } finally {
             store.close()
         }

@@ -3723,6 +3723,7 @@ export class SessionCache {
                         applyNotifyCacheUpdate = () => {
                             const session = this.sessions.get(newSessionId)
                             if (!session) return
+                            this.lastNotifySourceKeys.delete(newSessionId)
                             if (session.lastNotify) {
                                 this.applyLastNotifyToCache(session, null)
                             } else {
@@ -3758,9 +3759,28 @@ export class SessionCache {
                     receivedAt: oldStored.lastNotifyReceivedAt
                 }
                 if (this.store.sessions.setSessionLastNotify(newSessionId, signal, namespace)) {
+                    const transferredSourceKey = this.lastNotifySourceKeys.get(oldSessionId) ?? null
                     applyNotifyCacheUpdate = () => {
                         const session = this.sessions.get(newSessionId)
                         if (session) this.applyLastNotifyToCache(session, signal)
+                        // Dest may still cache a pre-merge footer identity —
+                        // replace it with the transferred footer's key so a
+                        // same-at replay cannot drop the moved dismissal (#2967).
+                        this.lastNotifySourceKeys.delete(newSessionId)
+                        if (transferredSourceKey) {
+                            this.lastNotifySourceKeys.set(newSessionId, transferredSourceKey)
+                        } else {
+                            const recovered = this.recoverNotifySourceKeyFromTranscript(
+                                newSessionId,
+                                {
+                                    status: signal.status,
+                                    at: signal.at,
+                                    note: signal.note
+                                }
+                            )
+                            if (recovered) this.lastNotifySourceKeys.set(newSessionId, recovered)
+                        }
+                        this.lastNotifySourceKeys.delete(oldSessionId)
                     }
                 }
             }
