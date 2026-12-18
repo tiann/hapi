@@ -207,16 +207,27 @@ function readWorktreeFromGit(): WorktreeInfo | null {
 // directory) but wrong for the latter (the caller would write a
 // present-but-unverified key for what might be a linked worktree).
 // Distinguished by matching git's own `stderr` text instead of just the
-// exit code — specifically the *full* phrase from git's ordinary
-// repository-discovery diagnostic, "not a git repository (or any of the
-// parent directories)", not merely "not a git repository": a worktree
-// whose administrative gitdir is unavailable fails with a *different*
-// message that also happens to contain that shorter substring —
-// "fatal: not a git repository: <path>", no "(or any of the parent
-// directories)" — so matching only the short phrase misclassified that
-// case as "genuinely no repo here" too. minimalGitEnv() already excludes
-// LANG/LC_ALL, so an NLS-enabled git falls back to the C locale here
-// regardless of the host's locale settings — this stays English.
+// exit code — specifically git's ordinary repository-discovery
+// diagnostics, not merely "not a git repository": a worktree whose
+// administrative gitdir is unavailable fails with a *different* message
+// that also happens to contain that shorter substring — "fatal: not a
+// git repository: <path>", no "(or any of the parent directories)" — so
+// matching only the short phrase misclassified that case as "genuinely
+// no repo here" too. minimalGitEnv() already excludes LANG/LC_ALL, so an
+// NLS-enabled git falls back to the C locale here regardless of the
+// host's locale settings — this stays English.
+//
+// Two distinct phrasings both mean "genuinely no repo here" and must
+// both match: the ordinary walk-to-root diagnostic, "not a git
+// repository (or any of the parent directories)", and the one git emits
+// when discovery hits a filesystem mount boundary before reaching root
+// (tmpfs mounts like /dev/shm, a separate disk, a container volume) —
+// "not a git repository (or any parent up to mount point ...) Stopping
+// at filesystem boundary" — different wording for the same "no repo"
+// outcome, by design: git refuses to walk across mount boundaries unless
+// GIT_DISCOVERY_ACROSS_FILESYSTEM is set. Verified both by direct repro
+// (a plain directory on the same filesystem vs. one under /dev/shm)
+// before adding the second match.
 function checkIsInsideWorkTree(dir: string, env: NodeJS.ProcessEnv): 'inside' | 'not-a-repo' | 'unknown' {
     try {
         const output = execFileSync('git', ['rev-parse', '--is-inside-work-tree'], {
@@ -230,7 +241,9 @@ function checkIsInsideWorkTree(dir: string, env: NodeJS.ProcessEnv): 'inside' | 
         const stderr = typeof error === 'object' && error !== null && 'stderr' in error
             ? String((error as { stderr?: unknown }).stderr ?? '')
             : '';
-        return stderr.includes('not a git repository (or any of the parent directories)') ? 'not-a-repo' : 'unknown';
+        const isGenuinelyNotARepo = stderr.includes('not a git repository (or any of the parent directories)')
+            || stderr.includes('Stopping at filesystem boundary');
+        return isGenuinelyNotARepo ? 'not-a-repo' : 'unknown';
     }
 }
 

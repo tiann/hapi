@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -421,5 +421,24 @@ describe('discoverGitCommonDir', () => {
         setEnv('XDG_CONFIG_HOME', expectedXdgConfigHome);
 
         expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
+    });
+
+    it.skipIf(process.platform === 'win32' || !existsSync('/dev/shm'))('returns null, not undefined, for a plain non-git directory on a separate mount, not just same-filesystem discovery', () => {
+        // git refuses to walk discovery across a filesystem mount boundary
+        // unless GIT_DISCOVERY_ACROSS_FILESYSTEM is set, and reports a
+        // *different* message when that happens — "not a git repository
+        // (or any parent up to mount point ...) Stopping at filesystem
+        // boundary" — than the ordinary walk-to-root case ("... (or any of
+        // the parent directories)"). Both mean "genuinely no repo here",
+        // but only the first phrasing was recognized before this fix, so a
+        // plain non-git directory on a separate mount (tmpfs at /dev/shm,
+        // a container volume, a separate disk) fell into the ambiguous
+        // "unknown" bucket (omitting the key) instead of correctly
+        // classifying as "not a repo" (where resolveProjectCanonicalKey
+        // falls back to realpath(directory), the correct basis here).
+        const dir = mkdtempSync('/dev/shm/hapi-worktreeEnv-fsboundary-');
+        temps.push(dir);
+
+        expect(discoverGitCommonDir(dir)).toBeNull();
     });
 });
