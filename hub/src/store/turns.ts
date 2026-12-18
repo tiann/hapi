@@ -186,6 +186,10 @@ export function confirmOpenHubPromptTurn(
  * - a turn that started at/after the wait and at/before the completion arrival
  * - a turn already running when the wait began that was still open past the wait
  *
+ * Identity-binding to the subject footer:
+ * - {@link completionAuthorAt} must be at/after `started_at` so a later turn
+ *   cannot validate an older delayed done (#2967)
+ *
  * Rejects a turn that only starts *after* the completion was ingested (e.g.
  * queued prompt after a replayed done) — that is not work that produced the
  * footer (#2967). Evidence must bind to the subject completion, not merely
@@ -195,12 +199,14 @@ export function sessionHadProvenanceTurnForCompletion(
     db: Database,
     sessionId: string,
     waitHubAt: number,
-    completionHubAt: number
+    completionHubAt: number,
+    completionAuthorAt: number
 ): boolean {
     const row = db.prepare(`
         SELECT 1 AS ok
         FROM session_turns
         WHERE session_id = ?
+          AND started_at <= ?
           AND started_at <= ?
           AND (
             (started_at >= ? AND started_at <= ?)
@@ -220,14 +226,20 @@ export function sessionHadProvenanceTurnForCompletion(
               -- a later prompt's delivery before that turn closes (#2967).
               -- Delivery may precede waitHub when the turn overlaps the wait;
               -- ended_at may be after the footer.
+              -- Merge may clear local_id while keeping agent_delivered = 1.
               started_by = 'hub_prompt'
               AND ended_at IS NOT NULL
               AND EXISTS (
                 SELECT 1 FROM messages m
                 WHERE m.session_id = session_turns.session_id
-                  AND m.local_id IS NOT NULL
                   AND m.invoked_at IS NOT NULL
-                  AND COALESCE(m.agent_delivered, 1) != 0
+                  AND (
+                    (
+                      m.local_id IS NOT NULL
+                      AND COALESCE(m.agent_delivered, 1) != 0
+                    )
+                    OR m.agent_delivered = 1
+                  )
                   AND m.invoked_at >= session_turns.started_at
                   AND m.invoked_at <= session_turns.ended_at
                   AND m.invoked_at <= ?
@@ -238,6 +250,7 @@ export function sessionHadProvenanceTurnForCompletion(
     `).get(
         sessionId,
         completionHubAt,
+        completionAuthorAt,
         waitHubAt,
         completionHubAt,
         waitHubAt,

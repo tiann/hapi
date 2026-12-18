@@ -327,7 +327,8 @@ export type BlockerResolutionDeps = {
         sessionId: string,
         namespace: string,
         waitHubAt: number,
-        completionHubAt: number
+        completionHubAt: number,
+        completionAuthorAt: number
     ) => boolean
 }
 
@@ -664,7 +665,12 @@ export async function checkBlockerReference(
         if (peerOptions.liveTurnAfterWait === undefined) {
             const waitHub = peerOptions.waitedSinceHubAt
             const completionHub = peerOptions.peerCompletionHubAt
-            if (waitHub == null || completionHub == null) {
+            const completionAuthorAt = peer?.lastNotify?.at
+            if (
+                waitHub == null
+                || completionHub == null
+                || typeof completionAuthorAt !== 'number'
+            ) {
                 peerOptions.liveTurnAfterWait = false
             } else {
                 const peerExt = peer as Session & {
@@ -674,12 +680,13 @@ export async function checkBlockerReference(
                 const openTurnAt = peerExt?.activeTurnStartedAt
                 const confirmedAt = peerExt?.thinkingConfirmedAt
                 // Open turn must be confirmed peer execution whose confirmation
-                // predates the completion — queue time alone is not enough
-                // (#2967 later-confirmation Major).
+                // predates the completion arrival, and whose start does not
+                // postdate the footer author time (delayed done + later turn).
                 const openTurnOk =
                     peer?.thinkingConfirmed === true
                     && typeof openTurnAt === 'number'
                     && openTurnAt <= completionHub
+                    && openTurnAt <= completionAuthorAt
                     && typeof confirmedAt === 'number'
                     && confirmedAt <= completionHub
                 const recordedOk =
@@ -687,7 +694,8 @@ export async function checkBlockerReference(
                         ref.sessionId,
                         namespace,
                         waitHub,
-                        completionHub
+                        completionHub,
+                        completionAuthorAt
                     ) === true
                 peerOptions.liveTurnAfterWait = openTurnOk || recordedOk
             }

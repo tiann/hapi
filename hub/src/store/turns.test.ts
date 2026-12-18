@@ -139,6 +139,7 @@ describe('TurnStore', () => {
             expect(store.turns.hadProvenanceTurnForCompletion(
                 session.id,
                 waitHub,
+                completionHub,
                 completionHub
             )).toBe(false)
 
@@ -149,6 +150,7 @@ describe('TurnStore', () => {
             expect(store.turns.hadProvenanceTurnForCompletion(
                 session.id,
                 waitHub,
+                completionHub,
                 completionHub
             )).toBe(true)
         } finally {
@@ -167,6 +169,7 @@ describe('TurnStore', () => {
             expect(store.turns.hadProvenanceTurnForCompletion(
                 session.id,
                 waitHub,
+                completionHub,
                 completionHub
             )).toBe(false)
         } finally {
@@ -194,6 +197,7 @@ describe('TurnStore', () => {
             expect(store.turns.hadProvenanceTurnForCompletion(
                 session.id,
                 waitHub,
+                completionHub,
                 completionHub
             )).toBe(true)
         } finally {
@@ -221,6 +225,60 @@ describe('TurnStore', () => {
             expect(store.turns.hadProvenanceTurnForCompletion(
                 session.id,
                 waitHub,
+                completionHub,
+                completionHub
+            )).toBe(true)
+        } finally {
+            store.close()
+        }
+    })
+
+    it('rejects a turn that starts after the footer author time (#2967)', () => {
+        const { store, session } = setup()
+        try {
+            const waitHub = 1_000
+            const completionAuthorAt = 3_000
+            const completionHub = 5_000
+            expect(store.turns.open(session.id, 'default', 4_000, 'hub_prompt')).toBe(true)
+            expect(store.turns.confirmOpenHubPrompt(session.id, 4_500)).toBe(true)
+            expect(store.turns.hadProvenanceTurnForCompletion(
+                session.id,
+                waitHub,
+                completionHub,
+                completionAuthorAt
+            )).toBe(false)
+        } finally {
+            store.close()
+        }
+    })
+
+    it('accepts merge-cleared local_id when agent_delivered is set (#2967)', () => {
+        const { store, session } = setup()
+        try {
+            const waitHub = 1_000
+            const completionHub = 5_000
+            expect(store.turns.open(session.id, 'default', 2_000, 'hub_prompt')).toBe(true)
+            store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'go' } },
+                'prompt-merged',
+                undefined,
+                2_000,
+                2_000
+            )
+            store.messages.markMessagesInvoked(session.id, ['prompt-merged'], 2_500)
+            // Simulate merge collision: clear local_id, keep delivery stamp.
+            ;(store as unknown as { db: { prepare: (sql: string) => { run: (...args: unknown[]) => unknown } } })
+                .db.prepare(`
+                    UPDATE messages
+                    SET local_id = NULL, agent_delivered = 1
+                    WHERE session_id = ? AND invoked_at IS NOT NULL
+                `).run(session.id)
+            expect(store.turns.close(session.id, completionHub + 500, 'idle')).toBe(true)
+            expect(store.turns.hadProvenanceTurnForCompletion(
+                session.id,
+                waitHub,
+                completionHub,
                 completionHub
             )).toBe(true)
         } finally {
@@ -250,6 +308,7 @@ describe('TurnStore', () => {
             expect(store.turns.hadProvenanceTurnForCompletion(
                 session.id,
                 waitHub,
+                completionHub,
                 completionHub
             )).toBe(false)
         } finally {
@@ -275,6 +334,7 @@ describe('TurnStore', () => {
             expect(store.turns.hadProvenanceTurnForCompletion(
                 session.id,
                 waitHub,
+                completionHub,
                 completionHub
             )).toBe(false)
         } finally {

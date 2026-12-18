@@ -56,13 +56,15 @@ export class TurnStore {
     hadProvenanceTurnForCompletion(
         sessionId: string,
         waitHubAt: number,
-        completionHubAt: number
+        completionHubAt: number,
+        completionAuthorAt: number
     ): boolean {
         return sessionHadProvenanceTurnForCompletion(
             this.db,
             sessionId,
             waitHubAt,
-            completionHubAt
+            completionHubAt,
+            completionAuthorAt
         )
     }
 

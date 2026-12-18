@@ -3243,7 +3243,13 @@ export class SyncEngine {
                         return stored?.lastNotifyReceivedAt ?? null
                     },
                     // Turn that could have produced the completion for this wait.
-                    peerHadProvenanceTurn: (sessionId, namespace, waitHubAt, completionHubAt) => {
+                    peerHadProvenanceTurn: (
+                        sessionId,
+                        namespace,
+                        waitHubAt,
+                        completionHubAt,
+                        completionAuthorAt
+                    ) => {
                         const access = this.sessionCache.resolveSessionAccessFollowingRedirects(
                             sessionId,
                             namespace
@@ -3252,7 +3258,8 @@ export class SyncEngine {
                         return this.store.turns.hadProvenanceTurnForCompletion(
                             id,
                             waitHubAt,
-                            completionHubAt
+                            completionHubAt,
+                            completionAuthorAt
                         )
                     },
                     // Original action+summary from the matching transcript

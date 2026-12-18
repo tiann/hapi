@@ -1048,15 +1048,54 @@ describe('evaluateBlockedSession', () => {
                 if (id === peerId) return peerHubAt
                 return null
             },
-            peerHadProvenanceTurn: (id, namespace, waitHubAt, completionHubAt) =>
+            peerHadProvenanceTurn: (id, namespace, waitHubAt, completionHubAt, completionAuthorAt) =>
                 id === peerId
                 && namespace === 'default'
                 && waitHubAt === waitHub
                 && completionHubAt === peerHubAt
+                && completionAuthorAt === peerAuthorAt
         }
         const clearance = await evaluateBlockedSession(blocked, deps)
         expect(clearance).not.toBeNull()
         expect(clearance!.reason.startsWith(AUTO_RESOLVED_REASON_PREFIX)).toBe(true)
+    })
+
+    it('does not clear when a later confirmed turn postdates the footer author (#2967)', async () => {
+        // Bot Major: delayed done arrives after a newer turn confirms — that
+        // turn must not validate the older footer while the peer is still busy.
+        const peerId = 'bbbbbbbb-9999-4aaa-8bbb-cccccccccccc'
+        const waitAt = NOW - 10_000
+        const waitHub = waitAt + 1_000
+        const peerAuthorAt = waitAt + 20_000
+        const peerHubAt = waitAt + 50_000 // lag 30s — inside the 60s window
+        const laterTurnAt = peerAuthorAt + 10_000
+        const blocked = session({
+            lastNotify: {
+                status: 'blocked',
+                at: waitAt,
+                note: `Waiting for peer /sessions/${peerId} to finish`
+            }
+        })
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => ({ kind: 'miss' }),
+            getSession: (id, namespace) => id === peerId && namespace === 'default'
+                ? session({
+                    id: peerId,
+                    namespace: 'default',
+                    activeTurnStartedAt: laterTurnAt,
+                    thinkingConfirmed: true,
+                    thinkingConfirmedAt: laterTurnAt + 100,
+                    lastNotify: { status: 'done', at: peerAuthorAt, note: null }
+                } as Session)
+                : null,
+            getNotifyHubObservedAt: (id) => {
+                if (id === blocked.id) return waitHub
+                if (id === peerId) return peerHubAt
+                return null
+            },
+            peerHadProvenanceTurn: () => false
+        }
+        expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
     })
 
     it('preserves the badge when hub-observed peer times are unavailable', async () => {
