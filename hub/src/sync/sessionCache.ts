@@ -1028,6 +1028,33 @@ export class SessionCache {
      * transcript is the truth, so this bypasses the monotonic and boundary
      * guards that protect the live path from out-of-order arrivals.
      */
+    /**
+     * True when the destination holds a blocker older than `ackAt` that its own
+     * acknowledgement does not already cover — i.e. one a transferred watermark
+     * would silence without the operator ever having seen it.
+     */
+    private hasUnacknowledgedBlockerBefore(
+        stored: StoredSession,
+        ackAt: number,
+        namespace: string
+    ): boolean {
+        const ownAckAt = stored.blockedAckAt ?? null
+        const covered = (at: number): boolean => ownAckAt !== null && at <= ownAckAt
+        const notifyAt = stored.lastNotifyAt
+        if (stored.lastNotifyStatus !== null && notifyAt !== null
+            && notifyAt < ackAt && !covered(notifyAt)) {
+            return true
+        }
+        const session = this.sessions.get(stored.id)
+        const requests = session?.agentState?.requests
+        if (!requests) return false
+        for (const request of Object.values(requests)) {
+            const since = typeof request.createdAt === 'number' ? request.createdAt : null
+            if (since !== null && since < ackAt && !covered(since)) return true
+        }
+        return false
+    }
+
     replaceNotifyAfterTruncate(
         sessionId: string,
         signal: { status: string; at: number; note: string | null; receivedAt?: number | null } | null,
