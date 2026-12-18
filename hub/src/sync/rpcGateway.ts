@@ -21,7 +21,7 @@ import {
 } from '@hapi/protocol/apiTypes'
 import type { PrepareCursorImportRpcResponse } from '@hapi/protocol/apiTypes'
 import { ListLocalSessionsRpcResponseSchema } from '@hapi/protocol/localTranscript'
-import type { ListLocalSessionsRpcResponse, LocalSessionFlavor } from '@hapi/protocol/localTranscript'
+import type { ListLocalSessionsRpcResponse, LocalSessionFlavor, LocalTranscriptPageRequest } from '@hapi/protocol/localTranscript'
 import type {
     AbortChunkedUploadResponse,
     AgyModelsResponse,
@@ -668,11 +668,17 @@ export class RpcGateway {
         flavor: LocalSessionFlavor
         cwd?: string | null
         sessionIds?: string[] | null
+        page?: LocalTranscriptPageRequest
     }): Promise<ListLocalSessionsRpcResponse> {
         const result = await this.machineRpc(
             machineId,
             RPC_METHODS.ListLocalSessions,
-            { flavor: params.flavor, cwd: params.cwd ?? null, sessionIds: params.sessionIds ?? undefined },
+            {
+                flavor: params.flavor,
+                cwd: params.cwd ?? null,
+                sessionIds: params.sessionIds ?? undefined,
+                ...(params.page ? { page: params.page } : {})
+            },
             MODEL_LIST_RPC_TIMEOUT_MS
         )
         return ListLocalSessionsRpcResponseSchema.parse(result)

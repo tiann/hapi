@@ -342,4 +342,90 @@ describe('fetchLocalTranscripts', () => {
             expect('messages' in result.sessions[0]).toBe(true)
         }
     })
+
+    describe('paged transfer', () => {
+        const PAGED = ['local-session-import', 'local-session-import-paged']
+
+        function pagedTranscript(id: string, count: number): LocalTranscript {
+            return {
+                ...piTranscript(),
+                id,
+                messages: Array.from({ length: count }, (_, i) => ({
+                    id: `${id}:${i}`,
+                    content: { role: 'user', content: { type: 'text', text: `m${i}` } }
+                })) as LocalTranscript['messages']
+            }
+        }
+
+        /** Fake runner: serves `perPage` messages per call, like the CLI slicer would. */
+        function pagingEngine(transcripts: LocalTranscript[], perPage: number, calls: unknown[]) {
+            return {
+                listLocalSessionsForMachine: async (_machineId: string, payload: { sessionIds: string[]; page: { offset: number } }) => {
+                    calls.push(payload)
+                    const full = transcripts.find((t) => t.id === payload.sessionIds[0])
+                    if (!full) return { success: true, sessions: [] }
+                    const { offset } = payload.page
+                    const end = Math.min(offset + perPage, full.messages.length)
+                    return {
+                        success: true,
+                        sessions: [{
+                            ...full,
+                            messages: full.messages.slice(offset, end),
+                            page: { offset, nextOffset: end < full.messages.length ? end : null, total: full.messages.length }
+                        }]
+                    }
+                }
+            } as unknown as SyncEngine
+        }
+
+        it('fetches each session page by page and stitches the full transcript', async () => {
+            const calls: Array<{ sessionIds: string[]; page: { offset: number } }> = []
+            const a = pagedTranscript('pi-a', 5)
+            const b = pagedTranscript('pi-b', 2)
+            const result = await fetchLocalTranscriptsByIds({
+                source: PI_LOCAL_SESSION_SOURCE,
+                engine: pagingEngine([a, b], 2, calls),
+                machine: machine('m-1', PAGED),
+                sessionIds: ['pi-a', 'pi-b']
+            })
+            expect(result.success).toBe(true)
+            if (!result.success) return
+            const sessions = result.sessions as LocalTranscript[]
+            expect(sessions.map((s) => s.messages.map((m) => m.id))).toEqual([
+                a.messages.map((m) => m.id),
+                b.messages.map((m) => m.id)
+            ])
+            expect(sessions.every((s) => s.page === undefined)).toBe(true)
+            expect(calls.every((c) => c.sessionIds.length === 1)).toBe(true)
+            expect(calls.map((c) => c.page.offset)).toEqual([0, 2, 4, 0])
+        })
+
+        it('keeps the single-RPC path for runners without the paged capability', async () => {
+            const calls: unknown[] = []
+            await fetchLocalTranscriptsByIds({
+                source: PI_LOCAL_SESSION_SOURCE,
+                engine: { listLocalSessionsForMachine: async (_m: string, p: unknown) => { calls.push(p); return { success: true, sessions: [piTranscript()] } } } as unknown as SyncEngine,
+                machine: machine(),
+                sessionIds: ['pi-1']
+            })
+            expect(calls).toHaveLength(1)
+            expect(calls[0]).not.toHaveProperty('page')
+        })
+
+        it('fails instead of looping when the runner does not advance', async () => {
+            const engine = {
+                listLocalSessionsForMachine: async () => ({
+                    success: true,
+                    sessions: [{ ...piTranscript(), page: { offset: 0, nextOffset: 0, total: 3 } }]
+                })
+            } as unknown as SyncEngine
+            const result = await fetchLocalTranscriptsByIds({
+                source: PI_LOCAL_SESSION_SOURCE,
+                engine,
+                machine: machine('m-1', PAGED),
+                sessionIds: ['pi-1']
+            })
+            expect(result.success).toBe(false)
+        })
+    })
 })
