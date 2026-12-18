@@ -470,8 +470,12 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
   Remote-only — there is no local terminal input path or PTY/TUI wrapper. MCP
   servers are loaded natively from `~/.gemini/config/mcp_config.json` or
   workspace `.agents/mcp_config.json`, and over ACP HAPI attaches its own
-  narrowed MCP bridge exposing self-session tools (`change_title`, `session_job`,
-  `skill_lookup`). System prompt instructions (`_meta.antigravity.systemPrompt.append`),
+  MCP bridge exposing `change_title`, `session_job`, and `skill_lookup`. When
+  `agy acp` reports 1.5.27 or newer (verified with agy 1.5.26), the bridge also
+  exposes the [peer tools](./peer-sessions.md), and their calls follow the
+  permission mode like any other agy tool. Older servers get no peer tools:
+  agy 1.5.2 ran MCP calls without asking
+  ([antigravity-cli#1450](https://github.com/google-antigravity/antigravity-cli/issues/1450)). System prompt instructions (`_meta.antigravity.systemPrompt.append`),
   inline image prompts (`promptCapabilities.image` with `@path` fallback), and
   Antigravity manifest/plugin skill discovery are applied automatically when supported.
   [Google Antigravity](https://antigravity.google)
