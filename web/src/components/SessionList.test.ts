@@ -2065,6 +2065,54 @@ describe('groupSessionsByDirectory symlink coalesce', () => {
         expect(groups[0]?.actionPath).toBe('/home/me/coding/hapi')
     })
 
+    it('REGRESSION (accepted, cosmetic): splits two sessions that share an identical recorded basePath', () => {
+        // Pre-#1620, both of these grouped under one header: getSessionProjectPath
+        // returns worktree.basePath verbatim whenever a session has a worktree,
+        // and both record the SAME basePath here. #1620's alias rewrite only
+        // fires for a session whose own `path` diverges from its basePath — so
+        // the plain session below (path === basePath, nothing to rewrite) keeps
+        // basePath as its key, while the sibling-worktree session below (path
+        // uses a logical spelling) gets rewritten to that logical root instead.
+        // Same basePath, two different group keys: the fix that coalesces a
+        // logical-spelling LEADER with a sibling-worktree MEMBER (the case
+        // above) can, for a different pairing, split two sessions the
+        // pre-#1620 baseline correctly kept together.
+        //
+        // Accepted, not silently: unlike the false-merge in finding 1 (a
+        // Copy Path / New Session targeting defect), a wrong SPLIT only costs
+        // a duplicate header — cosmetic, same severity class as the original
+        // false-merge now that actionPath keeps every action on a real path
+        // regardless of which group a session lands in. There is no narrow
+        // fix for this either, for the identical reason: closing it needs
+        // cross-session evidence resolveSessionGroupDirectory does not have
+        // (this is finding 2 from the same review, the opposite symptom of
+        // the same architectural limitation). tiann/hapi#2978's canonical key
+        // would close this directly; whether the heuristic in this file still
+        // earns its keep once that key exists and is populated is an open
+        // question, not answered here.
+        const plain = makeSession({
+            id: 'plain',
+            updatedAt: 2,
+            metadata: {
+                machineId: 'machine-oos',
+                path: '/work/coding/hapi',
+                worktree: { basePath: '/work/coding/hapi', branch: 'main', name: 'main', worktreePath: '/work/coding/hapi' },
+            },
+        })
+        const aliasedSibling = makeSession({
+            id: 'aliased-sibling',
+            updatedAt: 1,
+            metadata: {
+                machineId: 'machine-oos',
+                path: '/home/me/coding/hapi-worktrees/feat',
+                worktree: { basePath: '/work/coding/hapi', branch: 'feat', name: 'feat', worktreePath: '/work/coding/hapi-worktrees/feat' },
+            },
+        })
+
+        const groups = groupSessionsByDirectory([plain, aliasedSibling])
+        expect(groups).toHaveLength(2)
+    })
+
     it('groups UNC roots that differ only by slash style', () => {
         const backslash = makeSession({
             id: 'bs',
