@@ -111,7 +111,7 @@ type ReceiptTimerKind = 'look' | 'retry'
  * What a child's turn ended on, and the transcript row the reply was read from. `sawLaterPrompt`: the child
  * has taken a newer prompt since, so this turn end is not the task's.
  */
-type HeldTurnEnd = { outcome: SessionReceiptOutcome | null; replyId: string | null; sawLaterPrompt?: boolean; endedByReady?: boolean }
+type HeldTurnEnd = { outcome: SessionReceiptOutcome | null; replyId: string | null; sawLaterPrompt?: boolean; closedReply?: { text: string; replyId: string | null } }
 
 /**
  * What the child did with the message a receipt answers. Null while the
@@ -168,15 +168,15 @@ function findSessionReceiptReply(
     let reply: string | null = null
     let replyId: string | null = null
     let sawLaterPrompt = false
-    // A `ready` row came after the last reply row: that reply is a finished turn's.
-    let endedByReady = false
+    // The latest reply a `ready` row closed: a finished turn's, whatever was said after it.
+    let closedReply: { text: string; replyId: string | null } | undefined
     let cursor = { at: task.invokedAt ?? task.createdAt, seq: taskSeq }
     while (!sawLaterPrompt) {
         const page = store.messages.getMessagesAfterPosition(childSessionId, PAGE_SIZE, cursor)
         if (page.length === 0) break
         for (const row of page) {
             if (isTranscriptEcho(row.content)) continue
-            if (reply !== null && isReadyMarker(row.content)) endedByReady = true
+            if (reply !== null && reply.trim().length > 0 && isReadyMarker(row.content)) closedReply = { text: reply, replyId }
             // Any later prompt ends the turn, one with no searchable text too (attachments only).
             if (unwrapRoleWrappedRecordEnvelope(row.content)?.role === 'user'
                 && row.invokedAt != null && row.invokedAt !== task.invokedAt) {
@@ -194,13 +194,12 @@ function findSessionReceiptReply(
             }
             reply = extracted.text
             replyId = row.id
-            endedByReady = false
         }
         if (page.length < PAGE_SIZE) break
         const last = page[page.length - 1]!
         cursor = { at: last.invokedAt ?? last.createdAt, seq: last.seq }
     }
-    if (reply !== null && reply.trim().length > 0) return { outcome: { type: 'replied', text: reply }, replyId, sawLaterPrompt, endedByReady }
+    if (reply !== null && reply.trim().length > 0) return { outcome: { type: 'replied', text: reply }, replyId, sawLaterPrompt, closedReply }
     return {
         outcome: input.childActive ? { type: 'no-reply' } : { type: 'died', reason: 'it stopped before replying' },
         replyId: null
@@ -393,10 +392,11 @@ export class SessionReceiptService {
         let waitingForParent = false
         for (const receipt of this.store.sessionReceipts.listDelivered(this.now() - SESSION_RECEIPT_MAX_AGE_MS)) {
             if (this.inFlight.has(`follow-up:${receipt.id}`)) continue
-            const turnEnd = this.replyNow(receipt)
-            // A newer prompt after that marker does not matter: the marker already ended the reply's own turn.
-            if (!turnEnd.endedByReady || turnEnd.outcome?.type !== 'replied') continue
-            if (receipt.outcome?.type === 'replied' && receipt.outcome.text === turnEnd.outcome.text) continue
+            // What a `ready` marker closed counts, whatever the transcript says after it (a newer prompt, more output).
+            const closed = this.replyNow(receipt).closedReply
+            if (!closed) continue
+            const turnEnd: HeldTurnEnd = { outcome: { type: 'replied', text: closed.text }, replyId: closed.replyId }
+            if (receipt.outcome?.type === 'replied' && receipt.outcome.text === closed.text) continue
             if (!this.deps.getSession(receipt.parentSessionId)?.active) {
                 waitingForParent = true
                 continue
