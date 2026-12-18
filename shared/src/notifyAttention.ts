@@ -133,6 +133,28 @@ export type SessionBlockedAck = {
     keys?: string[] | null
 }
 
+/**
+ * Hub advisory that a cited blocker appears resolved (#2966 / #2967).
+ *
+ * Inference proposes; the operator disposes via the existing manual
+ * blocked-ack path (including bulk dismiss). Never an acknowledgement —
+ * the session stays in Blocked until a human writes one.
+ */
+export type SessionBlockerResolutionHint = {
+    /** Hub epoch ms when the sweep published this hint. */
+    at: number
+    /** Machine-readable reason (stable `auto-resolved:` prefix). */
+    reason: string
+    /** Footer `at` the hint was evaluated against. */
+    observedAt: number
+    /** Footer ack key (`notify:<at>`) for a subsequent manual dismiss. */
+    observedKey: string
+    /** Footer status at evaluate time. */
+    observedStatus: string
+    /** Footer note at evaluate time (may be clipped). */
+    observedNote: string | null
+}
+
 /** Stable identity for a self-reported footer. */
 export function notifyBlockerKey(at: number): string {
     return `notify:${at}`

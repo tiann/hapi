@@ -321,6 +321,16 @@ export function SessionRowSummary(props: {
                                 {blockedLabel}
                             </span>
                         ) : null}
+                        {blocked && s.blockerResolutionHint ? (
+                            <span
+                                data-testid="session-resolved-hint-chip"
+                                className="inline-flex shrink-0 items-center rounded border border-[var(--app-badge-success-border,var(--app-border))] bg-[var(--app-badge-success-bg,transparent)] px-1 py-px text-[10px] font-semibold uppercase leading-none tracking-wide text-[var(--app-badge-success-text,var(--app-hint))]"
+                                title={s.blockerResolutionHint.reason}
+                                aria-label={s.blockerResolutionHint.reason}
+                            >
+                                {t('sessions.blockedChip.appearsResolved')}
+                            </span>
+                        ) : null}
                         {/* Model error outranks activity/unread: the turn looked
                             finished but failed, so this must not be collapsed
                             into the combined indicator below. */}

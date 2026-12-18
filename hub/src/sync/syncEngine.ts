@@ -714,8 +714,9 @@ export class SyncEngine {
         observedAt?: number,
         observedKey?: string,
         /**
-         * Who cleared the block (#1717 / #2888 / #2966). Defaults to web.
-         * Hub auto-resolution passes `'hub'`; agent self-clear passes `'agent'`.
+         * Who cleared the block (#1717 / #2888). Defaults to web.
+         * Agent self-clear passes `'agent'`. Blocker-resolution (#2966) no
+         * longer auto-acks — it publishes an advisory hint instead.
          */
         source: BlockedAckSource = 'web'
     ): { at: number; reason: string } | null {
@@ -748,8 +749,8 @@ export class SyncEngine {
         // The log sorts by event time, so either of those filed today's
         // rationale among days-old activity, or outside a recent-events window
         // entirely. What was dismissed is carried as detail instead.
-        // Hub auto-resolution (#2966) reuses this path for status correction
-        // only — same ack chrome, source 'hub', never a resume.
+        // Bulk / manual dismiss (#2966 advisory) reuses this path — same ack
+        // chrome, never a resume. Hub no longer auto-acks from the sweep.
         const decidedAt = Date.now()
         const clearedBy: OperatorUnblockClearedBy = source === 'agent'
             ? { kind: 'agent', sessionId }
@@ -3148,8 +3149,8 @@ export class SyncEngine {
      * Piggybacked on the inactivity tick (same comment at expireInactive) —
      * not a logical part of expiry, shares the 5s cadence to avoid a second
      * timer. Per-session checks are minutes-scale; see blockerResolution.ts
-     * rate-limit math. Auto-clear reasons use the `auto-resolved:` prefix so
-     * they stay distinguishable from operator acks (known Variant A limit).
+     * rate-limit math. Publishes advisory hints only (no auto-ack); hint
+     * reasons use the `auto-resolved:` prefix for greppability.
      */
     private async reconcileBlockerResolutions(): Promise<void> {
         if (this.blockerResolutionStopped) return
@@ -3243,11 +3244,12 @@ export class SyncEngine {
                 applyClearance: (clearance) => {
                     // Teardown guard: the sweep may have been awaiting a GitHub
                     // check while stop() ran, so re-check here as well as on
-                    // entry — this is the point that would write to a closed
-                    // store, and the await window sits between the two checks.
+                    // entry — this is the point that would write a hint against
+                    // a torn-down engine, and the await window sits between
+                    // the two checks.
                     if (this.blockerResolutionStopped) return false
                     // Opt-out guard: a GET started while awareness was on must
-                    // not clear after the owner disables it mid-flight (#2967).
+                    // not hint after the owner disables it mid-flight (#2967).
                     let awarenessStillOn = false
                     try {
                         awarenessStillOn = getConfiguration().githubPrAwareness
@@ -3255,21 +3257,28 @@ export class SyncEngine {
                         awarenessStillOn = false
                     }
                     if (!awarenessStillOn) return false
-                    // Ordering guard: never ack a session that has already
+                    // Ordering guard: never hint a session that has already
                     // left the blocking footer we evaluated against.
                     const current = this.sessionCache.getSession(clearance.sessionId)
                     if (!sessionStillHasBlocker(current, clearance, {
                         getFooterProbeText: (session) =>
                             this.recoverBlockerProbeTextFromTranscript(session)
                     })) return false
-                    const ack = this.acknowledgeSessionBlocked(
+                    // Advisory only (#2966 ruling): inference proposes; the
+                    // operator disposes via manual / bulk blocked-ack. No
+                    // auto-ack, no watermark write, no resume.
+                    const hint = this.sessionCache.setBlockerResolutionHint(
                         clearance.sessionId,
-                        clearance.reason,
-                        clearance.observedAt,
-                        clearance.observedKey,
-                        'hub'
+                        {
+                            at: Date.now(),
+                            reason: clearance.reason,
+                            observedAt: clearance.observedAt,
+                            observedKey: clearance.observedKey,
+                            observedStatus: clearance.observedStatus,
+                            observedNote: clearance.observedNote
+                        }
                     )
-                    return ack != null
+                    return hint != null
                 }
             })
         } catch (error) {

@@ -1,0 +1,93 @@
+import { describe, expect, it, vi } from 'vitest'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { I18nProvider } from '@/lib/i18n-context'
+import {
+    BulkDismissResolvedDialog,
+    toResolvedHintTargets,
+    type ResolvedHintTarget
+} from '@/components/BulkDismissResolvedDialog'
+import type { SessionSummary } from '@/types/api'
+
+function makeSession(overrides: Partial<SessionSummary> & { id: string }): SessionSummary {
+    return {
+        active: true,
+        thinking: false,
+        activeAt: 1,
+        updatedAt: 1,
+        metadata: { name: overrides.id, path: '/tmp' },
+        metadataVersion: 0,
+        agentStateVersion: 0,
+        todosUpdatedAt: 0,
+        todoProgress: null,
+        pendingRequestsCount: 0,
+        pendingRequestKinds: [],
+        pendingRequests: [],
+        backgroundTaskCount: 0,
+        futureScheduledMessageCount: 0,
+        nextScheduledAt: null,
+        attachedJob: null,
+        attachedJobUpdatedAt: 0,
+        model: null,
+        effort: null,
+        lastNotify: {
+            status: 'blocked',
+            at: 1000,
+            note: `waiting on #${overrides.id}`
+        },
+        blockerResolutionHint: {
+            at: 2000,
+            reason: 'auto-resolved:tiann/hapi#1: appears resolved',
+            observedAt: 1000,
+            observedKey: 'notify:1000',
+            observedStatus: 'blocked',
+            observedNote: `waiting on #${overrides.id}`
+        },
+        ...overrides
+    }
+}
+
+describe('toResolvedHintTargets', () => {
+    it('keeps only blocked sessions that carry an advisory hint', () => {
+        const hinted = makeSession({ id: 'a' })
+        const plain = makeSession({ id: 'b', blockerResolutionHint: null })
+        expect(toResolvedHintTargets([hinted, plain])).toEqual([
+            expect.objectContaining({
+                session: hinted,
+                observedKey: 'notify:1000',
+                observedAt: 1000
+            })
+        ])
+    })
+})
+
+describe('BulkDismissResolvedDialog', () => {
+    it('lists every target before confirm and dismisses only after confirm', async () => {
+        const targets: ResolvedHintTarget[] = toResolvedHintTargets([
+            makeSession({ id: 'one', metadata: { name: 'Session One', path: '/tmp' } }),
+            makeSession({ id: 'two', metadata: { name: 'Session Two', path: '/tmp' } })
+        ])
+        const onConfirm = vi.fn(async () => undefined)
+        const onClose = vi.fn()
+
+        render(
+            <I18nProvider>
+                <BulkDismissResolvedDialog
+                    isOpen
+                    targets={targets}
+                    onClose={onClose}
+                    onConfirm={onConfirm}
+                />
+            </I18nProvider>
+        )
+
+        expect(screen.getByTestId('bulk-dismiss-resolved-list').children).toHaveLength(2)
+        expect(screen.getByText('Session One')).toBeTruthy()
+        expect(screen.getByText('Session Two')).toBeTruthy()
+        expect(onConfirm).not.toHaveBeenCalled()
+
+        fireEvent.click(screen.getByTestId('bulk-dismiss-resolved-confirm'))
+        await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1))
+        expect(onConfirm).toHaveBeenCalledWith(targets)
+        await waitFor(() => expect(onClose).toHaveBeenCalled())
+    })
+})

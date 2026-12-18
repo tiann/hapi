@@ -614,6 +614,7 @@ export function useSSE(options: {
                         ? {
                             lastNotify: existing.lastNotify ?? null,
                             blockedAck: existing.blockedAck ?? null,
+                            blockerResolutionHint: existing.blockerResolutionHint ?? null,
                             notifyUpdatedAt: existingNotifyAt
                         }
                         : {}),

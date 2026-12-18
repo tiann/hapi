@@ -205,10 +205,11 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
         engine.stop()
         await reconcile()
         expect(cache().getSession(blockedId)?.blockedAck).toBeFalsy()
+        expect(cache().getSession(blockedId)?.blockerResolutionHint).toBeFalsy()
         expect(store.sessions.getSession(blockedId)?.blockedAckAt ?? null).toBeNull()
     })
 
-    it('still clears a GitHub blocker when stop() has not been called', async () => {
+    it('publishes an advisory hint (not an ack) when stop() has not been called', async () => {
         homeDir = mkdtempSync(join(tmpdir(), 'hapi-blocker-stop-clear-'))
         process.env.HAPI_HOME = homeDir
         process.env.HAPI_GITHUB_PR_AWARENESS = '1'
@@ -223,7 +224,10 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
         )) as unknown as typeof fetch
         const blockedId = insertBlockedOnGithub()
         await reconcile()
-        expect(cache().getSession(blockedId)?.blockedAck).toBeTruthy()
+        // Advisory ruling: inference proposes, human disposes — no auto-ack.
+        expect(cache().getSession(blockedId)?.blockedAck).toBeFalsy()
+        expect(cache().getSession(blockedId)?.blockerResolutionHint).toBeTruthy()
+        expect(store.sessions.getSession(blockedId)?.blockedAckAt ?? null).toBeNull()
     })
 
     it('does not auto-clear a peer wait even when the cited session completed (#2992)', async () => {

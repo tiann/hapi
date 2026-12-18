@@ -177,6 +177,11 @@ import { formatGithubPrChipDetailParts, SessionPrChip } from '@/components/Sessi
 import { useScratchlistSessionIds } from '@/hooks/queries/useScratchlistSessionIds'
 import { CalendarIcon, formatDateValue, parseLocalDate, SessionDateRangePicker } from '@/components/SessionDateFilter'
 import { UnblockReasonDialog } from '@/components/UnblockReasonDialog'
+import {
+    BulkDismissResolvedDialog,
+    toResolvedHintTargets,
+    type ResolvedHintTarget
+} from '@/components/BulkDismissResolvedDialog'
 import { Spinner } from '@/components/Spinner'
 import { transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
 import { useAddToast } from '@/lib/toast-context'
@@ -2781,6 +2786,8 @@ export function SessionList(props: {
     // another client can move the row to a different section mid-typing, and
     // React would unmount the row — and the half-written reason with it.
     const [unblockTarget, setUnblockTarget] = useState<UnblockDialogTarget | null>(null)
+    const [bulkDismissResolvedOpen, setBulkDismissResolvedOpen] = useState(false)
+    const [bulkDismissPending, setBulkDismissPending] = useState(false)
     const requestUnblockDialog = useCallback((target: UnblockDialogTarget) => {
         setUnblockTarget(target)
         setBlockedDialogSessionId(target.sessionId)
@@ -3482,11 +3489,33 @@ export function SessionList(props: {
             .sort((a, b) => b.updatedAt - a.updatedAt)
     }, [sidebarSessions])
     const blockedCount = blockedSessions.length
+    const resolvedHintTargets = useMemo(
+        () => toResolvedHintTargets(blockedSessions),
+        [blockedSessions]
+    )
+    const resolvedHintCount = resolvedHintTargets.length
     const blockedAlerting = useBlockedArrivalAlert(
         useMemo(() => blockedSessions.map(session => session.id), [blockedSessions]),
         blockedAlertMode,
         props.sessions.length > 0
     )
+
+    const confirmBulkDismissResolved = useCallback(async (targets: ResolvedHintTarget[]) => {
+        if (!api) throw new Error('API unavailable')
+        setBulkDismissPending(true)
+        try {
+            const reason = t('sessions.resolvedHint.reason')
+            for (const target of targets) {
+                await api.acknowledgeSessionBlocked(target.session.id, reason, {
+                    at: target.observedAt,
+                    key: target.observedKey
+                })
+            }
+            await props.onRefresh()
+        } finally {
+            setBulkDismissPending(false)
+        }
+    }, [api, props, t])
 
     // Rows for the pinned Blocked section. Globally pinned rows keep their own
     // section (the operator put them there on purpose) and still carry the
@@ -5366,6 +5395,29 @@ export function SessionList(props: {
                             out of a collapsed header landed on invisible rows — one
                             dead tab stop per blocker. */}
                         <CollapsiblePanel open={!blockedSectionCollapsed || isFiltering}>
+                                {resolvedHintCount > 0 ? (
+                                    <div
+                                        data-testid="blocked-resolved-hint-banner"
+                                        className="ml-3 mr-1 mt-1 flex flex-wrap items-center gap-2 rounded-md border border-[var(--app-badge-warning-border)] bg-[var(--app-badge-warning-bg)] px-2 py-1.5 text-xs text-[var(--app-badge-warning-text)]"
+                                    >
+                                        <span className="min-w-0 flex-1">
+                                            {resolvedHintCount === 1
+                                                ? t('sessions.resolvedHint.bannerOne')
+                                                : t('sessions.resolvedHint.banner', { count: resolvedHintCount })}
+                                        </span>
+                                        <button
+                                            type="button"
+                                            data-testid="blocked-resolved-hint-review"
+                                            className="shrink-0 rounded-md border border-[var(--app-badge-warning-border)] bg-[var(--app-bg)] px-2 py-1 font-semibold hover:opacity-90"
+                                            onClick={(event) => {
+                                                event.stopPropagation()
+                                                setBulkDismissResolvedOpen(true)
+                                            }}
+                                        >
+                                            {t('sessions.resolvedHint.review')}
+                                        </button>
+                                    </div>
+                                ) : null}
                                 <div className="flex flex-col gap-0.5 ml-3 pl-1 py-1">
                                     {blockedSectionSessions.map((s) => (
                                         <Fragment key={s.id}>
@@ -5423,6 +5475,18 @@ export function SessionList(props: {
                     api={props.api}
                     scrollContainer={scrollContainerRef}
                     onClose={closeUnblockDialog}
+                />
+            ) : null}
+            {bulkDismissResolvedOpen && resolvedHintTargets.length > 0 ? (
+                <BulkDismissResolvedDialog
+                    isOpen
+                    targets={resolvedHintTargets}
+                    isPending={bulkDismissPending}
+                    onClose={() => setBulkDismissResolvedOpen(false)}
+                    onConfirm={confirmBulkDismissResolved}
+                    returnFocusTo={() => document.querySelector<HTMLElement>(
+                        '[data-testid="blocked-resolved-hint-review"]'
+                    )}
                 />
             ) : null}
             </BlockedDialogOpenContext.Provider>

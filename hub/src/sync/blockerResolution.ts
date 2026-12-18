@@ -1,27 +1,25 @@
 /**
  * Variant A blocker-resolution checker (#2966).
  *
- * Read-side only: parse existing notify prose, check live state, correct the
- * stale blocked self-report via the existing blocked-ack path. Does NOT
- * persist a durable blocker reference (that is Variant B / a schema change).
- * Does NOT auto-wake or resume the session.
+ * Read-side only: parse existing notify prose, check live state, and publish
+ * a list-adjacent **advisory hint** when the cited dependency appears
+ * resolved. Does NOT acknowledge, auto-wake, or resume the session. The
+ * operator dismisses via the existing manual blocked-ack path (including
+ * bulk dismiss with a confirm list). Does NOT persist a durable blocker
+ * reference (that is Variant B / a schema change).
  *
  * Hang off the existing inactivity tick (see SyncEngine.expireInactive) —
  * same piggyback pattern as keepalive-idle reconciliation
  * (`"Piggybacked on the inactivity tick; not a logical part of expireInactive"`).
  *
- * ## Known Variant A limitation — ack vs resolution collapse
+ * ## Advisory ruling — inference proposes, human disposes
  *
- * `acknowledgeSessionBlocked` means "a human has seen this and is handling
- * it." Auto-resolution means "the cited blocker no longer exists." Routing
- * both through the blocked-ack channel collapses those facts: afterwards you
- * cannot distinguish an operator's deliberate ack from a machine auto-clear
- * in structured fields alone. Variant A deliberately does not add a column
- * (read-side / no-schema constraint). Mitigation: every auto-clear reason
- * starts with the stable machine-readable prefix `auto-resolved:` so the two
- * cases stay recoverable by inspection and Variant B can migrate without
- * guessing. A proper typed distinction belongs on the structured blocker
- * reference (Variant B), not here.
+ * Earlier drafts auto-acked through `acknowledgeSessionBlocked`, which
+ * collapses "machine thinks resolved" with "operator handled this" and
+ * fails open across identity sites. The shipped Variant A shape publishes
+ * `SessionBlockerResolutionHint` instead: the Blocked count stays loud
+ * until a human (or bulk human) writes an acknowledgement. Hint reasons
+ * still start with the stable `auto-resolved:` prefix for greppability.
  *
  * ## Enablement — peer always; GitHub behind existing opt-in
  *
@@ -183,8 +181,9 @@ export const BLOCKER_RESOLUTION_MAX_PROBE_RECOVERIES_PER_SWEEP = 8
 export const BLOCKER_RESOLUTION_REPO_COOLDOWN_MS = BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS
 
 /**
- * Stable machine-readable prefix on `blocked_ack_reason` for hub auto-clears.
- * Operator-typed reasons must not use this prefix. Variant B can grep it.
+ * Stable machine-readable prefix on advisory hint reasons (and historically
+ * on auto-ack reasons before the advisory ruling). Operator-typed dismiss
+ * reasons must not use this prefix.
  */
 export const AUTO_RESOLVED_REASON_PREFIX = 'auto-resolved:'
 
@@ -592,13 +591,13 @@ function clampReason(reason: string): string {
 }
 
 /**
- * Build the blocked-ack reason for a hub auto-clear.
+ * Build the advisory hint reason when a cited dependency appears resolved.
  * Always starts with {@link AUTO_RESOLVED_REASON_PREFIX}.
  */
 export function buildAutoResolvedReason(refs: readonly BlockerReference[]): string {
     const labels = refs.map((ref) => formatRef(ref)).join(',')
     return clampReason(
-        `${AUTO_RESOLVED_REASON_PREFIX}${labels}: status corrected, session not resumed`
+        `${AUTO_RESOLVED_REASON_PREFIX}${labels}: appears resolved`
     )
 }
 
@@ -1100,9 +1099,9 @@ export type RunBlockerResolutionSweepInput = {
     maxPerTick?: number
     rateLimitBackoffMs?: number
     /**
-     * Apply a clearance. Must call the existing blocked-ack path (status
-     * correction only — no resume). Returns true when applied.
-     * Caller must re-verify the session is still blocked (ordering guard).
+     * Publish an advisory hint for a clearance (list-adjacent; no auto-ack,
+     * no resume). Returns true when published. Caller must re-verify the
+     * session is still blocked (ordering guard).
      */
     applyClearance: (clearance: BlockerClearance) => boolean | Promise<boolean>
     /** Fresh session read for the ordering guard immediately before apply. */

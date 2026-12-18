@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, type NativeIdDedupIdentity, type NativeSessionIdField } from '@hapi/protocol'
+import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, type NativeIdDedupIdentity, type NativeSessionIdField, type SessionBlockerResolutionHint } from '@hapi/protocol'
 import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
 import type { ScratchlistAttachmentMetadata } from '@hapi/protocol'
 import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
@@ -369,6 +369,11 @@ export class SessionCache {
     private readonly interruptedTurnSessionIds: Set<string> = new Set()
     /** Unclamped footer identity when display note is clipped (#2967). */
     private readonly lastNotifySourceKeys: Map<string, string> = new Map()
+    /**
+     * In-memory advisory hints from blocker-resolution (#2966). Not persisted —
+     * a restart re-sweeps. Never an acknowledgement.
+     */
+    private readonly blockerResolutionHints: Map<string, SessionBlockerResolutionHint> = new Map()
     private readonly sessionIdleTimeoutMs: number = resolveSessionIdleTimeoutMs()
     /**
      * One value per hub process, identifying the generation `thinkingRevision`
@@ -575,6 +580,7 @@ export class SessionCache {
             this.runtimeConfigUpdatedAtBySessionId.delete(sessionId)
             this.agentProgressAtBySessionId.delete(sessionId)
             this.lastNotifySourceKeys.delete(sessionId)
+            this.blockerResolutionHints.delete(sessionId)
             if (existed) {
                 this.publisher.emit({ type: 'session-removed', sessionId, namespace })
             }
@@ -674,6 +680,8 @@ export class SessionCache {
                     keys: stored.blockedAckKeys
                 }
                 : null,
+            // Transient advisory — survive refreshSession, never persist.
+            blockerResolutionHint: this.blockerResolutionHints.get(sessionId) ?? null,
             notifyUpdatedAt: stored.lastNotifyUpdatedAt ?? 0,
             lastNotify: stored.lastNotifyStatus !== null && stored.lastNotifyAt !== null
                 ? {
@@ -840,6 +848,10 @@ export class SessionCache {
             else this.lastNotifySourceKeys.delete(sessionId)
             if (sameAtReplacement) {
                 this.dropBlockedAckKey(sessionId, notifyBlockerKey(signal.at))
+            }
+            // Footer moved (or left blocked) — any prior advisory is stale.
+            if (!sameOccurrence) {
+                this.clearBlockerResolutionHint(sessionId, { emit: false })
             }
         }
     }
@@ -1044,6 +1056,9 @@ export class SessionCache {
         // In place + full-session emit, for the same reason as the notify
         // writes: refreshSession would discard in-memory runtime state.
         session.blockedAck = ack
+        // Operator (or any) ack disposes the advisory — inference proposes,
+        // human disposes (#2966 advisory ruling).
+        this.clearBlockerResolutionHint(sessionId, { emit: false })
         // Read the revision BACK from the row rather than inventing one from
         // hub-now. SQLite versions the write using the blocker's observed
         // timestamp; broadcasting a now-based revision made a later refresh
@@ -1052,6 +1067,41 @@ export class SessionCache {
         session.notifyUpdatedAt = this.readNotifyRevision(session)
         this.publisher.emit({ type: 'session-updated', sessionId: session.id, data: session })
         return ack
+    }
+
+    /**
+     * Publish a list-adjacent advisory that the cited blocker appears resolved.
+     * Does NOT acknowledge — the session stays blocked until the operator
+     * dismisses via the existing blocked-ack path (#2966).
+     */
+    setBlockerResolutionHint(
+        sessionId: string,
+        hint: SessionBlockerResolutionHint
+    ): SessionBlockerResolutionHint | null {
+        const session = this.sessions.get(sessionId)
+        if (!session) return null
+        this.blockerResolutionHints.set(sessionId, hint)
+        session.blockerResolutionHint = hint
+        this.publisher.emit({ type: 'session-updated', sessionId: session.id, data: session })
+        return hint
+    }
+
+    /**
+     * Drop a published advisory. Used when the footer changes, the session
+     * leaves blocked, or the operator acknowledges.
+     */
+    clearBlockerResolutionHint(
+        sessionId: string,
+        options?: { emit?: boolean }
+    ): void {
+        const had = this.blockerResolutionHints.delete(sessionId)
+        const session = this.sessions.get(sessionId)
+        if (!session) return
+        if (session.blockerResolutionHint == null && !had) return
+        session.blockerResolutionHint = null
+        if (options?.emit !== false) {
+            this.publisher.emit({ type: 'session-updated', sessionId: session.id, data: session })
+        }
     }
 
     /**
@@ -1207,6 +1257,10 @@ export class SessionCache {
         session.lastNotify = signal
             ? { status: signal.status, at: signal.at, note: signal.note }
             : null
+        // Cleared / replaced footer invalidates any resolution advisory.
+        if (!signal) {
+            this.clearBlockerResolutionHint(session.id, { emit: false })
+        }
         // Bumped on every write INCLUDING a clear: without an ordering key a
         // delayed snapshot on the other SSE stream re-applies the pre-clear
         // state and the row flips back to blocked.

@@ -255,7 +255,7 @@ describe('buildAutoResolvedReason', () => {
         ])
         expect(reason.startsWith(AUTO_RESOLVED_REASON_PREFIX)).toBe(true)
         expect(reason).toBe(
-            'auto-resolved:tiann/hapi#987: status corrected, session not resumed'
+            'auto-resolved:tiann/hapi#987: appears resolved'
         )
     })
 })
@@ -271,7 +271,7 @@ describe('evaluateBlockedSession', () => {
         expect(clearance!.observedKey).toBe(`notify:${NOW - 30_000}`)
         expect(clearance!.reason.startsWith(AUTO_RESOLVED_REASON_PREFIX)).toBe(true)
         expect(clearance!.reason).toContain('tiann/hapi#987')
-        expect(clearance!.reason).toContain('not resumed')
+        expect(clearance!.reason).toContain('appears resolved')
     })
 
     it('leaves the status alone when the PR is still open', async () => {
