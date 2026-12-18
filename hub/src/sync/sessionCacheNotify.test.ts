@@ -8,6 +8,7 @@ import {
     BlockedAckMissingKeyError,
     isClippedDisplayNotifyNote,
     isCompatibleNotifyFooterEvolution,
+    notifyFooterAckBindingKey,
     notifyFooterSourceKey,
     SessionCache
 } from './sessionCache'
@@ -351,6 +352,116 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
         })
         expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
             .toContain(`notify:${atA}`)
+    })
+
+    it('drops notify:<at> when rewind restores a failed footer that shares text with a cleared blocked wait (#2967)', () => {
+        // Bot Major: untimestamped import can stamp failed + blocked at the
+        // same `at` with identical action/summary. Binding must include status
+        // so the failed restore cannot inherit the blocked clear.
+        const { cache, store } = makeCache()
+        const at = 1_700_000_000_379
+        const session = cache.getOrCreateSession(
+            'notify-ack-rewind-failed-inherits',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const sourceKey = notifyFooterSourceKey({
+            action: 'Waiting on acme/app#42',
+            summary: 'Waiting on acme/app#42'
+        })
+        cache.setSessionLastNotify(session.id, {
+            status: 'failed',
+            at,
+            note: 'Waiting on acme/app#42',
+            sourceKey
+        })
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#42',
+            sourceKey
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'auto-resolved:acme/app#42: status corrected, session not resumed',
+            at + 1_000,
+            `notify:${at}`
+        )
+        store.messages.addMessage(
+            session.id,
+            {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: {
+                        type: 'assistant',
+                        message: {
+                            content: [{
+                                type: 'text',
+                                text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                    version: 1,
+                                    status: 'failed',
+                                    action: 'Waiting on acme/app#42',
+                                    summary: 'Waiting on acme/app#42'
+                                })}`
+                            }]
+                        }
+                    }
+                }
+            },
+            undefined,
+            undefined,
+            at,
+            at
+        )
+        cache.replaceNotifyAfterTruncate(session.id, {
+            status: 'failed',
+            at,
+            note: 'Waiting on acme/app#42'
+        })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
+            .toBeNull()
+        expect(cache.getSession(session.id)?.blockedAck).toBeFalsy()
+    })
+
+    it('keeps acknowledgement binding keys under the 256-char schema limit (#2967)', () => {
+        // Bot Major: percent-encoded action+summary blew past z.string().max(256)
+        // and invalidated web session SSE updates.
+        const { cache, store } = makeCache()
+        const at = 1_700_000_000_378
+        const session = cache.getOrCreateSession(
+            'notify-ack-binding-schema-cap',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const action = '等待上游合并'.repeat(30)
+        const summary = '需要生产凭据才能继续部署验证'.repeat(10)
+        const sourceKey = notifyFooterSourceKey({ action, summary })
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: clampNotifyNote(`${action}\n${summary}`),
+            sourceKey
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'handled out of band',
+            at + 1_000,
+            `notify:${at}`
+        )
+        const keys = store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? []
+        expect(keys.some((key) => key.startsWith(`nfs:${at}:`))).toBe(true)
+        for (const key of keys) {
+            expect(key.length).toBeLessThanOrEqual(256)
+        }
+        expect(() => SessionBlockedAckSchema.parse({
+            at: at + 1_000,
+            reason: 'handled out of band',
+            keys
+        })).not.toThrow()
+        expect(notifyFooterAckBindingKey(at, 'blocked', sourceKey).length).toBeLessThanOrEqual(256)
     })
 
     it('drops notify:<at> when a newer footer masks a same-at ack collision on rewind (#2967)', () => {

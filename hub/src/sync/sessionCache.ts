@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, type NativeIdDedupIdentity, type NativeSessionIdField } from '@hapi/protocol'
 import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
 import type { ScratchlistAttachmentMetadata } from '@hapi/protocol'
@@ -57,11 +57,23 @@ export function notifyFooterSourceKey(footer: {
 
 /**
  * Companion ack key binding `notify:<at>` to the footer occurrence that was
- * cleared. Timestamp-only keys collide on untimestamped imports; rewind must
- * know whether the restored wait is the one that earned the ack (#2967).
+ * cleared. Fingerprint is opaque SHA-256 of `status\\nsourceKey` so:
+ * - same-`at` siblings with different status/text cannot inherit a clear
+ * - keys stay well under the 256-char wire/schema limit (#2967).
  */
-export function notifyFooterAckBindingKey(at: number, sourceKey: string): string {
-    return `nfs:${at}:${encodeURIComponent(sourceKey)}`
+export function notifyFooterAckFingerprint(status: string, sourceKey: string): string {
+    const normalized = status.trim().toLowerCase()
+    return createHash('sha256')
+        .update(`${normalized}\n${sourceKey}`, 'utf8')
+        .digest('hex')
+}
+
+export function notifyFooterAckBindingKey(
+    at: number,
+    status: string,
+    sourceKey: string
+): string {
+    return `nfs:${at}:${notifyFooterAckFingerprint(status, sourceKey)}`
 }
 
 export function notifyFooterAckBindingPrefix(at: number): string {
@@ -70,14 +82,10 @@ export function notifyFooterAckBindingPrefix(at: number): string {
 
 export function decodeNotifyFooterAckBindingKey(
     key: string
-): { at: number; sourceKey: string } | null {
-    const match = /^nfs:(\d+):(.*)$/.exec(key)
+): { at: number; fingerprint: string } | null {
+    const match = /^nfs:(\d+):([0-9a-f]{64})$/.exec(key)
     if (!match) return null
-    try {
-        return { at: Number(match[1]), sourceKey: decodeURIComponent(match[2]!) }
-    } catch {
-        return null
-    }
+    return { at: Number(match[1]), fingerprint: match[2]! }
 }
 
 /**
@@ -941,7 +949,7 @@ export class SessionCache {
                 }
             }
         }
-        // Bind notify:<at> to the projected footer's sourceKey when known so
+        // Bind notify:<at> to status+sourceKey fingerprint when known so
         // rewind can tell same-`at` siblings apart (#2967 Major).
         const bindingKeys: string[] = []
         if (
@@ -952,7 +960,11 @@ export class SessionCache {
             const sourceKey = this.lastNotifySourceKeys.get(sessionId)
                 ?? this.recoverNotifySourceKeyFromTranscript(sessionId, session.lastNotify)
             if (sourceKey) {
-                bindingKeys.push(notifyFooterAckBindingKey(session.lastNotify.at, sourceKey))
+                bindingKeys.push(notifyFooterAckBindingKey(
+                    session.lastNotify.at,
+                    session.lastNotify.status,
+                    sourceKey
+                ))
             }
         }
         const keys = key
@@ -1099,12 +1111,15 @@ export class SessionCache {
                 if (storedKeys.includes(key)) {
                     const bindings = storedKeys
                         .map(decodeNotifyFooterAckBindingKey)
-                        .filter((entry): entry is { at: number; sourceKey: string } =>
+                        .filter((entry): entry is { at: number; fingerprint: string } =>
                             entry != null && entry.at === signal.at
                         )
                     if (bindings.length > 0) {
-                        const belongsToRestored = recovered != null
-                            && bindings.some((entry) => entry.sourceKey === recovered)
+                        const restoredFingerprint = recovered != null
+                            ? notifyFooterAckFingerprint(signal.status, recovered)
+                            : null
+                        const belongsToRestored = restoredFingerprint != null
+                            && bindings.some((entry) => entry.fingerprint === restoredFingerprint)
                         if (!belongsToRestored) {
                             this.dropBlockedAckKey(sessionId, key)
                         }
