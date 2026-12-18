@@ -1,4 +1,3 @@
-import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'bun:test'
 import { Hono } from 'hono'
 import { MACHINE_CAPABILITIES } from '@hapi/protocol'
@@ -32,14 +31,6 @@ describe('GET /api/usage/summary', () => {
             store.close()
         }
     })
-
-    it('serves a cold scan over HTTP beyond the Bun idle timeout', async () => {
-        const child = Bun.spawn([
-            process.execPath, fileURLToPath(new URL('./usageHttpTimeout.fixture.ts', import.meta.url))
-        ], { stdout: 'ignore', stderr: 'pipe', timeout: 12_000 })
-        const [exitCode, stderr] = await Promise.all([child.exited, child.stderr.text()])
-        expect(exitCode, stderr).toBe(0)
-    }, 15_000)
 
     it('rejects non-default namespaces', async () => {
         const store = new Store(':memory:')

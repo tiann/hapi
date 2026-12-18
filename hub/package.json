@@ -15,7 +15,7 @@
     "scripts": {
         "start": "bun run src/index.ts",
         "dev": "bun --watch run src/index.ts",
-        "test": "bun test",
+        "test": "bun test && bun run src/web/routes/usageHttpTimeout.fixture.ts",
         "typecheck": "tsc --noEmit",
         "build": "bun build src/index.ts --outdir dist --target bun",
         "generate:embedded-web-assets": "bun run scripts/generate-embedded-web-assets.ts"

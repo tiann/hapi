@@ -34,6 +34,7 @@ try {
     assert.equal(response.status, 200)
     assert.ok((await response.json() as { totals?: unknown }).totals)
     assert.ok(performance.now() - started > 5_000)
+    console.log("Cold usage HTTP scan survived the Bun idle timeout")
 } finally {
     await server.stop(true)
     store.close()
