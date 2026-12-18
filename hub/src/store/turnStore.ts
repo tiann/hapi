@@ -24,7 +24,7 @@ export class TurnStore {
         return openSessionTurn(this.db, sessionId, namespace, startedAt, trigger)
     }
 
-    /** Promote open `hub_prompt` → `agent` once the CLI confirms thinking. */
+    /** Record `confirmed_at` on an open `hub_prompt` (keeps started_by). */
     confirmOpenHubPrompt(sessionId: string, confirmedAt: number): boolean {
         return confirmOpenHubPromptTurn(this.db, sessionId, confirmedAt)
     }

@@ -1858,6 +1858,24 @@ describe('blocked acknowledgement across a session merge (#1717)', () => {
             .toContain(`notify:${atA}`)
     })
 
+    it('evicts lastNotifySourceKeys when a session is deleted (#2967)', async () => {
+        const { cache } = makeCache()
+        const id = makeSession(cache, 'delete-sourcekey')
+        const key = notifyFooterSourceKey({ action: 'Waiting on acme/app#42' })
+        cache.setSessionLastNotify(id, {
+            status: 'blocked',
+            at: 1_700_000_000_000,
+            note: 'Waiting on acme/app#42',
+            sourceKey: key
+        })
+        const keys = (cache as unknown as { lastNotifySourceKeys: Map<string, string> })
+            .lastNotifySourceKeys
+        expect(keys.get(id)).toBe(key)
+        cache.handleSessionEnd({ sid: id, time: Date.now() })
+        await cache.deleteSession(id)
+        expect(keys.has(id)).toBe(false)
+    })
+
     it('does not resurrect a footer the destination already answered', async () => {
         // The destination's notify is null because `markMessageQueued` cleared
         // it when the operator replied — not because it never had one. Copying

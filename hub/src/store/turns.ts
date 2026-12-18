@@ -215,9 +215,11 @@ export function sessionHadProvenanceTurnForCompletion(
               AND confirmed_at <= ?
             )
             OR (
-              -- Closed hub_prompt with delivery bound to this turn. Delivery
-              -- may precede waitHub when the turn overlaps the wait; ended_at
-              -- may be after the footer (#2967).
+              -- Closed hub_prompt with delivery bound to THIS turn window.
+              -- Cap invoked_at at ended_at so a cancelled turn cannot borrow
+              -- a later prompt's delivery before that turn closes (#2967).
+              -- Delivery may precede waitHub when the turn overlaps the wait;
+              -- ended_at may be after the footer.
               started_by = 'hub_prompt'
               AND ended_at IS NOT NULL
               AND EXISTS (
@@ -227,6 +229,7 @@ export function sessionHadProvenanceTurnForCompletion(
                   AND m.invoked_at IS NOT NULL
                   AND COALESCE(m.agent_delivered, 1) != 0
                   AND m.invoked_at >= session_turns.started_at
+                  AND m.invoked_at <= session_turns.ended_at
                   AND m.invoked_at <= ?
               )
             )

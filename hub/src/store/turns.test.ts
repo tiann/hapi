@@ -228,6 +228,35 @@ describe('TurnStore', () => {
         }
     })
 
+    it('rejects a cancelled hub_prompt that would borrow a later turn delivery (#2967)', () => {
+        const { store, session } = setup()
+        try {
+            const waitHub = 1_000
+            const completionHub = 5_000
+            // First turn queued then cancelled without delivery.
+            expect(store.turns.open(session.id, 'default', 2_000, 'hub_prompt')).toBe(true)
+            expect(store.turns.close(session.id, 2_500, 'idle')).toBe(true)
+            // Second turn delivers; done arrives before it is confirmed or closed.
+            expect(store.turns.open(session.id, 'default', 3_000, 'hub_prompt')).toBe(true)
+            store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'go' } },
+                'prompt-2',
+                undefined,
+                3_000,
+                3_000
+            )
+            store.messages.markMessagesInvoked(session.id, ['prompt-2'], 3_500)
+            expect(store.turns.hadProvenanceTurnForCompletion(
+                session.id,
+                waitHub,
+                completionHub
+            )).toBe(false)
+        } finally {
+            store.close()
+        }
+    })
+
     it('rejects an still-open delivered hub_prompt until the turn closes (#2967)', () => {
         const { store, session } = setup()
         try {

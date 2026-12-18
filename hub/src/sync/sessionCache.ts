@@ -541,6 +541,7 @@ export class SessionCache {
             this.activeMaintenanceTurnSessionIds.delete(sessionId)
             this.runtimeConfigUpdatedAtBySessionId.delete(sessionId)
             this.agentProgressAtBySessionId.delete(sessionId)
+            this.lastNotifySourceKeys.delete(sessionId)
             if (existed) {
                 this.publisher.emit({ type: 'session-removed', sessionId, namespace })
             }
@@ -1442,19 +1443,13 @@ export class SessionCache {
             const confirmed = !this.activeMaintenanceTurnSessionIds.has(session.id)
             session.thinkingConfirmed = confirmed
             // Queued hub prompts open as hub_prompt; CLI confirmation records
-            // confirmed_at separately from the queue timestamp (#2967).
+            // confirmed_at separately from the queue timestamp (#2967). Confirm
+            // runs AFTER recordTurn below so a post-restart resume reopens the
+            // row before confirmed_at is written.
             if (confirmed) {
                 const peerExt = session as Session & { thinkingConfirmedAt?: number | null }
                 if (peerExt.thinkingConfirmedAt == null) {
                     peerExt.thinkingConfirmedAt = hubNow
-                }
-                try {
-                    this.store.turns.confirmOpenHubPrompt(session.id, hubNow)
-                } catch (error) {
-                    console.warn('[SessionCache] Failed to confirm hub_prompt turn', {
-                        sessionId: session.id,
-                        error
-                    })
                 }
             }
         }
@@ -1471,6 +1466,16 @@ export class SessionCache {
         // The agent says it's idle: whatever it does next is a new turn.
         if (!requestedThinking) this.forgetInterruptedTurn(session.id)
         const resumedInterruptedTurn = this.recordTurn(session, wasThinking, hubNow, 'agent', 'idle')
+        if (requestedThinking && session.thinkingConfirmed) {
+            try {
+                this.store.turns.confirmOpenHubPrompt(session.id, hubNow)
+            } catch (error) {
+                console.warn('[SessionCache] Failed to confirm hub_prompt turn', {
+                    sessionId: session.id,
+                    error
+                })
+            }
+        }
         if (payload.permissionMode !== undefined && !this.isStaleRuntimeKeepAlive(session.id, 'permissionMode', t)) {
             session.permissionMode = payload.permissionMode
             this.persistPreferredPermissionMode(session, payload.permissionMode)
@@ -2950,6 +2955,7 @@ export class SessionCache {
         this.activeMaintenanceTurnSessionIds.delete(sessionId)
         this.agentProgressAtBySessionId.delete(sessionId)
         this.attachedJobEmitVersion.delete(sessionId)
+        this.lastNotifySourceKeys.delete(sessionId)
 
         void import('../scratchlistAttachments/storage').then(async ({
             deleteScratchlistAttachmentFiles,
@@ -3316,6 +3322,9 @@ export class SessionCache {
             }
             this.agentProgressAtBySessionId.delete(oldSessionId)
             this.attachedJobEmitVersion.delete(oldSessionId)
+            // Footer key may already have moved to the destination; always
+            // drop the source entry so deleted-session text does not linger.
+            this.lastNotifySourceKeys.delete(oldSessionId)
             this.hooks.onSessionMergedAway?.(oldSessionId, newSessionId)
         } else {
             this.refreshSession(oldSessionId)
@@ -3526,6 +3535,9 @@ export class SessionCache {
             }
             this.agentProgressAtBySessionId.delete(oldSessionId)
             this.attachedJobEmitVersion.delete(oldSessionId)
+            // Footer key may already have moved to the destination; always
+            // drop the source entry so deleted-session text does not linger.
+            this.lastNotifySourceKeys.delete(oldSessionId)
             // So do the receipts waiting on it, or on a session that messaged it.
             this.store.sessionReceipts.transfer(oldSessionId, newSessionId)
             this.hooks.onSessionMergedAway?.(oldSessionId, newSessionId)
