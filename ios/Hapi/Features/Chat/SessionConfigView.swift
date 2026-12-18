@@ -83,15 +83,24 @@ struct SessionConfigView: View {
         )
         .onAppear { model.loadModels() }
         .sheet(isPresented: $modelPickerOpen) {
-            let options = (model.config.modelOptions ?? []).map {
-                ModelPickerOption(value: $0.value, label: $0.label)
-            }
-            SearchableModelPickerSheet(
-                title: "Model",
-                options: options,
-                selectedValue: model.currentModel
-            ) { chosen in
-                model.selectModel(chosen)
+            if model.config.flavor == "cursor" {
+                CursorModelPickerSheet(
+                    options: model.config.modelOptions ?? [],
+                    selectedValue: model.currentModel
+                ) { chosen in
+                    model.selectModel(chosen)
+                }
+            } else {
+                let options = (model.config.modelOptions ?? []).map {
+                    ModelPickerOption(value: $0.value, label: $0.label)
+                }
+                SearchableModelPickerSheet(
+                    title: "Model",
+                    options: options,
+                    selectedValue: model.currentModel
+                ) { chosen in
+                    model.selectModel(chosen)
+                }
             }
         }
         .alert("Save Profile", isPresented: $saveProfileAlertOpen) {
@@ -345,6 +354,96 @@ struct SessionConfigView: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
+    }
+}
+
+/// Cursor's variant of `SearchableModelPickerSheet`: a base with several ids
+/// opens a list of them. Opening a base only navigates; it selects nothing.
+private struct CursorModelPickerSheet: View {
+    let options: [CatalogOption]
+    let selectedValue: String?
+    let onSelect: (String?) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+
+    private var filtered: [CatalogOption] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return options }
+        return options.filter { option in
+            ([option] + option.variants).contains {
+                $0.label.localizedCaseInsensitiveContains(trimmed)
+                    || $0.value?.localizedCaseInsensitiveContains(trimmed) == true
+            }
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if filtered.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                } else {
+                    ForEach(filtered, id: \.self) { option in
+                        if option.variants.isEmpty {
+                            selectButton(option)
+                        } else {
+                            NavigationLink {
+                                List(option.variants, id: \.value) { selectButton($0) }
+                                    .listStyle(.plain)
+                                    .navigationTitle(Text(verbatim: option.label))
+                            } label: {
+                                row(option, selected: option.variants.contains { $0.value == selectedValue })
+                            }
+                            .accessibilityIdentifier("session-config-model-\(option.value ?? "default")")
+                        }
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: Text("Search models…"))
+            .navigationTitle("Model")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func selectButton(_ option: CatalogOption) -> some View {
+        Button {
+            onSelect(option.value)
+            dismiss()
+        } label: {
+            row(option, selected: option.value == selectedValue)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("session-config-model-\(option.value ?? "default")")
+    }
+
+    private func row(_ option: CatalogOption, selected: Bool) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: option.label)
+                    .font(.body)
+                    .foregroundStyle(.primary)
+                if let detail = ModelPickerOption(value: option.value, label: option.label).detail {
+                    Text(verbatim: detail)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 8)
+            if selected {
+                Image(systemName: "checkmark")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.tint)
+            }
+        }
+        .contentShape(Rectangle())
     }
 }
 
