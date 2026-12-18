@@ -98,12 +98,22 @@ describe('rate-limit constants (reviewer-facing figures)', () => {
 
 
 describe('resolveGithubBlocker', () => {
-    it('treats closed as resolved when no merge condition was stated', () => {
-        expect(resolveGithubBlocker({ state: 'closed' })).toBe('resolved')
+    it('treats closed PRs as resolved; ordinary issues need state_reason=completed (#2994)', () => {
         expect(resolveGithubBlocker({ state: 'closed', pull_request: {} })).toBe('resolved')
+        expect(resolveGithubBlocker(
+            { state: 'closed', state_reason: 'completed' }
+        )).toBe('resolved')
+        // Administrative stale-close is not done (#2994 / census evidence).
+        expect(resolveGithubBlocker({ state: 'closed' })).toBe('open')
+        expect(resolveGithubBlocker(
+            { state: 'closed', state_reason: 'not_planned' }
+        )).toBe('open')
+        expect(resolveGithubBlocker(
+            { state: 'closed', state_reason: 'duplicate' }
+        )).toBe('open')
         // Linked-PR bare #N waits require pull_request metadata (#2967).
         expect(resolveGithubBlocker(
-            { state: 'closed' },
+            { state: 'closed', state_reason: 'completed' },
             { requiresPullRequest: true }
         )).toBe('open')
         expect(resolveGithubBlocker(
@@ -112,8 +122,8 @@ describe('resolveGithubBlocker', () => {
         )).toBe('resolved')
     })
 
-    it('bare cites clear on close; unclassified predicates stay unresolved (#2966)', () => {
-        // Bare majority — clear on closed without merge evidence.
+    it('bare cites clear on PR close; unclassified predicates stay unresolved (#2966)', () => {
+        // Bare majority — PR-shaped close without merge evidence is enough.
         const bare = selectAutoClearableBlockerReferences('Waiting on acme/app#42')
         expect(bare[0]).toMatchObject({ kind: 'github', requiresMerge: undefined })
         expect(resolveGithubBlocker(
@@ -2049,7 +2059,11 @@ describe('createGithubIssueFetcher (anonymous item GET)', () => {
                         })
                     })
                 }
-                return new Response(JSON.stringify({ state: 'closed' }), { status: 200 })
+                // Ordinary issue close needs state_reason=completed (#2994).
+                return new Response(JSON.stringify({
+                    state: 'closed',
+                    state_reason: 'completed'
+                }), { status: 200 })
             }) as typeof fetch
         })
         const cleared = await runBlockerResolutionSweep({

@@ -233,6 +233,11 @@ export type BlockerResolutionVerdict = 'resolved' | 'open' | 'unknown'
 
 export type GithubIssueState = {
     state: string
+    /**
+     * Why the issue closed. Present on the anonymous issues GET (#2994).
+     * `completed` | `not_planned` | `duplicate` | `reopened` | null.
+     */
+    state_reason?: string | null
     pull_request?: {
         merged_at?: string | null
         [key: string]: unknown
@@ -441,10 +446,11 @@ function pullRequestMergedAt(state: GithubIssueState): string | null {
 /**
  * @param requiresMerge When the footer stated a merge condition, closed-
  * unmerged must stay blocked. Merge evidence is `pull_request.merged_at`
- * from the anonymous issues GET (no second request). Bare cites and explicit
- * close-language clear on `state == closed` (known limit: GitHub
- * `state_reason=not_planned` is indistinguishable here without a separate
- * close-vs-bare signal — see #2966 handoff).
+ * from the anonymous issues GET (no second request).
+ *
+ * Bare / close-language waits: PR-shaped items clear on any closed state;
+ * ordinary issues clear only when `state_reason === "completed"` — so
+ * administrative `not_planned` stale-closures do not hide the badge (#2994).
  */
 export function resolveGithubBlocker(
     state: GithubIssueState | null,
@@ -467,7 +473,17 @@ export function resolveGithubBlocker(
         // both fail closed (keep the footer).
         return pullRequestMergedAt(state) ? 'resolved' : 'open'
     }
-    return 'resolved'
+    // PR-shaped (Issues API includes pull_request): closed is enough.
+    if (state.pull_request != null && typeof state.pull_request === 'object') {
+        return 'resolved'
+    }
+    // Ordinary issue — only COMPLETED counts as done (#2994). Field is already
+    // on the anonymous GET; no prose. Missing / not_planned / duplicate keep
+    // the badge (administrative close ≠ settled work).
+    const reason = typeof state.state_reason === 'string'
+        ? state.state_reason.trim().toLowerCase()
+        : ''
+    return reason === 'completed' ? 'resolved' : 'open'
 }
 
 export async function checkBlockerReference(
