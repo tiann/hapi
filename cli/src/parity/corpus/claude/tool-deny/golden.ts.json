@@ -109,7 +109,6 @@
               "agentState": {},
               "id": "<uuid:1>",
               "metadata": {
-                "canonicalProjectKey": "<tmp>/project",
                 "capabilities": {
                   "terminal": true
                 },
@@ -143,7 +142,6 @@
         "args": [
           {
             "metadata": {
-              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "terminal": true
               },
@@ -176,7 +174,6 @@
         "ack": [
           {
             "metadata": {
-              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "terminal": true
               },
@@ -207,7 +204,6 @@
           {
             "expectedVersion": 2,
             "metadata": {
-              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "terminal": true
               },
@@ -239,7 +235,6 @@
         "ack": [
           {
             "metadata": {
-              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
@@ -276,7 +271,6 @@
           {
             "expectedVersion": 3,
             "metadata": {
-              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
@@ -314,7 +308,6 @@
         "ack": [
           {
             "metadata": {
-              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
@@ -352,7 +345,6 @@
           {
             "expectedVersion": 4,
             "metadata": {
-              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
@@ -391,7 +383,6 @@
         "ack": [
           {
             "metadata": {
-              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
@@ -435,7 +426,6 @@
           {
             "expectedVersion": 5,
             "metadata": {
-              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
@@ -618,7 +608,6 @@
         "ack": [
           {
             "metadata": {
-              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
@@ -668,7 +657,6 @@
           {
             "expectedVersion": 6,
             "metadata": {
-              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
@@ -719,7 +707,6 @@
         "ack": [
           {
             "metadata": {
-              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
@@ -770,7 +757,6 @@
           {
             "expectedVersion": 7,
             "metadata": {
-              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
@@ -1238,7 +1224,6 @@
             "metadata": {
               "archiveReason": "Hub restart",
               "archivedBy": "cli",
-              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
@@ -1291,7 +1276,6 @@
             "metadata": {
               "archiveReason": "Hub restart",
               "archivedBy": "cli",
-              "canonicalProjectKey": "<tmp>/project",
               "capabilities": {
                 "automaticSteer": true,
                 "conversationHistory": {
