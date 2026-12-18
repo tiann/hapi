@@ -79,6 +79,11 @@ export class CursorSession extends AgentSessionBase<EnhancedMode> {
         this.permissionModeChangedHandler?.(mode);
     };
 
+    /** Operator mode change. The ACP launcher replaces this to reject when Cursor refuses the mode. */
+    applyPermissionMode = async (mode: PermissionMode): Promise<void> => {
+        this.setPermissionMode(mode);
+    };
+
     setModel = (model: string | null | undefined): void => {
         this.model = model ?? undefined;
     };

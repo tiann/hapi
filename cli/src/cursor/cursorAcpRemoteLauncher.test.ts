@@ -3879,6 +3879,57 @@ describe('cursorAcpRemoteLauncher', () => {
         await runPromise;
     });
 
+    it('applies a picker mode only after Cursor accepts it', async () => {
+        const queue = new MessageQueue2<EnhancedMode>((mode) => mode.permissionMode);
+        const client = {
+            rpcHandlerManager: { registerHandler: vi.fn() },
+            updateMetadata: vi.fn(),
+            getMetadata: vi.fn(() => null),
+            flushMetadata: vi.fn(async () => true),
+            sendSessionEvent: vi.fn(),
+            sendAgentMessage: vi.fn(),
+            keepAlive: vi.fn(),
+        emitSessionReady: vi.fn()
+        } as unknown as ApiSessionClient;
+
+        const session = new CursorSession({
+            api: {} as never,
+            client,
+            path: '/tmp/project',
+            logPath: '/tmp/log',
+            sessionId: null,
+            messageQueue: queue,
+            onModeChange: vi.fn(),
+            mode: 'remote',
+            startedBy: 'runner',
+            startingMode: 'remote',
+            permissionMode: 'default'
+        });
+        session.onSessionFoundWithProtocol = vi.fn();
+        queue.push('hold-open', { permissionMode: 'default' });
+
+        const runPromise = cursorAcpRemoteLauncher(session);
+        await vi.waitFor(() => expect(harness.newSessionCalled).toBe(true));
+
+        const backend = vi.mocked(createCursorAcpBackend).mock.results.at(-1)!.value as {
+            setConfigOption: ReturnType<typeof vi.fn>;
+            setMode: ReturnType<typeof vi.fn>;
+        };
+        await vi.waitFor(() => expect(harness.promptCalls).toBe(1));
+        await vi.waitFor(() => expect(session.thinking).toBe(false));
+        backend.setConfigOption.mockRejectedValueOnce(new Error('rejected'));
+        backend.setMode.mockRejectedValueOnce(new Error('rejected'));
+
+        await expect(session.applyPermissionMode('plan')).rejects.toThrow('Cursor did not accept plan mode');
+        expect(session.getPermissionMode()).toBe('default');
+
+        await session.applyPermissionMode('ask');
+        expect(session.getPermissionMode()).toBe('ask');
+
+        queue.close();
+        await runPromise;
+    });
+
     it('syncs spawn model to hub via keepAlive after initial ACP apply', async () => {
         const queue = new MessageQueue2<EnhancedMode>((mode) => mode.permissionMode);
         const keepAlive = vi.fn();
