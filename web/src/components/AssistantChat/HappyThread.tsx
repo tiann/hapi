@@ -34,7 +34,8 @@ import { useSessionHeaderMetadata } from '@/hooks/useSessionHeaderMetadata'
 import { useMachines } from '@/hooks/queries/useMachines'
 import { useMachineLabels } from '@/hooks/useMachineLabels'
 import { resolveSessionHeaderMachineLabel } from '@/components/SessionHeader'
-import { getSessionProjectLabel, getSessionProjectPath } from '@/lib/sessionProjectLabel'
+import { getSessionProjectLabel } from '@/lib/sessionProjectLabel'
+import { resolveSessionGroupDirectory } from '@/components/SessionList'
 import { formatRelativeTime } from '@/lib/relativeTime'
 import { formatSessionHeaderTimestamp } from '@/lib/sessionHeaderTimestamp'
 import { consumeCodeWrapScroll } from '@/lib/code-wrap-scroll'
@@ -781,8 +782,8 @@ export function HappyThread(props: {
         const agentFlavor = props.session.metadata?.flavor ?? null
         const agentLabel = agentFlavor?.trim() || null
         const machineLabel = resolveSessionHeaderMachineLabel(props.session, machineLabelsById)
-        const projectPath = getSessionProjectPath(props.session.metadata)
-        const projectLabel = projectPath ? getSessionProjectLabel(projectPath) : null
+        const projectPath = resolveSessionGroupDirectory(props.session.metadata ?? {})
+        const projectLabel = projectPath !== 'Other' ? getSessionProjectLabel(projectPath) : null
         const modelLabel = getSessionModelLabel(props.session)
         const reasoningLabel = getShareTurnReasoningLabel(
             agentFlavor,
