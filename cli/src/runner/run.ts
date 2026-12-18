@@ -379,11 +379,16 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           return refreshDetachedScope(captured);
         }
       }
-      // Without a leader sample, require a surviving inherited identity.
-      // An empty scan alone cannot establish the original session.
+      // Only detached DSH launches get a scopeId, so the child PID is the
+      // original SID. Prove exit before scanning, even without a leader sample.
       if (launchBoot === bootId) {
         const candidate = { pid: entry.pid, scopeId: entry.scopeId, bootId, members: {} };
-        if (refreshDetachedScope(candidate) === 'owned') {
+        let exited = false;
+        try { process.kill(entry.pid, 0); }
+        catch (error) { exited = (error as NodeJS.ErrnoException).code === 'ESRCH'; }
+        const ownership = refreshDetachedScope(candidate);
+        if (ownership === 'empty' && exited) return 'empty';
+        if (ownership === 'owned') {
           entry.scope = candidate;
           return 'owned';
         }

@@ -98,7 +98,8 @@ describe.skipIf(process.platform !== 'linux')('runner detached session scope', (
     it('confirms a stable zombie-only scope after two matching samples', () => {
         const { scope, stat } = mockScan();
         const scan = vi.spyOn(fs, 'readdirSync').mockReturnValue(['700'] as never);
-        vi.spyOn(fs, 'readFileSync').mockReturnValue(stat(700, '1').replace(' S ', ' Z '));
+        vi.spyOn(fs, 'readFileSync').mockImplementation(path => String(path) === '/proc/self/mounts'
+            ? 'proc /proc proc rw 0 0' : stat(700, '1').replace(' S ', ' Z '));
         expect(refreshDetachedScope(scope)).toBe('empty');
         expect(scan).toHaveBeenCalledTimes(2);
     });
@@ -142,6 +143,7 @@ describe.skipIf(process.platform !== 'linux')('runner detached session scope', (
         const { scope } = mockScan();
         vi.spyOn(fs, 'readdirSync').mockReturnValue(['900'] as never);
         vi.spyOn(fs, 'readFileSync').mockImplementation(path => {
+            if (String(path) === '/proc/self/mounts') return 'proc /proc proc rw 0 0';
             if (String(path).endsWith('/status')) return `NSsid:\t${sid}\t1\n`;
             throw Object.assign(new Error(), { code: 'EACCES' });
         });
@@ -154,6 +156,15 @@ describe.skipIf(process.platform !== 'linux')('runner detached session scope', (
         vi.spyOn(fs, 'readFileSync').mockImplementation(() => { throw Object.assign(new Error(), { code: 'EACCES' }); });
         vi.spyOn(fs, 'statSync').mockReturnValue({ uid: process.getuid!() + 1 } as never);
         expect(refreshDetachedScope(scope)).toBe('unknown');
+    });
+
+    it.each(['2', 'invisible', 'ptraceable'])('cannot confirm an omitted live descendant with hidepid=%s', async mode => {
+        const { scope } = await startTree(false);
+        vi.spyOn(processUtils, 'getSystemBootId').mockReturnValue(scope.bootId);
+        vi.spyOn(fs, 'readdirSync').mockReturnValue([] as never);
+        vi.spyOn(fs, 'readFileSync').mockReturnValue(`proc /proc proc rw,hidepid=${mode} 0 0`);
+        expect(refreshDetachedScope(scope)).toBe('unknown');
+        await expect(stopDetachedScope(scope)).resolves.toBe(false);
     });
 
     it('reaps owned descendants after leader exit and leaves another detached session alive', async () => {

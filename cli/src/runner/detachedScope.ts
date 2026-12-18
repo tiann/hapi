@@ -88,7 +88,14 @@ function membersOf(scope: DetachedScope): Member[] | null {
                         continue;
                     }
                 }
-                return [];
+                // hidepid can omit entire processes, leaving no stat or NSsid
+                // to check. Only an unrestricted procfs can prove absence.
+                const mounts = readFileSync('/proc/self/mounts', 'utf8').split('\n')
+                    .map(line => line.split(' ')).filter(fields => fields[1] === '/proc');
+                const complete = mounts.length > 0 && mounts.every(([, , type, options]) =>
+                    type === 'proc' && options && options.split(',').every(option =>
+                        !option.startsWith('hidepid=') || option === 'hidepid=0' || option === 'hidepid=off'));
+                return complete ? [] : null;
             }
             if (!members.some(member => scope.members[member.pid] === member.marker
                 || hasScopeIdentity(member, scope))) return null;

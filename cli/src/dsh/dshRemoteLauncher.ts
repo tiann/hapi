@@ -369,6 +369,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                             logger.warn('[dsh-acp] session/resume after abort failed; starting a fresh session', { message })
                         }
                     }
+                    if (this.shouldExit) break
                     if (!resumed) {
                         acpSessionId = await backend.newSession({
                             cwd: this.session.path,
@@ -408,6 +409,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                     }
                     continue
                 }
+                if (this.shouldExit) break
                 this.acpSessionId = acpSessionId
                 // Re-pin through onSessionFound: the respawn replaces the stored
                 // dshSessionId, so a runner restart resumes the live session.

@@ -794,6 +794,46 @@ describe('DshRemoteLauncher', () => {
         expect(session.sessionId).toBe('dsh-session-1')
     })
 
+    it('preserves the original binding when recovery session/new succeeds after close starts', async () => {
+        harness.supportsResume = false
+        let releaseFirstPrompt!: () => void
+        harness.promptBlocker = new Promise<void>((resolve) => { releaseFirstPrompt = resolve })
+        const queue = createQueue()
+        queue.push('first', {})
+        const session = createSession(queue, 'dsh-session-1')
+        const launcher = new DshRemoteLauncher(session as never)
+        const done = launcher.launch()
+        try {
+            await vi.waitFor(() => expect(harness.prompts).toHaveLength(1))
+            const killPromise = launcher.kill()
+            releaseFirstPrompt()
+            await killPromise
+
+            // A closed ACP session is detected on the next prompt; the batch
+            // after that enters the acpSessionEnded restart branch.
+            harness.promptErrorQueue = [new Error('Session not found: dsh-session-1')]
+            queue.push('second', {})
+            await vi.waitFor(() => expect(harness.prompts).toHaveLength(2))
+            let release!: () => void
+            harness.newSessionBlocker = new Promise<void>(resolve => { release = resolve })
+            try {
+                queue.push('third', {})
+                await vi.waitFor(() => expect(harness.newSessionCalls).toHaveLength(2))
+                const closing = launcher.close()
+                release()
+                await closing
+                await expect(done).resolves.toBe('exit')
+                expect(session.sessionId).toBe('dsh-session-1')
+                expect(session.onSessionFound).toHaveBeenCalledTimes(1)
+                expect(harness.prompts).toHaveLength(2)
+            } finally { release() }
+        } finally {
+            releaseFirstPrompt()
+            queue.close()
+            await Promise.allSettled([done])
+        }
+    })
+
     it.each([true, false])('exits normally on archive during recovery metadata flush (resume: %s)', async resume => {
         harness.supportsResume = resume
         let releaseFirstPrompt!: () => void

@@ -19,7 +19,7 @@ const mocks = vi.hoisted(() => ({
     refreshScope: vi.fn(),
     stopScope: vi.fn(),
     runtimeAlive: vi.fn(() => true),
-    startMarker: vi.fn(() => 'generation'),
+    startMarker: vi.fn<() => string | null>(() => 'generation'),
     bootId: vi.fn<() => string | null>(() => null),
     alive: vi.fn<(pid: number) => boolean>(() => true),
 }))
@@ -408,6 +408,32 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         await expect(stopSession('retry-alias')).resolves.toBe('stopped')
     })
 
+    it.skipIf(process.platform !== 'linux')('retires a missed detached launch after wrapper exit and a complete empty scan', async () => {
+        record.sessions = {}
+        const child = Object.assign(new EventEmitter(), {
+            pid: 4273, stdout: new EventEmitter(), stderr: new EventEmitter(), unref() {},
+        })
+        mocks.captureScope.mockReturnValue(null)
+        mocks.startMarker.mockReturnValue(null)
+        mocks.refreshScope.mockReturnValue('unknown')
+        mocks.spawn.mockImplementationOnce(() => {
+            setTimeout(() => reportSession('short-dsh', { hostPid: child.pid, startedBy: 'runner', flavor: 'dsh' } as Parameters<typeof reportSession>[1]), 0)
+            return child
+        })
+        await spawnSession({ directory: home, agent: 'dsh', reservedSessionId: 'short-dsh' })
+        child.emit('exit', 0, null)
+        mocks.alive.mockReturnValue(false)
+        await reopenRunner()
+        const probe = vi.spyOn(process, 'kill').mockImplementation(() => { throw Object.assign(new Error(), { code: 'ESRCH' }) })
+        try {
+            await expect(stopSession('short-dsh')).resolves.toBe('still_alive')
+            mocks.refreshScope.mockReturnValue('empty')
+            await expect(stopSession('short-dsh')).resolves.toBe('already_gone')
+            expect(mocks.stopScope).not.toHaveBeenCalled()
+            expect(probe.mock.calls.every(([pid, signal]) => pid === child.pid && signal === 0)).toBe(true)
+        } finally { probe.mockRestore() }
+    })
+
     it.skipIf(process.platform !== 'linux')('recovers an incomplete scope only through verified surviving members on the same boot', async () => {
         record.sessions = {}
         const scopeId = randomUUID()
@@ -417,7 +443,10 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         mocks.alive.mockReturnValue(false)
         await reopenRunner()
         mocks.refreshScope.mockReturnValue('empty')
-        await expect(stopSession('incomplete')).resolves.toBe('still_alive')
+        const probe = vi.spyOn(process, 'kill').mockImplementation(() => { throw Object.assign(new Error(), { code: 'EPERM' }) })
+        try {
+            await expect(stopSession('incomplete')).resolves.toBe('still_alive')
+        } finally { probe.mockRestore() }
         mocks.refreshScope.mockReturnValue('owned')
         mocks.stopScope.mockResolvedValue(true)
         await expect(stopSession('incomplete')).resolves.toBe('stopped')
