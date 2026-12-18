@@ -1499,3 +1499,50 @@ it('splits queued user messages across a settings-changing slash command', async
     expect(texts[0]).toContain('hello');
     expect(texts[1]).toContain('done');
 });
+
+describe('prompt hook block', () => {
+    const reason = 'Codex plan allowance at or below 1%. Wait for the limit to reset.';
+    const run = (status: string, eventName = 'userPromptSubmit') => ({
+        id: 'user-prompt-submit:0:/hooks.json', eventName, handlerType: 'command', executionMode: 'sync', scope: 'turn',
+        status, statusMessage: 'Checking Codex quota', entries: status === 'blocked' ? [{ kind: 'feedback', text: reason }] : []
+    });
+    /** The observed Codex 0.177.3 order for a queued prompt its hook discards. */
+    async function blockedTurn(f: Awaited<ReturnType<typeof fixture>>, hook: ReturnType<typeof run>) {
+        f.native.queue = [];
+        f.native.notify('thread/queue/changed', { threadId: 'thread' });
+        const turn = { id: 't1', status: 'inProgress', items: [] };
+        f.native.notify('turn/started', { threadId: 'thread', turn });
+        f.native.notify('hook/completed', { threadId: 'thread', turnId: 't1', run: hook });
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { ...turn, status: 'completed' } });
+        await f.drain();
+    }
+
+    it('shows the hook reason as a session notice and keeps the vanished input unresolved', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        f.submit('A', 'local-a');
+        await vi.waitFor(async () => expect((await f.ledger()).entries['local-a']?.state).toBe('queued'));
+        await blockedTurn(f, run('blocked'));
+        expect(f.events).toHaveBeenCalledWith({ type: 'message', message: `A prompt hook blocked a Codex turn: ${reason}` });
+        // No native evidence ties the turn to this submission: never a guessed outcome.
+        expect((await f.ledger()).entries['local-a'].state).toBe('unknown');
+        expect(f.consumed).not.toHaveBeenCalled();
+    });
+
+    it('reports only the feedback entry, not warnings or context that precede it', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        await blockedTurn(f, { ...run('blocked'), entries: [
+            { kind: 'warning', text: 'w'.repeat(2_000) }, { kind: 'context', text: 'extra context' }, { kind: 'feedback', text: reason }
+        ] });
+        expect(f.events).toHaveBeenCalledWith({ type: 'message', message: `A prompt hook blocked a Codex turn: ${reason}` });
+    });
+
+    it.each([['an allowed prompt', run('completed')], ['a block from another hook event', run('blocked', 'stop')]])(
+        'posts nothing for %s', async (_, hook) => {
+            const f = await fixture();
+            await f.root.activate();
+            await blockedTurn(f, hook);
+            expect(f.events.mock.calls.map(([event]) => event).filter(event => String(event.message ?? '').includes('prompt hook'))).toEqual([]);
+        });
+});
