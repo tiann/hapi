@@ -26,7 +26,7 @@ it('removes a machine whose offline event was missed during an SSE replay gap', 
 it.each([{ cached: undefined }, { cached: [] }, { cached: [{ id: 'mint', active: true }] }])(
     'reports an initial load failure only without a cached machine list (%j)',
     async ({ cached }) => {
-        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } })
         if (cached !== undefined) client.setQueryData(queryKeys.machines, { machines: cached })
         const api = { getMachines: vi.fn().mockRejectedValue(new Error('Unavailable')) } as unknown as ApiClient
         const { result } = renderHook(() => useMachines(api, true), {

@@ -25,8 +25,9 @@ import type {
     SessionSummary,
     SyncEvent
 } from '@/types/api'
-import { observeSessionDetail } from '@/lib/sessionDetailRead'
 import { observeSessionMembership } from '@/lib/sessionListRead'
+import { observeSessionDetail } from '@/lib/sessionDetailRead'
+import { observeMachineActivity } from '@/lib/machineListRead'
 import { queryKeys } from '@/lib/query-keys'
 import { applyAgyCatalogAnnouncement } from '@/lib/agyCatalogAnnouncement'
 import { clearMessageWindow, getMessageWindowState, ingestIncomingMessages, markMessagesConsumed, markMessagesIndeterminate, markMessagesDispatching, markMessagesRequeued, removeOptimisticMessage, updateMessageStatus } from '@/lib/message-window-store'
@@ -856,6 +857,7 @@ export function useSSE(options: {
         }
 
         const upsertMachine = (machine: Machine) => {
+            observeMachineActivity(queryClient, machine.id, machine.active)
             queryClient.setQueryData<MachinesResponse | undefined>(queryKeys.machines, (previous) => {
                 if (!previous) {
                     return previous
@@ -881,6 +883,7 @@ export function useSSE(options: {
         }
 
         const removeMachine = (machineId: string) => {
+            observeMachineActivity(queryClient, machineId, false)
             queryClient.setQueryData<MachinesResponse | undefined>(queryKeys.machines, (previous) => {
                 if (!previous) {
                     return previous

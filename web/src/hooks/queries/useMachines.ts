@@ -1,7 +1,8 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
 import type { Machine } from '@/types/api'
 import { queryKeys } from '@/lib/query-keys'
+import { readMachinesWithLiveUpdates } from '@/lib/machineListRead'
 
 export type MachineListState = 'loading' | 'error' | 'stale' | 'ready'
 
@@ -12,15 +13,17 @@ export function useMachines(api: ApiClient | null, enabled: boolean): {
     error: string | null
     refetch: () => Promise<unknown>
 } {
+    const client = useQueryClient()
     const query = useQuery({
         queryKey: queryKeys.machines,
         queryFn: async () => {
             if (!api) {
                 throw new Error('API unavailable')
             }
-            return await api.getMachines()
+            return readMachinesWithLiveUpdates(client, () => api.getMachines())
         },
         enabled: Boolean(api && enabled),
+        retry: 1,
     })
 
     const refreshFailed = query.fetchStatus === 'idle' && query.failureCount > 0
