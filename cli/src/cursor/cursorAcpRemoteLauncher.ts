@@ -155,6 +155,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
     private grokSelfTurns: { running: () => boolean } | null = null;
     /** A Grok self-started turn published speech (not silenced by the #2267 gate). */
     private selfTurnSpoke = false;
+    /** Failure state already present when a wakeup started: the prompt's, not the wakeup's. */
+    private selfTurnBase = { text: false, model: false, inline: false };
     /**
      * Text-classifier hit retained until `backend.prompt` settles. Callbacks
      * run before the promise rejects, so recording text immediately would
@@ -1688,27 +1690,30 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         this.grokSelfTurns = watchGrokSelfTurns(backend, {
             promptInFlight: () => this.promptInFlight,
             onStart: () => {
-                // The previous turn's failure must not decide this wakeup's ready.
-                this.turnHasModelError = false;
-                this.pendingInlineRetryableError = false;
+                // What a prompt left behind is not this wakeup's failure, and the prompt keeps it.
+                this.selfTurnBase = {
+                    text: this.pendingTextFailure !== null,
+                    model: this.turnHasModelError,
+                    inline: this.pendingInlineRetryableError
+                };
                 if (!this.postCloseHarnessGate.closedWithDone) session.onThinkingChange(true);
             },
             onMessage: (message) => this.handleAgentMessage(message),
-            // Read and cleared as the wakeup's end passes in the output stream, before the next wakeup's text.
-            settle: () => {
+            onEnd: () => {
+                const base = this.selfTurnBase;
                 const spoke = this.selfTurnSpoke;
+                this.selfTurnBase = { text: false, model: false, inline: false };
                 this.selfTurnSpoke = false;
-                // An inline model failure in the wakeup (classified, structural, or a stripped retryable marker) is
-                // not a normal completion. It is the wakeup's own: consumed here, so it holds back neither the
-                // next wakeup nor the next prompt.
-                const failed = this.pendingTextFailure !== null || this.turnHasModelError || this.pendingInlineRetryableError;
-                this.pendingTextFailure = null;
-                this.pendingInlineRetryableError = false;
-                return { spoke, failed };
-            },
-            onEnd: ({ spoke, failed }) => {
-                if (this.promptInFlight || this.backend !== backend) return;
+                if (this.backend !== backend) return;
                 session.onThinkingChange(false);
+                // An inline model failure the wakeup itself produced (classified, structural, or a stripped retryable
+                // marker) is not a normal completion. It is consumed here, so it holds back neither the next wakeup
+                // nor the next prompt.
+                const failed = (this.pendingTextFailure !== null && !base.text)
+                    || (this.turnHasModelError && !base.model)
+                    || (this.pendingInlineRetryableError && !base.inline);
+                if (!base.text) this.pendingTextFailure = null;
+                if (!base.inline) this.pendingInlineRetryableError = false;
                 if (spoke && !failed && session.queue.size() === 0) {
                     session.sendSessionEvent({ type: 'ready' });
                 }

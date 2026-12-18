@@ -2,18 +2,24 @@ import { describe, expect, it } from 'vitest'
 import type { AcpSdkBackend } from './AcpSdkBackend'
 import { watchGrokSelfTurns } from './grokSelfTurns'
 
-function harness(onEnd?: () => Promise<void>) {
+function harness() {
+    const handlers = new Map<string, (params: unknown) => Promise<unknown>>()
     const events: string[] = []
     const calls: string[] = []
-    const handlers = new Map<string, (params: unknown) => Promise<unknown>>()
+    // The backend's update queue: steps run one after another, a held step holds back all later ones.
+    let queue: Promise<void> = Promise.resolve()
+    let hold: Promise<void> | null = null
     const backend = {
         registerExtensionRequestHandler: (method: string, handler: (params: unknown) => Promise<unknown>) => {
             handlers.set(method, handler)
         },
         openIdleMessageHandler: () => { calls.push('open') },
-        flushPendingMessageBuffersInOrder: (after?: () => unknown) => {
+        flushPendingMessageBuffersInOrder: (after?: () => void) => {
             calls.push('flush')
-            return Promise.resolve(after?.())
+            const gate = hold
+            hold = null
+            queue = queue.then(() => gate).then(() => after?.())
+            return queue
         }
     } as unknown as AcpSdkBackend
     let inFlight = false
@@ -21,16 +27,19 @@ function harness(onEnd?: () => Promise<void>) {
         promptInFlight: () => inFlight,
         onStart: () => { events.push('start') },
         onMessage: () => {},
-        onEnd: async () => {
-            await onEnd?.()
-            events.push('end')
-        }
+        onEnd: () => { events.push('end') }
     })
     const send = (method: string, params: unknown) => handlers.get(method)!(params)
     return {
         events,
         calls,
         turns,
+        /** Holds the next queued step, as earlier output still being processed would. */
+        holdNext: () => {
+            let release: () => void = () => {}
+            hold = new Promise<void>((resolve) => { release = resolve })
+            return release
+        },
         setInFlight: (value: boolean) => { inFlight = value },
         queue: (runningPromptId?: string) => send('_x.ai/queue/changed', { sessionId: 's', entries: [], ...(runningPromptId ? { runningPromptId, runningKind: 'prompt' } : {}) }),
         turnCompleted: () => send('_x.ai/session_notification', { sessionId: 's', update: { sessionUpdate: 'turn_completed', prompt_id: 'p' } }),
@@ -42,18 +51,22 @@ describe('watchGrokSelfTurns', () => {
     it('opens the message handler on a turn start with no HAPI prompt, so a first wakeup is not dropped', async () => {
         const h = harness()
         await h.queue('remote-turn-1')
-        expect(h.calls).toEqual(['open'])
+        expect(h.calls).toEqual(['open', 'flush'])
         expect(h.events).toEqual(['start'])
     })
 
-    it('flushes at the end notification before a following wakeup is handled', async () => {
+    it('keeps each wakeup start and end in stream order, even while earlier output is still queued', async () => {
         const h = harness()
         await h.queue('remote-turn-1')
-        // Both notifications arrive in one read: the first end must flush before the next turn's start is seen.
+        // Earlier output is still being processed when one read delivers: end of 1, start of 2.
+        const release = h.holdNext()
         const ending = h.turnCompleted()
         const next = h.queue('remote-turn-2')
-        expect(h.calls).toEqual(['open', 'flush', 'open'])
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(h.events).toEqual(['start'])
+        release()
         await Promise.all([ending, next])
+        expect(h.events).toEqual(['start', 'end', 'start'])
     })
 
     it('reports a turn Grok started by itself, once, as captured from grok-4.7 auto-wake', async () => {
@@ -103,18 +116,5 @@ describe('watchGrokSelfTurns', () => {
 
         await h.turnCompleted()
         expect(h.events).toEqual(['end'])
-    })
-
-    it('starts the next turn only after the previous end finished', async () => {
-        let release: () => void = () => {}
-        const h = harness(() => new Promise<void>((resolve) => { release = resolve }))
-        await h.queue('remote-turn-1')
-        const ending = h.turnCompleted()
-        const next = h.queue('remote-turn-2')
-        await new Promise((resolve) => setTimeout(resolve, 0))
-        expect(h.events).toEqual(['start'])
-        release()
-        await Promise.all([ending, next])
-        expect(h.events).toEqual(['start', 'end', 'start'])
     })
 })
