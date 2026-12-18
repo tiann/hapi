@@ -444,16 +444,13 @@ function pullRequestMergedAt(state: GithubIssueState): string | null {
 }
 
 /**
- * @param requiresMerge When the footer stated a merge condition, closed-
- * unmerged must stay blocked. Merge evidence is `pull_request.merged_at`
- * from the anonymous issues GET (no second request).
+ * Use the most specific terminal signal the entity type exposes (#2994):
+ * - PR-shaped → `pull_request.merged_at` (same anonymous GET)
+ * - ordinary issue → `state_reason === "completed"`
  *
- * Bare / close-language waits: PR-shaped items clear on any closed state;
- * ordinary issues clear only when `state_reason === "completed"` — so
- * administrative `not_planned` stale-closures do not hide the badge (#2994).
- * Issue-vs-PR asymmetry (closed-unmerged PR still clears; not_planned does
- * not) is deliberate Approach for this PR — recorded as the open half of
- * #2994, not flipped here without an Approach change.
+ * One rule for bare, close-language, and merge-conditioned cites — not two
+ * branches that happen to agree. `requiresMerge` / `requiresPullRequest` only
+ * force PR shape (a closed ordinary issue must not clear "Waiting on PR …").
  */
 export function resolveGithubBlocker(
     state: GithubIssueState | null,
@@ -471,18 +468,14 @@ export function resolveGithubBlocker(
     ) {
         return 'open'
     }
-    if (options.requiresMerge) {
-        // Affirmative merge only — closed-unmerged and missing PR metadata
-        // both fail closed (keep the footer).
+    // PR-shaped: merged is the terminal signal (abandoned + re-cut both keep
+    // the badge — re-cut prompts re-point at the successor).
+    if (state.pull_request != null && typeof state.pull_request === 'object') {
         return pullRequestMergedAt(state) ? 'resolved' : 'open'
     }
-    // PR-shaped (Issues API includes pull_request): closed is enough.
-    if (state.pull_request != null && typeof state.pull_request === 'object') {
-        return 'resolved'
-    }
-    // Ordinary issue — only COMPLETED counts as done (#2994). Field is already
-    // on the anonymous GET; no prose. Missing / not_planned / duplicate keep
-    // the badge (administrative close ≠ settled work).
+    // Ordinary issue — only COMPLETED counts as done. Field is already on the
+    // anonymous GET; no prose. Missing / not_planned / duplicate keep the
+    // badge (administrative close ≠ settled work).
     const reason = typeof state.state_reason === 'string'
         ? state.state_reason.trim().toLowerCase()
         : ''

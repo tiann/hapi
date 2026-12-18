@@ -195,7 +195,10 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
         resetConfigurationForTests()
         await createConfiguration()
         globalThis.fetch = (async () => new Response(
-            JSON.stringify({ state: 'closed', pull_request: {} }),
+            JSON.stringify({
+                state: 'closed',
+                pull_request: { merged_at: '2026-01-01T00:00:00Z' }
+            }),
             { status: 200, headers: { 'Content-Type': 'application/json' } }
         )) as unknown as typeof fetch
         const blockedId = insertBlockedOnGithub()
@@ -212,7 +215,10 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
         resetConfigurationForTests()
         await createConfiguration()
         globalThis.fetch = (async () => new Response(
-            JSON.stringify({ state: 'closed', pull_request: {} }),
+            JSON.stringify({
+                state: 'closed',
+                pull_request: { merged_at: '2026-01-01T00:00:00Z' }
+            }),
             { status: 200, headers: { 'Content-Type': 'application/json' } }
         )) as unknown as typeof fetch
         const blockedId = insertBlockedOnGithub()
@@ -412,7 +418,10 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
         // Close the store before the pending GET resolves - the sweep must
         // not re-read SQLite for footer recovery / apply ordering.
         store.close()
-        release(new Response(JSON.stringify({ state: 'closed', pull_request: {} }), {
+        release(new Response(JSON.stringify({
+            state: 'closed',
+            pull_request: { merged_at: '2026-01-01T00:00:00Z' }
+        }), {
             status: 200,
             headers: { 'Content-Type': 'application/json' }
         }))

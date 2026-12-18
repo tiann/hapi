@@ -64,8 +64,15 @@ function session(overrides: Partial<Session> = {}): Session {
     } as Session
 }
 
+/** Closed+merged PR — clears PR-shaped waits (#2994 terminal field). */
 function okClosed(): GithubIssueFetchResult {
-    return { kind: 'ok', state: { state: 'closed', pull_request: {} } }
+    return {
+        kind: 'ok',
+        state: {
+            state: 'closed',
+            pull_request: { merged_at: '2026-01-01T00:00:00Z' }
+        }
+    }
 }
 
 function okOpen(): GithubIssueFetchResult {
@@ -98,8 +105,17 @@ describe('rate-limit constants (reviewer-facing figures)', () => {
 
 
 describe('resolveGithubBlocker', () => {
-    it('treats closed PRs as resolved; ordinary issues need state_reason=completed (#2994)', () => {
-        expect(resolveGithubBlocker({ state: 'closed', pull_request: {} })).toBe('resolved')
+    it('uses each entity type\'s most specific terminal field (#2994)', () => {
+        // One rule: PR-shaped → merged_at; ordinary issue → state_reason=completed.
+        expect(resolveGithubBlocker({
+            state: 'closed',
+            pull_request: { merged_at: '2026-01-01T00:00:00Z' }
+        })).toBe('resolved')
+        expect(resolveGithubBlocker({ state: 'closed', pull_request: {} })).toBe('open')
+        expect(resolveGithubBlocker({
+            state: 'closed',
+            pull_request: { merged_at: null }
+        })).toBe('open')
         expect(resolveGithubBlocker(
             { state: 'closed', state_reason: 'completed' }
         )).toBe('resolved')
@@ -126,15 +142,30 @@ describe('resolveGithubBlocker', () => {
         expect(resolveGithubBlocker(
             { state: 'closed', pull_request: {} },
             { requiresPullRequest: true }
+        )).toBe('open')
+        expect(resolveGithubBlocker(
+            {
+                state: 'closed',
+                pull_request: { merged_at: '2026-01-01T00:00:00Z' }
+            },
+            { requiresPullRequest: true }
         )).toBe('resolved')
     })
 
-    it('bare cites clear on PR close; unclassified predicates stay unresolved (#2966)', () => {
-        // Bare majority — PR-shaped close without merge evidence is enough.
+    it('bare PR cites require merged_at; unclassified predicates stay unresolved (#2966/#2994)', () => {
+        // Bare majority — still clearable, but PR-shaped needs the merge field
+        // (same rule as requiresMerge / issue completed — not a prose invert).
         const bare = selectAutoClearableBlockerReferences('Waiting on acme/app#42')
         expect(bare[0]).toMatchObject({ kind: 'github', requiresMerge: undefined })
         expect(resolveGithubBlocker(
             { state: 'closed', pull_request: { merged_at: null } },
+            { requiresMerge: false }
+        )).toBe('open')
+        expect(resolveGithubBlocker(
+            {
+                state: 'closed',
+                pull_request: { merged_at: '2026-01-01T00:00:00Z' }
+            },
             { requiresMerge: false }
         )).toBe('resolved')
         // Residue after scaffold strip → unverifiable (not a false clear).
