@@ -1,10 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import type { PropsWithChildren } from 'react'
 import { expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
 import { queryKeys } from '@/lib/query-keys'
-import { getAppSseResyncQueryKeys } from '@/lib/sseResync'
+import { getAppSseResyncQueryKeys, resyncAppQuery } from '@/lib/sseResync'
 import { useMachines } from './useMachines'
 
 it('removes a machine whose offline event was missed during an SSE replay gap', async () => {
@@ -19,8 +19,33 @@ it('removes a machine whose offline event was missed during an SSE replay gap', 
     })
     expect(result.current.machines).toEqual(cached)
     const keys = getAppSseResyncQueryKeys({ resumed: false }, false)
-    await Promise.all(keys.map(queryKey => client.invalidateQueries({ queryKey })))
+    await Promise.all(keys.map(queryKey => resyncAppQuery(client, queryKey)))
     await waitFor(() => expect(result.current.machines).toEqual([]))
+})
+
+it('replaces an uncached machine request that started before the first SSE handshake', async () => {
+    const client = new QueryClient()
+    const old = Promise.withResolvers<{ machines: { id: string; active: boolean }[] }>()
+    const getMachines = vi.fn().mockReturnValueOnce(old.promise).mockResolvedValue({ machines: [] })
+    const api = { getMachines } as unknown as ApiClient
+    const { result } = renderHook(() => useMachines(api, true), {
+        wrapper: ({ children }: PropsWithChildren) => (
+            <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        )
+    })
+    expect(getMachines).toHaveBeenCalledTimes(1)
+    const keys = getAppSseResyncQueryKeys({ resumed: false }, true)
+    const resync = Promise.all(keys.map(queryKey => resyncAppQuery(client, queryKey)))
+    await waitFor(() => expect(getMachines).toHaveBeenCalledTimes(2))
+    await resync
+    await waitFor(() => expect(result.current.listState).toBe('ready'))
+    await act(async () => {
+        old.resolve({ machines: [{ id: 'mint', active: true }] })
+        await old.promise
+    })
+    expect(client.getQueryData(queryKeys.machines)).toEqual({ machines: [] })
+    expect(result.current.machines).toEqual([])
+    expect(getMachines).toHaveBeenCalledTimes(2)
 })
 
 it.each([{ cached: undefined }, { cached: [] }, { cached: [{ id: 'mint', active: true }] }])(
