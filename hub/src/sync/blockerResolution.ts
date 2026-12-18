@@ -106,7 +106,6 @@ import {
     type SessionBlockerReference,
     type UnresolvedBlockerReference
 } from './blockerReference'
-import { evidenceNotAfter } from '../store/turns'
 
 /**
  * Per-session cooldown when GitHub checks are enabled (githubPrAwareness on).
@@ -187,7 +186,7 @@ export const AUTO_RESOLVED_REASON_PREFIX = 'auto-resolved:'
  * peer, …).
  *
  * Status mapping ({@link isCompletionNotifyStatus},
- * {@link resolveGithubBlocker}, {@link resolveSessionBlocker}) consults this
+ * {@link resolveGithubBlocker}) consults this
  * rule. Call sites must not invent parallel "looks settled" shortcuts.
  */
 export const COMPLETION_NOTIFY_STATUSES = [
@@ -269,14 +268,14 @@ export type BlockerResolutionDeps = {
      */
     fetchGithubIssue: (ref: GithubBlockerReference) => Promise<GithubIssueFetchResult>
     /**
-     * Look up a peer session by id **and namespace**. Signature requires the
-     * namespace so call sites cannot wire an unscoped hub-wide lookup (confused
-     * deputy: prose-named peer id + privileged read → ack disclosure).
+     * Look up a session by id **and namespace** (kept for #2992). Signature
+     * requires the namespace so call sites cannot wire an unscoped hub-wide
+     * lookup (confused deputy).
      */
     getSession: (sessionId: string, namespace: string) => Session | null | undefined
     /**
      * When false, GitHub refs resolve as `unknown` with **no** network
-     * (hub `githubPrAwareness` off — default). Peer refs still resolve.
+     * (hub `githubPrAwareness` off — default). Peer auto-clear deferred (#2992).
      * Defaults to true so unit tests that inject a fetcher exercise the
      * GitHub path without plumbing the setting.
      */
@@ -291,18 +290,6 @@ export type BlockerResolutionDeps = {
     /** Persist / clear the per-session partial cache after evaluate. */
     setGithubVerdictCache?: (entry: GithubVerdictCacheEntry | null) => void
     /**
-     * Hub-observed arrival time of a session's current notify footer
-     * (`last_notify_received_at`). Used for cross-session peer ordering so
-     * runner clock skew cannot clear a wait with a stale peer `done`.
-     * When provided, peer clearance requires comparable hub times.
-     *
-     * NULL means "notify exists, arrival unknown" (pre-column footer or merge
-     * copy) — fail closed, unlike sessionCache merge which falls back to
-     * author `at` because its failure mode is loud. Silent false-clear here
-     * would reopen runner-clock skew.
-     */
-    getNotifyHubObservedAt?: (sessionId: string, namespace: string) => number | null | undefined
-    /**
      * Recover probe text from the original footer fields (action + summary)
      * on the transcript message that matches the current notify. When this
      * hook is provided, a null/empty result fail-closes (keep the badge) —
@@ -312,25 +299,6 @@ export type BlockerResolutionDeps = {
      * When omitted, unit tests fall back to `notify.note`.
      */
     getFooterProbeText?: (session: Session) => string | null | undefined
-    /**
-     * Recover a peer's original completion footer (action/summary). When
-     * wired, a non-empty action on `done` keeps waiters blocked — follow-up
-     * remains per the session-summary contract.
-     */
-    getPeerCompletionFooter?: (
-        peer: Session
-    ) => { action?: string | null; summary?: string | null } | null | undefined
-    /**
-     * Hub evidence a peer turn could have produced the completion relative to
-     * this wait (see {@link sessionHadProvenanceTurnForCompletion}).
-     */
-    peerHadProvenanceTurn?: (
-        sessionId: string,
-        namespace: string,
-        waitHubAt: number,
-        completionHubAt: number,
-        completionAuthorAt: number
-    ) => boolean
 }
 
 export function githubRepoKey(owner: string, repo: string): string {
@@ -483,149 +451,13 @@ export function resolveGithubBlocker(
     return 'resolved'
 }
 
-export type ResolveSessionBlockerOptions = {
-    /**
-     * Author time of the waiting session's footer. Used only when hub-observed
-     * ordering is unavailable (tests / peers without store timestamps). A peer
-     * `done` that predates this wait is not evidence for *this* dependency.
-     */
-    waitedSinceAt?: number
-    /**
-     * When true, compare {@link waitedSinceHubAt} vs {@link peerCompletionHubAt}
-     * instead of author clocks. Missing either side → `unknown` (preserve badge).
-     */
-    hubObservedOrdering?: boolean
-    /** Hub arrival of the waiting session's footer. */
-    waitedSinceHubAt?: number | null
-    /** Hub arrival of the peer's current completion footer. */
-    peerCompletionHubAt?: number | null
-    /**
-     * Hub evidence the peer was active at/after the wait (see
-     * {@link peerCompletionClearsWait}). Required under hub ordering.
-     */
-    liveTurnAfterWait?: boolean
-    /**
-     * Recover the peer's original completion footer. When wired: null → keep
-     * badge; non-empty `action` means follow-up remains (contract: done +
-     * action when follow-up remains) → keep badge.
-     */
-    getPeerCompletionFooter?: (
-        peer: Session
-    ) => { action?: string | null; summary?: string | null } | null | undefined
-}
-
-/**
- * Single owning check: does this peer completion clear *this* wait?
- *
- * **Bounded and stated heuristic — not an exact happens-before.** Under hub
- * ordering it combines write-order bounds (hub arrival, author non-predating,
- * live-ingest lag cap) with work-provenance evidence
- * ({@link liveTurnAfterWait}: confirmed peer execution that could have
- * produced this completion relative to the wait — not reconnect `activeAt`,
- * not an undelivered `hub_prompt`, and not a turn that only starts after the
- * completion was ingested). Evidence must bind to the subject completion, not
- * merely to "some activity after the wait." Timestamps alone never prove
- * provenance; clock-skew cases may still exist. Fail closed (`open` /
- * `unknown`) when evidence is missing — never treat `resolved` as proof that
- * the done belongs to work after this wait.
- */
-export function peerCompletionClearsWait(input: {
-    completionAuthorAt: number
-    waitedSinceAt?: number
-    hubObservedOrdering?: boolean
-    waitedSinceHubAt?: number | null
-    peerCompletionHubAt?: number | null
-    /**
-     * Hub evidence a peer turn could have produced this completion for this
-     * wait — not reconnect `activeAt`, and not a turn that starts only after
-     * the completion arrival. Required under hub ordering.
-     */
-    liveTurnAfterWait?: boolean
-}): BlockerResolutionVerdict {
-    if (input.hubObservedOrdering) {
-        const waitHub = input.waitedSinceHubAt
-        const peerHub = input.peerCompletionHubAt
-        if (waitHub == null || peerHub == null) return 'unknown'
-        if (peerHub < waitHub) return 'open'
-        if (
-            input.waitedSinceAt != null
-            && input.completionAuthorAt < input.waitedSinceAt
-        ) {
-            return 'open'
-        }
-        if (peerHub - input.completionAuthorAt > BLOCKER_RESOLUTION_PEER_LIVE_INGEST_MAX_LAG_MS) {
-            return 'open'
-        }
-        // Timestamps alone are not enough — require live-turn evidence.
-        if (input.liveTurnAfterWait !== true) return 'open'
-        return 'resolved'
-    }
-    if (
-        input.waitedSinceAt != null
-        && input.completionAuthorAt < input.waitedSinceAt
-    ) {
-        return 'open'
-    }
-    return 'resolved'
-}
-
-/**
- * Peer dependency cleared?
- *
- * Consults {@link peerCompletionClearsWait} — one owning evidence check for
- * "this completion belongs to work after this wait", not session-level done.
- * Archiving mid-work is **not** completion. Operator acknowledgement of the
- * peer's badge is also not completion. Missing / unrecognized → `unknown`.
- */
-export function resolveSessionBlocker(
-    peer: Session | null | undefined,
-    options: ResolveSessionBlockerOptions = {}
-): BlockerResolutionVerdict {
-    if (!peer) return 'unknown'
-    const notify = peer.lastNotify
-    if (notify && isCompletionNotifyStatus(notify.status)) {
-        // done + action means follow-up remains (session-summary contract).
-        if (options.getPeerCompletionFooter) {
-            const footer = options.getPeerCompletionFooter(peer)
-            if (footer == null) return 'unknown'
-            if (typeof footer.action === 'string' && footer.action.trim().length > 0) {
-                return 'open'
-            }
-        }
-        return peerCompletionClearsWait({
-            completionAuthorAt: notify.at,
-            waitedSinceAt: options.waitedSinceAt,
-            hubObservedOrdering: options.hubObservedOrdering,
-            waitedSinceHubAt: options.waitedSinceHubAt,
-            peerCompletionHubAt: options.peerCompletionHubAt,
-            liveTurnAfterWait: options.liveTurnAfterWait
-        })
-    }
-    if (peer.metadata?.lifecycleState === SESSION_LIFECYCLE_ARCHIVED) {
-        // Archived without a completion footer — work may have been abandoned.
-        return 'open'
-    }
-    if (!notify) return 'unknown'
-    if (isNonBlockingNotifyStatus(notify.status)) {
-        // Still working (running / in_progress / …) — not completion evidence.
-        return 'open'
-    }
-    if (isBlockedNotifyStatus(notify.status)) {
-        // Ack alone is not completion-shaped evidence.
-        return 'open'
-    }
-    return 'unknown'
-}
-
 export async function checkBlockerReference(
     ref: BlockerReference,
     deps: BlockerResolutionDeps,
     /**
-     * Namespace of the blocked session under evaluation. Peer lookups are
-     * scoped to this namespace — never hub-wide.
+     * Namespace of the blocked session under evaluation.
      */
-    namespace: string,
-    options: ResolveSessionBlockerOptions = {}
+    namespace: string
 ): Promise<BlockerResolutionVerdict> {
     if (ref.kind === 'unresolved') return 'unknown'
     if (ref.kind === 'github') {
@@ -647,68 +479,11 @@ export async function checkBlockerReference(
             return 'unknown'
         }
     }
-    const peer = deps.getSession(ref.sessionId, namespace)
-    const peerOptions: ResolveSessionBlockerOptions = {
-        ...options,
-        getPeerCompletionFooter: deps.getPeerCompletionFooter
-    }
-    if (deps.getNotifyHubObservedAt) {
-        peerOptions.hubObservedOrdering = true
-        peerOptions.peerCompletionHubAt =
-            deps.getNotifyHubObservedAt(ref.sessionId, namespace) ?? null
-        if (peerOptions.waitedSinceHubAt === undefined) {
-            // Caller should pass the waiter's hub time; fall closed if missing.
-            peerOptions.waitedSinceHubAt = null
-        }
-        // Live-turn evidence: a turn that could have produced this completion
-        // for this wait — not reconnect activeAt, and not a turn that starts
-        // only after the completion was ingested (queued prompt after replay).
-        if (peerOptions.liveTurnAfterWait === undefined) {
-            const waitHub = peerOptions.waitedSinceHubAt
-            const completionHub = peerOptions.peerCompletionHubAt
-            const completionAuthorAt = peer?.lastNotify?.at
-            if (
-                waitHub == null
-                || completionHub == null
-                || typeof completionAuthorAt !== 'number'
-            ) {
-                peerOptions.liveTurnAfterWait = false
-            } else {
-                const peerExt = peer as Session & {
-                    activeTurnStartedAt?: number | null
-                    thinkingConfirmedAt?: number | null
-                } | null | undefined
-                const openTurnAt = peerExt?.activeTurnStartedAt
-                const confirmedAt = peerExt?.thinkingConfirmedAt
-                // Open-turn path only while the peer is idle: a still-thinking
-                // peer can host a later turn whose hub timestamps look fine
-                // against a fast-runner delayed done (#2967). Timestamps alone
-                // do not link that footer to this turn — fail closed.
-                // Bounds go through evidenceNotAfter (single owner for the
-                // "evidence must not postdate subject" invariant).
-                const openTurnOk =
-                    peer?.thinking === false
-                    && peer?.thinkingConfirmed === true
-                    && typeof openTurnAt === 'number'
-                    && evidenceNotAfter(openTurnAt, completionHub)
-                    && evidenceNotAfter(openTurnAt, completionAuthorAt)
-                    && typeof confirmedAt === 'number'
-                    && evidenceNotAfter(confirmedAt, completionHub)
-                    && evidenceNotAfter(confirmedAt, completionAuthorAt)
-                const recordedOk =
-                    deps.peerHadProvenanceTurn?.(
-                        ref.sessionId,
-                        namespace,
-                        waitHub,
-                        completionHub,
-                        completionAuthorAt
-                    ) === true
-                peerOptions.liveTurnAfterWait = openTurnOk || recordedOk
-            }
-        }
-    }
-    return resolveSessionBlocker(peer, peerOptions)
+    // Peer auto-clear deferred (#2992): session refs are never offered by
+    // selectAutoClearableBlockerReferences. Fail closed if one slips through.
+    return 'unknown'
 }
+
 
 /**
  * Resolve the prose the evaluator should parse for wait conditions.
@@ -910,10 +685,6 @@ export async function evaluateBlockedSessionDetailed(
     }> = []
     const now = deps.now ?? Date.now()
     const cacheTtl = BLOCKER_RESOLUTION_VERDICT_CACHE_TTL_MS
-    const waitedSinceHubAt = deps.getNotifyHubObservedAt
-        ? (deps.getNotifyHubObservedAt(session.id, session.namespace) ?? null)
-        : undefined
-
     for (const ref of refs) {
         if (ref.kind === 'unresolved') {
             deps.setGithubVerdictCache?.(null)
@@ -975,11 +746,7 @@ export async function evaluateBlockedSessionDetailed(
             }
             continue
         }
-        const verdict = await checkBlockerReference(ref, deps, session.namespace, {
-            waitedSinceAt: notify.at,
-            waitedSinceHubAt,
-            getPeerCompletionFooter: deps.getPeerCompletionFooter
-        })
+        const verdict = await checkBlockerReference(ref, deps, session.namespace)
         verdicts.push({ ref, verdict })
         if (verdict !== 'resolved') {
             deps.setGithubVerdictCache?.(null)

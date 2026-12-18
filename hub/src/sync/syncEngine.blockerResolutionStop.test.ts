@@ -129,8 +129,7 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
         Object.assign(peer, {
             thinking: false,
             thinkingConfirmed: true,
-            activeTurnStartedAt: turnStart,
-            thinkingConfirmedAt: turnStart + 500
+            activeTurnStartedAt: turnStart
         })
         return blocked.id
     }
@@ -313,8 +312,7 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
         Object.assign(survivor, {
             thinking: false,
             thinkingConfirmed: true,
-            activeTurnStartedAt: turnStart,
-            thinkingConfirmedAt: turnStart + 500
+            activeTurnStartedAt: turnStart
         })
         await reconcile()
         expect(cache().getSession(blocked.id)?.blockedAck).toBeFalsy()

@@ -1441,24 +1441,15 @@ export class SessionCache {
         // it here hid the footer anyway, and ending compaction made the SAME
         // unanswered blocker look newly arrived (#1717 cold-review round 23).
         if (requestedThinking) {
-            const confirmed = !this.activeMaintenanceTurnSessionIds.has(session.id)
-            session.thinkingConfirmed = confirmed
-            // Queued hub prompts open as hub_prompt; CLI confirmation records
-            // confirmed_at separately from the queue timestamp (#2967). Confirm
-            // runs AFTER recordTurn below so a post-restart resume reopens the
-            // row before confirmed_at is written.
-            if (confirmed) {
-                const peerExt = session as Session & { thinkingConfirmedAt?: number | null }
-                if (peerExt.thinkingConfirmedAt == null) {
-                    peerExt.thinkingConfirmedAt = hubNow
-                }
-            }
+            // Queued hub prompts open as hub_prompt; CLI confirmation flips
+            // thinkingConfirmed without a separate schema column (peer
+            // confirmed_at deferred with peer auto-clear — #2992).
+            session.thinkingConfirmed = !this.activeMaintenanceTurnSessionIds.has(session.id)
         }
         if (!requestedThinking && preserveQueuedThinking && hasUnconsumedPrompt) {
             session.activeTurnStartedAt = hubNow
         } else if (wasThinking && !session.thinking) {
             session.activeTurnStartedAt = null
-            ;(session as Session & { thinkingConfirmedAt?: number | null }).thinkingConfirmedAt = null
             this.activeMaintenanceTurnSessionIds.delete(session.id)
         }
         if (requestedThinking || pendingThinkingUntil <= hubNow) {
@@ -1467,16 +1458,6 @@ export class SessionCache {
         // The agent says it's idle: whatever it does next is a new turn.
         if (!requestedThinking) this.forgetInterruptedTurn(session.id)
         const resumedInterruptedTurn = this.recordTurn(session, wasThinking, hubNow, 'agent', 'idle')
-        if (requestedThinking && session.thinkingConfirmed) {
-            try {
-                this.store.turns.confirmOpenHubPrompt(session.id, hubNow)
-            } catch (error) {
-                console.warn('[SessionCache] Failed to confirm hub_prompt turn', {
-                    sessionId: session.id,
-                    error
-                })
-            }
-        }
         if (payload.permissionMode !== undefined && !this.isStaleRuntimeKeepAlive(session.id, 'permissionMode', t)) {
             session.permissionMode = payload.permissionMode
             this.persistPreferredPermissionMode(session, payload.permissionMode)
@@ -1653,8 +1634,7 @@ export class SessionCache {
             // into thinking: a reply queued mid-turn must not demote an
             // already-confirmed turn back to unconfirmed.
             session.thinkingConfirmed = false
-            ;(session as Session & { thinkingConfirmedAt?: number | null }).thinkingConfirmedAt = null
-        }
+                    }
         this.recordTurn(session, wasThinking, session.activeTurnStartedAt ?? nextTime, 'hub_prompt', 'idle')
         session.updatedAt = Math.max(session.updatedAt, nextTime)
         this.pendingThinkingUntilBySessionId.set(session.id, nextTime + QUEUED_MESSAGE_THINKING_GRACE_MS)

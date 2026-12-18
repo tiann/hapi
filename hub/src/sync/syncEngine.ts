@@ -3135,32 +3135,15 @@ export class SyncEngine {
         return text.length > 0 ? text : null
     }
 
-    /**
-     * Peer completion footer fields for waiter clearance (#2967 Code).
-     * Null when the matching source footer is unavailable — callers fail closed.
-     */
-    private recoverPeerCompletionFooterFromTranscript(
-        peer: { id: string; lastNotify?: { status: string; at: number; note: string | null } | null }
-    ): { action?: string | null; summary?: string | null } | null {
-        const notify = peer.lastNotify
-        if (!notify) return null
-        const messages = this.store.messages.getMessagesByCreatedAt(peer.id, notify.at)
-        const footer = findMatchingNotifySummaryInMessages(messages, {
-            status: notify.status,
-            at: notify.at,
-            note: notify.note
-        })
-        if (!footer) return null
-        return { action: footer.action ?? null, summary: footer.summary ?? null }
-    }
 
     /**
      * Read-side blocker-resolution sweep (#2966 Variant A).
      *
-     * Parses existing notify prose, checks live GitHub / peer state, and
+     * Parses existing notify prose, checks live GitHub state, and
      * acknowledges via the existing blocked-ack path when every parsed
      * reference is confidently resolved. Does not persist a durable blocker
-     * reference (no schema) and does not wake the session.
+     * reference beyond the footer-recovery index and does not wake the session.
+     * Peer auto-clear is deferred (#2992).
      *
      * Piggybacked on the inactivity tick (same comment at expireInactive) —
      * not a logical part of expiry, shares the 5s cadence to avoid a second
@@ -3222,10 +3205,8 @@ export class SyncEngine {
                         if (!stillEnabled) return { kind: 'miss' as const }
                         return fetchIssue(ref)
                     },
-                    // Namespace-required port — prose-named peer ids must not
-                    // cross namespace boundaries (confused deputy). Follow
-                    // merge redirects so a cited deleted id still finds the
-                    // survivor that finished the work (#2967).
+                    // Namespace-required port kept for future peer work (#2992);
+                    // Variant A does not auto-clear session refs.
                     getSession: (sessionId, namespace) => {
                         const access = this.sessionCache.resolveSessionAccessFollowingRedirects(
                             sessionId,
@@ -3233,45 +3214,11 @@ export class SyncEngine {
                         )
                         return access.ok ? access.session : undefined
                     },
-                    // Hub-observed footer arrival for cross-session peer
-                    // ordering (runner clocks can skew).
-                    getNotifyHubObservedAt: (sessionId, namespace) => {
-                        const access = this.sessionCache.resolveSessionAccessFollowingRedirects(
-                            sessionId,
-                            namespace
-                        )
-                        const id = access.ok ? access.sessionId : sessionId
-                        const stored = this.store.sessions.getSessionByNamespace(id, namespace)
-                        return stored?.lastNotifyReceivedAt ?? null
-                    },
-                    // Turn that could have produced the completion for this wait.
-                    peerHadProvenanceTurn: (
-                        sessionId,
-                        namespace,
-                        waitHubAt,
-                        completionHubAt,
-                        completionAuthorAt
-                    ) => {
-                        const access = this.sessionCache.resolveSessionAccessFollowingRedirects(
-                            sessionId,
-                            namespace
-                        )
-                        const id = access.ok ? access.sessionId : sessionId
-                        return this.store.turns.hadProvenanceTurnForCompletion(
-                            id,
-                            waitHubAt,
-                            completionHubAt,
-                            completionAuthorAt
-                        )
-                    },
                     // Original action+summary from the matching transcript
                     // footer — stored display notes alone cannot establish
                     // the complete wait after action-preferred upgrades.
                     getFooterProbeText: (session) =>
-                        this.recoverBlockerProbeTextFromTranscript(session),
-                    // Peer done + action means follow-up remains — keep waiters.
-                    getPeerCompletionFooter: (peer) =>
-                        this.recoverPeerCompletionFooterFromTranscript(peer)
+                        this.recoverBlockerProbeTextFromTranscript(session)
                     }
                 })(),
                 isCancelled: () => this.blockerResolutionStopped,

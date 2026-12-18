@@ -66,7 +66,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-export const SCHEMA_VERSION: number = 44
+export const SCHEMA_VERSION: number = 43
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -473,10 +473,10 @@ export class Store {
             39: () => this.migrateFromV39ToV40(),
             40: () => this.migrateFromV40ToV41(),
             41: () => this.migrateFromV41ToV42(),
-            // #2967 turn confirmation time (separate from enqueue started_at).
-            42: () => this.migrateFromV42ToV43(),
             // #2967 exact footer recovery by (session_id, created_at, seq).
-            43: () => this.migrateFromV43ToV44(),
+            // Peer confirmed_at column deliberately omitted — peer auto-clear
+            // deferred (#2992); do not migrate every hub for unreachable code.
+            42: () => this.migrateFromV42ToV43(),
         }
 
         if (currentVersion !== 0 && (currentVersion > SCHEMA_VERSION || !stepMigrations[currentVersion])) {
@@ -820,7 +820,6 @@ export class Store {
                 end_reason TEXT,
                 started_by TEXT NOT NULL,
                 recover_until INTEGER,
-                confirmed_at INTEGER,
                 FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
             );
             CREATE INDEX IF NOT EXISTS idx_session_turns_namespace_started
@@ -1472,36 +1471,14 @@ export class Store {
     }
 
     /**
-     * v42→v43: session_turns.confirmed_at — when execution was confirmed,
-     * separate from queue started_at (#2967). Backfill agent/patch rows so
-     * pre-column turns keep counting as confirmed at their start.
-     * Rollback: ignore the column; PRAGMA user_version = 42;
+     * v42→v43: composite index for exact footer recovery by created_at (#2967).
+     * Rollback: DROP INDEX IF EXISTS idx_messages_session_created_at;
+     * PRAGMA user_version = 42;
      */
     private migrateFromV42ToV43(): void {
-        const rows = this.db.prepare(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session_turns'"
-        ).get() as { name?: string } | undefined
-        if (!rows?.name) return
-        const columns = this.db.prepare('PRAGMA table_info(session_turns)').all() as Array<{ name: string }>
-        if (!columns.some((col) => col.name === 'confirmed_at')) {
-            this.db.exec('ALTER TABLE session_turns ADD COLUMN confirmed_at INTEGER')
-        }
-        this.db.exec(`
-            UPDATE session_turns
-            SET confirmed_at = started_at
-            WHERE confirmed_at IS NULL
-              AND started_by IN ('agent', 'patch')
-        `)
-    }
-
-    /**
-     * v43→v44: composite index for exact footer recovery by created_at (#2967).
-     * Rollback: DROP INDEX IF EXISTS idx_messages_session_created_at;
-     * PRAGMA user_version = 43;
-     */
-    private migrateFromV43ToV44(): void {
         this.ensureMessagesSessionCreatedAtIndex()
     }
+
 
     private getSessionColumnNames(): Set<string> {
         const rows = this.db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>

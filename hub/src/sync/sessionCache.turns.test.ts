@@ -180,31 +180,6 @@ describe('SessionCache turn recording', () => {
         }
     })
 
-    it('confirms a recovered hub_prompt on the first thinking heartbeat (#2967)', () => {
-        const { store, session } = setup()
-        try {
-            const startedAt = Date.now() - 60_000
-            store.turns.open(session.id, 'default', startedAt, 'hub_prompt')
-            const restarted = restart(store)
-            const heartbeatAt = Date.now()
-            restarted.handleSessionAlive({ sid: session.id, time: heartbeatAt, thinking: true })
-
-            expect(turns(store)).toHaveLength(1)
-            expect(turns(store)[0]).toMatchObject({
-                trigger: 'hub_prompt',
-                startedAt,
-                endedAt: null
-            })
-            const row = (store as unknown as { db: { prepare: (sql: string) => { get: (id: string) => unknown } } }).db.prepare(`
-                SELECT confirmed_at FROM session_turns WHERE session_id = ?
-            `).get(session.id) as { confirmed_at: number | null }
-            expect(row.confirmed_at).not.toBeNull()
-            // Heartbeat hub clock, not the original queue time.
-            expect(row.confirmed_at).toBeGreaterThanOrEqual(heartbeatAt - 5_000)
-        } finally {
-            store.close()
-        }
-    })
 
     it('keeps a merged-away session\'s turns', async () => {
         const { store, cache, session } = setup()

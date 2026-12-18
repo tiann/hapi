@@ -1,14 +1,5 @@
 import type { Database } from 'bun:sqlite'
 
-/**
- * Owning temporal invariant for blocker provenance (#2967): evidence must not
- * postdate the subject it validates. Every confirm/delivery/start bound should
- * go through this (or the SQL `<=` mirror) — do not add a fifth inline site.
- */
-export function evidenceNotAfter(evidenceAt: number, subjectAt: number): boolean {
-    return evidenceAt <= subjectAt
-}
-
 /** Why a turn stopped: the agent went idle, the session ended, its keepalives
  *  stopped, or the hub restarted while it was open. */
 export type SessionTurnEndReason = 'idle' | 'session_end' | 'expired' | 'hub_restart'
@@ -58,13 +49,10 @@ export function openSessionTurn(
     startedAt: number,
     trigger: SessionTurnTrigger
 ): boolean {
-    // agent/patch start as confirmed execution; hub_prompt waits for CLI
-    // thinking confirm or closes with only durable delivery evidence (#2967).
-    const confirmedAt = trigger === 'hub_prompt' ? null : startedAt
     const result = db.prepare(`
-        INSERT OR IGNORE INTO session_turns (session_id, namespace, started_at, started_by, confirmed_at)
-        VALUES (?, ?, ?, ?, ?)
-    `).run(sessionId, namespace, startedAt, trigger, confirmedAt)
+        INSERT OR IGNORE INTO session_turns (session_id, namespace, started_at, started_by)
+        VALUES (?, ?, ?, ?)
+    `).run(sessionId, namespace, startedAt, trigger)
     return result.changes > 0
 }
 
@@ -140,137 +128,6 @@ export function listSessionTurns(db: Database, namespace: string, since: number,
         ORDER BY started_at, id
     `).all(namespace, until, since) as SessionTurnRow[]
     return rows.map(toSessionTurn)
-}
-
-/**
- * True when this session opened a turn at or after `atOrAfter` (hub clock).
- * Prefer {@link sessionHadProvenanceTurnForCompletion} for blocker clearance.
- */
-export function sessionHadTurnStartingAtOrAfter(
-    db: Database,
-    sessionId: string,
-    atOrAfter: number
-): boolean {
-    const row = db.prepare(`
-        SELECT 1 AS ok
-        FROM session_turns
-        WHERE session_id = ?
-          AND started_at >= ?
-        LIMIT 1
-    `).get(sessionId, atOrAfter) as { ok: number } | null
-    return row != null
-}
-
-/**
- * Record confirmation time on an open hub-queued prompt turn.
- * Keeps `started_by = hub_prompt` so the activity API still shows who
- * opened the turn; only {@link confirmedAt} changes (#2967).
- */
-export function confirmOpenHubPromptTurn(
-    db: Database,
-    sessionId: string,
-    confirmedAt: number
-): boolean {
-    const result = db.prepare(`
-        UPDATE session_turns
-        SET confirmed_at = ?
-        WHERE session_id = ?
-          AND ended_at IS NULL
-          AND started_by = 'hub_prompt'
-          AND confirmed_at IS NULL
-    `).run(confirmedAt, sessionId)
-    return result.changes > 0
-}
-
-/**
- * Work-provenance for a peer completion: a turn that could have produced it.
- *
- * Accepts a closed `hub_prompt` with durable delivery bound to that turn
- * window (thinking heartbeat dropped). Delivery may precede the wait when
- * the turn overlaps it. Confirm+close+footer timestamps alone are not a
- * producing-turn link — a later unrelated turn can close around a delayed
- * done (#2967); fail closed when delivery evidence is unavailable.
- *
- * Accepts turn windows:
- * - a turn that started at/after the wait and at/before the completion arrival
- * - a turn already running when the wait began that was still open past the wait
- *
- * Identity-binding to the subject footer:
- * - {@link completionAuthorAt} must be at/after `started_at` so a later turn
- *   cannot validate an older delayed done (#2967)
- * - delivery `invoked_at` capped at {@link completionAuthorAt} and `ended_at`
- *
- * Rejects a turn that only starts *after* the completion was ingested (e.g.
- * queued prompt after a replayed done) - that is not work that produced the
- * footer (#2967). Evidence must bind to the subject completion, not merely
- * to "some activity after the wait."
- */
-export function sessionHadProvenanceTurnForCompletion(
-    db: Database,
-    sessionId: string,
-    waitHubAt: number,
-    completionHubAt: number,
-    completionAuthorAt: number
-): boolean {
-    const row = db.prepare(`
-        SELECT 1 AS ok
-        FROM session_turns
-        WHERE session_id = ?
-          AND started_at <= ?
-          AND started_at <= ?
-          AND (
-            (started_at >= ? AND started_at <= ?)
-            OR (
-              started_at < ?
-              AND (ended_at IS NULL OR ended_at > ?)
-            )
-          )
-          AND (
-              -- Closed hub_prompt with delivery bound to THIS turn window.
-              -- Cap invoked_at at ended_at so a cancelled turn cannot borrow
-              -- a later prompt's delivery before that turn closes (#2967).
-              -- Cap at completionAuthorAt so enqueue/delivery after the footer
-              -- was written cannot validate a delayed done (#2967).
-              -- Delivery may precede waitHub when the turn overlaps the wait.
-              -- Footer must arrive before/at turn close — a turn that already
-              -- ended cannot claim a later delayed done (#2967/#2992).
-              -- Merge may clear local_id while keeping agent_delivered = 1.
-              -- Confirm+close+footer timestamps alone are not a producing-turn
-              -- link (#2967): a later turn can close around a delayed done.
-              started_by = 'hub_prompt'
-              AND ended_at IS NOT NULL
-              AND ended_at >= ?
-              AND EXISTS (
-                SELECT 1 FROM messages m
-                WHERE m.session_id = session_turns.session_id
-                  AND m.invoked_at IS NOT NULL
-                  AND (
-                    (
-                      m.local_id IS NOT NULL
-                      AND COALESCE(m.agent_delivered, 1) != 0
-                    )
-                    OR m.agent_delivered = 1
-                  )
-                  AND m.invoked_at >= session_turns.started_at
-                  AND m.invoked_at <= session_turns.ended_at
-                  AND m.invoked_at <= ?
-                  AND m.invoked_at <= ?
-              )
-          )
-        LIMIT 1
-    `).get(
-        sessionId,
-        completionHubAt,
-        completionAuthorAt,
-        waitHubAt,
-        completionHubAt,
-        waitHubAt,
-        waitHubAt,
-        completionHubAt,
-        completionHubAt,
-        completionAuthorAt
-    ) as { ok: number } | null
-    return row != null
 }
 
 /** Moves a merged session's turns to the session that replaces it. */
