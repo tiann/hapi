@@ -104,3 +104,30 @@ it('detects a hub restart even across an unmount/remount of the hook, not just w
     expect(data.sessions[0]!.thinking).toBe(false)
     expect(data.sessions[0]!.thinkingRevision).toBe(2)
 })
+
+it('preserves session additions and removals delivered by SSE during a list refetch', async () => {
+    const client = new QueryClient()
+    const leader = { ...row('leader', 200), pinned: true, active: true }
+    const child = {
+        ...row('child', 300), active: true,
+        metadata: { path: '/project', groupLeaderId: leader.id }
+    }
+    const removed = row('removed', 100)
+    client.setQueryData(queryKeys.sessions, { sessions: [leader, removed] })
+    let resolve!: (response: SessionsResponse) => void
+    const getSessions = () => new Promise<SessionsResponse>(done => { resolve = done })
+    const api = { getSessions } as unknown as ApiClient
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children)
+    const { result } = renderHook(() => useSessions(api, { enabled: false }), { wrapper })
+
+    await act(async () => {
+        const pending = result.current.refetch()
+        client.setQueryData(queryKeys.sessions, { sessions: [leader, child] })
+        resolve({ sessions: [leader, removed, row('discovered', 50)] })
+        await pending
+    })
+
+    const sessions = client.getQueryData<SessionsResponse>(queryKeys.sessions)!.sessions
+    expect(sessions.map(session => session.id).sort()).toEqual(['child', 'discovered', 'leader'])
+    expect(sessions.find(session => session.id === child.id)).toEqual(child)
+})
