@@ -1,3 +1,22 @@
+/**
+ * True when `url` is neither HTTPS nor loopback -- the one shape of origin that's too exposed
+ * for a long-lived, hub-unrevocable third-party credential (the GitHub PAT) to touch, per the
+ * asymmetry documented on {@link fetchCredentialThroughAuthProxy}. Loopback is exempt because
+ * that traffic never leaves the machine, so there's no network (or, for a page served from
+ * loopback, no untrusted origin) to observe it from. Shared by every guard derived from that
+ * asymmetry: `ApiClient.requestCredential`'s submit-time destination check (client.ts), and the
+ * Settings -> GitHub page's own serving-context check (github.tsx) -- the former asks the
+ * question of the request's destination, the latter of the page's own origin; each passes a
+ * different `URL` in, but the predicate is the one fact, stated once.
+ */
+export function isCleartextOrigin(url: URL): boolean {
+    // URL.hostname returns IPv6 addresses bracketed ('[::1]', not '::1') -- checking both forms
+    // matches the convention already used for this exact pitfall elsewhere in this codebase
+    // (cli/src/usageQuery/execute.ts's isLoopbackHostname).
+    const isLoopback = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '::1' || url.hostname === '[::1]'
+    return url.protocol !== 'https:' && !isLoopback
+}
+
 /** Message of AuthProxyRedirectError; the login screen keys its redirect notice on it. */
 export const AUTH_PROXY_REDIRECT_MESSAGE = 'Request was redirected'
 

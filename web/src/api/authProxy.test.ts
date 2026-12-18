@@ -1,9 +1,25 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { AuthProxyRedirectError, buildAuthProxyReauthUrl, fetchCredentialThroughAuthProxy, fetchThroughAuthProxy, openAuthProxySignIn } from './authProxy'
+import { AuthProxyRedirectError, buildAuthProxyReauthUrl, fetchCredentialThroughAuthProxy, fetchThroughAuthProxy, isCleartextOrigin, openAuthProxySignIn } from './authProxy'
 
 function opaqueRedirect(): Response {
     return { type: 'opaqueredirect', status: 0, ok: false } as Response
 }
+
+describe('isCleartextOrigin', () => {
+    it('is false for HTTPS, on any host', () => {
+        expect(isCleartextOrigin(new URL('https://192.168.1.50:3006/'))).toBe(false)
+    })
+
+    it('is false for plain HTTP on loopback -- that traffic never leaves the machine', () => {
+        expect(isCleartextOrigin(new URL('http://localhost:3006/'))).toBe(false)
+        expect(isCleartextOrigin(new URL('http://127.0.0.1:3006/'))).toBe(false)
+        expect(isCleartextOrigin(new URL('http://[::1]:3006/'))).toBe(false)
+    })
+
+    it('is true for plain HTTP on a non-loopback host -- the documented cleartext-LAN case', () => {
+        expect(isCleartextOrigin(new URL('http://192.168.1.50:3006/'))).toBe(true)
+    })
+})
 
 describe('fetchThroughAuthProxy', () => {
     let originalFetch: typeof globalThis.fetch

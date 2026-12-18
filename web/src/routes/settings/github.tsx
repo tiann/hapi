@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
+import { isCleartextOrigin } from '@/api/authProxy'
 import { apiErrorMessage, type GithubCredentialCheckResult, type GithubCredentialStatus } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/Spinner'
@@ -71,6 +72,16 @@ export default function SettingsGithubPage() {
     // needing to track "which hub started this mutation" separately.
     const namespace = getNamespaceFromToken(token)
     const isOwner = namespace === 'default'
+    // Checked against THIS page's own serving origin, not the hub's
+    // (buildUrl's) resolved destination -- a cross-hub baseUrl switch means
+    // those can legitimately differ (see the key comment above), and the
+    // risk here is different too: an attacker able to alter the page's own
+    // HTML/JS in transit (because the page itself was served over
+    // cleartext) can read a token as it's typed, independent of whatever
+    // the eventual PUT's own destination check (requestCredential) allows.
+    // Hiding the field is the only remedy for that -- refusing the submit
+    // afterward, as that check already does, is too late.
+    const pageIsCleartext = isCleartextOrigin(new URL(window.location.href))
     const statusQueryKey = [...queryKeys.githubCredential, namespace, baseUrl]
     const statusQuery = useQuery({
         queryKey: statusQueryKey,
@@ -257,7 +268,7 @@ export default function SettingsGithubPage() {
                             {formError && <p className="text-sm text-red-500">{formError}</p>}
                             {actionError && <p className="text-sm text-red-500">{actionError}</p>}
 
-                            {!status?.configured && (
+                            {!status?.configured && !pageIsCleartext && (
                                 <div className="space-y-2 rounded-lg border border-[var(--app-border)] bg-[var(--app-subtle-bg)] p-3 text-sm">
                                     <p className="font-medium">{t('settings.github.guidance.title')}</p>
                                     <ul className="list-disc space-y-1 pl-5 text-[var(--app-hint)]">
@@ -277,6 +288,11 @@ export default function SettingsGithubPage() {
                             )}
 
                             {!status?.configured ? (
+                                pageIsCleartext ? (
+                                    <p className="rounded-lg border border-[var(--app-border)] bg-[var(--app-subtle-bg)] p-3 text-sm text-amber-600">
+                                        {t('settings.github.cleartextBlocked')}
+                                    </p>
+                                ) : (
                                 <form
                                     className="space-y-2"
                                     onSubmit={(event) => {
@@ -305,6 +321,7 @@ export default function SettingsGithubPage() {
                                         {t('settings.github.save')}
                                     </Button>
                                 </form>
+                                )
                             ) : (
                                 <div className="space-y-3">
                                     <div className="flex items-center justify-between gap-3">

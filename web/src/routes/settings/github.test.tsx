@@ -116,6 +116,68 @@ describe('SettingsGithubPage', () => {
         expect(clearGithubCredential).toHaveBeenCalledWith(5)
     })
 
+    describe('page served over cleartext HTTP', () => {
+        let originalLocation: Location
+
+        beforeEach(() => {
+            originalLocation = window.location
+        })
+
+        afterEach(() => {
+            Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+        })
+
+        function setPageOrigin(href: string) {
+            Object.defineProperty(window, 'location', {
+                configurable: true,
+                value: { ...originalLocation, href, origin: new URL(href).origin },
+            })
+        }
+
+        it('hides the token field and shows the cleartext warning instead, when the page itself was served over plain HTTP on a non-loopback host', async () => {
+            setPageOrigin('http://192.168.1.50:3006/settings/github')
+            renderPage()
+
+            await screen.findByText(/served over plain HTTP/i)
+            expect(screen.queryByLabelText(/personal access token/i)).not.toBeInTheDocument()
+        })
+
+        it('hides the token-creation guidance too -- pointless to tell someone how to create a token they cannot safely paste on this page yet', async () => {
+            setPageOrigin('http://192.168.1.50:3006/settings/github')
+            renderPage()
+
+            await screen.findByText(/served over plain HTTP/i)
+            expect(screen.queryByText(/create a least-privilege token/i)).not.toBeInTheDocument()
+        })
+
+        it('still shows the token field over HTTPS, even on a non-loopback host', async () => {
+            setPageOrigin('https://192.168.1.50:3006/settings/github')
+            renderPage()
+
+            await screen.findByLabelText(/personal access token/i)
+            expect(screen.queryByText(/served over plain HTTP/i)).not.toBeInTheDocument()
+        })
+
+        it('still shows the configured-credential view (hint, Remove, Check now) on a cleartext origin -- the gate only ever hides the SETUP form, there is no token field to protect once one is already saved', async () => {
+            fetchGithubCredential.mockResolvedValue({ ...NOT_CONFIGURED, configured: true, hint: '••••cdef' })
+            setPageOrigin('http://192.168.1.50:3006/settings/github')
+            renderPage()
+
+            await screen.findByText('••••cdef')
+            expect(screen.getByRole('button', { name: /remove/i })).toBeInTheDocument()
+            expect(screen.getByRole('button', { name: /check now/i })).toBeInTheDocument()
+            expect(screen.queryByText(/served over plain HTTP/i)).not.toBeInTheDocument()
+        })
+
+        it('still shows the token field over plain HTTP on localhost -- that traffic never leaves the machine', async () => {
+            setPageOrigin('http://localhost:3006/settings/github')
+            renderPage()
+
+            await screen.findByLabelText(/personal access token/i)
+            expect(screen.queryByText(/served over plain HTTP/i)).not.toBeInTheDocument()
+        })
+    })
+
     function configuredStatus(check: GithubCredentialCheck, confirmedExpiresAt: string | null = null): GithubCredentialStatus {
         return { configured: true, hint: '••••cdef', broadScopeWarning: false, check, confirmedExpiresAt, revision: 1 }
     }

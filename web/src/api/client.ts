@@ -86,7 +86,7 @@ import type {
     UsageSummaryResponse,
     UploadFileResponse
 } from '@hapi/protocol/apiTypes'
-import { fetchCredentialThroughAuthProxy, fetchThroughAuthProxy } from '@/api/authProxy'
+import { fetchCredentialThroughAuthProxy, fetchThroughAuthProxy, isCleartextOrigin } from '@/api/authProxy'
 import { FOLLOW_SESSION_REDIRECTS_HEADER } from '@hapi/protocol'
 import type { SessionReadState, SessionReadStateRequest, AgentFlavor, MessageDeliveryMode } from '@hapi/protocol'
 import type { PasskeyListResponse, PasskeyBrowserStartRequest, PasskeyBrowserStartResponse, PasskeyBrowserExchangeResponse } from '@hapi/protocol'
@@ -431,12 +431,7 @@ export class ApiClient {
         // this is a constraint on a capability that doesn't exist anywhere else yet, not a
         // restriction on a flow people already depend on -- the two is-this-too-broad misses
         // earlier in this feature were both regressions against existing behavior; this isn't.
-        const { protocol, hostname } = new URL(this.buildUrl(path), window.location.href)
-        // URL.hostname returns IPv6 addresses bracketed ('[::1]', not '::1') -- checking both
-        // forms matches the convention already used for this exact pitfall elsewhere in this
-        // codebase (cli/src/usageQuery/execute.ts's isLoopbackHostname).
-        const isLoopback = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]'
-        if (protocol !== 'https:' && !isLoopback) {
+        if (isCleartextOrigin(new URL(this.buildUrl(path), window.location.href))) {
             throw new Error(
                 'Saving a GitHub token requires HTTPS outside localhost. Run `hapi hub --relay`, or place an HTTPS reverse proxy/tunnel in front of the hub, then retry from its HTTPS URL.'
             )

@@ -554,6 +554,8 @@ export default {
   'settings.github.description': 'Store and validate a scoped GitHub token for GitHub-aware features that need private-repository access.',
   'settings.hub.github.summary': 'Credential for PR and issue awareness',
   'settings.github.whatHapiDoes': 'HAPI validates and stores this token for GitHub-aware features that need private-repository access. Public repositories need no token at all.',
+  'settings.github.cleartextBlocked':
+    'This page is served over plain HTTP, so a token typed here could be intercepted before it ever reaches HAPI. Run `hapi hub --relay`, or place an HTTPS reverse proxy/tunnel in front of the hub, then open this page from its HTTPS URL.',
   'settings.github.guidance.title': 'Create a least-privilege token',
   'settings.github.guidance.step1': 'Choose a fine-grained personal access token — not a classic token.',
   'settings.github.guidance.step2': 'Under "Repository access", select only the repositories you want HAPI to track.',
