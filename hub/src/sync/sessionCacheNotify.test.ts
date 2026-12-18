@@ -235,7 +235,7 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             sourceKey
         })
         expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
-            .toEqual([`notify:${at}`])
+            .toContain(`notify:${at}`)
     })
 
     it('keeps notify:<at> when replaying a joined note over a legacy action-only store', () => {
@@ -271,7 +271,7 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             sourceKey
         })
         expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
-            .toEqual([`notify:${at}`])
+            .toContain(`notify:${at}`)
     })
 
     it('keeps notify:<at> when rewind restores a dismissed footer after a replacement', () => {
@@ -286,7 +286,10 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             null,
             'default'
         )
-        const keyA = notifyFooterSourceKey({ action: 'Waiting on acme/app#42' })
+        const keyA = notifyFooterSourceKey({
+            action: 'Waiting on acme/app#42',
+            summary: 'Waiting on acme/app#42'
+        })
         const keyB = notifyFooterSourceKey({ action: 'Waiting on acme/app#99' })
         cache.setSessionLastNotify(session.id, {
             status: 'blocked',
@@ -347,7 +350,87 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             sourceKey: keyA
         })
         expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
-            .toEqual([`notify:${atA}`])
+            .toContain(`notify:${atA}`)
+    })
+
+    it('drops notify:<at> when a newer footer masks a same-at ack collision on rewind (#2967)', () => {
+        // Bot Major: A (open) and B (auto-cleared) share `at`; C is newer.
+        // Rewinding past B+C restores A — must not keep B's acknowledgement.
+        const { cache, store } = makeCache()
+        const at = 1_700_000_000_380
+        const atC = at + 20_000
+        const session = cache.getOrCreateSession(
+            'notify-ack-rewind-third-footer',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const keyA = notifyFooterSourceKey({ action: 'Waiting on acme/app#42' })
+        const keyB = notifyFooterSourceKey({ action: 'Waiting on acme/app#99' })
+        const keyC = notifyFooterSourceKey({ action: 'Waiting on acme/app#7' })
+        // A first (never cleared).
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#42',
+            sourceKey: keyA
+        })
+        // Same-at replacement B, then auto-clear B.
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#99',
+            sourceKey: keyB
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'auto-resolved:acme/app#99: status corrected, session not resumed',
+            at + 1_000,
+            `notify:${at}`
+        )
+        // Newer footer C — projection no longer same-at with A/B.
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at: atC,
+            note: 'Waiting on acme/app#7',
+            sourceKey: keyC
+        })
+        store.messages.addMessage(
+            session.id,
+            {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: {
+                        type: 'assistant',
+                        message: {
+                            content: [{
+                                type: 'text',
+                                text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                    version: 1,
+                                    status: 'blocked',
+                                    action: 'Waiting on acme/app#42',
+                                    summary: 'Waiting on acme/app#42'
+                                })}`
+                            }]
+                        }
+                    }
+                }
+            },
+            undefined,
+            undefined,
+            at,
+            at
+        )
+        // Rewind restores A while previous projection was C (distinct `at`).
+        cache.replaceNotifyAfterTruncate(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#42'
+        })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
+            .toBeNull()
+        expect(cache.getSession(session.id)?.blockedAck).toBeFalsy()
     })
 
     it('drops notify:<at> when rewind restores a different same-timestamp footer (#2967)', () => {
@@ -440,7 +523,7 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
         cache.clearSessionLastNotify(session.id, at + 2_000)
         expect(cache.getSession(session.id)?.lastNotify).toBeNull()
         expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
-            .toEqual([`notify:${at}`])
+            .toContain(`notify:${at}`)
 
         store.messages.addMessage(
             session.id,

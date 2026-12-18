@@ -56,6 +56,31 @@ export function notifyFooterSourceKey(footer: {
 }
 
 /**
+ * Companion ack key binding `notify:<at>` to the footer occurrence that was
+ * cleared. Timestamp-only keys collide on untimestamped imports; rewind must
+ * know whether the restored wait is the one that earned the ack (#2967).
+ */
+export function notifyFooterAckBindingKey(at: number, sourceKey: string): string {
+    return `nfs:${at}:${encodeURIComponent(sourceKey)}`
+}
+
+export function notifyFooterAckBindingPrefix(at: number): string {
+    return `nfs:${at}:`
+}
+
+export function decodeNotifyFooterAckBindingKey(
+    key: string
+): { at: number; sourceKey: string } | null {
+    const match = /^nfs:(\d+):(.*)$/.exec(key)
+    if (!match) return null
+    try {
+        return { at: Number(match[1]), sourceKey: decodeURIComponent(match[2]!) }
+    } catch {
+        return null
+    }
+}
+
+/**
  * True when `next` is the same footer occurrence as `prior` for ack retention.
  *
  * Agreeing {@link sourceKey} values (original action+summary) identify the
@@ -818,8 +843,14 @@ export class SessionCache {
         if (!session) return
         const stored = this.store.sessions.getSessionByNamespace(sessionId, session.namespace)
         const existing = stored?.blockedAckKeys ?? []
-        if (!existing.includes(key)) return
-        const next = existing.filter((entry) => entry !== key)
+        const notifyAt = /^notify:(\d+)$/.exec(key)?.[1]
+        const bindingPrefix = notifyAt != null ? notifyFooterAckBindingPrefix(Number(notifyAt)) : null
+        const next = existing.filter((entry) => {
+            if (entry === key) return false
+            if (bindingPrefix && entry.startsWith(bindingPrefix)) return false
+            return true
+        })
+        if (next.length === existing.length) return
         if (next.length === 0) {
             if (!this.store.sessions.clearSessionBlockedAck(sessionId, session.namespace)) return
             session.blockedAck = null
@@ -829,6 +860,10 @@ export class SessionCache {
             const livePendingKeys = new Set<string>()
             if (session.lastNotify) {
                 livePendingKeys.add(notifyBlockerKey(session.lastNotify.at))
+                const livePrefix = notifyFooterAckBindingPrefix(session.lastNotify.at)
+                for (const entry of next) {
+                    if (entry.startsWith(livePrefix)) livePendingKeys.add(entry)
+                }
             }
             for (const requestId of Object.keys(session.agentState?.requests ?? {})) {
                 livePendingKeys.add(requestBlockerKey(requestId))
@@ -906,8 +941,27 @@ export class SessionCache {
                 }
             }
         }
+        // Bind notify:<at> to the projected footer's sourceKey when known so
+        // rewind can tell same-`at` siblings apart (#2967 Major).
+        const bindingKeys: string[] = []
+        if (
+            key
+            && session.lastNotify
+            && key === notifyBlockerKey(session.lastNotify.at)
+        ) {
+            const sourceKey = this.lastNotifySourceKeys.get(sessionId)
+                ?? this.recoverNotifySourceKeyFromTranscript(sessionId, session.lastNotify)
+            if (sourceKey) {
+                bindingKeys.push(notifyFooterAckBindingKey(session.lastNotify.at, sourceKey))
+            }
+        }
         const keys = key
-            ? Array.from(new Set([...existingKeys, ...preservedRequestKeys, key]))
+            ? Array.from(new Set([
+                ...existingKeys,
+                ...preservedRequestKeys,
+                key,
+                ...bindingKeys
+            ]))
             : null
         // Keys the store's retention bound must never evict even if 64 newer
         // dismissals pile up: the current footer and every request the agent
@@ -916,6 +970,13 @@ export class SessionCache {
         const livePendingKeys = new Set<string>()
         if (session.lastNotify) {
             livePendingKeys.add(notifyBlockerKey(session.lastNotify.at))
+            for (const entry of bindingKeys) livePendingKeys.add(entry)
+            if (keys) {
+                const livePrefix = notifyFooterAckBindingPrefix(session.lastNotify.at)
+                for (const entry of keys) {
+                    if (entry.startsWith(livePrefix)) livePendingKeys.add(entry)
+                }
+            }
         }
         for (const requestId of Object.keys(session.agentState?.requests ?? {})) {
             livePendingKeys.add(requestBlockerKey(requestId))
@@ -1019,29 +1080,45 @@ export class SessionCache {
                 // `notify:<at>` is shared across same-timestamp footers
                 // (untimestamped imports). Drop when ownership of that key
                 // cannot be tied to the restored wait: empty projection
-                // (prompt cleared lastNotify) or a different footer at the
-                // same `at`. Distinct timestamps keep their own keys —
-                // rewind A←B must not drop an operator ack of A (#2967).
+                // (prompt cleared lastNotify), a different footer at the
+                // same `at`, or a newer footer masking a same-at sibling
+                // clear (A open + B cleared at T, then C at T2, rewind to A).
+                // Occurrence bindings (`nfs:<at>:…`) decide when present;
+                // legacy keys keep the prior same-at / null-previous heuristic
+                // so operator dismiss A → B → rewind A still retains A's ack.
                 const key = notifyBlockerKey(signal.at)
                 const storedKeys = this.store.sessions.getSessionByNamespace(
                     sessionId,
                     session.namespace
                 )?.blockedAckKeys ?? []
-                if (storedKeys.includes(key)) {
-                    const sameProjectedFooter = !!previous
-                        && previous.at === signal.at
-                        && previous.status === signal.status
-                        && (previous.note ?? null) === (signal.note ?? null)
-                    const sameAtCollision = !!previous && previous.at === signal.at
-                    if (!sameProjectedFooter && (!previous || sameAtCollision)) {
-                        this.dropBlockedAckKey(sessionId, key)
-                    }
-                }
                 const recovered = this.recoverNotifySourceKeyFromTranscript(sessionId, {
                     status: signal.status,
                     at: signal.at,
                     note: signal.note
                 })
+                if (storedKeys.includes(key)) {
+                    const bindings = storedKeys
+                        .map(decodeNotifyFooterAckBindingKey)
+                        .filter((entry): entry is { at: number; sourceKey: string } =>
+                            entry != null && entry.at === signal.at
+                        )
+                    if (bindings.length > 0) {
+                        const belongsToRestored = recovered != null
+                            && bindings.some((entry) => entry.sourceKey === recovered)
+                        if (!belongsToRestored) {
+                            this.dropBlockedAckKey(sessionId, key)
+                        }
+                    } else {
+                        const sameProjectedFooter = !!previous
+                            && previous.at === signal.at
+                            && previous.status === signal.status
+                            && (previous.note ?? null) === (signal.note ?? null)
+                        const sameAtCollision = !!previous && previous.at === signal.at
+                        if (!sameProjectedFooter && (!previous || sameAtCollision)) {
+                            this.dropBlockedAckKey(sessionId, key)
+                        }
+                    }
+                }
                 if (recovered) this.lastNotifySourceKeys.set(sessionId, recovered)
             }
         }
