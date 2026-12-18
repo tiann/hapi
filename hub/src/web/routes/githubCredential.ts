@@ -28,12 +28,22 @@ const setGithubCredentialSchema = z.object({
 // and Number('   ') both evaluate to 0, a JS coercion quirk that would
 // silently treat an empty/blank value as "revision 0" instead of failing
 // the same way a missing value already does. Requiring the literal shape
-// (a non-empty run of decimal digits) before converting closes that gap;
-// `.int().min(0)` is redundant once the shape itself is enforced this way.
+// (a non-empty run of decimal digits) closes that gap at the LOWER end,
+// but says nothing about the upper one: a 26-digit numeral still matches
+// `/^\d+$/` and still converts, just imprecisely -- Number() silently
+// rounds anything past Number.MAX_SAFE_INTEGER, and `.int()` would not
+// have caught it either, since Number.isInteger(1.111e25) is true despite
+// the value having lost precision. Comparing that rounded value against
+// the real stored revision would read as a 409 conflict (the credential
+// changed) for what's actually a malformed request that never specified a
+// real revision at all. The shape check validates the STRING; only
+// Number.isSafeInteger validates the resulting NUMBER, which is why both
+// are needed and neither is redundant with the other.
 const expectedRevisionQuerySchema = z
     .string()
     .regex(/^\d+$/, 'expectedRevision must be a non-negative integer')
     .transform(Number)
+    .refine(Number.isSafeInteger, 'expectedRevision is out of range')
 
 export type GithubCredentialRouteDeps = {
     getStatus: () => Promise<GithubCredentialStatus>

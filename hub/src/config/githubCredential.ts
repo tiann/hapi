@@ -312,10 +312,13 @@ export async function checkGithubToken(
     // "couldn't ask" is not the same fact as "GitHub says no broad scope",
     // and treating it that way silently clears a genuine broad-scope
     // warning for a token that's still exactly as broad as it was. The
-    // success and 401 paths always use the header fresh (those responses
-    // are the real thing, trust them); the no-response catch below and the
-    // rate_limited/generic-error branches further down (see
-    // scopesForTransientFailure) are the only paths that fall back to this.
+    // success and 401 paths trust the header fresh WHEN THE RESPONSE SENT
+    // ONE (headers arrive before the body, so a body-parse failure doesn't
+    // make an already-read header suspect) -- but an absent header on any
+    // 2xx, including the unreadable-identity-body case below, is still
+    // "didn't say", same as the no-response, rate_limited, and
+    // generic-error branches (see scopesForTransientFailure) that already
+    // fall back to this.
     const previousClassicScopes = sameCredential ? (previousRecord.check?.classicScopes ?? null) : null
 
     if (CONTROL_CHAR_PATTERN.test(token)) {
@@ -506,6 +509,14 @@ export async function checkGithubToken(
     // was never established, and would go on to probe repository
     // visibility for an identity that was never confirmed.
     if (login === null) {
+        // Headers arrive before the body, so a body-parse failure alone
+        // doesn't make an X-OAuth-Scopes header this response DID send
+        // suspect -- but a response that sent no such header at all is
+        // "this response didn't say", the same fact as the rate_limited/5xx
+        // case above, not GitHub confirming the token lost its broad scope.
+        // `classicScopes` only carries the header this response actually
+        // sent (or null if absent); falling back to the previous value
+        // only when it's null preserves that distinction.
         return {
             result: 'error',
             login: null,
@@ -515,7 +526,7 @@ export async function checkGithubToken(
             visibleRepos: [],
             hasMoreRepos: false,
             visibleReposError: null,
-            classicScopes,
+            classicScopes: classicScopes ?? previousClassicScopes,
             error: 'GitHub returned an unreadable identity response',
             checkedAt,
         }

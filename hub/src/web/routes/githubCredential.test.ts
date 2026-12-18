@@ -227,6 +227,16 @@ describe('github credential routes', () => {
         }
     )
 
+    it('rejects a DELETE with an expectedRevision beyond JS safe-integer range as 400, not as a 409 conflict -- Number() silently rounds it, and comparing a rounded value against the real stored revision is a malformed request, not evidence the credential changed', async () => {
+        const app = createApp({
+            clear: async () => {
+                throw new Error('should not clear')
+            },
+        })
+        const response = await app.request('/api/settings/github-credential?expectedRevision=99999999999999999999999999', { method: 'DELETE' })
+        expect(response.status).toBe(400)
+    })
+
     it('maps a discarded DELETE to 409, not 200 — same discard-must-not-read-as-success rule as a discarded save', async () => {
         const winningStatus: GithubCredentialStatus = {
             configured: true,

@@ -279,6 +279,19 @@ describe('githubCredential', () => {
             expect(check.visibleRepoCount).toBeNull()
         })
 
+        it('preserves a previously confirmed broad-scope flag when a 200 response never resolves to a usable login and omits X-OAuth-Scopes — this response didn\'t say, same as the rate_limited/5xx case, not GitHub confirming no broad scope', async () => {
+            const previous = fakeRecord('token-abc', { result: 'valid', expiresAt: null, classicScopes: ['repo'] })
+            const fetchImpl = (async (url: string | URL) => {
+                const href = url.toString()
+                if (href.endsWith('/user')) return jsonResponse({}) // 200, no `login`, no X-OAuth-Scopes header
+                throw new Error('must not probe repos for an identity that was never confirmed')
+            }) as unknown as typeof fetch
+
+            const check = await checkGithubToken('token-abc', fetchImpl, previous)
+            expect(check.result).toBe('error')
+            expect(check.classicScopes).toEqual(['repo'])
+        })
+
         it('keeps a secret-bearing exception out of the hub log too, not just the returned error field', async () => {
             const secretToken = 'github_pat_super-secret-abc123'
             const errorSpy = spyOn(console, 'error').mockImplementation(() => {})
