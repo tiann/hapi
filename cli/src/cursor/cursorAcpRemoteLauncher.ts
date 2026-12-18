@@ -5,6 +5,7 @@ import { basename } from 'node:path';
 import { logger } from '@/ui/logger';
 import { AsyncLock } from '@/utils/lock';
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge';
+import { exportCursorOriginSessionEnv } from '@/agent/hapiSessionEnv';
 import { convertAgentMessage } from '@/agent/messageConverter';
 import { PermissionAdapter } from '@/agent/permissionAdapter';
 import type { AgentMessage, McpServerStdio, PromptContent } from '@/agent/types';
@@ -261,8 +262,13 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         session.client.updateAgentState?.((state) => ({ ...state, steeringActive: false }));
 
         const titleSync = this.titleSync;
+        // Stamp origin before MCP children inherit env; bridge refuses display_links
+        // without a matching HAPI_CURSOR_ORIGIN_SESSION_ID. exportHapiSessionEnv no
+        // longer clears origin — inherited wipe happens at runCli entry only.
+        exportCursorOriginSessionEnv(session.client.sessionId);
         const { server: happyServer, mcpServers } = await buildHapiMcpBridge(session.client, {
             onChangeTitle: () => titleSync.markManualTitle(),
+            enableDisplayLinks: true,
             skillLookup: { workingDirectory: session.path, flavor: 'cursor' }
         });
         this.happyServer = happyServer;
@@ -401,12 +407,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         this.wireGrokSelfTurns(backend);
         this.extensionAdapter = extensionAdapter;
 
-        this.permissionAdapter = new PermissionAdapter(
-            session.client,
-            backend,
-            () => session.getPermissionMode(),
-            (response) => this.handlePermissionResponse(extensionAdapter, response)
-        );
+        this.permissionAdapter = this.createPermissionAdapter(backend, extensionAdapter);
 
         const resumeSessionId = session.sessionId;
         // Cursor ACP ignores session/new|load mcpServers; native ~/.cursor/mcp.json is wired above.
@@ -463,12 +464,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                             () => this.handleCreatePlanAccepted()
                         );
                         this.wireGrokSelfTurns(backend);
-                        this.permissionAdapter = new PermissionAdapter(
-                            session.client,
-                            backend,
-                            () => session.getPermissionMode(),
-                            (response) => this.handlePermissionResponse(this.extensionAdapter!, response)
-                        );
+                        this.permissionAdapter = this.createPermissionAdapter(backend, this.extensionAdapter);
                         continue;
                     }
 
@@ -527,12 +523,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                             () => this.handleCreatePlanAccepted()
                         );
                         this.wireGrokSelfTurns(backend);
-                        this.permissionAdapter = new PermissionAdapter(
-                            session.client,
-                            backend,
-                            () => session.getPermissionMode(),
-                            (response) => this.handlePermissionResponse(this.extensionAdapter!, response)
-                        );
+                        this.permissionAdapter = this.createPermissionAdapter(backend, this.extensionAdapter);
                         continue;
                     }
 
@@ -1626,6 +1617,25 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         });
     }
 
+    /**
+     * Cursor overlay ignores bridge `tools[].approval_mode`, and ACP permission
+     * requests do not carry verified MCP server identity — so we do not set
+     * trustedHapiMcp from a spoofable tool title. display_links stays operator-
+     * prompted on Cursor until the transport can prove HAPI provenance (Codex
+     * still auto-approves via the bridge tools map).
+     */
+    private createPermissionAdapter(
+        backend: AcpSdkBackend,
+        extensionAdapter: CursorExtensionAdapter,
+    ): PermissionAdapter {
+        return new PermissionAdapter(
+            this.session.client,
+            backend,
+            () => this.session.getPermissionMode(),
+            (response) => this.handlePermissionResponse(extensionAdapter, response),
+        );
+    }
+
     private handlePermissionResponse(
         extensionAdapter: CursorExtensionAdapter,
         response: { id: string; approved: boolean; decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort' }
@@ -2636,12 +2646,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             () => this.handleCreatePlanAccepted()
         );
         this.wireGrokSelfTurns(backend);
-        this.permissionAdapter = new PermissionAdapter(
-            session.client,
-            backend,
-            () => session.getPermissionMode(),
-            (response) => this.handlePermissionResponse(this.extensionAdapter!, response)
-        );
+        this.permissionAdapter = this.createPermissionAdapter(backend, this.extensionAdapter);
 
         if (!backend.supportsLoadSession()) {
             await this.disconnectBackend(backend).catch(() => {});
