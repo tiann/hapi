@@ -351,10 +351,11 @@ export function githubRefHasAmbiguousCompletionPredicate(
     const before = text.slice(Math.max(0, matchStart - 72), matchStart)
     if (hasMergeVerb(after) || hasMergeVerb(before)) return false
     if (hasCloseVerb(after) || hasCloseVerb(before)) return false
+    // Suffix (`to finish`) and prefix (`Depends on finishing …`, `Waiting to
+    // complete …`) — every accepted position for these cues is ineligible.
     return (
         /\b(?:to\s+)?(?:finish(?:ing)?|complete|done)\b/i.test(after)
-        || /\b(?:waiting(?:\s+on|\s+for)?|blocked(?:\s+until|\s+on)?)\s+(?:.*\s+)?(?:to\s+)?(?:finish|complete)\b/i
-            .test(before)
+        || /\b(?:finish(?:ing)?|complete|done)\b/i.test(before)
     )
 }
 

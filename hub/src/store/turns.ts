@@ -1,5 +1,14 @@
 import type { Database } from 'bun:sqlite'
 
+/**
+ * Owning temporal invariant for blocker provenance (#2967): evidence must not
+ * postdate the subject it validates. Every confirm/delivery/start bound should
+ * go through this (or the SQL `<=` mirror) — do not add a fifth inline site.
+ */
+export function evidenceNotAfter(evidenceAt: number, subjectAt: number): boolean {
+    return evidenceAt <= subjectAt
+}
+
 /** Why a turn stopped: the agent went idle, the session ended, its keepalives
  *  stopped, or the hub restarted while it was open. */
 export type SessionTurnEndReason = 'idle' | 'session_end' | 'expired' | 'hub_restart'

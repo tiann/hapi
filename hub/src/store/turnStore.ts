@@ -5,6 +5,7 @@ import {
     closeDanglingSessionTurns,
     closeSessionTurn,
     confirmOpenHubPromptTurn,
+    evidenceNotAfter,
     listSessionTurns,
     openSessionTurn,
     resumeInterruptedSessionTurn,
@@ -15,6 +16,8 @@ import {
     type SessionTurnEndReason,
     type SessionTurnTrigger
 } from './turns'
+
+export { evidenceNotAfter }
 
 /** When agents were working: one row per stretch a session was thinking. */
 export class TurnStore {

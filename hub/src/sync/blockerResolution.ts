@@ -106,6 +106,7 @@ import {
     type SessionBlockerReference,
     type UnresolvedBlockerReference
 } from './blockerReference'
+import { evidenceNotAfter } from '../store/turns'
 
 /**
  * Per-session cooldown when GitHub checks are enabled (githubPrAwareness on).
@@ -679,17 +680,21 @@ export async function checkBlockerReference(
                 } | null | undefined
                 const openTurnAt = peerExt?.activeTurnStartedAt
                 const confirmedAt = peerExt?.thinkingConfirmedAt
-                // Open turn must be confirmed peer execution whose confirmation
-                // predates the completion arrival, and whose start does not
-                // postdate the footer author time (delayed done + later turn).
+                // Open-turn path only while the peer is idle: a still-thinking
+                // peer can host a later turn whose hub timestamps look fine
+                // against a fast-runner delayed done (#2967). Timestamps alone
+                // do not link that footer to this turn — fail closed.
+                // Bounds go through evidenceNotAfter (single owner for the
+                // "evidence must not postdate subject" invariant).
                 const openTurnOk =
-                    peer?.thinkingConfirmed === true
+                    peer?.thinking === false
+                    && peer?.thinkingConfirmed === true
                     && typeof openTurnAt === 'number'
-                    && openTurnAt <= completionHub
-                    && openTurnAt <= completionAuthorAt
+                    && evidenceNotAfter(openTurnAt, completionHub)
+                    && evidenceNotAfter(openTurnAt, completionAuthorAt)
                     && typeof confirmedAt === 'number'
-                    && confirmedAt <= completionHub
-                    && confirmedAt <= completionAuthorAt
+                    && evidenceNotAfter(confirmedAt, completionHub)
+                    && evidenceNotAfter(confirmedAt, completionAuthorAt)
                 const recordedOk =
                     deps.peerHadProvenanceTurn?.(
                         ref.sessionId,

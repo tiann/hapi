@@ -221,7 +221,8 @@ describe('parseBlockerReferences — fail closed on lossy prose', () => {
         for (const note of [
             'Waiting for acme/app#42 to complete',
             'Waiting for PR acme/app#42 to finish',
-            'Blocked until acme/app#42 is done'
+            'Blocked until acme/app#42 is done',
+            'Depends on finishing acme/app#42'
         ]) {
             const refs = parseBlockerReferences(note)
             expect(refs).toEqual([

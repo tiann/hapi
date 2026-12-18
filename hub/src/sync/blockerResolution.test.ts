@@ -1150,6 +1150,48 @@ describe('evaluateBlockedSession', () => {
         expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
     })
 
+    it('does not clear a fast-runner delayed done against a later open turn (#2967)', async () => {
+        // Bot Major: runner +20s; later turn confirms while peer still works;
+        // old done arrives with author after that confirmation — timestamps
+        // alone look fine; keep the badge while thinking.
+        const peerId = 'dddddddd-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        const T = NOW - 60_000
+        const waitHub = T + 5_000
+        const laterConfirm = T + 10_000
+        const peerAuthorAt = T + 20_000
+        const peerHubAt = T + 25_000
+        const blocked = session({
+            lastNotify: {
+                status: 'blocked',
+                at: T + 5_000,
+                note: `Waiting for peer /sessions/${peerId} to finish`
+            }
+        })
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => ({ kind: 'miss' }),
+            getSession: (id, namespace) => id === peerId && namespace === 'default'
+                ? ({
+                    ...session({
+                        id: peerId,
+                        namespace: 'default',
+                        thinking: true,
+                        activeTurnStartedAt: laterConfirm,
+                        thinkingConfirmed: true,
+                        lastNotify: { status: 'done', at: peerAuthorAt, note: null }
+                    }),
+                    thinkingConfirmedAt: laterConfirm
+                } as Session)
+                : null,
+            getNotifyHubObservedAt: (id) => {
+                if (id === blocked.id) return waitHub
+                if (id === peerId) return peerHubAt
+                return null
+            },
+            peerHadProvenanceTurn: () => false
+        }
+        expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
+    })
+
     it('preserves the badge when hub-observed peer times are unavailable', async () => {
         const peerId = 'aaaaaaaa-1111-4222-8333-444455556666'
         const blocked = session({
