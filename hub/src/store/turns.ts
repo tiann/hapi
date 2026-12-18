@@ -153,10 +153,9 @@ export function sessionHadTurnStartingAtOrAfter(
 }
 
 /**
- * Promote an open hub-queued prompt turn to confirmed agent execution.
- * `markMessageQueued` opens `hub_prompt` before delivery; CLI thinking
- * confirmation records {@link confirmedAt} separately from the queue
- * timestamp so a later confirm cannot validate an earlier done (#2967).
+ * Record confirmation time on an open hub-queued prompt turn.
+ * Keeps `started_by = hub_prompt` so the activity API still shows who
+ * opened the turn; only {@link confirmedAt} changes (#2967).
  */
 export function confirmOpenHubPromptTurn(
     db: Database,
@@ -165,11 +164,11 @@ export function confirmOpenHubPromptTurn(
 ): boolean {
     const result = db.prepare(`
         UPDATE session_turns
-        SET started_by = 'agent',
-            confirmed_at = ?
+        SET confirmed_at = ?
         WHERE session_id = ?
           AND ended_at IS NULL
           AND started_by = 'hub_prompt'
+          AND confirmed_at IS NULL
     `).run(confirmedAt, sessionId)
     return result.changes > 0
 }
@@ -178,10 +177,10 @@ export function confirmOpenHubPromptTurn(
  * Work-provenance for a peer completion: a turn that could have produced it.
  *
  * Accepts:
- * - confirmed `agent` / `patch` turns whose {@link confirmed_at} predates the
- *   completion (queue time alone is not confirmation)
- * - a closed `hub_prompt` with durable prompt delivery in the wait→completion
- *   window (thinking heartbeat dropped after a real short turn)
+ * - turns with {@link confirmed_at} predating the completion (any started_by,
+ *   including confirmed hub_prompt — queue time alone is not confirmation)
+ * - a closed `hub_prompt` with durable delivery bound to that turn (thinking
+ *   heartbeat dropped); delivery may precede the wait when the turn overlaps it
  *
  * Accepts turn windows:
  * - a turn that started at/after the wait and at/before the completion arrival
@@ -212,14 +211,13 @@ export function sessionHadProvenanceTurnForCompletion(
           )
           AND (
             (
-              started_by IN ('agent', 'patch')
-              AND confirmed_at IS NOT NULL
+              confirmed_at IS NOT NULL
               AND confirmed_at <= ?
             )
             OR (
-              -- Closed hub_prompt with durable delivery in the wait→completion
-              -- window. ended_at may be AFTER the footer (idle heartbeat after
-              -- done) — do not require ended_at <= completionHub (#2967).
+              -- Closed hub_prompt with delivery bound to this turn. Delivery
+              -- may precede waitHub when the turn overlaps the wait; ended_at
+              -- may be after the footer (#2967).
               started_by = 'hub_prompt'
               AND ended_at IS NOT NULL
               AND EXISTS (
@@ -228,7 +226,7 @@ export function sessionHadProvenanceTurnForCompletion(
                   AND m.local_id IS NOT NULL
                   AND m.invoked_at IS NOT NULL
                   AND COALESCE(m.agent_delivered, 1) != 0
-                  AND m.invoked_at >= ?
+                  AND m.invoked_at >= session_turns.started_at
                   AND m.invoked_at <= ?
               )
             )
@@ -242,7 +240,6 @@ export function sessionHadProvenanceTurnForCompletion(
         waitHubAt,
         waitHubAt,
         completionHubAt,
-        waitHubAt,
         completionHubAt
     ) as { ok: number } | null
     return row != null

@@ -330,6 +330,31 @@ function hasMergeVerb(fragment: string): boolean {
     )
 }
 
+function hasCloseVerb(fragment: string): boolean {
+    return /\b(?:to\s+)?clos(?:e|es|ed|ing)\b/i.test(fragment)
+}
+
+/**
+ * Ambiguous GitHub completion cues (`finish`, `complete`, `done`) that are
+ * not merge/land/close. Anonymous item state cannot tell "work finished"
+ * from "closed unmerged" — keep these ineligible for auto-clear (#2967).
+ */
+export function githubRefHasAmbiguousCompletionPredicate(
+    text: string,
+    matchStart: number,
+    matchEnd: number
+): boolean {
+    const after = clauseWindowAfter(text, matchEnd)
+    const before = text.slice(Math.max(0, matchStart - 72), matchStart)
+    if (hasMergeVerb(after) || hasMergeVerb(before)) return false
+    if (hasCloseVerb(after) || hasCloseVerb(before)) return false
+    return (
+        /\b(?:to\s+)?(?:finish(?:ing)?|complete|done)\b/i.test(after)
+        || /\b(?:waiting(?:\s+on|\s+for)?|blocked(?:\s+until|\s+on)?)\s+(?:.*\s+)?(?:to\s+)?(?:finish|complete)\b/i
+            .test(before)
+    )
+}
+
 /**
  * One cite token in a coordinated list — must match the same shapes
  * {@link parseBlockerReferences} extracts (`owner/repo#N`, URL, `PR #N`, bare `#N`).
@@ -453,8 +478,18 @@ function maybeGithubDependency(
     matchEnd: number,
     ref: GithubBlockerReference,
     urlKind?: string
-): GithubBlockerReference | null {
+): GithubBlockerReference | UnresolvedBlockerReference | null {
     if (!refIsDependencyCondition(text, matchStart, matchEnd)) return null
+    // finish/complete/done without merge/close — GitHub item state cannot
+    // distinguish "work finished" from closed-unmerged (#2967).
+    if (githubRefHasAmbiguousCompletionPredicate(text, matchStart, matchEnd)) {
+        return {
+            kind: 'unresolved',
+            reason: 'unverifiable_condition',
+            number: ref.number,
+            at: matchStart
+        }
+    }
     const requiresMerge = githubRefRequiresMerge(text, matchStart, matchEnd) || undefined
     const requiresPullRequest =
         requiresMerge

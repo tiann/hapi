@@ -142,10 +142,10 @@ describe('TurnStore', () => {
                 completionHub
             )).toBe(false)
 
-            // Confirmed execution promotes hub_prompt → agent with confirmed_at.
+            // Confirm records confirmed_at only — keeps hub_prompt provenance.
             expect(store.turns.open(session.id, 'default', 4_000, 'hub_prompt')).toBe(true)
             expect(store.turns.confirmOpenHubPrompt(session.id, 4_500)).toBe(true)
-            expect(store.turns.list('default', 0, 10_000).at(-1)?.trigger).toBe('agent')
+            expect(store.turns.list('default', 0, 10_000).at(-1)?.trigger).toBe('hub_prompt')
             expect(store.turns.hadProvenanceTurnForCompletion(
                 session.id,
                 waitHub,
@@ -191,6 +191,33 @@ describe('TurnStore', () => {
             store.messages.markMessagesInvoked(session.id, ['prompt-1'], 2_500)
             // Footer arrives, then idle closes the turn after completionHub.
             expect(store.turns.close(session.id, completionHub + 1_000, 'idle')).toBe(true)
+            expect(store.turns.hadProvenanceTurnForCompletion(
+                session.id,
+                waitHub,
+                completionHub
+            )).toBe(true)
+        } finally {
+            store.close()
+        }
+    })
+
+    it('accepts delivery before the wait when the hub_prompt turn overlaps it (#2967)', () => {
+        const { store, session } = setup()
+        try {
+            const waitHub = 3_000
+            const completionHub = 5_000
+            // Turn and delivery precede the wait; turn stays open across it.
+            expect(store.turns.open(session.id, 'default', 1_000, 'hub_prompt')).toBe(true)
+            store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'go' } },
+                'prompt-early',
+                undefined,
+                1_000,
+                1_000
+            )
+            store.messages.markMessagesInvoked(session.id, ['prompt-early'], 1_500)
+            expect(store.turns.close(session.id, completionHub + 500, 'idle')).toBe(true)
             expect(store.turns.hadProvenanceTurnForCompletion(
                 session.id,
                 waitHub,

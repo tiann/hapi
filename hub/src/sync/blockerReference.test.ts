@@ -198,6 +198,33 @@ describe('parseBlockerReferences — fail closed on lossy prose', () => {
         expect(fortyThree).toMatchObject({ requiresMerge: true })
     })
 
+    it('treats finish/complete/done GitHub waits as unverifiable (#2967)', () => {
+        for (const note of [
+            'Waiting for acme/app#42 to complete',
+            'Waiting for PR acme/app#42 to finish',
+            'Blocked until acme/app#42 is done'
+        ]) {
+            const refs = parseBlockerReferences(note)
+            expect(refs).toEqual([
+                expect.objectContaining({
+                    kind: 'unresolved',
+                    reason: 'unverifiable_condition',
+                    number: 42
+                })
+            ])
+            expect(selectAutoClearableBlockerReferences(note)).toEqual([])
+        }
+    })
+
+    it('still clears merge waits when finish appears only as a peer cue elsewhere', () => {
+        const refs = parseBlockerReferences('Waiting for acme/app#42 to merge')
+        expect(refs[0]).toMatchObject({
+            kind: 'github',
+            number: 42,
+            requiresMerge: true
+        })
+    })
+
     it('applies a shared trailing merge predicate to every item in the list', () => {
         const refs = parseBlockerReferences(
             'Waiting for acme/app#42 and acme/app#43 to merge'
