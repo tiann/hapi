@@ -1574,6 +1574,34 @@ describe('prompt hook rejection', () => {
         expect(f.state().codexHookRejectedMessages ?? {}).toEqual({});
     });
 
+    it('keeps the outcome unknown when input vanishes during the blocked turn', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        await queued(f, 'A', 'local-a');
+        // A turn that did not drain A starts; A disappears while its hook runs.
+        const turn = { id: 't1', status: 'inProgress', items: [] };
+        f.native.notify('turn/started', { threadId: 'thread', turn });
+        f.native.queue = [];
+        f.native.notify('thread/queue/changed', { threadId: 'thread' });
+        f.native.notify('hook/completed', { threadId: 'thread', turnId: 't1', run: hookRun('blocked') });
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { ...turn, status: 'completed' } });
+        await f.drain();
+        expect((await f.ledger()).entries['local-a'].state).toBe('unknown');
+        expect(f.state().codexHookRejectedMessages ?? {}).toEqual({});
+        expect(f.events).toHaveBeenCalledWith({ type: 'message', message: `A prompt hook blocked a Codex turn: ${reason}` });
+    });
+
+    it('never attributes a block in an attached session, where native clients mutate the queue unseen', async () => {
+        const f = await fixture({ attached: true });
+        await f.root.activate();
+        await queued(f, 'A', 'local-a');
+        f.native.queue = [];
+        await drainIntoTurn(f, 't1', hookRun('blocked'));
+        expect((await f.ledger()).entries['local-a'].state).toBe('unknown');
+        expect(f.state().codexHookRejectedMessages ?? {}).toEqual({});
+        expect(f.events).toHaveBeenCalledWith({ type: 'message', message: `A prompt hook blocked a Codex turn: ${reason}` });
+    });
+
     it('ignores a block reported for a turn other than the one that drained the input', async () => {
         const f = await fixture();
         await f.root.activate();
