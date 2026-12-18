@@ -498,23 +498,23 @@ function stripWaitScaffoldingResidue(fragment: string): string {
         .replace(/\b(?:peer|session)\b/gi, ' ')
         .replace(/\b(?:and|or)\b/gi, ' ')
         .replace(/\b(?:please|thanks|thank\s+you|thx|ty)\b/gi, ' ')
-        // Strip punctuation / symbols / separators only — keep letters from
-        // every script. An ASCII alnum allow-list erased CJK predicates and
-        // false-cleared mixed-language footers as bare cites (#2966).
-        .replace(/[\p{P}\p{S}\p{Z}\s]+/gu, ' ')
+        // Keep letters/numbers of any script; strip everything else (punct,
+        // symbols, marks, format/ZWJ, VS16). A P/S/Z deny-list left invisible
+        // residue on ❤️ / 👨‍👩‍👧 and false-unverifiable bare cites (#2966).
+        .replace(/[^\p{L}\p{N}]+/gu, ' ')
         .trim()
 }
 
 /**
  * Residual prose for complete-match: same noise strip as the unclassified
- * predicate check so trailing `.` / politeness cannot fail the scaffolding
- * allow-list on an otherwise bare cite, while CJK residue still fails the
- * English scaffolding allow-list (keep the badge).
+ * predicate check so trailing `.` / politeness / ZWJ emoji cannot fail the
+ * scaffolding allow-list on an otherwise bare cite, while CJK residue still
+ * fails the English scaffolding allow-list (keep the badge).
  */
 function normalizeCompleteMatchResidual(residual: string): string {
     return residual
         .replace(/\b(?:please|thanks|thank\s+you|thx|ty)\b/gi, ' ')
-        .replace(/[\p{P}\p{S}\p{Z}\s]+/gu, ' ')
+        .replace(/[^\p{L}\p{N}]+/gu, ' ')
         .replace(/\s+/g, ' ')
         .trim()
 }

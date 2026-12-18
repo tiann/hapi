@@ -270,7 +270,8 @@ describe('parseBlockerReferences — fail closed on lossy prose', () => {
             kind: 'github',
             requiresMerge: undefined
         })
-        // Bare-cite noise must not collapse into unverifiable.
+        // Bare-cite noise must not collapse into unverifiable — including
+        // VS16 / ZWJ emoji that leave only invisible marks under a P/S/Z strip.
         for (const note of [
             'Waiting on acme/app#42.',
             'Waiting on acme/app#42,',
@@ -278,6 +279,8 @@ describe('parseBlockerReferences — fail closed on lossy prose', () => {
             'Waiting on acme/app#42 please',
             'Waiting on acme/app#42 thanks',
             'Waiting on acme/app#42 🙏',
+            'Waiting on acme/app#42 ❤️',
+            'Waiting on acme/app#42 👨‍👩‍👧',
             'Waiting on acme/app#42  ',
             'Waiting on acme/app#42\n'
         ]) {
