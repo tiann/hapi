@@ -16,6 +16,7 @@ import {
 import { useLongPress } from '@/hooks/useLongPress'
 import { useLowRateAnimation } from '@/hooks/useLowRateAnimation'
 import { usePlatform } from '@/hooks/usePlatform'
+import type { MachineListState } from '@/hooks/queries/useMachines'
 import { sessionArchiveMutationKey, sessionPinMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
 import { useIsMutating } from '@tanstack/react-query'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
@@ -2690,10 +2691,14 @@ function PullRefreshIcon(props: { rotation: number }) {
     )
 }
 
-function SessionFilterError({ message, onRetry }: { message: string; onRetry?: () => Promise<unknown> | void }) {
+function SessionFilterError({ message, onRetry, compact }: {
+    message: string
+    onRetry?: () => Promise<unknown> | void
+    compact?: boolean
+}) {
     const { t } = useTranslation()
     return (
-        <div role="alert" className="flex flex-col items-center gap-2 px-4 py-8 text-center text-sm text-[var(--app-hint)]">
+        <div role="alert" className={`flex items-center gap-2 px-4 text-center text-sm text-[var(--app-hint)] ${compact ? 'justify-center py-2' : 'flex-col py-8'}`}>
             {message}
             {onRetry ? (
                 <button
@@ -2724,7 +2729,7 @@ export function SessionList(props: {
     titleSuggestionAvailable?: boolean
     machineLabelsById?: Record<string, string>
     machinesById?: Record<string, Machine>
-    machineListState?: 'loading' | 'error' | 'ready'
+    machineListState?: MachineListState
     onRetryMachines?: () => Promise<unknown> | void
     selectedSessionId?: string | null
 }) {
@@ -5294,8 +5299,12 @@ export function SessionList(props: {
                         {t('loading.machines')}
                     </div>
                 ) : null}
-                {props.sessions.length > 0 && machineListState === 'error' ? (
-                    <SessionFilterError message={t('sessions.filter.machinesError')} onRetry={props.onRetryMachines} />
+                {props.sessions.length > 0 && (machineListState === 'error' || machineListState === 'stale') ? (
+                    <SessionFilterError
+                        message={t(machineListState === 'stale' ? 'sessions.filter.machinesStale' : 'sessions.filter.machinesError')}
+                        onRetry={props.onRetryMachines}
+                        compact={machineListState === 'stale'}
+                    />
                 ) : null}
                 {props.sessions.length > 0 && machineListState === 'ready' && !contentSearchLoading && !contentSearchError && !contentSearchHasIncompleteResults && !isScratchlistStatusLoading && !scratchlistStatusError && (isFiltering || activeMachineFilter !== null || listView.status !== 'all' || listView.unreadOnly || listView.onlineMachinesOnly || showBlockedOnly) && groups.length === 0 && runningSessionTotal === 0 && globalPinnedSessions.length === 0 && blockedSectionSessions.length === 0 ? (
                     <div className="px-4 py-8 text-center text-sm text-[var(--app-hint)]">

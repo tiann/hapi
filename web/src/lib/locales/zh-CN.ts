@@ -144,6 +144,7 @@ export default {
   'sessions.view.status.archived': '归档',
   'sessions.view.onlineMachinesOnly': '仅在线机器',
   'sessions.filter.machinesError': '无法加载在线机器。请重试或关闭“仅在线机器”。',
+  'sessions.filter.machinesStale': '机器列表可能已过期。',
   'sessions.view.unreadOnly': '未读',
   'sessions.view.activeOnly': '当前活跃',
   'sessions.view.working': '工作中',

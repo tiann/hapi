@@ -1,10 +1,12 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ComponentProps, ReactNode } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { Machine, SessionSummary } from '@/types/api'
+import { useMachines } from '@/hooks/queries/useMachines'
 import { I18nProvider } from '@/lib/i18n-context'
+import { queryKeys } from '@/lib/query-keys'
 import { ToastProvider } from '@/lib/toast-context'
 import { SessionList, SessionListSearch } from './SessionList'
 
@@ -40,8 +42,8 @@ function makeSession(overrides: Partial<SessionSummary> & { id: string }): Sessi
     }
 }
 
-function renderWithProviders(children: ReactNode) {
-    const queryClient = new QueryClient({
+function renderWithProviders(children: ReactNode, client?: QueryClient) {
+    const queryClient = client ?? new QueryClient({
         defaultOptions: {
             queries: { retry: false },
             mutations: { retry: false },
@@ -125,6 +127,60 @@ const multiMachineSessions = [
         metadata: { path: '/work/docs', machineId: 'machine-2', agentSessionId: 'thread-2' }
     })
 ]
+
+describe('online machine refresh', () => {
+    const mint = makeMachine({ id: 'machine-1' })
+    const teemo = makeMachine({ id: 'machine-2' })
+
+    beforeEach(() => {
+        vi.useFakeTimers()
+        localStorage.setItem('hapi-session-list-online-machines-only', 'true')
+    })
+
+    afterEach(() => {
+        vi.useRealTimers()
+    })
+
+    function renderRefresh(getMachines: ApiClient['getMachines'], cached?: Machine[]) {
+        const client = new QueryClient({ defaultOptions: { queries: { retry: 1, retryDelay: 100 } } })
+        if (cached) client.setQueryData(queryKeys.machines, { machines: cached })
+        const api = { getMachines } as ApiClient
+        function Sidebar() {
+            const { machines, listState, refetch } = useMachines(api, true)
+            return <SessionList
+                sessions={multiMachineSessions}
+                machinesById={Object.fromEntries(machines.map(machine => [machine.id, machine]))}
+                machineListState={listState}
+                onRetryMachines={refetch}
+                onSelect={vi.fn()}
+                onNewSession={vi.fn()}
+                onRefresh={vi.fn()}
+                isLoading={false}
+                api={null}
+            />
+        }
+        renderWithProviders(<Sidebar />, client)
+    }
+
+    async function advance(milliseconds: number) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(milliseconds) })
+    }
+
+    it('retains cached rows and offers Retry when a background refresh fails', async () => {
+        const getMachines = vi.fn().mockRejectedValue(new Error('Unavailable'))
+        renderRefresh(getMachines, [mint])
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        expect(screen.getByRole('alert')).toHaveTextContent('Machine list may be outdated')
+        getMachines.mockResolvedValue({ machines: [teemo] })
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+        await advance(1000)
+        expect(screen.queryByRole('alert')).toBeNull()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+    })
+})
 
 describe('SessionList machine filter', () => {
     beforeEach(() => {
