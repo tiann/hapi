@@ -555,7 +555,11 @@ describe('generic local import', () => {
         expect((updated.metadata as Record<string, unknown>).canonicalProjectPath).toBe('/tmp/project')
     })
 
-    it('drops a stale canonicalProjectPath when requestMetadata carries a different worktree basis, even though path is unchanged', async () => {
+    it('keeps canonicalProjectPath across a re-import even when requestMetadata changes worktree, since path is unchanged', async () => {
+        // canonicalProjectPath's basis is path alone (the CLI rediscovers
+        // any worktree fresh from that directory rather than from a stored
+        // worktree object — cli/src/agent/sessionFactory.ts), so a worktree
+        // change alone, with path unchanged, does not invalidate the key.
         const { store, engine } = harness()
         stores.push(store)
         await importLocalTranscript({ store, engine, namespace: 'default', source: OPENCODE_LOCAL_SESSION_SOURCE, transcript: opencodeTranscript('ses-1', ['one']), machine: machine() })
@@ -565,12 +569,9 @@ describe('generic local import', () => {
             { ...(session.metadata as Record<string, unknown>), canonicalProjectPath: '/tmp/project' },
             session.metadataVersion, 'default'
         )
-        // transcript.cwd stays '/tmp/project' (unchanged) on every
-        // opencodeTranscript() fixture, but requestMetadata's worktree moves
-        // the basis to a different repo — the case a path-only comparison
-        // would miss.
         await importLocalTranscript({
             store, engine, namespace: 'default', source: OPENCODE_LOCAL_SESSION_SOURCE,
+            // transcript.cwd stays '/tmp/project' on every opencodeTranscript() fixture.
             transcript: opencodeTranscript('ses-1', ['one', 'two']), machine: machine(),
             request: {
                 requestMetadata: {
@@ -579,6 +580,27 @@ describe('generic local import', () => {
             }
         })
         const updated = store.sessions.getSessionByNamespace(session.id, 'default')!
+        expect((updated.metadata as Record<string, unknown>).canonicalProjectPath).toBe('/tmp/project')
+    })
+
+    it('drops a stale canonicalProjectPath when a re-import changes the session path', async () => {
+        const { store, engine } = harness()
+        stores.push(store)
+        await importLocalTranscript({ store, engine, namespace: 'default', source: CODEX_LOCAL_SESSION_SOURCE, transcript: codexTranscript('ses-1', [userContent('hello')]), machine: machine() })
+        const session = store.sessions.getSessionsByNamespace('default')[0]!
+        store.sessions.updateSessionMetadata(
+            session.id,
+            { ...(session.metadata as Record<string, unknown>), canonicalProjectPath: '/tmp/project' },
+            session.metadataVersion, 'default'
+        )
+        const movedTranscript = codexTranscript('ses-1', [userContent('hello'), agentContent('a', 'moved')])
+        movedTranscript.cwd = '/tmp/moved-project'
+        await importLocalTranscript({
+            store, engine, namespace: 'default', source: CODEX_LOCAL_SESSION_SOURCE,
+            transcript: movedTranscript, machine: machine()
+        })
+        const updated = store.sessions.getSessionByNamespace(session.id, 'default')!
+        expect((updated.metadata as Record<string, unknown>).path).toBe('/tmp/moved-project')
         expect((updated.metadata as Record<string, unknown>).canonicalProjectPath).toBeUndefined()
     })
 })

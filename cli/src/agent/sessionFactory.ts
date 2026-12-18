@@ -1,7 +1,7 @@
 import os from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
-import { resolve, sep } from 'node:path'
+import { resolve } from 'node:path'
 import { z } from 'zod'
 
 import { ApiClient } from '@/api/api'
@@ -14,7 +14,7 @@ import { logger } from '@/ui/logger'
 import { runtimePath } from '@/projectPath'
 import { getInvokedCwd } from '@/utils/invokedCwd'
 import { getProcessStartMarker } from '@/utils/process'
-import { readWorktreeEnv } from '@/utils/worktreeEnv'
+import { discoverWorktreeFromDirectory, readWorktreeEnv } from '@/utils/worktreeEnv'
 import { getNativeIdFields } from '@hapi/protocol'
 import { CURRENT_MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
 import { exportHapiSessionEnv } from '@/agent/hapiSessionEnv'
@@ -130,33 +130,27 @@ function resolveCanonicalProjectPath(dir: string): string | undefined {
 }
 
 /**
- * canonicalProjectPath's basis — worktree.basePath when the worktree
- * actually contains workingDirectory, workingDirectory otherwise.
+ * canonicalProjectPath's basis for `directory` — the repo base of the git
+ * worktree `directory` itself is inside, or `directory` otherwise.
  *
- * A detected worktree can describe an unrelated checkout from
- * workingDirectory: readWorktreeEnv() probes this process's own invoked cwd
- * (or HAPI_WORKTREE_* env vars), neither of which is guaranteed to be the
- * directory a given bootstrap call is actually about — e.g. attaching a
- * Codex thread passes that thread's own cwd as workingDirectory, which can
- * differ entirely from whatever repo the attaching CLI process happens to be
- * invoked from. Trusting worktree.basePath unconditionally in that case mints
- * a confidently wrong canonical key for a different repository, not an
- * absent one. Verify the relationship directly with realpath instead of
- * assuming it, the same ground truth the browser-side heuristic (#2978/#2979)
- * has to infer without filesystem access.
+ * Deliberately rediscovers this fresh via git rather than trusting any
+ * worktree info already attached to the session's metadata. That metadata's
+ * worktree can describe a directory other than the one this call is about:
+ * readWorktreeEnv() (used for metadata.worktree, a display field, untouched
+ * here) probes this process's own invoked cwd or HAPI_WORKTREE_* env vars,
+ * neither of which is guaranteed to match `directory` — e.g. attaching a
+ * Codex thread passes that thread's own cwd as `directory`, which can differ
+ * entirely from whatever repo the attaching CLI process happens to be
+ * invoked from. And a directory merely nested inside another worktree's path
+ * is not the same thing as belonging to it — a path-prefix containment check
+ * would wrongly accept that case, where asking git to resolve `directory`'s
+ * own nearest enclosing repository does not. Querying git directly sidesteps
+ * both: there is no second, borrowed source of worktree info to verify
+ * against, so there is nothing for it to disagree with.
  */
-function resolveProjectCanonicalPath(
-    worktree: { basePath: string; worktreePath?: string } | null | undefined,
-    workingDirectory: string
-): string | undefined {
-    const workingDirectoryReal = resolveCanonicalProjectPath(workingDirectory)
-    const worktreeRootReal = worktree?.worktreePath ? resolveCanonicalProjectPath(worktree.worktreePath) : undefined
-    const worktreeContainsWorkingDirectory = worktreeRootReal !== undefined && workingDirectoryReal !== undefined
-        && (workingDirectoryReal === worktreeRootReal || workingDirectoryReal.startsWith(`${worktreeRootReal}${sep}`))
-    if (worktree && worktreeContainsWorkingDirectory) {
-        return resolveCanonicalProjectPath(worktree.basePath)
-    }
-    return workingDirectoryReal
+function resolveProjectCanonicalPath(directory: string): string | undefined {
+    const discoveredWorktree = discoverWorktreeFromDirectory(directory)
+    return resolveCanonicalProjectPath(discoveredWorktree?.basePath ?? directory)
 }
 
 export function buildSessionMetadata(options: {
@@ -170,7 +164,7 @@ export function buildSessionMetadata(options: {
     const happyLibDir = runtimePath()
     const worktreeInfo = readWorktreeEnv()
     const now = options.now ?? Date.now()
-    const canonicalProjectPath = resolveProjectCanonicalPath(worktreeInfo, options.workingDirectory)
+    const canonicalProjectPath = resolveProjectCanonicalPath(options.workingDirectory)
 
     const metadata: Metadata = {
         path: options.workingDirectory,
@@ -529,18 +523,14 @@ export async function bootstrapExistingSession(options: {
                 ...options.metadataOverrides?.capabilities
             }
         }
-        // canonicalProjectPath on baseMetadata was realpathed against
-        // whatever buildSessionMetadata's own live worktree probe found —
-        // but preserved.worktree (restored above from the pre-existing
-        // session) or metadataOverrides can replace updated.worktree/path
-        // with a different basis afterward. Recompute from the basis
-        // `updated` actually ends up with instead of trusting a value
-        // computed against one that may have since been replaced; this runs
-        // on the session's own machine, so a second realpath is authoritative
-        // rather than a guess. Omit on failure, same as buildSessionMetadata:
-        // if the restored worktree's directory is gone here, absence is the
-        // safe answer, not the pre-override value.
-        const finalCanonicalProjectPath = resolveProjectCanonicalPath(updated.worktree, updated.path)
+        // canonicalProjectPath on baseMetadata was computed against
+        // options.workingDirectory, but preserved fields or metadataOverrides
+        // can replace updated.path with a different directory afterward.
+        // Recompute from updated.path itself — resolveProjectCanonicalPath
+        // rediscovers the worktree fresh rather than reusing any value
+        // already attached to the metadata, so there's no stale basis to
+        // carry forward in the first place.
+        const finalCanonicalProjectPath = resolveProjectCanonicalPath(updated.path)
         if (finalCanonicalProjectPath) {
             updated.canonicalProjectPath = finalCanonicalProjectPath
         } else {

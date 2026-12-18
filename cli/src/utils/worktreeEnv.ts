@@ -10,6 +10,21 @@ export function readWorktreeEnv(): WorktreeInfo | null {
     return readWorktreeFromEnv() ?? readWorktreeFromGit();
 }
 
+/**
+ * Discovers the git worktree relationship by probing `dir` itself, not this
+ * process's own invoked cwd. For a directory that didn't invoke this
+ * process — an attached Codex thread's own cwd, for example — that's the
+ * only authoritative way to know what repository it actually belongs to:
+ * borrowing the invoking process's own worktree info can describe an
+ * unrelated checkout entirely, and a directory merely nested inside another
+ * worktree's path is not the same thing as being part of that worktree —
+ * git resolves to the nearest enclosing repository either way, which this
+ * reuses rather than approximating with a path-prefix check.
+ */
+export function discoverWorktreeFromDirectory(dir: string): WorktreeInfo | null {
+    return readWorktreeFromGit(dir);
+}
+
 function readWorktreeFromEnv(): WorktreeInfo | null {
     const basePath = process.env.HAPI_WORKTREE_BASE_PATH?.trim();
     const branch = process.env.HAPI_WORKTREE_BRANCH?.trim();
@@ -35,12 +50,11 @@ function readWorktreeFromEnv(): WorktreeInfo | null {
     };
 }
 
-function readWorktreeFromGit(): WorktreeInfo | null {
+function readWorktreeFromGit(cwd: string = getInvokedCwd()): WorktreeInfo | null {
     const start = Date.now();
     let result: WorktreeInfo | null = null;
 
     try {
-        const cwd = getInvokedCwd();
         const isInside = runGit(['rev-parse', '--is-inside-work-tree'], cwd);
         if (isInside !== 'true') {
             return null;
