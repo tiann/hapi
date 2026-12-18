@@ -27,7 +27,17 @@ describe('discoverGitCommonDir', () => {
                 // best-effort cleanup
             }
         }
-        for (const restore of restoreEnv.splice(0)) restore();
+        // Reverse (LIFO), not push order: `setEnv` captures each call's
+        // "original" value at the moment it's called, so when a test's own
+        // `setEnv` call for a key stacks on top of the `beforeEach` default
+        // for that same key, draining in push order runs the *outer*
+        // closure last — restoring to the `beforeEach`'s value instead of
+        // the true pre-suite ambient one, leaking it into the rest of the
+        // worker process. Confirmed by direct repro: with LIFO draining,
+        // ambient GIT_CONFIG_GLOBAL=undefined survives a beforeEach
+        // default plus a test's own override; with push-order draining it
+        // didn't — came back as '/dev/null'.
+        for (const restore of restoreEnv.splice(0).reverse()) restore();
     });
 
     // Hermetic by default for the whole test body — both the `git()`
