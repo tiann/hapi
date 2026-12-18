@@ -38,7 +38,7 @@ const RESULT_COLOR: Record<GithubCredentialCheckResult, string> = {
 
 export default function SettingsGithubPage() {
     const { t } = useTranslation()
-    const { api, token } = useAppContext()
+    const { api, token, baseUrl } = useAppContext()
     const queryClient = useQueryClient()
     const [tokenInput, setTokenInput] = useState('')
     const [formError, setFormError] = useState<string | null>(null)
@@ -53,14 +53,25 @@ export default function SettingsGithubPage() {
     // edits the field during that window.
     const confirmedTokenRef = useRef('')
 
-    // Scoped by namespace, not just a fixed key: a same-tab account swap
-    // without a full reload must get a fresh cache entry, never render a
-    // prior owner's cached repo names to whoever is authenticated now. The
-    // hub's own GET already 403s a non-owner; `enabled` stops this page
-    // from even asking on their behalf.
+    // Scoped by namespace AND baseUrl, not just a fixed key. Namespace: a
+    // same-tab account swap without a full reload must get a fresh cache
+    // entry, never render a prior owner's cached repo names to whoever is
+    // authenticated now (the hub's own GET already 403s a non-owner;
+    // `enabled` stops this page from even asking on their behalf).
+    // baseUrl: a same-tab HUB switch is similar but sharper -- App.tsx
+    // already calls `queryClient.clear()` on a baseUrl change, but that
+    // can't cancel a request already in flight. Without baseUrl in the
+    // key, a slow "Check now" started against hub A that resolves AFTER
+    // switching to hub B would write hub A's private repo names and
+    // revision into the SAME cache entry hub B's page reads, because both
+    // hubs' owners share the `default` namespace. Including baseUrl means
+    // that late write lands on a key nothing currently subscribes to --
+    // and since each mutation's onSuccess closes over the statusQueryKey
+    // from the render where it started, this falls out for free without
+    // needing to track "which hub started this mutation" separately.
     const namespace = getNamespaceFromToken(token)
     const isOwner = namespace === 'default'
-    const statusQueryKey = [...queryKeys.githubCredential, namespace]
+    const statusQueryKey = [...queryKeys.githubCredential, namespace, baseUrl]
     const statusQuery = useQuery({
         queryKey: statusQueryKey,
         queryFn: () => api.fetchGithubCredential(),
@@ -118,6 +129,15 @@ export default function SettingsGithubPage() {
             // expectedRevision isn't the same stale value that just failed.
             setFormError(apiErrorMessage(error, t('dialog.error.default')))
             void queryClient.invalidateQueries({ queryKey: statusQueryKey })
+        },
+        // Fires after mutationFn has actually read confirmedTokenRef
+        // (success or error, but not while merely paused offline awaiting
+        // reconnect -- the mutation hasn't run yet at that point, so the
+        // snapshot it still needs is left alone). Once the request has
+        // happened, the raw token has no further purpose sitting in a ref
+        // React DevTools can inspect for as long as this page stays mounted.
+        onSettled: () => {
+            confirmedTokenRef.current = ''
         },
     })
 

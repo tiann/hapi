@@ -39,6 +39,18 @@ describe('github credential routes', () => {
         expect(await response.json()).toEqual(NOT_CONFIGURED)
     })
 
+    it('maps an unreadable settings.json on GET to 500, not a silent not-configured response', async () => {
+        const app = createApp({
+            getStatus: async () => {
+                throw new Error('Cannot read /tmp/settings.json. Please fix or remove the file and restart.')
+            },
+        })
+        const response = await app.request('/api/settings/github-credential')
+        expect(response.status).toBe(500)
+        const body = await response.json() as { error?: string }
+        expect(body.error).toMatch(/cannot read/i)
+    })
+
     it('validates and saves a token on PUT', async () => {
         const saved: GithubCredentialStatus = {
             configured: true,

@@ -124,7 +124,7 @@ describe('githubCredential', () => {
             }
         })
 
-        it('reports expired when the expiration header is in the past, not valid', async () => {
+        it('reports valid, not expired, when GitHub accepts the request even though its own expiration header is in the past — a successful response is stronger evidence than a stale header', async () => {
             const fetchImpl = (async (url: string | URL) => {
                 const href = url.toString()
                 if (href.endsWith('/user')) {
@@ -137,11 +137,13 @@ describe('githubCredential', () => {
             }) as unknown as typeof fetch
 
             const check = await checkGithubToken('token-abc', fetchImpl)
-            expect(check.result).toBe('expired')
-            // A 2xx response never carries an "expired" message -- GitHub
-            // accepted the credential; this is the hub's own inference
-            // from comparing the header to the clock, not a GitHub assertion.
-            expect(check.expiredReason).toBe('inferred')
+            // GitHub just accepted this exact request -- a rejection
+            // headline would be false. The settings page surfaces the
+            // past expiresAt via its own expiryPassedSinceLastCheck
+            // display, not via a second, conflicting result classification.
+            expect(check.result).toBe('valid')
+            expect(check.expiredReason).toBeNull()
+            expect(check.expiresAt).toBe(new Date('2000-01-01T00:00:00Z').toISOString())
         })
 
         it('reports invalid (not error or rate_limited) on 401 — bad credentials is a distinct state', async () => {
@@ -422,6 +424,34 @@ describe('githubCredential', () => {
             expect(status).toEqual({ configured: false, hint: null, broadScopeWarning: false, check: null, revision: 0 })
         })
 
+        it('throws, rather than reporting not-configured, when settings.json is malformed — the hub cannot tell "nothing saved" from "cannot read what was saved"', async () => {
+            dir = makeTempDir()
+            writeFileSync(join(dir, 'settings.json'), '{ not valid json')
+
+            await expect(getGithubCredentialStatus(dir)).rejects.toThrow(/cannot read/i)
+        })
+
+        it('a save throws on malformed settings.json instead of wasting a GitHub call against a file it cannot write back to', async () => {
+            dir = makeTempDir()
+            writeFileSync(join(dir, 'settings.json'), '{ not valid json')
+
+            let fetchCalled = false
+            const fetchImpl = (async () => {
+                fetchCalled = true
+                return jsonResponse({ login: 'octocat' })
+            }) as unknown as typeof fetch
+
+            await expect(setGithubCredential(dir, 'token-abc', 0, fetchImpl)).rejects.toThrow(/cannot read/i)
+            expect(fetchCalled).toBe(false)
+        })
+
+        it('a recheck throws on malformed settings.json instead of silently no-oping as if nothing were configured', async () => {
+            dir = makeTempDir()
+            writeFileSync(join(dir, 'settings.json'), '{ not valid json')
+
+            await expect(recheckGithubCredential(dir)).rejects.toThrow(/cannot read/i)
+        })
+
         it('validates before persisting and masks the stored token', async () => {
             dir = makeTempDir()
             const fetchImpl = (async (url: string | URL) => {
@@ -533,7 +563,7 @@ describe('githubCredential', () => {
             expect(result).toBeNull()
         })
 
-        it('recheck re-validates the stored token and updates drifted state (e.g. newly expired)', async () => {
+        it('recheck re-validates the stored token and updates drifted state (e.g. a newly stale recorded expiry on an otherwise-accepted request)', async () => {
             dir = makeTempDir()
             const validFetch = (async (url: string | URL) => {
                 const href = url.toString()
@@ -559,7 +589,12 @@ describe('githubCredential', () => {
             }) as unknown as typeof fetch
 
             const status = await recheckGithubCredential(dir, expiredFetch)
-            expect(status?.check?.result).toBe('expired')
+            // GitHub still accepted this exact request, so 'valid' is
+            // correct -- the stale recorded expiry surfaces through the
+            // settings page's own clock comparison, not a second result
+            // classification that would otherwise contradict the 2xx.
+            expect(status?.check?.result).toBe('valid')
+            expect(status?.check?.expiresAt).toBe(new Date('2000-01-01T00:00:00Z').toISOString())
             expect(status?.configured).toBe(true)
         })
 

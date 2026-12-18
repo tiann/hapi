@@ -14,7 +14,7 @@
  * is exactly the failure mode this feature exists to avoid.
  */
 
-import { getSettingsFile, readSettings, readSettingsCached, updateSettings, type Settings } from './settings'
+import { getSettingsFile, readSettingsOrThrow, readSettingsOrThrowCached, updateSettings, type Settings } from './settings'
 import { maskSecret } from './providerCredentials'
 
 const GITHUB_API_BASE = 'https://api.github.com'
@@ -450,18 +450,23 @@ export async function checkGithubToken(
             checkedAt,
         }
     }
-    const expired = expiresAt !== null && new Date(expiresAt).getTime() <= Date.now()
     const repos = await fetchVisibleRepos(token, fetchImpl)
 
     return {
-        // A 2xx response never carries an "expired" message -- GitHub
-        // accepted the credential at the transport level, so a past
-        // recorded expiry here is always this function's own inference
-        // from the clock, never something GitHub itself asserted.
-        result: expired ? 'expired' : 'valid',
+        // Always 'valid' here, never a clock-based 'expired' -- GitHub
+        // just accepted this exact request at the transport level, which
+        // is stronger evidence than a recorded expiry header being stale.
+        // The settings page's own expiryPassedSinceLastCheck (keyed on
+        // `result === 'valid'` and `expiresAt` vs. the clock, evaluated at
+        // render time) already surfaces "accepted, but the recorded expiry
+        // has passed" as a distinct amber state -- reusing that is what
+        // the round-11 finding on this line asked for, rather than a
+        // second, conflicting classification that could show a rejection
+        // headline for a request GitHub never rejected.
+        result: 'valid',
         login,
         expiresAt,
-        expiredReason: expired ? 'inferred' : null,
+        expiredReason: null,
         visibleRepoCount: repos?.count ?? null,
         visibleRepos: repos?.sample ?? [],
         hasMoreRepos: repos?.hasMore ?? false,
@@ -530,8 +535,17 @@ function deriveConfirmedState(
     }
 }
 
+/**
+ * Throws when `settings.json` itself is unreadable or malformed JSON
+ * (the same throwing contract `updateSettings` already enforces for
+ * every write path) rather than treating that the same as "nothing
+ * saved yet". A caller showing "not configured" when the hub actually
+ * cannot tell what was saved would invite an owner to overwrite a
+ * credential that may still be fine, for a problem a token re-save
+ * can't fix.
+ */
 export async function getGithubCredentialStatus(dataDir: string): Promise<GithubCredentialStatus> {
-    const settings = await readSettingsCached(getSettingsFile(dataDir))
+    const settings = await readSettingsOrThrowCached(getSettingsFile(dataDir))
     return buildStatus(readStored(settings))
 }
 
@@ -666,7 +680,14 @@ export async function setGithubCredential(
     fetchImpl: FetchLike = fetch
 ): Promise<GithubCredentialStatus> {
     const settingsFile = getSettingsFile(dataDir)
-    const stored = (await readSettings(settingsFile))?.githubCredential ?? null
+    // Throws rather than treating an unreadable settings.json the same as
+    // "nothing saved yet" -- otherwise a broken file whose revision reads
+    // as the default 0 could pass a same-coincidence revision check and
+    // let this call go on to validate against GitHub before the write
+    // (inside validateAndPersist, via updateSettings) finally fails on
+    // the same unreadable file -- a wasted round-trip for a problem no
+    // token can fix.
+    const stored = (await readSettingsOrThrow(settingsFile)).githubCredential ?? null
     if ((stored?.revision ?? 0) !== expectedRevision) {
         throw new GithubCredentialConflictError(buildStatus(stored ?? {}))
     }
@@ -734,8 +755,13 @@ export async function recheckGithubCredential(
     onDiscard: 'throw' | 'return' = 'return'
 ): Promise<GithubCredentialStatus | null> {
     const settingsFile = getSettingsFile(dataDir)
-    const settings = await readSettings(settingsFile)
-    const stored = settings?.githubCredential ?? null
+    // Throws on an unreadable settings.json, same contract as
+    // getGithubCredentialStatus and setGithubCredential -- a genuinely
+    // empty githubCredential key after a successful read still correctly
+    // returns null below (nothing to recheck); only "couldn't even read
+    // the file" is distinguished now.
+    const settings = await readSettingsOrThrow(settingsFile)
+    const stored = settings.githubCredential ?? null
     const token = stored?.token
     if (!token) return null
     return validateAndPersist(dataDir, token, fetchImpl, stored?.revision ?? 0, stored, onDiscard)
@@ -760,8 +786,11 @@ export async function runStartupRecheckIfOverdue(
 ): Promise<void> {
     try {
         const settingsFile = getSettingsFile(dataDir)
-        const settings = await readSettings(settingsFile)
-        const stored = settings?.githubCredential
+        // Throws on an unreadable file, same as the other read sites in
+        // this module -- caught by this function's own try/catch below,
+        // same as any other startup-check failure.
+        const settings = await readSettingsOrThrow(settingsFile)
+        const stored = settings.githubCredential
         if (!stored?.token) return
 
         const checkedAtMs = stored.check?.checkedAt ? new Date(stored.check.checkedAt).getTime() : 0

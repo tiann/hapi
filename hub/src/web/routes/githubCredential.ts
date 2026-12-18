@@ -57,7 +57,16 @@ export function createGithubCredentialRoutes(
         if (c.get('namespace') !== 'default') {
             return c.json({ error: OWNER_ONLY_ERROR }, 403)
         }
-        return c.json(await deps.getStatus())
+        try {
+            return c.json(await deps.getStatus())
+        } catch (error) {
+            // getStatus() now throws on an unreadable settings.json rather
+            // than reporting configured: false -- the page's existing
+            // load-error + Retry state (statusQuery.isError) is exactly
+            // the right response to this, not the setup form.
+            const message = error instanceof Error ? error.message : 'Failed to read credential status'
+            return c.json({ error: message }, 500)
+        }
     })
 
     app.put('/settings/github-credential', async (c) => {
