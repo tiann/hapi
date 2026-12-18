@@ -40,7 +40,14 @@ describe('mergeSessionMetadataForSessionMerge canonicalProjectPath', () => {
         expect('canonicalProjectPath' in merged).toBe(false)
     })
 
-    it('drops canonicalProjectPath when worktree is carried forward from the old row', () => {
+    it('keeps the new row\'s own canonicalProjectPath when only worktree is carried forward, since worktree plays no part in the basis', () => {
+        // canonicalProjectPath is a function of `path` alone
+        // (discoverWorktreeFromDirectory rediscovers any worktree fresh from
+        // the directory, never from a stored `worktree` object). A merge
+        // that carries `worktree` forward but keeps the new row's own
+        // `path` must leave canonicalProjectPath as the new row's own value
+        // too — tying it to the worktree carry instead would pair the old
+        // row's directory fact with the new row's path, present/trusted/wrong.
         const oldMetadata = {
             path: '/old/worktree-checkout',
             worktree: { basePath: '/old/repo', branch: 'feat', name: 'feat' },
@@ -56,7 +63,8 @@ describe('mergeSessionMetadataForSessionMerge canonicalProjectPath', () => {
         const merged = mergeSessionMetadataForSessionMerge(oldMetadata, newMetadata) as Record<string, unknown>
 
         expect(merged.worktree).toEqual(oldMetadata.worktree)
-        expect(merged.canonicalProjectPath).toBe('/realpath/old/repo')
+        expect(merged.path).toBe('/new/path')
+        expect(merged.canonicalProjectPath).toBe('/realpath/new/path')
     })
 
     it('keeps the new row own canonicalProjectPath when neither path nor worktree is carried forward', () => {
@@ -77,11 +85,11 @@ describe('mergeSessionMetadataForSessionMerge canonicalProjectPath', () => {
         expect(merged.canonicalProjectPath).toBe('/realpath/new/project')
     })
 
-    it('keeps the new row worktree-derived canonicalProjectPath when the new row has its own worktree', () => {
-        // Even though the old row's path gets carried forward (new lacks a
-        // path string), the new row's own worktree is what actually
-        // determines the merged directory, so canonicalProjectPath must stay
-        // the new row's own value, not the old row's.
+    it('follows path to the old row even when the new row has its own worktree, since worktree does not gate the basis', () => {
+        // The new row's worktree is irrelevant to canonicalProjectPath: only
+        // whether `path` itself carried forward matters. Here it does (new
+        // lacks a path string), so canonicalProjectPath must follow it to
+        // the old row's value, regardless of either row's worktree.
         const oldMetadata = {
             path: '/old/project',
             canonicalProjectPath: '/realpath/old/project',
@@ -97,6 +105,28 @@ describe('mergeSessionMetadataForSessionMerge canonicalProjectPath', () => {
 
         expect(merged.path).toBe('/old/project')
         expect(merged.worktree).toEqual(newMetadata.worktree)
-        expect(merged.canonicalProjectPath).toBe('/realpath/new/repo')
+        expect(merged.canonicalProjectPath).toBe('/realpath/old/project')
+    })
+
+    it('never carries canonicalProjectPath across a machineId boundary, even when path carries forward', () => {
+        // canonicalProjectPath means "this directory, on this machine" — a
+        // value computed on one machine is wrong by definition for a row
+        // now associated with another, not merely possibly stale.
+        const oldMetadata = {
+            path: '/old/project',
+            canonicalProjectPath: '/realpath/old/project',
+            machineId: 'machine-A',
+            host: 'old-host'
+        }
+        const newMetadata = {
+            host: 'new-host',
+            machineId: 'machine-B'
+        }
+
+        const merged = mergeSessionMetadataForSessionMerge(oldMetadata, newMetadata) as Record<string, unknown>
+
+        expect(merged.path).toBe('/old/project')
+        expect(merged.machineId).toBe('machine-B')
+        expect('canonicalProjectPath' in merged).toBe(false)
     })
 })

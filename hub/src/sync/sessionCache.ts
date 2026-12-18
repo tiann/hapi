@@ -151,31 +151,33 @@ export function mergeSessionMetadataForSessionMerge(
         changed = true
     }
 
-    // canonicalProjectPath is realpath(worktree.basePath ?? path) at the time
-    // it was written — it describes whichever of those two fields was live
-    // then. If a merge carries worktree or path forward from the old side
-    // below without carrying canonicalProjectPath the same way, the result
-    // pairs a directory fact from one session with a canonical key computed
-    // for the other: present, trusted, and wrong — not absent, which is the
-    // one failure mode this field is designed to tolerate. tiann/hapi#2978.
-    // Set by the branch that performs the carry, not re-derived from a copy
-    // of its condition, so the two can never drift apart under a future edit.
-    let directoryBasisIsOld = false
-
     if (oldObj.worktree && !newObj.worktree) {
         merged.worktree = oldObj.worktree
-        directoryBasisIsOld = true
         changed = true
     }
 
+    // canonicalProjectPath is realpath() of the directory discoverWorktreeFromDirectory()
+    // resolves `path` to (cli/src/agent/sessionFactory.ts) — a function of
+    // `path` alone, not `worktree`, which plays no part in the basis. So
+    // this only follows the `path` carry-forward below, not the `worktree`
+    // one above: carrying `worktree` forward while `path` stays the new
+    // row's own value must leave canonicalProjectPath as the new row's own
+    // value too, or the merged pair would describe two different
+    // directories. tiann/hapi#2978.
+    //
+    // The machineId check is semantic, not defensive: canonicalProjectPath
+    // means "this directory, on this machine". A value computed on one
+    // machine is wrong by definition for a row now associated with another
+    // — not merely possibly stale — so this guard can never become
+    // unnecessary and must not be read as exercised-only-in-theory.
     if (typeof oldObj.path === 'string' && typeof newObj.path !== 'string') {
         merged.path = oldObj.path
-        if (!newObj.worktree) directoryBasisIsOld = true
         changed = true
-    }
 
-    if (directoryBasisIsOld) {
-        const oldCanonical = typeof oldObj.canonicalProjectPath === 'string' ? oldObj.canonicalProjectPath : undefined
+        const machineMatches = oldObj.machineId === merged.machineId
+        const oldCanonical = machineMatches && typeof oldObj.canonicalProjectPath === 'string'
+            ? oldObj.canonicalProjectPath
+            : undefined
         if (merged.canonicalProjectPath !== oldCanonical) {
             if (oldCanonical !== undefined) {
                 merged.canonicalProjectPath = oldCanonical
