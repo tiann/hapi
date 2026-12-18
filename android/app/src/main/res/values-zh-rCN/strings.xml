@@ -11,6 +11,7 @@
 
     <!-- Markdown / code / diff rendering (B-M2d1) -->
     <string name="code_copy">复制</string>
+    <string name="display_links_heading">链接</string>
     <string name="code_copied">已复制</string>
     <string name="code_plain_fallback">文本</string>
     <string name="mermaid_render_error">无法渲染图表。</string>

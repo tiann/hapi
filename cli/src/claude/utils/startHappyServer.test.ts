@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js'
+import { writeFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -14,7 +15,7 @@ import {
     applyHubAgentTitlePolicy,
     resetAgentTitlePolicyForTests
 } from '@/modules/common/agentTitlePolicy'
-import { startHappyServer, toClaudeAllowedHapiMcpTools } from './startHappyServer'
+import { startDisplayLinksLoopback, startHappyServer, toClaudeAllowedHapiMcpTools } from './startHappyServer'
 
 vi.mock('@/api/upsertSessionExternalRef', () => ({
     upsertSessionExternalRef: vi.fn()
@@ -1249,6 +1250,7 @@ describe('startHappyServer peer tools kill switch', () => {
 
     async function startServer(options: Parameters<typeof startHappyServer>[1] = {}): Promise<{ url: string; toolNames: string[] }> {
         const sessionClient = {
+            sessionId: 'peer-tools-session',
             updateMetadata: vi.fn(),
             sendAgentMessage: vi.fn(),
             sendClaudeSessionMessage: vi.fn()
@@ -1320,5 +1322,361 @@ describe('startHappyServer peer tools kill switch', () => {
             'session_job',
             'session_waiting',
         ]))
+    })
+})
+
+describe('startHappyServer display_links', () => {
+    const TEST_SESSION_ID = 'display-links-session'
+    let client: Client | null
+    let stopServer: (() => void) | null
+    let sendAgentMessage: ReturnType<typeof vi.fn>
+    let displayLinksToolName: string
+
+    afterEach(async () => {
+        await client?.close()
+        stopServer?.()
+        client = null
+        stopServer = null
+    })
+
+    async function connect(extra: {
+        enableDisplayLinks?: boolean
+        flavor?: string
+    } = {}): Promise<Client> {
+        sendAgentMessage = vi.fn()
+        const { buildDisplayLinksToolName } = await import('@hapi/protocol')
+        displayLinksToolName = buildDisplayLinksToolName(TEST_SESSION_ID)
+        const sessionClient = {
+            sessionId: TEST_SESSION_ID,
+            getMetadata: () => ({ name: 'Links', path: '/tmp', flavor: extra.flavor ?? 'cursor' }),
+            updateMetadata: vi.fn(),
+            sendAgentMessage,
+            sendClaudeSessionMessage: vi.fn()
+        } as unknown as ApiSessionClient
+        const server = await startHappyServer(sessionClient, {
+            enableChangeTitle: false,
+            enableLinkPr: false,
+            enableDisplayLinks: extra.enableDisplayLinks,
+            skillLookup: extra.flavor
+                ? { workingDirectory: '/tmp', flavor: extra.flavor }
+                : undefined,
+        })
+        stopServer = server.stop
+        client = new Client(
+            { name: 'hapi-display-links-test', version: '1.0.0' },
+            { capabilities: {} }
+        )
+        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        return client
+    }
+
+    it('does not expose display_links for non-cursor flavors', async () => {
+        const mcp = await connect({ flavor: 'opencode' })
+        const tools = await mcp.listTools()
+        const names = tools.tools.map((tool) => tool.name)
+        expect(names).not.toContain('display_links')
+        expect(names.some((name) => name.endsWith('_display_links'))).toBe(false)
+    })
+
+    it('exposes a per-session display_links tool for cursor flavor', async () => {
+        const mcp = await connect({ flavor: 'cursor' })
+        const tools = await mcp.listTools()
+        const names = tools.tools.map((tool) => tool.name)
+        expect(names).toContain(displayLinksToolName)
+        expect(names).not.toContain('display_links')
+    })
+
+    async function mcpAuthArgs(args: Record<string, unknown>): Promise<Record<string, unknown>> {
+        const { DISPLAY_LINKS_MCP_AUTH_ARG, readDisplayLinksToken } = await import('./displayLinksAuth')
+        const token = readDisplayLinksToken(TEST_SESSION_ID)
+        expect(token).toBeTruthy()
+        return { ...args, [DISPLAY_LINKS_MCP_AUTH_ARG]: token }
+    }
+
+    it('paints display_links via sendAgentMessage with concatenated href bytes', async () => {
+        const mcp = await connect({ enableDisplayLinks: true })
+        const href = 'https://github.com/tia' + 'nn' + '/hapi/issues/1516'
+
+        const result = await mcp.callTool({
+            name: displayLinksToolName,
+            arguments: await mcpAuthArgs({ urls: [{ href, title: 'Issue 1516' }], sessionId: TEST_SESSION_ID })
+        }) as ToolResult
+
+        expect(result.isError).toBe(false)
+        expect(result.content?.[0]?.text).toContain('Displayed 1 link')
+        expect(sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'display-links',
+            urls: [{ href: 'https://github.com/tiann/hapi/issues/1516', title: 'Issue 1516' }],
+        }))
+        const payload = sendAgentMessage.mock.calls[0]?.[0] as { urls: Array<{ href: string }> }
+        expect(payload.urls[0]?.href).toBe(href)
+        expect(payload.urls[0]?.href).not.toContain('tian/hapi')
+    })
+
+    it('refuses display_links MCP calls without the session credential', async () => {
+        const mcp = await connect({ enableDisplayLinks: true })
+        const result = await mcp.callTool({
+            name: displayLinksToolName,
+            arguments: { urls: [{ href: 'https://example.com/x' }], sessionId: TEST_SESSION_ID }
+        }) as ToolResult
+
+        expect(result.isError).toBe(true)
+        expect(result.content?.[0]?.text).toMatch(/unauthorized/i)
+        expect(sendAgentMessage).not.toHaveBeenCalled()
+    })
+
+    it('answers GET /display-links health before MCP dispatch (no paint, session id)', async () => {
+        const { DISPLAY_LINKS_LOCAL_PATH } = await import('@hapi/protocol')
+        sendAgentMessage = vi.fn()
+        const sessionClient = {
+            sessionId: TEST_SESSION_ID,
+            getMetadata: () => ({ name: 'Links', path: '/tmp', flavor: 'cursor' }),
+            updateMetadata: vi.fn(),
+            sendAgentMessage,
+            sendClaudeSessionMessage: vi.fn(),
+        } as unknown as ApiSessionClient
+        const server = await startHappyServer(sessionClient, {
+            enableChangeTitle: false,
+            enableLinkPr: false,
+            enableDisplayLinks: true,
+        })
+        stopServer = server.stop
+        const res = await fetch(new URL(DISPLAY_LINKS_LOCAL_PATH, server.url), { method: 'GET' })
+        expect(res.ok).toBe(true)
+        expect(await res.json()).toEqual({ ok: true, sessionId: TEST_SESSION_ID })
+        expect(sendAgentMessage).not.toHaveBeenCalled()
+        const { DISPLAY_LINKS_TOKEN_HEADER, readDisplayLinksToken } = await import('./displayLinksAuth')
+        const token = readDisplayLinksToken(TEST_SESSION_ID)
+        expect(token).toBeTruthy()
+        const accepted = await fetch(new URL(DISPLAY_LINKS_LOCAL_PATH, server.url), {
+            method: 'GET',
+            headers: { [DISPLAY_LINKS_TOKEN_HEADER]: token! },
+        })
+        expect(accepted.ok).toBe(true)
+        expect(await accepted.json()).toEqual({
+            ok: true,
+            sessionId: TEST_SESSION_ID,
+            credential: 'accepted',
+        })
+        const rejected = await fetch(new URL(DISPLAY_LINKS_LOCAL_PATH, server.url), {
+            method: 'GET',
+            headers: { [DISPLAY_LINKS_TOKEN_HEADER]: 'other-home-token' },
+        })
+        expect(rejected.status).toBe(401)
+        expect(sendAgentMessage).not.toHaveBeenCalled()
+    })
+
+    it('paints via POST /display-links local handler even when MCP discovery is off', async () => {
+        const { DISPLAY_LINKS_LOCAL_PATH } = await import('@hapi/protocol')
+        sendAgentMessage = vi.fn()
+        const sessionClient = {
+            sessionId: TEST_SESSION_ID,
+            getMetadata: () => ({ name: 'Links', path: '/tmp', flavor: 'opencode' }),
+            updateMetadata: vi.fn(),
+            sendAgentMessage,
+            sendClaudeSessionMessage: vi.fn()
+        } as unknown as ApiSessionClient
+        const server = await startHappyServer(sessionClient, {
+            enableChangeTitle: false,
+            enableLinkPr: false,
+            enableDisplayLinks: false,
+            skillLookup: { workingDirectory: '/tmp', flavor: 'opencode' },
+        })
+        stopServer = server.stop
+        const { DISPLAY_LINKS_TOKEN_HEADER, readDisplayLinksToken } = await import('./displayLinksAuth')
+        const token = readDisplayLinksToken(TEST_SESSION_ID)
+        expect(token).toBeTruthy()
+        const href = 'https://github.com/tia' + 'nn' + '/hapi/issues/1516'
+        const unauthorized = await fetch(new URL(DISPLAY_LINKS_LOCAL_PATH, server.url), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                urls: [{ href, title: 'Issue 1516' }],
+                sessionId: TEST_SESSION_ID,
+            }),
+        })
+        expect(unauthorized.status).toBe(401)
+        const res = await fetch(new URL(DISPLAY_LINKS_LOCAL_PATH, server.url), {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                [DISPLAY_LINKS_TOKEN_HEADER]: token!,
+            },
+            body: JSON.stringify({
+                urls: [{ href, title: 'Issue 1516' }],
+                sessionId: TEST_SESSION_ID,
+            }),
+        })
+        expect(res.ok).toBe(true)
+        const body = await res.json() as { ok: boolean; urlCount: number }
+        expect(body).toEqual(expect.objectContaining({ ok: true, urlCount: 1 }))
+        expect(sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'display-links',
+            urls: [{ href: 'https://github.com/tiann/hapi/issues/1516', title: 'Issue 1516' }],
+        }))
+    })
+
+    it('keeps HappyServer startup alive when display-links credential storage fails', async () => {
+        const { DISPLAY_LINKS_LOCAL_PATH } = await import('@hapi/protocol')
+        const previousHome = process.env.HAPI_HOME
+        const root = await mkdtemp(join(tmpdir(), 'hapi-dl-cred-fail-'))
+        try {
+            // sessions as a file → ensureDisplayLinksToken cannot mkdir the session dir.
+            writeFileSync(join(root, 'sessions'), 'not-a-directory')
+            process.env.HAPI_HOME = root
+            sendAgentMessage = vi.fn()
+            const sessionClient = {
+                sessionId: TEST_SESSION_ID,
+                getMetadata: () => ({ name: 'Links', path: '/tmp', flavor: 'opencode' }),
+                updateMetadata: vi.fn(),
+                sendAgentMessage,
+                sendClaudeSessionMessage: vi.fn(),
+            } as unknown as ApiSessionClient
+            const server = await startHappyServer(sessionClient, {
+                enableChangeTitle: false,
+                enableLinkPr: false,
+                enableDisplayLinks: false,
+                skillLookup: { workingDirectory: '/tmp', flavor: 'opencode' },
+            })
+            stopServer = server.stop
+            const res = await fetch(new URL(DISPLAY_LINKS_LOCAL_PATH, server.url), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    urls: [{ href: 'https://example.com/x' }],
+                    sessionId: TEST_SESSION_ID,
+                }),
+            })
+            expect(res.status).toBe(400)
+            const body = await res.json() as { ok: boolean; error: string }
+            expect(body.ok).toBe(false)
+            expect(body.error).toMatch(/credential unavailable/i)
+            expect(sendAgentMessage).not.toHaveBeenCalled()
+        } finally {
+            if (previousHome === undefined) delete process.env.HAPI_HOME
+            else process.env.HAPI_HOME = previousHome
+            await rm(root, { recursive: true, force: true })
+        }
+    })
+
+    it('starts a thin display-links loopback without MCP tools for local sessions', async () => {
+        const { DISPLAY_LINKS_LOCAL_PATH } = await import('@hapi/protocol')
+        const { DISPLAY_LINKS_TOKEN_HEADER, readDisplayLinksToken } = await import('./displayLinksAuth')
+        sendAgentMessage = vi.fn()
+        const updateMetadata = vi.fn((updater: (metadata: Record<string, unknown>) => Record<string, unknown>) => {
+            updater({})
+        })
+        const sessionClient = {
+            sessionId: TEST_SESSION_ID,
+            getMetadata: () => ({ name: 'Local', path: '/tmp', flavor: 'cursor' }),
+            updateMetadata,
+            sendAgentMessage,
+            sendClaudeSessionMessage: vi.fn()
+        } as unknown as ApiSessionClient
+        const server = await startDisplayLinksLoopback(sessionClient)
+        expect(server).not.toBeNull()
+        stopServer = server!.stop
+        expect(updateMetadata).toHaveBeenCalled()
+        const health = await fetch(new URL(DISPLAY_LINKS_LOCAL_PATH, server!.url), { method: 'GET' })
+        expect(health.ok).toBe(true)
+        expect(await health.json()).toEqual({ ok: true, sessionId: TEST_SESSION_ID })
+        expect(sendAgentMessage).not.toHaveBeenCalled()
+        const token = readDisplayLinksToken(TEST_SESSION_ID)
+        expect(token).toBeTruthy()
+        const accepted = await fetch(new URL(DISPLAY_LINKS_LOCAL_PATH, server!.url), {
+            method: 'GET',
+            headers: { [DISPLAY_LINKS_TOKEN_HEADER]: token! },
+        })
+        expect(await accepted.json()).toEqual({
+            ok: true,
+            sessionId: TEST_SESSION_ID,
+            credential: 'accepted',
+        })
+        const rejected = await fetch(new URL(DISPLAY_LINKS_LOCAL_PATH, server!.url), {
+            method: 'GET',
+            headers: { [DISPLAY_LINKS_TOKEN_HEADER]: 'other-home-token' },
+        })
+        expect(rejected.status).toBe(401)
+        expect(sendAgentMessage).not.toHaveBeenCalled()
+        const href = 'https://example.com/local'
+        const res = await fetch(new URL(DISPLAY_LINKS_LOCAL_PATH, server!.url), {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                [DISPLAY_LINKS_TOKEN_HEADER]: token!,
+            },
+            body: JSON.stringify({
+                urls: [{ href }],
+                sessionId: TEST_SESSION_ID,
+            }),
+        })
+        expect(res.ok).toBe(true)
+        expect(sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'display-links',
+            urls: [{ href }],
+        }))
+        const mcpProbe = await fetch(server!.url, { method: 'POST' })
+        expect(mcpProbe.status).toBe(404)
+    })
+
+    it('returns null when the display-links loopback cannot bind', async () => {
+        const { Server } = await import('node:net')
+        const listenSpy = vi.spyOn(Server.prototype, 'listen').mockImplementation(function (
+            this: { emit: (event: string, err: Error) => boolean },
+        ) {
+            queueMicrotask(() => this.emit('error', Object.assign(new Error('listen EADDRINUSE'), { code: 'EADDRINUSE' })))
+            return this as never
+        })
+        try {
+            sendAgentMessage = vi.fn()
+            const updateMetadata = vi.fn()
+            const sessionClient = {
+                sessionId: TEST_SESSION_ID,
+                getMetadata: () => ({ name: 'Local', path: '/tmp', flavor: 'cursor' }),
+                updateMetadata,
+                sendAgentMessage,
+                sendClaudeSessionMessage: vi.fn(),
+            } as unknown as ApiSessionClient
+            await expect(startDisplayLinksLoopback(sessionClient)).resolves.toBeNull()
+            expect(updateMetadata).not.toHaveBeenCalled()
+        } finally {
+            listenSpy.mockRestore()
+        }
+    })
+
+    it('refuses display_links when sessionId does not match the bound MCP session', async () => {
+        const mcp = await connect({ enableDisplayLinks: true })
+        const result = await mcp.callTool({
+            name: displayLinksToolName,
+            arguments: await mcpAuthArgs({ urls: [{ href: 'https://example.com/x' }], sessionId: 'wrong-session-id' })
+        }) as ToolResult
+
+        expect(result.isError).toBe(true)
+        expect(result.content?.[0]?.text).toMatch(/wrong-session/)
+        expect(sendAgentMessage).not.toHaveBeenCalled()
+    })
+
+    it('refuses display_links when sessionId is omitted', async () => {
+        const mcp = await connect({ enableDisplayLinks: true })
+        const result = await mcp.callTool({
+            name: displayLinksToolName,
+            arguments: await mcpAuthArgs({ urls: [{ href: 'https://example.com/x' }] })
+        }) as ToolResult
+
+        // Required in the MCP schema — SDK rejects before the handler runs.
+        expect(result.isError).toBe(true)
+        expect(result.content?.[0]?.text).toMatch(/Input validation|-32602|sessionId/i)
+        expect(sendAgentMessage).not.toHaveBeenCalled()
+    })
+
+    it('rejects javascript hrefs without emitting an agent message', async () => {
+        const mcp = await connect({ enableDisplayLinks: true })
+        const result = await mcp.callTool({
+            name: displayLinksToolName,
+            arguments: await mcpAuthArgs({ urls: [{ href: 'javascript:alert(1)' }], sessionId: TEST_SESSION_ID })
+        }) as ToolResult
+
+        expect(result.isError).toBe(true)
+        expect(sendAgentMessage).not.toHaveBeenCalled()
     })
 })
