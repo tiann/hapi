@@ -262,4 +262,49 @@ describe('discoverGitCommonDir', () => {
 
         expect(discoverGitCommonDir(repoRoot)).toBeUndefined();
     });
+
+    it.skipIf(process.platform === 'win32')('returns undefined, not null, when the FIRST probe fails inside a real work tree for a reason other than "not a repository"', () => {
+        // The exact bug one line earlier than the test above: a directory
+        // that genuinely isn't a git repo, and a directory that IS a real
+        // work tree but hit some other failure (dubious-ownership
+        // protection, a permission error, git transiently missing), both
+        // throw from `--is-inside-work-tree` with a nonzero exit and no
+        // stdout — indistinguishable by exit code alone. Collapsing both to
+        // "not a repo" is safe for the former (realpath(directory) is the
+        // *correct* answer for an ordinary non-git directory) but wrong for
+        // the latter. This simulates the second kind: the probe fails with
+        // stderr that does NOT say "not a git repository", inside a
+        // directory that IS a real repo.
+        const repoRoot = tempDir('hapi-worktreeEnv-firstprobefail-repo-');
+        initGitRepo(repoRoot);
+
+        const realGitPath = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+        const fakeGitDir = tempDir('hapi-worktreeEnv-firstprobefail-bin-');
+        const fakeGitPath = join(fakeGitDir, 'git');
+        writeFileSync(fakeGitPath, [
+            '#!/bin/sh',
+            'if [ "$1" = "rev-parse" ] && [ "$2" = "--is-inside-work-tree" ]; then',
+            '    echo "fatal: detected dubious ownership in repository" >&2',
+            '    exit 128',
+            'fi',
+            `exec "${realGitPath}" "$@"`,
+            ''
+        ].join('\n'));
+        chmodSync(fakeGitPath, 0o755);
+
+        setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
+
+        expect(discoverGitCommonDir(repoRoot)).toBeUndefined();
+    });
+
+    it('still returns null, not undefined, for a plain non-git directory even though the probe throws rather than returning cleanly', () => {
+        // Confirms the fix above didn't flip the common case: a plain
+        // non-git directory makes `--is-inside-work-tree` throw (nonzero
+        // exit, no stdout) exactly like the ambiguous case this round
+        // fixed — distinguished only by git's own stderr text actually
+        // saying "not a git repository", which is the real git binary's
+        // real behavior here, not a fixture-only assumption.
+        const dir = tempDir('hapi-worktreeEnv-plain-nongit-confirm-');
+        expect(discoverGitCommonDir(dir)).toBeNull();
+    });
 });

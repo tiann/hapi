@@ -42,17 +42,21 @@ export function readWorktreeEnv(): WorktreeInfo | null {
  * repository than `dir`.
  *
  * Returns three distinct states a caller must not collapse into each
- * other: `null` means `dir` is definitively not inside any git work tree,
- * which is the one case safe to fall back to `dir` itself; `undefined`
- * means `dir` IS inside a work tree but the common-dir probe itself
- * failed for some other reason, which must never fall back to `dir` —
- * `dir` alone is exactly the wrong, present-but-mismatched value this
- * mechanism exists to avoid producing for a linked worktree.
+ * other: `null` means `dir` is definitively not inside any git work tree
+ * (confirmed by git's own "not a git repository" message, not just a
+ * nonzero exit — see checkIsInsideWorkTree), which is the one case safe
+ * to fall back to `dir` itself; `undefined` means either that the first
+ * probe failed for some other, ambiguous reason (dubious-ownership
+ * protection, a permission error, git transiently missing) or that `dir`
+ * IS inside a work tree but a later probe failed — neither may fall back
+ * to `dir`, since `dir` alone is exactly the wrong, present-but-mismatched
+ * value this mechanism exists to avoid producing for a linked worktree.
  */
 export function discoverGitCommonDir(dir: string): string | null | undefined {
     const env = minimalGitEnv();
-    const isInside = runGit(['rev-parse', '--is-inside-work-tree'], dir, env);
-    if (isInside !== 'true') return null;
+    const isInside = checkIsInsideWorkTree(dir, env);
+    if (isInside === 'not-a-repo') return null;
+    if (isInside === 'unknown') return undefined;
     const gitCommonDir = runGit(['rev-parse', '--git-common-dir'], dir, env);
     if (!gitCommonDir) return undefined;
     const resolvedDir = physicalDir(dir);
@@ -172,6 +176,37 @@ function readWorktreeFromGit(): WorktreeInfo | null {
     } finally {
         const elapsedMs = Date.now() - start;
         logger.debug(`[WORKTREE] Git probe ${result ? 'hit' : 'miss'} in ${elapsedMs}ms`);
+    }
+}
+
+// `--is-inside-work-tree` failing is ambiguous by exit code alone: a
+// directory that's genuinely not a git repo at all, and a directory that
+// IS a real work tree but hit some other failure (dubious-ownership
+// protection, a permission error on .git, git transiently missing from
+// PATH), both throw with a nonzero exit and no stdout. Collapsing both to
+// "not a repo" would be safe for the former (the overwhelmingly common
+// case — falling back to realpath(directory) is the *correct* basis for
+// an ordinary non-git directory) but wrong for the latter (the caller
+// would write a present-but-unverified key for what might be a linked
+// worktree). Distinguished by matching git's own `stderr` text instead of
+// just the exit code: "fatal: not a git repository" is one of git's
+// oldest, most stable user-facing messages, and minimalGitEnv() already
+// excludes LANG/LC_ALL, so an NLS-enabled git falls back to the C locale
+// here regardless of the host's locale settings — this stays English.
+function checkIsInsideWorkTree(dir: string, env: NodeJS.ProcessEnv): 'inside' | 'not-a-repo' | 'unknown' {
+    try {
+        const output = execFileSync('git', ['rev-parse', '--is-inside-work-tree'], {
+            cwd: dir,
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+            env
+        });
+        return output.trim() === 'true' ? 'inside' : 'not-a-repo';
+    } catch (error) {
+        const stderr = typeof error === 'object' && error !== null && 'stderr' in error
+            ? String((error as { stderr?: unknown }).stderr ?? '')
+            : '';
+        return stderr.includes('not a git repository') ? 'not-a-repo' : 'unknown';
     }
 }
 
