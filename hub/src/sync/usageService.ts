@@ -344,8 +344,18 @@ function usageIndexCoversTargets(store: Store, namespace: string, targets: Usage
             target.throughSeq = store.messages.getMaxSeq(target.sessionId)
         }
         const indexed = scanStates.get(target.sessionId)
-        return (indexed?.messageEpoch === messageEpoch && indexed.lastSeq >= target.throughSeq)
-            || !store.sessions.getSessionByNamespace(target.sessionId, namespace)
+        if (indexed?.messageEpoch === messageEpoch && indexed.lastSeq >= target.throughSeq) return true
+        if (store.sessions.getSessionByNamespace(target.sessionId, namespace)) return false
+
+        const replacement = store.sessionRedirects.resolve(target.sessionId, namespace)
+        if (!replacement || !store.sessions.getSessionByNamespace(replacement, namespace)) return true
+
+        // Merges resequence the moved history, so the old cursor cannot be
+        // compared with the survivor's. Check coverage against its new range.
+        target.sessionId = replacement
+        target.messageEpoch = store.messages.getMessageEpoch(replacement)
+        target.throughSeq = store.messages.getMaxSeq(replacement)
+        return false
     })
 }
 

@@ -722,6 +722,34 @@ describe('usage service', () => {
         }
     })
 
+    it('indexes history moved into a replacement session while a paged scan yields', async () => {
+        const store = new Store(':memory:')
+        try {
+            const metadata = { path: '/tmp', host: 'test', flavor: 'claude' }
+            const source = store.sessions.getOrCreateSession('usage-resume-source', metadata, null, 'default')
+            for (let index = 0; index < 70; index += 1) {
+                addModelLessUsage(store, source.id, `moved-${index}`)
+            }
+
+            const pendingSummary = getUsageSummary(store, 'default', 'all')
+            const replacement = await new Promise<string>(resolve => setImmediate(() => {
+                const target = store.sessions.getOrCreateSession('usage-resume-target', metadata, null, 'default')
+                addModelLessUsage(store, target.id, 'existing')
+                store.messages.mergeSessionMessages(source.id, target.id)
+                store.sessionRedirects.record(source.id, target.id, 'default')
+                store.sessions.deleteSession(source.id, 'default')
+                resolve(target.id)
+            }))
+
+            const summary = await pendingSummary
+            expect(summary.totals.requests).toBe(71)
+            expect(summary.totals.sessions).toBe(1)
+            expect(store.usage.getEvents([replacement])).toHaveLength(71)
+        } finally {
+            store.close()
+        }
+    })
+
     it('revalidates a previously indexed session if it rewinds during a later scan', async () => {
         const store = new Store(':memory:')
         try {
