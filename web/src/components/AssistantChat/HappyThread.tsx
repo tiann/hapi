@@ -1,3 +1,4 @@
+import { focusQuestionAnswer } from '@/lib/focusQuestionAnswer'
 import { useSelectedSessionSeen } from '@/hooks/useSelectedSessionSeen'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ThreadPrimitive, unstable_useThreadMessageIds, useAuiState } from '@assistant-ui/react'
@@ -760,6 +761,7 @@ export function HappyThread(props: {
     initialTargetMessageId?: string
     initialTargetMessageQuery?: string
     targetHighlightKind?: 'search' | 'pending-request'
+    targetQuestionFocusId?: string
     searchRequestId?: number
     onLoadMessageContext?: (messageId: string) => Promise<boolean>
     onInitialTargetConsumed?: () => void
@@ -2113,8 +2115,13 @@ export function HappyThread(props: {
                     collapsed = collapsed.parentElement?.closest<HTMLDetailsElement>('details') ?? null
                 }
             }
-            scrollSearchTargetIntoView(matchMarker ?? target, viewportRef.current)
-            scheduleSearchTargetScroll(targetMessageId, targetSearchQuery, target)
+            const answer = props.targetQuestionFocusId ? focusQuestionAnswer(target, props.targetQuestionFocusId) : null
+            if (answer) {
+                answer.scrollIntoView?.({ block: 'center' })
+            } else {
+                scrollSearchTargetIntoView(matchMarker ?? target, viewportRef.current)
+                scheduleSearchTargetScroll(targetMessageId, targetSearchQuery, target)
+            }
             if (!matchMarker) {
                 if (props.targetHighlightKind === 'pending-request') {
                     for (const previous of Array.from(document.querySelectorAll<HTMLElement>(
@@ -2217,6 +2224,7 @@ export function HappyThread(props: {
         props.onLoadMessageContext,
         props.rawMessagesCount,
         props.searchRequestId,
+        props.targetQuestionFocusId,
         searchTargetRetryVersion,
         targetSearchQuery
     ])

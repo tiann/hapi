@@ -33,6 +33,18 @@ function expand() {
 }
 
 describe('AsyncQuestionsPanel', () => {
+    it('focuses the requested answer without losing the other question draft', async () => {
+        const { container, props, rerender } = setup({ first: question('First', 1), second: question('Second', 2) })
+        rerender(<AsyncQuestionsPanel {...props} targetRequestId="first" targetVersion={1} focusAnswer />)
+        const first = container.querySelector('[data-pending-request-id="first"] textarea')!
+        await waitFor(() => expect(first).toHaveFocus())
+        fireEvent.change(first, { target: { value: 'Draft for the first question' } })
+
+        rerender(<AsyncQuestionsPanel {...props} targetRequestId="second" targetVersion={2} focusAnswer />)
+        await waitFor(() => expect(container.querySelector('[data-pending-request-id="second"] textarea')).toHaveFocus())
+        expect(first).toHaveValue('Draft for the first question')
+    })
+
     it('lists every optional question in time order without requiring transcript messages', () => {
         setup({
             later: question('Later question', 20),

@@ -103,10 +103,12 @@ The dialog keeps its query separate
 from the sidebar and opens results through the same navigation as the sidebar.
 Change the search shortcut under **Settings → Shortcuts**.
 
-Press `Ctrl+G` (`⌘+G` on macOS) to go to the next unread session across
-projects and runners. It follows your session sort order and wraps to the top.
-If a search dialog is open, it closes when you jump. Change this shortcut under
-**Settings → Shortcuts**.
+Press `Ctrl+G` (`⌘+G` on macOS) to cycle through sessions with unanswered agent
+questions, then unread sessions, then the 10 sessions with the most recent user
+messages (using creation time for sessions with no user messages). The shortcut
+works across projects and runners. Within a session with pending questions, each
+press focuses the next answer field or available option before moving to another
+session. Change this shortcut under **Settings → Shortcuts**.
 
 The search field has two scopes. The icon at its left edge switches between
 them.

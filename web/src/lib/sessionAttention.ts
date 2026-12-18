@@ -36,18 +36,6 @@ export function isSessionUnreadInList(summary: SessionSummary): boolean {
     })
 }
 
-export function getNextUnreadSessionId(
-    orderedSessions: readonly SessionSummary[],
-    currentId: string | null
-): string | null {
-    const currentIndex = orderedSessions.findIndex(session => session.id === currentId)
-    for (let offset = 1; offset <= orderedSessions.length; offset += 1) {
-        const session = orderedSessions[(currentIndex + offset) % orderedSessions.length]!
-        if (session.id !== currentId && isSessionUnreadInList(session)) return session.id
-    }
-    return null
-}
-
 export function classifySessionAttention(
     summary: SessionSummary,
     options: { selected: boolean; lastSeenAt: number; manualUnreadAt?: number | null }

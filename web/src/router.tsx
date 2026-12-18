@@ -35,7 +35,7 @@ import { useSidebarResize } from '@/hooks/useSidebarResize'
 import { useChatShortcuts } from '@/hooks/useChatShortcuts'
 import { useSessionListView } from '@/hooks/useSessionListView'
 import { isChatShortcutEvent, isGlobalChatShortcutInScope, matchesChatShortcut } from '@/lib/chatShortcuts'
-import { getNextUnreadSessionId } from '@/lib/sessionAttention'
+import { getSessionShortcutTarget, type SessionShortcutTarget } from '@/lib/sessionShortcutNavigation'
 import { createSessionComparator } from '@/lib/sessionListOrder'
 import {
     SESSION_FILES_PANEL_QUERY,
@@ -233,6 +233,7 @@ function SessionsPage() {
     const [searchDialogTrigger, setSearchDialogTrigger] = useState<{ element: HTMLElement | null } | null>(null)
     const closeSearchDialog = useCallback(() => setSearchDialogTrigger(null), [])
     const afterSearchDialogClose = useRef<(() => void) | null>(null)
+    const sessionShortcutTarget = useRef<SessionShortcutTarget | null>(null)
     const { sessionSearch: sessionSearchShortcut, nextUnreadSession: nextUnreadSessionShortcut } = useChatShortcuts()
     const { view: sessionListView } = useSessionListView()
     const sidebarHidden = !isSidebarVisible
@@ -256,7 +257,8 @@ function SessionsPage() {
         sessionId: string,
         targetMessageId?: string,
         targetMessageQuery?: string,
-        pendingRequestId?: string
+        pendingRequestId?: string,
+        focusQuestion?: boolean
     ) => {
         if (pendingRequestId) {
             navigate({
@@ -265,7 +267,9 @@ function SessionsPage() {
                 search: {
                     ...(isSessionSidebarHidden(sidebarSearch) ? { sidebar: 'hidden' as const } : {}),
                     pendingRequestId,
+                    ...(focusQuestion ? { focusQuestion: true } : {}),
                 },
+                replace: focusQuestion && sessionId === selectedSessionId,
                 ...PRESERVE_SESSION_SIDEBAR_SCROLL,
             })
             return
@@ -290,7 +294,7 @@ function SessionsPage() {
             sessionId,
             isSessionSidebarHidden(sidebarSearch) ? { sidebar: 'hidden' } : undefined,
         ))
-    }, [navigate, sidebarSearch])
+    }, [navigate, selectedSessionId, sidebarSearch])
     const runAfterSearchDialogCloses = useCallback((action: () => void) => {
         // Let the dialog release its focus trap before the destination chat mounts.
         afterSearchDialogClose.current = action
@@ -330,10 +334,17 @@ function SessionsPage() {
                 event.preventDefault()
                 const orderedSessions = prepareSidebarSessions(sessions, selectedSessionId)
                     .sort(createSessionComparator(sessionListView))
-                const nextId = getNextUnreadSessionId(orderedSessions, selectedSessionId)
-                if (nextId === null) return
-                if (searchDialogTrigger) runAfterSearchDialogCloses(() => handleSelectSession(nextId))
-                else handleSelectSession(nextId)
+                const focusedQuestionId = event.target instanceof Element
+                    ? event.target.closest<HTMLElement>('[data-question-request-id]')?.dataset.questionRequestId
+                    : undefined
+                const target = getSessionShortcutTarget(
+                    orderedSessions, selectedSessionId, sessionShortcutTarget.current, focusedQuestionId
+                )
+                if (!target) return
+                sessionShortcutTarget.current = target
+                const select = () => handleSelectSession(target.sessionId, undefined, undefined, target.questionId, true)
+                if (searchDialogTrigger) runAfterSearchDialogCloses(select)
+                else select()
                 return
             }
 
@@ -509,7 +520,7 @@ function SessionPage() {
     const queryClient = useQueryClient()
     const addToast = useAddToast()
     const { sessionId } = useParams({ from: '/sessions/$sessionId' })
-    const { outline, messageId, messageQuery, pendingRequestId } = useSearch({ from: '/sessions/$sessionId' })
+    const { outline, messageId, messageQuery, pendingRequestId, focusQuestion } = useSearch({ from: '/sessions/$sessionId' })
     const {
         effectiveMessageId: effectiveInitialMessageId,
         effectiveMessageQuery: effectiveInitialMessageQuery,
@@ -1088,6 +1099,7 @@ function SessionPage() {
             initialTargetMessageQuery={hasCompleteInitialMessageTarget ? effectiveInitialMessageQuery : undefined}
             searchRequestId={searchRequestId}
             initialPendingRequestId={pendingRequestId}
+            focusInitialQuestion={focusQuestion}
             onInitialPendingRequestConsumed={handleInitialPendingRequestConsumed}
             onLoadMessageContext={loadMessageContextForSession}
             onInitialTargetConsumed={handleInitialMessageConsumed}
@@ -1421,7 +1433,7 @@ const sessionsIndexRoute = createRoute({
 const sessionDetailRoute = createRoute({
     getParentRoute: () => sessionsRoute,
     path: '$sessionId',
-    validateSearch: (search: Record<string, unknown>): { outline?: boolean; sidebar?: 'hidden'; messageId?: string; messageQuery?: string; pendingRequestId?: string } => {
+    validateSearch: (search: Record<string, unknown>): { outline?: boolean; sidebar?: 'hidden'; messageId?: string; messageQuery?: string; pendingRequestId?: string; focusQuestion?: boolean } => {
         const outline = search.outline === true || search.outline === 'true'
         const sidebar = search.sidebar === 'hidden' ? 'hidden' : undefined
         const messageTarget = normalizeMessageSearchTarget(search.messageId, search.messageQuery)
@@ -1432,7 +1444,7 @@ const sessionDetailRoute = createRoute({
             ...(outline ? { outline: true } : {}),
             ...(sidebar ? { sidebar } : {}),
             ...messageTarget,
-            ...(pendingRequestId ? { pendingRequestId } : {}),
+            ...(pendingRequestId ? { pendingRequestId, ...(search.focusQuestion === true || search.focusQuestion === 'true' ? { focusQuestion: true } : {}) } : {}),
         }
     },
     component: SessionDetailRoute,

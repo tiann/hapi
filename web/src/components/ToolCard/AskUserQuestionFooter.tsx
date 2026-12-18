@@ -308,6 +308,7 @@ export function AskUserQuestionFooter(props: {
 
     return (
         <div
+            data-question-request-id={permission?.id}
             className="rounded-2xl border border-[var(--app-border)] bg-[var(--app-bg)] p-3"
             onKeyDown={(e) => {
                 if (e.key !== 'Escape' || e.defaultPrevented || e.nativeEvent.isComposing) return

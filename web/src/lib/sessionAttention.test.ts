@@ -4,11 +4,11 @@ import { BLOCKED_NOTIFY_STALE_MS } from '@hapi/protocol'
 import {
     classifySessionAttention,
     getSessionBlockedState,
-    getNextUnreadSessionId,
     sessionBlockedIsError,
     sessionIsUnread,
 } from './sessionAttention'
 import { followSessionTail } from './sessionLastSeen'
+import { getSessionShortcutTarget } from './sessionShortcutNavigation'
 
 function makeSummary(overrides: Partial<SessionSummary> & { id: string }): SessionSummary {
     return {
@@ -36,28 +36,55 @@ function makeSummary(overrides: Partial<SessionSummary> & { id: string }): Sessi
     }
 }
 
-describe('getNextUnreadSessionId', () => {
-    const unread = makeSummary({ id: 'shortcut-unread' })
-    const readState = { readRevision: 1000, manualUnread: false, version: 1 }
-    const read = makeSummary({ id: 'shortcut-read', readState })
-    const markedUnread = makeSummary({
-        id: 'shortcut-marked-unread',
-        readState: { ...readState, manualUnread: true }
+describe('session shortcut navigation', () => {
+    const readState = { readRevision: 1000, version: 1, manualUnread: false }
+    const current = makeSummary({ id: 'current-shortcut', readState })
+    const unread = makeSummary({ id: 'unread-shortcut', readState: { ...readState, manualUnread: true } })
+    const questions = makeSummary({
+        id: 'questions-shortcut',
+        readState,
+        pendingRequestRefs: [
+            { id: 'second', kind: 'input', since: 2, nonBlocking: true },
+            { id: 'first', kind: 'input', since: 1 },
+            { id: 'approval', kind: 'permission', since: 0 }
+        ]
     })
 
-    it('starts at the first unread session when no chat is selected', () => {
-        expect(getNextUnreadSessionId([read, unread, markedUnread], null)).toBe(unread.id)
+    it('visits questions from oldest to newest before opening unread and recent chats', () => {
+        const sessions = [current, unread, questions]
+        const first = getSessionShortcutTarget(sessions, current.id, null)
+        expect(first).toMatchObject({ sessionId: questions.id, questionId: 'first' })
+        const second = getSessionShortcutTarget(sessions, questions.id, first, 'first')
+        expect(second).toMatchObject({ sessionId: questions.id, questionId: 'second' })
+        const unreadTarget = getSessionShortcutTarget(sessions, questions.id, second, 'second')
+        expect(unreadTarget).toMatchObject({ sessionId: unread.id, questionId: undefined })
+        // Opening the unread session clears its unread flag before the next shortcut.
+        const updated = [current, { ...unread, readState }, questions]
+        expect(getSessionShortcutTarget(updated, unread.id, unreadTarget)?.sessionId).toBe(current.id)
     })
 
-    it('skips read sessions and wraps to the top after the last unread session', () => {
-        const sessions = [unread, read, markedUnread]
-        expect(getNextUnreadSessionId(sessions, unread.id)).toBe(markedUnread.id)
-        expect(getNextUnreadSessionId(sessions, markedUnread.id)).toBe(unread.id)
+    it('uses the focused form when the user picked a question manually', () => {
+        expect(getSessionShortcutTarget([current, questions], questions.id, null, 'first'))
+            .toMatchObject({ sessionId: questions.id, questionId: 'second' })
     })
 
-    it('stays on the current chat when no other session is unread', () => {
-        expect(getNextUnreadSessionId([read, unread], unread.id)).toBeNull()
-        expect(getNextUnreadSessionId([], null)).toBeNull()
+    it('wraps questions locally when there is no other session', () => {
+        expect(getSessionShortcutTarget([questions], questions.id, null, 'second')?.questionId).toBe('first')
+    })
+
+    it('cycles at most ten recent sessions and ignores archived requests', () => {
+        const recent = Array.from({ length: 11 }, (_, index) => makeSummary({
+            id: `recent-${index}`, readState, lastUserMessageAt: 100 - index
+        }))
+        const sessions = [...recent, { ...questions, active: false }]
+        const start = getSessionShortcutTarget(sessions, null, null)
+        expect(start?.cycle).toEqual(recent.slice(0, 10).map(session => session.id))
+        let target = start
+        for (const session of recent.slice(0, 10)) {
+            expect(target?.sessionId).toBe(session.id)
+            target = getSessionShortcutTarget(sessions, session.id, target)
+        }
+        expect(target?.sessionId).toBe(recent[0]?.id)
     })
 })
 
