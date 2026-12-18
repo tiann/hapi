@@ -160,6 +160,27 @@ export function mergeSessionMetadataForSessionMerge(
         merged.path = oldObj.path
         changed = true
     }
+
+    // canonicalProjectPath is realpath(worktree.basePath ?? path) at the time
+    // it was written — it describes whichever of those two fields was live
+    // then. If a merge carries worktree or path forward from the old side
+    // above without carrying canonicalProjectPath the same way, the result
+    // pairs a directory fact from one session with a canonical key computed
+    // for the other: present, trusted, and wrong — not absent, which is the
+    // one failure mode this field is designed to tolerate. tiann/hapi#2978.
+    const directoryBasisIsOld = Boolean(
+        (oldObj.worktree && !newObj.worktree)
+        || (!newObj.worktree && typeof oldObj.path === 'string' && typeof newObj.path !== 'string')
+    )
+    if (directoryBasisIsOld) {
+        if (typeof oldObj.canonicalProjectPath === 'string') {
+            merged.canonicalProjectPath = oldObj.canonicalProjectPath
+        } else {
+            delete merged.canonicalProjectPath
+        }
+        changed = true
+    }
+
     if (typeof oldObj.host === 'string' && typeof newObj.host !== 'string') {
         merged.host = oldObj.host
         changed = true
