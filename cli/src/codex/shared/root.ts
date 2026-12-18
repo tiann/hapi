@@ -65,6 +65,9 @@ export class SharedCodexRoot {
     // Ephemeral observations only: dequeue/compaction never prove acceptance.
     private readonly dequeuedInputs = new Set<string>();
     private deliveryTurn?: string;
+    // A UserPromptSubmit hook blocked this turn; its prompt never reached the model.
+    private blockedTurn?: { turnId: string; reason: string | null };
+    private publishedHookRejections?: string;
     private compactingTurn?: string;
     private publishedCompactionIds?: string;
     private latestTurn?: { id: string; status: string; planId?: string };
@@ -163,11 +166,17 @@ export class SharedCodexRoot {
                     allowedTools: message.meta?.allowedTools ?? null,
                     disallowedTools: message.meta?.disallowedTools ?? null
                 });
-                await this.queue.enqueue(id, buildUserInputFromMessage(resolved), this.interrupted,
-                    text.trim().startsWith('/') || message.meta?.isNativeQueuedMessage ? undefined : batchKey);
+                try {
+                    await this.queue.enqueue(id, buildUserInputFromMessage(resolved), this.interrupted,
+                        text.trim().startsWith('/') || message.meta?.isNativeQueuedMessage ? undefined : batchKey);
+                } finally { this.publishHookRejections(); }
             }).catch(error => this.notice(`Message not confirmed: ${error instanceof Error ? error.message : error}. Inspect the queue before retrying.`));
         });
-        this.session.onCancelQueuedMessage(async id => { await this.bound; return this.stopping ? 'indeterminate' : this.queue.cancel(id); });
+        this.session.onCancelQueuedMessage(async id => {
+            await this.bound;
+            if (this.stopping) return 'indeterminate';
+            try { return await this.queue.cancel(id); } finally { this.publishHookRejections(); }
+        });
         // Absence from history is NOT proof an uncertain mutation failed.
         this.session.onRetryQueuedMessage(async id => {
             await this.bound;
@@ -292,6 +301,7 @@ export class SharedCodexRoot {
             (id, input) => this.session.syncNativeQueuedMessage(id, input === null ? null : inputText(input)),
             ids => this.session.setSteerDeliveryState(ids, 'queued'));
         await this.queue.load();
+        this.publishedHookRejections = undefined;
         this.projection = new SharedCodexProjection(this.session, threadId, (id, content) => this.queue.committed(id, content),
             undefined, async () => record(await this.client.request('thread/read', { threadId, includeTurns: false })).thread,
             (threadId, item) => this.asyncQuestions.observeItem(threadId, item));
@@ -314,6 +324,7 @@ export class SharedCodexRoot {
         await this.captureLegacyTurns();
         if (!this.host.attached) await this.projectHistory(this.projection, response.thread);
         await this.refresh(); await this.refreshChildren(true);
+        this.publishHookRejections();
     }
     /**
      * The pre-shared launcher stored its rows without stable replay ids, so
@@ -363,6 +374,15 @@ export class SharedCodexRoot {
         if (key === this.publishedCompactionIds) return;
         this.publishedCompactionIds = key;
         this.session.updateAgentState(state => ({ ...state, codexCompactionPendingMessageIds: ids }));
+    }
+    private publishHookRejections(): void {
+        if (!this.queue) return;
+        const value = Object.fromEntries(this.queue.hookRejections().sort((a, b) => a.id.localeCompare(b.id))
+            .map(({ id, rejection }) => [id, { reason: rejection.reason }]));
+        const key = JSON.stringify(value);
+        if (key === this.publishedHookRejections) return;
+        this.publishedHookRejections = key;
+        this.session.updateAgentState(state => ({ ...state, codexHookRejectedMessages: value }));
     }
     private alive(): void {
         this.publishSteering();
@@ -438,9 +458,30 @@ export class SharedCodexRoot {
         // Older unknown input must not acquire a later turn's compaction status.
         if (method === 'turn/started') {
             const id = string(record(p.turn).id);
+            if (this.blockedTurn && this.blockedTurn.turnId !== id) this.blockedTurn = undefined;
             if (this.deliveryTurn && this.deliveryTurn !== id) this.dequeuedInputs.clear();
             this.deliveryTurn = id;
             this.compactingTurn = undefined;
+        }
+        // Codex discards a prompt its UserPromptSubmit hook blocks. On that turn's
+        // completion, settle the input the drainer took for it as rejected.
+        if (method === 'hook/completed') {
+            const run = record(p.run); const turnId = string(p.turnId);
+            if (turnId && run.eventName === 'userPromptSubmit' && run.status === 'blocked') {
+                const prior = this.blockedTurn?.turnId === turnId ? this.blockedTurn.reason : null;
+                const reason = [prior, hookRunReason(run)].filter(Boolean).join('\n').slice(0, HOOK_REASON_LIMIT) || null;
+                this.blockedTurn = { turnId, reason };
+            }
+        }
+        if (method === 'turn/completed' && this.blockedTurn && this.blockedTurn.turnId === record(p.turn).id) {
+            const { reason } = this.blockedTurn; this.blockedTurn = undefined;
+            // Only this turn's own dequeue window identifies the discarded input.
+            // A failed ledger write keeps the outcome unknown; the turn must still settle.
+            if (record(p.turn).id === this.deliveryTurn) {
+                await this.queue.hookBlocked([...this.dequeuedInputs], reason).catch(error => {
+                    logger.debug('[Codex shared] hook block settlement failed', error);
+                });
+            }
         }
         if (method === 'turn/completed' && record(p.turn).id === this.deliveryTurn) {
             this.dequeuedInputs.clear(); this.deliveryTurn = undefined; this.compactingTurn = undefined;
@@ -455,7 +496,7 @@ export class SharedCodexRoot {
         if (this.host.attached && method === 'turn/started' && !this.stopping) await this.refresh();
         await this.projection.notification(method, params, modelAtReceipt, receivedAt);
         if (this.host.attached && method === 'turn/completed' && !this.stopping) await this.refresh();
-        this.publishCompaction(); this.alive();
+        this.publishCompaction(); this.publishHookRejections(); this.alive();
     }
     private invalidateHistory(): void {
         this.stopAccepting();
@@ -964,4 +1005,12 @@ export function latestCompletedForkCutoff(turns: Record<string, unknown>[]): str
     }
     if (!completed) throw new Error('No completed turn is available to fork');
     return completed;
+}
+
+const HOOK_REASON_LIMIT = 1_000;
+/** The text a blocking hook returned (Codex reports `reason` as a feedback entry). */
+function hookRunReason(run: Record<string, unknown>): string | null {
+    const entries = Array.isArray(run.entries) ? run.entries : [];
+    const text = entries.map(entry => string(record(entry).text)?.trim()).filter(Boolean).join('\n');
+    return text ? text.slice(0, HOOK_REASON_LIMIT) : null;
 }

@@ -996,6 +996,8 @@ export default {
   'queuedMessages.deliveryPending': 'Waiting for agent confirmation',
   'queuedMessages.steerOutcomeUnknown': 'Delivery outcome unknown — retry or cancel explicitly',
   'queuedMessages.compactionPending': 'Compacting context — waiting for message acceptance',
+  'queuedMessages.hookBlocked': 'Blocked by a hook — retry or cancel',
+  'queuedMessages.hookBlockedReason': 'Blocked by a hook: {reason}',
   'queuedMessages.retryOutcome': 'Retry uncertain delivery',
   'queuedMessages.retryFailed': 'Retry failed',
   'queuedMessages.retryMissing': 'The message is no longer available',

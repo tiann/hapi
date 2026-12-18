@@ -513,6 +513,9 @@ export const AgentStateSchema = z.object({
     codexPlanProposalId: z.string().nullish(),
     // Observed dequeue during live context compaction; not a consumption ACK.
     codexCompactionPendingMessageIds: z.array(z.string()).nullish(),
+    // Queued messages a Codex UserPromptSubmit hook blocked, keyed by local id.
+    // The row stays unresolved for an explicit retry or cancel.
+    codexHookRejectedMessages: z.record(z.string(), z.object({ reason: z.string().nullable() })).nullish(),
     // True while the CLI is delivering a queued message into the active turn
     // (Steer). Surfaced so the web can reflect the inject in progress.
     steeringActive: z.boolean().nullish(),

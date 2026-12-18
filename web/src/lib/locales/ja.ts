@@ -927,6 +927,8 @@ export default {
   'queuedMessages.deliveryPending': 'エージェントの確認待ち',
   'queuedMessages.steerOutcomeUnknown': '配信結果が不明です — 再試行するか、明示的にキャンセルしてください',
   'queuedMessages.compactionPending': 'コンテキストを圧縮中 — メッセージの受け付け待ち',
+  'queuedMessages.hookBlocked': 'フックによりブロックされました — 再試行またはキャンセルしてください',
+  'queuedMessages.hookBlockedReason': 'フックによりブロックされました: {reason}',
   'queuedMessages.retryOutcome': '不確かな配信を再試行',
   'queuedMessages.retryFailed': '再試行に失敗しました',
   'queuedMessages.retryMissing': 'メッセージはすでに存在しません',

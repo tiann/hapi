@@ -185,6 +185,19 @@ export function computeCanCancel({
     return hasServerEcho && !isPending
 }
 
+function deliveryStatusText(
+    t: (key: string, params?: Record<string, string | number>) => string,
+    hookRejection: { reason: string | null } | undefined,
+    waitingForCompaction: boolean,
+    deliveryPending: boolean
+): string {
+    if (hookRejection?.reason) return t('queuedMessages.hookBlockedReason', { reason: hookRejection.reason })
+    if (hookRejection) return t('queuedMessages.hookBlocked')
+    if (waitingForCompaction) return t('queuedMessages.compactionPending')
+    if (deliveryPending) return t('queuedMessages.deliveryPending')
+    return t('queuedMessages.steerOutcomeUnknown')
+}
+
 /**
  * Floating bar above the composer showing queued (pending invocation) messages.
  * Each item has an edit button (✎) and a cancel button (✕).
@@ -201,10 +214,13 @@ export function QueuedMessagesBar({
     canSteer,
     deliveryActive = canSteer,
     compactionPendingMessageIds,
+    hookRejectedMessages,
 }: {
     sessionId: string
     api: ApiClient | null
     compactionPendingMessageIds?: readonly string[]
+    /** Unresolved rows a Codex prompt hook blocked, with the hook's reason. */
+    hookRejectedMessages?: Readonly<Record<string, { reason: string | null }>>
     /** Current composer schedule, used only to guard an asynchronous edit restore. */
     pendingSchedule: PendingSchedule | null
     /** Monotonic per-session revision; schedule selections win over an async edit restore. */
@@ -359,6 +375,7 @@ export function QueuedMessagesBar({
                             && compactionPendingMessageIds?.includes(localId) === true
                         const deliveryPending = msg.deliveryPending === true && deliveryActive === true
                         const needsResolution = msg.deliveryState === 'indeterminate' && !deliveryPending
+                        const hookRejection = needsResolution ? hookRejectedMessages?.[localId] : undefined
                         const isPending = cancelMutation.isPending || queuedOperationPending || deliveryPending
                         const canCancel = computeCanCancel({ id: msg.id, localId: msg.localId, isPending })
 
@@ -537,8 +554,8 @@ export function QueuedMessagesBar({
                                         </div>
                                     ) : null}
                                     {msg.deliveryState === 'indeterminate' ? (
-                                        <div className={`mt-1 text-xs ${waitingForCompaction ? 'text-[var(--app-hint)]' : 'text-[var(--app-warning-text)]'}`}>
-                                            {t(waitingForCompaction ? 'queuedMessages.compactionPending' : deliveryPending ? 'queuedMessages.deliveryPending' : 'queuedMessages.steerOutcomeUnknown')}
+                                        <div className={`mt-1 text-xs break-words ${waitingForCompaction ? 'text-[var(--app-hint)]' : 'text-[var(--app-warning-text)]'}`}>
+                                            {deliveryStatusText(t, hookRejection, waitingForCompaction, deliveryPending)}
                                         </div>
                                     ) : null}
                                     {hasAttachments ? (
