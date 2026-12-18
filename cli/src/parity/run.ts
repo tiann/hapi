@@ -28,6 +28,7 @@ export async function run(name: string, binary?: string) {
     const startedAt = Date.now()
     const directory = join(corpus, name)
     const scenario: { argv: string[]; env: Record<string,string>; agentScript: string; timeoutMs: number
+        initGit?: boolean
         hubScript: (ScriptStep & { until?: Fence | Fence[]; release?: { after: Fence; marker: string }[]
             settledAlive?: Record<string, unknown>; expectAck?: unknown })[] } =
         JSON.parse(readFileSync(join(directory, 'scenario.json'), 'utf8'))
@@ -36,6 +37,14 @@ export async function run(name: string, binary?: string) {
     mkdirSync(home)
     const cwd = join(out, 'project')
     mkdirSync(cwd)
+    // Opt-in per scenario: most scenarios deliberately run from a plain,
+    // non-git directory (that's realistic too — not every session starts
+    // inside a repo), but at least one scenario needs a real git identity
+    // so canonicalProjectKey's *presence* stays under parity coverage, not
+    // just its absence. A corpus that only ever asserts the field is
+    // missing can't distinguish "correctly scoped to git repos" from
+    // "stopped being emitted at all".
+    if (scenario.initGit) execFileSync('git', ['init', '-q'], { cwd })
     const changes = new EventEmitter()
     const changed = () => { changes.emit('change') }
     const hub = await fakeHub(out, changed)
