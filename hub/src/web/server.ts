@@ -41,6 +41,7 @@ import { createCursorLocalSessionRoutes } from './routes/cursorLocalSessions'
 import { createPushRoutes } from './routes/push'
 import { createDevicesRoutes } from './routes/devices'
 import { createVoiceRoutes } from './routes/voice'
+import { createGithubCredentialRoutes } from './routes/githubCredential'
 import { createHubSettingsRoutes } from './routes/hubSettings'
 import { createWorkGraphRoutes } from './routes/workGraph'
 import type { SSEManager } from '../sse/sseManager'
@@ -432,6 +433,7 @@ export function createWebApp(options: {
     app.route('/api', createPushRoutes(options.store, options.vapidPublicKey))
     app.route('/api', createDevicesRoutes(options.store, options.hubId))
     app.route('/api', createVoiceRoutes({ dataDir: configuration.dataDir }))
+    app.route('/api', createGithubCredentialRoutes({ dataDir: configuration.dataDir }))
     // Path is intentionally NOT `/api/events` — that route is the SSE stream.
     app.route('/api', createWorkGraphRoutes(options.store))
 
