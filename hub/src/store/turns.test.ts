@@ -233,6 +233,54 @@ describe('TurnStore', () => {
         }
     })
 
+    it('rejects confirmation after footer authorship before hub arrival (#2967)', () => {
+        const { store, session } = setup()
+        try {
+            const waitHub = 1_000
+            const completionAuthorAt = 3_000
+            const completionHub = 5_000
+            // Queued before the footer was written; confirmed after authorship.
+            expect(store.turns.open(session.id, 'default', 2_000, 'hub_prompt')).toBe(true)
+            expect(store.turns.confirmOpenHubPrompt(session.id, 4_000)).toBe(true)
+            expect(store.turns.hadProvenanceTurnForCompletion(
+                session.id,
+                waitHub,
+                completionHub,
+                completionAuthorAt
+            )).toBe(false)
+        } finally {
+            store.close()
+        }
+    })
+
+    it('rejects delivery after footer authorship before hub arrival (#2967)', () => {
+        const { store, session } = setup()
+        try {
+            const waitHub = 1_000
+            const completionAuthorAt = 3_000
+            const completionHub = 5_000
+            expect(store.turns.open(session.id, 'default', 2_000, 'hub_prompt')).toBe(true)
+            store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'go' } },
+                'prompt-late',
+                undefined,
+                2_000,
+                2_000
+            )
+            store.messages.markMessagesInvoked(session.id, ['prompt-late'], 4_000)
+            expect(store.turns.close(session.id, completionHub + 500, 'idle')).toBe(true)
+            expect(store.turns.hadProvenanceTurnForCompletion(
+                session.id,
+                waitHub,
+                completionHub,
+                completionAuthorAt
+            )).toBe(false)
+        } finally {
+            store.close()
+        }
+    })
+
     it('rejects a turn that starts after the footer author time (#2967)', () => {
         const { store, session } = setup()
         try {

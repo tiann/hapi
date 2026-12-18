@@ -114,6 +114,15 @@ describe('resolveGithubBlocker', () => {
     it('treats closed as resolved when no merge condition was stated', () => {
         expect(resolveGithubBlocker({ state: 'closed' })).toBe('resolved')
         expect(resolveGithubBlocker({ state: 'closed', pull_request: {} })).toBe('resolved')
+        // Linked-PR bare #N waits require pull_request metadata (#2967).
+        expect(resolveGithubBlocker(
+            { state: 'closed' },
+            { requiresPullRequest: true }
+        )).toBe('open')
+        expect(resolveGithubBlocker(
+            { state: 'closed', pull_request: {} },
+            { requiresPullRequest: true }
+        )).toBe('resolved')
     })
 
     it('requires merged_at when the footer stated a merge condition', () => {
@@ -1088,6 +1097,47 @@ describe('evaluateBlockedSession', () => {
                         lastNotify: { status: 'done', at: peerAuthorAt, note: null }
                     }),
                     thinkingConfirmedAt: laterTurnAt + 100
+                } as Session)
+                : null,
+            getNotifyHubObservedAt: (id) => {
+                if (id === blocked.id) return waitHub
+                if (id === peerId) return peerHubAt
+                return null
+            },
+            peerHadProvenanceTurn: () => false
+        }
+        expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
+    })
+
+    it('does not clear when confirmation lands between footer authorship and hub arrival (#2967)', async () => {
+        // Bot Major: queued before authorship; confirmed after — later prompt
+        // evidence must not validate the delayed done.
+        const peerId = 'cccccccc-aaaa-4bbb-8ccc-dddddddddddd'
+        const waitAt = NOW - 10_000
+        const waitHub = waitAt + 1_000
+        const peerAuthorAt = waitAt + 20_000
+        const peerHubAt = waitAt + 50_000
+        const queuedAt = peerAuthorAt - 5_000
+        const confirmedAt = peerAuthorAt + 5_000
+        const blocked = session({
+            lastNotify: {
+                status: 'blocked',
+                at: waitAt,
+                note: `Waiting for peer /sessions/${peerId} to finish`
+            }
+        })
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => ({ kind: 'miss' }),
+            getSession: (id, namespace) => id === peerId && namespace === 'default'
+                ? ({
+                    ...session({
+                        id: peerId,
+                        namespace: 'default',
+                        activeTurnStartedAt: queuedAt,
+                        thinkingConfirmed: true,
+                        lastNotify: { status: 'done', at: peerAuthorAt, note: null }
+                    }),
+                    thinkingConfirmedAt: confirmedAt
                 } as Session)
                 : null,
             getNotifyHubObservedAt: (id) => {

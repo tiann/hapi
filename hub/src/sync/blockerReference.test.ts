@@ -120,6 +120,25 @@ describe('parseBlockerReferences — fail closed on lossy prose', () => {
         expect(keysOf(parseBlockerReferences(note, { externalRefs: refs }))).toEqual([
             'acme/app#42'
         ])
+        expect(parseBlockerReferences(note, { externalRefs: refs })[0]).toMatchObject({
+            kind: 'github',
+            requiresPullRequest: true
+        })
+    })
+
+    it('marks linked-PR bare #N waits as requiring pull_request metadata (#2967)', () => {
+        const note = 'Waiting on #42'
+        const refs = parseBlockerReferences(note, {
+            externalRefs: [githubPr('acme/app', 42)]
+        })
+        expect(refs[0]).toMatchObject({
+            kind: 'github',
+            number: 42,
+            requiresPullRequest: true
+        })
+        expect(selectAutoClearableBlockerReferences(note, {
+            externalRefs: [githubPr('acme/app', 42)]
+        })[0]).toMatchObject({ requiresPullRequest: true })
     })
 
     it('does not qualify a bare #N when two linked refs share the same number on different repos', () => {

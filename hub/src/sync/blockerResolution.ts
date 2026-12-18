@@ -689,6 +689,7 @@ export async function checkBlockerReference(
                     && openTurnAt <= completionAuthorAt
                     && typeof confirmedAt === 'number'
                     && confirmedAt <= completionHub
+                    && confirmedAt <= completionAuthorAt
                 const recordedOk =
                     deps.peerHadProvenanceTurn?.(
                         ref.sessionId,

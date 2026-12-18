@@ -229,12 +229,15 @@ function qualifyBareNumber(
     if (matches.length !== 1) return null
     const sole = matches[0]!
     if (sole.host !== 'github.com') return null
+    // Linked identity came from a github_pr externalRef — require PR metadata
+    // so a mistyped link that points at a closed ordinary issue cannot clear.
     return {
         kind: 'github',
         owner: sole.owner,
         repo: sole.repo,
         number: sole.number,
-        host: 'github.com'
+        host: 'github.com',
+        requiresPullRequest: true
     }
 }
 
@@ -492,7 +495,8 @@ function maybeGithubDependency(
     }
     const requiresMerge = githubRefRequiresMerge(text, matchStart, matchEnd) || undefined
     const requiresPullRequest =
-        requiresMerge
+        ref.requiresPullRequest === true
+        || requiresMerge
         || githubRefRequiresPullRequest(text, matchStart, matchEnd, urlKind)
         || undefined
     return {

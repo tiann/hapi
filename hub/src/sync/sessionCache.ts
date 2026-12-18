@@ -792,7 +792,10 @@ export class SessionCache {
         notify: { status: string; at: number; note: string | null },
         excludeMessageId?: string
     ): string | null {
-        const messages = this.store.messages.getMessages(sessionId, 200)
+        // Prefer created_at match so merge-buried source footers remain findable.
+        const byAt = this.store.messages.getMessagesByCreatedAt(sessionId, notify.at)
+        const recent = this.store.messages.getMessages(sessionId, 200)
+        const messages = byAt.length > 0 ? byAt : recent
         const footer = findMatchingNotifySummaryInMessages(
             messages,
             {

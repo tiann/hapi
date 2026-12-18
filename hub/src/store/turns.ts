@@ -219,11 +219,14 @@ export function sessionHadProvenanceTurnForCompletion(
             (
               confirmed_at IS NOT NULL
               AND confirmed_at <= ?
+              AND confirmed_at <= ?
             )
             OR (
               -- Closed hub_prompt with delivery bound to THIS turn window.
               -- Cap invoked_at at ended_at so a cancelled turn cannot borrow
               -- a later prompt's delivery before that turn closes (#2967).
+              -- Cap at completionAuthorAt so queue/delivery after the footer
+              -- was written cannot validate a delayed done (#2967).
               -- Delivery may precede waitHub when the turn overlaps the wait;
               -- ended_at may be after the footer.
               -- Merge may clear local_id while keeping agent_delivered = 1.
@@ -243,6 +246,7 @@ export function sessionHadProvenanceTurnForCompletion(
                   AND m.invoked_at >= session_turns.started_at
                   AND m.invoked_at <= session_turns.ended_at
                   AND m.invoked_at <= ?
+                  AND m.invoked_at <= ?
               )
             )
           )
@@ -256,7 +260,9 @@ export function sessionHadProvenanceTurnForCompletion(
         waitHubAt,
         waitHubAt,
         completionHubAt,
-        completionHubAt
+        completionAuthorAt,
+        completionHubAt,
+        completionAuthorAt
     ) as { ok: number } | null
     return row != null
 }

@@ -899,6 +899,22 @@ export function getMessages(
     return rows.reverse().map(toStoredMessage)
 }
 
+/**
+ * Messages stamped with a specific created_at — used to recover a notify
+ * footer after a merge buries source rows below the newest-seq scan window.
+ * Footer recovery matches on createdAt === notify.at.
+ */
+export function getMessagesByCreatedAt(
+    db: Database,
+    sessionId: string,
+    createdAt: number
+): StoredMessage[] {
+    const rows = prepareCached(db,
+        'SELECT * FROM messages WHERE session_id = ? AND created_at = ? ORDER BY seq ASC'
+    ).all(sessionId, createdAt) as DbMessageRow[]
+    return rows.map(toStoredMessage)
+}
+
 export function getAllMessages(
     db: Database,
     sessionId: string

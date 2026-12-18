@@ -3113,7 +3113,11 @@ export class SyncEngine {
     ): string | null {
         const notify = session.lastNotify
         if (!notify) return null
-        const messages = this.store.messages.getMessages(session.id, NOTIFY_BACKFILL_MESSAGE_SCAN_MAX)
+        // Prefer created_at match so a merge that buries source rows below the
+        // newest-seq window still finds the projected footer (#2967).
+        const byAt = this.store.messages.getMessagesByCreatedAt(session.id, notify.at)
+        const recent = this.store.messages.getMessages(session.id, NOTIFY_BACKFILL_MESSAGE_SCAN_MAX)
+        const messages = byAt.length > 0 ? byAt : recent
         const footer = findMatchingNotifySummaryInMessages(messages, {
             status: notify.status,
             at: notify.at,
@@ -3142,7 +3146,9 @@ export class SyncEngine {
     ): { action?: string | null; summary?: string | null } | null {
         const notify = peer.lastNotify
         if (!notify) return null
-        const messages = this.store.messages.getMessages(peer.id, NOTIFY_BACKFILL_MESSAGE_SCAN_MAX)
+        const byAt = this.store.messages.getMessagesByCreatedAt(peer.id, notify.at)
+        const recent = this.store.messages.getMessages(peer.id, NOTIFY_BACKFILL_MESSAGE_SCAN_MAX)
+        const messages = byAt.length > 0 ? byAt : recent
         const footer = findMatchingNotifySummaryInMessages(messages, {
             status: notify.status,
             at: notify.at,
