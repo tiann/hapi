@@ -372,11 +372,11 @@ const SHARED_LIST_CITE =
  * has no verb (so mixed `A to close and B to merge` does not leak merge onto A).
  * Ambiguous list scopes fail closed (no shared predicate).
  */
-function sharedListMergePredicate(text: string, matchEnd: number): boolean {
+function sharedListTrailingFragment(text: string, matchEnd: number): string | null {
     // Own clause must not already carry a verb. Pure list separators (`,`)
     // left by clauseWindowAfter cutting at the next `and` cite are empty.
     const own = clauseWindowAfter(text, matchEnd).trim()
-    if (own.length > 0 && !/^,+$/.test(own)) return false
+    if (own.length > 0 && !/^,+$/.test(own)) return null
     const rest = text.slice(matchEnd)
     // Comma / Oxford-comma / and between cites, then a trailing predicate.
     const shared = rest.match(
@@ -385,7 +385,12 @@ function sharedListMergePredicate(text: string, matchEnd: number): boolean {
             'i'
         )
     )
-    return Boolean(shared?.[1] && hasMergeVerb(shared[1]))
+    return shared?.[1] ?? null
+}
+
+function sharedListMergePredicate(text: string, matchEnd: number): boolean {
+    const trailing = sharedListTrailingFragment(text, matchEnd)
+    return Boolean(trailing && hasMergeVerb(trailing))
 }
 
 /**
@@ -440,6 +445,11 @@ function collectUnverifiableOperatorConditions(text: string): UnresolvedBlockerR
  * True when prose near a GitHub cite states that merge (not mere close) is
  * the clearance condition. Verb is bound to this cite's clause window, or to
  * a shared trailing predicate on a coordinated list (`#42 and #43 to merge`).
+ *
+ * Default is **false** (bare cites clear on close). Unrecognised *predicate*
+ * residue is not handled here — see {@link githubRefHasUnclassifiedPredicate}
+ * which routes to `unverifiable_condition` so "nothing" is not doing double
+ * duty for "no predicate" and "predicate I failed to classify" (#2966).
  */
 export function githubRefRequiresMerge(
     text: string,
@@ -460,6 +470,60 @@ export function githubRefRequiresMerge(
     ) {
         return true
     }
+    return false
+}
+
+/**
+ * Strip wait-cue / cite-type scaffolding from a clause window. Non-empty
+ * residue means a clearance predicate was stated beside the cite. Sibling
+ * URL / slug cites in the before-window must not count as predicate text
+ * (e.g. `Waiting on <url> and owner/repo#N`).
+ */
+function stripWaitScaffoldingResidue(fragment: string): string {
+    return fragment
+        .replace(/https?:\/\/\S+/gi, ' ')
+        .replace(
+            /\b[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\s*#\s*(?:PR\s*)?\d+)?\b/gi,
+            ' '
+        )
+        .replace(/\/sessions\/[0-9a-f-]{36}/gi, ' ')
+        .replace(
+            /\b(waiting(?:\s+on|\s+for)?|blocked(?:\s+(?:on|until))?|depends\s+on|until|once|when|after|retry\s+once)\b/gi,
+            ' '
+        )
+        .replace(/\b(?:upstream\s+)?(?:prs?|pull\s*requests?|issues?)\b/gi, ' ')
+        .replace(/\b(?:peer|session)\b/gi, ' ')
+        .replace(/\b(?:and|or)\b/gi, ' ')
+        .replace(/[^A-Za-z0-9]+/g, ' ')
+        .trim()
+}
+
+/**
+ * True when the cite's clause windows still contain predicate residue after
+ * wait scaffolding is stripped, and that residue was not classified as
+ * merge, close, or ambiguous completion. Routes to `unverifiable_condition`
+ * so bare cites (empty residue) keep clear-on-close while "ships" / drifted
+ * inflections cannot false-clear (#2966).
+ */
+export function githubRefHasUnclassifiedPredicate(
+    text: string,
+    matchStart: number,
+    matchEnd: number
+): boolean {
+    const after = clauseWindowAfter(text, matchEnd)
+    const before = text.slice(Math.max(0, matchStart - 72), matchStart)
+    if (hasMergeVerb(after) || hasMergeVerb(before) || sharedListMergePredicate(text, matchEnd)) {
+        return false
+    }
+    if (hasCloseVerb(after) || hasCloseVerb(before)) return false
+    if (githubRefHasAmbiguousCompletionPredicate(text, matchStart, matchEnd)) {
+        return false
+    }
+    const afterResidue = stripWaitScaffoldingResidue(after)
+    const beforeResidue = stripWaitScaffoldingResidue(before)
+    if (afterResidue.length > 0 || beforeResidue.length > 0) return true
+    const shared = sharedListTrailingFragment(text, matchEnd)
+    if (shared && stripWaitScaffoldingResidue(shared).length > 0) return true
     return false
 }
 
@@ -488,6 +552,17 @@ function maybeGithubDependency(
     // finish/complete/done without merge/close — GitHub item state cannot
     // distinguish "work finished" from closed-unmerged (#2967).
     if (githubRefHasAmbiguousCompletionPredicate(text, matchStart, matchEnd)) {
+        return {
+            kind: 'unresolved',
+            reason: 'unverifiable_condition',
+            number: ref.number,
+            at: matchStart
+        }
+    }
+    // Predicate stated but not classified (ships / hits main / drifted
+    // inflection) — same outlet as ambiguous completion. Bare cites have
+    // empty residue and fall through to clear-on-close (#2966).
+    if (githubRefHasUnclassifiedPredicate(text, matchStart, matchEnd)) {
         return {
             kind: 'unresolved',
             reason: 'unverifiable_condition',

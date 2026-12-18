@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'bun:test'
 import type { Session } from '@hapi/protocol/types'
-import { selectAutoClearableBlockerReferences } from './blockerReference'
+import {
+    parseBlockerReferences,
+    selectAutoClearableBlockerReferences
+} from './blockerReference'
 import {
     AUTO_RESOLVED_REASON_PREFIX,
     BLOCKER_RESOLUTION_CHECK_INTERVAL_MS,
@@ -107,6 +110,25 @@ describe('resolveGithubBlocker', () => {
             { state: 'closed', pull_request: {} },
             { requiresPullRequest: true }
         )).toBe('resolved')
+    })
+
+    it('bare cites clear on close; unclassified predicates stay unresolved (#2966)', () => {
+        // Bare majority — clear on closed without merge evidence.
+        const bare = selectAutoClearableBlockerReferences('Waiting on acme/app#42')
+        expect(bare[0]).toMatchObject({ kind: 'github', requiresMerge: undefined })
+        expect(resolveGithubBlocker(
+            { state: 'closed', pull_request: { merged_at: null } },
+            { requiresMerge: false }
+        )).toBe('resolved')
+        // Residue after scaffold strip → unverifiable (not a false clear).
+        expect(parseBlockerReferences('Waiting until acme/app#42 ships')).toEqual([
+            expect.objectContaining({
+                kind: 'unresolved',
+                reason: 'unverifiable_condition',
+                number: 42
+            })
+        ])
+        expect(selectAutoClearableBlockerReferences('Waiting until acme/app#42 ships')).toEqual([])
     })
 
     it('requires merged_at when the footer stated a merge condition', () => {

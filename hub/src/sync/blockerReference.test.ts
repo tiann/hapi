@@ -259,6 +259,39 @@ describe('parseBlockerReferences — fail closed on lossy prose', () => {
         expect(fortyThree).toMatchObject({ requiresMerge: true })
     })
 
+    it('routes unclassified predicate residue to unverifiable; bare cites stay clearable (#2966)', () => {
+        // Bare cite — no predicate residue — keeps clear-on-close.
+        expect(parseBlockerReferences('Waiting on acme/app#42')[0]).toMatchObject({
+            kind: 'github',
+            number: 42,
+            requiresMerge: undefined
+        })
+        expect(selectAutoClearableBlockerReferences('Waiting on acme/app#42')[0]).toMatchObject({
+            kind: 'github',
+            requiresMerge: undefined
+        })
+        // Predicate present but unclassified — fourth state, not "nothing".
+        for (const note of [
+            'Waiting until acme/app#42 ships',
+            'Blocked until acme/app#42 hits main',
+            'Waiting for acme/app#42 to go in'
+        ]) {
+            expect(parseBlockerReferences(note)).toEqual([
+                expect.objectContaining({
+                    kind: 'unresolved',
+                    reason: 'unverifiable_condition',
+                    number: 42
+                })
+            ])
+            expect(selectAutoClearableBlockerReferences(note)).toEqual([])
+        }
+        // Explicit close still clears without merge evidence.
+        expect(parseBlockerReferences('Waiting for acme/app#42 to close')[0]).toMatchObject({
+            kind: 'github',
+            requiresMerge: undefined
+        })
+    })
+
     it('treats finish/complete/done GitHub waits as unverifiable (#2967)', () => {
         for (const note of [
             'Waiting for acme/app#42 to complete',

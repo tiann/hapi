@@ -441,7 +441,10 @@ function pullRequestMergedAt(state: GithubIssueState): string | null {
 /**
  * @param requiresMerge When the footer stated a merge condition, closed-
  * unmerged must stay blocked. Merge evidence is `pull_request.merged_at`
- * from the anonymous issues GET (no second request).
+ * from the anonymous issues GET (no second request). Bare cites and explicit
+ * close-language clear on `state == closed` (known limit: GitHub
+ * `state_reason=not_planned` is indistinguishable here without a separate
+ * close-vs-bare signal — see #2966 handoff).
  */
 export function resolveGithubBlocker(
     state: GithubIssueState | null,
