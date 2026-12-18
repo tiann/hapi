@@ -131,8 +131,8 @@ function realpathOrUndefined(dir: string): string | undefined {
 
 /**
  * canonicalProjectKey's basis for `directory` — git's own common directory
- * for the repo `directory` belongs to, or `directory` itself when it isn't
- * inside a git repo at all.
+ * for the repo `directory` belongs to, or `directory` itself when it's
+ * genuinely, permanently not part of any git repository at all.
  *
  * Deliberately does not branch on "is `directory` a linked worktree":
  * discoverGitCommonDir() returns the identical value whether `directory` is
@@ -154,21 +154,34 @@ function realpathOrUndefined(dir: string): string | undefined {
  * entirely from whatever repo the attaching CLI process happens to be
  * invoked from).
  *
- * discoverGitCommonDir() returns `null` on any failure to determine a git
- * identity, for any reason — not a repo, dubious ownership, a worktree
- * whose administrative data is gone, whatever — and this always falls
- * back to realpathing `directory` itself on `null`, uniformly. An earlier
- * version distinguished *why* the probe failed by matching git's stderr
- * text, on the theory that falling back for an ambiguous failure could
- * produce a present-but-wrong value for a linked worktree. Traced through
- * concretely: it can't, because the fallback is never derived from git
- * identity (it's always just realpath(directory)), so it's exactly as
- * uninformative, and exactly as harmless, as omitting — and distinguishing
- * the two required an unbounded, locale- and git-version-dependent
- * enumeration of git's own diagnostic messages to stay correct.
+ * discoverGitCommonDir()'s `null` and `undefined` mean structurally
+ * different things and must not collapse: `null` means `directory` is
+ * permanently, provably not part of any git repository (no `.git` entry
+ * anywhere above it) — a stable fact that is the SAME on every invocation
+ * of that directory, so falling back to `realpath(directory)` here can
+ * never disagree with any other session of it; two differently-spelled
+ * (e.g. symlinked) paths to the identical non-git directory still collapse
+ * to the same key, which is the whole point. `undefined` means a `.git`
+ * entry WAS found but git itself then failed to resolve an identity from
+ * it, for any reason (dubious ownership, a worktree whose administrative
+ * data is gone, a transient hiccup) — here the key must be omitted rather
+ * than falling back, because a *different* invocation of the identical
+ * directory might succeed and compute the true git-common-dir value,
+ * leaving two sessions of the same directory with two different,
+ * disagreeing keys. A present-but-wrong key, by comparison to a sibling's
+ * correct one, is exactly the failure mode this field exists to avoid —
+ * worse than never resolving one at all, since a consumer that trusts a
+ * present key over the path heuristic (the obvious reading of this
+ * field's purpose) would read the disagreement as two different projects.
+ * An intermediate version collapsed both states to a uniform fallback,
+ * reasoning the fallback value is never derived from git identity so it's
+ * equally harmless either way — true for *correlated* failures (two
+ * sessions hitting the identical failure together) but not for this
+ * *uncorrelated* one, which is the gap that sent this back to two states.
  */
 function resolveProjectCanonicalKey(directory: string): string | undefined {
     const gitCommonDir = discoverGitCommonDir(directory)
+    if (gitCommonDir === undefined) return undefined
     return realpathOrUndefined(gitCommonDir ?? directory)
 }
 

@@ -956,14 +956,19 @@ describe('bootstrapExistingSession', () => {
         }
     })
 
-    it.skipIf(process.platform === 'win32')('falls back to a plain realpath of workingDirectory when git-common-dir discovery fails for any reason', () => {
-        // Falling back uniformly on any probe failure was traced through
-        // concretely rather than assumed: the fallback value is never
-        // derived from git identity (it's always just realpath(directory)),
-        // so it's exactly as uninformative, and exactly as harmless, as
-        // omitting would be — distinguishing failure reasons bought no
-        // behavioral difference and cost an unbounded, locale- and
-        // git-version-dependent stderr enumeration to maintain. This
+    it.skipIf(process.platform === 'win32')('omits canonicalProjectKey, rather than falling back to a plain realpath, when git-common-dir discovery fails for any reason', () => {
+        // A uniform fallback (realpath(workingDirectory) on any probe
+        // failure) was tried and reverted: it's safe against *correlated*
+        // failures (two sessions hitting the identical failure at once),
+        // but not against an *uncorrelated* one — a session that
+        // transiently fails this probe would get a fallback key that
+        // disagrees with a sibling session of the identical directory that
+        // succeeded moments earlier or later and got the true
+        // git-common-dir-derived key. Two sessions of literally the same
+        // directory would then carry two different, non-matching keys —
+        // present-and-wrong by comparison, which a consumer that trusts a
+        // present key over the path heuristic (the obvious reading of this
+        // field's purpose) would read as two different projects. This
         // simulates the probe failing via a `git` on PATH that fails only
         // `rev-parse --git-common-dir` while `--is-inside-work-tree` still
         // genuinely succeeds.
@@ -987,7 +992,7 @@ describe('bootstrapExistingSession', () => {
                 flavor: 'claude', startedBy: 'terminal', workingDirectory: repoRoot, machineId: 'machine-1', now: 123
             })
 
-            expect(metadata.canonicalProjectKey).toBe(realpathSync(repoRoot))
+            expect('canonicalProjectKey' in metadata).toBe(false)
         } finally {
             process.env.PATH = originalPath
             rmSync(repoRoot, { recursive: true, force: true })

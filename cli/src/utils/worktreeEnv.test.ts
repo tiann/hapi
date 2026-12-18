@@ -287,21 +287,21 @@ describe('discoverGitCommonDir', () => {
         expect(key).toBe(realpathSync(join(realRepo, '.git')));
     });
 
-    it.skipIf(process.platform === 'win32')('returns null — not undefined, there is no other state — for any probe failure, logging the raw message without branching on it', () => {
-        // Earlier rounds classified *why* a probe failed, distinguishing
-        // "genuinely not a repo" (fall back to realpath(dir)) from
-        // "ambiguous" (omit instead), by matching git's own stderr text.
-        // Deleted: traced through concretely, the fallback value is never
-        // derived from git identity — it's always just realpath(dir) — so
-        // it's exactly as uninformative, and exactly as harmless, as
-        // omitting, for every failure reason. Every probe failure now
-        // takes the same path: return null, let the caller fall back
-        // uniformly, and log the raw reason (not classify it) so a
-        // systematic failure — a git version change, a permissions
-        // regression, a container quirk — stays discoverable without any
-        // enumeration to maintain. This simulates a dubious-ownership-style
-        // failure on the FIRST probe; any other failure reason, or a
-        // failure on the second probe, takes the identical path.
+    it.skipIf(process.platform === 'win32')('returns undefined — a .git entry was found but git itself failed — logging the raw message without branching on it', () => {
+        // Earlier rounds classified *why* a probe failed by matching git's
+        // stderr text, trying to distinguish "genuinely not a repo"
+        // (fall back) from "ambiguous" (omit). Deleted for being an
+        // unbounded, version/locale-dependent enumeration, then an
+        // intermediate version collapsed the whole distinction to a
+        // uniform fallback — which missed that a transient failure here
+        // can disagree with a sibling session of the identical directory
+        // that succeeds. The split is restored, but answered by a plain
+        // filesystem check (hasGitEntryAtOrAbove) instead of stderr text:
+        // this directory genuinely has a `.git` entry (a real repo), so a
+        // failure here is ambiguous and must omit, not fall back — logged
+        // so a systematic failure stays discoverable without classifying
+        // its content. This simulates a dubious-ownership-style failure
+        // on the probe itself.
         const repoRoot = tempDir('hapi-worktreeEnv-probefail-repo-');
         initGitRepo(repoRoot);
 
@@ -310,7 +310,7 @@ describe('discoverGitCommonDir', () => {
         const fakeGitPath = join(fakeGitDir, 'git');
         writeFileSync(fakeGitPath, [
             '#!/bin/sh',
-            'if [ "$1" = "rev-parse" ] && [ "$2" = "--is-inside-work-tree" ]; then',
+            'if [ "$1" = "rev-parse" ] && [ "$2" = "--git-common-dir" ]; then',
             '    echo "fatal: detected dubious ownership in repository" >&2',
             '    exit 128',
             'fi',
@@ -323,7 +323,7 @@ describe('discoverGitCommonDir', () => {
 
         const debugSpy = vi.spyOn(logger, 'debug');
         try {
-            expect(discoverGitCommonDir(repoRoot)).toBeNull();
+            expect(discoverGitCommonDir(repoRoot)).toBeUndefined();
             const logged = debugSpy.mock.calls.map((call) => String(call[0])).join('\n');
             expect(logged).toContain(repoRoot);
             expect(logged).toContain('dubious ownership');
@@ -332,15 +332,16 @@ describe('discoverGitCommonDir', () => {
         }
     });
 
-    it.skipIf(process.platform === 'win32')('returns null for a worktree whose administrative git directory is unavailable', () => {
-        // A linked worktree's `.git` pointer names an administrative
-        // directory under the primary checkout's `.git/worktrees/<name>`.
-        // If that administrative directory is itself gone (deleted,
-        // pruned, a race), the probe fails the same way any other failure
-        // does now: null, uniformly, with no special-case message
-        // matching needed. Kept as a real-construction regression check,
-        // not a classification check — confirms this specific, once
-        // misclassified scenario still resolves cleanly.
+    it.skipIf(process.platform === 'win32')('returns undefined for a worktree whose administrative git directory is unavailable', () => {
+        // A linked worktree's `.git` pointer (a *file*, not a directory —
+        // confirmed present at the worktree's own root even after this)
+        // names an administrative directory under the primary checkout's
+        // `.git/worktrees/<name>`. If that administrative directory is
+        // itself gone (deleted, pruned, a race), hasGitEntryAtOrAbove
+        // still finds the pointer file and defers to git, which then
+        // fails — landing correctly in the "found, but git failed" branch
+        // (undefined, omit), not the "no .git entry" branch (null,
+        // fallback). Kept as a real-construction regression check.
         const repoRoot = tempDir('hapi-worktreeEnv-missingworktree-repo-');
         initGitRepo(repoRoot);
         const worktreeContainer = tempDir('hapi-worktreeEnv-missingworktree-wt-');
@@ -349,7 +350,7 @@ describe('discoverGitCommonDir', () => {
         const worktreeName = basename(worktreeDir);
         rmSync(join(repoRoot, '.git', 'worktrees', worktreeName), { recursive: true, force: true });
 
-        expect(discoverGitCommonDir(worktreeDir)).toBeNull();
+        expect(discoverGitCommonDir(worktreeDir)).toBeUndefined();
     });
 
     it.skipIf(process.platform === 'win32')('forwards XDG_CONFIG_HOME to the git subprocess, so a trust entry stored there is still honored', () => {

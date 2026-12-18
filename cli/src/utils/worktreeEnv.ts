@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { realpathSync, statSync } from 'node:fs';
-import { basename, dirname, isAbsolute, resolve } from 'node:path';
+import { existsSync, realpathSync, statSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
 import type { WorktreeInfo } from '@/runner/worktree';
 import { logger } from '@/ui/logger';
@@ -41,60 +41,84 @@ export function readWorktreeEnv(): WorktreeInfo | null {
  * process's own invocation can't redirect the probe at a different
  * repository than `dir`.
  *
- * Returns `null` on any failure to determine `dir`'s git identity, for
- * any reason — not a repo at all, dubious-ownership protection, a
+ * Returns three distinct states a caller must not collapse: `null` means
+ * `dir` is genuinely, permanently not part of any git repository — no
+ * `.git` entry anywhere above it on disk — which is a stable, structural
+ * fact about the directory (it can't start being "sometimes true" between
+ * invocations the way a probe failure can), so falling back to
+ * `realpath(dir)` there is safe and, in fact, the whole point: two
+ * spellings of the same non-git directory still collapse. `undefined`
+ * means a `.git` entry WAS found but git itself then failed to resolve an
+ * identity from it, for any reason — dubious-ownership protection, a
  * permission error, a worktree whose administrative data is gone, git
- * transiently missing, the TOCTOU race in physicalDir() below, anything.
- * The caller (resolveProjectCanonicalKey) always falls back to
- * `realpath(dir)` on `null`, uniformly.
+ * transiently missing, the TOCTOU race in physicalDir() below — where the
+ * caller must omit rather than guess (see resolveProjectCanonicalKey's own
+ * doc comment for the concrete failure this guards against: a transient
+ * failure producing a key that disagrees with a sibling session of the
+ * identical directory that succeeded).
  *
- * This used to classify *why* the probe failed — distinguishing
- * "genuinely not a repo" (safe to fall back) from "ambiguous" (should
- * omit instead) by matching git's own stderr text, on the theory that
- * falling back for an ambiguous case could produce a present-but-wrong
- * key for a linked worktree. Traced through concretely rather than left
- * as a plausible-sounding risk: it doesn't happen. The fallback value is
- * never derived from git identity (it's always just realpath(dir)), so
- * it is never a worktree-matching value and never collides with an
- * unrelated directory (realpath is injective per real location) — it is
- * exactly as uninformative, and exactly as harmless, as omitting. Worse,
- * the scenario this was meant to protect against — a present key
- * suppressing a *working* fallback — can't occur, because `metadata
- * .worktree`'s own old-heuristic value is computed by a separate call to
- * the *same* is-inside-work-tree probe (readWorktreeFromGit, below), so
- * it fails in lockstep with this one: there is no working fallback left
- * to suppress. Deleting the classification instead *improves* one case:
- * a symlinked and a real spelling of the identical directory, both
- * hitting the same failure, now both realpath to the same value and
- * group — where distinguishing "ambiguous" from "not-a-repo" would have
- * omitted both. Every message-text match this classification needed
- * (three of them, by the third round) was also an unbounded, locale- and
- * git-version-dependent enumeration with no way to prove completeness —
- * the same problem a denylist has, just on stderr text instead of env
- * vars. This is the third time a guard in this mechanism got deleted
- * rather than extended (the borrowed worktree source, the
- * worktree-vs-not branch, now this): each time, the right fix was
- * removing the thing needing guarding, not adding another guard.
+ * The `null`/`undefined` split is answered by a plain filesystem walk
+ * (hasGitEntryAtOrAbove, below), never by classifying git's stderr text.
+ * An earlier version used stderr matching for exactly this split —
+ * "genuinely not a repo" vs "ambiguous" — and three review rounds each
+ * added one more message to it (git has many diagnostics, they vary by
+ * version and locale). That version was deleted entirely in favor of
+ * always falling back, which in turn missed this same split's safety
+ * argument from the other direction (a transient git failure can
+ * disagree with a successful sibling; a permanently-missing `.git` entry
+ * never can, so it was never the risky case to begin with). This
+ * filesystem check restores the split properly: no message enumeration,
+ * no locale/version dependency, a strictly cheaper question answered
+ * before git is ever invoked at all. Verified it has no false negative
+ * under this code's own constraints before relying on it: the only
+ * standard ways git resolves an identity *without* a discoverable `.git`
+ * entry are `GIT_DIR`/`GIT_WORK_TREE`, and minimalGitEnv() already never
+ * forwards either — confirmed by direct repro against both a linked
+ * worktree whose administrative data was deleted (its `.git` *file*
+ * survives; git itself still fails, correctly landing in the `undefined`
+ * branch) and a `--separate-git-dir` checkout (its `.git` *file*, not
+ * directory, is what the walk needs to find, and does).
  *
- * Still logs an unclassified probe failure's raw message (see
- * runCanonicalKeyProbe below) without branching on it: a systematic
- * failure — a git version change, a permissions regression, a container
- * quirk — should stay discoverable even though no behavior depends on
- * its content. Omit-on-failure already converts a real bug into a silent
- * omission; losing the log line too would make it unfindable as well.
+ * This is the third time a guard in this mechanism got deleted rather
+ * than extended (the borrowed worktree source, the worktree-vs-not
+ * branch) and the fourth time a simplification needed correcting rather
+ * than just reverting (this one): each round moved the line, not just
+ * patched around where it last broke.
+ *
+ * Still logs an unclassified git-probe failure's raw message (see
+ * runCanonicalKeyProbe below) without branching on it: the `undefined`
+ * branch now silently omits the key, so the log line is the only thing
+ * that makes a systematic failure — a git version change, a permissions
+ * regression, a container quirk — discoverable at all.
  */
-export function discoverGitCommonDir(dir: string): string | null {
-    const env = minimalGitEnv();
-    const isInside = runCanonicalKeyProbe(['rev-parse', '--is-inside-work-tree'], dir, env, 'is-inside-work-tree');
-    if (isInside !== 'true') return null;
-    const gitCommonDir = runCanonicalKeyProbe(['rev-parse', '--git-common-dir'], dir, env, 'git-common-dir');
-    if (!gitCommonDir) return null;
+export function discoverGitCommonDir(dir: string): string | null | undefined {
     const resolvedDir = physicalDir(dir);
     if (resolvedDir === undefined) {
-        logger.debug(`[CANONICAL-KEY] realpath failed for ${dir} immediately after a successful git probe (race)`);
-        return null;
+        logger.debug(`[CANONICAL-KEY] realpath failed for ${dir} before any git probe could run`);
+        return undefined;
     }
+    if (!hasGitEntryAtOrAbove(resolvedDir)) return null;
+    const env = minimalGitEnv();
+    const gitCommonDir = runCanonicalKeyProbe(['rev-parse', '--git-common-dir'], dir, env, 'git-common-dir');
+    if (!gitCommonDir) return undefined;
     return normalizePath(gitCommonDir, resolvedDir);
+}
+
+// A `.git` entry (file or directory — a linked worktree, submodule, or
+// `--separate-git-dir` checkout all leave a *file* here, not a directory)
+// at or above `dir` is the one structural fact that distinguishes "dir is
+// genuinely not part of any git repository" from "something about this
+// repository failed to resolve". Walks from the realpath'd directory, not
+// the possibly-symlinked original, for the same reason the relative
+// git-common-dir output is re-anchored against it elsewhere in this file.
+function hasGitEntryAtOrAbove(resolvedDir: string): boolean {
+    let current = resolvedDir;
+    while (true) {
+        if (existsSync(join(current, '.git'))) return true;
+        const parent = dirname(current);
+        if (parent === current) return false;
+        current = parent;
+    }
 }
 
 // Captures stderr purely for the debug log below, never to branch on: see
