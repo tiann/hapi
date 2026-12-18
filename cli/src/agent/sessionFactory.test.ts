@@ -333,8 +333,13 @@ describe('bootstrapExistingSession', () => {
         // because this assertion was in the way — the field is deliberately
         // git-repository-only now, see resolveProjectCanonicalKey's doc
         // comment), rather than falling back to workingDirectory itself.
+        // Fenced the same way as the sibling tests above, since
+        // liveWorkingDirectory is mkdtemp'd under os.tmpdir() too and has
+        // the identical TMPDIR-inside-a-checkout fragility.
         const oldWorktreeBase = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-reopen-nongit-old-base-'))
         const liveWorkingDirectory = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-reopen-nongit-cwd-'))
+        const originalCeiling = process.env.GIT_CEILING_DIRECTORIES
+        process.env.GIT_CEILING_DIRECTORIES = dirname(liveWorkingDirectory)
         try {
             const session = createSession()
             session.metadata = {
@@ -357,6 +362,8 @@ describe('bootstrapExistingSession', () => {
         } finally {
             rmSync(oldWorktreeBase, { recursive: true, force: true })
             rmSync(liveWorkingDirectory, { recursive: true, force: true })
+            if (originalCeiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES
+            else process.env.GIT_CEILING_DIRECTORIES = originalCeiling
         }
     })
 
@@ -800,17 +807,28 @@ describe('bootstrapExistingSession', () => {
         // control. The symlink-collapse benefit this fallback bought for
         // plain non-git folders was real but weaker than that cost — see
         // resolveProjectCanonicalKey's own doc comment for the full
-        // reasoning. os.tmpdir() always exists and is never a git repo.
+        // reasoning. os.tmpdir() itself is never a git repo, but if TMPDIR
+        // points inside one (a developer's own machine setup, not anything
+        // this test controls), the key-absence assertion below would
+        // resolve that ancestor's real key instead of omitting — fenced
+        // the same way as the sibling "omits before git init" test above.
         const realDir = os.tmpdir()
-        const metadata = buildSessionMetadata({
-            flavor: 'claude',
-            startedBy: 'terminal',
-            workingDirectory: realDir,
-            machineId: 'machine-1',
-            now: 123
-        })
+        const originalCeiling = process.env.GIT_CEILING_DIRECTORIES
+        process.env.GIT_CEILING_DIRECTORIES = dirname(realDir)
+        try {
+            const metadata = buildSessionMetadata({
+                flavor: 'claude',
+                startedBy: 'terminal',
+                workingDirectory: realDir,
+                machineId: 'machine-1',
+                now: 123
+            })
 
-        expect('canonicalProjectKey' in metadata).toBe(false)
+            expect('canonicalProjectKey' in metadata).toBe(false)
+        } finally {
+            if (originalCeiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES
+            else process.env.GIT_CEILING_DIRECTORIES = originalCeiling
+        }
     })
 
     it('omits before git init and resolves a real key after, rather than two present, disagreeing values — the motivating case for this design', () => {
@@ -907,7 +925,10 @@ describe('bootstrapExistingSession', () => {
         // deliberately git-repository-only, changed by design — see
         // resolveProjectCanonicalKey's doc comment); omission by itself
         // already proves nothing leaked, since a leak would have produced
-        // a *defined* key derived from the env vars' own paths.
+        // a *defined* key derived from the env vars' own paths. Fenced the
+        // same way as the sibling "omits before git init" test, since
+        // attachedWorkingDirectory is mkdtemp'd under os.tmpdir() too and
+        // has the identical TMPDIR-inside-a-checkout fragility.
         const unrelatedWorktreeCheckout = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-write-unrelated-'))
         const attachedWorkingDirectory = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-write-attached-'))
         const worktreeEnvKeys = [
@@ -923,6 +944,8 @@ describe('bootstrapExistingSession', () => {
         process.env.HAPI_WORKTREE_NAME = 'feat-worktree'
         process.env.HAPI_WORKTREE_PATH = unrelatedWorktreeCheckout
         process.env.HAPI_WORKTREE_CREATED_AT = '123'
+        const originalCeiling = process.env.GIT_CEILING_DIRECTORIES
+        process.env.GIT_CEILING_DIRECTORIES = dirname(attachedWorkingDirectory)
         try {
             const metadata = buildSessionMetadata({
                 flavor: 'codex',
@@ -936,6 +959,8 @@ describe('bootstrapExistingSession', () => {
         } finally {
             rmSync(unrelatedWorktreeCheckout, { recursive: true, force: true })
             rmSync(attachedWorkingDirectory, { recursive: true, force: true })
+            if (originalCeiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES
+            else process.env.GIT_CEILING_DIRECTORIES = originalCeiling
             for (const key of worktreeEnvKeys) {
                 const value = originalEnv[key]
                 if (value === undefined) delete process.env[key]

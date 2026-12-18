@@ -55,9 +55,20 @@ describe('discoverGitCommonDir', () => {
     // The handful of tests below that specifically exercise forwarding
     // (`forwards GIT_CONFIG_GLOBAL/SYSTEM/...`) call `setEnv` themselves
     // afterward to override this default with their own controlled value.
+    //
+    // Also fences discovery at tmpdir() itself: every fixture in this file
+    // lives one level below it (via tempDir() below), so if TMPDIR points
+    // inside a real git checkout (a developer's own machine setup, not
+    // anything this file controls), a "returns null"/"omits" test's
+    // fixture would otherwise be nested inside that ancestor repository
+    // and resolve its real key instead — the identical TMPDIR-dependent
+    // fragility already fixed once in cli/src/agent/sessionFactory.test.ts,
+    // found here by sweeping this file for the same shape rather than
+    // waiting for it to be reported test by test.
     beforeEach(() => {
         setEnv('GIT_CONFIG_GLOBAL', '/dev/null');
         setEnv('GIT_CONFIG_SYSTEM', '/dev/null');
+        setEnv('GIT_CEILING_DIRECTORIES', tmpdir());
     });
 
     function tempDir(prefix: string): string {
@@ -304,6 +315,22 @@ describe('discoverGitCommonDir', () => {
     });
 
     it('returns null for a plain, non-git directory', () => {
+        // Unlike every other test in this file, this one's correctness
+        // depends on a fact the beforeEach's GIT_CEILING_DIRECTORIES fence
+        // can't fully supply: that no real .git exists anywhere above this
+        // fixture. The fence stops the *git subprocess* from crossing the
+        // boundary, but this function's own filesystem pre-scan
+        // (hasGitEntryAtOrAbove) walks the real directory tree directly
+        // with lstatSync, independent of any git env var — if TMPDIR
+        // genuinely points inside a git checkout, the pre-scan still finds
+        // that real ancestor .git and this test asserts the wrong thing
+        // (undefined, not null) for a directory that, in that specific
+        // environment, really is inside a repository. Left as a known,
+        // narrow residual rather than mocking the filesystem to simulate
+        // "no ancestor exists" for one test: TMPDIR pointing inside a git
+        // checkout is a materially less plausible setup than the ones this
+        // sweep already fixed (a developer's or CI runner's real git
+        // policy), and every other test in this file is unaffected.
         const dir = tempDir('hapi-worktreeEnv-nongit-');
         expect(discoverGitCommonDir(dir)).toBeNull();
     });
