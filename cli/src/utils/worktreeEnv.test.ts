@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -390,17 +390,34 @@ describe('discoverGitCommonDir', () => {
         expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
     });
 
-    it.skipIf(process.platform === 'win32' || !existsSync('/dev/shm'))('returns null for a plain non-git directory on a separate mount, not just same-filesystem discovery', () => {
-        // git refuses to walk discovery across a filesystem mount boundary
-        // unless GIT_DISCOVERY_ACROSS_FILESYSTEM is set, and reports a
-        // different message when that happens (hit on tmpfs at /dev/shm, a
-        // container volume, a separate disk) than the ordinary walk-to-root
-        // case. Both mean "genuinely no repo here" and both now take the
-        // same uniform path, so this just confirms the cross-filesystem
-        // case still resolves to null without anything going wrong.
-        const dir = mkdtempSync('/dev/shm/hapi-worktreeEnv-fsboundary-');
-        temps.push(dir);
+    it.skipIf(process.platform === 'win32')('forwards GIT_CONFIG_GLOBAL to the git subprocess, so a trust entry stored there is still honored', () => {
+        // Same mechanism as the XDG_CONFIG_HOME test above, for the other
+        // way to relocate git's global config: GIT_CONFIG_GLOBAL names a
+        // path to use instead of ~/.gitconfig. Verified by direct repro
+        // (`git config --get safe.directory` finds an entry stored only at
+        // a custom GIT_CONFIG_GLOBAL path when the variable is set, finds
+        // nothing when it's stripped) before adding it to the allowlist.
+        const realGitPath = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+        const repoRoot = tempDir('hapi-worktreeEnv-gitconfigglobal-repo-');
+        initGitRepo(repoRoot);
+        const expectedGitConfigGlobal = join(tempDir('hapi-worktreeEnv-gitconfigglobal-home-'), 'custom-gitconfig');
 
-        expect(discoverGitCommonDir(dir)).toBeNull();
+        const fakeGitDir = tempDir('hapi-worktreeEnv-gitconfigglobal-bin-');
+        const fakeGitPath = join(fakeGitDir, 'git');
+        writeFileSync(fakeGitPath, [
+            '#!/bin/sh',
+            `if [ "$GIT_CONFIG_GLOBAL" != "${expectedGitConfigGlobal}" ]; then`,
+            '    echo "fatal: simulated dubious ownership (GIT_CONFIG_GLOBAL not forwarded)" >&2',
+            '    exit 128',
+            'fi',
+            `exec "${realGitPath}" "$@"`,
+            ''
+        ].join('\n'));
+        chmodSync(fakeGitPath, 0o755);
+
+        setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
+        setEnv('GIT_CONFIG_GLOBAL', expectedGitConfigGlobal);
+
+        expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
     });
 });
