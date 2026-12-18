@@ -893,7 +893,7 @@ export function useSSE(options: {
             })
         }
 
-        const handleSyncEvent = (event: SyncEvent) => {
+        const handleSyncEvent = (event: SyncEvent, cursor: string) => {
             lastActivityAtRef.current = Date.now()
 
             if (event.type === 'heartbeat') {
@@ -988,13 +988,14 @@ export function useSSE(options: {
 
             if (event.type === 'session-added' || event.type === 'session-updated' || event.type === 'session-removed') {
                 if (event.type === 'session-removed') {
-                    observeSessionMembership(queryClient, event.sessionId, null)
+                    if (!observeSessionMembership(queryClient, event.sessionId, null, cursor)) return
                     removeSessionSummary(event.sessionId)
                     void queryClient.removeQueries({ queryKey: queryKeys.session(event.sessionId) })
                     clearMessageWindow(event.sessionId)
                     queueScratchlistStatusInvalidation()
                 } else if (isSessionRecord(event.data) && event.data.id === event.sessionId) {
                     const incoming = event.data
+                    if (event.type === 'session-added' && !observeSessionMembership(queryClient, event.sessionId, incoming, cursor)) return
                     observeSessionDetail(queryClient, event.sessionId, incoming)
                     queryClient.setQueryData<SessionResponse>(queryKeys.session(event.sessionId), previous => ({ session: {
                         ...incoming,
@@ -1003,7 +1004,6 @@ export function useSSE(options: {
                     } }))
                     upsertSessionSummary(event.data)
                     if (event.type === 'session-added') {
-                        observeSessionMembership(queryClient, event.sessionId, incoming)
                         queueScratchlistStatusInvalidation()
                     }
                 } else {
@@ -1078,7 +1078,7 @@ export function useSSE(options: {
                 return
             }
 
-            handleSyncEvent(parsed as SyncEvent)
+            handleSyncEvent(parsed as SyncEvent, message.lastEventId)
 
             // Track the hub's replay cursor - after handling, so a throwing
             // handler leaves the cursor behind the event and the hub replays

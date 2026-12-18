@@ -6,11 +6,29 @@ import { reconcileDelayedListSession } from '@/lib/sessionPatch'
 
 // A row can appear and disappear between two cache snapshots. Track the
 // last explicit membership event for each ID over each request's lifetime.
-type Membership = Map<string, Session | null>
+type Membership = Map<string, { session: Session | null; cursor?: string }>
 const pending = new WeakMap<QueryClient, Set<Membership>>()
 
-export function observeSessionMembership(client: QueryClient, id: string, session: Session | null): void {
-    pending.get(client)?.forEach(events => events.set(id, session))
+// SSEManager assigns epoch:sequence:namespaceTag across both streams.
+// Without comparable cursors (including a restart), use arrival order.
+function isOlderCursor(cursor?: string, previous?: string): boolean {
+    if (!cursor || !previous) return false
+    const [epoch, seq, tag] = cursor.split(':')
+    const [priorEpoch, priorSeq, priorTag] = previous.split(':')
+    return Boolean(epoch && tag && epoch === priorEpoch && tag === priorTag)
+        && Number.isSafeInteger(Number(seq)) && Number(seq) > 0
+        && Number.isSafeInteger(Number(priorSeq)) && Number(seq) < Number(priorSeq)
+}
+
+export function observeSessionMembership(client: QueryClient, id: string, session: Session | null, cursor?: string): boolean {
+    const requests = pending.get(client)
+    if (!requests) return true
+    // Reject before mutating either cache or any overlapping read.
+    for (const events of requests) {
+        if (isOlderCursor(cursor, events.get(id)?.cursor)) return false
+    }
+    for (const events of requests) events.set(id, { session, cursor })
+    return true
 }
 
 export async function readSessionList(client: QueryClient, read: () => Promise<SessionsResponse>) {
@@ -35,7 +53,7 @@ export function applySessionMembership(
 ): SessionSummary[] {
     if (!events.size) return sessions
     const rows = new Map(sessions.map(session => [session.id, session]))
-    for (const [id, session] of events) {
+    for (const [id, { session }] of events) {
         if (!session) {
             rows.delete(id)
             continue

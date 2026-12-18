@@ -67,8 +67,8 @@ class FakeEventSource {
         this.onopen?.()
     }
 
-    simulateMessage(data: unknown): void {
-        this.onmessage?.({ data: JSON.stringify(data) } as MessageEvent<string>)
+    simulateMessage(data: unknown, lastEventId = ''): void {
+        this.onmessage?.({ data: JSON.stringify(data), lastEventId } as MessageEvent<string>)
     }
 }
 
@@ -168,6 +168,42 @@ describe('useSSE connection liveness (mobile suspend/resume)', () => {
         expect(queryClient.getQueryData<SessionsResponse>(queryKeys.sessions)?.sessions).toMatchObject([
             { id: child.id, active: true, activeAt: 3000, thinkingRevision: 2 }
         ])
+    })
+
+    it.each([
+        ['aaaaaaaa:9:cccccccc', false],
+        ['aaaaaaaa:11:cccccccc', true],
+        ['bbbbbbbb:1:dddddddd', true]
+    ] as const)('orders membership across two streams during refetch (add %s)', async (cursor, present) => {
+        const { queryClient } = renderUseSSE()
+        queryClient.setQueryData(queryKeys.sessions, { sessions: [] })
+        let resolve!: (response: SessionsResponse) => void
+        const getSessions = () => new Promise<SessionsResponse>(done => { resolve = done })
+        const api = { getSessions } as unknown as ApiClient
+        const wrapper = ({ children }: { children: ReactNode }) =>
+            createElement(QueryClientProvider, { client: queryClient }, children)
+        const { result } = renderHook(() => {
+            useSSE({
+                enabled: true, token: 'test-token', baseUrl: 'http://hub.test',
+                subscription: { sessionId: 'child' }, onEvent: () => {}
+            })
+            return useSessions(api, { enabled: false })
+        }, { wrapper })
+        const [globalStream, selectedStream] = FakeEventSource.instances
+        globalStream!.simulateOpen()
+        selectedStream!.simulateOpen()
+        const ids = () => queryClient.getQueryData<SessionsResponse>(queryKeys.sessions)!.sessions.map(s => s.id)
+        await act(async () => {
+            const pending = result.current.refetch()
+            selectedStream!.simulateMessage({ type: 'session-removed', sessionId: 'child' }, 'aaaaaaaa:10:cccccccc')
+            globalStream!.simulateMessage({
+                type: 'session-added', sessionId: 'child',
+                data: { ...makeSummary({ id: 'child' }), namespace: 'test', seq: 1, createdAt: 1, thinkingAt: 0, agentState: null }
+            }, cursor)
+            resolve({ sessions: [] })
+            await pending
+        })
+        expect(ids()).toEqual(present ? ['child'] : [])
     })
 
     it('reconnects on visibility resume when a heartbeat interval was missed', () => {
