@@ -5,6 +5,7 @@ import type { ComponentProps, ReactNode } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { Machine, SessionSummary } from '@/types/api'
 import { useMachines } from '@/hooks/queries/useMachines'
+import { useSSE } from '@/hooks/useSSE'
 import { I18nProvider } from '@/lib/i18n-context'
 import { queryKeys } from '@/lib/query-keys'
 import { ToastProvider } from '@/lib/toast-context'
@@ -139,13 +140,17 @@ describe('online machine refresh', () => {
 
     afterEach(() => {
         vi.useRealTimers()
+        vi.unstubAllGlobals()
     })
 
     function renderRefresh(getMachines: ApiClient['getMachines'], cached?: Machine[]) {
-        const client = new QueryClient({ defaultOptions: { queries: { retry: 1, retryDelay: 100 } } })
+        const client = new QueryClient({ defaultOptions: { queries: { retry: 3, retryDelay: 100 } } })
         if (cached) client.setQueryData(queryKeys.machines, { machines: cached })
+        const source = { onmessage: vi.fn<(event: MessageEvent<string>) => void>(), close: vi.fn() }
+        vi.stubGlobal('EventSource', vi.fn(function () { return source }))
         const api = { getMachines } as ApiClient
         function Sidebar() {
+            useSSE({ enabled: true, token: 'test', baseUrl: 'http://hub.test', subscription: { all: true }, onEvent: vi.fn() })
             const { machines, listState, refetch } = useMachines(api, true)
             return <SessionList
                 sessions={multiMachineSessions}
@@ -160,6 +165,10 @@ describe('online machine refresh', () => {
             />
         }
         renderWithProviders(<Sidebar />, client)
+        return (machineId: string, data: Machine | { active: false } | null) => {
+            const event = { type: 'machine-updated', machineId, data }
+            source.onmessage(new MessageEvent('message', { data: JSON.stringify(event) }))
+        }
     }
 
     async function advance(milliseconds: number) {
@@ -179,6 +188,69 @@ describe('online machine refresh', () => {
         expect(screen.queryByRole('alert')).toBeNull()
         expect(screen.getByTitle('/work/docs')).toBeTruthy()
         expect(screen.queryByTitle('/work/hapi')).toBeNull()
+    })
+
+    it('verifies an old snapshot after an offline event and keeps newly discovered machines', async () => {
+        const first = Promise.withResolvers<{ machines: Machine[] }>()
+        const getMachines = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue({ machines: [teemo] })
+        const emit = renderRefresh(getMachines, [mint])
+        expect(getMachines).toHaveBeenCalledTimes(1)
+        emit(mint.id, { active: false })
+        await advance(10)
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+        first.resolve({ machines: [mint, teemo] })
+        await advance(10)
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+        expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    it.each([true, false])('stops after two conflicting responses until Retry (cached=%s)', async cached => {
+        const first = Promise.withResolvers<{ machines: Machine[] }>()
+        const second = Promise.withResolvers<{ machines: Machine[] }>()
+        const getMachines = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+            .mockResolvedValue({ machines: [teemo] })
+        const emit = renderRefresh(getMachines, cached ? [mint, teemo] : undefined)
+        expect(getMachines).toHaveBeenCalledTimes(1)
+        emit(teemo.id, { active: false })
+        first.resolve({ machines: [mint, teemo] })
+        await advance(200)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        emit(mint.id, mint)
+        second.resolve({ machines: [] })
+        await advance(200)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        expect(screen.getByRole('alert')).toBeTruthy()
+        emit(mint.id, mint)
+        await advance(5000)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        const alert = screen.getByRole('alert')
+        expect(alert).toHaveTextContent(cached ? 'Machine list may be outdated' : 'Could not load online machines')
+        expect(Boolean(screen.queryByTitle('/work/hapi'))).toBe(cached)
+        expect(screen.queryByTitle('/work/docs')).toBeNull()
+        fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }))
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(3)
+        expect(screen.queryByRole('alert')).toBeNull()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+    })
+
+    it('does not refetch when the last event for each machine agrees with the response', async () => {
+        const first = Promise.withResolvers<{ machines: Machine[] }>()
+        const getMachines = vi.fn().mockReturnValue(first.promise)
+        const emit = renderRefresh(getMachines, [mint, teemo])
+        emit(mint.id, { active: false })
+        emit(mint.id, mint)
+        emit(teemo.id, null)
+        first.resolve({ machines: [mint] })
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(1)
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        expect(screen.queryByTitle('/work/docs')).toBeNull()
+        expect(screen.queryByRole('alert')).toBeNull()
     })
 })
 
