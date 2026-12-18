@@ -557,7 +557,7 @@ export default {
   'session.menu.linkPr': 'Link pull request…',
   'session.menu.linkedPr': 'Linked pull request',
   'settings.general.githubPrAwareness': 'GitHub PR awareness',
-  'settings.general.githubPrAwareness.desc': 'Show PR chips, let sessions attach to GitHub pull requests, and auto-clear stale blocked status when a cited public PR/issue resolves. Off by default.',
+  'settings.general.githubPrAwareness.desc': 'Show PR chips, let sessions attach to GitHub pull requests, and hint when a cited public PR/issue appears resolved so you can dismiss from the Blocked list. Off by default.',
   'settings.general.githubPrAwareness.envPinned': 'Pinned by HAPI_GITHUB_PR_AWARENESS',
   'dialog.archive.title': 'Archive Session',
   'dialog.archive.description': 'Are you sure you want to archive "{name}"? This will disconnect active session.',
