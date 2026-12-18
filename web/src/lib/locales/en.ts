@@ -579,6 +579,7 @@ export default {
   'settings.github.unvalidated': 'Saved, not checked yet.',
   'settings.github.loading': 'Loading…',
   'settings.github.loadError': 'Could not load the current GitHub credential status.',
+  'settings.github.refreshError': 'Could not refresh — showing the last known status.',
   'settings.github.retry': 'Retry',
   'settings.github.ownerOnly': 'Only the hub owner can view or manage this credential.',
   'settings.github.result.valid': 'Working',

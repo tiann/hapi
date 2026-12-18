@@ -24,9 +24,16 @@ const setGithubCredentialSchema = z.object({
 }).strict()
 
 // Same requirement, carried as a query param since DELETE has no body
-// convention elsewhere in this API. z.coerce because query values arrive
-// as strings.
-const expectedRevisionQuerySchema = z.coerce.number().int().min(0)
+// convention elsewhere in this API. Not z.coerce.number() -- Number('')
+// and Number('   ') both evaluate to 0, a JS coercion quirk that would
+// silently treat an empty/blank value as "revision 0" instead of failing
+// the same way a missing value already does. Requiring the literal shape
+// (a non-empty run of decimal digits) before converting closes that gap;
+// `.int().min(0)` is redundant once the shape itself is enforced this way.
+const expectedRevisionQuerySchema = z
+    .string()
+    .regex(/^\d+$/, 'expectedRevision must be a non-negative integer')
+    .transform(Number)
 
 export type GithubCredentialRouteDeps = {
     getStatus: () => Promise<GithubCredentialStatus>

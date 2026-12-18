@@ -214,6 +214,19 @@ describe('github credential routes', () => {
         expect(response.status).toBe(400)
     })
 
+    it.each(['', '   ', '\t'])(
+        'rejects a DELETE with an empty/whitespace expectedRevision (%j) instead of coercing it to 0 -- Number(%j) === 0 is a JS coercion quirk, not a real revision',
+        async (value) => {
+            const app = createApp({
+                clear: async () => {
+                    throw new Error('should not clear')
+                },
+            })
+            const response = await app.request(`/api/settings/github-credential?expectedRevision=${encodeURIComponent(value)}`, { method: 'DELETE' })
+            expect(response.status).toBe(400)
+        }
+    )
+
     it('maps a discarded DELETE to 409, not 200 — same discard-must-not-read-as-success rule as a discarded save', async () => {
         const winningStatus: GithubCredentialStatus = {
             configured: true,

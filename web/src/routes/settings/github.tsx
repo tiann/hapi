@@ -232,15 +232,24 @@ export default function SettingsGithubPage() {
                     {!isOwner ? (
                         // The query is `enabled: isOwner`, so for a non-owner it never
                         // settles either way (not success, not error) -- without this
-                        // check first, `!statusQuery.isSuccess` below would show the
-                        // loading spinner forever instead of an explanation.
+                        // check first, `!status` below would show the loading spinner
+                        // forever instead of an explanation.
                         <p className="text-sm text-[var(--app-hint)]">{t('settings.github.ownerOnly')}</p>
-                    ) : !statusQuery.isSuccess ? (
-                        // `status` is `undefined` both while loading AND on error — rendering the
-                        // setup form in either case would let an owner submit a brand-new token
-                        // before learning the hub already has one configured, silently replacing
-                        // it. Only the guidance/configured split below may decide "unconfigured";
-                        // every other state here is "we don't know yet".
+                    ) : !status ? (
+                        // `status` (statusQuery.data) is `undefined` while loading AND on an
+                        // error that has never yet succeeded -- rendering the setup form in
+                        // either case would let an owner submit a brand-new token before
+                        // learning the hub already has one configured, silently replacing it.
+                        // Gated on `!status`, not `!statusQuery.isSuccess`: TanStack Query
+                        // flips `isSuccess` to false on ANY failed fetch, including a
+                        // background poll that fails AFTER a successful initial load, while
+                        // still retaining the last-loaded `data` -- using `isSuccess` here
+                        // would replace an already-configured view (hint, Remove, Check now,
+                        // and any in-progress password input) with this loading/error block
+                        // on every failed 5-min poll, even though the last known status is
+                        // still sitting right there in `status`. Only the guidance/configured
+                        // split below may decide "unconfigured"; this block is only ever
+                        // "we have never successfully learned anything yet".
                         <div className="space-y-2 text-sm">
                             {statusQuery.isError ? (
                                 <>
@@ -265,6 +274,23 @@ export default function SettingsGithubPage() {
                                 vanishes the instant the winning credential's status loads,
                                 and a fast refresh can make that look like the rejected
                                 submission actually succeeded. */}
+                            {/* Suppressed on the same combined state the guidance box below
+                                already suppresses itself for (!configured && cleartext): the
+                                cleartext warning already says everything there is to say when
+                                the field it's gating isn't shown either way, and stacking a
+                                second amber box on top of it is noise, not new information. */}
+                            {statusQuery.isError && !(pageIsCleartext && !status?.configured) && (
+                                <p className="rounded-lg border border-[var(--app-border)] bg-[var(--app-subtle-bg)] p-2 text-xs text-amber-600">
+                                    {t('settings.github.refreshError')}{' '}
+                                    <button
+                                        type="button"
+                                        className="underline"
+                                        onClick={() => void statusQuery.refetch()}
+                                    >
+                                        {t('settings.github.retry')}
+                                    </button>
+                                </p>
+                            )}
                             {formError && <p className="text-sm text-red-500">{formError}</p>}
                             {actionError && <p className="text-sm text-red-500">{actionError}</p>}
 

@@ -176,6 +176,78 @@ describe('SettingsGithubPage', () => {
             await screen.findByLabelText(/personal access token/i)
             expect(screen.queryByText(/served over plain HTTP/i)).not.toBeInTheDocument()
         })
+
+        it('does not stack a stale-refresh notice on top of the cleartext warning when a poll fails on an unconfigured, cleartext-served page -- the cleartext warning already says everything there is to say when there is no field to protect either way', async () => {
+            fetchGithubCredential.mockResolvedValueOnce(NOT_CONFIGURED)
+            setPageOrigin('http://192.168.1.50:3006/settings/github')
+            const { queryClient, statusQueryKey } = renderPage()
+
+            await screen.findByText(/served over plain HTTP/i)
+
+            fetchGithubCredential.mockRejectedValueOnce(new Error('network blip'))
+            await act(async () => {
+                await queryClient.refetchQueries({ queryKey: statusQueryKey }).catch(() => {})
+                await new Promise((resolve) => setTimeout(resolve, 0))
+            })
+
+            expect(screen.getByText(/served over plain HTTP/i)).toBeInTheDocument()
+            expect(screen.queryByText(/could not refresh/i)).not.toBeInTheDocument()
+        })
+    })
+
+    describe('a failed status poll after a successful load', () => {
+        it('shows the full load-error screen when the query has never yet had any data', async () => {
+            fetchGithubCredential.mockRejectedValue(new Error('network blip'))
+            renderPage()
+
+            await screen.findByText(/could not load the current github credential status/i)
+            expect(screen.getByRole('button', { name: /retry/i })).toBeInTheDocument()
+            expect(screen.queryByLabelText(/personal access token/i)).not.toBeInTheDocument()
+        })
+
+        it('keeps the last successfully loaded configured view (hint, Remove, Check now) instead of replacing it with the full error screen, when a background poll fails after an earlier success', async () => {
+            fetchGithubCredential.mockResolvedValueOnce({ ...NOT_CONFIGURED, configured: true, hint: '••••cdef' })
+            const { queryClient, statusQueryKey } = renderPage()
+
+            await screen.findByText('••••cdef')
+
+            fetchGithubCredential.mockRejectedValueOnce(new Error('network blip'))
+            await act(async () => {
+                await queryClient.refetchQueries({ queryKey: statusQueryKey }).catch(() => {})
+                // TanStack's notifyManager schedules the resulting re-render via
+                // setTimeout(0) (a macrotask), so this flush is required before any
+                // assertion below reflects the post-refetch DOM -- without it, a
+                // synchronous getByText/getByRole here would still see the PRE-refetch
+                // render and pass trivially regardless of whether the fix is present,
+                // same false-green shape this PR already hit once in round 13.
+                await new Promise((resolve) => setTimeout(resolve, 0))
+            })
+
+            // ...with a stale-refresh notice, not the full load-error screen.
+            await screen.findByText(/could not refresh/i)
+            // The already-loaded view survives the failed refresh...
+            expect(screen.getByText('••••cdef')).toBeInTheDocument()
+            expect(screen.getByRole('button', { name: /remove/i })).toBeInTheDocument()
+            expect(screen.getByRole('button', { name: /check now/i })).toBeInTheDocument()
+            expect(screen.queryByText(/could not load the current github credential status/i)).not.toBeInTheDocument()
+        })
+
+        it('keeps an in-progress password field intact when a background poll fails while the credential is not yet configured', async () => {
+            fetchGithubCredential.mockResolvedValueOnce(NOT_CONFIGURED)
+            const { queryClient, statusQueryKey } = renderPage()
+
+            const input = await screen.findByLabelText(/personal access token/i)
+            fireEvent.change(input, { target: { value: 'github_pat_still_typing' } })
+
+            fetchGithubCredential.mockRejectedValueOnce(new Error('network blip'))
+            await act(async () => {
+                await queryClient.refetchQueries({ queryKey: statusQueryKey }).catch(() => {})
+                await new Promise((resolve) => setTimeout(resolve, 0))
+            })
+
+            await screen.findByText(/could not refresh/i)
+            expect(screen.getByLabelText(/personal access token/i)).toHaveValue('github_pat_still_typing')
+        })
     })
 
     function configuredStatus(check: GithubCredentialCheck, confirmedExpiresAt: string | null = null): GithubCredentialStatus {
