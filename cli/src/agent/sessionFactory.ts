@@ -131,8 +131,11 @@ function realpathOrUndefined(dir: string): string | undefined {
 
 /**
  * canonicalProjectKey's basis for `directory` — git's own common directory
- * for the repo `directory` belongs to, or `directory` itself when it's
- * genuinely, permanently not part of any git repository at all.
+ * for the repo `directory` belongs to. Omits the key entirely when
+ * `directory` isn't part of any git repository: the field is deliberately
+ * git-repository-only. A plain folder with no git has no project identity
+ * to report, and absent is the honest answer there, not a path-shaped
+ * substitute.
  *
  * Deliberately does not branch on "is `directory` a linked worktree":
  * discoverGitCommonDir() returns the identical value whether `directory` is
@@ -154,35 +157,29 @@ function realpathOrUndefined(dir: string): string | undefined {
  * entirely from whatever repo the attaching CLI process happens to be
  * invoked from).
  *
- * discoverGitCommonDir()'s `null` and `undefined` mean structurally
- * different things and must not collapse: `null` means `directory` is
- * permanently, provably not part of any git repository (no `.git` entry
- * anywhere above it) — a stable fact that is the SAME on every invocation
- * of that directory, so falling back to `realpath(directory)` here can
- * never disagree with any other session of it; two differently-spelled
- * (e.g. symlinked) paths to the identical non-git directory still collapse
- * to the same key, which is the whole point. `undefined` means a `.git`
- * entry WAS found but git itself then failed to resolve an identity from
- * it, for any reason (dubious ownership, a worktree whose administrative
- * data is gone, a transient hiccup) — here the key must be omitted rather
- * than falling back, because a *different* invocation of the identical
- * directory might succeed and compute the true git-common-dir value,
- * leaving two sessions of the same directory with two different,
- * disagreeing keys. A present-but-wrong key, by comparison to a sibling's
- * correct one, is exactly the failure mode this field exists to avoid —
- * worse than never resolving one at all, since a consumer that trusts a
- * present key over the path heuristic (the obvious reading of this
- * field's purpose) would read the disagreement as two different projects.
- * An intermediate version collapsed both states to a uniform fallback,
- * reasoning the fallback value is never derived from git identity so it's
- * equally harmless either way — true for *correlated* failures (two
- * sessions hitting the identical failure together) but not for this
- * *uncorrelated* one, which is the gap that sent this back to two states.
+ * An earlier version fell back to `realpath(directory)` when `directory`
+ * was genuinely, permanently not a git repository, reasoning that fact is
+ * stable across invocations — which it is — so it can never disagree with
+ * *itself*. What it missed: `git init` on an existing working directory is
+ * an ordinary workflow, not an edge case, and it's a state *change*, not a
+ * failure — a session before `git init` got `realpath(directory)`; a
+ * session after got the real git-common-dir value. Two present,
+ * non-matching keys for the literal same directory, confirmed by direct
+ * repro before reverting this. The pre-existing path heuristic groups both
+ * sessions today (their `path` is identical either way); this field would
+ * have silently un-grouped them the moment someone added version control —
+ * not a transient disagreement to weigh against a benefit, but a routine
+ * action breaking grouping that already worked. The symlink-collapse
+ * benefit this fallback bought for plain, non-git folders was real but
+ * weaker than the cost: multi-spelling confusion is a property of
+ * worktrees and submodules (what #2978 is actually about), not of
+ * ordinary working directories, so losing it for non-git folders gives up
+ * little while closing a routine-workflow regression.
  */
 function resolveProjectCanonicalKey(directory: string): string | undefined {
     const gitCommonDir = discoverGitCommonDir(directory)
-    if (gitCommonDir === undefined) return undefined
-    return realpathOrUndefined(gitCommonDir ?? directory)
+    if (gitCommonDir === null || gitCommonDir === undefined) return undefined
+    return realpathOrUndefined(gitCommonDir)
 }
 
 export function buildSessionMetadata(options: {

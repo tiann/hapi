@@ -301,7 +301,10 @@ describe('bootstrapExistingSession', () => {
         // (an earlier, rejected design for this fix) would have accepted as
         // "relevant" even though workingDirectory isn't a git repo at all.
         // Rediscovering fresh via git means there's nothing to accept: it
-        // just finds no worktree and falls back to workingDirectory itself.
+        // just finds no worktree, and omits the key (changed by design, not
+        // because this assertion was in the way — the field is deliberately
+        // git-repository-only now, see resolveProjectCanonicalKey's doc
+        // comment), rather than falling back to workingDirectory itself.
         const oldWorktreeBase = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-reopen-nongit-old-base-'))
         const liveWorkingDirectory = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-reopen-nongit-cwd-'))
         try {
@@ -322,8 +325,7 @@ describe('bootstrapExistingSession', () => {
                 workingDirectory: liveWorkingDirectory
             })
 
-            expect(result.metadata.canonicalProjectKey).toBe(realpathSync(liveWorkingDirectory))
-            expect(result.metadata.canonicalProjectKey).not.toBe(realpathSync(oldWorktreeBase))
+            expect('canonicalProjectKey' in result.metadata).toBe(false)
         } finally {
             rmSync(oldWorktreeBase, { recursive: true, force: true })
             rmSync(liveWorkingDirectory, { recursive: true, force: true })
@@ -755,8 +757,22 @@ describe('bootstrapExistingSession', () => {
         expect(metadata).not.toHaveProperty('hostStartMarker')
     })
 
-    it('records the realpath of the working directory as canonicalProjectKey', () => {
-        // os.tmpdir() always exists, so realpath succeeds for real.
+    it('omits canonicalProjectKey for a plain, non-git working directory — the field is deliberately git-repository-only', () => {
+        // Changed by design, not because this test was in the way: an
+        // earlier version recorded realpath(workingDirectory) here. That
+        // broke on a routine workflow — `git init` on an existing working
+        // directory is ordinary, not an edge case, and it's a state
+        // *change*, not a failure: a session before init got
+        // realpath(directory); a session after got the real
+        // git-common-dir value. Two present, non-matching keys for the
+        // literal same directory, confirmed by direct repro before
+        // reverting this. The pre-existing path heuristic groups both
+        // sessions today (same `path` either way); this field would have
+        // silently un-grouped them the moment someone added version
+        // control. The symlink-collapse benefit this fallback bought for
+        // plain non-git folders was real but weaker than that cost — see
+        // resolveProjectCanonicalKey's own doc comment for the full
+        // reasoning. os.tmpdir() always exists and is never a git repo.
         const realDir = os.tmpdir()
         const metadata = buildSessionMetadata({
             flavor: 'claude',
@@ -766,8 +782,38 @@ describe('bootstrapExistingSession', () => {
             now: 123
         })
 
-        expect(metadata.canonicalProjectKey).toBeDefined()
-        expect(metadata.canonicalProjectKey).toBe(realpathSync(realDir))
+        expect('canonicalProjectKey' in metadata).toBe(false)
+    })
+
+    it('omits before git init and resolves a real key after, rather than two present, disagreeing values — the motivating case for this design', () => {
+        // The exact scenario that reverted the realpath(directory)
+        // fallback: a session in a plain working directory, then a
+        // second session in the identical directory after `git init`.
+        // Omitting before init (instead of falling back to
+        // realpath(directory)) means the pre-existing path heuristic
+        // handles this pair correctly — a session with no key compares
+        // by path, and both sessions share the identical `path` string
+        // regardless of git state. The old fallback design produced two
+        // present, non-matching keys here instead (realpath(directory)
+        // vs. the real git-common-dir value), which a consumer trusting
+        // key equality would read as two different projects even though
+        // nothing about the directory's *location* ever changed.
+        const dir = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-gitinit-transition-'))
+        try {
+            const before = buildSessionMetadata({
+                flavor: 'claude', startedBy: 'terminal', workingDirectory: dir, machineId: 'machine-1', now: 123
+            })
+            expect('canonicalProjectKey' in before).toBe(false)
+
+            initGitRepo(dir)
+
+            const after = buildSessionMetadata({
+                flavor: 'claude', startedBy: 'terminal', workingDirectory: dir, machineId: 'machine-1', now: 123
+            })
+            expect(after.canonicalProjectKey).toBe(realpathSync(join(dir, '.git')))
+        } finally {
+            rmSync(dir, { recursive: true, force: true })
+        }
     })
 
     it('omits canonicalProjectKey when the directory cannot be realpathed', () => {
@@ -813,7 +859,12 @@ describe('bootstrapExistingSession', () => {
         // itself knows nothing about — env vars describing some OTHER
         // worktree (set for this process's own invocation) must never leak
         // into a different directory's canonical path. workingDirectory here
-        // is a plain, unrelated directory with no git repo at all.
+        // is a plain, unrelated directory with no git repo at all, so
+        // canonicalProjectKey is omitted entirely (the field is
+        // deliberately git-repository-only, changed by design — see
+        // resolveProjectCanonicalKey's doc comment); omission by itself
+        // already proves nothing leaked, since a leak would have produced
+        // a *defined* key derived from the env vars' own paths.
         const unrelatedWorktreeCheckout = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-write-unrelated-'))
         const attachedWorkingDirectory = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-write-attached-'))
         const worktreeEnvKeys = [
@@ -838,8 +889,7 @@ describe('bootstrapExistingSession', () => {
                 now: 123
             })
 
-            expect(metadata.canonicalProjectKey).toBe(realpathSync(attachedWorkingDirectory))
-            expect(metadata.canonicalProjectKey).not.toBe(realpathSync(os.tmpdir()))
+            expect('canonicalProjectKey' in metadata).toBe(false)
         } finally {
             rmSync(unrelatedWorktreeCheckout, { recursive: true, force: true })
             rmSync(attachedWorkingDirectory, { recursive: true, force: true })

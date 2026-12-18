@@ -41,55 +41,49 @@ export function readWorktreeEnv(): WorktreeInfo | null {
  * process's own invocation can't redirect the probe at a different
  * repository than `dir`.
  *
- * Returns three distinct states a caller must not collapse: `null` means
- * `dir` is genuinely, permanently not part of any git repository — no
- * `.git` entry anywhere above it on disk — which is a stable, structural
- * fact about the directory (it can't start being "sometimes true" between
- * invocations the way a probe failure can), so falling back to
- * `realpath(dir)` there is safe and, in fact, the whole point: two
- * spellings of the same non-git directory still collapse. `undefined`
- * means a `.git` entry WAS found but git itself then failed to resolve an
- * identity from it, for any reason — dubious-ownership protection, a
- * permission error, a worktree whose administrative data is gone, git
- * transiently missing, the TOCTOU race in physicalDir() below — where the
- * caller must omit rather than guess (see resolveProjectCanonicalKey's own
- * doc comment for the concrete failure this guards against: a transient
- * failure producing a key that disagrees with a sibling session of the
- * identical directory that succeeded).
+ * Returns three distinct states, though the caller (resolveProjectCanonicalKey)
+ * now omits the key on either kind of "no identity" result — see that
+ * function's own doc comment for why a fallback for the `null` case was
+ * tried and reverted. The states are kept distinct here anyway, because
+ * they still mean different things internally (see runCanonicalKeyProbe's
+ * logging below): `null` means `dir` is genuinely, permanently not part
+ * of any git repository — no `.git` entry anywhere above it on disk —
+ * which is the common, unremarkable, expected case for most working
+ * directories and not worth logging. `undefined` means either a `.git`
+ * entry WAS found but git itself then failed to resolve an identity from
+ * it (dubious-ownership protection, a permission error, a worktree whose
+ * administrative data is gone, git transiently missing), or the `.git`
+ * lookup itself couldn't be completed (an unreadable parent directory) —
+ * an anomaly worth logging either way, even though the caller treats it
+ * identically to `null` now.
  *
  * The `null`/`undefined` split is answered by a plain filesystem walk
  * (hasGitEntryAtOrAbove, below), never by classifying git's stderr text.
  * An earlier version used stderr matching for exactly this split —
  * "genuinely not a repo" vs "ambiguous" — and three review rounds each
  * added one more message to it (git has many diagnostics, they vary by
- * version and locale). That version was deleted entirely in favor of
- * always falling back, which in turn missed this same split's safety
- * argument from the other direction (a transient git failure can
- * disagree with a successful sibling; a permanently-missing `.git` entry
- * never can, so it was never the risky case to begin with). This
- * filesystem check restores the split properly: no message enumeration,
- * no locale/version dependency, a strictly cheaper question answered
- * before git is ever invoked at all. Verified it has no false negative
- * under this code's own constraints before relying on it: the only
- * standard ways git resolves an identity *without* a discoverable `.git`
- * entry are `GIT_DIR`/`GIT_WORK_TREE`, and minimalGitEnv() already never
- * forwards either — confirmed by direct repro against both a linked
- * worktree whose administrative data was deleted (its `.git` *file*
- * survives; git itself still fails, correctly landing in the `undefined`
- * branch) and a `--separate-git-dir` checkout (its `.git` *file*, not
- * directory, is what the walk needs to find, and does).
+ * version and locale), so it was deleted entirely. This filesystem check
+ * answers the same split cheaply and without any message enumeration:
+ * confirmed, before relying on it, that the only standard ways git
+ * resolves an identity *without* a discoverable `.git` entry are
+ * `GIT_DIR`/`GIT_WORK_TREE`, and minimalGitEnv() already never forwards
+ * either — checked directly against both a linked worktree whose
+ * administrative data was deleted (its `.git` *file* survives; git
+ * itself still fails, correctly landing in the `undefined` branch) and a
+ * `--separate-git-dir` checkout (its `.git` *file*, not directory, is
+ * what the walk needs to find, and does).
  *
  * This is the third time a guard in this mechanism got deleted rather
  * than extended (the borrowed worktree source, the worktree-vs-not
- * branch) and the fourth time a simplification needed correcting rather
- * than just reverting (this one): each round moved the line, not just
- * patched around where it last broke.
+ * branch) and the fifth time a simplification needed correcting rather
+ * than just reverting: each round moved the line, not just patched
+ * around where it last broke.
  *
  * Still logs an unclassified git-probe failure's raw message (see
- * runCanonicalKeyProbe below) without branching on it: the `undefined`
- * branch now silently omits the key, so the log line is the only thing
- * that makes a systematic failure — a git version change, a permissions
- * regression, a container quirk — discoverable at all.
+ * runCanonicalKeyProbe below) without branching on it: the key is now
+ * silently omitted on every "no identity" outcome, so the log line is
+ * the only thing that makes a systematic failure — a git version change,
+ * a permissions regression, a container quirk — discoverable at all.
  */
 export function discoverGitCommonDir(dir: string): string | null | undefined {
     const resolvedDir = physicalDir(dir);
