@@ -298,6 +298,7 @@ describe('formatInspectPeerReport', () => {
             machine: 'studio',
             lifecycleState: null,
             updatedAt: 1_700_000_000_000,
+            pendingRequests: [],
             messages: [
                 { id: '1', role: 'user', text: 'hello', createdAt: 1 },
                 { id: '2', role: 'agent', text: 'world', createdAt: 2 }
