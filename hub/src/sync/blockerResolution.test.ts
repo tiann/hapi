@@ -111,6 +111,13 @@ describe('resolveGithubBlocker', () => {
         expect(resolveGithubBlocker(
             { state: 'closed', state_reason: 'duplicate' }
         )).toBe('open')
+        // Enumerated but not a dedicated branch — fail closed via completed-only.
+        expect(resolveGithubBlocker(
+            { state: 'closed', state_reason: 'reopened' }
+        )).toBe('open')
+        expect(resolveGithubBlocker(
+            { state: 'open', state_reason: 'reopened' }
+        )).toBe('open')
         // Linked-PR bare #N waits require pull_request metadata (#2967).
         expect(resolveGithubBlocker(
             { state: 'closed', state_reason: 'completed' },
