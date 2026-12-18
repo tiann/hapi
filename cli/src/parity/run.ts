@@ -37,14 +37,6 @@ export async function run(name: string, binary?: string) {
     mkdirSync(home)
     const cwd = join(out, 'project')
     mkdirSync(cwd)
-    // Opt-in per scenario: most scenarios deliberately run from a plain,
-    // non-git directory (that's realistic too — not every session starts
-    // inside a repo), but at least one scenario needs a real git identity
-    // so canonicalProjectKey's *presence* stays under parity coverage, not
-    // just its absence. A corpus that only ever asserts the field is
-    // missing can't distinguish "correctly scoped to git repos" from
-    // "stopped being emitted at all".
-    if (scenario.initGit) execFileSync('git', ['init', '-q'], { cwd })
     const changes = new EventEmitter()
     const changed = () => { changes.emit('change') }
     const hub = await fakeHub(out, changed)
@@ -59,6 +51,33 @@ export async function run(name: string, binary?: string) {
         CLI_API_TOKEN: token, HAPI_HOSTNAME: 'parity', HAPI_CLAUDE_PATH: join(parity, 'fakes/fake-claude.ts'),
         PARITY_AGENT_SCRIPT: join(directory, scenario.agentScript), PARITY_OUT: out, TZ: 'UTC', LC_ALL: 'C',
         HAPI_CLI_EXECUTABLE: join(cli, 'bin/hapi.cjs')
+    }
+    // Opt-in per scenario: most scenarios deliberately run from a plain,
+    // non-git directory (that's realistic too — not every session starts
+    // inside a repo), but at least one scenario needs a real git identity
+    // so canonicalProjectKey's *presence* stays under parity coverage, not
+    // just its absence. A corpus that only ever asserts the field is
+    // missing can't distinguish "correctly scoped to git repos" from
+    // "stopped being emitted at all".
+    //
+    // `git init` is not hermetic on its own: it reads init.defaultBranch,
+    // init.templateDir, core.hooksPath, and core.autocrlf from whatever
+    // global and system config happen to exist on the machine recording
+    // or replaying this scenario — confirmed by direct repro (a fake
+    // global config with a custom default branch name changed the
+    // resulting branch) before relying on isolation here. A parity
+    // corpus that only replays identically on the machine that recorded
+    // it isn't a parity corpus. Matches the same minimal-env discipline
+    // `minimalGitEnv()` already uses in production: `env.HOME` here is
+    // already the isolated temp dir (no `.gitconfig` ever written there),
+    // and GIT_CONFIG_GLOBAL/GIT_CONFIG_SYSTEM=/dev/null plus an explicit,
+    // empty `--template=` and explicit `-b main` close the remaining gaps
+    // that don't route through HOME at all.
+    if (scenario.initGit) {
+        execFileSync('git', ['init', '-q', '-b', 'main', '--template='], {
+            cwd,
+            env: { ...env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' }
+        })
     }
     writeFileSync(join(home, 'settings.json'), JSON.stringify({ machineId }))
     const runner = spawn(bun, [join(parity, 'fakes/runner.ts'), 'runner', 'start-sync'], { env, cwd, stdio: ['pipe', 'pipe', 'inherit'] })
