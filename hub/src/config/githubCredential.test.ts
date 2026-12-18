@@ -449,7 +449,7 @@ describe('githubCredential', () => {
         it('returns not-configured status when nothing is saved', async () => {
             dir = makeTempDir()
             const status = await getGithubCredentialStatus(dir)
-            expect(status).toEqual({ configured: false, hint: null, broadScopeWarning: false, check: null, revision: 0 })
+            expect(status).toEqual({ configured: false, hint: null, broadScopeWarning: false, check: null, confirmedExpiresAt: null, revision: 0 })
         })
 
         it('throws, rather than reporting not-configured, when settings.json is malformed — the hub cannot tell "nothing saved" from "cannot read what was saved"', async () => {

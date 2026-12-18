@@ -180,6 +180,13 @@ export interface GithubCredentialStatus {
     hint: string | null
     broadScopeWarning: boolean
     check: GithubCredentialCheck | null
+    /**
+     * The date actually used to infer an `expired`/`inferred` result --
+     * separate from `check.expiresAt`, which can carry a different,
+     * fresher (but unconfirmed) date from the same response's own header.
+     * `null` when nothing has ever been confirmed for this token.
+     */
+    confirmedExpiresAt: string | null
     /** Echo back as `expectedRevision` on the next setGithubCredential call. */
     revision: number
 }

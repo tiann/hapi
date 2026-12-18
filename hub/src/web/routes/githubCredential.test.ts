@@ -9,6 +9,7 @@ const NOT_CONFIGURED: GithubCredentialStatus = {
     hint: null,
     broadScopeWarning: false,
     check: null,
+    confirmedExpiresAt: null,
     revision: 0,
 }
 
@@ -94,6 +95,7 @@ describe('github credential routes', () => {
                 error: null,
                 checkedAt: '2026-01-01T00:00:00.000Z',
             },
+            confirmedExpiresAt: null,
             revision: 1,
         }
         let receivedToken: string | null = null
@@ -169,6 +171,7 @@ describe('github credential routes', () => {
             hint: '••••aaaa',
             broadScopeWarning: false,
             check: null,
+            confirmedExpiresAt: null,
             revision: 2,
         }
         const app = createApp({
@@ -217,6 +220,7 @@ describe('github credential routes', () => {
             hint: '••••bbbb',
             broadScopeWarning: false,
             check: null,
+            confirmedExpiresAt: null,
             revision: 5,
         }
         const app = createApp({
@@ -250,6 +254,7 @@ describe('github credential routes', () => {
             hint: '••••cccc',
             broadScopeWarning: false,
             check: null,
+            confirmedExpiresAt: null,
             revision: 3,
         }
         const app = createApp({

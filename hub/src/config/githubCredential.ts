@@ -89,6 +89,18 @@ export interface GithubCredentialStatus {
     broadScopeWarning: boolean
     check: GithubCredentialCheck | null
     /**
+     * The date actually used to infer `check.result === 'expired'` with
+     * `expiredReason === 'inferred'` -- separate from `check.expiresAt`
+     * because that field can carry a DIFFERENT, fresher (but unconfirmed)
+     * date from the same 401 response's own header, while the inference
+     * itself is drawn from the last CONFIRMED date, which may be older.
+     * Without exposing this, the page has no way to show a date that
+     * actually agrees with its own "recorded expiry has also passed"
+     * headline for that case. `null` whenever nothing has ever been
+     * confirmed for this token.
+     */
+    confirmedExpiresAt: string | null
+    /**
      * Opaque monotonic counter. A caller that wants to save a replacement
      * must echo this back as `expectedRevision` on the PUT — see
      * {@link setGithubCredential}'s doc comment for why that's required
@@ -551,6 +563,7 @@ function buildStatus(stored: StoredGithubCredential): GithubCredentialStatus {
         hint: token ? maskSecret(token) : null,
         broadScopeWarning: hasBroadScope(stored.check?.classicScopes ?? null),
         check: stored.check ?? null,
+        confirmedExpiresAt: stored.confirmedExpiresAt ?? null,
         revision: stored.revision ?? 0,
     }
 }

@@ -15,6 +15,7 @@ const NOT_CONFIGURED: GithubCredentialStatus = {
     hint: null,
     broadScopeWarning: false,
     check: null,
+    confirmedExpiresAt: null,
     revision: 5,
 }
 
@@ -115,8 +116,8 @@ describe('SettingsGithubPage', () => {
         expect(clearGithubCredential).toHaveBeenCalledWith(5)
     })
 
-    function configuredStatus(check: GithubCredentialCheck): GithubCredentialStatus {
-        return { configured: true, hint: '••••cdef', broadScopeWarning: false, check, revision: 1 }
+    function configuredStatus(check: GithubCredentialCheck, confirmedExpiresAt: string | null = null): GithubCredentialStatus {
+        return { configured: true, hint: '••••cdef', broadScopeWarning: false, check, confirmedExpiresAt, revision: 1 }
     }
 
     const PAST = new Date(Date.now() - 86_400_000).toISOString()
@@ -143,7 +144,7 @@ describe('SettingsGithubPage', () => {
     })
 
     it('labels a past expiry as a neutral "recorded" date, not "Expired", when the result was only inferred from the clock, not confirmed by GitHub', async () => {
-        fetchGithubCredential.mockResolvedValue(configuredStatus({ ...BASE_CHECK, result: 'expired', expiredReason: 'inferred', expiresAt: PAST }))
+        fetchGithubCredential.mockResolvedValue(configuredStatus({ ...BASE_CHECK, result: 'expired', expiredReason: 'inferred', expiresAt: PAST }, PAST))
         renderPage()
 
         await screen.findByText(/^Recorded expiry: /)
@@ -168,13 +169,19 @@ describe('SettingsGithubPage', () => {
         expect(screen.queryByText(/^Expires /)).not.toBeInTheDocument()
     })
 
-    it('falls back to "Recorded expiry", not "Expires {date}", when an inferred-expiry 401 supplies its own fresh (but unconfirmed) future date -- that date must not read as a plain future expiry directly under "recorded expiry has also passed"', async () => {
-        const futureDate = new Date(Date.now() + 86_400_000).toISOString()
-        fetchGithubCredential.mockResolvedValue(configuredStatus({ ...BASE_CHECK, result: 'expired', expiredReason: 'inferred', expiresAt: futureDate }))
+    it('displays the CONFIRMED date actually used for the inference, not the 401\'s own fresher-but-unconfirmed header date -- otherwise the date on screen would disagree with the "recorded expiry has also passed" headline above it', async () => {
+        const confirmedPastDate = new Date(Date.now() - 86_400_000).toISOString()
+        const freshUnconfirmedFutureDate = new Date(Date.now() + 86_400_000).toISOString()
+        fetchGithubCredential.mockResolvedValue(
+            configuredStatus(
+                { ...BASE_CHECK, result: 'expired', expiredReason: 'inferred', expiresAt: freshUnconfirmedFutureDate },
+                confirmedPastDate
+            )
+        )
         renderPage()
 
-        await screen.findByText(/^Recorded expiry: /)
-        expect(screen.queryByText(/^Expires /)).not.toBeInTheDocument()
-        expect(screen.queryByText(/^Expired/)).not.toBeInTheDocument()
+        const dateLine = await screen.findByText(/^Recorded expiry: /)
+        expect(dateLine.textContent).toContain(new Date(confirmedPastDate).toLocaleString())
+        expect(dateLine.textContent).not.toContain(new Date(freshUnconfirmedFutureDate).toLocaleString())
     })
 })
