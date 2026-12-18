@@ -727,7 +727,7 @@ describe('usage service', () => {
         try {
             const metadata = { path: '/tmp', host: 'test', flavor: 'claude' }
             const source = store.sessions.getOrCreateSession('usage-resume-source', metadata, null, 'default')
-            for (let index = 0; index < 70; index += 1) {
+            for (let index = 0; index < 140; index += 1) {
                 addModelLessUsage(store, source.id, `moved-${index}`)
             }
 
@@ -745,9 +745,9 @@ describe('usage service', () => {
             }))
 
             const summary = await pendingSummary
-            expect(summary.totals.requests).toBe(71)
+            expect(summary.totals.requests).toBe(141)
             expect(summary.totals.sessions).toBe(1)
-            expect(store.usage.getEvents([replacement])).toHaveLength(71)
+            expect(store.usage.getEvents([replacement])).toHaveLength(141)
         } finally {
             store.close()
         }
