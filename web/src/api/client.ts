@@ -420,6 +420,28 @@ export class ApiClient {
         attempt: number = 0,
         overrideToken?: string | null
     ): Promise<T> {
+        // Same third-party-unrevocable-vs-hub-revocable asymmetry that justifies
+        // fetchCredentialThroughAuthProxy's redirect refusal (see its own comment for the full
+        // reasoning) -- its third appearance in this feature, now at the transport layer: the
+        // documented cleartext-LAN browser/PWA path (docs/guide/faq.md) is an accepted tradeoff
+        // for the hub's OWN session token, which the hub itself can revoke. Extending that same
+        // unencrypted channel to also carry a GitHub PAT hands the identical exposure to a
+        // credential the hub has no say over revoking. Loopback is exempt -- that traffic never
+        // leaves the machine, so there is no network to observe it on. Unlike the redirect guard,
+        // this is a constraint on a capability that doesn't exist anywhere else yet, not a
+        // restriction on a flow people already depend on -- the two is-this-too-broad misses
+        // earlier in this feature were both regressions against existing behavior; this isn't.
+        const { protocol, hostname } = new URL(this.buildUrl(path), window.location.href)
+        // URL.hostname returns IPv6 addresses bracketed ('[::1]', not '::1') -- checking both
+        // forms matches the convention already used for this exact pitfall elsewhere in this
+        // codebase (cli/src/usageQuery/execute.ts's isLoopbackHostname).
+        const isLoopback = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]'
+        if (protocol !== 'https:' && !isLoopback) {
+            throw new Error(
+                'Saving a GitHub token requires HTTPS outside localhost. Run `hapi hub --relay`, or place an HTTPS reverse proxy/tunnel in front of the hub, then retry from its HTTPS URL.'
+            )
+        }
+
         const headers = new Headers(init?.headers)
         const liveToken = this.getToken ? this.getToken() : null
         const authToken = overrideToken !== undefined

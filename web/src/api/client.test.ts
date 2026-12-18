@@ -774,6 +774,40 @@ describe('ApiClient auth proxy redirect', () => {
         expect(fetchMock).toHaveBeenCalledTimes(1)
     })
 
+    // Unlike the redirect guard, this constrains a capability being
+    // introduced, not an existing flow people already depend on -- nobody
+    // saves a GitHub PAT over LAN HTTP today, because the feature doesn't
+    // exist without this diff. Refuses outright, before any network call.
+    it('setGithubCredential refuses outright over a non-loopback cleartext origin, without making any network call', async () => {
+        const api = new ApiClient('test-token', { baseUrl: 'http://192.168.1.50:3006' })
+        await expect(api.setGithubCredential('github_pat_secret', 0)).rejects.toThrow(/requires HTTPS/)
+        expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    it('setGithubCredential allows cleartext HTTP on localhost -- that traffic never leaves the machine', async () => {
+        fetchMock.mockResolvedValueOnce({ type: 'basic', status: 200, ok: true, json: async () => ({}) } as unknown as Response)
+
+        const api = new ApiClient('test-token', { baseUrl: 'http://localhost:3006' })
+        await expect(api.setGithubCredential('github_pat_secret', 0)).resolves.toBeTruthy()
+    })
+
+    it('setGithubCredential allows cleartext HTTP on 127.0.0.1', async () => {
+        fetchMock.mockResolvedValueOnce({ type: 'basic', status: 200, ok: true, json: async () => ({}) } as unknown as Response)
+
+        const api = new ApiClient('test-token', { baseUrl: 'http://127.0.0.1:3006' })
+        await expect(api.setGithubCredential('github_pat_secret', 0)).resolves.toBeTruthy()
+    })
+
+    // URL.hostname returns IPv6 loopback bracketed ('[::1]'), not '::1' --
+    // a naive check against the unbracketed form alone would incorrectly
+    // refuse this legitimate loopback deployment.
+    it('setGithubCredential allows cleartext HTTP on the bracketed IPv6 loopback address', async () => {
+        fetchMock.mockResolvedValueOnce({ type: 'basic', status: 200, ok: true, json: async () => ({}) } as unknown as Response)
+
+        const api = new ApiClient('test-token', { baseUrl: 'http://[::1]:3006' })
+        await expect(api.setGithubCredential('github_pat_secret', 0)).resolves.toBeTruthy()
+    })
+
     // clearGithubCredential and recheckGithubCredential carry no body at all -- the PAT isn't
     // sent in either request, so unlike setGithubCredential they have nothing
     // fetchCredentialThroughAuthProxy protects, and must behave like any other write: succeed

@@ -38,12 +38,16 @@ export async function fetchThroughAuthProxy(input: string, init?: RequestInit): 
  * indefinitely and HAPI cannot revoke it; that's a materially different
  * risk than a hub session token or an ordinary request body, both scoped
  * to the hub, already behind its own auth, and revocable by the hub
- * itself. This asymmetry is why the refusal lives in a separate, narrowly
- * named function rather than a flag on the shared helper: routing a call
- * through THIS function is the declaration that it carries that kind of
- * credential, not an optional parameter a future caller could forget to
- * set. Only `setGithubCredential`'s PUT -- the one request that actually
- * carries the raw PAT -- routes through it; clearing or rechecking the
+ * itself. **This is the asymmetry behind every GitHub-credential-specific
+ * guard in this feature** -- the same reasoning also gates
+ * `ApiClient.requestCredential`'s transport check (client.ts), which
+ * refuses to send the PAT over the documented cleartext-LAN path at all.
+ * It's why the refusal lives in a separate, narrowly named function
+ * rather than a flag on the shared helper: routing a call through THIS
+ * function is the declaration that it carries that kind of credential,
+ * not an optional parameter a future caller could forget to set. Only
+ * `setGithubCredential`'s PUT -- the one request that actually carries
+ * the raw PAT -- routes through it; clearing or rechecking the
  * credential sends no body at all, so they stay on the ordinary path.
  *
  * This protects the PAT specifically. The general problem -- a
