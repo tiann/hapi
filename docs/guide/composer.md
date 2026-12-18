@@ -34,7 +34,7 @@ To push a queued message into the running turn, press its **Steer** button.
 | Codex | Yes |
 | OpenCode | Yes |
 | Cursor | Yes for ACP sessions. Older stream-json Cursor sessions cannot steer. |
-| Antigravity | Yes when running over `agy acp`. The steer is folded in after any running tool call finishes. |
+| Antigravity | Yes when running over `agy acp`. The steer is folded in after any running tool call finishes, and is marked delivered once agy records it, usually within seconds. |
 | Pi | Yes |
 | Gemini, Kimi, Copilot, Grok Build, DeepSeek Harness | No — messages always queue |
 

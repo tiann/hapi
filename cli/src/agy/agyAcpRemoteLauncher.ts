@@ -85,6 +85,9 @@ const REACTIVE_SETTLE_MS = 250;
 const REACTIVE_TOOL_PARK_MS = 1_500;
 const REACTIVE_SLOW_TOOL_PARK_MS = 10_000;
 const REACTIVE_MAX_IDLE_MS = 10 * 60_000;
+// agy >= 1.5.9 sends no echo for a steer, but writes it to its transcript as
+// soon as it takes it; HAPI looks there while steers wait.
+const STEER_TRANSCRIPT_POLL_MS = 750;
 
 /** `always-proceed` stays in agy's default mode; HAPI answers its requests. */
 export function agyAcpModeForPermission(mode: PermissionMode | undefined): string {
@@ -275,6 +278,20 @@ function agyTurnConfigKey(mode: AgyMode): string {
     });
 }
 
+/** A steer's text as agy writes it into a transcript USER_INPUT step (no images). */
+function promptTextForTranscript(prompt: PromptContent[]): string {
+    return normalizeEcho(prompt
+        .map((block) => block.type === 'text' ? block.text : '')
+        .join(' '));
+}
+
+/** The user's text in a transcript USER_INPUT step, without agy's wrapper and metadata. */
+function agyUserRequestText(content: string | undefined): string {
+    if (!content) return '';
+    const wrapped = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/.exec(content);
+    return normalizeEcho(wrapped ? wrapped[1]! : content);
+}
+
 function promptTextForEcho(prompt: PromptContent[]): string {
     return prompt
         .map((block) => block.type === 'text'
@@ -335,7 +352,26 @@ type AgyTurn = {
     steerAnswers: Promise<void>[];
     // agy echoes the prompt first, and that echo may contain a steer's text.
     promptEcho: { text: string; echo: string; done: boolean };
-    unechoedSteers: Array<{ text: string; echo: string; accept: () => void }>;
+    // Steers whose echo or transcript row may still come. A confirmed steer
+    // stays until both came, so its own late echo or row is not taken for
+    // another steer with the same text.
+    steerSignals: Array<{
+        text: string;
+        echo: string;
+        accept: () => void;
+        // Text to find in agy's transcript ('' for image-only steers) and the
+        // last transcript step before the steer was sent.
+        transcriptText: string;
+        afterStepIndex: number;
+        echoed: boolean;
+        recorded: boolean;
+    }>;
+    // Transcript step before this turn's prompt was sent (null until then), the
+    // last step checked for steers, and whether the prompt's own step was seen.
+    promptAfterStepIndex: number | null;
+    steerTranscriptCursor: number;
+    promptStepSeen: boolean;
+    steerTranscriptTimer: ReturnType<typeof setInterval> | null;
     // Steers agy answered without an echo; settled when the turn ends.
     answeredSteers: Array<{ accept: () => void; hold: () => void }>;
     abandonSteers: Array<() => void>;
@@ -1401,7 +1437,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             answerMain,
             steerAnswers: [],
             promptEcho: { text: normalizeEcho(message), echo: '', done: false },
-            unechoedSteers: [],
+            steerSignals: [],
+            promptAfterStepIndex: null,
+            steerTranscriptCursor: -1,
+            promptStepSeen: false,
+            steerTranscriptTimer: null,
             answeredSteers: [],
             abandonSteers: [],
             releaseSteerWait,
@@ -1467,6 +1507,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 const preSyncStepIndex = this.lastTranscriptStepIndex;
                 this.syncTranscriptCursor();
                 turnStartStepIndex = this.lastTranscriptStepIndex;
+                turn.promptAfterStepIndex = turnStartStepIndex;
                 commandWindowAfterStepIndex = turnStartStepIndex;
                 const baseAfterStep = Math.min(
                     opts.replayAfterStepIndex ?? preSyncStepIndex,
@@ -1568,6 +1609,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             // After a Stop or a lost agy process, agy may have dropped a steer
             // it had not echoed yet.
             const endedCleanly = !turn.aborted && !this.backendLost;
+            this.stopSteerTranscriptWatch(turn);
             for (const steer of turn.answeredSteers) {
                 if (endedCleanly) steer.accept();
                 else steer.hold();
@@ -1841,6 +1883,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             return { steered: false, error: 'Antigravity is waiting for your approval or answer; respond to it, then steer' };
         }
 
+        // Anything agy writes after this step may be the steer.
+        const steerAfterStepIndex = readLatestAgyTranscriptStepIndex(this.brainDir, acpSessionId);
         let steer: ReturnType<AcpSdkBackend['beginSoftSteerPrompt']>;
         try {
             steer = backend.beginSoftSteerPrompt(
@@ -1873,7 +1917,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         turn.steers.push(settled);
         turn.steersTaken += 1;
         steerCounted = true;
-        turn.steerAnswers.push(steer.answered.then(() => {
+        turn.steerAnswers.push(steer.answered.then((answer) => {
+            // A refused steer leaves no transcript row; it stops matching
+            // now, before HAPI drains output and puts it back in the queue.
+            if (answer === 'refused' && !resolved) forgetEcho();
             if (this.turn === turn) {
                 turn.answeredAt = Date.now();
             }
@@ -1884,16 +1931,24 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const accept = () => {
             if (resolved) return;
             resolved = true;
-            forgetEcho();
             session.queue.commitReservation(taken);
             this.messageBuffer.addMessage(taken.item.message, 'user');
             session.client.emitMessagesConsumed([localId], { steered: true });
         };
         forgetEcho = () => {
-            turn.unechoedSteers = turn.unechoedSteers.filter((entry) => entry.accept !== accept);
+            turn.steerSignals = turn.steerSignals.filter((entry) => entry.accept !== accept);
         };
-        turn.unechoedSteers.push({ text: normalizeEcho(promptTextForEcho(steerPrompt)), echo: '', accept });
+        turn.steerSignals.push({
+            text: normalizeEcho(promptTextForEcho(steerPrompt)),
+            echo: '',
+            accept,
+            transcriptText: promptTextForTranscript(steerPrompt),
+            afterStepIndex: steerAfterStepIndex,
+            echoed: false,
+            recorded: false
+        });
         turn.abandonSteers.push(markIndeterminate);
+        this.watchSteerTranscript(turn);
 
         try {
             await steer.dispatched;
@@ -1931,6 +1986,72 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         return { steered: true };
     }
 
+    /**
+     * Confirms steers from agy's transcript while they wait: agy >= 1.5.9 sends
+     * no echo for a steer, so without this a steer agy already took would
+     * show as waiting until the turn ends.
+     */
+    private watchSteerTranscript(turn: AgyTurn): void {
+        if (turn.steerTranscriptTimer || turn.promptAfterStepIndex === null) return;
+        const timer = setInterval(() => {
+            let waiting = false;
+            try {
+                waiting = this.turn === turn && this.confirmSteersFromTranscript(turn);
+            } catch (error) {
+                logger.debug('[agy-acp] steer transcript check failed', error);
+            }
+            if (!waiting) this.stopSteerTranscriptWatch(turn);
+        }, STEER_TRANSCRIPT_POLL_MS);
+        timer.unref?.();
+        turn.steerTranscriptTimer = timer;
+    }
+
+    private stopSteerTranscriptWatch(turn: AgyTurn): void {
+        if (!turn.steerTranscriptTimer) return;
+        clearInterval(turn.steerTranscriptTimer);
+        turn.steerTranscriptTimer = null;
+    }
+
+    /** Returns whether steers are still waiting for their transcript step. */
+    private confirmSteersFromTranscript(turn: AgyTurn): boolean {
+        const acpSessionId = this.acpSessionId;
+        const promptAfter = turn.promptAfterStepIndex;
+        const waiting = () => turn.steerSignals.some((entry) => entry.transcriptText && !entry.echoed && !entry.recorded);
+        if (!acpSessionId || promptAfter === null || !waiting()) return false;
+        const steps = readAgyTranscriptStepsAfter(this.brainDir, acpSessionId, Math.max(promptAfter, turn.steerTranscriptCursor));
+        for (const step of steps) {
+            turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
+            if (step.type !== 'USER_INPUT' || step.source !== 'USER_EXPLICIT') continue;
+            let request = agyUserRequestText(step.content);
+            if (!turn.promptStepSeen) {
+                // The turn's first user step is its own prompt, unless it is
+                // exactly a steer (a turn whose prompt left no user step).
+                turn.promptStepSeen = true;
+                const isSteer = request !== turn.promptEcho.text
+                    && turn.steerSignals.some((entry) => !entry.recorded
+                        && entry.transcriptText === request
+                        && entry.afterStepIndex < step.step_index);
+                if (!isSteer) continue;
+            }
+            // agy may fold several steers into one step; the longest text wins
+            // when one steer's text contains another's, then send order.
+            for (;;) {
+                const match = turn.steerSignals
+                    .filter((entry) => !entry.recorded
+                        && entry.transcriptText
+                        && entry.afterStepIndex < step.step_index
+                        && request.includes(entry.transcriptText))
+                    .sort((a, b) => b.transcriptText.length - a.transcriptText.length)[0];
+                if (!match) break;
+                request = normalizeEcho(request.replace(match.transcriptText, ' '));
+                match.recorded = true;
+                match.accept();
+                this.settleSteerSignal(turn, match);
+            }
+        }
+        return waiting();
+    }
+
     private handleUserEcho(text: string): void {
         const turn = this.turn;
         if (!turn) return;
@@ -1951,12 +2072,14 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         // text echoed since it was sent, and the longest match wins when one
         // steer's text contains another's. One chunk may echo several steers,
         // so a match only uses up its own text.
-        const windowSize = turn.unechoedSteers.reduce((size, entry) => Math.max(size, entry.text.length), ECHO_BUFFER_LIMIT);
-        for (const entry of turn.unechoedSteers) {
+        const unechoed = () => turn.steerSignals.filter((entry) => !entry.echoed);
+        const windowSize = unechoed().reduce((size, entry) => Math.max(size, entry.text.length), ECHO_BUFFER_LIMIT);
+        for (const entry of unechoed()) {
             entry.echo = normalizeEcho(`${entry.echo} ${text}`).slice(-windowSize);
         }
         for (;;) {
-            const match = turn.unechoedSteers
+            const pending = unechoed();
+            const match = pending
                 .filter((entry) => {
                     if (!entry.text || !entry.echo.includes(entry.text)) return false;
                     // If every echoed occurrence of this steer could still be part
@@ -1968,7 +2091,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         const pos = entry.echo.indexOf(entry.text, from);
                         if (pos === -1) return false;
                         const tailLen = entry.echo.length - pos;
-                        const isAmbiguousWithLongerSteer = turn.unechoedSteers.some((other) => {
+                        const isAmbiguousWithLongerSteer = pending.some((other) => {
                             if (other === entry || other.text.length <= entry.text.length) return false;
                             let otherFrom = 0;
                             for (;;) {
@@ -1990,11 +2113,19 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 })
                 .sort((a, b) => b.text.length - a.text.length)[0];
             if (!match) return;
-            for (const entry of turn.unechoedSteers) {
+            for (const entry of pending) {
                 if (entry !== match) entry.echo = normalizeEcho(entry.echo.replace(match.text, ' '));
             }
+            match.echoed = true;
             match.accept();
-            if (turn.unechoedSteers.includes(match)) return;
+            this.settleSteerSignal(turn, match);
+        }
+    }
+
+    /** Drops a steer once neither its echo nor its transcript row can still come. */
+    private settleSteerSignal(turn: AgyTurn, entry: AgyTurn['steerSignals'][number]): void {
+        if (entry.echoed && (entry.recorded || !entry.transcriptText)) {
+            turn.steerSignals = turn.steerSignals.filter((other) => other !== entry);
         }
     }
 
