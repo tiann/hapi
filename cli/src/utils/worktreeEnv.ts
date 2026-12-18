@@ -257,11 +257,25 @@ function physicalDir(dir: string): string | undefined {
 // variable whose *absence* makes git do MORE than the operator asked for
 // — more config loaded, or more directories searched — because that's
 // the direction that can turn a correct "no identity" into a wrong,
-// present one. A variable that only makes git do LESS when absent (most
-// of them — GIT_DIR, GIT_WORK_TREE, and anything add-only like
-// GIT_CONFIG_COUNT/KEY/VALUE) is safe to drop by default, since dropping
-// it costs only the weaker realpath(directory) fallback, never a wrong
-// key.
+// present one.
+//
+// An earlier version of this comment tried to shortcut that rule with a
+// syntactic test: "anything add-only, like GIT_CONFIG_COUNT/KEY/VALUE, is
+// safe to drop, since adding config can only grant, never restrict."
+// That's false — config added through any channel can be *restrictive*
+// (`safe.bareRepository=explicit`, `safe.directory` entries, and similar
+// narrow what git will do), so an add-only mechanism can still carry
+// exactly the "does more when dropped" risk the rule exists to catch.
+// GIT_CONFIG_COUNT/KEY_<n>/VALUE_<n> (git's parameterised command-scope
+// config, not a file path) is the live counterexample: tiann/hapi#2996.
+// There is no syntactic shortcut — whether a variable belongs here can
+// only be answered by asking what it actually does, not by which category
+// of mechanism it happens to use. GIT_CONFIG_COUNT/KEY/VALUE is left off
+// this list regardless, not because it's safe to drop by the (wrong) old
+// reasoning, but because a parameterised, indexed family can't be
+// expressed by a flat name list in the first place — see #2996 for the
+// real remedy, which is a different decision about what this probe reads
+// at all, not one more entry here.
 //
 // XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM, and
 // GIT_CONFIG_NOSYSTEM are on this list under that rule's "loads more"

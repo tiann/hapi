@@ -2,7 +2,7 @@ import os from 'node:os'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Session } from '@/api/types'
 import { minimalGitEnv } from '@/utils/worktreeEnv'
@@ -827,6 +827,19 @@ describe('bootstrapExistingSession', () => {
         // key equality would read as two different projects even though
         // nothing about the directory's *location* ever changed.
         const dir = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-gitinit-transition-'))
+        // If TMPDIR points inside a git checkout (a developer's own machine
+        // setup, not anything this test controls), `dir` is nested inside
+        // that ancestor repository before `git init` ever runs here — the
+        // "omits before init" assertion below would then resolve the
+        // ancestor's real key instead of omitting, failing depending on
+        // where the box running the suite happens to keep its temp files.
+        // Fencing discovery at `dir`'s own parent makes this test's result
+        // independent of that: git can't walk past the fence to find an
+        // ancestor's .git, but still finds the repo `initGitRepo` creates
+        // directly inside `dir` for the second assertion, since that never
+        // requires walking up at all.
+        const originalCeiling = process.env.GIT_CEILING_DIRECTORIES
+        process.env.GIT_CEILING_DIRECTORIES = dirname(dir)
         try {
             const before = buildSessionMetadata({
                 flavor: 'claude', startedBy: 'terminal', workingDirectory: dir, machineId: 'machine-1', now: 123
@@ -840,6 +853,8 @@ describe('bootstrapExistingSession', () => {
             })
             expect(after.canonicalProjectKey).toBe(realpathSync(join(dir, '.git')))
         } finally {
+            if (originalCeiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES
+            else process.env.GIT_CEILING_DIRECTORIES = originalCeiling
             rmSync(dir, { recursive: true, force: true })
         }
     })
