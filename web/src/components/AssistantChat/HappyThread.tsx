@@ -147,6 +147,7 @@ const SEARCH_TARGET_QUERY_RETRY_DELAY_MS = 75
 const MAX_SEARCH_TARGET_QUERY_RETRIES = 80
 const MAX_SEARCH_TARGET_CONTEXT_RETRIES = 3
 const MAX_SEARCH_TARGET_RENDER_RETRIES = 120
+const MAX_QUESTION_FOCUS_RETRIES = 10
 const SEARCH_TARGET_SCROLL_DELAYS_MS = [
     0, 16, 50, 120, 250, 500, 900, 1400, 2200, 3500, 5000, 7000,
     10_000, 15_000, 22_000, 30_000, 45_000
@@ -973,6 +974,7 @@ export function HappyThread(props: {
     const searchTargetQueryRetryCountRef = useRef(0)
     const searchTargetContextRetryCountRef = useRef(0)
     const searchTargetRenderRetryCountRef = useRef(0)
+    const questionFocusRetryCountRef = useRef(0)
     const searchTargetScrollTimersRef = useRef<number[]>([])
     const searchTargetScrollCleanupTimerRef = useRef<number | null>(null)
     const preserveSearchTargetScrollOnReleaseRef = useRef(false)
@@ -2022,6 +2024,7 @@ export function HappyThread(props: {
             searchTargetQueryRetryCountRef.current = 0
             searchTargetContextRetryCountRef.current = 0
             searchTargetRenderRetryCountRef.current = 0
+            questionFocusRetryCountRef.current = 0
             searchTargetJumpRef.current = {
                 messageId: targetMessageId,
                 messageQuery: targetSearchQuery,
@@ -2094,6 +2097,21 @@ export function HappyThread(props: {
                 return
             }
 
+            if (props.targetHighlightKind === 'pending-request') {
+                let collapsed = target.closest<HTMLDetailsElement>('details')
+                while (collapsed) {
+                    collapsed.open = true
+                    collapsed = collapsed.parentElement?.closest<HTMLDetailsElement>('details') ?? null
+                }
+            }
+            const answer = props.targetQuestionFocusId ? focusQuestionAnswer(target, props.targetQuestionFocusId) : null
+            if (props.targetQuestionFocusId && !answer && questionFocusRetryCountRef.current < MAX_QUESTION_FOCUS_RETRIES) {
+                // The message anchor can be committed before its live answer form.
+                questionFocusRetryCountRef.current += 1
+                scheduleSearchTargetRetry(SEARCH_TARGET_QUERY_RETRY_DELAY_MS)
+                return
+            }
+
             clearSearchTargetRetryTimer()
             jump.phase = 'complete'
             setIsLocatingSearchTarget(false)
@@ -2108,14 +2126,6 @@ export function HappyThread(props: {
                     targetMessageId
                 )
                 : null
-            if (target instanceof HTMLElement && props.targetHighlightKind === 'pending-request') {
-                let collapsed = target.closest<HTMLDetailsElement>('details')
-                while (collapsed) {
-                    collapsed.open = true
-                    collapsed = collapsed.parentElement?.closest<HTMLDetailsElement>('details') ?? null
-                }
-            }
-            const answer = props.targetQuestionFocusId ? focusQuestionAnswer(target, props.targetQuestionFocusId) : null
             if (answer) {
                 answer.scrollIntoView?.({ block: 'center' })
             } else {

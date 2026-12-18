@@ -39,15 +39,20 @@ export function AsyncQuestionsPanel(props: {
     useEffect(() => {
         const targetRequestId = props.targetRequestId
         if (!targetRequestId || !requests.some(([id]) => id === targetRequestId)) return
-        setExpanded(true)
+        if (!expanded) {
+            setExpanded(true)
+            return
+        }
         setHighlightedRequestId(targetRequestId)
         const openTimer = window.setTimeout(() => {
             const target = requestRefs.current.get(targetRequestId)
             if (!target) return
             target.open = true
             if (props.focusAnswer) {
-                const answer = focusQuestionAnswer(target, targetRequestId) ?? target
-                answer.scrollIntoView?.({ block: 'center' })
+                const answer = focusQuestionAnswer(target, targetRequestId)
+                if (!answer) target.focus({ preventScroll: true })
+                const scrollTarget = answer ?? target
+                scrollTarget.scrollIntoView?.({ block: 'center' })
             } else {
                 target.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
                 target.focus({ preventScroll: true })
@@ -64,7 +69,7 @@ export function AsyncQuestionsPanel(props: {
         return () => {
             window.clearTimeout(openTimer)
         }
-    }, [props.focusAnswer, props.onTargetConsumed, props.targetRequestId, props.targetVersion, requestIds])
+    }, [expanded, props.focusAnswer, props.onTargetConsumed, props.targetRequestId, props.targetVersion, requestIds])
 
     if (requests.length === 0) return null
 

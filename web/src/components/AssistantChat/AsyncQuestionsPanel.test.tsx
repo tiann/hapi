@@ -45,6 +45,27 @@ describe('AsyncQuestionsPanel', () => {
         expect(first).toHaveValue('Draft for the first question')
     })
 
+    it('focuses the first choice even when an answer note already exists', async () => {
+        const request = question('Choose a region', 1)
+        const { props, rerender } = setup({
+            choose: {
+                ...request,
+                arguments: {
+                    ...request.arguments,
+                    questions: [{
+                        ...request.arguments.questions[0],
+                        options: [{ label: 'Europe' }, { label: 'Asia' }],
+                        prefill: 'Existing note'
+                    }]
+                }
+            }
+        })
+        rerender(<AsyncQuestionsPanel {...props} targetRequestId="choose" targetVersion={1} focusAnswer />)
+        await waitFor(() => expect(screen.getByRole('radio', { name: 'Europe' })).toHaveFocus())
+        expect(screen.getByRole('textbox')).toHaveValue('Existing note')
+        expect(screen.getByRole('radio', { name: 'Europe' })).not.toBeChecked()
+    })
+
     it('lists every optional question in time order without requiring transcript messages', () => {
         setup({
             later: question('Later question', 20),
