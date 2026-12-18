@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, describe, expect, it } from 'vitest';
 import { discoverGitCommonDir } from './worktreeEnv';
@@ -358,5 +358,30 @@ describe('discoverGitCommonDir', () => {
         // real behavior here, not a fixture-only assumption.
         const dir = tempDir('hapi-worktreeEnv-plain-nongit-confirm-');
         expect(discoverGitCommonDir(dir)).toBeNull();
+    });
+
+    it.skipIf(process.platform === 'win32')('omits, rather than falls back, for a worktree whose administrative git directory is unavailable', () => {
+        // A linked worktree's `.git` pointer names an administrative
+        // directory under the primary checkout's `.git/worktrees/<name>`.
+        // If that administrative directory is itself gone (deleted,
+        // pruned, a race), git's `--is-inside-work-tree` fails with
+        // "fatal: not a git repository: <path>" — which contains the
+        // *shorter* substring "not a git repository" but is NOT git's
+        // ordinary "no repository found at all" diagnostic (that one also
+        // says "(or any of the parent directories)"). Matching only the
+        // short substring misclassified this as "genuinely not a repo",
+        // falling back to the worktree's own plain path — present-but-
+        // wrong for a worktree whose sibling sessions (the primary
+        // checkout, or other worktrees) still resolve via git-common-dir
+        // to the shared key.
+        const repoRoot = tempDir('hapi-worktreeEnv-missingworktree-repo-');
+        initGitRepo(repoRoot);
+        const worktreeContainer = tempDir('hapi-worktreeEnv-missingworktree-wt-');
+        const worktreeDir = join(worktreeContainer, 'feat');
+        git(repoRoot, ['worktree', 'add', '-q', '-b', 'feat', worktreeDir]);
+        const worktreeName = basename(worktreeDir);
+        rmSync(join(repoRoot, '.git', 'worktrees', worktreeName), { recursive: true, force: true });
+
+        expect(discoverGitCommonDir(worktreeDir)).toBeUndefined();
     });
 });
