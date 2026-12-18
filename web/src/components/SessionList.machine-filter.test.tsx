@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ComponentProps, ReactNode } from 'react'
 import type { ApiClient } from '@/api/client'
@@ -174,6 +174,26 @@ describe('online machine refresh', () => {
     async function advance(milliseconds: number) {
         await act(async () => { await vi.advanceTimersByTimeAsync(milliseconds) })
     }
+
+    it('keeps the sidebar loading while the first machine retry is paused offline', async () => {
+        const getMachines = vi.fn().mockRejectedValueOnce(new Error('Unavailable'))
+            .mockResolvedValue({ machines: [mint] })
+        renderRefresh(getMachines)
+        await advance(10)
+        try {
+            onlineManager.setOnline(false)
+            await advance(1000)
+            expect(getMachines).toHaveBeenCalledTimes(1)
+            expect(screen.queryByText('No sessions match your filters.')).toBeNull()
+            expect(screen.getByText('Loading machines…')).toBeTruthy()
+        } finally {
+            onlineManager.setOnline(true)
+        }
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        expect(screen.queryByText('Loading machines…')).toBeNull()
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+    })
 
     it('retains cached rows and offers Retry when a background refresh fails', async () => {
         const getMachines = vi.fn().mockRejectedValue(new Error('Unavailable'))

@@ -26,11 +26,12 @@ export function useMachines(api: ApiClient | null, enabled: boolean): {
         retry: 1,
     })
 
+    const initialLoad = query.isPending && query.fetchStatus !== 'idle'
     const refreshFailed = query.fetchStatus === 'idle' && query.failureCount > 0
     return {
         machines: query.data?.machines ?? [],
         isLoading: query.isLoading,
-        listState: query.isLoading ? 'loading' : query.isLoadingError ? 'error' : refreshFailed ? 'stale' : 'ready',
+        listState: initialLoad ? 'loading' : query.isLoadingError ? 'error' : refreshFailed ? 'stale' : 'ready',
         error: query.error instanceof Error ? query.error.message : query.error ? 'Failed to load machines' : null,
         refetch: query.refetch,
     }
