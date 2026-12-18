@@ -1,7 +1,7 @@
 import os from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { resolve, sep } from 'node:path'
 import { z } from 'zod'
 
 import { ApiClient } from '@/api/api'
@@ -129,6 +129,36 @@ function resolveCanonicalProjectPath(dir: string): string | undefined {
     }
 }
 
+/**
+ * canonicalProjectPath's basis — worktree.basePath when the worktree
+ * actually contains workingDirectory, workingDirectory otherwise.
+ *
+ * A detected worktree can describe an unrelated checkout from
+ * workingDirectory: readWorktreeEnv() probes this process's own invoked cwd
+ * (or HAPI_WORKTREE_* env vars), neither of which is guaranteed to be the
+ * directory a given bootstrap call is actually about — e.g. attaching a
+ * Codex thread passes that thread's own cwd as workingDirectory, which can
+ * differ entirely from whatever repo the attaching CLI process happens to be
+ * invoked from. Trusting worktree.basePath unconditionally in that case mints
+ * a confidently wrong canonical key for a different repository, not an
+ * absent one. Verify the relationship directly with realpath instead of
+ * assuming it, the same ground truth the browser-side heuristic (#2978/#2979)
+ * has to infer without filesystem access.
+ */
+function resolveProjectCanonicalPath(
+    worktree: { basePath: string; worktreePath?: string } | null | undefined,
+    workingDirectory: string
+): string | undefined {
+    const workingDirectoryReal = resolveCanonicalProjectPath(workingDirectory)
+    const worktreeRootReal = worktree?.worktreePath ? resolveCanonicalProjectPath(worktree.worktreePath) : undefined
+    const worktreeContainsWorkingDirectory = worktreeRootReal !== undefined && workingDirectoryReal !== undefined
+        && (workingDirectoryReal === worktreeRootReal || workingDirectoryReal.startsWith(`${worktreeRootReal}${sep}`))
+    if (worktree && worktreeContainsWorkingDirectory) {
+        return resolveCanonicalProjectPath(worktree.basePath)
+    }
+    return workingDirectoryReal
+}
+
 export function buildSessionMetadata(options: {
     flavor: string
     startedBy: SessionStartedBy
@@ -140,7 +170,7 @@ export function buildSessionMetadata(options: {
     const happyLibDir = runtimePath()
     const worktreeInfo = readWorktreeEnv()
     const now = options.now ?? Date.now()
-    const canonicalProjectPath = resolveCanonicalProjectPath(worktreeInfo?.basePath ?? options.workingDirectory)
+    const canonicalProjectPath = resolveProjectCanonicalPath(worktreeInfo, options.workingDirectory)
 
     const metadata: Metadata = {
         path: options.workingDirectory,
@@ -510,7 +540,7 @@ export async function bootstrapExistingSession(options: {
         // rather than a guess. Omit on failure, same as buildSessionMetadata:
         // if the restored worktree's directory is gone here, absence is the
         // safe answer, not the pre-override value.
-        const finalCanonicalProjectPath = resolveCanonicalProjectPath(updated.worktree?.basePath ?? updated.path)
+        const finalCanonicalProjectPath = resolveProjectCanonicalPath(updated.worktree, updated.path)
         if (finalCanonicalProjectPath) {
             updated.canonicalProjectPath = finalCanonicalProjectPath
         } else {
