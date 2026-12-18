@@ -433,7 +433,8 @@ export class SharedCodexRoot {
             const run = record(p.run);
             if (run.eventName === 'userPromptSubmit' && run.status === 'blocked') {
                 const reason = hookRunReason(run);
-                this.notice(reason ? `A prompt hook blocked a Codex turn: ${reason}` : 'A prompt hook blocked a Codex turn.');
+                const blocked = 'A prompt hook blocked a Codex turn';
+                this.notice(reason ? `${blocked}: ${reason}` : `${blocked}.`);
             }
         }
         if (method === 'turn/completed') this.session.sendSessionEvent({ type: 'ready' });
@@ -977,9 +978,11 @@ export function latestCompletedForkCutoff(turns: Record<string, unknown>[]): str
 }
 
 const HOOK_REASON_LIMIT = 1_000;
-/** The text a blocking hook returned (Codex reports `reason` as a feedback entry). */
+/** The block reason. Codex reports it as a feedback entry, after any warning or context entries. */
 function hookRunReason(run: Record<string, unknown>): string | null {
     const entries = Array.isArray(run.entries) ? run.entries : [];
-    const text = entries.map(entry => string(record(entry).text)?.trim()).filter(Boolean).join('\n');
-    return text ? text.slice(0, HOOK_REASON_LIMIT) : null;
+    const text = entries.filter(entry => record(entry).kind === 'feedback')
+        .map(entry => string(record(entry).text)?.trim()).filter(Boolean).join('\n');
+    if (!text) return null;
+    return text.length > HOOK_REASON_LIMIT ? `${text.slice(0, HOOK_REASON_LIMIT)}…` : text;
 }

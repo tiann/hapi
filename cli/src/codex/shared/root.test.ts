@@ -1529,6 +1529,15 @@ describe('prompt hook block', () => {
         expect(f.consumed).not.toHaveBeenCalled();
     });
 
+    it('reports only the feedback entry, not warnings or context that precede it', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        await blockedTurn(f, { ...run('blocked'), entries: [
+            { kind: 'warning', text: 'w'.repeat(2_000) }, { kind: 'context', text: 'extra context' }, { kind: 'feedback', text: reason }
+        ] });
+        expect(f.events).toHaveBeenCalledWith({ type: 'message', message: `A prompt hook blocked a Codex turn: ${reason}` });
+    });
+
     it.each([['an allowed prompt', run('completed')], ['a block from another hook event', run('blocked', 'stop')]])(
         'posts nothing for %s', async (_, hook) => {
             const f = await fixture();
