@@ -830,7 +830,42 @@ describe('evaluateBlockedSession', () => {
                 if (id === peerId) return peerHubAt
                 return null
             },
-            peerHadTurnAtOrAfter: () => false
+            peerHadProvenanceTurn: () => false
+        }
+        expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
+    })
+
+    it('does not clear when a turn starts only after the completion was ingested', async () => {
+        // Bot Major: queued prompt after replay must not validate the old done.
+        const peerId = 'ffffffff-7777-4888-8999-000011112222'
+        const waitAt = NOW - 10_000
+        const waitHub = waitAt + 1_000
+        const peerAuthorAt = waitAt + 60_000
+        const peerHubAt = waitAt + 90_000
+        const blocked = session({
+            lastNotify: {
+                status: 'blocked',
+                at: waitAt,
+                note: `Waiting for peer /sessions/${peerId} to finish`
+            }
+        })
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => ({ kind: 'miss' }),
+            getSession: (id, namespace) => id === peerId && namespace === 'default'
+                ? session({
+                    id: peerId,
+                    namespace: 'default',
+                    // Open turn started after the completion arrival.
+                    activeTurnStartedAt: peerHubAt + 5_000,
+                    lastNotify: { status: 'done', at: peerAuthorAt, note: null }
+                } as Session)
+                : null,
+            getNotifyHubObservedAt: (id) => {
+                if (id === blocked.id) return waitHub
+                if (id === peerId) return peerHubAt
+                return null
+            },
+            peerHadProvenanceTurn: () => false
         }
         expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
     })
@@ -895,8 +930,11 @@ describe('evaluateBlockedSession', () => {
                 if (id === peerId) return peerHubAt
                 return null
             },
-            peerHadTurnAtOrAfter: (id, namespace, atOrAfter) =>
-                id === peerId && namespace === 'default' && atOrAfter === waitHub
+            peerHadProvenanceTurn: (id, namespace, waitHubAt, completionHubAt) =>
+                id === peerId
+                && namespace === 'default'
+                && waitHubAt === waitHub
+                && completionHubAt === peerHubAt
         }
         const clearance = await evaluateBlockedSession(blocked, deps)
         expect(clearance).not.toBeNull()

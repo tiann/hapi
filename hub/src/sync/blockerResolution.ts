@@ -320,13 +320,14 @@ export type BlockerResolutionDeps = {
         peer: Session
     ) => { action?: string | null; summary?: string | null } | null | undefined
     /**
-     * Hub evidence the peer opened a turn at/after the wait (session_turns).
-     * Reconnect liveness (`activeAt`) is not a turn.
+     * Hub evidence a peer turn could have produced the completion relative to
+     * this wait (see {@link sessionHadProvenanceTurnForCompletion}).
      */
-    peerHadTurnAtOrAfter?: (
+    peerHadProvenanceTurn?: (
         sessionId: string,
         namespace: string,
-        atOrAfter: number
+        waitHubAt: number,
+        completionHubAt: number
     ) => boolean
 }
 
@@ -517,10 +518,12 @@ export type ResolveSessionBlockerOptions = {
  * **Bounded and stated heuristic — not an exact happens-before.** Under hub
  * ordering it combines write-order bounds (hub arrival, author non-predating,
  * live-ingest lag cap) with work-provenance evidence
- * ({@link liveTurnAfterWait}: a peer turn that started at/after the wait).
- * Timestamps alone never prove provenance; clock-skew cases may still exist.
- * Fail closed (`open` / `unknown`) when evidence is missing — never treat
- * `resolved` as proof that the done *belongs* to work after this wait.
+ * ({@link liveTurnAfterWait}: a peer turn that could have produced the
+ * completion relative to the wait — not a turn that only starts after the
+ * completion was ingested). Timestamps alone never prove provenance;
+ * clock-skew cases may still exist. Fail closed (`open` / `unknown`) when
+ * evidence is missing — never treat `resolved` as proof that the done
+ * belongs to work after this wait.
  */
 export function peerCompletionClearsWait(input: {
     completionAuthorAt: number
@@ -529,9 +532,9 @@ export function peerCompletionClearsWait(input: {
     waitedSinceHubAt?: number | null
     peerCompletionHubAt?: number | null
     /**
-     * Hub evidence a peer turn started at/after the wait (session_turns /
-     * activeTurnStartedAt) — not reconnect `activeAt`. Required under hub
-     * ordering.
+     * Hub evidence a peer turn could have produced this completion for this
+     * wait — not reconnect `activeAt`, and not a turn that starts only after
+     * the completion arrival. Required under hub ordering.
      */
     liveTurnAfterWait?: boolean
 }): BlockerResolutionVerdict {
@@ -653,20 +656,28 @@ export async function checkBlockerReference(
             // Caller should pass the waiter's hub time; fall closed if missing.
             peerOptions.waitedSinceHubAt = null
         }
-        // Live-turn evidence: a turn that started at/after the wait — not
-        // reconnect liveness (`activeAt` advances on idle reconnect).
+        // Live-turn evidence: a turn that could have produced this completion
+        // for this wait — not reconnect activeAt, and not a turn that starts
+        // only after the completion was ingested (queued prompt after replay).
         if (peerOptions.liveTurnAfterWait === undefined) {
             const waitHub = peerOptions.waitedSinceHubAt
-            if (waitHub == null) {
+            const completionHub = peerOptions.peerCompletionHubAt
+            if (waitHub == null || completionHub == null) {
                 peerOptions.liveTurnAfterWait = false
             } else {
                 const openTurnAt = (peer as Session & { activeTurnStartedAt?: number | null })
                     ?.activeTurnStartedAt
-                const openTurnAfterWait =
-                    typeof openTurnAt === 'number' && openTurnAt >= waitHub
-                const recordedTurnAfterWait =
-                    deps.peerHadTurnAtOrAfter?.(ref.sessionId, namespace, waitHub) === true
-                peerOptions.liveTurnAfterWait = openTurnAfterWait || recordedTurnAfterWait
+                // Open turn must have started by completion arrival (not after).
+                const openTurnOk =
+                    typeof openTurnAt === 'number' && openTurnAt <= completionHub
+                const recordedOk =
+                    deps.peerHadProvenanceTurn?.(
+                        ref.sessionId,
+                        namespace,
+                        waitHub,
+                        completionHub
+                    ) === true
+                peerOptions.liveTurnAfterWait = openTurnOk || recordedOk
             }
         }
     }

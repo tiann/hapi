@@ -132,8 +132,7 @@ export function listSessionTurns(db: Database, namespace: string, since: number,
 
 /**
  * True when this session opened a turn at or after `atOrAfter` (hub clock).
- * Used for blocker-resolution live-turn evidence — reconnect liveness is not
- * a turn (#2967).
+ * Prefer {@link sessionHadProvenanceTurnForCompletion} for blocker clearance.
  */
 export function sessionHadTurnStartingAtOrAfter(
     db: Database,
@@ -147,6 +146,47 @@ export function sessionHadTurnStartingAtOrAfter(
           AND started_at >= ?
         LIMIT 1
     `).get(sessionId, atOrAfter) as { ok: number } | null
+    return row != null
+}
+
+/**
+ * Work-provenance for a peer completion: a turn that could have produced it.
+ *
+ * Accepts:
+ * - a turn that started at/after the wait and at/before the completion arrival
+ * - a turn already running when the wait began that was still open past the wait
+ *
+ * Rejects a turn that only starts *after* the completion was ingested (e.g.
+ * queued prompt after a replayed done) — that is not work that produced the
+ * footer (#2967).
+ */
+export function sessionHadProvenanceTurnForCompletion(
+    db: Database,
+    sessionId: string,
+    waitHubAt: number,
+    completionHubAt: number
+): boolean {
+    const row = db.prepare(`
+        SELECT 1 AS ok
+        FROM session_turns
+        WHERE session_id = ?
+          AND started_at <= ?
+          AND (
+            (started_at >= ? AND started_at <= ?)
+            OR (
+              started_at < ?
+              AND (ended_at IS NULL OR ended_at > ?)
+            )
+          )
+        LIMIT 1
+    `).get(
+        sessionId,
+        completionHubAt,
+        waitHubAt,
+        completionHubAt,
+        waitHubAt,
+        waitHubAt
+    ) as { ok: number } | null
     return row != null
 }
 

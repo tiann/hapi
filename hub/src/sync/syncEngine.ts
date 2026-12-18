@@ -3231,9 +3231,13 @@ export class SyncEngine {
                         )
                         return stored?.lastNotifyReceivedAt ?? null
                     },
-                    // Turn start after the wait — reconnect activeAt is not a turn.
-                    peerHadTurnAtOrAfter: (sessionId, _namespace, atOrAfter) =>
-                        this.store.turns.hadTurnStartingAtOrAfter(sessionId, atOrAfter),
+                    // Turn that could have produced the completion for this wait.
+                    peerHadProvenanceTurn: (sessionId, _namespace, waitHubAt, completionHubAt) =>
+                        this.store.turns.hadProvenanceTurnForCompletion(
+                            sessionId,
+                            waitHubAt,
+                            completionHubAt
+                        ),
                     // Original action+summary from the matching transcript
                     // footer — stored display notes alone cannot establish
                     // the complete wait after action-preferred upgrades.

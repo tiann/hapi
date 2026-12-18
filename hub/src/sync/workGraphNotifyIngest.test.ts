@@ -1266,7 +1266,8 @@ describe('extractSessionNotifySignal (#1717 blocked session-list chrome)', () =>
         expect(signal).toEqual({
             status: 'blocked',
             at: ts,
-            note: 'need prod creds\ncannot deploy'
+            note: 'need prod creds\ncannot deploy',
+            sourceKey: 'need prod creds\ncannot deploy'
         })
     })
 
@@ -1371,7 +1372,12 @@ describe('extractSessionNotifySignal (#1717 blocked session-list chrome)', () =>
             assistantOutput('AGENT_NOTIFY_SUMMARY {"version":1,"status":"stalled","summary":"waiting on review"}'),
             ts
         )
-        expect(signal).toEqual({ status: 'stalled', at: ts, note: 'waiting on review' })
+        expect(signal).toEqual({
+            status: 'stalled',
+            at: ts,
+            note: 'waiting on review',
+            sourceKey: '\nwaiting on review'
+        })
     })
 
     it('keeps non-blocking statuses but stores no note for them', () => {

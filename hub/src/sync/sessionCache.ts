@@ -11,7 +11,12 @@ import { EventPublisher } from './eventPublisher'
 import { extractTodoWriteTodosFromMessageContent, TodosSchema } from './todos'
 import { InvalidExternalRefsError } from './externalRefErrors'
 import { resolveSessionIdleTimeoutMs, shouldClearKeepaliveIdle, shouldMarkKeepaliveIdle } from './sessionIdle'
-import { isDeliveredOperatorReply, messageReceivedAt, operatorReplyDeliveredAt } from './workGraphNotifyIngest'
+import {
+    findMatchingNotifySummaryInMessages,
+    isDeliveredOperatorReply,
+    messageReceivedAt,
+    operatorReplyDeliveredAt
+} from './workGraphNotifyIngest'
 
 /** Transcript window scanned for a newer operator reply when merging a
  *  notify signal (#1717). Matches the startup backfill's scan depth. */
@@ -729,7 +734,20 @@ export class SessionCache {
             return
         }
         const prior = session.lastNotify
-        const priorSourceKey = this.lastNotifySourceKeys.get(sessionId) ?? null
+        let priorSourceKey = this.lastNotifySourceKeys.get(sessionId) ?? null
+        // After restart the in-memory map is empty — recover from transcript
+        // so an exact clipped replay does not look like a replacement.
+        if (
+            priorSourceKey == null
+            && prior
+            && isClippedDisplayNotifyNote(prior.note)
+        ) {
+            priorSourceKey = this.recoverNotifySourceKeyFromTranscript(
+                sessionId,
+                prior
+            )
+            if (priorSourceKey) this.lastNotifySourceKeys.set(sessionId, priorSourceKey)
+        }
         const nextSourceKey = signal.sourceKey ?? null
         const sameOccurrence = prior != null
             && isCompatibleNotifyFooterEvolution(prior, signal, priorSourceKey, nextSourceKey)
@@ -758,6 +776,21 @@ export class SessionCache {
                 this.dropBlockedAckKey(sessionId, notifyBlockerKey(signal.at))
             }
         }
+    }
+
+    /** Recover unclamped sourceKey from the transcript row matching this footer. */
+    private recoverNotifySourceKeyFromTranscript(
+        sessionId: string,
+        notify: { status: string; at: number; note: string | null }
+    ): string | null {
+        const messages = this.store.messages.getMessages(sessionId, 200)
+        const footer = findMatchingNotifySummaryInMessages(messages, {
+            status: notify.status,
+            at: notify.at,
+            note: notify.note
+        })
+        if (!footer) return null
+        return notifyFooterSourceKey(footer)
     }
 
     /**
@@ -846,9 +879,13 @@ export class SessionCache {
         const watermarkAt = this.store.sessions.getSessionByNamespace(sessionId, session.namespace)
             ?.blockedAckAt ?? null
         if (key && existingKeys.length === 0 && watermarkAt != null) {
+            // Match sessionSummary: absent createdAt falls back to updatedAt.
+            const fallbackSince = session.updatedAt
             for (const [requestId, request] of Object.entries(session.agentState?.requests ?? {})) {
-                const since = typeof request?.createdAt === 'number' ? request.createdAt : null
-                if (since != null && since <= watermarkAt) {
+                const since = typeof request?.createdAt === 'number'
+                    ? request.createdAt
+                    : fallbackSince
+                if (since <= watermarkAt) {
                     preservedRequestKeys.push(requestBlockerKey(requestId))
                 }
             }

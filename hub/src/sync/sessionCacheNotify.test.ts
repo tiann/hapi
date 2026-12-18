@@ -232,9 +232,13 @@ describe('watermark to keyed ack preserves covered request dismissals', () => {
         const live = cache.getSession(session.id)!
         live.agentState = {
             requests: {
-                'tool-1': { createdAt: requestSince }
+                'tool-1': {
+                    tool: 'AskUserQuestion',
+                    arguments: { questions: [] },
+                    createdAt: requestSince
+                }
             }
-        } as typeof live.agentState
+        }
 
         // Auto-clear adds the footer key — must preserve the covered request.
         cache.setSessionBlockedAck(
@@ -246,6 +250,43 @@ describe('watermark to keyed ack preserves covered request dismissals', () => {
         const keys = store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? []
         expect(keys).toContain(`notify:${footerAt}`)
         expect(keys).toContain('request:tool-1')
+    })
+
+    it('preserves requests without createdAt using session.updatedAt fallback', () => {
+        const { cache, store } = makeCache()
+        const footerAt = 1_700_000_000_500
+        const session = cache.getOrCreateSession(
+            'notify-ack-watermark-no-created',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at: footerAt,
+            note: 'Waiting on acme/app#42'
+        })
+        const live = cache.getSession(session.id)!
+        // Stamp updatedAt before the watermark so the fallback is covered.
+        live.updatedAt = footerAt - 2_000
+        live.agentState = {
+            requests: {
+                'tool-2': {
+                    tool: 'AskUserQuestion',
+                    arguments: { questions: [] }
+                }
+            }
+        }
+        cache.setSessionBlockedAck(session.id, 'handled out of band', footerAt - 1_000)
+        cache.setSessionBlockedAck(
+            session.id,
+            'auto-resolved: github closed',
+            footerAt,
+            `notify:${footerAt}`
+        )
+        const keys = store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? []
+        expect(keys).toContain(`notify:${footerAt}`)
+        expect(keys).toContain('request:tool-2')
     })
 })
 
