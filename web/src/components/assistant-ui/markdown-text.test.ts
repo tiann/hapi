@@ -84,6 +84,23 @@ describe('MARKDOWN_PLUGINS — CJK autolink boundaries', () => {
         )
     })
 
+    it.each(['#details', '，後続', '#details，後続'])(
+        'preserves a bare query flag before %s', (suffix) => {
+            const url = 'https://example.com/download?file=売上，2026.pdf&download'
+                + (suffix.startsWith('#') ? '#details' : '')
+            const prose = suffix.endsWith('，後続') ? '，後続' : ''
+            expect(render(`${url}${prose}`)).toBe(
+                `<p><a href="${encodeURI(url).replaceAll('&', '&#x26;')}">${url.replaceAll('&', '&#x26;')}</a>${prose}</p>`
+            )
+        }
+    )
+
+    it.each(['', '，後続'])('keeps an encoded filename suffix before "%s"', (suffix) => {
+        const url = 'https://example.com/images/ロゴ（白）%20final.png'
+        const href = encodeURI(url).replace('%2520', '%20')
+        expect(render(`${url}${suffix}`)).toBe(`<p><a href="${href}">${url}</a>${suffix}</p>`)
+    })
+
     it('preserves balanced brackets before another query parameter', () => {
         const url = 'editor://open?file=資料（改訂版）&lang=ja'
         expect(render(`${url}，`)).toBe(

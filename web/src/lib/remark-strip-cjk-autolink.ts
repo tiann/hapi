@@ -48,7 +48,7 @@ function punctuationBoundary(url: string, isClosingEmphasis: (closing: string, e
         const prefix = url.slice(0, i)
         const inQuery = prefix.includes('?') && !prefix.includes('#')
         if (inQuery && /[?&][^?&#=]+=[^&]*$/u.test(prefix)
-            && /^[^#]*&[\p{L}\p{N}._~%-]+(?:=|$)/u.test(url.slice(i + 1))) {
+            && /^[^#]*&[\p{L}\p{N}._~%-]+(?:=|$|(?=[#、。，．；：！？　…｡､]))/u.test(url.slice(i + 1))) {
             const candidate = prefix.replace(TRAILING_CUSTOM_PUNCT, '')
             const closing = candidate.match(/([*_~])\1*$/)?.[0]
             if (closing && isClosingEmphasis(closing, candidate.length)) return i
@@ -69,7 +69,7 @@ function punctuationBoundary(url: string, isClosingEmphasis: (closing: string, e
             const afterClosing = closing ? continuation.slice(closing.length).replace(/^[.,:;!?'"]+/, '') : ''
             const closesEmphasis = closing && (afterClosing === '' || CJK_PUNCT.test(afterClosing[0]))
                 && isClosingEmphasis(closing, end + 1 + closing.length)
-            if (stack.length === 0 && (/^(?:[/?#]|(?:[-_－][\p{L}\p{N}._－-]+|@\d+x)?\.[\p{L}\p{N}]|[-_－][\p{L}\p{N}])/u.test(continuation)
+            if (stack.length === 0 && (/^(?:[/?#]|%[\da-fA-F]{2}|(?:[-_－][\p{L}\p{N}._－-]+|@\d+x)?\.[\p{L}\p{N}]|[-_－][\p{L}\p{N}])/u.test(continuation)
                 || (inQuery && /^(?:$|&[\p{L}\p{N}._~-]+=|[、。，．；：！？　…｡､])/u.test(continuation))
                 || closesEmphasis)) {
                 i = end
