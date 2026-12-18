@@ -695,6 +695,51 @@ describe('usage service', () => {
         }
     })
 
+    it('retains completed pages and the original cutoff while backdated messages arrive', async () => {
+        const store = new Store(':memory:')
+        try {
+            const session = store.sessions.getOrCreateSession(
+                'backdated-usage', { path: '/tmp', flavor: 'claude' }, null, 'default'
+            )
+            for (let index = 0; index < 140; index += 1) {
+                addModelLessUsage(store, session.id, `initial-${index}`)
+            }
+
+            const readPage = store.messages.getMessagesPage.bind(store.messages)
+            const pageStarts: number[] = []
+            store.messages.getMessagesPage = (id, afterSeq, limit) => {
+                pageStarts.push(afterSeq)
+                return readPage(id, afterSeq, limit)
+            }
+            const epoch = store.messages.getMessageEpoch(session.id)
+            const pendingSummary = getUsageSummary(store, 'default', 'all')
+            await new Promise<void>(resolve => setImmediate(() => {
+                for (let index = 0; index < 2; index += 1) {
+                    store.messages.addMessage(session.id, {
+                        role: 'agent',
+                        content: { type: 'output', data: {
+                            type: 'assistant',
+                            message: { id: `backdated-${index}`, usage: { input_tokens: 1 } }
+                        } }
+                    }, undefined, undefined, Date.now() - 60_000 - index)
+                }
+                resolve()
+            }))
+
+            expect(store.messages.getMessageEpoch(session.id)).toBe(epoch + 2)
+            expect((await pendingSummary).totals.requests).toBe(140)
+            expect(pageStarts).toEqual([0, 64, 128])
+            expect((await getUsageSummary(store, 'default', 'all')).totals.requests).toBe(142)
+            expect(pageStarts).toEqual([0, 64, 128, 140])
+            store.messages.addMessage(session.id, { role: 'user', content: 'backdated prompt' },
+                undefined, undefined, Date.now() - 60_000)
+            expect((await getUsageSummary(store, 'default', 'all')).totals.requests).toBe(142)
+            expect(pageStarts).toEqual([0, 64, 128, 140, 142])
+        } finally {
+            store.close()
+        }
+    })
+
     it('restarts a paged scan if a rewind changes the transcript epoch', async () => {
         const store = new Store(':memory:')
         try {

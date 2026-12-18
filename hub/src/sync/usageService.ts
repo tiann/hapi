@@ -252,14 +252,14 @@ const USAGE_SCAN_PAGE_SIZE = 64
 
 async function collectUsageEvents(store: Store, namespace: string): Promise<void> {
     const sessionIds = store.sessions.getSessionsByNamespace(namespace).map(session => session.id)
-    const scanStates = store.usage.getScanStates(sessionIds)
     for (const sessionId of sessionIds) {
         // A preceding transcript can take time to scan. Read the fallback
         // model with this transcript's epoch and sequence, rather than earlier.
         let session = store.sessions.getSessionByNamespace(sessionId, namespace)
-        const scanState = scanStates.get(sessionId)
+        const scanState = store.usage.getScanStates([sessionId]).get(sessionId)
         while (session) {
             const messageEpoch = store.messages.getMessageEpoch(session.id)
+            const rewriteEpoch = store.messages.getMessageRewriteEpoch(session.id, messageEpoch)
             const replaceEvents = !scanState || scanState.messageEpoch !== messageEpoch
             const afterSeq = replaceEvents ? 0 : scanState.lastSeq
             const throughSeq = store.messages.getMaxSeq(session.id)
@@ -291,18 +291,20 @@ async function collectUsageEvents(store: Store, namespace: string): Promise<void
                 }
                 if (lastSeq === throughSeq) break
                 await yieldToEventLoop()
-                if (store.messages.getMessageEpoch(session.id) !== messageEpoch) break
+                const currentEpoch = store.messages.getMessageEpoch(session.id)
+                if (store.messages.getMessageRewriteEpoch(session.id, currentEpoch) !== rewriteEpoch) break
             }
 
             // Rewinds and merges can change the transcript while the scan yields.
             // Publish the rows and cursor together, only for the epoch we scanned.
             const currentSession = store.sessions.getSessionByNamespace(session.id, namespace)
-            if (store.messages.getMessageEpoch(session.id) !== messageEpoch) {
+            const currentEpoch = store.messages.getMessageEpoch(session.id)
+            if (store.messages.getMessageRewriteEpoch(session.id, currentEpoch) !== rewriteEpoch) {
                 session = currentSession
                 continue
             }
             if (currentSession && (lastSeq > afterSeq || replaceEvents)) {
-                store.usage.recordScan(session.id, messageEpoch, lastSeq, [...events.values()], replaceEvents)
+                store.usage.recordScan(session.id, currentEpoch, lastSeq, [...events.values()], replaceEvents)
             }
             break
         }
@@ -328,13 +330,13 @@ function refreshUsageIndex(store: Store, namespace: string): Promise<void> {
 }
 
 type UsageScanTarget = {
-    messageEpoch: number
+    rewriteEpoch: number
     throughSeq: number
 }
 
 function snapshotUsageTarget(store: Store, sessionId: string): UsageScanTarget {
     return {
-        messageEpoch: store.messages.getMessageEpoch(sessionId),
+        rewriteEpoch: store.messages.getMessageRewriteEpoch(sessionId, store.messages.getMessageEpoch(sessionId)),
         throughSeq: store.messages.getMaxSeq(sessionId)
     }
 }
@@ -345,10 +347,11 @@ function usageIndexCoversTargets(store: Store, namespace: string, targets: Map<s
     let covered = true
     for (const [sessionId, target] of targets) {
         const messageEpoch = store.messages.getMessageEpoch(sessionId)
-        if (target.messageEpoch !== messageEpoch) {
+        const rewriteEpoch = store.messages.getMessageRewriteEpoch(sessionId, messageEpoch)
+        if (target.rewriteEpoch !== rewriteEpoch) {
             // A rewrite replaces the sequence range this request needs.
             // Ordinary appends do not extend the original target.
-            target.messageEpoch = messageEpoch
+            target.rewriteEpoch = rewriteEpoch
             target.throughSeq = store.messages.getMaxSeq(sessionId)
             transcriptChanged = true
         }

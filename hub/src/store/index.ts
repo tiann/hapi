@@ -144,6 +144,19 @@ export class Store {
         this.db.exec('PRAGMA foreign_keys = ON')
         this.db.exec('PRAGMA busy_timeout = 5000')
         this.initSchema()
+        // Only in-flight usage scans need to distinguish display-order changes
+        // from transcript rewrites. Valid persisted cursors move with append epochs.
+        this.db.exec(`
+            CREATE TEMP TABLE usage_append_epochs (
+                session_id TEXT PRIMARY KEY,
+                first_epoch INTEGER NOT NULL,
+                last_epoch INTEGER NOT NULL
+            );
+            CREATE TEMP TRIGGER clear_usage_append_epochs AFTER DELETE ON main.sessions
+            BEGIN
+                DELETE FROM usage_append_epochs WHERE session_id = OLD.id;
+            END;
+        `)
 
         if (dbPath !== ':memory:' && !dbPath.startsWith('file::memory:')) {
             for (const path of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {

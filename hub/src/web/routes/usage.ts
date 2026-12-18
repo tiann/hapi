@@ -30,6 +30,8 @@ export function createUsageRoutes(
         } catch {
             return c.json({ error: 'Invalid timeZone' }, 400)
         }
+        // The first summary on an existing Hub may scan the entire history.
+        c.env?.disableRequestIdleTimeout?.(c.req.raw)
         const response: UsageSummaryResponse = await getUsageSummary(store, c.get('namespace'), range, timeZone)
         c.header('Cache-Control', 'no-store')
         return c.json(response)
