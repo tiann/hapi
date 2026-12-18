@@ -3309,6 +3309,41 @@ describe('AcpSdkBackend agentInfo.version and flushPendingMessageBuffers', () =>
         }
     });
 
+    it('delivers idle wakeup output before any prompt and flushes each wakeup at its own place in the stream', async () => {
+        const backend = new AcpSdkBackend({ command: 'grok', args: ['acp'], flavor: 'grok', textChunkMode: 'delta', toolCallLifetimeStore: null });
+        let deliver: (method: string, params: unknown) => void = () => {};
+        const createSpy = vi.spyOn(AcpStdioTransport, 'create').mockImplementation(async () => ({
+            sendRequest: vi.fn(async () => ({ protocolVersion: 1, agentCapabilities: {} })),
+            sendNotification: vi.fn(),
+            onNotification: (cb: (method: string, params: unknown) => void) => { deliver = cb; },
+            onStderrError: () => {},
+            registerRequestHandler: () => {},
+            isAlive: () => true,
+            getProcessPid: () => 1234,
+            close: async () => true
+        } as unknown as AcpStdioTransport));
+        try {
+            await backend.initialize();
+            const chunk = (text: string) => deliver('session/update', {
+                sessionId: 's1',
+                update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } }
+            });
+            // Nothing is listening before the first prompt: dropped.
+            chunk('lost');
+            const seen: string[] = [];
+            backend.openIdleMessageHandler((msg) => { if (msg.type === 'text' && !msg.live) seen.push(msg.text); });
+            chunk('FIRST');
+            // One read: the first wakeup ends, the next one starts and speaks.
+            const firstEnd = backend.flushPendingMessageBuffersInOrder(() => seen.slice());
+            chunk('SECOND');
+            expect(await firstEnd).toEqual(['FIRST']);
+            await backend.flushPendingMessageBuffers();
+            expect(seen).toEqual(['FIRST', 'SECOND']);
+        } finally {
+            createSpy.mockRestore();
+        }
+    });
+
     describe('prompt beforeHandlerSwap', () => {
         async function setup() {
             const backend = new AcpSdkBackend({ command: 'agy', args: ['acp'], flavor: 'agy', textChunkMode: 'delta', toolCallLifetimeStore: null });

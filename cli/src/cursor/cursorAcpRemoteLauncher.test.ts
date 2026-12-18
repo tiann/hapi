@@ -326,6 +326,8 @@ vi.mock('./utils/cursorAcpBackend', () => ({
             refreshSessionInfo: vi.fn(async () => {}),
             discardPendingMessageBuffers: vi.fn(async () => {}),
             flushPendingMessageBuffers: vi.fn(async () => {}),
+            flushPendingMessageBuffersInOrder: vi.fn(async (after?: () => unknown) => after?.()),
+            openIdleMessageHandler: vi.fn(),
             onPermissionRequest: vi.fn(),
             registerExtensionRequestHandler: vi.fn(),
             disconnect: vi.fn(async () => {
@@ -3356,7 +3358,7 @@ describe('cursorAcpRemoteLauncher', () => {
         // The wakeup closes the topic with its own done footer: its end is still marked.
         const before = readies();
         await selfTurn(`Review passed; merged.\n\n${doneFooter}`);
-        expect(backend.flushPendingMessageBuffers).toHaveBeenCalled();
+        expect(backend.flushPendingMessageBuffersInOrder).toHaveBeenCalled();
         expect(session.thinking).toBe(false);
         expect(readies()).toBe(before + 1);
 
@@ -3374,6 +3376,42 @@ describe('cursorAcpRemoteLauncher', () => {
         expect(readies()).toBe(afterPrompt);
         await selfTurn('Recovered: all green.');
         expect(readies()).toBe(afterPrompt + 1);
+
+        session.queue.close();
+        await launched;
+    });
+
+    it('judges a Grok Build wakeup only by its own failures (#2930)', async () => {
+        harness.promptErrors = [new Error('status 429 ratelimitexceeded')];
+        const session = makeSession(null, { keepQueueOpen: true });
+        const client = session.client as unknown as { sendSessionEvent: ReturnType<typeof vi.fn> };
+        session.queue.push('hello', { permissionMode: 'default' } as EnhancedMode);
+        const launched = cursorAcpRemoteLauncher(session);
+        await vi.waitFor(() => expect(harness.promptCalls).toBe(1));
+        await vi.waitFor(() => expect(session.thinking).toBe(false));
+
+        const backend = vi.mocked(createCursorAcpBackend).mock.results.at(-1)!.value;
+        const handler = (method: string) => backend.registerExtensionRequestHandler.mock.calls
+            .filter(([name]: [string]) => name === method).at(-1)![1] as (params: unknown) => Promise<unknown>;
+        const readies = () => client.sendSessionEvent.mock.calls.filter(([event]) => event?.type === 'ready').length;
+        const selfTurn = async (...texts: string[]) => {
+            await handler('_x.ai/queue/changed')({ sessionId: 's', entries: [], runningPromptId: 'remote-turn-1' });
+            for (const text of texts) harness.lastPromptOnUpdate?.({ type: 'text', text });
+            await handler('_x.ai/session_notification')({ sessionId: 's', update: { sessionUpdate: 'turn_completed' } });
+        };
+
+        // The prompt above failed structurally; that must not silence a later, successful wakeup.
+        const before = readies();
+        await selfTurn('All green after the retry.');
+        expect(readies()).toBe(before + 1);
+
+        // Partial text followed by a retryable failure is not a completion.
+        await selfTurn('Half an answer', 'Error: RetriableError: [canceled] http/2 stream closed with error code CANCEL');
+        expect(readies()).toBe(before + 1);
+
+        // And that failure does not carry over to the next wakeup.
+        await selfTurn('Complete answer.');
+        expect(readies()).toBe(before + 2);
 
         session.queue.close();
         await launched;

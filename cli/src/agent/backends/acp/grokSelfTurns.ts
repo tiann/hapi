@@ -1,4 +1,5 @@
 import { isObject } from '@hapi/protocol'
+import type { AgentMessage } from '@/agent/types'
 import type { AcpSdkBackend } from './AcpSdkBackend'
 
 /**
@@ -20,10 +21,14 @@ import type { AcpSdkBackend } from './AcpSdkBackend'
  * its end is reported. Notifications are handled one at a time, in order.
  * Other agents never send these.
  */
-export function watchGrokSelfTurns(backend: AcpSdkBackend, hooks: {
+export function watchGrokSelfTurns<T = void>(backend: AcpSdkBackend, hooks: {
     promptInFlight: () => boolean
     onStart: () => void
-    onEnd: () => void | Promise<void>
+    /** Sink for output of a turn that starts before any HAPI prompt has run. */
+    onMessage: (message: AgentMessage) => void
+    /** Settles what the launcher tracked per turn, at the end notification's place in the output stream. */
+    settle?: () => T
+    onEnd: (settled: T) => void | Promise<void>
 }): { running: () => boolean } {
     let running: string | null = null
     let chain: Promise<void> = Promise.resolve()
@@ -31,25 +36,36 @@ export function watchGrokSelfTurns(backend: AcpSdkBackend, hooks: {
         chain = chain.then(step).catch(() => {})
         return chain.then(() => null)
     }
-    const end = async () => {
+    // Taken as the notification arrives, so a later turn's output already queued
+    // behind it stays out of this turn's flush (and ready).
+    const flushHere = (): Promise<T> | null => hooks.promptInFlight()
+        ? null
+        : backend.flushPendingMessageBuffersInOrder(hooks.settle)
+    const end = async (flushed: Promise<T> | null) => {
         if (running === null) return
         running = null
-        if (!hooks.promptInFlight()) await hooks.onEnd()
+        if (flushed) await hooks.onEnd(await flushed)
     }
-    backend.registerExtensionRequestHandler('_x.ai/queue/changed', (params) => serially(async () => {
-        if (!isObject(params)) return
+    backend.registerExtensionRequestHandler('_x.ai/queue/changed', (params) => {
+        if (!isObject(params)) return serially(async () => {})
         const id = typeof params.runningPromptId === 'string' && params.runningPromptId.length > 0
             ? params.runningPromptId
             : null
-        if (id === null) return end()
+        if (id !== null && !hooks.promptInFlight()) backend.openIdleMessageHandler(hooks.onMessage)
+        const flushed = id === null ? flushHere() : null
+        return serially(async () => {
+        if (id === null) return end(flushed)
         const started = running === null
         running = id
         if (started && !hooks.promptInFlight()) hooks.onStart()
-    }), true)
-    backend.registerExtensionRequestHandler('_x.ai/session_notification', (params) => serially(async () => {
-        if (isObject(params) && isObject(params.update) && params.update.sessionUpdate === 'turn_completed') {
-            await end()
-        }
-    }), true)
+        })
+    }, true)
+    backend.registerExtensionRequestHandler('_x.ai/session_notification', (params) => {
+        const completed = isObject(params) && isObject(params.update) && params.update.sessionUpdate === 'turn_completed'
+        const flushed = completed ? flushHere() : null
+        return serially(async () => {
+            if (completed) await end(flushed)
+        })
+    }, true)
     return { running: () => running !== null }
 }

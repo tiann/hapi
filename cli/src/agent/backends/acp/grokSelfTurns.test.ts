@@ -3,17 +3,24 @@ import type { AcpSdkBackend } from './AcpSdkBackend'
 import { watchGrokSelfTurns } from './grokSelfTurns'
 
 function harness(onEnd?: () => Promise<void>) {
+    const events: string[] = []
+    const calls: string[] = []
     const handlers = new Map<string, (params: unknown) => Promise<unknown>>()
     const backend = {
         registerExtensionRequestHandler: (method: string, handler: (params: unknown) => Promise<unknown>) => {
             handlers.set(method, handler)
+        },
+        openIdleMessageHandler: () => { calls.push('open') },
+        flushPendingMessageBuffersInOrder: (after?: () => unknown) => {
+            calls.push('flush')
+            return Promise.resolve(after?.())
         }
     } as unknown as AcpSdkBackend
-    const events: string[] = []
     let inFlight = false
     const turns = watchGrokSelfTurns(backend, {
         promptInFlight: () => inFlight,
         onStart: () => { events.push('start') },
+        onMessage: () => {},
         onEnd: async () => {
             await onEnd?.()
             events.push('end')
@@ -22,6 +29,7 @@ function harness(onEnd?: () => Promise<void>) {
     const send = (method: string, params: unknown) => handlers.get(method)!(params)
     return {
         events,
+        calls,
         turns,
         setInFlight: (value: boolean) => { inFlight = value },
         queue: (runningPromptId?: string) => send('_x.ai/queue/changed', { sessionId: 's', entries: [], ...(runningPromptId ? { runningPromptId, runningKind: 'prompt' } : {}) }),
@@ -31,6 +39,23 @@ function harness(onEnd?: () => Promise<void>) {
 }
 
 describe('watchGrokSelfTurns', () => {
+    it('opens the message handler on a turn start with no HAPI prompt, so a first wakeup is not dropped', async () => {
+        const h = harness()
+        await h.queue('remote-turn-1')
+        expect(h.calls).toEqual(['open'])
+        expect(h.events).toEqual(['start'])
+    })
+
+    it('flushes at the end notification before a following wakeup is handled', async () => {
+        const h = harness()
+        await h.queue('remote-turn-1')
+        // Both notifications arrive in one read: the first end must flush before the next turn's start is seen.
+        const ending = h.turnCompleted()
+        const next = h.queue('remote-turn-2')
+        expect(h.calls).toEqual(['open', 'flush', 'open'])
+        await Promise.all([ending, next])
+    })
+
     it('reports a turn Grok started by itself, once, as captured from grok-4.7 auto-wake', async () => {
         const h = harness()
         // The HAPI prompt's own turn: it ends before session/prompt returns, so it is not reported.
@@ -86,7 +111,7 @@ describe('watchGrokSelfTurns', () => {
         await h.queue('remote-turn-1')
         const ending = h.turnCompleted()
         const next = h.queue('remote-turn-2')
-        await Promise.resolve()
+        await new Promise((resolve) => setTimeout(resolve, 0))
         expect(h.events).toEqual(['start'])
         release()
         await Promise.all([ending, next])

@@ -30,6 +30,8 @@ vi.mock('./utils/grokBackend', async (importOriginal) => ({
             initialize: vi.fn(async () => {}),
             registerExtensionRequestHandler: vi.fn(),
             flushPendingMessageBuffers: vi.fn(async () => {}),
+            flushPendingMessageBuffersInOrder: vi.fn(async (after?: () => unknown) => after?.()),
+            openIdleMessageHandler: vi.fn(),
             newSession: vi.fn(async () => {
                 harness.newSessionCalls += 1
                 return 'grok-new-session'
@@ -367,7 +369,7 @@ describe('grokRemoteLauncher runtime config', () => {
             await handler('_x.ai/queue/changed')({ sessionId: 's', entries: [], runningPromptId: 'remote-turn-1', runningKind: 'prompt' })
             expect(session.thinking).toBe(true)
             await handler('_x.ai/session_notification')({ sessionId: 's', update: { sessionUpdate: 'turn_completed', prompt_id: 'task-completed-1' } })
-            expect(backend.flushPendingMessageBuffers).toHaveBeenCalled()
+            expect(backend.flushPendingMessageBuffersInOrder).toHaveBeenCalled()
             expect(session.thinking).toBe(false)
             expect(session.sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' })
         } finally {

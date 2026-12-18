@@ -1688,20 +1688,28 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         this.grokSelfTurns = watchGrokSelfTurns(backend, {
             promptInFlight: () => this.promptInFlight,
             onStart: () => {
-                this.selfTurnSpoke = false;
+                // The previous turn's failure must not decide this wakeup's ready.
+                this.turnHasModelError = false;
+                this.pendingInlineRetryableError = false;
                 if (!this.postCloseHarnessGate.closedWithDone) session.onThinkingChange(true);
             },
-            onEnd: async () => {
-                await backend.flushPendingMessageBuffers();
+            onMessage: (message) => this.handleAgentMessage(message),
+            // Read and cleared as the wakeup's end passes in the output stream, before the next wakeup's text.
+            settle: () => {
                 const spoke = this.selfTurnSpoke;
                 this.selfTurnSpoke = false;
+                // An inline model failure in the wakeup (classified, structural, or a stripped retryable marker) is
+                // not a normal completion. It is the wakeup's own: consumed here, so it holds back neither the
+                // next wakeup nor the next prompt.
+                const failed = this.pendingTextFailure !== null || this.turnHasModelError || this.pendingInlineRetryableError;
+                this.pendingTextFailure = null;
+                this.pendingInlineRetryableError = false;
+                return { spoke, failed };
+            },
+            onEnd: ({ spoke, failed }) => {
                 if (this.promptInFlight || this.backend !== backend) return;
                 session.onThinkingChange(false);
-                // An inline model failure in the wakeup is not a normal completion. It is the wakeup's own: consumed
-                // here, so it holds back neither the next wakeup nor the next prompt.
-                const failed = this.pendingTextFailure !== null;
-                this.pendingTextFailure = null;
-                if (spoke && !failed && !this.turnHasModelError && session.queue.size() === 0) {
+                if (spoke && !failed && session.queue.size() === 0) {
                     session.sendSessionEvent({ type: 'ready' });
                 }
             }

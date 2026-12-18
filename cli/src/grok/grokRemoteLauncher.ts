@@ -143,8 +143,8 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
         this.selfTurns = watchGrokSelfTurns(backend, {
             promptInFlight: () => this.promptInFlight,
             onStart: () => session.onThinkingChange(true),
+            onMessage: (message) => this.handleAgentMessage(message),
             onEnd: async () => {
-                await backend.flushPendingMessageBuffers()
                 if (this.promptInFlight || this.shouldExit) return
                 session.onThinkingChange(false)
                 if (session.queue.size() === 0) session.sendSessionEvent({ type: 'ready' })

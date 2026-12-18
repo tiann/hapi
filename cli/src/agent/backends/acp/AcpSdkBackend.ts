@@ -1340,6 +1340,34 @@ export class AcpSdkBackend implements AgentBackend {
         return this.lastSessionUpdateAt;
     }
 
+    /**
+     * Route updates to `onUpdate` when no prompt handler exists yet (a loaded
+     * session that wakes before its first HAPI prompt). History replay never
+     * reaches this: callers open it on a live turn start, not around session/load.
+     */
+    openIdleMessageHandler(onUpdate: (msg: AgentMessage) => void): void {
+        if (this.messageHandler) return;
+        this.messageHandler = new AcpMessageHandler(onUpdate, {
+            textChunkMode: this.options.textChunkMode,
+            flavor: this.options.flavor,
+        });
+    }
+
+    /**
+     * Flush the current handler at this point of the update stream: output
+     * already received is emitted, output received later is left for its own
+     * turn. `after` runs right then, before any later update is handled.
+     */
+    flushPendingMessageBuffersInOrder<T = void>(after?: () => T): Promise<T> {
+        const handler = this.messageHandler;
+        const done = this.sessionUpdateQueue.then(() => {
+            handler?.drainBuffers();
+            return after?.() as T;
+        });
+        this.sessionUpdateQueue = done.then(() => {}, () => {});
+        return done;
+    }
+
     /** Emit and seal text still buffered on the current handler, e.g. an idle wakeup reply. */
     async flushPendingMessageBuffers(): Promise<void> {
         await this.sessionUpdateQueue;
