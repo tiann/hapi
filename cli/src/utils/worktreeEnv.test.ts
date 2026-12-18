@@ -41,12 +41,18 @@ describe('discoverGitCommonDir', () => {
     // test's own tempdir. See cli/src/agent/sessionFactory.test.ts's `git()`
     // helper for the direct repro that motivated this allowlist — reuses
     // the same exported `minimalGitEnv()` rather than a hand-rolled subset.
+    // GIT_CONFIG_GLOBAL/SYSTEM forced to /dev/null so this fixture's own
+    // setup doesn't depend on the machine's real git config — every call
+    // here runs before any test below sets a fake GIT_CONFIG_GLOBAL/
+    // XDG_CONFIG_HOME of its own, so this can't shadow those.
     function git(cwd: string, args: string[]): void {
         execFileSync('git', args, {
             cwd,
             stdio: ['ignore', 'ignore', 'pipe'],
             env: {
                 ...minimalGitEnv(),
+                GIT_CONFIG_GLOBAL: '/dev/null',
+                GIT_CONFIG_SYSTEM: '/dev/null',
                 GIT_AUTHOR_NAME: 'test',
                 GIT_AUTHOR_EMAIL: 'test@example.com',
                 GIT_COMMITTER_NAME: 'test',
@@ -276,6 +282,19 @@ describe('discoverGitCommonDir', () => {
         expect(discoverGitCommonDir(dir)).toBeNull();
     });
 
+    it('resolves a bare repository — no .git entry anywhere, but the directory is itself the repository', () => {
+        // A bare repo (`git init --bare`) has no working tree and no `.git`
+        // entry at all: HEAD, objects, and refs sit directly inside it.
+        // Confirmed directly: `git rev-parse --git-common-dir` run from
+        // inside one returns `.`, and real git recognizes this without
+        // GIT_DIR ever being set — a `.git`-entry-only filesystem check
+        // would otherwise treat this the same as a plain, non-git folder.
+        const bareDir = tempDir('hapi-worktreeEnv-bare-');
+        git(bareDir, ['init', '--bare', '-q', '-b', 'main']);
+
+        expect(discoverGitCommonDir(bareDir)).toBe(realpathSync(bareDir));
+    });
+
     it.skipIf(process.platform === 'win32')('resolves through a symlink into a repo subdirectory, re-anchoring git\'s relative output against the real directory', () => {
         // git computes a *relative* --git-common-dir result (e.g. "../.git")
         // against its own getcwd(), which the kernel resolves through
@@ -437,6 +456,38 @@ describe('discoverGitCommonDir', () => {
 
         setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
         setEnv('GIT_CONFIG_GLOBAL', expectedGitConfigGlobal);
+
+        expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
+    });
+
+    it.skipIf(process.platform === 'win32')('forwards GIT_CONFIG_SYSTEM to the git subprocess, so a trust entry stored there is still honored', () => {
+        // Same mechanism as the two tests above, for the system-wide case:
+        // GIT_CONFIG_SYSTEM names a path to use instead of /etc/gitconfig —
+        // the location a shared machine's administrator, not its user,
+        // would store a safe.directory entry at. Verified by direct repro
+        // (`git config --get safe.directory` finds an entry stored only at
+        // a custom GIT_CONFIG_SYSTEM path when the variable is set, finds
+        // nothing when it's stripped) before adding it to the allowlist.
+        const realGitPath = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+        const repoRoot = tempDir('hapi-worktreeEnv-gitconfigsystem-repo-');
+        initGitRepo(repoRoot);
+        const expectedGitConfigSystem = join(tempDir('hapi-worktreeEnv-gitconfigsystem-etc-'), 'custom-gitconfig');
+
+        const fakeGitDir = tempDir('hapi-worktreeEnv-gitconfigsystem-bin-');
+        const fakeGitPath = join(fakeGitDir, 'git');
+        writeFileSync(fakeGitPath, [
+            '#!/bin/sh',
+            `if [ "$GIT_CONFIG_SYSTEM" != "${expectedGitConfigSystem}" ]; then`,
+            '    echo "fatal: simulated dubious ownership (GIT_CONFIG_SYSTEM not forwarded)" >&2',
+            '    exit 128',
+            'fi',
+            `exec "${realGitPath}" "$@"`,
+            ''
+        ].join('\n'));
+        chmodSync(fakeGitPath, 0o755);
+
+        setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
+        setEnv('GIT_CONFIG_SYSTEM', expectedGitConfigSystem);
 
         expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
     });

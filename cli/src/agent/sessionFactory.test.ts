@@ -24,12 +24,25 @@ import { minimalGitEnv } from '@/utils/worktreeEnv'
 // future git-spawning test would copy a fifth variant missing the same
 // Windows keys (`USERPROFILE`/`SystemRoot`/etc.) that subset silently
 // dropped — one shared, exported allowlist instead.
+//
+// `minimalGitEnv()` forwards `GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM` on
+// purpose for production's identity-resolution probe (see its own doc
+// comment), but that's the wrong default for *this* helper's job, which is
+// only to set up a throwaway fixture repo: forwarding them here would let
+// the developer's or CI runner's real git config (hooks, signing,
+// `init.defaultBranch`, ...) influence the fixture, making it depend on
+// whatever machine runs the suite. Overridden to `/dev/null` below so the
+// fixture itself stays hermetic; the actual `discoverGitCommonDir` call
+// under test builds its own fresh `minimalGitEnv()` separately and is
+// unaffected.
 function git(cwd: string, args: string[]): void {
     execFileSync('git', args, {
         cwd,
         stdio: ['ignore', 'ignore', 'pipe'],
         env: {
             ...minimalGitEnv(),
+            GIT_CONFIG_GLOBAL: '/dev/null',
+            GIT_CONFIG_SYSTEM: '/dev/null',
             GIT_AUTHOR_NAME: 'test',
             GIT_AUTHOR_EMAIL: 'test@example.com',
             GIT_COMMITTER_NAME: 'test',

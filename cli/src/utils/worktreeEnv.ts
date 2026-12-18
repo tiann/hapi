@@ -157,6 +157,9 @@ function hasGitEntryAtOrAbove(resolvedDir: string): 'found' | 'not-found' | 'ind
         const gitEntry = lstatEntryExists(join(current, '.git'));
         if (gitEntry === 'indeterminate') return 'indeterminate';
         if (gitEntry) return 'found';
+        const bareSignature = bareRepoSignatureAt(current);
+        if (bareSignature === 'indeterminate') return 'indeterminate';
+        if (bareSignature === 'found') return 'found';
         const parent = dirname(current);
         if (parent === current) return 'not-found';
         let parentDev: number;
@@ -169,6 +172,26 @@ function hasGitEntryAtOrAbove(resolvedDir: string): 'found' | 'not-found' | 'ind
         current = parent;
         currentDev = parentDev;
     }
+}
+
+// A bare repository has no `.git` entry anywhere — the directory *is* the
+// repository, with `HEAD`, `objects`, and `refs` directly inside it. Real
+// git's own discovery recognizes being invoked directly inside one of
+// these (that's how `cd some.git && git log` works on a bare clone
+// without GIT_DIR ever being set), so a `.git`-entry-only check
+// incorrectly treats a session whose directory is a bare repo the same
+// as a plain, non-git folder — silently omitting a key for a directory
+// that genuinely has a git identity. Checked at every level of the walk
+// in `hasGitEntryAtOrAbove`, alongside the `.git`-entry check right next
+// to it, for the same reason the rest of this walk mirrors git's own
+// discovery rather than a narrower approximation of it.
+function bareRepoSignatureAt(dir: string): 'found' | 'not-found' | 'indeterminate' {
+    for (const name of ['HEAD', 'objects', 'refs']) {
+        const result = lstatEntryExists(join(dir, name));
+        if (result === 'indeterminate') return 'indeterminate';
+        if (result === false) return 'not-found';
+    }
+    return 'found';
 }
 
 // `lstatSync` rather than `existsSync`: does not follow a symlink, so a
@@ -230,23 +253,25 @@ function physicalDir(dir: string): string | undefined {
 // alter discovery in ways nobody enumerated for. Passing only what git
 // itself needs to run is robust to every variable nobody thought of.
 //
-// XDG_CONFIG_HOME and GIT_CONFIG_GLOBAL are on this list for the opposite
-// reason most of the others are: omitting either is itself a behavior
-// change, not a safe default. git reads its global config from
-// $XDG_CONFIG_HOME/git/config when that's set (falling back to
-// ~/.config/git/config), or from the path GIT_CONFIG_GLOBAL names
-// instead of ~/.gitconfig when that's set — a user who trusts a shared
-// repository via a `safe.directory` entry stored at either non-default
-// location would have that trust silently hidden from this probe,
-// surfacing as a (now uniformly-handled, but still weaker) fallback for
-// a directory the user has already explicitly trusted. Verified both by
-// direct repro: `git config --get safe.directory` finds an entry stored
-// only at a custom location when the corresponding variable is set, and
-// finds nothing when it's stripped. Unlike GIT_DIR/GIT_WORK_TREE, both
-// only affect *which config files* git reads for the directory it's
-// already examining — never which repository it resolves to — so
-// including them doesn't reopen the redirection risk the allowlist
-// exists to close.
+// XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL, and GIT_CONFIG_SYSTEM are on this
+// list for the opposite reason most of the others are: omitting any of
+// them is itself a behavior change, not a safe default. git reads its
+// global config from $XDG_CONFIG_HOME/git/config when that's set (falling
+// back to ~/.config/git/config), from the path GIT_CONFIG_GLOBAL names
+// instead of ~/.gitconfig when that's set, or from the path
+// GIT_CONFIG_SYSTEM names instead of /etc/gitconfig when that's set — a
+// user (or, for the system file, a shared machine's administrator) who
+// trusts a shared repository via a `safe.directory` entry stored at any
+// of those non-default locations would have that trust silently hidden
+// from this probe, surfacing as a (now uniformly-handled, but still
+// weaker) fallback for a directory that's already been explicitly
+// trusted. Verified all three by direct repro: `git config --get
+// safe.directory` finds an entry stored only at a custom location when
+// the corresponding variable is set, and finds nothing when it's
+// stripped. Unlike GIT_DIR/GIT_WORK_TREE, all three only affect *which
+// config files* git reads for the directory it's already examining —
+// never which repository it resolves to — so including them doesn't
+// reopen the redirection risk the allowlist exists to close.
 //
 // This allowlist can never be proven complete for every config-location
 // variable git might ever read trust settings from — same as the
@@ -257,7 +282,7 @@ function physicalDir(dir: string): string | undefined {
 // realpath(directory) fallback instead of the stronger git-identity key
 // — real, but low-stakes, and not a reason to treat every future
 // candidate as urgent.
-const MINIMAL_GIT_ENV_KEYS = ['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'windir', 'HOMEDRIVE', 'HOMEPATH', 'TEMP', 'TMP', 'XDG_CONFIG_HOME', 'GIT_CONFIG_GLOBAL'] as const;
+const MINIMAL_GIT_ENV_KEYS = ['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'windir', 'HOMEDRIVE', 'HOMEPATH', 'TEMP', 'TMP', 'XDG_CONFIG_HOME', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM'] as const;
 
 export function minimalGitEnv(): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = {};

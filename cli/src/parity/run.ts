@@ -92,11 +92,14 @@ export async function run(name: string, binary?: string) {
             execFileSync('git', ['init', '-q', '-b', 'main', '--template='], { cwd, env: gitInitEnv })
         } catch (error) {
             // The real try/finally below (which closes the watcher and the
-            // fake hub) doesn't start until well after this point, so a
-            // thrown error here would otherwise leak both: the fs.watch
-            // handle and whatever port fakeHub is listening on.
+            // fake hub, and removes the mkdtempSync output directory) doesn't
+            // start until well after this point, so a thrown error here would
+            // otherwise leak all three. removeOutput is a hoisted function
+            // declaration further down this same scope, so it's callable
+            // here despite being defined later in the source.
             watcher.close()
             await hub.close()
+            removeOutput()
             throw error
         }
     }
