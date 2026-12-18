@@ -9,12 +9,23 @@ import type { Session } from '@/api/types'
 // Matches cli/src/utils/isLinkedGitWorktree.test.ts's helper: a real repo and
 // a real linked worktree are the only way to exercise
 // discoverGitCommonDir (it shells out to git directly), not env vars.
+//
+// Deliberately NOT `...process.env`: an ambient GIT_DIR/GIT_WORK_TREE/
+// GIT_COMMON_DIR/GIT_OBJECT_DIRECTORY/GIT_INDEX_FILE (left over from a
+// filter-branch, bisect, or rebase in the shell these tests run in) would
+// redirect `git init`/`add`/`commit` away from the test's own tempdir and
+// into whatever repository that variable names — confirmed by direct
+// repro, exporting GIT_DIR before running this suite made every `git add`
+// in it fail outright rather than touch the tempdir. An explicit allowlist
+// excludes those by construction; a spread forwards whatever happens to be
+// set in the environment the suite runs in.
 function git(cwd: string, args: string[]): void {
     execFileSync('git', args, {
         cwd,
         stdio: ['ignore', 'ignore', 'pipe'],
         env: {
-            ...process.env,
+            PATH: process.env.PATH,
+            HOME: process.env.HOME,
             GIT_AUTHOR_NAME: 'test',
             GIT_AUTHOR_EMAIL: 'test@example.com',
             GIT_COMMITTER_NAME: 'test',

@@ -334,7 +334,12 @@ describe('discoverGitCommonDir', () => {
         try {
             expect(discoverGitCommonDir(repoRoot)).toBeUndefined();
             const logged = debugSpy.mock.calls.map((call) => String(call[0])).join('\n');
-            expect(logged).toContain(repoRoot);
+            // The log message carries the resolved (realpath'd) directory
+            // the probe actually ran in, not the raw tempDir() string — on
+            // a symlinked temp root (e.g. macOS's /var/folders) those
+            // differ, and asserting the unresolved string would fail there
+            // despite the code being correct.
+            expect(logged).toContain(realpathSync(repoRoot));
             expect(logged).toContain('dubious ownership');
         } finally {
             debugSpy.mockRestore();

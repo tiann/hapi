@@ -88,7 +88,17 @@ export async function run(name: string, binary?: string) {
             const value = env[key]
             if (value !== undefined) gitInitEnv[key] = value
         }
-        execFileSync('git', ['init', '-q', '-b', 'main', '--template='], { cwd, env: gitInitEnv })
+        try {
+            execFileSync('git', ['init', '-q', '-b', 'main', '--template='], { cwd, env: gitInitEnv })
+        } catch (error) {
+            // The real try/finally below (which closes the watcher and the
+            // fake hub) doesn't start until well after this point, so a
+            // thrown error here would otherwise leak both: the fs.watch
+            // handle and whatever port fakeHub is listening on.
+            watcher.close()
+            await hub.close()
+            throw error
+        }
     }
     writeFileSync(join(home, 'settings.json'), JSON.stringify({ machineId }))
     const runner = spawn(bun, [join(parity, 'fakes/runner.ts'), 'runner', 'start-sync'], { env, cwd, stdio: ['pipe', 'pipe', 'inherit'] })
