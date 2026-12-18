@@ -228,16 +228,43 @@ function hasBroadScope(scopes: string[] | null): boolean {
     return scopes.some((scope) => scope === 'repo' || scope.startsWith('admin:'))
 }
 
+type VisibleReposResult =
+    | { count: number; sample: string[]; hasMore: boolean }
+    | { rateLimited: true; retryAfterSeconds: number | null }
+    | null
+
 async function fetchVisibleRepos(
     token: string,
     fetchImpl: FetchLike
-): Promise<{ count: number; sample: string[]; hasMore: boolean } | null> {
+): Promise<VisibleReposResult> {
     try {
         const response = await fetchImpl(`${GITHUB_API_BASE}/user/repos?per_page=100&sort=full_name`, {
             headers: githubHeaders(token),
             signal: AbortSignal.timeout(GITHUB_REQUEST_TIMEOUT_MS),
         })
-        if (!response.ok) return null
+        if (!response.ok) {
+            // Distinct from any other probe failure: a throttled response
+            // carries its own retry deadline, and discarding that down to
+            // a generic "try again shortly" invites an owner to retry
+            // (both GitHub requests, via "Check now") before the window
+            // closes, which only extends the throttle rather than clearing
+            // it. GitHub's secondary rate limit (abuse detection) doesn't
+            // reliably set `Retry-After` or a zeroed `x-ratelimit-remaining`
+            // -- it can signal through the body message alone, the same
+            // reason the /user check above reads its own body for this --
+            // so this has to read the body too, not skip it as "not worth
+            // it for a list endpoint".
+            const errorBody: unknown = await response.json().catch(() => null)
+            const bodyMessage = errorBody && typeof errorBody === 'object' && typeof (errorBody as { message?: unknown }).message === 'string'
+                ? (errorBody as { message: string }).message
+                : null
+            if (isRateLimited(response, bodyMessage)) {
+                const retryAfter = response.headers.get('retry-after')
+                const retryAfterSeconds = retryAfter !== null && /^\d+$/.test(retryAfter) ? Number(retryAfter) : null
+                return { rateLimited: true, retryAfterSeconds }
+            }
+            return null
+        }
         const body: unknown = await response.json().catch(() => null)
         if (!Array.isArray(body)) return null
         const names = body
@@ -532,6 +559,7 @@ export async function checkGithubToken(
         }
     }
     const repos = await fetchVisibleRepos(token, fetchImpl)
+    const reposRateLimited = repos !== null && 'rateLimited' in repos
 
     return {
         // Always 'valid' here, never a clock-based 'expired' -- GitHub
@@ -548,14 +576,22 @@ export async function checkGithubToken(
         login,
         expiresAt,
         expiredReason: null,
-        visibleRepoCount: repos?.count ?? null,
-        visibleRepos: repos?.sample ?? [],
-        hasMoreRepos: repos?.hasMore ?? false,
+        visibleRepoCount: repos && !reposRateLimited ? repos.count : null,
+        visibleRepos: repos && !reposRateLimited ? repos.sample : [],
+        hasMoreRepos: repos && !reposRateLimited ? repos.hasMore : false,
         // Identity succeeded even when the repos probe didn't — distinct
         // from a confirmed zero (fetchVisibleRepos returns a count:0
         // object for that, not null), so this is never set alongside a
-        // real repo list.
-        visibleReposError: repos === null ? 'Could not check repository visibility — try Check now again shortly.' : null,
+        // real repo list. A rate-limited probe gets its own message with
+        // the actual retry deadline, not the generic "try again shortly"
+        // that invites a retry the still-active throttle would only extend.
+        visibleReposError: reposRateLimited
+            ? (repos.retryAfterSeconds !== null
+                ? `GitHub rate-limited the repository check — retry in ${repos.retryAfterSeconds}s`
+                : 'GitHub rate-limited the repository check — try again later')
+            : repos === null
+                ? 'Could not check repository visibility — try Check now again shortly.'
+                : null,
         classicScopes,
         error: null,
         checkedAt,

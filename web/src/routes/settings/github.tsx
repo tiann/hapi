@@ -230,13 +230,20 @@ export default function SettingsGithubPage() {
     // future expiry to watch for; stops itself (via the effect cleanup)
     // once the check changes to anything else, the expiry clears, or it's
     // already passed -- nothing to re-render for after that point.
+    //
+    // expiryPassedSinceLastCheck is in the dependency list, not just the
+    // guard -- the inline comparison this replaced was only ever evaluated
+    // once, at the moment the effect itself ran, and never re-checked on
+    // each tick. Without it as a dependency, crossing the expiry mid-tick
+    // never re-ran the effect, so the interval (and the once-a-minute
+    // re-render it causes) kept firing forever once started, long after
+    // there was anything left to watch for.
     const [, forceExpiryRecheck] = useState(0)
     useEffect(() => {
-        if (check?.result !== 'valid' || check.expiresAt === null) return
-        if (new Date(check.expiresAt).getTime() <= Date.now()) return
+        if (check?.result !== 'valid' || check.expiresAt === null || expiryPassedSinceLastCheck) return
         const interval = setInterval(() => forceExpiryRecheck((tick) => tick + 1), EXPIRY_WATCH_INTERVAL_MS)
         return () => clearInterval(interval)
-    }, [check?.result, check?.expiresAt])
+    }, [check?.result, check?.expiresAt, expiryPassedSinceLastCheck])
 
     return (
         <SettingsPageContent description={t('settings.github.description')}>

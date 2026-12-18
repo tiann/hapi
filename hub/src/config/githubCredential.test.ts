@@ -447,6 +447,32 @@ describe('githubCredential', () => {
             expect(check.visibleReposError).toBeNull()
         })
 
+        it('reports the repo probe\'s rate-limit deadline, not a generic "try again shortly" that invites an immediate retry the rate limit would only extend', async () => {
+            const fetchImpl = (async (url: string | URL) => {
+                const href = url.toString()
+                if (href.endsWith('/user')) return jsonResponse({ login: 'octocat' })
+                return jsonResponse({ message: 'rate limited' }, { status: 429, headers: { 'retry-after': '120' } })
+            }) as unknown as typeof fetch
+            const check = await checkGithubToken('token-abc', fetchImpl)
+            expect(check.result).toBe('valid')
+            expect(check.login).toBe('octocat')
+            expect(check.visibleRepoCount).toBeNull()
+            expect(check.visibleReposError).toMatch(/120/)
+            expect(check.visibleReposError).not.toMatch(/try .*again shortly/i)
+        })
+
+        it('also recognizes a secondary rate limit on the repo probe signalled only by the response body -- no retry-after header, no zeroed x-ratelimit-remaining', async () => {
+            const fetchImpl = (async (url: string | URL) => {
+                const href = url.toString()
+                if (href.endsWith('/user')) return jsonResponse({ login: 'octocat' })
+                return jsonResponse({ message: 'You have exceeded a secondary rate limit' }, { status: 403 })
+            }) as unknown as typeof fetch
+            const check = await checkGithubToken('token-abc', fetchImpl)
+            expect(check.result).toBe('valid')
+            expect(check.visibleRepoCount).toBeNull()
+            expect(check.visibleReposError).not.toMatch(/try .*again shortly/i)
+        })
+
         it('preserves a previously known expiry across a transient network failure instead of erasing it', async () => {
             const fetchImpl = (async () => {
                 throw new Error('ECONNRESET')

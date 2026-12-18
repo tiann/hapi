@@ -176,6 +176,91 @@ describe('SettingsGithubPage', () => {
         expect(screen.getByText(/create a least-privilege token/i)).toBeInTheDocument()
     })
 
+    it('stops the expiry-watch interval once the recorded expiry passes, instead of re-rendering forever', async () => {
+        vi.useFakeTimers()
+        try {
+            const now = Date.now()
+            // 90s out: the first 60s tick (EXPIRY_WATCH_INTERVAL_MS) is still
+            // before expiry; the second crosses it.
+            const futureExpiry = new Date(now + 90_000).toISOString()
+            fetchGithubCredential.mockResolvedValue({
+                configured: true,
+                hint: '••••cdef',
+                broadScopeWarning: false,
+                check: {
+                    result: 'valid',
+                    login: 'octocat',
+                    expiresAt: futureExpiry,
+                    expiredReason: null,
+                    visibleRepoCount: 0,
+                    visibleRepos: [],
+                    hasMoreRepos: false,
+                    visibleReposError: null,
+                    classicScopes: null,
+                    error: null,
+                    checkedAt: new Date(now).toISOString(),
+                },
+                confirmedExpiresAt: null,
+                revision: 1,
+            })
+            // Spying on global clearInterval alone is too broad -- TanStack
+            // Query's own internals (the 5-min status poll, etc.) also call
+            // it for unrelated reasons. Capture the specific interval id
+            // this effect creates (the one at exactly EXPIRY_WATCH_INTERVAL_MS,
+            // 60s) and assert cleanup against THAT id, not clearInterval in
+            // general. Filtering on the delay value alone would silently
+            // capture the wrong interval if a second 60s timer is ever
+            // added anywhere on this page -- the count assertion below
+            // makes that collision fail loudly instead of passing quietly.
+            let sixtySecondIntervalCount = 0
+            let expiryIntervalId: unknown = null
+            const realSetInterval = global.setInterval
+            vi.spyOn(global, 'setInterval').mockImplementation(((fn: () => void, delay?: number, ...args: unknown[]) => {
+                const id = realSetInterval(fn, delay, ...args)
+                if (delay === 60_000) {
+                    sixtySecondIntervalCount += 1
+                    expiryIntervalId = id
+                }
+                return id
+            }) as typeof setInterval)
+            const clearIntervalSpy = vi.spyOn(global, 'clearInterval')
+            renderPage()
+
+            // Flush the initial async load (the query's promise, then
+            // TanStack's notifyManager macrotask).
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(0)
+            })
+            expect(screen.getByText('••••cdef')).toBeInTheDocument()
+            expect(sixtySecondIntervalCount).toBe(1)
+            expect(expiryIntervalId).not.toBeNull()
+
+            // Fake-timer interval handles don't compare usefully with
+            // toHaveBeenCalledWith's deep equality -- compare the numeric
+            // id (Node's Timeout supports Symbol.toPrimitive) instead.
+            function clearedThisId() {
+                return clearIntervalSpy.mock.calls.some((call) => Number(call[0]) === Number(expiryIntervalId))
+            }
+
+            // First tick: still before expiry (60s < 90s) -- the interval
+            // must survive, nothing to clean up yet.
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(60_000)
+            })
+            expect(clearedThisId()).toBe(false)
+
+            // Second tick: now past expiry (120s >= 90s) -- the fix's effect
+            // dependency on expiryPassedSinceLastCheck must re-run the
+            // effect and clean up the interval here, not run it forever.
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(60_000)
+            })
+            expect(clearedThisId()).toBe(true)
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
     describe('page served over cleartext HTTP', () => {
         let originalLocation: Location
 
