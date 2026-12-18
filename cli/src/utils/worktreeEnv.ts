@@ -55,7 +55,14 @@ export function discoverGitCommonDir(dir: string): string | null | undefined {
     if (isInside !== 'true') return null;
     const gitCommonDir = runGit(['rev-parse', '--git-common-dir'], dir, env);
     if (!gitCommonDir) return undefined;
-    return normalizePath(gitCommonDir, physicalDir(dir));
+    const resolvedDir = physicalDir(dir);
+    // `dir` existed moments ago — both git calls above ran with it as their
+    // cwd — so this only fails in the narrow window where it was removed
+    // in between. Omit rather than fall back to the unresolved `dir`: that
+    // fallback is exactly the textual-resolution bug this function exists
+    // to avoid whenever gitCommonDir's output is relative.
+    if (resolvedDir === undefined) return undefined;
+    return normalizePath(gitCommonDir, resolvedDir);
 }
 
 // Git computes any *relative* --git-common-dir output against its own
@@ -67,11 +74,11 @@ export function discoverGitCommonDir(dir: string): string | null | undefined {
 // own path segment instead of a segment of whatever it points at, landing
 // on a sibling of the symlink — which may not even exist, or worse, may be
 // a real, unrelated directory — instead of the real repo's .git.
-function physicalDir(dir: string): string {
+function physicalDir(dir: string): string | undefined {
     try {
         return realpathSync(dir);
     } catch {
-        return dir;
+        return undefined;
     }
 }
 
@@ -117,7 +124,9 @@ function readWorktreeFromEnv(): WorktreeInfo | null {
     };
 }
 
-function readWorktreeFromGit(cwd: string = getInvokedCwd(), env: NodeJS.ProcessEnv = process.env): WorktreeInfo | null {
+function readWorktreeFromGit(): WorktreeInfo | null {
+    const cwd = getInvokedCwd();
+    const env = process.env;
     const start = Date.now();
     let result: WorktreeInfo | null = null;
 

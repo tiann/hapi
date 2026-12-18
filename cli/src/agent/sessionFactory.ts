@@ -179,7 +179,6 @@ export function buildSessionMetadata(options: {
     const happyLibDir = runtimePath()
     const worktreeInfo = readWorktreeEnv()
     const now = options.now ?? Date.now()
-    const canonicalProjectKey = resolveProjectCanonicalKey(options.workingDirectory)
 
     const metadata: Metadata = {
         path: options.workingDirectory,
@@ -208,8 +207,18 @@ export function buildSessionMetadata(options: {
             terminal: true
         },
         worktree: worktreeInfo ?? undefined,
-        ...(canonicalProjectKey ? { canonicalProjectKey } : {}),
         ...options.metadataOverrides
+    }
+    // Computed from metadata.path (post-override), not options.workingDirectory:
+    // an override that carries its own `path` must get a key describing THAT
+    // directory, not the one this bootstrap was invoked with — the same
+    // present-but-wrong-pairing risk this field exists to avoid everywhere
+    // else, just at the write site instead of merge/reopen.
+    const canonicalProjectKey = resolveProjectCanonicalKey(metadata.path)
+    if (canonicalProjectKey) {
+        metadata.canonicalProjectKey = canonicalProjectKey
+    } else {
+        delete metadata.canonicalProjectKey
     }
     // The confirmation describes one launch and an ACP-confirmed native id.
     // No caller may preseed it, including metadata overrides.

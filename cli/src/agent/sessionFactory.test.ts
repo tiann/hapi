@@ -1043,6 +1043,33 @@ describe('bootstrapExistingSession', () => {
         expect('dshConfirmedNativeId' in metadata).toBe(false)
     })
 
+    it('computes canonicalProjectKey from a path carried in metadataOverrides, not from workingDirectory', () => {
+        // canonicalProjectKey must describe the *final* metadata.path, not
+        // whatever directory this bootstrap happened to be invoked with:
+        // options.metadataOverrides spreads over `path` in the metadata
+        // object, so a caller overriding path must get a key computed from
+        // that override — pairing a key from the invocation directory with
+        // a path from somewhere else is exactly the present-but-mismatched
+        // value this field exists to avoid everywhere else it's computed.
+        const overrideRepo = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-override-repo-'))
+        try {
+            initGitRepo(overrideRepo)
+
+            const metadata = buildSessionMetadata({
+                flavor: 'claude',
+                startedBy: 'terminal',
+                workingDirectory: '/tmp/unrelated-invocation-directory',
+                machineId: 'machine-1',
+                metadataOverrides: { path: overrideRepo }
+            })
+
+            expect(metadata.path).toBe(overrideRepo)
+            expect(metadata.canonicalProjectKey).toBe(realpathSync(join(overrideRepo, '.git')))
+        } finally {
+            rmSync(overrideRepo, { recursive: true, force: true })
+        }
+    })
+
     it('waits for the metadata flush when required and fails closed when it does not ACK', async () => {
         const session = createSession()
         session.metadata = {
