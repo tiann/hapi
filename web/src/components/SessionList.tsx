@@ -3646,12 +3646,13 @@ export function SessionList(props: {
     const [runningSectionCollapsed, setRunningSectionCollapsed] = useState(false)
     const [pinnedSectionCollapsed, setPinnedSectionCollapsed] = useState(false)
     const [filterPinnedSectionCollapsed, setFilterPinnedSectionCollapsed] = useState(false)
+    const pinnedFiltering = isFiltering || showBlockedOnly
     useEffect(() => {
-        if (!isFiltering) setFilterPinnedSectionCollapsed(false)
-    }, [isFiltering])
-    const pinnedSectionOpen = !(isFiltering ? filterPinnedSectionCollapsed : pinnedSectionCollapsed)
+        if (!pinnedFiltering) setFilterPinnedSectionCollapsed(false)
+    }, [pinnedFiltering])
+    const pinnedSectionOpen = !(pinnedFiltering ? filterPinnedSectionCollapsed : pinnedSectionCollapsed)
     const togglePinnedSection = () => {
-        const setCollapsed = isFiltering ? setFilterPinnedSectionCollapsed : setPinnedSectionCollapsed
+        const setCollapsed = pinnedFiltering ? setFilterPinnedSectionCollapsed : setPinnedSectionCollapsed
         setCollapsed(value => !value)
     }
     const autoExpandedSelectedSessionKeyRef = useRef<string | null>(null)
@@ -4659,8 +4660,8 @@ export function SessionList(props: {
         setBlockedSectionCollapsed(false)
         if (target.globalPinned) {
             const keepsPinnedFilter = renderedIds.has(target.id)
-                ? isFiltering
-                : listView.unreadOnly || timeRange !== null
+                ? pinnedFiltering
+                : showBlockedOnly || listView.unreadOnly || timeRange !== null
             if (keepsPinnedFilter) {
                 setFilterPinnedSectionCollapsed(false)
             } else {
@@ -5312,7 +5313,7 @@ export function SessionList(props: {
                             </span>
                         </div>
                         <CollapsiblePanel open={pinnedSectionOpen}>
-                                <div className="flex flex-col gap-0.5 py-1">
+                                <div className="flex flex-col gap-0.5 py-1" inert={!pinnedSectionOpen}>
                                     {globalPinnedSessions.map((s) => (
                                         <Fragment key={s.id}>
                                         <SessionItem
