@@ -153,18 +153,22 @@ function realpathOrUndefined(dir: string): string | undefined {
  * attaching a Codex thread passes that thread's own cwd, which can differ
  * entirely from whatever repo the attaching CLI process happens to be
  * invoked from).
+ *
+ * discoverGitCommonDir() returns `null` on any failure to determine a git
+ * identity, for any reason — not a repo, dubious ownership, a worktree
+ * whose administrative data is gone, whatever — and this always falls
+ * back to realpathing `directory` itself on `null`, uniformly. An earlier
+ * version distinguished *why* the probe failed by matching git's stderr
+ * text, on the theory that falling back for an ambiguous failure could
+ * produce a present-but-wrong value for a linked worktree. Traced through
+ * concretely: it can't, because the fallback is never derived from git
+ * identity (it's always just realpath(directory)), so it's exactly as
+ * uninformative, and exactly as harmless, as omitting — and distinguishing
+ * the two required an unbounded, locale- and git-version-dependent
+ * enumeration of git's own diagnostic messages to stay correct.
  */
 function resolveProjectCanonicalKey(directory: string): string | undefined {
     const gitCommonDir = discoverGitCommonDir(directory)
-    // discoverGitCommonDir's two "no string" states mean different things
-    // and must not collapse to the same fallback. `null` means `directory`
-    // is definitively not inside a git work tree — realpathing `directory`
-    // itself is the correct basis there. `undefined` means `directory` IS
-    // inside a work tree but the common-dir probe itself failed — falling
-    // back to `directory` there would produce exactly the present-but-wrong
-    // value this mechanism exists to avoid for a linked worktree, so this
-    // omits instead.
-    if (gitCommonDir === undefined) return undefined
     return realpathOrUndefined(gitCommonDir ?? directory)
 }
 

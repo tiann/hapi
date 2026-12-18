@@ -956,18 +956,17 @@ describe('bootstrapExistingSession', () => {
         }
     })
 
-    it.skipIf(process.platform === 'win32')('omits canonicalProjectKey rather than falling back to a plain realpath when the directory IS a work tree but git-common-dir discovery itself fails', () => {
-        // discoverGitCommonDir's `null` ("not a work tree at all") and
-        // `undefined` ("is a work tree, but the probe failed") must not
-        // collapse to the same fallback here. Falling back to
-        // realpath(workingDirectory) for the `undefined` case would
-        // reintroduce exactly the present-but-wrong value this mechanism
-        // exists to avoid for a linked worktree: that fallback value is one
-        // path segment short of what the same repo's other sessions
-        // resolve to via git-common-dir, so it would silently split this
-        // session into its own group. This simulates the probe failing via
-        // a `git` on PATH that fails only `rev-parse --git-common-dir`
-        // while `--is-inside-work-tree` still genuinely succeeds.
+    it.skipIf(process.platform === 'win32')('falls back to a plain realpath of workingDirectory when git-common-dir discovery fails for any reason', () => {
+        // Falling back uniformly on any probe failure was traced through
+        // concretely rather than assumed: the fallback value is never
+        // derived from git identity (it's always just realpath(directory)),
+        // so it's exactly as uninformative, and exactly as harmless, as
+        // omitting would be — distinguishing failure reasons bought no
+        // behavioral difference and cost an unbounded, locale- and
+        // git-version-dependent stderr enumeration to maintain. This
+        // simulates the probe failing via a `git` on PATH that fails only
+        // `rev-parse --git-common-dir` while `--is-inside-work-tree` still
+        // genuinely succeeds.
         const repoRoot = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-probefail-repo-'))
         const fakeGitDir = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-probefail-bin-'))
         const originalPath = process.env.PATH
@@ -988,7 +987,7 @@ describe('bootstrapExistingSession', () => {
                 flavor: 'claude', startedBy: 'terminal', workingDirectory: repoRoot, machineId: 'machine-1', now: 123
             })
 
-            expect('canonicalProjectKey' in metadata).toBe(false)
+            expect(metadata.canonicalProjectKey).toBe(realpathSync(repoRoot))
         } finally {
             process.env.PATH = originalPath
             rmSync(repoRoot, { recursive: true, force: true })

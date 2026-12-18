@@ -41,32 +41,82 @@ export function readWorktreeEnv(): WorktreeInfo | null {
  * process's own invocation can't redirect the probe at a different
  * repository than `dir`.
  *
- * Returns three distinct states a caller must not collapse into each
- * other: `null` means `dir` is definitively not inside any git work tree
- * (confirmed by git's own "not a git repository" message, not just a
- * nonzero exit — see checkIsInsideWorkTree), which is the one case safe
- * to fall back to `dir` itself; `undefined` means either that the first
- * probe failed for some other, ambiguous reason (dubious-ownership
- * protection, a permission error, git transiently missing) or that `dir`
- * IS inside a work tree but a later probe failed — neither may fall back
- * to `dir`, since `dir` alone is exactly the wrong, present-but-mismatched
- * value this mechanism exists to avoid producing for a linked worktree.
+ * Returns `null` on any failure to determine `dir`'s git identity, for
+ * any reason — not a repo at all, dubious-ownership protection, a
+ * permission error, a worktree whose administrative data is gone, git
+ * transiently missing, the TOCTOU race in physicalDir() below, anything.
+ * The caller (resolveProjectCanonicalKey) always falls back to
+ * `realpath(dir)` on `null`, uniformly.
+ *
+ * This used to classify *why* the probe failed — distinguishing
+ * "genuinely not a repo" (safe to fall back) from "ambiguous" (should
+ * omit instead) by matching git's own stderr text, on the theory that
+ * falling back for an ambiguous case could produce a present-but-wrong
+ * key for a linked worktree. Traced through concretely rather than left
+ * as a plausible-sounding risk: it doesn't happen. The fallback value is
+ * never derived from git identity (it's always just realpath(dir)), so
+ * it is never a worktree-matching value and never collides with an
+ * unrelated directory (realpath is injective per real location) — it is
+ * exactly as uninformative, and exactly as harmless, as omitting. Worse,
+ * the scenario this was meant to protect against — a present key
+ * suppressing a *working* fallback — can't occur, because `metadata
+ * .worktree`'s own old-heuristic value is computed by a separate call to
+ * the *same* is-inside-work-tree probe (readWorktreeFromGit, below), so
+ * it fails in lockstep with this one: there is no working fallback left
+ * to suppress. Deleting the classification instead *improves* one case:
+ * a symlinked and a real spelling of the identical directory, both
+ * hitting the same failure, now both realpath to the same value and
+ * group — where distinguishing "ambiguous" from "not-a-repo" would have
+ * omitted both. Every message-text match this classification needed
+ * (three of them, by the third round) was also an unbounded, locale- and
+ * git-version-dependent enumeration with no way to prove completeness —
+ * the same problem a denylist has, just on stderr text instead of env
+ * vars. This is the third time a guard in this mechanism got deleted
+ * rather than extended (the borrowed worktree source, the
+ * worktree-vs-not branch, now this): each time, the right fix was
+ * removing the thing needing guarding, not adding another guard.
+ *
+ * Still logs an unclassified probe failure's raw message (see
+ * runCanonicalKeyProbe below) without branching on it: a systematic
+ * failure — a git version change, a permissions regression, a container
+ * quirk — should stay discoverable even though no behavior depends on
+ * its content. Omit-on-failure already converts a real bug into a silent
+ * omission; losing the log line too would make it unfindable as well.
  */
-export function discoverGitCommonDir(dir: string): string | null | undefined {
+export function discoverGitCommonDir(dir: string): string | null {
     const env = minimalGitEnv();
-    const isInside = checkIsInsideWorkTree(dir, env);
-    if (isInside === 'not-a-repo') return null;
-    if (isInside === 'unknown') return undefined;
-    const gitCommonDir = runGit(['rev-parse', '--git-common-dir'], dir, env);
-    if (!gitCommonDir) return undefined;
+    const isInside = runCanonicalKeyProbe(['rev-parse', '--is-inside-work-tree'], dir, env, 'is-inside-work-tree');
+    if (isInside !== 'true') return null;
+    const gitCommonDir = runCanonicalKeyProbe(['rev-parse', '--git-common-dir'], dir, env, 'git-common-dir');
+    if (!gitCommonDir) return null;
     const resolvedDir = physicalDir(dir);
-    // `dir` existed moments ago — both git calls above ran with it as their
-    // cwd — so this only fails in the narrow window where it was removed
-    // in between. Omit rather than fall back to the unresolved `dir`: that
-    // fallback is exactly the textual-resolution bug this function exists
-    // to avoid whenever gitCommonDir's output is relative.
-    if (resolvedDir === undefined) return undefined;
+    if (resolvedDir === undefined) {
+        logger.debug(`[CANONICAL-KEY] realpath failed for ${dir} immediately after a successful git probe (race)`);
+        return null;
+    }
     return normalizePath(gitCommonDir, resolvedDir);
+}
+
+// Captures stderr purely for the debug log below, never to branch on: see
+// discoverGitCommonDir's doc comment for why classifying this text
+// stopped being worth its unbounded, version/locale-dependent upkeep.
+function runCanonicalKeyProbe(args: string[], dir: string, env: NodeJS.ProcessEnv, label: string): string | null {
+    try {
+        const output = execFileSync('git', args, {
+            cwd: dir,
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+            env
+        });
+        const trimmed = output.replace(/\n$/, '');
+        return trimmed.length > 0 ? trimmed : null;
+    } catch (error) {
+        const stderr = typeof error === 'object' && error !== null && 'stderr' in error
+            ? String((error as { stderr?: unknown }).stderr ?? '').trim()
+            : '';
+        logger.debug(`[CANONICAL-KEY] ${label} probe failed for ${dir}: ${stderr || '(no stderr)'}`);
+        return null;
+    }
 }
 
 // Git computes any *relative* --git-common-dir output against its own
@@ -192,58 +242,6 @@ function readWorktreeFromGit(): WorktreeInfo | null {
     } finally {
         const elapsedMs = Date.now() - start;
         logger.debug(`[WORKTREE] Git probe ${result ? 'hit' : 'miss'} in ${elapsedMs}ms`);
-    }
-}
-
-// `--is-inside-work-tree` failing is ambiguous by exit code alone: a
-// directory that's genuinely not a git repo at all, and a directory that
-// IS a real work tree but hit some other failure (dubious-ownership
-// protection, a permission error on .git, git transiently missing from
-// PATH, or a worktree whose administrative `.git/worktrees/<name>` data
-// is itself gone — unavailable, not merely stale), both throw with a
-// nonzero exit and no stdout. Collapsing both to "not a repo" would be
-// safe for the former (the overwhelmingly common case — falling back to
-// realpath(directory) is the *correct* basis for an ordinary non-git
-// directory) but wrong for the latter (the caller would write a
-// present-but-unverified key for what might be a linked worktree).
-// Distinguished by matching git's own `stderr` text instead of just the
-// exit code — specifically git's ordinary repository-discovery
-// diagnostics, not merely "not a git repository": a worktree whose
-// administrative gitdir is unavailable fails with a *different* message
-// that also happens to contain that shorter substring — "fatal: not a
-// git repository: <path>", no "(or any of the parent directories)" — so
-// matching only the short phrase misclassified that case as "genuinely
-// no repo here" too. minimalGitEnv() already excludes LANG/LC_ALL, so an
-// NLS-enabled git falls back to the C locale here regardless of the
-// host's locale settings — this stays English.
-//
-// Two distinct phrasings both mean "genuinely no repo here" and must
-// both match: the ordinary walk-to-root diagnostic, "not a git
-// repository (or any of the parent directories)", and the one git emits
-// when discovery hits a filesystem mount boundary before reaching root
-// (tmpfs mounts like /dev/shm, a separate disk, a container volume) —
-// "not a git repository (or any parent up to mount point ...) Stopping
-// at filesystem boundary" — different wording for the same "no repo"
-// outcome, by design: git refuses to walk across mount boundaries unless
-// GIT_DISCOVERY_ACROSS_FILESYSTEM is set. Verified both by direct repro
-// (a plain directory on the same filesystem vs. one under /dev/shm)
-// before adding the second match.
-function checkIsInsideWorkTree(dir: string, env: NodeJS.ProcessEnv): 'inside' | 'not-a-repo' | 'unknown' {
-    try {
-        const output = execFileSync('git', ['rev-parse', '--is-inside-work-tree'], {
-            cwd: dir,
-            encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'pipe'],
-            env
-        });
-        return output.trim() === 'true' ? 'inside' : 'not-a-repo';
-    } catch (error) {
-        const stderr = typeof error === 'object' && error !== null && 'stderr' in error
-            ? String((error as { stderr?: unknown }).stderr ?? '')
-            : '';
-        const isGenuinelyNotARepo = stderr.includes('not a git repository (or any of the parent directories)')
-            || stderr.includes('Stopping at filesystem boundary');
-        return isGenuinelyNotARepo ? 'not-a-repo' : 'unknown';
     }
 }
 

@@ -2,7 +2,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, sy
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { logger } from '@/ui/logger';
 import { discoverGitCommonDir } from './worktreeEnv';
 
 describe('discoverGitCommonDir', () => {
@@ -286,52 +287,26 @@ describe('discoverGitCommonDir', () => {
         expect(key).toBe(realpathSync(join(realRepo, '.git')));
     });
 
-    it.skipIf(process.platform === 'win32')('returns undefined, not null, when the common-dir probe itself fails inside a real work tree', () => {
-        // `null` and `undefined` mean different things a caller must not
-        // collapse: `null` is "definitely not a git work tree", safe to
-        // fall back to the directory itself; `undefined` is "IS a work
-        // tree, but the second probe failed for some other reason", where
-        // falling back to the directory itself would reintroduce exactly
-        // the present-but-wrong value this mechanism exists to avoid for a
-        // linked worktree. This simulates the second probe failing (via a
-        // `git` on PATH that fails only `rev-parse --git-common-dir`)
-        // while the first still genuinely succeeds against a real repo.
+    it.skipIf(process.platform === 'win32')('returns null — not undefined, there is no other state — for any probe failure, logging the raw message without branching on it', () => {
+        // Earlier rounds classified *why* a probe failed, distinguishing
+        // "genuinely not a repo" (fall back to realpath(dir)) from
+        // "ambiguous" (omit instead), by matching git's own stderr text.
+        // Deleted: traced through concretely, the fallback value is never
+        // derived from git identity — it's always just realpath(dir) — so
+        // it's exactly as uninformative, and exactly as harmless, as
+        // omitting, for every failure reason. Every probe failure now
+        // takes the same path: return null, let the caller fall back
+        // uniformly, and log the raw reason (not classify it) so a
+        // systematic failure — a git version change, a permissions
+        // regression, a container quirk — stays discoverable without any
+        // enumeration to maintain. This simulates a dubious-ownership-style
+        // failure on the FIRST probe; any other failure reason, or a
+        // failure on the second probe, takes the identical path.
         const repoRoot = tempDir('hapi-worktreeEnv-probefail-repo-');
         initGitRepo(repoRoot);
 
         const realGitPath = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
         const fakeGitDir = tempDir('hapi-worktreeEnv-probefail-bin-');
-        const fakeGitPath = join(fakeGitDir, 'git');
-        writeFileSync(fakeGitPath, [
-            '#!/bin/sh',
-            'if [ "$1" = "rev-parse" ] && [ "$2" = "--git-common-dir" ]; then exit 1; fi',
-            `exec "${realGitPath}" "$@"`,
-            ''
-        ].join('\n'));
-        chmodSync(fakeGitPath, 0o755);
-
-        setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
-
-        expect(discoverGitCommonDir(repoRoot)).toBeUndefined();
-    });
-
-    it.skipIf(process.platform === 'win32')('returns undefined, not null, when the FIRST probe fails inside a real work tree for a reason other than "not a repository"', () => {
-        // The exact bug one line earlier than the test above: a directory
-        // that genuinely isn't a git repo, and a directory that IS a real
-        // work tree but hit some other failure (dubious-ownership
-        // protection, a permission error, git transiently missing), both
-        // throw from `--is-inside-work-tree` with a nonzero exit and no
-        // stdout — indistinguishable by exit code alone. Collapsing both to
-        // "not a repo" is safe for the former (realpath(directory) is the
-        // *correct* answer for an ordinary non-git directory) but wrong for
-        // the latter. This simulates the second kind: the probe fails with
-        // stderr that does NOT say "not a git repository", inside a
-        // directory that IS a real repo.
-        const repoRoot = tempDir('hapi-worktreeEnv-firstprobefail-repo-');
-        initGitRepo(repoRoot);
-
-        const realGitPath = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
-        const fakeGitDir = tempDir('hapi-worktreeEnv-firstprobefail-bin-');
         const fakeGitPath = join(fakeGitDir, 'git');
         writeFileSync(fakeGitPath, [
             '#!/bin/sh',
@@ -346,34 +321,26 @@ describe('discoverGitCommonDir', () => {
 
         setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
 
-        expect(discoverGitCommonDir(repoRoot)).toBeUndefined();
+        const debugSpy = vi.spyOn(logger, 'debug');
+        try {
+            expect(discoverGitCommonDir(repoRoot)).toBeNull();
+            const logged = debugSpy.mock.calls.map((call) => String(call[0])).join('\n');
+            expect(logged).toContain(repoRoot);
+            expect(logged).toContain('dubious ownership');
+        } finally {
+            debugSpy.mockRestore();
+        }
     });
 
-    it('still returns null, not undefined, for a plain non-git directory even though the probe throws rather than returning cleanly', () => {
-        // Confirms the fix above didn't flip the common case: a plain
-        // non-git directory makes `--is-inside-work-tree` throw (nonzero
-        // exit, no stdout) exactly like the ambiguous case this round
-        // fixed — distinguished only by git's own stderr text actually
-        // saying "not a git repository", which is the real git binary's
-        // real behavior here, not a fixture-only assumption.
-        const dir = tempDir('hapi-worktreeEnv-plain-nongit-confirm-');
-        expect(discoverGitCommonDir(dir)).toBeNull();
-    });
-
-    it.skipIf(process.platform === 'win32')('omits, rather than falls back, for a worktree whose administrative git directory is unavailable', () => {
+    it.skipIf(process.platform === 'win32')('returns null for a worktree whose administrative git directory is unavailable', () => {
         // A linked worktree's `.git` pointer names an administrative
         // directory under the primary checkout's `.git/worktrees/<name>`.
         // If that administrative directory is itself gone (deleted,
-        // pruned, a race), git's `--is-inside-work-tree` fails with
-        // "fatal: not a git repository: <path>" — which contains the
-        // *shorter* substring "not a git repository" but is NOT git's
-        // ordinary "no repository found at all" diagnostic (that one also
-        // says "(or any of the parent directories)"). Matching only the
-        // short substring misclassified this as "genuinely not a repo",
-        // falling back to the worktree's own plain path — present-but-
-        // wrong for a worktree whose sibling sessions (the primary
-        // checkout, or other worktrees) still resolve via git-common-dir
-        // to the shared key.
+        // pruned, a race), the probe fails the same way any other failure
+        // does now: null, uniformly, with no special-case message
+        // matching needed. Kept as a real-construction regression check,
+        // not a classification check — confirms this specific, once
+        // misclassified scenario still resolves cleanly.
         const repoRoot = tempDir('hapi-worktreeEnv-missingworktree-repo-');
         initGitRepo(repoRoot);
         const worktreeContainer = tempDir('hapi-worktreeEnv-missingworktree-wt-');
@@ -382,7 +349,7 @@ describe('discoverGitCommonDir', () => {
         const worktreeName = basename(worktreeDir);
         rmSync(join(repoRoot, '.git', 'worktrees', worktreeName), { recursive: true, force: true });
 
-        expect(discoverGitCommonDir(worktreeDir)).toBeUndefined();
+        expect(discoverGitCommonDir(worktreeDir)).toBeNull();
     });
 
     it.skipIf(process.platform === 'win32')('forwards XDG_CONFIG_HOME to the git subprocess, so a trust entry stored there is still honored', () => {
@@ -423,19 +390,14 @@ describe('discoverGitCommonDir', () => {
         expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
     });
 
-    it.skipIf(process.platform === 'win32' || !existsSync('/dev/shm'))('returns null, not undefined, for a plain non-git directory on a separate mount, not just same-filesystem discovery', () => {
+    it.skipIf(process.platform === 'win32' || !existsSync('/dev/shm'))('returns null for a plain non-git directory on a separate mount, not just same-filesystem discovery', () => {
         // git refuses to walk discovery across a filesystem mount boundary
         // unless GIT_DISCOVERY_ACROSS_FILESYSTEM is set, and reports a
-        // *different* message when that happens — "not a git repository
-        // (or any parent up to mount point ...) Stopping at filesystem
-        // boundary" — than the ordinary walk-to-root case ("... (or any of
-        // the parent directories)"). Both mean "genuinely no repo here",
-        // but only the first phrasing was recognized before this fix, so a
-        // plain non-git directory on a separate mount (tmpfs at /dev/shm,
-        // a container volume, a separate disk) fell into the ambiguous
-        // "unknown" bucket (omitting the key) instead of correctly
-        // classifying as "not a repo" (where resolveProjectCanonicalKey
-        // falls back to realpath(directory), the correct basis here).
+        // different message when that happens (hit on tmpfs at /dev/shm, a
+        // container volume, a separate disk) than the ordinary walk-to-root
+        // case. Both mean "genuinely no repo here" and both now take the
+        // same uniform path, so this just confirms the cross-filesystem
+        // case still resolves to null without anything going wrong.
         const dir = mkdtempSync('/dev/shm/hapi-worktreeEnv-fsboundary-');
         temps.push(dir);
 
