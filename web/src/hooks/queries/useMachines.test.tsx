@@ -4,7 +4,24 @@ import type { PropsWithChildren } from 'react'
 import { expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
 import { queryKeys } from '@/lib/query-keys'
+import { getAppSseResyncQueryKeys } from '@/lib/sseResync'
 import { useMachines } from './useMachines'
+
+it('removes a machine whose offline event was missed during an SSE replay gap', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } })
+    const cached = [{ id: 'mint', active: true }]
+    client.setQueryData(queryKeys.machines, { machines: cached })
+    const api = { getMachines: vi.fn().mockResolvedValue({ machines: [] }) } as unknown as ApiClient
+    const { result } = renderHook(() => useMachines(api, true), {
+        wrapper: ({ children }: PropsWithChildren) => (
+            <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        )
+    })
+    expect(result.current.machines).toEqual(cached)
+    const keys = getAppSseResyncQueryKeys({ resumed: false }, false)
+    await Promise.all(keys.map(queryKey => client.invalidateQueries({ queryKey })))
+    await waitFor(() => expect(result.current.machines).toEqual([]))
+})
 
 it.each([{ cached: undefined }, { cached: [] }, { cached: [{ id: 'mint', active: true }] }])(
     'reports an initial load failure only without a cached machine list (%j)',
