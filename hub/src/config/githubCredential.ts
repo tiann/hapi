@@ -34,25 +34,10 @@ const GITHUB_REQUEST_TIMEOUT_MS = 10_000
 
 export type GithubCredentialCheckResult = 'valid' | 'invalid' | 'expired' | 'rate_limited' | 'error'
 
-export interface GithubCredentialCheck {
-    result: GithubCredentialCheckResult
+interface GithubCredentialCheckCommon {
     login: string | null
     /** ISO 8601, or null when GitHub reported no expiry (e.g. a classic PAT without one set). */
     expiresAt: string | null
-    /**
-     * Only meaningful when `result === 'expired'`; `null` otherwise.
-     * `expiresAt`/`confirmedExpiresAt` already distinguish WHERE an expiry
-     * value came from (a fresh header vs. carried forward); this
-     * distinguishes something different -- WHAT a classification of
-     * 'expired' is actually licensed by. 'confirmed' means GitHub's own
-     * rejection message said so. 'inferred' means the hub reasoned it from
-     * comparing a recorded expiry to the clock, with no message and no
-     * earlier-caught revocation either -- two true observations (GitHub
-     * rejected it; the recorded expiry has passed) with no evidence of
-     * their causal order. Presenting both with the same certainty would
-     * assert a cause the hub never actually established.
-     */
-    expiredReason: 'confirmed' | 'inferred' | null
     visibleRepoCount: number | null
     visibleRepos: string[]
     hasMoreRepos: boolean
@@ -67,6 +52,35 @@ export interface GithubCredentialCheck {
     error: string | null
     checkedAt: string
 }
+
+/**
+ * `result`/`expiredReason` are a discriminated pair, not two independent
+ * fields, on purpose: round 10 added `expiredReason` as a plain optional
+ * field alongside `result`, and round 11 found an exit that set
+ * `result: 'expired'` with a value `expiredReason` that was *internally
+ * consistent* but *architecturally wrong* for that exit (a 2xx response
+ * has no rejection to infer a cause from). A hand-checked "did every exit
+ * set this" pass caught the FIRST four carried-forward facts in this
+ * module (see the exhaustiveness note on `confirmedExpiresAt` below) but
+ * cannot catch a FIFTH fact added later unless re-run by hand every time
+ * -- `deriveConfirmedState` already solves this correctly by switching on
+ * an enum the type system forces every branch to populate; this type
+ * does the same for `expiredReason`, so a future exit that forgets it, or
+ * sets it on the wrong `result`, is a compile error instead of a sixth
+ * review-round finding.
+ *
+ * `expiredReason`: 'confirmed' means GitHub's own rejection message said
+ * so. 'inferred' means the hub reasoned it from comparing a recorded
+ * expiry to the clock, with no message and no earlier-caught revocation
+ * either -- two true observations (GitHub rejected it; the recorded
+ * expiry has passed) with no evidence of their causal order. Presenting
+ * both with the same certainty would assert a cause the hub never
+ * actually established.
+ */
+export type GithubCredentialCheck = GithubCredentialCheckCommon & (
+    | { result: 'expired'; expiredReason: 'confirmed' | 'inferred' }
+    | { result: Exclude<GithubCredentialCheckResult, 'expired'>; expiredReason: null }
+)
 
 export interface GithubCredentialStatus {
     configured: boolean
@@ -354,17 +368,25 @@ export async function checkGithubToken(
         const messageSaysExpired = message !== null && /expired/i.test(message)
         const confirmedExpiryHasPassed = confirmedExpiresAt !== null
             && new Date(confirmedExpiresAt).getTime() <= Date.now()
-        const expired = messageSaysExpired || (confirmedExpiryHasPassed && !confirmedInvalidBeforeExpiry)
+        // Built as one discriminated value, not two independent variables
+        // (`expired` + a separately-computed `expiredReason`) -- the
+        // compiler then enforces that `result: 'expired'` always carries a
+        // real reason and every other result carries none, the same
+        // exhaustiveness GithubCredentialCheck's own type declares.
         // GitHub's own word is confirmation; the clock-comparison fallback
         // is an inference from two true facts (rejected; recorded expiry
         // passed) with no evidence of which caused which -- see
         // GithubCredentialCheck.expiredReason's doc comment.
-        const expiredReason: 'confirmed' | 'inferred' | null = !expired ? null : (messageSaysExpired ? 'confirmed' : 'inferred')
+        const expiryStatus: { result: 'expired'; expiredReason: 'confirmed' | 'inferred' } | { result: 'invalid'; expiredReason: null } =
+            messageSaysExpired
+                ? { result: 'expired', expiredReason: 'confirmed' }
+                : confirmedExpiryHasPassed && !confirmedInvalidBeforeExpiry
+                    ? { result: 'expired', expiredReason: 'inferred' }
+                    : { result: 'invalid', expiredReason: null }
         return {
-            result: expired ? 'expired' : 'invalid',
+            ...expiryStatus,
             login: null,
             expiresAt,
-            expiredReason,
             visibleRepoCount: null,
             visibleRepos: [],
             hasMoreRepos: false,

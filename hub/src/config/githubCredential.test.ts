@@ -35,20 +35,27 @@ async function currentRevision(dirPath: string): Promise<number> {
  */
 function fakeRecord(
     token: string,
-    check: Pick<GithubCredentialCheck, 'result' | 'expiresAt'> & Partial<Pick<GithubCredentialCheck, 'classicScopes'>>,
+    check: { result: GithubCredentialCheckResult; expiresAt: string | null; classicScopes?: string[] | null },
     confirmed: { confirmedExpiresAt?: string | null; confirmedInvalidBeforeExpiry?: boolean } = {}
 ): GithubCredentialPreviousRecord {
+    // Built the same way production code builds it (one discriminated
+    // value, not `result` and `expiredReason` as independent fields) so
+    // this fixture can't drift out of sync with GithubCredentialCheck's
+    // own type and silently construct a combination the real code could
+    // never produce.
+    const discriminant: { result: 'expired'; expiredReason: 'confirmed' | 'inferred' } | { result: Exclude<GithubCredentialCheckResult, 'expired'>; expiredReason: null } =
+        check.result === 'expired' ? { result: 'expired', expiredReason: 'inferred' } : { result: check.result, expiredReason: null }
     const fullCheck: GithubCredentialCheck = {
         login: 'octocat',
-        expiredReason: null,
         visibleRepoCount: null,
         visibleRepos: [],
         hasMoreRepos: false,
         visibleReposError: null,
-        classicScopes: null,
+        classicScopes: check.classicScopes ?? null,
         error: null,
         checkedAt: new Date(0).toISOString(),
-        ...check,
+        ...discriminant,
+        expiresAt: check.expiresAt,
     }
     const defaultConfirmedExpiresAt = (check.result === 'valid' || check.result === 'expired') ? check.expiresAt : null
     return {
