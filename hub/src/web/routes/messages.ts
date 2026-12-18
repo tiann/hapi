@@ -69,8 +69,12 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
         }
         const sessionId = sessionResult.sessionId
         const messageId = c.req.param('messageId')
+        // `?automatic=1`: the request is the page's own and not the user's hand — made by its
+        // reconciler, or as the page leaves. The hub does not resolve by it a row whose delivery it
+        // cannot make out; that row is left for the user to retry or discard.
+        const automatic = c.req.query('automatic') === '1'
 
-        const result = await engine.cancelQueuedMessage(sessionId, messageId)
+        const result = await engine.cancelQueuedMessage(sessionId, messageId, automatic ? { automatic: true } : {})
         return c.json(result)
     })
 
@@ -155,7 +159,7 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return c.json({ error: 'Message requires text or attachments' }, 400)
         }
 
-        await engine.sendMessage(sessionId, {
+        const taken = await engine.sendMessage(sessionId, {
             text: parsed.data.text,
             localId: parsed.data.localId,
             attachments: parsed.data.attachments,
@@ -163,7 +167,9 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
             scheduledAt: parsed.data.scheduledAt,
             deliveryMode: parsed.data.deliveryMode
         })
-        return c.json({ ok: true })
+        // `cancelledBeforeArrival`: nothing was taken in. The hub had been told of a cancel for a
+        // message of this local id before this request arrived, and the message is the user's to drop.
+        return c.json(taken?.cancelledBeforeArrival === true ? { ok: true, cancelledBeforeArrival: true } : { ok: true })
     })
 
     return app

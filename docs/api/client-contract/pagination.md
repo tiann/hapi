@@ -180,7 +180,7 @@ After a reconnect whose handshake said `resume: 'gap'` (an `ok` resume replayed 
 | `scheduledAt` | epoch ms | Optional. Must be ≤ now + **7 days**; requires `localId`; no attachments; never `steer`. |
 | `deliveryMode` | `'queue'` \| `'steer'` | Optional, default `queue`. `steer` is honored only for **Pi-flavor** sessions and never for scheduled sends — the hub silently normalizes everything else to `queue`, and deferred/replayed delivery (reconnect backfill, retries, scheduled release) always degrades `steer` to `queue`. |
 
-Response `{"ok": true}`. Sending to an inactive session returns `409 {"error":"Session is inactive","code":"session_inactive"}` — resume/reopen first, and note the resumed session **may have a different id** (migrate drafts and re-target, see [rest](./rest.md)).
+Response `{"ok": true}`, or `{"ok": true, "cancelledBeforeArrival": true}` when the hub had a cancel for that `localId` on record from before this request arrived (a device cancelled the send while a request of it was on the wire): nothing is taken in and no `message-received` follows, so drop the optimistic row. Sending to an inactive session returns `409 {"error":"Session is inactive","code":"session_inactive"}` — resume/reopen first, and note the resumed session **may have a different id** (migrate drafts and re-target, see [rest](./rest.md)).
 
 ---
 
@@ -193,6 +193,8 @@ Response `{"ok": true}`. Sending to an inactive session returns `409 {"error":"S
 | `{"status":"cancelled","localId":string\|null}` | Row deleted (or already gone). Bumps the epoch. | Remove the row. |
 | `{"status":"invoked","message":DecryptedMessage}` | Too late — the agent consumed it before the cancel landed. | **Ingest the returned message** as the authoritative row (correct `invokedAt`, status `sent`); do not resurrect the queued snapshot. |
 | `{"status":"busy","localId":string}` | Native delivery/removal is unresolved; cancellation cannot be confirmed. | Restore the row as indeterminate; reconcile queued state before allowing Retry/Cancel. |
+
+**Requests the client makes on its own** carry `?automatic=1` — a reconciler's cancel of a send stopped on the wire, or one sent as the page leaves. For such a request the hub does not resolve an indeterminate row: the CLI is asked again, and only its word that it removed the item, or that the agent consumed the message, settles the row; otherwise the answer is `busy` and the row stands for the user to retry or discard. A user's own Cancel on such a row discards it, as in the table above.
 
 Other subscribers learn the same outcome via `message-cancelled` / `messages-consumed` SSE events.
 
