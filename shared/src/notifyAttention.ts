@@ -152,6 +152,12 @@ export type SessionNotifySignal = {
     at: number
     /** Short operator-facing hint; only stored for blocked statuses. */
     note: string | null
+    /**
+     * Hub-only unclamped action+summary identity. Not persisted / not on the
+     * wire schema — lets clipped display notes distinguish same-`at`
+     * replacements (#2967).
+     */
+    sourceKey?: string | null
 }
 
 export function normalizeNotifyStatus(status: string | null | undefined): string {

@@ -820,8 +820,41 @@ describe('evaluateBlockedSession', () => {
                 ? session({
                     id: peerId,
                     namespace: 'default',
-                    // Stale activity — finished before the wait arrived.
-                    activeAt: waitHub - 5_000,
+                    // Idle reconnect advances activeAt — still not a turn.
+                    activeAt: waitHub + 40_000,
+                    lastNotify: { status: 'done', at: peerAuthorAt, note: null }
+                })
+                : null,
+            getNotifyHubObservedAt: (id) => {
+                if (id === blocked.id) return waitHub
+                if (id === peerId) return peerHubAt
+                return null
+            },
+            peerHadTurnAtOrAfter: () => false
+        }
+        expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
+    })
+
+    it('does not clear when only idle reconnect advanced activeAt after the wait', async () => {
+        const peerId = 'eeeeeeee-6666-4777-8888-999900001111'
+        const waitAt = NOW - 10_000
+        const waitHub = waitAt + 1_000
+        const peerAuthorAt = waitAt + 60_000
+        const peerHubAt = waitAt + 90_000
+        const blocked = session({
+            lastNotify: {
+                status: 'blocked',
+                at: waitAt,
+                note: `Waiting for peer /sessions/${peerId} to finish`
+            }
+        })
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => ({ kind: 'miss' }),
+            getSession: (id, namespace) => id === peerId && namespace === 'default'
+                ? session({
+                    id: peerId,
+                    namespace: 'default',
+                    activeAt: waitHub + 40_000,
                     lastNotify: { status: 'done', at: peerAuthorAt, note: null }
                 })
                 : null,
@@ -830,6 +863,7 @@ describe('evaluateBlockedSession', () => {
                 if (id === peerId) return peerHubAt
                 return null
             }
+            // No peerHadTurnAtOrAfter — activeAt alone must not clear.
         }
         expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
     })
@@ -853,7 +887,6 @@ describe('evaluateBlockedSession', () => {
                 ? session({
                     id: peerId,
                     namespace: 'default',
-                    activeAt: waitHub + 2_000,
                     lastNotify: { status: 'done', at: peerAuthorAt, note: null }
                 })
                 : null,
@@ -861,7 +894,9 @@ describe('evaluateBlockedSession', () => {
                 if (id === blocked.id) return waitHub
                 if (id === peerId) return peerHubAt
                 return null
-            }
+            },
+            peerHadTurnAtOrAfter: (id, namespace, atOrAfter) =>
+                id === peerId && namespace === 'default' && atOrAfter === waitHub
         }
         const clearance = await evaluateBlockedSession(blocked, deps)
         expect(clearance).not.toBeNull()

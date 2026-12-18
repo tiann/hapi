@@ -7,6 +7,7 @@ import {
     listSessionTurns,
     openSessionTurn,
     resumeInterruptedSessionTurn,
+    sessionHadTurnStartingAtOrAfter,
     transferSessionTurns,
     type SessionTurn,
     type SessionTurnEndReason,
@@ -39,6 +40,10 @@ export class TurnStore {
 
     list(namespace: string, since: number, until: number): SessionTurn[] {
         return listSessionTurns(this.db, namespace, since, until)
+    }
+
+    hadTurnStartingAtOrAfter(sessionId: string, atOrAfter: number): boolean {
+        return sessionHadTurnStartingAtOrAfter(this.db, sessionId, atOrAfter)
     }
 
     transferSession(fromSessionId: string, toSessionId: string, now: number = Date.now()): void {

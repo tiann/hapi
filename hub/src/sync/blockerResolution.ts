@@ -319,6 +319,15 @@ export type BlockerResolutionDeps = {
     getPeerCompletionFooter?: (
         peer: Session
     ) => { action?: string | null; summary?: string | null } | null | undefined
+    /**
+     * Hub evidence the peer opened a turn at/after the wait (session_turns).
+     * Reconnect liveness (`activeAt`) is not a turn.
+     */
+    peerHadTurnAtOrAfter?: (
+        sessionId: string,
+        namespace: string,
+        atOrAfter: number
+    ) => boolean
 }
 
 export function githubRepoKey(owner: string, repo: string): string {
@@ -505,16 +514,13 @@ export type ResolveSessionBlockerOptions = {
 /**
  * Single owning check: does this peer completion clear *this* wait?
  *
- * Not "the peer is done" and not "hub saw a done after the wait" alone —
- * author + receipt timestamps can both look fine for a late replay on a fast
- * runner clock inside any lag window. Evidence required when hub ordering:
- * 1. Hub saw the completion arrive after the wait
- * 2. Author stamp does not predate the wait
- * 3. Hub arrival within {@link BLOCKER_RESOLUTION_PEER_LIVE_INGEST_MAX_LAG_MS}
- * 4. {@link liveTurnAfterWait} — hub evidence the peer was active at/after the
- *    wait (timestamps alone never clear)
- *
- * Uncertain → keep the badge (`open` / `unknown`).
+ * **Bounded and stated heuristic — not an exact happens-before.** Under hub
+ * ordering it combines write-order bounds (hub arrival, author non-predating,
+ * live-ingest lag cap) with work-provenance evidence
+ * ({@link liveTurnAfterWait}: a peer turn that started at/after the wait).
+ * Timestamps alone never prove provenance; clock-skew cases may still exist.
+ * Fail closed (`open` / `unknown`) when evidence is missing — never treat
+ * `resolved` as proof that the done *belongs* to work after this wait.
  */
 export function peerCompletionClearsWait(input: {
     completionAuthorAt: number
@@ -523,9 +529,9 @@ export function peerCompletionClearsWait(input: {
     waitedSinceHubAt?: number | null
     peerCompletionHubAt?: number | null
     /**
-     * Hub evidence the peer ran activity at or after the wait arrived
-     * (e.g. peer.activeAt >= waitHub). Required under hub ordering — without
-     * it, preserve the badge even when timestamps look ordered.
+     * Hub evidence a peer turn started at/after the wait (session_turns /
+     * activeTurnStartedAt) — not reconnect `activeAt`. Required under hub
+     * ordering.
      */
     liveTurnAfterWait?: boolean
 }): BlockerResolutionVerdict {
@@ -647,15 +653,21 @@ export async function checkBlockerReference(
             // Caller should pass the waiter's hub time; fall closed if missing.
             peerOptions.waitedSinceHubAt = null
         }
-        // Live-turn evidence: peer activity at/after the wait's hub arrival.
-        // Timestamps on the done footer alone never clear under hub ordering.
+        // Live-turn evidence: a turn that started at/after the wait — not
+        // reconnect liveness (`activeAt` advances on idle reconnect).
         if (peerOptions.liveTurnAfterWait === undefined) {
             const waitHub = peerOptions.waitedSinceHubAt
-            const peerActiveAt = peer?.activeAt
-            peerOptions.liveTurnAfterWait =
-                waitHub != null
-                && typeof peerActiveAt === 'number'
-                && peerActiveAt >= waitHub
+            if (waitHub == null) {
+                peerOptions.liveTurnAfterWait = false
+            } else {
+                const openTurnAt = (peer as Session & { activeTurnStartedAt?: number | null })
+                    ?.activeTurnStartedAt
+                const openTurnAfterWait =
+                    typeof openTurnAt === 'number' && openTurnAt >= waitHub
+                const recordedTurnAfterWait =
+                    deps.peerHadTurnAtOrAfter?.(ref.sessionId, namespace, waitHub) === true
+                peerOptions.liveTurnAfterWait = openTurnAfterWait || recordedTurnAfterWait
+            }
         }
     }
     return resolveSessionBlocker(peer, peerOptions)

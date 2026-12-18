@@ -838,10 +838,21 @@ export function extractSessionNotifySignal(
         return null
     }
 
+    const blocked = isBlockedNotifyStatus(status)
     return {
         status,
         at: ts,
-        note: isBlockedNotifyStatus(status) ? pickNotifyNote(notify) : null
+        note: blocked ? pickNotifyNote(notify) : null,
+        // Hub-only: unclamped action+summary so clipped display notes can
+        // still distinguish same-`at` replacements (#2967).
+        ...(blocked
+            ? {
+                sourceKey: [
+                    typeof notify.action === 'string' ? notify.action.trim() : '',
+                    typeof notify.summary === 'string' ? notify.summary.trim() : ''
+                ].join('\n')
+            }
+            : {})
     }
 }
 

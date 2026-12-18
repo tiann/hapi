@@ -31,22 +31,46 @@ export class BlockedAckMissingKeyError extends Error {
     }
 }
 
+/** Display notes truncated by `clampNotifyNote` end with U+2026. */
+export function isClippedDisplayNotifyNote(note: string | null | undefined): boolean {
+    return typeof note === 'string' && note.includes('…')
+}
+
+/**
+ * Unclamped action+summary identity for a notify footer occurrence.
+ * Used when the display note is clipped and can no longer distinguish
+ * distinct same-`at` footers (#2967).
+ */
+export function notifyFooterSourceKey(footer: {
+    action?: string | null
+    summary?: string | null
+}): string {
+    const action = typeof footer.action === 'string' ? footer.action.trim() : ''
+    const summary = typeof footer.summary === 'string' ? footer.summary.trim() : ''
+    return `${action}\n${summary}`
+}
+
 /**
  * True when `next` is the same footer occurrence as `prior` for ack retention.
  *
- * Only exact status+note match counts. A same-`at` note that gains a second
- * line (`action\nsummary`) is a replacement for ack purposes — the prefix
- * heuristic hid real replacements that added a new wait condition. Upgrade
- * re-ingest of a legacy action-only note as a joined note therefore drops
- * the timestamp ack (badge may return once); that is preferable to inheriting
- * an auto-clear across a distinct footer.
+ * Exact status+note match for unclipped notes. When either note is clipped,
+ * display text is lossy — require agreeing {@link sourceKey} values (original
+ * action+summary). Missing keys fail closed (treat as distinct) so a
+ * replacement beyond the clip boundary cannot inherit an auto-clear.
  */
 export function isCompatibleNotifyFooterEvolution(
     prior: { status: string; note: string | null },
-    next: { status: string; note: string | null }
+    next: { status: string; note: string | null },
+    priorSourceKey?: string | null,
+    nextSourceKey?: string | null
 ): boolean {
     if (prior.status !== next.status) return false
-    return (prior.note ?? null) === (next.note ?? null)
+    if ((prior.note ?? null) !== (next.note ?? null)) return false
+    if (isClippedDisplayNotifyNote(prior.note) || isClippedDisplayNotifyNote(next.note)) {
+        if (priorSourceKey == null || nextSourceKey == null) return false
+        return priorSourceKey === nextSourceKey
+    }
+    return true
 }
 
 const QUEUED_MESSAGE_THINKING_GRACE_MS = 15_000
@@ -303,6 +327,8 @@ export class SessionCache {
      */
     private readonly activeMaintenanceTurnSessionIds = new Set<string>()
     private readonly interruptedTurnSessionIds: Set<string> = new Set()
+    /** Unclamped footer identity when display note is clipped (#2967). */
+    private readonly lastNotifySourceKeys: Map<string, string> = new Map()
     private readonly sessionIdleTimeoutMs: number = resolveSessionIdleTimeoutMs()
     /**
      * One value per hub process, identifying the generation `thinkingRevision`
@@ -662,7 +688,14 @@ export class SessionCache {
      */
     setSessionLastNotify(
         sessionId: string,
-        signal: { status: string; at: number; note: string | null; receivedAt?: number | null }
+        signal: {
+            status: string
+            at: number
+            note: string | null
+            receivedAt?: number | null
+            /** Unclamped action+summary identity when display note may be clipped. */
+            sourceKey?: string | null
+        }
     ): void {
         const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
         if (!session) return
@@ -695,25 +728,32 @@ export class SessionCache {
         if (clearedAuthorAt !== null && signal.at <= clearedAuthorAt) {
             return
         }
-        // Unchanged status for the same turn: skip the write + SSE fan-out.
-        // The list only renders status/note, so a repeated footer is a no-op.
-        if (session.lastNotify
-            && session.lastNotify.status === signal.status
-            && session.lastNotify.note === signal.note
-            && session.lastNotify.at >= signal.at
+        const prior = session.lastNotify
+        const priorSourceKey = this.lastNotifySourceKeys.get(sessionId) ?? null
+        const nextSourceKey = signal.sourceKey ?? null
+        const sameOccurrence = prior != null
+            && isCompatibleNotifyFooterEvolution(prior, signal, priorSourceKey, nextSourceKey)
+        // Unchanged occurrence: skip the write + SSE fan-out. Clipped notes
+        // require sourceKey agreement so a replacement beyond the clip cannot
+        // look identical to the cleared footer.
+        if (
+            prior
+            && sameOccurrence
+            && prior.at >= signal.at
         ) {
+            if (nextSourceKey) this.lastNotifySourceKeys.set(sessionId, nextSourceKey)
             return
         }
         // Same author `at` with a genuinely distinct footer is a replacement.
         // Timestamp-only ack keys would hide it after an auto-clear — drop just
-        // that key. Identity is exact status+note only: a same-`at` note that
-        // gains a second line is a replacement (prefix+\n would hide a new wait).
-        const prior = session.lastNotify
+        // that key.
         const sameAtReplacement = prior != null
             && prior.at === signal.at
-            && !isCompatibleNotifyFooterEvolution(prior, signal)
+            && !sameOccurrence
         if (this.store.sessions.setSessionLastNotify(sessionId, signal, session.namespace)) {
             this.applyLastNotifyToCache(session, signal)
+            if (nextSourceKey) this.lastNotifySourceKeys.set(sessionId, nextSourceKey)
+            else this.lastNotifySourceKeys.delete(sessionId)
             if (sameAtReplacement) {
                 this.dropBlockedAckKey(sessionId, notifyBlockerKey(signal.at))
             }
@@ -799,8 +839,22 @@ export class SessionCache {
         if (!key && existingKeys.length > 0) {
             throw new BlockedAckMissingKeyError(sessionId)
         }
+        // Watermark → keyed: when adding the first automatic footer key after
+        // a keyless manual dismissal, preserve pending request dismissals the
+        // watermark already covered so the web does not resurrect them.
+        const preservedRequestKeys: string[] = []
+        const watermarkAt = this.store.sessions.getSessionByNamespace(sessionId, session.namespace)
+            ?.blockedAckAt ?? null
+        if (key && existingKeys.length === 0 && watermarkAt != null) {
+            for (const [requestId, request] of Object.entries(session.agentState?.requests ?? {})) {
+                const since = typeof request?.createdAt === 'number' ? request.createdAt : null
+                if (since != null && since <= watermarkAt) {
+                    preservedRequestKeys.push(requestBlockerKey(requestId))
+                }
+            }
+        }
         const keys = key
-            ? Array.from(new Set([...existingKeys, key]))
+            ? Array.from(new Set([...existingKeys, ...preservedRequestKeys, key]))
             : null
         // Keys the store's retention bound must never evict even if 64 newer
         // dismissals pile up: the current footer and every request the agent
@@ -920,8 +974,10 @@ export class SessionCache {
             boundaryAt
         )
         if (session.lastNotify && cleared) {
+            this.lastNotifySourceKeys.delete(sessionId)
             this.applyLastNotifyToCache(session, null)
         } else if (cleared) {
+            this.lastNotifySourceKeys.delete(sessionId)
             session.notifyUpdatedAt = this.readNotifyRevision(session)
         }
     }
@@ -941,9 +997,12 @@ export class SessionCache {
      */
     private applyLastNotifyToCache(
         session: Session,
-        signal: { status: string; at: number; note: string | null } | null
+        signal: { status: string; at: number; note: string | null; sourceKey?: string | null } | null
     ): void {
+        // Never put hub-only sourceKey on the Session wire/summary payload.
         session.lastNotify = signal
+            ? { status: signal.status, at: signal.at, note: signal.note }
+            : null
         // Bumped on every write INCLUDING a clear: without an ordering key a
         // delayed snapshot on the other SSE stream re-applies the pre-clear
         // state and the row flips back to blocked.

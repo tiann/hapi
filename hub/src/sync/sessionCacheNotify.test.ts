@@ -6,9 +6,12 @@ import { ACK_KEYS_RETENTION_LIMIT } from '../store/sessions'
 import type { EventPublisher } from './eventPublisher'
 import {
     BlockedAckMissingKeyError,
+    isClippedDisplayNotifyNote,
     isCompatibleNotifyFooterEvolution,
+    notifyFooterSourceKey,
     SessionCache
 } from './sessionCache'
+import { clampNotifyNote, NOTIFY_NOTE_MAX_CHARS } from '@hapi/protocol'
 
 function makeCache(): { cache: SessionCache; store: Store } {
     const store = new Store(':memory:')
@@ -46,6 +49,27 @@ describe('isCompatibleNotifyFooterEvolution', () => {
                 note: 'Waiting on acme/app#42\nProduction approval still needed'
             }
         )).toBe(false)
+    })
+
+    it('requires sourceKey agreement when display notes are clipped', () => {
+        const longUrl = `https://github.com/acme/app/pull/42?${'x'.repeat(NOTIFY_NOTE_MAX_CHARS)}`
+        const clipped = clampNotifyNote(longUrl)
+        expect(isClippedDisplayNotifyNote(clipped)).toBe(true)
+        expect(isCompatibleNotifyFooterEvolution(
+            { status: 'blocked', note: clipped },
+            { status: 'blocked', note: clipped },
+            notifyFooterSourceKey({ action: longUrl }),
+            notifyFooterSourceKey({
+                action: longUrl,
+                summary: 'Production approval still needed'
+            })
+        )).toBe(false)
+        expect(isCompatibleNotifyFooterEvolution(
+            { status: 'blocked', note: clipped },
+            { status: 'blocked', note: clipped },
+            notifyFooterSourceKey({ action: longUrl }),
+            notifyFooterSourceKey({ action: longUrl })
+        )).toBe(true)
     })
 })
 
@@ -110,6 +134,118 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
         })
         expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
             .toEqual([`notify:${at}`])
+    })
+
+    it('drops notify:<at> when clipped display notes hide a distinct source footer', () => {
+        const { cache, store } = makeCache()
+        const at = 1_700_000_000_200
+        const longUrl = `https://github.com/acme/app/pull/42?${'x'.repeat(NOTIFY_NOTE_MAX_CHARS)}`
+        const clipped = clampNotifyNote(longUrl)
+        expect(isClippedDisplayNotifyNote(clipped)).toBe(true)
+        const session = cache.getOrCreateSession(
+            'notify-ack-clipped-replace',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: clipped,
+            sourceKey: notifyFooterSourceKey({ action: longUrl })
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'auto-resolved: github closed',
+            at + 1_000,
+            `notify:${at}`
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: clipped,
+            sourceKey: notifyFooterSourceKey({
+                action: longUrl,
+                summary: 'Production approval still needed'
+            })
+        })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
+            .not.toContain(`notify:${at}`)
+    })
+
+    it('keeps notify:<at> on exact clipped replay with the same sourceKey', () => {
+        const { cache, store } = makeCache()
+        const at = 1_700_000_000_300
+        const longUrl = `https://github.com/acme/app/pull/42?${'y'.repeat(NOTIFY_NOTE_MAX_CHARS)}`
+        const clipped = clampNotifyNote(longUrl)
+        const sourceKey = notifyFooterSourceKey({ action: longUrl })
+        const session = cache.getOrCreateSession(
+            'notify-ack-clipped-replay',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: clipped,
+            sourceKey
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'handled out of band',
+            at + 1_000,
+            `notify:${at}`
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: clipped,
+            sourceKey
+        })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
+            .toEqual([`notify:${at}`])
+    })
+})
+
+describe('watermark to keyed ack preserves covered request dismissals', () => {
+    it('adds request keys covered by the watermark when auto-clearing a footer', () => {
+        const { cache, store } = makeCache()
+        const footerAt = 1_700_000_000_400
+        const requestSince = footerAt - 5_000
+        const session = cache.getOrCreateSession(
+            'notify-ack-watermark-preserve',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at: footerAt,
+            note: 'Waiting on acme/app#42'
+        })
+        // Keyless manual dismissal (watermark covers pending prompts).
+        cache.setSessionBlockedAck(session.id, 'handled out of band', requestSince + 1_000)
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
+            .toBeNull()
+
+        const live = cache.getSession(session.id)!
+        live.agentState = {
+            requests: {
+                'tool-1': { createdAt: requestSince }
+            }
+        } as typeof live.agentState
+
+        // Auto-clear adds the footer key — must preserve the covered request.
+        cache.setSessionBlockedAck(
+            session.id,
+            'auto-resolved: github closed',
+            footerAt,
+            `notify:${footerAt}`
+        )
+        const keys = store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? []
+        expect(keys).toContain(`notify:${footerAt}`)
+        expect(keys).toContain('request:tool-1')
     })
 })
 

@@ -130,6 +130,26 @@ export function listSessionTurns(db: Database, namespace: string, since: number,
     return rows.map(toSessionTurn)
 }
 
+/**
+ * True when this session opened a turn at or after `atOrAfter` (hub clock).
+ * Used for blocker-resolution live-turn evidence — reconnect liveness is not
+ * a turn (#2967).
+ */
+export function sessionHadTurnStartingAtOrAfter(
+    db: Database,
+    sessionId: string,
+    atOrAfter: number
+): boolean {
+    const row = db.prepare(`
+        SELECT 1 AS ok
+        FROM session_turns
+        WHERE session_id = ?
+          AND started_at >= ?
+        LIMIT 1
+    `).get(sessionId, atOrAfter) as { ok: number } | null
+    return row != null
+}
+
 /** Moves a merged session's turns to the session that replaces it. */
 export function transferSessionTurns(db: Database, fromSessionId: string, toSessionId: string, now: number): void {
     if (fromSessionId === toSessionId) return
