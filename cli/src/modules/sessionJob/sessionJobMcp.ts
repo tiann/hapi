@@ -45,7 +45,7 @@ export const SESSION_JOB_TOOL_DESCRIPTION = [
     'Progress meter on THIS HAPI session for work that OUTLIVES the agent turn.',
     SESSION_JOB_GATE,
     'Own-session only. CRITICAL: do NOT use action=set — it is refused.',
-    'HYGIENE: call action=list on session start/resume AND before claiming done or inviting archive.',
+    'Do not call this as a routine session startup or completion check. Use {"action":"list"} only when you need to inspect an existing background meter. Do not retry identical arguments after a validation error.',
     'If list shows status=running but the process is dead / you cannot prove it is alive, action=clear or update status=failed — do not ask the operator to clean meters.',
     'Leave live jobs with fresh heartbeats alone.',
     'To START a long job, use the Shell tool with:',
@@ -117,21 +117,6 @@ function sessionJobMcpMutationFieldsUsed(args: SessionJobToolArgs): boolean {
     ].some((value) => value !== undefined)
 }
 
-function sessionJobMcpListExtraFields(args: SessionJobToolArgs): boolean {
-    return [
-        args.jobKey,
-        args.label,
-        args.status,
-        args.done,
-        args.total,
-        args.remaining,
-        args.unit,
-        args.detail,
-        args.expectedRunId,
-        args.startedAt
-    ].some((value) => value !== undefined)
-}
-
 export async function handleSessionJobTool(
     args: SessionJobToolArgs,
     defaultSessionId: string
@@ -151,12 +136,11 @@ export async function handleSessionJobTool(
         return { text: SESSION_JOB_SET_REFUSED_TEXT, isError: true }
     }
 
-    if (args.action === 'list' && sessionJobMcpListExtraFields(args)) {
-        return { text: 'action=list does not accept job fields', isError: true }
-    }
-
     try {
         if (args.action === 'list') {
+            // Some model tool adapters require optional properties to be filled
+            // in. Ignore these on the read-only, own-session branch; never use
+            // them to select a session or mutate a job.
             const result = await listSessionJobs({ sessionIdPrefix })
             if (result.jobs.length === 0) {
                 return { text: `session ${result.sessionId}\n(no jobs)`, isError: false }
