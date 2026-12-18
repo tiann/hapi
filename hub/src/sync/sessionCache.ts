@@ -151,34 +151,39 @@ export function mergeSessionMetadataForSessionMerge(
         changed = true
     }
 
+    // canonicalProjectPath is realpath(worktree.basePath ?? path) at the time
+    // it was written — it describes whichever of those two fields was live
+    // then. If a merge carries worktree or path forward from the old side
+    // below without carrying canonicalProjectPath the same way, the result
+    // pairs a directory fact from one session with a canonical key computed
+    // for the other: present, trusted, and wrong — not absent, which is the
+    // one failure mode this field is designed to tolerate. tiann/hapi#2978.
+    // Set by the branch that performs the carry, not re-derived from a copy
+    // of its condition, so the two can never drift apart under a future edit.
+    let directoryBasisIsOld = false
+
     if (oldObj.worktree && !newObj.worktree) {
         merged.worktree = oldObj.worktree
+        directoryBasisIsOld = true
         changed = true
     }
 
     if (typeof oldObj.path === 'string' && typeof newObj.path !== 'string') {
         merged.path = oldObj.path
+        if (!newObj.worktree) directoryBasisIsOld = true
         changed = true
     }
 
-    // canonicalProjectPath is realpath(worktree.basePath ?? path) at the time
-    // it was written — it describes whichever of those two fields was live
-    // then. If a merge carries worktree or path forward from the old side
-    // above without carrying canonicalProjectPath the same way, the result
-    // pairs a directory fact from one session with a canonical key computed
-    // for the other: present, trusted, and wrong — not absent, which is the
-    // one failure mode this field is designed to tolerate. tiann/hapi#2978.
-    const directoryBasisIsOld = Boolean(
-        (oldObj.worktree && !newObj.worktree)
-        || (!newObj.worktree && typeof oldObj.path === 'string' && typeof newObj.path !== 'string')
-    )
     if (directoryBasisIsOld) {
-        if (typeof oldObj.canonicalProjectPath === 'string') {
-            merged.canonicalProjectPath = oldObj.canonicalProjectPath
-        } else {
-            delete merged.canonicalProjectPath
+        const oldCanonical = typeof oldObj.canonicalProjectPath === 'string' ? oldObj.canonicalProjectPath : undefined
+        if (merged.canonicalProjectPath !== oldCanonical) {
+            if (oldCanonical !== undefined) {
+                merged.canonicalProjectPath = oldCanonical
+            } else {
+                delete merged.canonicalProjectPath
+            }
+            changed = true
         }
-        changed = true
     }
 
     if (typeof oldObj.host === 'string' && typeof newObj.host !== 'string') {
