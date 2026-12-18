@@ -18,8 +18,12 @@ export async function runtimeControl(runtime: CodexRuntimeRecord, method: string
     }
     const client = new CodexAppServerClient({ endpoint: runtime.endpoint, token: runtime.token });
     client.setServerRequestHandler(() => {});
-    try { await initializeSharedClient(client); return await client.request(method, { sessionId }); }
-    finally { await client.disconnect(); }
+    try {
+        await initializeSharedClient(client);
+        // Stop may spend 20s archiving and 5s checking native state before persisting the binding.
+        const timeoutMs = method === 'hapi/stopSession' ? 30_000 : undefined;
+        return await client.request(method, { sessionId }, timeoutMs);
+    } finally { await client.disconnect(); }
 }
 
 export async function attachSharedSession(runtime: CodexRuntimeRecord, sessionId: string, args: string[] = [], signal?: AbortSignal): Promise<void> {

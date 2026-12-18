@@ -18,7 +18,10 @@ vi.mock('../codexAppServerClient', () => ({ CodexAppServerClient: class {
     setServerRequestHandler() {} async connect() {} async initialize() {} async disconnect() {}
     async request() { return { threadId: 'thread' }; }
 } }));
-import { runSharedCodex } from './frontend';
+import { runSharedCodex, runtimeControl } from './frontend';
+import { CodexAppServerClient } from '../codexAppServerClient';
+import { createRootArchive } from './archive';
+import type { SharedCodexRoot } from './root';
 
 const tty = [Object.getOwnPropertyDescriptor(process.stdin, 'isTTY'), Object.getOwnPropertyDescriptor(process.stdout, 'isTTY')];
 beforeEach(() => {
@@ -39,6 +42,33 @@ afterEach(() => {
     }
 });
 describe('shared frontend execution ownership', () => {
+    it('lets a runner stop finish the archive lookup after the native deadline', async () => {
+        vi.useFakeTimers();
+        const request = vi.fn(async (method: string) => {
+            if (method === 'thread/archive') {
+                await new Promise(resolve => setTimeout(resolve, 20_000));
+                throw new Error('archive timed out');
+            }
+            await new Promise(resolve => setTimeout(resolve, 4_900));
+            return { data: [{ id: 'thread' }] };
+        });
+        const root = { threadId: 'thread', client: { request } } as unknown as SharedCodexRoot;
+        const { end } = createRootArchive(new Map([['thread', root]]), new WeakSet(), async () => {});
+        const control = vi.spyOn(CodexAppServerClient.prototype, 'request').mockImplementation(async (_, __, timeoutMs = 20_000) =>
+            Promise.race([
+                end(root).then(() => ({ stopped: true })),
+                new Promise<never>((_, reject) => setTimeout(() => reject(new Error('runner timed out')), timeoutMs))
+            ]));
+        try {
+            const stopped = expect(runtimeControl(runtime, 'hapi/stopSession', 'sid')).resolves.toEqual({ stopped: true });
+            await Promise.all([stopped, vi.advanceTimersByTimeAsync(24_900)]);
+            expect(request.mock.calls.map(([method]) => method)).toEqual(['thread/archive', 'thread/list']);
+        } finally {
+            control.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+
     it.each([0, 1])('stops the owned execution when its primary TUI exits (%s)', async code => {
         const running = runSharedCodex({ workingDirectory: '/work' });
         const result = code ? expect(running).rejects.toThrow('terminal exited') : expect(running).resolves.toBeUndefined();
