@@ -23,7 +23,7 @@ import {
 } from '@/lib/sessionNavigation'
 import { App } from '@/App'
 import { SessionChat } from '@/components/SessionChat'
-import { SessionList } from '@/components/SessionList'
+import { prepareSidebarSessions, SessionList } from '@/components/SessionList'
 import { SidebarShowButton } from '@/components/SidebarToggle'
 import { NewSession } from '@/components/NewSession'
 import { WorkspaceBrowser } from '@/components/WorkspaceBrowser'
@@ -32,6 +32,11 @@ import { useAppContext } from '@/lib/app-context'
 import { useAppGoBack } from '@/hooks/useAppGoBack'
 import { isTelegramApp } from '@/hooks/useTelegram'
 import { useSidebarResize } from '@/hooks/useSidebarResize'
+import { useChatShortcuts } from '@/hooks/useChatShortcuts'
+import { useSessionListView } from '@/hooks/useSessionListView'
+import { isChatShortcutEvent, isGlobalChatShortcutInScope, matchesChatShortcut } from '@/lib/chatShortcuts'
+import { getSessionShortcutTarget, type SessionShortcutTarget } from '@/lib/sessionShortcutNavigation'
+import { createSessionComparator } from '@/lib/sessionListOrder'
 import {
     SESSION_FILES_PANEL_QUERY,
     SESSION_FILES_PANEL_RESIZE,
@@ -225,6 +230,12 @@ function SessionsPage() {
             setIsSidebarVisible(false)
         }
     }, [isSessionsIndex, pathname, sidebarSearch])
+    const [searchDialogTrigger, setSearchDialogTrigger] = useState<{ element: HTMLElement | null } | null>(null)
+    const closeSearchDialog = useCallback(() => setSearchDialogTrigger(null), [])
+    const afterSearchDialogClose = useRef<(() => void) | null>(null)
+    const sessionShortcutTarget = useRef<SessionShortcutTarget | null>(null)
+    const { sessionSearch: sessionSearchShortcut, nextUnreadSession: nextUnreadSessionShortcut } = useChatShortcuts()
+    const { view: sessionListView } = useSessionListView()
     const sidebarHidden = !isSidebarVisible
     const shouldShowSidebar = isSessionsIndex || isSidebarVisible
     useEffect(() => {
@@ -246,7 +257,8 @@ function SessionsPage() {
         sessionId: string,
         targetMessageId?: string,
         targetMessageQuery?: string,
-        pendingRequestId?: string
+        pendingRequestId?: string,
+        focusQuestion?: boolean
     ) => {
         if (pendingRequestId) {
             navigate({
@@ -255,7 +267,9 @@ function SessionsPage() {
                 search: {
                     ...(isSessionSidebarHidden(sidebarSearch) ? { sidebar: 'hidden' as const } : {}),
                     pendingRequestId,
+                    ...(focusQuestion ? { focusQuestion: true } : {}),
                 },
+                replace: focusQuestion && sessionId === selectedSessionId,
                 ...PRESERVE_SESSION_SIDEBAR_SCROLL,
             })
             return
@@ -280,7 +294,15 @@ function SessionsPage() {
             sessionId,
             isSessionSidebarHidden(sidebarSearch) ? { sidebar: 'hidden' } : undefined,
         ))
-    }, [navigate, sidebarSearch])
+    }, [navigate, selectedSessionId, sidebarSearch])
+    const runAfterSearchDialogCloses = useCallback((action: () => void) => {
+        // Let the dialog release its focus trap before the destination chat mounts.
+        afterSearchDialogClose.current = action
+        closeSearchDialog()
+    }, [closeSearchDialog])
+    const handleNewSession = useCallback(() => {
+        void navigate({ to: '/sessions/new', ...PRESERVE_SESSION_SIDEBAR_SCROLL })
+    }, [navigate])
     const handleNewSessionInDirectory = useCallback((args: { machineId: string | null; directory: string }) => {
         navigate({
             to: '/sessions/new',
@@ -300,6 +322,42 @@ function SessionsPage() {
         const nextHref = `${currentPathname}${nextSearch ? `?${nextSearch}` : ''}${hash}`
         router.history.replace(nextHref, state)
     }, [router, setIsSidebarVisible, sidebarHidden])
+
+    useEffect(() => {
+        if ((!sessionSearchShortcut && !nextUnreadSessionShortcut) || sessions.length === 0) return
+        const onKeyDown = (event: globalThis.KeyboardEvent) => {
+            if (!isChatShortcutEvent(event) || !isGlobalChatShortcutInScope(event)) return
+            const dialog = event.target instanceof Element ? event.target.closest('[role="dialog"]') : null
+            if (dialog && !dialog.hasAttribute('data-session-search-dialog')) return
+
+            if (matchesChatShortcut(event, nextUnreadSessionShortcut)) {
+                event.preventDefault()
+                const orderedSessions = prepareSidebarSessions(sessions, selectedSessionId)
+                    .sort(createSessionComparator(sessionListView))
+                const focusedQuestionId = event.target instanceof Element
+                    ? event.target.closest<HTMLElement>('[data-question-request-id]')?.dataset.questionRequestId
+                    : undefined
+                const target = getSessionShortcutTarget(
+                    orderedSessions, selectedSessionId, sessionShortcutTarget.current, focusedQuestionId
+                )
+                if (!target) return
+                sessionShortcutTarget.current = target
+                const select = () => handleSelectSession(target.sessionId, undefined, undefined, target.questionId, true)
+                if (searchDialogTrigger) runAfterSearchDialogCloses(select)
+                else select()
+                return
+            }
+
+            if (dialog || !matchesChatShortcut(event, sessionSearchShortcut)) return
+
+            event.preventDefault()
+            const focused = document.activeElement
+            setSearchDialogTrigger({ element: focused instanceof HTMLElement ? focused : null })
+        }
+        window.addEventListener('keydown', onKeyDown)
+        return () => window.removeEventListener('keydown', onKeyDown)
+    }, [handleSelectSession, nextUnreadSessionShortcut, runAfterSearchDialogCloses, searchDialogTrigger,
+        selectedSessionId, sessionListView, sessionSearchShortcut, sessions])
 
     return (
         <>
@@ -321,11 +379,9 @@ function SessionsPage() {
                         key={initializedHub === baseUrl ? 'last-seen-ready' : 'last-seen-pending'}
                         sessions={sessions}
                         selectedSessionId={selectedSessionId}
+                        keepSearchExpanded={searchDialogTrigger !== null}
                         onSelect={handleSelectSession}
-                        onNewSession={() => navigate({
-                            to: '/sessions/new',
-                            ...PRESERVE_SESSION_SIDEBAR_SCROLL,
-                        })}
+                        onNewSession={handleNewSession}
                         onNewSessionInDirectory={handleNewSessionInDirectory}
                         onBrowse={canBrowse ? () => navigate({ to: '/browse' }) : undefined}
                         onRefresh={handleRefresh}
@@ -396,6 +452,33 @@ function SessionsPage() {
                 </div>
             </div>
             </div>
+            {searchDialogTrigger ? (
+                <SessionList
+                    sessions={sessions}
+                    selectedSessionId={selectedSessionId}
+                    searchDialog={{
+                        shortcut: sessionSearchShortcut,
+                        onClose: closeSearchDialog,
+                        onCloseAutoFocus: () => {
+                            const action = afterSearchDialogClose.current
+                            afterSearchDialogClose.current = null
+                            if (searchDialogTrigger.element?.isConnected) {
+                                searchDialogTrigger.element.focus({ preventScroll: true })
+                            }
+                            action?.()
+                        },
+                    }}
+                    onSelect={(...args) => runAfterSearchDialogCloses(() => handleSelectSession(...args))}
+                    onNewSession={() => runAfterSearchDialogCloses(handleNewSession)}
+                    onNewSessionInDirectory={args => runAfterSearchDialogCloses(() => handleNewSessionInDirectory(args))}
+                    onRefresh={handleRefresh}
+                    renderHeader={false}
+                    isLoading={isLoading}
+                    api={api}
+                    machineLabelsById={machineLabelsById}
+                    machinesById={machinesById}
+                />
+            ) : null}
             <NativeAppPromoSheet enabled={isSessionsIndex} />
         </>
     )
@@ -437,7 +520,7 @@ function SessionPage() {
     const queryClient = useQueryClient()
     const addToast = useAddToast()
     const { sessionId } = useParams({ from: '/sessions/$sessionId' })
-    const { outline, messageId, messageQuery, pendingRequestId } = useSearch({ from: '/sessions/$sessionId' })
+    const { outline, messageId, messageQuery, pendingRequestId, focusQuestion } = useSearch({ from: '/sessions/$sessionId' })
     const {
         effectiveMessageId: effectiveInitialMessageId,
         effectiveMessageQuery: effectiveInitialMessageQuery,
@@ -1016,6 +1099,7 @@ function SessionPage() {
             initialTargetMessageQuery={hasCompleteInitialMessageTarget ? effectiveInitialMessageQuery : undefined}
             searchRequestId={searchRequestId}
             initialPendingRequestId={pendingRequestId}
+            focusInitialQuestion={focusQuestion}
             onInitialPendingRequestConsumed={handleInitialPendingRequestConsumed}
             onLoadMessageContext={loadMessageContextForSession}
             onInitialTargetConsumed={handleInitialMessageConsumed}
@@ -1349,7 +1433,7 @@ const sessionsIndexRoute = createRoute({
 const sessionDetailRoute = createRoute({
     getParentRoute: () => sessionsRoute,
     path: '$sessionId',
-    validateSearch: (search: Record<string, unknown>): { outline?: boolean; sidebar?: 'hidden'; messageId?: string; messageQuery?: string; pendingRequestId?: string } => {
+    validateSearch: (search: Record<string, unknown>): { outline?: boolean; sidebar?: 'hidden'; messageId?: string; messageQuery?: string; pendingRequestId?: string; focusQuestion?: boolean } => {
         const outline = search.outline === true || search.outline === 'true'
         const sidebar = search.sidebar === 'hidden' ? 'hidden' : undefined
         const messageTarget = normalizeMessageSearchTarget(search.messageId, search.messageQuery)
@@ -1360,7 +1444,7 @@ const sessionDetailRoute = createRoute({
             ...(outline ? { outline: true } : {}),
             ...(sidebar ? { sidebar } : {}),
             ...messageTarget,
-            ...(pendingRequestId ? { pendingRequestId } : {}),
+            ...(pendingRequestId ? { pendingRequestId, ...(search.focusQuestion === true || search.focusQuestion === 'true' ? { focusQuestion: true } : {}) } : {}),
         }
     },
     component: SessionDetailRoute,

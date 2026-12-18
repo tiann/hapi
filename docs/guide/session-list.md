@@ -94,6 +94,24 @@ The iOS app also groups members under their leader with waiting/working/unread c
 
 ## Text search
 
+On the Web, press `Ctrl+K` (`⌘+K` on macOS) to open and focus session search in
+a dialog over the current chat. Press the same shortcut again to switch
+between session details and message text while keeping the query. Use the up
+and down arrow keys to choose a result, then press Enter to open it. Enter
+opens the first result when none is highlighted, and Escape closes the dialog.
+The dialog keeps its query separate
+from the sidebar and opens results through the same navigation as the sidebar.
+Change the search shortcut under **Settings → Shortcuts**.
+
+Press `Ctrl+G` (`⌘+G` on macOS) to go to a session with unanswered agent
+questions, then to the next unread session when no questions remain, then to
+the next of the 10 sessions with the most recent user messages (using creation
+time for sessions with no user messages). The shortcut
+checks for new questions and unread activity on each press, across projects
+and runners. While the current session has pending questions, the shortcut
+cycles through its answer fields or available options and wraps to the first
+question after the last. Change it under **Settings → Shortcuts**.
+
 The search field has two scopes. The icon at its left edge switches between
 them.
 

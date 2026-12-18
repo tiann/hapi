@@ -667,12 +667,14 @@ type PendingRequestNavigation = {
     requestId: string
     version: number
     fromRoute: boolean
+    focusAnswer?: boolean
 }
 
 type PendingRequestTarget = {
     messageId: string
     version: number
     fromRoute: boolean
+    questionFocusId?: string
 }
 
 type SessionChatProps = {
@@ -739,6 +741,7 @@ type SessionChatProps = {
     initialTargetMessageQuery?: string
     searchRequestId?: number
     initialPendingRequestId?: string
+    focusInitialQuestion?: boolean
     onInitialPendingRequestConsumed?: () => void
     onLoadMessageContext?: (messageId: string) => Promise<boolean>
     onInitialTargetConsumed?: () => void
@@ -848,7 +851,7 @@ function SessionChatInner(props: SessionChatProps) {
     const pendingRequestSequenceRef = useRef(0)
     const [pendingRequestNavigation, setPendingRequestNavigation] = useState<PendingRequestNavigation | null>(() =>
         props.initialPendingRequestId
-            ? { requestId: props.initialPendingRequestId, version: 1, fromRoute: true }
+            ? { requestId: props.initialPendingRequestId, version: 1, fromRoute: true, focusAnswer: props.focusInitialQuestion }
             : null
     )
     const [livePendingRequestId, setLivePendingRequestId] = useState<string | null>(props.initialPendingRequestId ?? null)
@@ -870,8 +873,9 @@ function SessionChatInner(props: SessionChatProps) {
             requestId: props.initialPendingRequestId,
             version: pendingRequestSequenceRef.current,
             fromRoute: true,
+            focusAnswer: props.focusInitialQuestion,
         })
-    }, [props.initialPendingRequestId])
+    }, [props.focusInitialQuestion, props.initialPendingRequestId])
 
     const consumePendingRequestNavigation = useCallback((fromRoute: boolean) => {
         setPendingRequestNavigation(null)
@@ -938,6 +942,7 @@ function SessionChatInner(props: SessionChatProps) {
             messageId: target.messageId,
             version: pendingRequestNavigation.version,
             fromRoute: pendingRequestNavigation.fromRoute,
+            questionFocusId: pendingRequestNavigation.focusAnswer ? pendingRequestNavigation.requestId : undefined,
         })
     }, [consumePendingRequestNavigation, pendingRequestNavigation, props.session.agentState?.requests])
     useEffect(() => {
@@ -2529,6 +2534,7 @@ function SessionChatInner(props: SessionChatProps) {
                         initialTargetMessageId={pendingMessageTarget?.messageId ?? props.initialTargetMessageId}
                         initialTargetMessageQuery={pendingMessageTarget ? undefined : props.initialTargetMessageQuery}
                         targetHighlightKind={pendingMessageTarget ? 'pending-request' : 'search'}
+                        targetQuestionFocusId={pendingMessageTarget?.questionFocusId}
                         searchRequestId={(props.searchRequestId ?? 0) + (pendingMessageTarget?.version ?? 0)}
                         onLoadMessageContext={props.onLoadMessageContext}
                         onInitialTargetConsumed={pendingMessageTarget
@@ -2572,6 +2578,7 @@ function SessionChatInner(props: SessionChatProps) {
                                 onRefresh={props.onRefresh}
                                 targetRequestId={pendingAsyncTarget?.requestId}
                                 targetVersion={pendingAsyncTarget?.version}
+                                focusAnswer={pendingAsyncTarget?.focusAnswer}
                                 onTargetConsumed={consumeAsyncPendingRequestTarget}
                             />
                             {/*

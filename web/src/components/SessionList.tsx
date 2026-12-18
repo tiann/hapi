@@ -23,6 +23,7 @@ import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
 import { LinkPrDialog } from '@/components/LinkPrDialog'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { ArchiveSessionDialog } from '@/components/ArchiveSessionDialog'
 import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
 import { ProjectGroupRow } from '@/components/ProjectGroupRow'
@@ -30,6 +31,7 @@ import { ArchiveIcon, CheckIcon, CopyIcon, InfoIcon, LoaderIcon, MarkAllReadIcon
 import { useFue } from '@/lib/use-fue'
 import { FueCallout, FueDot } from '@/components/Fue'
 import { safeCopyToClipboard } from '@/lib/clipboard'
+import { isChatShortcutEvent, matchesChatShortcut } from '@/lib/chatShortcuts'
 
 function PinnedSectionIcon(props: { className?: string }) {
     return (
@@ -134,7 +136,7 @@ import {
     getSessionBlockedState,
     sessionBlockedIsError,
     sessionIsBlocked,
-    sessionIsUnread
+    isSessionUnreadInList
 } from '@/lib/sessionAttention'
 import {
     getSessionLastSeenAt,
@@ -1451,6 +1453,8 @@ export function SessionListSearch(props: {
     onDateRangeChange?: (start: string, end: string) => void
     expanded: boolean
     onExpandedChange: (expanded: boolean) => void
+    keepExpandedOnBlur?: boolean
+    onSearchKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void
     showDateFilter?: boolean
     searchMode?: 'metadata' | 'content'
     onSearchModeChange?: (mode: 'metadata' | 'content') => void
@@ -1783,6 +1787,7 @@ export function SessionListSearch(props: {
             data-expanded="true"
             className="relative min-w-0 flex-1"
             onBlur={(event) => {
+                if (props.keepExpandedOnBlur) return
                 const related = event.relatedTarget as Element | null
                 // The scope FueCallout portals to document.body, so it's
                 // never a DOM descendant of this container — without this
@@ -1812,6 +1817,7 @@ export function SessionListSearch(props: {
                     type="search"
                     value={props.value}
                     onChange={(event) => props.onChange(event.target.value)}
+                    onKeyDown={props.onSearchKeyDown}
                     placeholder={searchMode === 'content'
                         ? t('sessions.search.content.placeholder')
                         : t('sessions.search.placeholder')}
@@ -2707,6 +2713,8 @@ export function SessionList(props: {
     machineLabelsById?: Record<string, string>
     machinesById?: Record<string, Machine>
     selectedSessionId?: string | null
+    searchDialog?: { shortcut: string | null; onClose: () => void; onCloseAutoFocus: () => void }
+    keepSearchExpanded?: boolean
 }) {
     const { t } = useTranslation()
     const {
@@ -2718,6 +2726,7 @@ export function SessionList(props: {
         machinesById = {},
         onNewSessionInDirectory
     } = props
+    const searchDialogOpen = props.searchDialog !== undefined
     const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null)
     const { features } = useFeatures(api)
     const githubPrAwarenessEnabled = Boolean(features?.githubPrAwareness.enabled)
@@ -2758,10 +2767,7 @@ export function SessionList(props: {
         refetch: refetchScratchlistSessionIds
     } = useScratchlistSessionIds(api, showScratchlistOnly)
     const isSessionUnread = useCallback(
-        (session: SessionSummary) => sessionIsUnread(session, {
-            lastSeenAt: getSessionLastSeenAt(session.id),
-            manualUnreadAt: getSessionManualUnreadAt(session.id, session.readState)
-        }),
+        (session: SessionSummary) => isSessionUnreadInList(session),
         [lastSeenVersion] // eslint-disable-line react-hooks/exhaustive-deps
     )
     const { keepUnreadSessionsVisible } = useKeepUnreadSessionsVisible()
@@ -2837,7 +2843,10 @@ export function SessionList(props: {
     // List sort/filter lives in SessionListView (#2263); jobs mode is #1404.
     const effectivePinInProgressMode: PinInProgressMode = pinInProgressMode
     const { blockedAlertMode } = useBlockedAlertMode()
-    const { machineFilter, setMachineFilter } = useSessionListMachineFilter()
+    const { machineFilter: sidebarMachineFilter, setMachineFilter: setSidebarMachineFilter } = useSessionListMachineFilter()
+    const [dialogMachineFilter, setDialogMachineFilter] = useState(sidebarMachineFilter)
+    const machineFilter = searchDialogOpen ? dialogMachineFilter : sidebarMachineFilter
+    const setMachineFilter = searchDialogOpen ? setDialogMachineFilter : setSidebarMachineFilter
     const showDetailedStatus = sessionListStatusMode === 'detailed'
     const [searchQuery, setSearchQuery] = useState('')
     const [searchMode, setSearchMode] = useState<'metadata' | 'content'>('metadata')
@@ -2845,7 +2854,9 @@ export function SessionList(props: {
     const [contentSearchResponse, setContentSearchResponse] = useState<SessionContentSearchResponse | null>(null)
     const [contentSearchLoading, setContentSearchLoading] = useState(false)
     const [contentSearchError, setContentSearchError] = useState(false)
-    const [searchExpanded, setSearchExpanded] = useState(false)
+    const [sidebarSearchExpanded, setSearchExpanded] = useState(false)
+    const searchExpanded = searchDialogOpen || sidebarSearchExpanded
+    const searchDialogRef = useRef<HTMLDivElement>(null)
     const [customStart, setCustomStart] = useState('')
     const [customEnd, setCustomEnd] = useState('')
     const [markAllReadOpen, setMarkAllReadOpen] = useState(false)
@@ -3484,8 +3495,8 @@ export function SessionList(props: {
     const blockedCount = blockedSessions.length
     const blockedAlerting = useBlockedArrivalAlert(
         useMemo(() => blockedSessions.map(session => session.id), [blockedSessions]),
-        blockedAlertMode,
-        props.sessions.length > 0
+        searchDialogOpen ? 'count' : blockedAlertMode,
+        !searchDialogOpen && props.sessions.length > 0
     )
 
     // Rows for the pinned Blocked section. Globally pinned rows keep their own
@@ -3671,7 +3682,7 @@ export function SessionList(props: {
     }
 
     const toggleGroup = (groupKey: string, isCollapsed: boolean) => {
-        if (foldKey && !ephemeralFilter) {
+        if (foldKey && !ephemeralFilter && !searchDialogOpen) {
             const closed = readClosedProjects(foldKey)
             if (isCollapsed) closed.delete(groupKey)
             else closed.add(groupKey)
@@ -3949,7 +3960,7 @@ export function SessionList(props: {
             setFilterMemberListOverrides(prev => new Map(prev).set(leaderId, !isOpen))
             return
         }
-        if (memberListKey) {
+        if (memberListKey && !searchDialogOpen) {
             const open = readClosedProjects(memberListKey)
             if (isOpen) open.delete(leaderId)
             else open.add(leaderId)
@@ -4490,6 +4501,44 @@ export function SessionList(props: {
     // pull-to-load-older pattern in HappyThread; desktop has no overscroll
     // bounce to make a wheel pull feel right, so it stays on live updates.
     const scrollContainerRef = useRef<HTMLDivElement>(null)
+    const searchResultRef = useRef<HTMLButtonElement | null>(null)
+    const clearSearchResult = useCallback(() => {
+        searchResultRef.current?.removeAttribute('data-search-highlighted')
+        searchResultRef.current = null
+    }, [])
+    useEffect(() => clearSearchResult, [clearSearchResult, searchExpanded, searchQuery, searchMode, searchDialogOpen])
+
+    const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+        if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229
+            || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Enter') return
+        if (contentSearchActive && (!contentSearchReady || contentSearchLoading || !contentSearchResponse)) return
+
+        // Use the same visible order and click behavior as the regular sidebar.
+        const rows = Array.from(scrollContainerRef.current?.querySelectorAll<HTMLButtonElement>(
+            '[data-session-row-id] > button.session-list-item'
+        ) ?? []).filter((row) => !row.disabled && !row.closest(
+            '.collapsible-panel:not([data-open]), [hidden], [inert], [aria-hidden="true"]'
+        ))
+        if (rows.length === 0) return
+
+        event.preventDefault()
+        const index = searchResultRef.current ? rows.indexOf(searchResultRef.current) : -1
+        if (event.key === 'Enter') {
+            const row = rows[index < 0 ? 0 : index]
+            row.click()
+            return
+        }
+
+        const next = event.key === 'ArrowDown'
+            ? (index + 1) % rows.length
+            : (index < 0 ? rows.length - 1 : (index + rows.length - 1) % rows.length)
+        clearSearchResult()
+        const row = rows[next]
+        searchResultRef.current = row
+        row.setAttribute('data-search-highlighted', '')
+        row.scrollIntoView?.({ block: 'nearest' })
+    }
     useTransientScrollbar(scrollContainerRef, 'left')
     const [pullState, setPullState] = useState<PullToRefreshState>('idle')
     const pullStateRef = useRef<PullToRefreshState>('idle')
@@ -4874,7 +4923,7 @@ export function SessionList(props: {
                 ? 'down'
                 : 'none'
 
-    return (
+    const list = (
         <div ref={sessionListRef} className="flex min-h-0 w-full flex-1 flex-col">
             {deleteTarget && <SidebarDeleteDialog key={deleteTarget.id} session={deleteTarget} api={api} onClose={() => setDeleteTarget(null)} />}
             <div className="session-list-scrollbar-offset mx-auto w-full max-w-content shrink-0">
@@ -4890,7 +4939,7 @@ export function SessionList(props: {
                     // dialog closes and neither its row nor the jump pill is
                     // still mounted, so focus never falls to the document body.
                     tabIndex={-1}
-                    className="@container flex min-w-0 w-full flex-nowrap items-center gap-1 px-2 py-1 outline-none"
+                    className={cn('@container flex min-w-0 w-full flex-nowrap items-center gap-1 px-2 py-1 outline-none', searchDialogOpen && 'pr-12')}
                     // Collapse on departure from the ROW, not from the search
                     // container (#1717). The blocked controls are siblings of
                     // that container, so once it stops collapsing on focus
@@ -4902,7 +4951,7 @@ export function SessionList(props: {
                     // those two. `SessionListSearch` keeps its own handler for
                     // the standalone usage that has no row around it.
                     onBlur={(event) => {
-                        if (!searchExpanded) return
+                        if (!searchExpanded || searchDialogOpen || props.keepSearchExpanded) return
                         const related = event.relatedTarget as Element | null
                         if (related?.closest('[data-fue-callout]')) return
                         if (event.currentTarget.contains(related as Node | null)) return
@@ -4916,6 +4965,8 @@ export function SessionList(props: {
                             onChange={setSearchQuery}
                             expanded={searchExpanded}
                             onExpandedChange={setSearchExpanded}
+                            keepExpandedOnBlur={props.keepSearchExpanded}
+                            onSearchKeyDown={searchDialogOpen ? handleSearchKeyDown : undefined}
                             customStart={customStart}
                             customEnd={customEnd}
                             sessionActivityDates={sessionActivityDates}
@@ -5446,5 +5497,47 @@ export function SessionList(props: {
                 destructive
             />
         </div>
+    )
+
+    const dialog = props.searchDialog
+    if (!dialog) return list
+    return (
+        <Dialog open onOpenChange={(open) => { if (!open) dialog.onClose() }}>
+            <DialogContent
+                ref={searchDialogRef}
+                data-session-search-dialog
+                className="flex h-[min(32rem,80dvh)] max-w-2xl flex-col overflow-hidden p-1"
+                aria-describedby={undefined}
+                onOpenAutoFocus={(event) => {
+                    const input = searchDialogRef.current?.querySelector<HTMLInputElement>('input[type="search"]')
+                    if (!input) return
+                    event.preventDefault()
+                    input.focus()
+                }}
+                onKeyDown={(event) => {
+                    if (!matchesChatShortcut(event, dialog.shortcut)
+                        || !(event.target instanceof Element)
+                        || event.target.closest('[role="dialog"]') !== event.currentTarget) return
+                    if (event.repeat) {
+                        event.preventDefault()
+                        return
+                    }
+                    if (!isChatShortcutEvent(event.nativeEvent)) return
+                    event.preventDefault()
+                    setSearchMode(mode => mode === 'metadata' ? 'content' : 'metadata')
+                    event.currentTarget.querySelector<HTMLInputElement>('input[type="search"]')?.focus()
+                }}
+                onCloseAutoFocus={(event) => {
+                    event.preventDefault()
+                    dialog.onCloseAutoFocus()
+                }}
+                onEscapeKeyDown={(event) => {
+                    if (event.isComposing || event.keyCode === 229) event.preventDefault()
+                }}
+            >
+                <DialogTitle className="sr-only">{t('settings.shortcuts.action.sessionSearch')}</DialogTitle>
+                {list}
+            </DialogContent>
+        </Dialog>
     )
 }
