@@ -76,6 +76,22 @@ export function findImportedLocalSession(options: {
     return null
 }
 
+/**
+ * The directory canonicalProjectPath actually describes — worktree.basePath
+ * when present, path otherwise — matching buildSessionMetadata's own
+ * precedence. Comparing this instead of `path` alone catches a worktree
+ * change too: requestMetadata can carry a different `worktree` while leaving
+ * `path` untouched, which would otherwise look like nothing changed.
+ */
+function projectBasis(metadata: Record<string, unknown>): string | undefined {
+    const worktree = metadata.worktree
+    const basePath = worktree && typeof worktree === 'object'
+        ? (worktree as { basePath?: unknown }).basePath
+        : undefined
+    if (typeof basePath === 'string') return basePath
+    return typeof metadata.path === 'string' ? metadata.path : undefined
+}
+
 function buildImportMetadata(options: {
     source: HubLocalSessionSource
     transcript: LocalTranscript
@@ -99,6 +115,16 @@ function buildImportMetadata(options: {
             : existing.summary,
         machineId: machine.id,
         flavor: source.flavor
+    }
+    // canonicalProjectPath (carried forward via the `...existing` spread
+    // above) describes whichever directory `existing`'s own basis pointed
+    // at. This import never computes the field itself (the hub may not be
+    // on the machine the directory belongs to — tiann/hapi#2978), so it must
+    // not let a stale value survive a basis change either: compare the basis
+    // deliberately, not just `path`, because `requestMetadata` can carry a
+    // different `worktree` while leaving `path` unchanged.
+    if (projectBasis(existing) !== projectBasis(metadata)) {
+        delete metadata.canonicalProjectPath
     }
     if (source.importTimestampKey) {
         const importedAt = existing[source.importTimestampKey]
