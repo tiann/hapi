@@ -6,6 +6,9 @@ import type { SessionSummary } from '@/types/api'
 import type { Session } from '@/types/api'
 import { readSessionWithLiveUpdates } from '@/lib/sessionDetailRead'
 import { queryKeys } from '@/lib/query-keys'
+import { useSessions } from './queries/useSessions'
+import type { ApiClient } from '@/api/client'
+import type { SessionsResponse } from '@/types/api'
 import { reconcileDelayedListSession } from '@/lib/sessionPatch'
 import { findLatestCompletedBoundaryId } from '@/lib/assistant-runtime'
 import type { VisibleChatBlock } from '@/chat/toolGroups'
@@ -97,6 +100,44 @@ describe('useSSE connection liveness (mobile suspend/resume)', () => {
         vi.unstubAllGlobals()
         vi.useRealTimers()
     })
+
+    it.each(['add then remove', 'add and remove different rows'])(
+        'preserves SSE membership during a delayed list refetch: %s', async scenario => {
+            const { queryClient } = renderUseSSE()
+            const source = FakeEventSource.instances[0]!
+            source.simulateOpen()
+            const leader = makeSummary({ id: 'leader', pinned: true })
+            const child = makeSummary({ id: 'child', metadata: { path: '/project', groupLeaderId: leader.id } })
+            const transient = scenario === 'add then remove'
+            const removed = transient ? child : makeSummary({ id: 'removed' })
+            const discovered = makeSummary({ id: 'discovered' })
+            queryClient.setQueryData(queryKeys.sessions, { sessions: transient ? [leader] : [leader, removed] })
+            let resolve!: (response: SessionsResponse) => void
+            const getSessions = () => new Promise<SessionsResponse>(done => { resolve = done })
+            const api = { getSessions } as unknown as ApiClient
+            const wrapper = ({ children }: { children: ReactNode }) =>
+                createElement(QueryClientProvider, { client: queryClient }, children)
+            const { result } = renderHook(() => useSessions(api, { enabled: false }), { wrapper })
+            const ids = () => queryClient.getQueryData<SessionsResponse>(queryKeys.sessions)!.sessions.map(s => s.id)
+
+            await act(async () => {
+                const pending = result.current.refetch()
+                source.simulateMessage({
+                    type: 'session-added', sessionId: child.id,
+                    data: {
+                        ...child, namespace: 'test', seq: 1, createdAt: 1, thinkingAt: 0,
+                        metadata: { ...child.metadata, host: 'test' }, agentState: null
+                    }
+                })
+                expect(ids()).toContain(child.id)
+                source.simulateMessage({ type: 'session-removed', sessionId: removed.id })
+                expect(ids()).not.toContain(removed.id)
+                resolve({ sessions: [leader, removed, discovered] })
+                await pending
+            })
+            expect(ids().sort()).toEqual(transient ? ['discovered', 'leader'] : ['child', 'discovered', 'leader'])
+        }
+    )
 
     it('reconnects on visibility resume when a heartbeat interval was missed', () => {
         const onDisconnect = vi.fn()

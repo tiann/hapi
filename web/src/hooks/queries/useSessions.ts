@@ -3,6 +3,7 @@ import { compareSessionSummaries } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import type { SessionsResponse, SessionSummary } from '@/types/api'
 import { queryKeys } from '@/lib/query-keys'
+import { applySessionMembership, readSessionList } from '@/lib/sessionListRead'
 import { reconcileDelayedListSession } from '@/lib/sessionPatch'
 import { reconcileAttachedJobsFromCache } from './reconcileAttachedJobs'
 
@@ -23,25 +24,13 @@ export function useSessions(api: ApiClient | null, options: UseSessionsOptions =
             if (!api) {
                 throw new Error('API unavailable')
             }
-            const before = queryClient.getQueryData<SessionsResponse>(queryKeys.sessions)
-            const response = await api.getSessions()
+            const { response, events } = await readSessionList(queryClient, () => api.getSessions())
             // SSE may have delivered newer input while this GET was in flight.
             // Retain its monotonic ordering clock, not deleted rows or stale data.
             const current = queryClient.getQueryData<SessionsResponse>(queryKeys.sessions)
             const cached = new Map(current?.sessions.map(s => [s.id, s]))
-            let sessions = response.sessions.map(session => reconcileDelayedListSession(cached.get(session.id), session))
-            // Only replay membership changes made during this GET. Keeping
-            // every cached row would resurrect sessions deleted while offline.
-            if (before && current && before.sessions !== current.sessions) {
-                const originalIds = new Set(before.sessions.map(session => session.id))
-                const fetchedIds = new Set(sessions.map(session => session.id))
-                sessions = sessions.filter(session => !originalIds.has(session.id) || cached.has(session.id))
-                for (const session of current.sessions) {
-                    if (!originalIds.has(session.id) && !fetchedIds.has(session.id)) {
-                        sessions.push(session)
-                    }
-                }
-            }
+            const fetched = response.sessions.map(session => reconcileDelayedListSession(cached.get(session.id), session))
+            const sessions = applySessionMembership(fetched, cached, events)
             sessions.sort(compareSessionSummaries)
             return reconcileAttachedJobsFromCache({ ...response, sessions }, current)
         },
