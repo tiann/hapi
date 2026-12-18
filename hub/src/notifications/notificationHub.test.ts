@@ -170,6 +170,38 @@ describe('NotificationHub', () => {
         hub.stop()
     })
 
+    it('sends the ready push for a Pi session when it stops thinking', async () => {
+        const engine = new FakeSyncEngine()
+        const channel = new StubChannel()
+        const hub = new NotificationHub(engine as unknown as SyncEngine, [channel], {
+            permissionDebounceMs: 1,
+            readyCooldownMs: 1
+        })
+        const update = (overrides: Partial<Session>) => {
+            engine.setSession(createSession(overrides))
+            engine.emit({ type: 'session-updated', sessionId: 'session-1' })
+        }
+        const pi = { metadata: { path: '/p', host: 'h', flavor: 'pi' } } as Partial<Session>
+
+        update({ ...pi, thinking: false })
+        update({ ...pi, thinking: true })
+        update({ ...pi, thinking: true })
+        await sleep(5)
+        expect(channel.readySessions).toHaveLength(0)
+        update({ ...pi, thinking: false })
+        update({ ...pi, thinking: false })
+        await sleep(5)
+        expect(channel.readySessions).toHaveLength(1)
+
+        // Other flavors post a `ready` row instead; their thinking flag alone sends nothing.
+        update({ id: 'session-1', metadata: { path: '/p', host: 'h', flavor: 'claude' }, thinking: true })
+        update({ id: 'session-1', metadata: { path: '/p', host: 'h', flavor: 'claude' }, thinking: false })
+        await sleep(5)
+        expect(channel.readySessions).toHaveLength(1)
+
+        hub.stop()
+    })
+
     it('throttles ready notifications per session', async () => {
         const engine = new FakeSyncEngine()
         const channel = new StubChannel()
