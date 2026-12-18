@@ -579,7 +579,7 @@ export default {
   'settings.github.retry': 'Retry',
   'settings.github.ownerOnly': 'Only the hub owner can view or manage this credential.',
   'settings.github.result.valid': 'Working',
-  'settings.github.result.valid.expiryPassed': 'Expiry has passed since the last successful check — awaiting recheck',
+  'settings.github.result.valid.expiryPassed': 'Recorded expiry is in the past — awaiting recheck',
   'settings.github.result.invalid': 'GitHub rejected this token',
   'settings.github.result.expired': 'Token has expired',
   'settings.github.result.expired.inferred': 'Rejected — recorded expiry has also passed',

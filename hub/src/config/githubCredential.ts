@@ -133,6 +133,18 @@ export interface StoredGithubCredential {
      * just because time passed.
      */
     confirmedInvalidBeforeExpiry?: boolean
+    /**
+     * Sticky once true: GitHub's own 401 message confirmed this token is
+     * expired, but gave no expiration header to attach a date to --
+     * `confirmedExpiresAt` can't represent that (it's a date-or-nothing
+     * field, so "confirmed expired, unknown date" and "no evidence at
+     * all" both collapse to `null`). Without this, the very next 401 that
+     * lacks its own message or date evidence would reclassify as
+     * 'invalid', discarding a GitHub-confirmed diagnosis for a weaker
+     * default. A token doesn't un-expire; reset only by a genuine 'valid'
+     * check or a token change, same as the other confirmed-state fields.
+     */
+    confirmedExpiredWithoutDate?: boolean
 }
 
 type FetchLike = typeof fetch
@@ -254,7 +266,7 @@ async function fetchVisibleRepos(
  */
 export type GithubCredentialPreviousRecord = Pick<
     StoredGithubCredential,
-    'token' | 'check' | 'confirmedExpiresAt' | 'confirmedInvalidBeforeExpiry'
+    'token' | 'check' | 'confirmedExpiresAt' | 'confirmedInvalidBeforeExpiry' | 'confirmedExpiredWithoutDate'
 >
 
 export async function checkGithubToken(
@@ -267,6 +279,7 @@ export async function checkGithubToken(
     const previousExpiresAt = sameCredential ? (previousRecord.check?.expiresAt ?? null) : null
     const confirmedExpiresAt = sameCredential ? (previousRecord.confirmedExpiresAt ?? null) : null
     const confirmedInvalidBeforeExpiry = sameCredential && (previousRecord.confirmedInvalidBeforeExpiry ?? false)
+    const confirmedExpiredWithoutDate = sameCredential && (previousRecord.confirmedExpiredWithoutDate ?? false)
     // A true network failure has no response to read `X-OAuth-Scopes` from,
     // and a transient HTTP failure (rate limit, 5xx) commonly gets a real
     // response whose error-page body carries no such header either --
@@ -377,8 +390,17 @@ export async function checkGithubToken(
         // is an inference from two true facts (rejected; recorded expiry
         // passed) with no evidence of which caused which -- see
         // GithubCredentialCheck.expiredReason's doc comment.
+        // `confirmedExpiredWithoutDate` is the mirror of `confirmedExpiryHasPassed`
+        // for the case where GitHub's own message confirmed expiry but gave
+        // no date to carry forward in `confirmedExpiresAt` -- without it, a
+        // confirmed-but-dateless diagnosis would discard itself on the very
+        // next 401 that doesn't repeat the message, reclassifying as
+        // 'invalid' on strictly less evidence than this token's own history
+        // already established. Carries the SAME 'confirmed' strength
+        // forward, not 'inferred': this traces back to GitHub's own words,
+        // not a clock guess.
         const expiryStatus: { result: 'expired'; expiredReason: 'confirmed' | 'inferred' } | { result: 'invalid'; expiredReason: null } =
-            messageSaysExpired
+            messageSaysExpired || confirmedExpiredWithoutDate
                 ? { result: 'expired', expiredReason: 'confirmed' }
                 : confirmedExpiryHasPassed && !confirmedInvalidBeforeExpiry
                     ? { result: 'expired', expiredReason: 'inferred' }
@@ -531,15 +553,27 @@ function deriveConfirmedState(
     token: string,
     check: GithubCredentialCheck,
     previousRecord: GithubCredentialPreviousRecord | null
-): Pick<StoredGithubCredential, 'confirmedExpiresAt' | 'confirmedInvalidBeforeExpiry'> {
+): Pick<StoredGithubCredential, 'confirmedExpiresAt' | 'confirmedInvalidBeforeExpiry' | 'confirmedExpiredWithoutDate'> {
     const sameCredential = previousRecord?.token === token
     const previousConfirmedExpiresAt = sameCredential ? (previousRecord.confirmedExpiresAt ?? null) : null
     const previousConfirmedInvalidBeforeExpiry = sameCredential && (previousRecord.confirmedInvalidBeforeExpiry ?? false)
+    const previousConfirmedExpiredWithoutDate = sameCredential && (previousRecord.confirmedExpiredWithoutDate ?? false)
 
-    if (check.result === 'valid' || check.result === 'expired') {
-        // A successful check is authoritative — it just told us the real
-        // expiry, superseding whatever was carried forward before it.
-        return { confirmedExpiresAt: check.expiresAt, confirmedInvalidBeforeExpiry: false }
+    if (check.result === 'valid') {
+        // A genuine success is authoritative and contradicts any earlier
+        // "confirmed expired" diagnosis -- the token currently works.
+        return { confirmedExpiresAt: check.expiresAt, confirmedInvalidBeforeExpiry: false, confirmedExpiredWithoutDate: false }
+    }
+    if (check.result === 'expired') {
+        return {
+            confirmedExpiresAt: check.expiresAt,
+            confirmedInvalidBeforeExpiry: false,
+            // Set only for the exact shape that needs it: GitHub's own
+            // message confirmed expiry, but no date arrived to populate
+            // confirmedExpiresAt with. Once a real date exists, that field
+            // alone carries the fact and this flag isn't needed.
+            confirmedExpiredWithoutDate: check.expiredReason === 'confirmed' && check.expiresAt === null,
+        }
     }
     if (check.result === 'invalid') {
         const confirmedBeforeExpiry = previousConfirmedExpiresAt === null
@@ -547,13 +581,15 @@ function deriveConfirmedState(
         return {
             confirmedExpiresAt: previousConfirmedExpiresAt,
             confirmedInvalidBeforeExpiry: previousConfirmedInvalidBeforeExpiry || confirmedBeforeExpiry,
+            confirmedExpiredWithoutDate: previousConfirmedExpiredWithoutDate,
         }
     }
-    // rate_limited / error: a transient failure. Carry both facts forward
-    // unchanged rather than letting a bad-luck moment erase them.
+    // rate_limited / error: a transient failure. Carry all three facts
+    // forward unchanged rather than letting a bad-luck moment erase them.
     return {
         confirmedExpiresAt: previousConfirmedExpiresAt,
         confirmedInvalidBeforeExpiry: previousConfirmedInvalidBeforeExpiry,
+        confirmedExpiredWithoutDate: previousConfirmedExpiredWithoutDate,
     }
 }
 
@@ -644,6 +680,7 @@ async function validateAndPersist(
             revision: currentRevision + 1,
             confirmedExpiresAt: confirmed.confirmedExpiresAt,
             confirmedInvalidBeforeExpiry: confirmed.confirmedInvalidBeforeExpiry,
+            confirmedExpiredWithoutDate: confirmed.confirmedExpiredWithoutDate,
         }
         return { settings: { ...settings, githubCredential: next }, result: next }
     })

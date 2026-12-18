@@ -92,11 +92,16 @@ export default function SettingsGithubPage() {
     // reconciles anything else that may have changed. Same pattern on all
     // three mutations, not just Remove — all of them race the same poll.
     const save = useMutation({
-        // The revision this tab's UI last actually rendered, not whatever
-        // the server happens to see when the request arrives — a second
-        // tab that loaded the same "unconfigured" form earlier must have
-        // its stale belief rejected, not silently replace a credential it
-        // never displayed. See setGithubCredential's doc comment.
+        // expectedRevision is a `mutate()` ARGUMENT, captured by the caller
+        // at confirmation time (see the onSubmit handler) -- not read live
+        // from `statusQuery.data` here. TanStack Query re-applies a
+        // pending/paused mutation's OPTIONS object on every render, so a
+        // live read would pick up whatever revision the page happens to
+        // display at RESUME time (e.g. after an already-in-flight Check
+        // now updated it while this mutation sat paused offline), not what
+        // the owner actually saw when they clicked Save. The revision
+        // isn't secret, so an argument (Devtools-visible) is fine here --
+        // unlike the token, which stays in a ref for exactly that reason.
         //
         // Reads the token from a ref, not from `tokenInput` state and not
         // as a `mutate()` argument. Not state: `tokenInput` stays editable
@@ -108,7 +113,7 @@ export default function SettingsGithubPage() {
         // mutation's `variables` verbatim, so passing the raw PAT as the
         // argument would leave it inspectable there even after the
         // password field clears on success.
-        mutationFn: () => api.setGithubCredential(confirmedTokenRef.current, statusQuery.data?.revision ?? 0),
+        mutationFn: (expectedRevision: number) => api.setGithubCredential(confirmedTokenRef.current, expectedRevision),
         onMutate: async () => {
             // Both errors now render above the configured/unconfigured split
             // (see the comment at that render site), so a stale error from
@@ -142,11 +147,14 @@ export default function SettingsGithubPage() {
     })
 
     const clear = useMutation({
-        // Same reasoning as save: the revision this tab last rendered, not
-        // a fresh server-side read -- otherwise a tab that loaded before
-        // another tab replaced the credential would clear that replacement
-        // out from under it on confirm, with no warning.
-        mutationFn: () => api.clearGithubCredential(statusQuery.data?.revision ?? 0),
+        // Same reasoning as save: expectedRevision is a mutate() argument
+        // captured at confirmation time (see the Remove button's onClick),
+        // not read live here -- otherwise a Remove paused offline could
+        // resume using whatever revision a concurrent Check now or another
+        // tab's save had since updated the page to, bypassing the conflict
+        // check against a credential the owner never actually saw when
+        // they confirmed Remove.
+        mutationFn: (expectedRevision: number) => api.clearGithubCredential(expectedRevision),
         onMutate: async () => {
             setFormError(null)
             setActionError(null)
@@ -276,7 +284,7 @@ export default function SettingsGithubPage() {
                                         const trimmed = tokenInput.trim()
                                         if (!trimmed || save.isPending) return
                                         confirmedTokenRef.current = trimmed
-                                        save.mutate()
+                                        save.mutate(statusQuery.data?.revision ?? 0)
                                     }}
                                 >
                                     <label className="block text-sm font-medium" htmlFor="github-token-input">
@@ -318,7 +326,7 @@ export default function SettingsGithubPage() {
                                                 size="sm"
                                                 disabled={clear.isPending}
                                                 onClick={() => {
-                                                    if (window.confirm(t('settings.github.clearConfirm'))) clear.mutate()
+                                                    if (window.confirm(t('settings.github.clearConfirm'))) clear.mutate(statusQuery.data?.revision ?? 0)
                                                 }}
                                             >
                                                 {t('settings.github.clear')}

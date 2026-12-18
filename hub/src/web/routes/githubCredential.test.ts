@@ -39,6 +39,31 @@ describe('github credential routes', () => {
         expect(await response.json()).toEqual(NOT_CONFIGURED)
     })
 
+    it('marks every credential response no-store (GET/PUT/DELETE/recheck) — this reflects live, owner-specific credential state, same convention as the other settings/credential routes', async () => {
+        const app = createApp({
+            getStatus: async () => NOT_CONFIGURED,
+            setToken: async () => NOT_CONFIGURED,
+            clear: async () => NOT_CONFIGURED,
+            recheck: async () => NOT_CONFIGURED,
+        })
+
+        const getResponse = await app.request('/api/settings/github-credential')
+        expect(getResponse.headers.get('cache-control')).toBe('no-store')
+
+        const putResponse = await app.request('/api/settings/github-credential', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ token: 'github_pat_abcdef', expectedRevision: 0 }),
+        })
+        expect(putResponse.headers.get('cache-control')).toBe('no-store')
+
+        const deleteResponse = await app.request('/api/settings/github-credential?expectedRevision=0', { method: 'DELETE' })
+        expect(deleteResponse.headers.get('cache-control')).toBe('no-store')
+
+        const recheckResponse = await app.request('/api/settings/github-credential/recheck', { method: 'POST' })
+        expect(recheckResponse.headers.get('cache-control')).toBe('no-store')
+    })
+
     it('maps an unreadable settings.json on GET to 500, not a silent not-configured response', async () => {
         const app = createApp({
             getStatus: async () => {

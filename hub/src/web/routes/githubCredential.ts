@@ -54,6 +54,7 @@ export function createGithubCredentialRoutes(
     const deps = options.deps ?? defaultDeps(() => options.dataDir ?? getConfiguration().dataDir)
 
     app.get('/settings/github-credential', async (c) => {
+        c.header('Cache-Control', 'no-store')
         if (c.get('namespace') !== 'default') {
             return c.json({ error: OWNER_ONLY_ERROR }, 403)
         }
@@ -70,6 +71,7 @@ export function createGithubCredentialRoutes(
     })
 
     app.put('/settings/github-credential', async (c) => {
+        c.header('Cache-Control', 'no-store')
         if (c.get('namespace') !== 'default') {
             return c.json({ error: OWNER_ONLY_ERROR }, 403)
         }
@@ -91,6 +93,7 @@ export function createGithubCredentialRoutes(
     })
 
     app.delete('/settings/github-credential', async (c) => {
+        c.header('Cache-Control', 'no-store')
         if (c.get('namespace') !== 'default') {
             return c.json({ error: OWNER_ONLY_ERROR }, 403)
         }
@@ -110,6 +113,7 @@ export function createGithubCredentialRoutes(
     })
 
     app.post('/settings/github-credential/recheck', async (c) => {
+        c.header('Cache-Control', 'no-store')
         if (c.get('namespace') !== 'default') {
             return c.json({ error: OWNER_ONLY_ERROR }, 403)
         }

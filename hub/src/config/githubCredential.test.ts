@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -36,7 +36,7 @@ async function currentRevision(dirPath: string): Promise<number> {
 function fakeRecord(
     token: string,
     check: { result: GithubCredentialCheckResult; expiresAt: string | null; classicScopes?: string[] | null },
-    confirmed: { confirmedExpiresAt?: string | null; confirmedInvalidBeforeExpiry?: boolean } = {}
+    confirmed: { confirmedExpiresAt?: string | null; confirmedInvalidBeforeExpiry?: boolean; confirmedExpiredWithoutDate?: boolean } = {}
 ): GithubCredentialPreviousRecord {
     // Built the same way production code builds it (one discriminated
     // value, not `result` and `expiredReason` as independent fields) so
@@ -63,6 +63,7 @@ function fakeRecord(
         check: fullCheck,
         confirmedExpiresAt: confirmed.confirmedExpiresAt !== undefined ? confirmed.confirmedExpiresAt : defaultConfirmedExpiresAt,
         confirmedInvalidBeforeExpiry: confirmed.confirmedInvalidBeforeExpiry ?? false,
+        confirmedExpiredWithoutDate: confirmed.confirmedExpiredWithoutDate ?? false,
     }
 }
 
@@ -334,6 +335,26 @@ describe('githubCredential', () => {
             expect(check.expiredReason).toBe('inferred')
         })
 
+        it('a later 401 with no message and no date evidence does not discard a confirmed-but-dateless expiry — GitHub already told us this token is expired, a weaker follow-up rejection must not downgrade that to "invalid"', async () => {
+            // confirmedExpiresAt is a date-or-nothing field: "confirmed
+            // expired, no date header" and "no evidence at all" both
+            // collapse to null there, so confirmedExpiredWithoutDate is the
+            // only place that first fact survives. Without it, this second
+            // check -- a generic 401 with nothing to go on -- would fall
+            // through to 'invalid' and silently erase GitHub's own earlier
+            // confirmation.
+            const fetchImpl = (async () => jsonResponse({ message: 'Bad credentials' }, { status: 401 })) as unknown as typeof fetch
+            const previous = fakeRecord(
+                'expired-token',
+                { result: 'expired', expiresAt: null },
+                { confirmedExpiresAt: null, confirmedExpiredWithoutDate: true }
+            )
+            const check = await checkGithubToken('expired-token', fetchImpl, previous)
+            expect(check.result).toBe('expired')
+            expect(check.expiredReason).toBe('confirmed')
+            expect(check.expiresAt).toBeNull()
+        })
+
         it('ASYMMETRY 1: a confirmed pre-expiry revocation keeps winning even after the clock later passes the (by-then-irrelevant) once-future expiry — no new evidence arrived', async () => {
             const fetchImpl = (async () => jsonResponse({ message: 'Bad credentials' }, { status: 401 })) as unknown as typeof fetch
             const nowPastExpiry = new Date(Date.now() - 1000).toISOString()
@@ -436,6 +457,30 @@ describe('githubCredential', () => {
             writeFileSync(join(dir, 'settings.json'), '{ not valid json')
 
             await expect(getGithubCredentialStatus(dir)).rejects.toThrow(/cannot read/i)
+        })
+
+        it('throws, rather than reporting not-configured, when the settings DIRECTORY is inaccessible — existsSync returns false for that too, which used to read identically to "never written yet"', async () => {
+            dir = makeTempDir()
+            writeFileSync(join(dir, 'settings.json'), JSON.stringify({ githubCredential: { token: 'github_pat_abc', revision: 1 } }))
+            // Strip the directory's own execute/traverse bit (not the
+            // file's) -- `stat`/`existsSync` on a path through a
+            // non-traversable directory can't resolve at all and returns
+            // false, which the pre-fix code read as "nothing saved yet".
+            // Removing read permission on the FILE itself doesn't reach
+            // this bug: `readFile` still fails, but through the SAME
+            // catch block the malformed-JSON case already used.
+            chmodSync(dir, 0o000)
+
+            try {
+                // On a root-run test process this chmod is a no-op (root
+                // bypasses directory permissions), in which case this
+                // assertion would be testing nothing -- skip rather than
+                // false-pass.
+                if (process.getuid?.() === 0) return
+                await expect(getGithubCredentialStatus(dir)).rejects.toThrow(/cannot read/i)
+            } finally {
+                chmodSync(dir, 0o755)
+            }
         })
 
         it('a save throws on malformed settings.json instead of wasting a GitHub call against a file it cannot write back to', async () => {
@@ -603,6 +648,24 @@ describe('githubCredential', () => {
             expect(status?.check?.result).toBe('valid')
             expect(status?.check?.expiresAt).toBe(new Date('2000-01-01T00:00:00Z').toISOString())
             expect(status?.configured).toBe(true)
+        })
+
+        it('persists confirmedExpiredWithoutDate through a real save+recheck round trip, so a later weaker 401 still reports expired rather than invalid', async () => {
+            dir = makeTempDir()
+            const explicitlyExpiredFetch = (async () =>
+                jsonResponse({ message: 'This fine-grained personal access token has expired.' }, { status: 401 })
+            ) as unknown as typeof fetch
+            await setGithubCredential(dir, 'github_pat_abcdef1234', 0, explicitlyExpiredFetch)
+
+            // A second, weaker 401 with neither its own "expired" message nor
+            // any date evidence -- on its own this would be indistinguishable
+            // from a plain revocation. Only the persisted
+            // confirmedExpiredWithoutDate flag (written by validateAndPersist,
+            // read back by checkGithubToken) tells the two apart.
+            const genericUnauthorizedFetch = (async () => jsonResponse({ message: 'Bad credentials' }, { status: 401 })) as unknown as typeof fetch
+            const status = await recheckGithubCredential(dir, genericUnauthorizedFetch)
+            expect(status?.check?.result).toBe('expired')
+            expect(status?.check?.expiredReason).toBe('confirmed')
         })
 
         it('recheck discards its result instead of resurrecting a credential cleared while the check was in flight', async () => {
