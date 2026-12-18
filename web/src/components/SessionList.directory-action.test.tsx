@@ -162,11 +162,63 @@ describe('SessionList directory action', () => {
         expect(screen.getByRole('menuitem', { name: 'Copy path' })).toBeInTheDocument()
         fireEvent.click(screen.getByRole('menuitem', { name: 'Archive all' }))
         expect(screen.getByText('Archive 2 sessions in "proj"?')).toBeInTheDocument()
+        // Both live/stale record the same path, so there's nothing extra to
+        // enumerate — the common case stays exactly as quiet as before.
+        expect(screen.queryByText(/Recorded directories/)).not.toBeInTheDocument()
         fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
 
         await waitFor(() => expect(archiveSession).toHaveBeenCalledTimes(2))
         expect(archiveSession).toHaveBeenCalledWith('live')
         expect(archiveSession).toHaveBeenCalledWith('stale')
+    })
+
+    it('lists the real recorded directories on Archive all when they differ, including for a legitimate alias group', async () => {
+        // Leader (no worktree) and member (worktree sibling) resolve to the
+        // SAME group via resolveSessionGroupDirectory's alias rewrite — a
+        // correct, intended merge, not a false one. But their own recorded
+        // roots (what Archive all actually reaches, via getSessionProjectPath)
+        // are genuinely different strings: that's what aliasing means. The
+        // dialog can't tell this case apart from an actual false merge, so it
+        // shows the facts either way rather than asserting one is safe.
+        renderWithProviders(
+            <SessionList
+                sessions={[
+                    makeSession({
+                        id: 'leader',
+                        active: true,
+                        updatedAt: 2,
+                        metadata: { path: '/home/me/coding/proj', machineId: 'machine-1', name: 'Leader', flavor: 'codex' },
+                    }),
+                    makeSession({
+                        id: 'member',
+                        active: true,
+                        updatedAt: 1,
+                        metadata: {
+                            path: '/home/me/coding/proj-worktrees/feature-x',
+                            machineId: 'machine-1',
+                            name: 'Member',
+                            flavor: 'codex',
+                            groupLeaderId: 'leader',
+                            worktree: { name: 'feature-x', branch: 'feature-x', basePath: '/work/coding/proj', worktreePath: '/work/coding/proj-worktrees/feature-x' },
+                        },
+                    }),
+                ]}
+                selectedSessionId={null}
+                onSelect={vi.fn()}
+                onNewSession={vi.fn()}
+                onRefresh={vi.fn()}
+                isLoading={false}
+                renderHeader={false}
+                api={{} as unknown as ApiClient}
+            />
+        )
+
+        fireEvent.contextMenu(screen.getByTitle('/home/me/coding/proj'))
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Archive all' }))
+
+        const details = screen.getByText(/Recorded directories/)
+        expect(within(details.parentElement as HTMLElement).getByText(/\/home\/me\/coding\/proj/)).toBeInTheDocument()
+        expect(within(details.parentElement as HTMLElement).getByText(/\/work\/coding\/proj/)).toBeInTheDocument()
     })
 
     it('opens the project menu from the keyboard with Shift+F10', () => {

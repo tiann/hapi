@@ -559,6 +559,7 @@ export default {
   'dialog.archive.cleanupDescription': 'Session disconnected. Confirming archive and background cleanup. You can close this window; archiving will continue.',
   'dialog.archive.error': 'Archive could not be confirmed',
   'dialog.archiveAll.description': 'Archive {n} sessions in "{name}"?',
+  'dialog.archiveAll.rootsList': 'Recorded directories:\n{roots}',
   'dialog.archiveAll.failed': '{n} of {total} sessions not archived.',
   'dialog.dissolveGroup.description': 'Archive the {n} running sessions of the group led by "{name}"?',
   'dialog.dissolveGroup.working': '{n} still working.',

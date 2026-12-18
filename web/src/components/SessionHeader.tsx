@@ -22,7 +22,8 @@ import { useTranslation } from '@/lib/use-translation'
 import { AgentFlavorIcon } from '@/components/AgentFlavorIcon'
 import { isFastServiceTier } from '@/components/AssistantChat/codexFastMode'
 import { getSessionTitle } from '@/lib/sessionTitle'
-import { getSessionProjectLabel, getSessionProjectPath } from '@/lib/sessionProjectLabel'
+import { getSessionProjectLabel } from '@/lib/sessionProjectLabel'
+import { resolveSessionGroupDirectory } from '@/components/SessionList'
 import { useToast } from '@/lib/toast-context'
 import { queryKeys } from '@/lib/query-keys'
 import { markCodexSessionsImported } from '@/lib/codexImportedSessions'
@@ -197,8 +198,8 @@ export function SessionHeader(props: {
     const { addToast } = useToast()
     const { session, api, onSessionDeleted, onSessionReopened } = props
     const title = useMemo(() => getSessionTitle(session), [session])
-    const projectPath = getSessionProjectPath(session.metadata)
-    const projectLabel = projectPath ? getSessionProjectLabel(projectPath) : null
+    const projectPath = resolveSessionGroupDirectory(session.metadata ?? {})
+    const projectLabel = projectPath !== 'Other' ? getSessionProjectLabel(projectPath) : null
     const worktreeBranch = session.metadata?.worktree?.branch?.trim() || null
     const { preferences: headerMetadata } = useSessionHeaderMetadata()
     const modelLabel = getSessionModelLabel(session)

@@ -14,6 +14,17 @@ type ConfirmDialogProps = {
     onClose: () => void
     title: string
     description: string
+    /**
+     * A neutral enumeration of facts the action touches, set apart from
+     * `description`'s sentence so it's scannable rather than buried (e.g. the
+     * real, distinct directories an "archive all" reaches). Not a warning —
+     * no alarm styling, no claim that something is wrong, because the
+     * caller usually cannot know that; it just surfaces the facts and lets
+     * the operator judge them, the same way a legitimate case and a mistake
+     * can look identical to the code but not to a human reading two paths.
+     * Never disables confirm; it informs, it doesn't gate.
+     */
+    details?: string
     confirmLabel: string
     confirmingLabel: string
     onConfirm: () => Promise<void>
@@ -37,6 +48,7 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
         onClose,
         title,
         description,
+        details,
         confirmLabel,
         confirmingLabel,
         onConfirm,
@@ -98,6 +110,12 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
                         {description}
                     </DialogDescription>
                 </DialogHeader>
+
+                {details ? (
+                    <div className="mt-3 whitespace-pre-line rounded-md border border-[var(--app-border)] bg-[var(--app-subtle-bg)] p-3 text-sm text-[var(--app-fg)]">
+                        {details}
+                    </div>
+                ) : null}
 
                 {error ? (
                     <div className="mt-3 rounded-md bg-red-50 p-3 text-sm text-red-600 dark:bg-red-900/20 dark:text-red-400">

@@ -4,6 +4,7 @@ import { isLiveLifecycleState } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import type { SessionSummary } from '@/types/api'
 import { useTranslation } from '@/lib/use-translation'
+import { getSessionProjectPath } from '@/lib/sessionProjectLabel'
 import { useAddToast } from '@/lib/toast-context'
 import { safeCopyToClipboard } from '@/lib/clipboard'
 import { queryKeys } from '@/lib/query-keys'
@@ -27,6 +28,8 @@ export function isArchivable(session: SessionSummary): boolean {
 export function ProjectGroupRow(props: {
     className: string
     directory: string
+    /** Real, un-rewritten path for the long-press Copy Path action — see `SessionGroup.actionPath`. */
+    actionPath: string
     displayName: string
     sessions: SessionSummary[]
     api: ApiClient | null
@@ -35,7 +38,7 @@ export function ProjectGroupRow(props: {
     onNewSession?: () => void
     children: ReactNode
 }) {
-    const { directory, displayName, api, onClick, onNewSession } = props
+    const { directory, actionPath, displayName, api, onClick, onNewSession } = props
     const { t } = useTranslation()
     const { haptic } = usePlatform()
     const addToast = useAddToast()
@@ -43,6 +46,21 @@ export function ProjectGroupRow(props: {
     const [menuPoint, setMenuPoint] = useState<{ x: number; y: number } | null>(null)
     const [confirmOpen, setConfirmOpen] = useState(false)
     const liveSessions = props.sessions.filter(isArchivable)
+    // `directory`/the group key is a heuristic that can false-merge unrelated
+    // repositories (see resolveSessionGroupDirectory's docstring) — fine for
+    // a cosmetic mis-grouping, not fine for silently archiving sessions from
+    // a repo the operator never meant to touch. A real alias also produces
+    // distinct recorded roots (that's what aliasing means), so distinct
+    // roots cannot tell a true alias from a false merge — the code has no
+    // way to know which this is. So don't try: list the real, un-rewritten
+    // roots (the same source as actionPath, not the group key) as neutral
+    // fact, never as a warning, and never blocking. A human reading two
+    // paths can tell a legitimate alias from an unrelated repo instantly;
+    // the dialog's job is only to put the facts in front of them.
+    const archiveRoots = Array.from(new Set(liveSessions.map((s) => getSessionProjectPath(s.metadata) ?? 'Other'))).sort()
+    const archiveRootsDetails = archiveRoots.length > 1
+        ? t('dialog.archiveAll.rootsList', { roots: archiveRoots.map((root) => `• ${root}`).join('\n') })
+        : undefined
 
     const closeMenu = () => setMenuPoint(null)
     const { menuRef, menuStyle } = useAnchoredMenu({
@@ -140,7 +158,7 @@ export function ProjectGroupRow(props: {
                         role="menuitem"
                         className={itemClassName}
                         onClick={run(() => {
-                            safeCopyToClipboard(directory).then(
+                            safeCopyToClipboard(actionPath).then(
                                 () => haptic.notification('success'),
                                 () => haptic.notification('error')
                             )
@@ -170,6 +188,7 @@ export function ProjectGroupRow(props: {
                     onClose={() => setConfirmOpen(false)}
                     title={t('sessions.group.archiveAll')}
                     description={t('dialog.archiveAll.description', { n: liveSessions.length, name: displayName })}
+                    details={archiveRootsDetails}
                     confirmLabel={t('dialog.archive.confirm')}
                     confirmingLabel={t('dialog.archive.confirming')}
                     onConfirm={archiveAll.mutateAsync}

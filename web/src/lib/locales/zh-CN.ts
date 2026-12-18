@@ -560,6 +560,7 @@ export default {
   'dialog.archive.cleanupDescription': '会话已断开，正在确认归档和后台清理。关闭此窗口不会取消归档。',
   'dialog.archive.error': '归档尚未确认完成',
   'dialog.archiveAll.description': '归档 "{name}" 中的 {n} 个会话？',
+  'dialog.archiveAll.rootsList': '记录的目录：\n{roots}',
   'dialog.archiveAll.failed': '{n}/{total} 个会话未归档。',
   'dialog.dissolveGroup.description': '归档由“{name}”带领的分组中 {n} 个运行中的会话？',
   'dialog.dissolveGroup.working': '{n} 个仍在工作。',

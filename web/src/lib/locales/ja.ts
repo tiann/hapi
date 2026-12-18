@@ -491,6 +491,7 @@ export default {
   'dialog.archive.cleanupDescription': 'セッションを切断しました。アーカイブとバックグラウンドのクリーンアップを確認しています。このウィンドウは閉じても構いません。アーカイブは続行されます。',
   'dialog.archive.error': 'アーカイブを確認できませんでした',
   'dialog.archiveAll.description': '「{name}」内の {n} 件のセッションをアーカイブしますか？',
+  'dialog.archiveAll.rootsList': '記録されているディレクトリ：\n{roots}',
   'dialog.archiveAll.failed': '{total} 件中 {n} 件のセッションをアーカイブできませんでした。',
   'dialog.dissolveGroup.description': '「{name}」が率いるグループの実行中セッション {n} 件をアーカイブしますか？',
   'dialog.dissolveGroup.working': '{n} 件がまだ作業中です。',
