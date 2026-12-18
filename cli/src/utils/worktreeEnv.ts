@@ -40,14 +40,39 @@ export function readWorktreeEnv(): WorktreeInfo | null {
  * minimalGitEnv()) so an inherited GIT_DIR/GIT_WORK_TREE/etc. from this
  * process's own invocation can't redirect the probe at a different
  * repository than `dir`.
+ *
+ * Returns three distinct states a caller must not collapse into each
+ * other: `null` means `dir` is definitively not inside any git work tree,
+ * which is the one case safe to fall back to `dir` itself; `undefined`
+ * means `dir` IS inside a work tree but the common-dir probe itself
+ * failed for some other reason, which must never fall back to `dir` —
+ * `dir` alone is exactly the wrong, present-but-mismatched value this
+ * mechanism exists to avoid producing for a linked worktree.
  */
-export function discoverGitCommonDir(dir: string): string | null {
+export function discoverGitCommonDir(dir: string): string | null | undefined {
     const env = minimalGitEnv();
     const isInside = runGit(['rev-parse', '--is-inside-work-tree'], dir, env);
     if (isInside !== 'true') return null;
     const gitCommonDir = runGit(['rev-parse', '--git-common-dir'], dir, env);
-    if (!gitCommonDir) return null;
-    return normalizePath(gitCommonDir, dir);
+    if (!gitCommonDir) return undefined;
+    return normalizePath(gitCommonDir, physicalDir(dir));
+}
+
+// Git computes any *relative* --git-common-dir output against its own
+// getcwd(), which the kernel resolves through symlinks before git ever
+// sees it — so a relative result must be re-anchored against `dir`'s own
+// realpath, not the possibly-symlinked string the caller passed in.
+// path.resolve() is purely textual and can't tell the difference:
+// resolving "../.git" against a symlinked `dir` cancels out the symlink's
+// own path segment instead of a segment of whatever it points at, landing
+// on a sibling of the symlink — which may not even exist, or worse, may be
+// a real, unrelated directory — instead of the real repo's .git.
+function physicalDir(dir: string): string {
+    try {
+        return realpathSync(dir);
+    } catch {
+        return dir;
+    }
 }
 
 // An allowlist, not a denylist: enumerating which git-behavior-changing

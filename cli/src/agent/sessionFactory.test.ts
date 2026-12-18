@@ -956,6 +956,46 @@ describe('bootstrapExistingSession', () => {
         }
     })
 
+    it.skipIf(process.platform === 'win32')('omits canonicalProjectKey rather than falling back to a plain realpath when the directory IS a work tree but git-common-dir discovery itself fails', () => {
+        // discoverGitCommonDir's `null` ("not a work tree at all") and
+        // `undefined` ("is a work tree, but the probe failed") must not
+        // collapse to the same fallback here. Falling back to
+        // realpath(workingDirectory) for the `undefined` case would
+        // reintroduce exactly the present-but-wrong value this mechanism
+        // exists to avoid for a linked worktree: that fallback value is one
+        // path segment short of what the same repo's other sessions
+        // resolve to via git-common-dir, so it would silently split this
+        // session into its own group. This simulates the probe failing via
+        // a `git` on PATH that fails only `rev-parse --git-common-dir`
+        // while `--is-inside-work-tree` still genuinely succeeds.
+        const repoRoot = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-probefail-repo-'))
+        const fakeGitDir = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-probefail-bin-'))
+        const originalPath = process.env.PATH
+        try {
+            initGitRepo(repoRoot)
+            const realGitPath = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+            const fakeGitPath = join(fakeGitDir, 'git')
+            writeFileSync(fakeGitPath, [
+                '#!/bin/sh',
+                'if [ "$1" = "rev-parse" ] && [ "$2" = "--git-common-dir" ]; then exit 1; fi',
+                `exec "${realGitPath}" "$@"`,
+                ''
+            ].join('\n'))
+            execFileSync('chmod', ['755', fakeGitPath])
+            process.env.PATH = `${fakeGitDir}:${originalPath}`
+
+            const metadata = buildSessionMetadata({
+                flavor: 'claude', startedBy: 'terminal', workingDirectory: repoRoot, machineId: 'machine-1', now: 123
+            })
+
+            expect('canonicalProjectKey' in metadata).toBe(false)
+        } finally {
+            process.env.PATH = originalPath
+            rmSync(repoRoot, { recursive: true, force: true })
+            rmSync(fakeGitDir, { recursive: true, force: true })
+        }
+    })
+
     it('drops a native-id confirmation while preserving the resume token on reopen', async () => {
         const session = createSession()
         session.metadata = {

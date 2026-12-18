@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -133,7 +133,15 @@ describe('discoverGitCommonDir', () => {
         expect(primaryKey).not.toBe(realpathSync(storageDir));
     });
 
-    it('preserves a trailing space in a relocated git directory name', () => {
+    // A directory name ending in a space is valid on POSIX, but native
+    // Windows path APIs silently strip trailing spaces (and dots) from
+    // path components for legacy DOS compatibility unless the caller
+    // opts in to the \\?\ extended-length prefix — which mkdirSync/git
+    // here don't. On native Windows this fixture's premise (two distinct
+    // real directories, "repo.git " and "repo.git") doesn't hold: both
+    // collapse to the same path, so skip rather than assert on a platform
+    // where the setup itself can't express the case being tested.
+    it.skipIf(process.platform === 'win32')('preserves a trailing space in a relocated git directory name', () => {
         // A directory name ending in a space is valid on POSIX. Blanket
         // `.trim()`-ing git subprocess output (rather than stripping only
         // the trailing record terminator) would silently truncate it —
@@ -199,5 +207,59 @@ describe('discoverGitCommonDir', () => {
     it('returns null for a plain, non-git directory', () => {
         const dir = tempDir('hapi-worktreeEnv-nongit-');
         expect(discoverGitCommonDir(dir)).toBeNull();
+    });
+
+    it.skipIf(process.platform === 'win32')('resolves through a symlink into a repo subdirectory, re-anchoring git\'s relative output against the real directory', () => {
+        // git computes a *relative* --git-common-dir result (e.g. "../.git")
+        // against its own getcwd(), which the kernel resolves through
+        // symlinks before git ever sees it. Resolving that relative result
+        // back against the symlinked path string instead of its realpath is
+        // purely textual and cancels out the symlink's own path segment
+        // instead of a segment of whatever it points at — landing on a
+        // sibling of the symlink rather than the real repo's .git. A
+        // symlink straight at a repo's own root never exercises this: the
+        // common-dir result there is ".git" with zero ".." hops, so the
+        // bug only shows up one level down, which is why this symlinks to a
+        // *subdirectory* rather than the repo root itself.
+        const realRepo = tempDir('hapi-worktreeEnv-symlink-real-');
+        initGitRepo(realRepo);
+        const realSub = join(realRepo, 'sub');
+        mkdirSync(realSub);
+        const elsewhere = tempDir('hapi-worktreeEnv-symlink-elsewhere-');
+        const linkedSub = join(elsewhere, 'link-to-sub');
+        symlinkSync(realSub, linkedSub);
+
+        const key = discoverGitCommonDir(linkedSub);
+
+        expect(key).toBe(realpathSync(join(realRepo, '.git')));
+    });
+
+    it.skipIf(process.platform === 'win32')('returns undefined, not null, when the common-dir probe itself fails inside a real work tree', () => {
+        // `null` and `undefined` mean different things a caller must not
+        // collapse: `null` is "definitely not a git work tree", safe to
+        // fall back to the directory itself; `undefined` is "IS a work
+        // tree, but the second probe failed for some other reason", where
+        // falling back to the directory itself would reintroduce exactly
+        // the present-but-wrong value this mechanism exists to avoid for a
+        // linked worktree. This simulates the second probe failing (via a
+        // `git` on PATH that fails only `rev-parse --git-common-dir`)
+        // while the first still genuinely succeeds against a real repo.
+        const repoRoot = tempDir('hapi-worktreeEnv-probefail-repo-');
+        initGitRepo(repoRoot);
+
+        const realGitPath = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+        const fakeGitDir = tempDir('hapi-worktreeEnv-probefail-bin-');
+        const fakeGitPath = join(fakeGitDir, 'git');
+        writeFileSync(fakeGitPath, [
+            '#!/bin/sh',
+            'if [ "$1" = "rev-parse" ] && [ "$2" = "--git-common-dir" ]; then exit 1; fi',
+            `exec "${realGitPath}" "$@"`,
+            ''
+        ].join('\n'));
+        chmodSync(fakeGitPath, 0o755);
+
+        setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
+
+        expect(discoverGitCommonDir(repoRoot)).toBeUndefined();
     });
 });

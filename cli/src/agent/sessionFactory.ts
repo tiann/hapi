@@ -156,6 +156,15 @@ function realpathOrUndefined(dir: string): string | undefined {
  */
 function resolveProjectCanonicalKey(directory: string): string | undefined {
     const gitCommonDir = discoverGitCommonDir(directory)
+    // discoverGitCommonDir's two "no string" states mean different things
+    // and must not collapse to the same fallback. `null` means `directory`
+    // is definitively not inside a git work tree — realpathing `directory`
+    // itself is the correct basis there. `undefined` means `directory` IS
+    // inside a work tree but the common-dir probe itself failed — falling
+    // back to `directory` there would produce exactly the present-but-wrong
+    // value this mechanism exists to avoid for a linked worktree, so this
+    // omits instead.
+    if (gitCommonDir === undefined) return undefined
     return realpathOrUndefined(gitCommonDir ?? directory)
 }
 
