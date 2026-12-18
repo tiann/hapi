@@ -4,7 +4,7 @@ import { createSessionComparator } from '@/lib/sessionListOrder'
 
 const RECENT_SESSION_LIMIT = 10
 
-export function getPendingQuestionIds(session?: SessionSummary): string[] {
+function getPendingQuestionIds(session?: SessionSummary): string[] {
     if (!session?.active) return []
     return [...(session.pendingRequestRefs ?? session.pendingRequests ?? [])]
         .filter(request => request.kind === 'input')
@@ -12,21 +12,9 @@ export function getPendingQuestionIds(session?: SessionSummary): string[] {
         .map(request => request.id)
 }
 
-function getSessionShortcutOrder(orderedSessions: readonly SessionSummary[]): string[] {
-    const questions = orderedSessions.filter(session => session.active && (
-        session.pendingRequestKinds?.includes('input') || getPendingQuestionIds(session).length > 0
-    ))
-    const unread = orderedSessions.filter(isSessionUnreadInList)
-    const recent = [...orderedSessions]
-        .sort(createSessionComparator({ sort: 'last-message', activeFirst: false }))
-        .slice(0, RECENT_SESSION_LIMIT)
-    return [...new Set([...questions, ...unread, ...recent].map(session => session.id))]
-}
-
 export type SessionShortcutTarget = {
     sessionId: string
     questionId?: string
-    cycle: readonly string[]
 }
 
 export function getSessionShortcutTarget(
@@ -40,24 +28,28 @@ export function getSessionShortcutTarget(
     if (currentId && currentQuestions.length > 0) {
         const currentQuestionIndex = currentQuestions.indexOf(focusedQuestionId ?? continuing?.questionId ?? '')
         const questionId = currentQuestions[(currentQuestionIndex + 1) % currentQuestions.length]
-        return { sessionId: currentId, questionId, cycle: continuing?.cycle ?? [] }
+        return { sessionId: currentId, questionId }
     }
 
-    // Keep the current pass in order as opening a chat can clear its unread status.
-    const order = getSessionShortcutOrder(sessions)
-    const eligible = new Set(order)
-    const cycle = continuing?.cycle ?? []
-    const previousIndex = cycle.indexOf(currentId ?? '')
-    const remaining = previousIndex < 0 ? [] : cycle.slice(previousIndex + 1)
-    const nextInCycle = remaining.find(id => eligible.has(id))
-    const nextId = nextInCycle ?? order.find(id => id !== currentId)
-    if (nextId) {
-        return {
-            sessionId: nextId,
-            questionId: getPendingQuestionIds(sessions.find(session => session.id === nextId))[0],
-            cycle: nextInCycle ? cycle : order
+    // Check current attention on each press, even during a recent-session cycle.
+    for (const session of sessions) {
+        if (session.id === currentId || !session.active) continue
+        const [questionId] = getPendingQuestionIds(session)
+        if (questionId || session.pendingRequestKinds?.includes('input')) {
+            return { sessionId: session.id, questionId }
         }
     }
 
-    return null
+    const currentIndex = sessions.findIndex(session => session.id === currentId)
+    const unread = sessions.slice(currentIndex + 1).find(isSessionUnreadInList)
+        ?? sessions.slice(0, Math.max(0, currentIndex)).find(isSessionUnreadInList)
+    if (unread) return { sessionId: unread.id }
+
+    const recent = [...sessions]
+        .sort(createSessionComparator({ sort: 'last-message', activeFirst: false }))
+        .slice(0, RECENT_SESSION_LIMIT)
+    if (recent.length === 0) return null
+    const currentRecentIndex = recent.findIndex(session => session.id === currentId)
+    const nextRecent = recent[(currentRecentIndex + 1) % recent.length]
+    return nextRecent && nextRecent.id !== currentId ? { sessionId: nextRecent.id } : null
 }

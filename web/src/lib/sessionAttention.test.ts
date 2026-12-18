@@ -54,17 +54,15 @@ describe('session shortcut navigation', () => {
         const sessions = [current, unread, questions]
         const first = getSessionShortcutTarget(sessions, current.id, null)
         expect(first).toMatchObject({ sessionId: questions.id, questionId: 'first' })
-        const second = getSessionShortcutTarget(sessions, questions.id, first, 'first')
+        const otherQuestions = { ...questions, id: 'other-questions-shortcut' }
+        const second = getSessionShortcutTarget([otherQuestions, ...sessions], questions.id, first, 'first')
         expect(second).toMatchObject({ sessionId: questions.id, questionId: 'second' })
         const wrapped = getSessionShortcutTarget(sessions, questions.id, second, 'second')
         expect(wrapped).toMatchObject({ sessionId: questions.id, questionId: 'first' })
 
         const answered = { ...questions, pendingRequestRefs: [] }
         const unreadTarget = getSessionShortcutTarget([current, unread, answered], questions.id, wrapped)
-        expect(unreadTarget).toMatchObject({ sessionId: unread.id, questionId: undefined })
-        // Opening the unread session clears its unread flag before the next shortcut.
-        const updated = [current, { ...unread, readState }, answered]
-        expect(getSessionShortcutTarget(updated, unread.id, unreadTarget)?.sessionId).toBe(current.id)
+        expect(unreadTarget).toEqual({ sessionId: unread.id })
     })
 
     it('uses the focused form when the user picked a question manually', () => {
@@ -78,13 +76,40 @@ describe('session shortcut navigation', () => {
             .toMatchObject({ sessionId: single.id, questionId: 'second' })
     })
 
+    it('does not give permission requests the priority of agent questions', () => {
+        const permissionOnly: SessionSummary = {
+            ...current,
+            pendingRequestKinds: ['permission'],
+            pendingRequestRefs: [{ id: 'permission', kind: 'permission', since: 1 }]
+        }
+        expect(getSessionShortcutTarget([permissionOnly, unread], null, null))
+            .toEqual({ sessionId: unread.id })
+    })
+
+    it('prioritizes a new question during recent-session navigation', () => {
+        const answered = { ...questions, pendingRequestRefs: [] }
+        const sessions = [current, { ...unread, readState }, answered]
+        const start = getSessionShortcutTarget(sessions, null, null)
+        expect(start?.sessionId).toBe(current.id)
+        expect(getSessionShortcutTarget([current, unread, questions], current.id, start))
+            .toEqual({ sessionId: questions.id, questionId: 'first' })
+    })
+
+    it('prioritizes new unread activity during recent-session navigation', () => {
+        const answered = { ...questions, pendingRequestRefs: [], lastUserMessageAt: 200 }
+        const sessions = [current, { ...unread, readState }, answered]
+        const start = getSessionShortcutTarget(sessions, null, null)
+        expect(start?.sessionId).toBe(answered.id)
+        expect(getSessionShortcutTarget([current, unread, answered], answered.id, start))
+            .toEqual({ sessionId: unread.id })
+    })
+
     it('cycles at most ten recent sessions and ignores archived requests', () => {
         const recent = Array.from({ length: 11 }, (_, index) => makeSummary({
             id: `recent-${index}`, readState, lastUserMessageAt: 100 - index
         }))
         const sessions = [...recent, { ...questions, active: false }]
         const start = getSessionShortcutTarget(sessions, null, null)
-        expect(start?.cycle).toEqual(recent.slice(0, 10).map(session => session.id))
         let target = start
         for (const session of recent.slice(0, 10)) {
             expect(target?.sessionId).toBe(session.id)
