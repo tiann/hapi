@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'bun:test'
+import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { Store } from '../store'
 import { getUsageSummary } from './usageService'
 
@@ -735,6 +736,51 @@ describe('usage service', () => {
                 undefined, undefined, Date.now() - 60_000)
             expect((await getUsageSummary(store, 'default', 'all')).totals.requests).toBe(142)
             expect(pageStarts).toEqual([0, 64, 128, 140, 142])
+        } finally {
+            store.close()
+        }
+    })
+
+    it('finishes when replay of a stored stream row removes the captured transcript head', async () => {
+        const store = new Store(':memory:')
+        try {
+            const session = store.sessions.getOrCreateSession(
+                'usage-swept-head', { path: '/tmp', flavor: 'claude' }, null, 'default'
+            )
+            const text = (message: string, live?: true) => ({
+                role: 'agent',
+                content: {
+                    type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                    data: { type: 'message', message, id: 'replayed-stream', streamSnapshot: true, live }
+                }
+            })
+            const settled = text('stored final message')
+            store.messages.addMessageSweepingLiveSnapshots(session.id, settled, 'stored-local-id')
+            for (let index = 0; index < 140; index += 1) {
+                addModelLessUsage(store, session.id, `retained-${index}`)
+            }
+            const latest = store.messages.addMessageSweepingLiveSnapshots(session.id, text('live', true))
+            const getSessions = store.sessions.getSessionsByNamespace.bind(store.sessions)
+            let scans = 0
+            store.sessions.getSessionsByNamespace = namespace => {
+                expect(++scans).toBeLessThan(8)
+                return getSessions(namespace)
+            }
+
+            const pendingSummary = getUsageSummary(store, 'default', 'all')
+            const swept = await new Promise<number>(resolve => setImmediate(() => {
+                resolve(store.messages.addMessageSweepingLiveSnapshots(
+                    session.id, settled, 'stored-local-id'
+                ).sweptSnapshots)
+            }))
+
+            const summary = await pendingSummary
+            expect(swept).toBe(1)
+            expect(store.messages.getMaxSeq(session.id)).toBe(latest.message.seq - 1)
+            expect(summary.totals.requests).toBe(140)
+            addModelLessUsage(store, session.id, 'new-at-reused-sequence')
+            expect(store.messages.getMaxSeq(session.id)).toBe(latest.message.seq)
+            expect((await getUsageSummary(store, 'default', 'all')).totals.requests).toBe(141)
         } finally {
             store.close()
         }

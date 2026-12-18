@@ -1190,12 +1190,20 @@ export function addMessageSweepingLiveSnapshots(
         const message = addMessage(db, sessionId, content, localId, scheduledAt, createdAt)
         let sweptSnapshots = 0
         const reasoningStreamId = getReasoningStreamId(content)
+        const textStreamId = getTextStreamId(content)
+        const headSeq = reasoningStreamId !== null || textStreamId !== null
+            ? getMaxSeq(db, sessionId)
+            : message.seq
         if (reasoningStreamId !== null) {
             sweptSnapshots += deleteLiveReasoningSnapshots(db, sessionId, reasoningStreamId, message.id)
         }
-        const textStreamId = getTextStreamId(content)
         if (textStreamId !== null) {
             sweptSnapshots += deleteLiveTextSnapshots(db, sessionId, textStreamId, message.id)
+        }
+        // A duplicate local ID can return an older row while the sweep
+        // deletes the current head. Invalidate cursors before seq is reused.
+        if (sweptSnapshots > 0 && message.seq < headSeq && getMaxSeq(db, sessionId) < headSeq) {
+            bumpMessageEpoch(db, sessionId)
         }
         return { message, updated: false as const, sweptSnapshots }
     })()
