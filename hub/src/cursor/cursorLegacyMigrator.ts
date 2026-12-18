@@ -399,6 +399,11 @@ export function readLegacyMetaLastUsedModel(storeDbPath: string): { name?: strin
     }
 }
 
+/** Fewest store blobs a candidate needs for a session with this many HAPI messages (0 = no floor). */
+export function minLegacyBlobsForMessageCount(messageCount: number): number {
+    return Number.isFinite(messageCount) && messageCount > 100 ? Math.floor(messageCount / 4) : 0
+}
+
 /**
  * Read the row count of the `blobs` table from a legacy/ACP cursor store.db.
  * Returns null when the file cannot be opened, the table is missing, or
@@ -1063,10 +1068,10 @@ export class CursorLegacyMigrator {
             })
             return null
         }
-        if (!Number.isFinite(messageCount) || messageCount <= 100) return null
+        const minExpectedBlobs = minLegacyBlobsForMessageCount(messageCount)
+        if (minExpectedBlobs === 0) return null
         const blobCount = countLegacyStoreBlobs(legacyStoreDbPath)
         if (blobCount === null) return null
-        const minExpectedBlobs = Math.floor(messageCount / 4)
         if (blobCount >= minExpectedBlobs) return null
         return {
             message: `legacy store size mismatch: HAPI tracks ${messageCount} message(s) for session ${cursorSessionId} but candidate store has only ${blobCount} blob(s) (< messageCount/4 = ${minExpectedBlobs}). Refusing to transplant likely-alien content; resolve manually.`,

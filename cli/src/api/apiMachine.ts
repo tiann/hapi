@@ -604,7 +604,8 @@ export class ApiMachineClient {
                 const prepared = await prepareCursorImportOnDisk({
                     uuid: parsed.data.uuid.trim(),
                     workspacePath: parsed.data.workspacePath ?? null,
-                    home: homedir()
+                    home: homedir(),
+                    minBlobCount: parsed.data.minBlobCount
                 })
                 // Prepare may resolve cwd from ACP meta when the request omitted
                 // workspacePath — re-gate the final path against spawn roots.

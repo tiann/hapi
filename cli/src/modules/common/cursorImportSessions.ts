@@ -28,6 +28,7 @@ const DEFAULT_INIT_TIMEOUT_MS = 20_000
 const DEFAULT_LOAD_TIMEOUT_MS = 30_000
 const DEFAULT_REPLAY_DRAIN_MS = 1_500
 const DEFAULT_VERIFY_TIMEOUT_MS = 60_000
+const UPGRADE_VERIFY_TIMEOUT_MS = 10_000
 const DEFAULT_LIST_LIMIT = 500
 
 export type CursorImportSourceFormat = 'legacy' | 'acp'
@@ -41,6 +42,7 @@ export type CursorImportRefusalReason =
     | 'verify_timeout'
     | 'corrupted_store'
     | 'ambiguous_legacy_store'
+    | 'size_mismatch'
     | 'internal_error'
 
 export interface LegacyStoreCandidate {
@@ -196,6 +198,19 @@ function sanityCheckStore(storeDbPath: string): { ok: true } | { ok: false; mess
         return { ok: true }
     } catch (err) {
         return { ok: false, message: err instanceof Error ? err.message : String(err) }
+    } finally {
+        try { db?.close() } catch {}
+    }
+}
+
+function countStoreBlobs(storeDbPath: string): number | null {
+    let db: Database | null = null
+    try {
+        db = new Database(storeDbPath, { readonly: true })
+        const row = db.query('SELECT COUNT(*) AS n FROM blobs').get() as { n?: number } | null
+        return typeof row?.n === 'number' ? row.n : null
+    } catch {
+        return null
     } finally {
         try { db?.close() } catch {}
     }
@@ -508,6 +523,8 @@ export async function prepareCursorImportOnDisk(options: {
     uuid: string
     workspacePath?: string | null
     home: string
+    /** Present on the hub's resume-time upgrade (0 = no history floor). */
+    minBlobCount?: number
     deps?: CursorImportSessionsDeps
 }): Promise<PrepareCursorImportRpcResponse> {
     const deps = options.deps ?? {}
@@ -577,6 +594,14 @@ export async function prepareCursorImportOnDisk(options: {
         return failure('corrupted_store', `cursor session ${options.uuid}: ${sanity.message}`)
     }
 
+    // A loadable but much shorter sibling store would drop most of the conversation the hub already shows.
+    if (sourceFormat === 'legacy' && options.minBlobCount) {
+        const blobCount = countStoreBlobs(sourceStorePath)
+        if (blobCount === null || blobCount < options.minBlobCount) {
+            return failure('size_mismatch', `cursor session ${options.uuid}: legacy store has ${blobCount ?? 'an uncountable number of'} blob(s), below the expected ${options.minBlobCount}`)
+        }
+    }
+
     if (sourceFormat === 'legacy' && existsSync(acpSessionDir)) {
         return failure('target_already_exists', `~/.cursor/acp-sessions/${options.uuid}/ already exists; refusing to overwrite`)
     }
@@ -603,7 +628,8 @@ export async function prepareCursorImportOnDisk(options: {
         storeDbPath: sourceStorePath,
         cwd: verifyCwd,
         sourceHome: options.home,
-        deps
+        // A resume is waiting on the upgrade: give up before the hub does, so nothing is published late.
+        deps: options.minBlobCount === undefined ? deps : { verifyTimeoutMs: UPGRADE_VERIFY_TIMEOUT_MS, ...deps }
     })
     if (verifyOut.kind === 'spawn_failed') {
         if (/ENOENT|not found|could not be spawned/i.test(verifyOut.message)) {
