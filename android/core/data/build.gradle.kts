@@ -22,13 +22,9 @@ android {
 
     testOptions {
         unitTests.all { test ->
-            // Golden fixtures live at the repo root (outside the Gradle root
-            // dir); the pagination conformance suite replays them against the
-            // real MessageWindowStore (same wiring as :core:protocol).
-            test.systemProperty(
-                "hapi.fixtures.dir",
-                rootDir.parentFile.resolve("shared/fixtures").absolutePath,
-            )
+            val fixtures = rootDir.parentFile.resolve("shared/fixtures")
+            test.inputs.dir(fixtures).withPathSensitivity(PathSensitivity.RELATIVE)
+            test.systemProperty("hapi.fixtures.dir", fixtures.absolutePath)
         }
     }
 }
