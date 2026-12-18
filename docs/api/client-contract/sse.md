@@ -21,6 +21,7 @@ Source of truth: `hub/src/web/routes/events.ts`, `hub/src/sse/sseManager.ts`, `h
 | `sessionId` | session id | Session-scoped subscription. |
 | `machineId` | machine id | Machine-scoped subscription (web does not use this). |
 | `visibility` | `visible` \| `hidden` | Initial visibility state. Anything other than the literal `visible` is treated as `hidden` (the default). See [Visibility](#visibility). |
+| `hold` | `true` \| `1` | Ask the hub to end this connection once its page has been hidden for a while, instead of keeping on writing to a page nobody is looking at. Off by default; the web client sets it. See [Hold while hidden](#hold-while-hidden). |
 | `lastEventId` | event id | Resume cursor for manually rebuilt connections. The standard `Last-Event-ID` **request header wins** over this param when both are present (auto-reconnecting EventSource implementations send the header). |
 
 Up-front checks, before any bytes stream:
@@ -231,6 +232,20 @@ Client rules:
 Semantics (`hub/src/visibility/visibilityTracker.ts`, `hub/src/push/pushNotificationChannel.ts`): Android/iOS native delivery is independent of Web visibility. When a native provider accepts a notification for at least one device, the hub skips the Web Push/toast duplicate for that dispatch. Otherwise, if **any** connection in the namespace is visible, the hub first sends **`toast` SSE frames to visible connections**. Web Push is the fallback when no connection is visible or toast delivery reaches zero connections. Provider acceptance is not a handset delivery receipt — see the [native companion contract](../native-companion-contract.md).
 
 Native rule: report `visible` on foreground and `hidden` on background, every time. A stale `visible` report can divert the namespace's Web Push fallback into unseen toast frames; it does not disable native push. The native app separately suppresses its local notification when the corresponding chat is already open in the foreground.
+
+### Hold while hidden
+
+`GET /api/events?…&hold=true`. Once the page has reported `hidden` and stays hidden for about ten seconds more, the hub ends the connection — at its next heartbeat, so somewhere in the ten to forty seconds after the report. Until then the page gets what it always got. A page that connects while already hidden is ended the same way, counted from when it connected.
+
+Why: a phone that has put its browser away keeps the page hidden for minutes before it suspends and stops acknowledging what is sent to it. Whatever the hub keeps writing then waits in the socket, and the page's first request on waking queues behind it for as long as the socket's retransmissions go unanswered — tens of seconds to minutes. A connection that was ended while the phone still acknowledges leaves nothing waiting.
+
+What a client that sets `hold` has to do:
+
+- Report visibility on every change, as above, and say it when connecting. The connection's `visibility` query parameter is where the hub starts, and it is `hidden` unless the URL says `visible`: a `hold` connection made without it is counted as hidden from the moment it is made. From there the count towards ending the connection starts with a `hidden` report, or with the connection itself.
+- Do not reconnect while hidden. The end of the stream arrives while nobody is looking; reconnect when the page is visible again, with `Last-Event-Id`, as after any drop.
+- Expect the connection to be gone after any hide longer than that. A hide of a moment usually keeps the same connection.
+
+Connections without `hold` are not affected.
 
 ---
 
