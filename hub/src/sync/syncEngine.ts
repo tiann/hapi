@@ -3771,11 +3771,13 @@ export class SyncEngine {
                 // missing-workspace approval gate rejected it pre-exec)
                 // reports 'unknown', not 'already_gone' - the runner has no
                 // tracked PID and no verified-exit tombstone to report
-                // either. Accept that only when our own record agrees
-                // nothing ever activated; a child the hub saw go active
-                // still needs a confirmed stop before retrying.
+                // either. 'unknown' is otherwise genuinely ambiguous (it also
+                // covers an RPC timeout against a child that did start), so
+                // only accept it when the original spawn response itself
+                // confirmed childStarted:false - not from session-row state,
+                // which doesn't distinguish "never started" from "timed out".
                 const confirmed = stopped === 'stopped' || stopped === 'already_gone'
-                    || (stopped === 'unknown' && !child.active)
+                    || (stopped === 'unknown' && attempt.spawnConfirmedRejected === true)
                 if (!confirmed) throw new Error('Previous fork launcher outcome is unconfirmed; retry after cleanup')
             }
             if (!attempt.nativeSessionId) {
@@ -3807,7 +3809,10 @@ export class SyncEngine {
                 attempt.nativeSessionId, source.effort ?? undefined, source.permissionMode, source.serviceTier ?? undefined,
                 childId, source.collaborationMode)
             if (spawn.type === 'success' && spawn.sessionId !== childId) throw new Error('Fork launcher returned a different session')
-            if (spawn.type === 'error' && spawn.childStarted === false) throw new Error(spawn.message)
+            if (spawn.type === 'error' && spawn.childStarted === false) {
+                this.setArchivedForkAttempt(source.id, namespace, { ...attempt, spawnConfirmedRejected: true })
+                throw new Error(spawn.message)
+            }
             // A slow Runner can confirm its already-created child after the
             // spawn RPC deadline. Observe the reserved binding; never spawn a
             // second engine just because that acknowledgement was delayed.
@@ -4421,6 +4426,7 @@ export class SyncEngine {
 
         let childCreated = false
         let spawnAttempted = false
+        let spawnConfirmedRejected = false
         try {
             this.sessionCache.getOrCreateSession(
                 `fork:${childId}`,
@@ -4480,6 +4486,7 @@ export class SyncEngine {
                 rpcResult.resumeSessionAt
             )
             if (spawn.type !== 'success') {
+                if (spawn.type === 'error' && spawn.childStarted === false) spawnConfirmedRejected = true
                 throw new Error(spawn.message)
             }
             // CLI bootstrap can replace the provisional fork metadata before
@@ -4536,7 +4543,7 @@ export class SyncEngine {
         } catch (error) {
             if (childCreated) {
                 try {
-                    await this.cleanupFailedForkChild(childId, machineId, spawnAttempted)
+                    await this.cleanupFailedForkChild(childId, machineId, spawnAttempted, spawnConfirmedRejected)
                 } catch (cleanupError) {
                     const message = cleanupError instanceof Error ? cleanupError.message : String(cleanupError)
                     return { type: 'error', message: `Fork failed; child cleanup was not confirmed: ${message}` }
@@ -4550,9 +4557,15 @@ export class SyncEngine {
     private async cleanupFailedForkChild(
         childId: string,
         machineId: string,
-        spawnAttempted: boolean
+        spawnAttempted: boolean,
+        spawnConfirmedRejected = false
     ): Promise<void> {
-        if (spawnAttempted) {
+        // The spawn RPC response itself already confirmed no child ever
+        // started (childStarted:false). Skip the stop call: StopSession's
+        // 'unknown' is ambiguous (never-tracked child vs. a timed-out check
+        // against one that did start) and would otherwise block cleanup of
+        // a provisional row we already know is safe to remove.
+        if (spawnAttempted && !spawnConfirmedRejected) {
             const status = await this.rpcGateway.stopRunnerSession(machineId, childId)
             if (status === 'still_alive' || status === 'unknown') {
                 throw new Error('Fork child termination was not confirmed')
