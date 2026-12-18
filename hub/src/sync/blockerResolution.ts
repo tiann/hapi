@@ -1066,11 +1066,18 @@ export type BlockerResolutionSweepState = {
     /** Partial GitHub verdicts per session while a multi-ref footer is deferred. */
     githubVerdictBySession: Map<string, GithubVerdictCacheEntry>
     /**
-     * Skip re-evaluating (and transcript recovery) until this hub time.
-     * Used for global GitHub backoff and per-item cooldown so deferred
-     * waits do not decode full history windows every 5s tick.
+     * Skip re-evaluating until this hub time for a specific footer revision.
+     * Used for global GitHub backoff and per-item cooldown. Bound to
+     * {@link notifyUpdatedAt} so a same-`at` replacement cannot inherit an
+     * unrelated deadline.
      */
-    githubRetryAfter: Map<string, number>
+    githubRetryAfter: Map<string, { until: number; notifyUpdatedAt: number | null }>
+    /**
+     * Cached transcript probe text keyed by footer identity. Reused across
+     * budget-deferred ticks so exhausting the GET budget does not re-decode
+     * up to 200 messages every 5s until the waiter's turn arrives.
+     */
+    footerProbeCache: Map<string, { text: string | null; notifyUpdatedAt: number | null }>
 }
 
 export function createBlockerResolutionSweepState(): BlockerResolutionSweepState {
@@ -1084,7 +1091,8 @@ export function createBlockerResolutionSweepState(): BlockerResolutionSweepState
         repoLastNetworkAt: itemLastNetworkAt,
         githubRequestsThisTick: 0,
         githubVerdictBySession: new Map(),
-        githubRetryAfter: new Map()
+        githubRetryAfter: new Map(),
+        footerProbeCache: new Map()
     }
 }
 
@@ -1157,6 +1165,23 @@ export async function runBlockerResolutionSweep(
     // sessions on one PR clear together after a single GET.
     const sharedItemResults = new Map<string, GithubIssueFetchResult>()
 
+    const resolveCachedProbeText = input.deps.getFooterProbeText
+        ? (session: Session): string | null => {
+            const notify = session.lastNotify
+            if (!notify) return null
+            const key = `${session.id}:${notifyBlockerKey(notify.at)}`
+            const rev = notifyRevisionOf(session)
+            const cached = input.state.footerProbeCache.get(key)
+            if (cached && cached.notifyUpdatedAt === rev) return cached.text
+            const text = input.deps.getFooterProbeText?.(session) ?? null
+            input.state.footerProbeCache.set(key, {
+                text,
+                notifyUpdatedAt: rev
+            })
+            return text
+        }
+        : undefined
+
     const makeDeps = (sessionId: string): BlockerResolutionDeps => ({
         ...input.deps,
         now,
@@ -1165,6 +1190,8 @@ export async function runBlockerResolutionSweep(
             if (!entry) input.state.githubVerdictBySession.delete(sessionId)
             else input.state.githubVerdictBySession.set(sessionId, entry)
         },
+        // Reuse recovered probe text across budget-deferred ticks.
+        getFooterProbeText: resolveCachedProbeText,
         fetchGithubIssue: async (ref) => {
             const itemKey = githubItemKey(ref.owner, ref.repo, ref.number)
             const shared = sharedItemResults.get(itemKey)
@@ -1214,9 +1241,20 @@ export async function runBlockerResolutionSweep(
         const footerKey = session.lastNotify
             ? `${session.id}:${notifyBlockerKey(session.lastNotify.at)}`
             : session.id
-        const retryAfter = input.state.githubRetryAfter.get(footerKey) ?? 0
-        if (now < retryAfter) continue
-        input.state.githubRetryAfter.delete(footerKey)
+        const footerRev = notifyRevisionOf(session)
+        const retryEntry = input.state.githubRetryAfter.get(footerKey)
+        if (retryEntry) {
+            // Same author `at` with a newer notify revision is a replacement —
+            // discard the unrelated GitHub deferral deadline.
+            if (retryEntry.notifyUpdatedAt !== footerRev) {
+                input.state.githubRetryAfter.delete(footerKey)
+                input.state.footerProbeCache.delete(footerKey)
+            } else if (now < retryEntry.until) {
+                continue
+            } else {
+                input.state.githubRetryAfter.delete(footerKey)
+            }
+        }
 
         // During global GitHub backoff, defer only waits whose *parsed*
         // auto-clearable dependency is GitHub. Peer-only waits still run;
@@ -1232,10 +1270,10 @@ export async function runBlockerResolutionSweep(
                 selfSessionId: session.id
             })
             if (clearable.some((ref) => ref.kind === 'github')) {
-                input.state.githubRetryAfter.set(
-                    footerKey,
-                    input.state.githubRateLimitedUntil
-                )
+                input.state.githubRetryAfter.set(footerKey, {
+                    until: input.state.githubRateLimitedUntil,
+                    notifyUpdatedAt: footerRev
+                })
                 continue
             }
         }
@@ -1256,12 +1294,15 @@ export async function runBlockerResolutionSweep(
         // Budget / item-cooldown / global-backoff deferral — retry next tick
         // unless a concrete retryAfter was provided (item cooldown or backoff).
         if (detailed.deferred) {
-            const retryAfter = detailed.retryAfter
+            const until = detailed.retryAfter
                 ?? (now < input.state.githubRateLimitedUntil
                     ? input.state.githubRateLimitedUntil
                     : 0)
-            if (retryAfter > now) {
-                input.state.githubRetryAfter.set(footerKey, retryAfter)
+            if (until > now) {
+                input.state.githubRetryAfter.set(footerKey, {
+                    until,
+                    notifyUpdatedAt: footerRev
+                })
             }
             continue
         }
@@ -1276,7 +1317,7 @@ export async function runBlockerResolutionSweep(
         // Ordering guard: the session may have moved on while we awaited GitHub.
         const latest = input.getSessionForApply?.(clearance.sessionId) ?? session
         if (!sessionStillHasBlocker(latest, clearance, {
-            getFooterProbeText: input.deps.getFooterProbeText
+            getFooterProbeText: resolveCachedProbeText
         })) continue
 
         try {
@@ -1291,13 +1332,26 @@ export async function runBlockerResolutionSweep(
     }
 
     // Drop cooldown / cache entries for sessions that no longer exist.
-    if (input.state.lastCheckedAt.size > 0 || input.state.githubVerdictBySession.size > 0) {
+    if (
+        input.state.lastCheckedAt.size > 0
+        || input.state.githubVerdictBySession.size > 0
+        || input.state.githubRetryAfter.size > 0
+        || input.state.footerProbeCache.size > 0
+    ) {
         const live = new Set(input.sessions.map((session) => session.id))
         for (const id of input.state.lastCheckedAt.keys()) {
             if (!live.has(id)) input.state.lastCheckedAt.delete(id)
         }
         for (const id of input.state.githubVerdictBySession.keys()) {
             if (!live.has(id)) input.state.githubVerdictBySession.delete(id)
+        }
+        for (const key of input.state.githubRetryAfter.keys()) {
+            const sessionId = key.split(':')[0]
+            if (sessionId && !live.has(sessionId)) input.state.githubRetryAfter.delete(key)
+        }
+        for (const key of input.state.footerProbeCache.keys()) {
+            const sessionId = key.split(':')[0]
+            if (sessionId && !live.has(sessionId)) input.state.footerProbeCache.delete(key)
         }
     }
 

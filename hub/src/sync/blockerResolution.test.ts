@@ -1250,7 +1250,10 @@ describe('runBlockerResolutionSweep', () => {
         })
         expect(first).toHaveLength(0)
         expect(probeCalls).toBe(1)
-        expect(state.githubRetryAfter.get(`cooldown-waiter:notify:${NOW - 1}`)).toBe(retryAfter)
+        expect(state.githubRetryAfter.get(`cooldown-waiter:notify:${NOW - 1}`)).toEqual({
+            until: retryAfter,
+            notifyUpdatedAt: null
+        })
 
         // Mid-cooldown tick must not re-evaluate (no second transcript decode).
         const mid = await runBlockerResolutionSweep({
@@ -1262,6 +1265,107 @@ describe('runBlockerResolutionSweep', () => {
         })
         expect(mid).toHaveLength(0)
         expect(probeCalls).toBe(1)
+    })
+
+    it('reuses cached probe text across budget-deferred ticks', async () => {
+        const state = createBlockerResolutionSweepState()
+        const first = session({
+            id: 'budget-a',
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 2,
+                note: 'Waiting on acme/one#1'
+            }
+        })
+        const second = session({
+            id: 'budget-b',
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 1,
+                note: 'Waiting on acme/two#2'
+            }
+        })
+        let probeB = 0
+        let fetches = 0
+        const deps = {
+            fetchGithubIssue: async () => {
+                fetches += 1
+                return okClosed()
+            },
+            getSession: noSession(),
+            getFooterProbeText: (session: { id: string }) => {
+                if (session.id === 'budget-b') probeB += 1
+                return session.id === 'budget-a'
+                    ? 'Waiting on acme/one#1'
+                    : 'Waiting on acme/two#2'
+            }
+        }
+        // maxPerTick=1: first waiter spends the budget; second defers after probe.
+        await runBlockerResolutionSweep({
+            sessions: [first, second],
+            deps,
+            state,
+            now: NOW,
+            maxPerTick: 1,
+            intervalMs: 0,
+            applyClearance: () => true
+        })
+        expect(fetches).toBe(1)
+        expect(probeB).toBe(1)
+
+        // Next tick: budget resets, second waiter must not re-decode transcript.
+        await runBlockerResolutionSweep({
+            sessions: [first, second],
+            deps,
+            state,
+            now: NOW + 5_000,
+            maxPerTick: 1,
+            intervalMs: 0,
+            applyClearance: () => true
+        })
+        expect(probeB).toBe(1)
+    })
+
+    it('discards GitHub retry deadline when notify revision advances at same at', async () => {
+        const peerId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        const state = createBlockerResolutionSweepState()
+        const at = NOW - 1
+        state.githubRetryAfter.set(`rev-waiter:notify:${at}`, {
+            until: NOW + 60_000,
+            notifyUpdatedAt: 1
+        })
+        const peerWait = session({
+            id: 'rev-waiter',
+            lastNotify: {
+                status: 'blocked',
+                at,
+                note: `Blocked on peer /sessions/${peerId}`
+            },
+            // Same author at, replacement footer — new hub revision.
+            notifyUpdatedAt: 2
+        })
+        let peerLookups = 0
+        const cleared = await runBlockerResolutionSweep({
+            sessions: [peerWait],
+            deps: {
+                fetchGithubIssue: async () => ({ kind: 'miss' }),
+                getSession: (id, namespace) => {
+                    peerLookups += 1
+                    return id === peerId && namespace === 'default'
+                        ? session({
+                            id: peerId,
+                            namespace: 'default',
+                            lastNotify: { status: 'done', at: NOW, note: null }
+                        })
+                        : null
+                }
+            },
+            state,
+            now: NOW,
+            applyClearance: () => true
+        })
+        expect(peerLookups).toBeGreaterThan(0)
+        expect(cleared).toHaveLength(1)
     })
 
     it('does not spend GETs on multi-dependency footers (complete-match scope)', async () => {

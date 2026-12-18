@@ -693,6 +693,13 @@ function rejectIfParenthetical(text: string): boolean {
 const SUPPORTED_SINGLE_WAIT_SCAFFOLDING_RE =
     /^(?:waiting(?:\s+on|\s+for)?|blocked(?:\s+(?:on|until))?|depends\s+on|until|once|when|retry\s+once)(?:\s+(?:upstream\s+)?(?:prs?|pull\s*requests?|issues?))?(?:\s+peer|\s+session)?(?:\s+(?:to\s+)?(?:merge|merges|land|close|finish(?:ing)?|done|complete|be\s+merged|must\s+be\s+merged))?\.?$|^(?:(?:to\s+)?(?:merge|merges|must\s+be\s+merged|be\s+merged))\.?$/i
 
+/**
+ * Merge / land / close predicates are GitHub clearance conditions. A peer
+ * `done` footer cannot verify them — keep those waits for Variant B.
+ */
+const PEER_UNVERIFIED_PREDICATE_RE =
+    /\b(?:merge|merges|merged|merging|land|lands|landed|landing|close|closes|closed|closing|be\s+merged|must\s+be\s+merged)\b/i
+
 export function isCompleteSingleDependencyWait(
     text: string,
     ref: GithubBlockerReference | SessionBlockerReference
@@ -704,7 +711,11 @@ export function isCompleteSingleDependencyWait(
         .replace(/\s+/g, ' ')
         .trim()
     if (residual.length === 0) return false
-    return SUPPORTED_SINGLE_WAIT_SCAFFOLDING_RE.test(residual)
+    if (!SUPPORTED_SINGLE_WAIT_SCAFFOLDING_RE.test(residual)) return false
+    if (ref.kind === 'session' && PEER_UNVERIFIED_PREDICATE_RE.test(residual)) {
+        return false
+    }
+    return true
 }
 
 /**

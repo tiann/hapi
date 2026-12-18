@@ -12,6 +12,7 @@ import {
     type WorkGraphEventCreate,
     isBlockedNotifyStatus,
     normalizeNotifyStatus,
+    clampNotifyNote,
     pickNotifyNote,
     type SessionNotifySignal
 } from '@hapi/protocol'
@@ -845,6 +846,27 @@ export function extractSessionNotifySignal(
 }
 
 /**
+ * True when a transcript footer could have produced the stored display note.
+ *
+ * Accepts the current joined pickNotifyNote form and the legacy action-first /
+ * summary-only forms (pre-upgrade notes stored only `action` even when
+ * `summary` existed). Matching a legacy single-field note recovers both
+ * original fields — that is not ambiguity.
+ */
+function footerMatchesStoredDisplayNote(
+    footer: NotifySummary,
+    expectedNote: string
+): boolean {
+    const picked = pickNotifyNote(footer)
+    if (picked != null && picked.trim() === expectedNote) return true
+    const action = clampNotifyNote(footer.action)
+    if (action != null && action.trim() === expectedNote) return true
+    const summary = clampNotifyNote(footer.summary)
+    if (summary != null && summary.trim() === expectedNote) return true
+    return false
+}
+
+/**
  * Find the transcript message that produced the session's current notify
  * footer and return its original {@link NotifySummary} fields (#2966 Approach).
  *
@@ -852,7 +874,8 @@ export function extractSessionNotifySignal(
  * available, it narrows the source after a Codex Desktop merge can append a
  * second footer that shares status+at with the retained unresolved one.
  * When multiple matches still disagree on original fields, return null
- * (fail closed) rather than guessing.
+ * (fail closed) rather than guessing. A legacy action-only note that matches
+ * exactly one footer's action is not ambiguity — recover that row's fields.
  */
 export function findMatchingNotifySummaryInMessages(
     messages: ReadonlyArray<{ content: unknown; createdAt: number }>,
@@ -883,10 +906,9 @@ export function findMatchingNotifySummaryInMessages(
     let candidates = matches
     const expectedNote = typeof notify.note === 'string' ? notify.note.trim() : ''
     if (expectedNote.length > 0) {
-        const noteMatched = matches.filter((footer) => {
-            const picked = pickNotifyNote(footer)
-            return picked != null && picked.trim() === expectedNote
-        })
+        const noteMatched = matches.filter((footer) =>
+            footerMatchesStoredDisplayNote(footer, expectedNote)
+        )
         // Stored note available but no transcript row reproduces it → ambiguous.
         if (noteMatched.length === 0) return null
         candidates = noteMatched

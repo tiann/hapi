@@ -350,6 +350,20 @@ describe('selectAutoClearableBlockerReferences — complete-match single depende
         ))).toEqual([`session:${id}`])
     })
 
+    it('rejects peer waits that require merge or land', () => {
+        const id = '96f67085-aaaa-4bbb-8ccc-ddddeeeeffff'
+        expect(selectAutoClearableBlockerReferences(
+            `Waiting for peer /sessions/${id} to merge`
+        )).toEqual([])
+        expect(selectAutoClearableBlockerReferences(
+            `Waiting for peer /sessions/${id} to land`
+        )).toEqual([])
+        // GitHub merge waits still clearable.
+        expect(keysOf(selectAutoClearableBlockerReferences(
+            'Waiting for acme/app#42 to merge'
+        ))).toEqual(['acme/app#42'])
+    })
+
     it('requires merge evidence for to-land waits', () => {
         const refs = parseBlockerReferences('Waiting for PR acme/app#42 to land')
         expect(refs).toHaveLength(1)

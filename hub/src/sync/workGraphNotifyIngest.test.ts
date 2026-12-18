@@ -1342,6 +1342,30 @@ describe('extractSessionNotifySignal (#1717 blocked session-list chrome)', () =>
         })
     })
 
+    it('findMatchingNotifySummaryInMessages admits legacy action-only display notes', () => {
+        // Pre-upgrade pickNotifyNote stored action alone even when summary existed.
+        const footer = assistantOutput(
+            'AGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({
+                version: 1,
+                status: 'blocked',
+                action: 'Waiting on acme/app#42',
+                summary: 'PR must be merged.'
+            })
+        )
+        expect(findMatchingNotifySummaryInMessages(
+            [{ content: footer, createdAt: ts }],
+            {
+                status: 'blocked',
+                at: ts,
+                note: 'Waiting on acme/app#42'
+            }
+        )).toMatchObject({
+            action: 'Waiting on acme/app#42',
+            summary: 'PR must be merged.'
+        })
+    })
+
     it('falls back to summary when the footer carries no action', () => {
         const signal = extractSessionNotifySignal(
             assistantOutput('AGENT_NOTIFY_SUMMARY {"version":1,"status":"stalled","summary":"waiting on review"}'),
