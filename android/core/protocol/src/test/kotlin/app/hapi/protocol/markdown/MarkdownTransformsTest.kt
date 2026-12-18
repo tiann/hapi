@@ -12,10 +12,59 @@ import org.commonmark.node.Paragraph
 import org.commonmark.node.Text
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class MarkdownTransformsTest {
+    @Test
+    fun `local file URLs use workspace and extension checks`() {
+        val root = "/home/ada/coding/hapi"
+        for ((suffix, expected) in listOf(
+            "docs/a.md" to "docs/a.md",
+            "src/a.ts:12:3#L12" to "src/a.ts",
+            "docs/a%20b.md?download=1" to "docs/a b.md",
+            "docs/%E4%B8%AD%E6%96%87.md" to "docs/中文.md",
+            "docs/../src/a.ts" to "src/a.ts",
+            "docs%5Cnotes.md" to "docs\\notes.md",
+            "docs/notes.md" to "docs/notes.md",
+        )) {
+            assertEquals(expected, MarkdownTransforms.rewriteExplicitLinkTarget("file://$root/$suffix", root))
+        }
+        assertNull(MarkdownTransforms.rewriteExplicitLinkTarget("file://$root/a.md"))
+    }
+
+    @Test
+    fun `local file URLs fail closed`() {
+        val root = "/home/ada/coding/hapi"
+        val rejected = listOf(
+            "file:///etc/secret.md", "file://$root-other/a.md",
+            "file://$root/../secret.md", "file://$root/%2e%2e/secret.md",
+            "file://$root/bad%zz.md", "file:///", "file:///settings",
+            "file:///sessions/session-2", "file://host/share/a.md", "file://localhost/share/a.md",
+            "file:$root/a.md", "file://", "FILE://$root/a.md", "File://$root/a.md",
+            " file://$root/a.md", "\tfile://$root/a.md", "file:///$root/a.md",
+            "file%3A//$root/a.md", "file%253A//$root/a.md", "%66ile%3A//$root/a.md",
+        ) + listOf("a.log", "a.pdf", "a.patch", "a.diff", "README", "docs/", "docs.md/")
+            .map { "file://$root/$it" }
+        for (href in rejected) {
+            assertNull(MarkdownTransforms.rewriteExplicitLinkTarget(href, root), href)
+            assertEquals(HrefDecision.Blocked, HrefPolicy.classify(href), href)
+        }
+    }
+
+
+    @Test
+    fun `local file URLs support Windows workspace containment`() {
+        for (root in listOf("C:/workspace", "C:\\workspace")) {
+            for (href in listOf("file:///C:/workspace/docs/a.md", "file:///c:/WORKSPACE/docs/a.md", "file:///C:/workspace/docs%5Ca.md")) {
+                assertEquals("docs/a.md", MarkdownTransforms.rewriteExplicitLinkTarget(href, root), href)
+            }
+            for (href in listOf("file:///D:/workspace/a.md", "file:///C:/workspace-other/a.md", "file:///C:/workspace/%2e%2e/a.md", "file:///C:/workspace/../../workspace/a.md")) {
+                assertNull(MarkdownTransforms.rewriteExplicitLinkTarget(href, root), href)
+            }
+        }
+    }
 
     // ── repairTables (remark-repair-tables parity) ───────────────────────────
 

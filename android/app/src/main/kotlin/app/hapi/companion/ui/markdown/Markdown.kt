@@ -783,12 +783,11 @@ internal fun AnnotatedString.Builder.appendLink(node: Link, ctx: InlineContext) 
     // its destination — including [/sessions/x](/sessions/x) citations and
     // [src/a.ts](src/a.ts) file links, which it reclassified as bare URLs;
     // scheme-less targets classify as Blocked there and rendered inert.
-    // Safe overlap-wise: URLs are unreachable here (both resolvers reject
-    // scheme-bearing targets; session ids exclude dots, file targets require
-    // an allowlisted extension).
+    // File URLs require workspace containment; other URLs keep their scheme
+    // policy. Session ids exclude dots, file targets require an allowlisted extension.
 
     // Explicit [label](relative/file.ext) → session file viewer.
-    val filePath = MarkdownTransforms.rewriteExplicitLinkTarget(destination)
+    val filePath = MarkdownTransforms.rewriteExplicitLinkTarget(destination, ctx.media.workspacePath())
     if (filePath != null) {
         val listener = LinkInteractionListener { ctx.handler.onFilePath(filePath, null) }
         withLink(LinkAnnotation.Clickable("hapi-file:$filePath", ctx.linkStyles, listener)) {

@@ -16,6 +16,7 @@ import { defaultComponents, classifyScheme, denyOnlyTransform, UriConfirmProvide
 import { HappyChatProvider, type HappyChatContextValue } from '@/components/AssistantChat/context'
 import { I18nProvider } from '@/lib/i18n-context'
 import type { ApiClient } from '@/api/client'
+import { MarkdownRenderer } from '@/components/MarkdownRenderer'
 
 const navigate = vi.fn()
 vi.mock('@tanstack/react-router', async () => {
@@ -142,7 +143,7 @@ describe('classifyScheme — security bypass axes', () => {
 // ── denyOnlyTransform ─────────────────────────────────────────────────────────
 
 describe('denyOnlyTransform', () => {
-    it.each(['javascript:alert(1)', 'data:text/html,xss', 'vbscript:x', 'file:///tmp/f', 'JavaScript:alert(1)', 'jav%61script:alert(1)', '%6Aavascript:alert(1)'])(
+    it.each(['javascript:alert(1)', 'data:text/html,xss', 'vbscript:x', 'file://host/tmp/f', 'JavaScript:alert(1)', 'jav%61script:alert(1)', '%6Aavascript:alert(1)'])(
         'strips %s → ""',
         (url) => expect(denyOnlyTransform(url)).toBe('')
     )
@@ -156,6 +157,60 @@ describe('denyOnlyTransform', () => {
     )
     it('passes relative path through', () => {
         expect(denyOnlyTransform('/relative/path')).toBe('/relative/path')
+    })
+})
+
+describe('file URLs through the Markdown renderer', () => {
+    function renderFileUrl(href: string, chat = chatContext()) {
+        render(
+            <I18nProvider>
+                <HappyChatProvider value={chat}>
+                    <MarkdownRenderer standalone content={`[file](<${href}>)`} />
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+    }
+
+    it('opens a canonical in-workspace URL in the session file viewer', () => {
+        renderFileUrl('file:///home/ada/coding/hapi/docs/a%20b.md:12#L12')
+        const link = screen.getByRole('link', { name: 'file' })
+        const url = new URL(link.getAttribute('href')!, 'https://hapi.example')
+        expect(url.pathname).toBe('/sessions/session-1/file')
+        expect(atob(url.searchParams.get('path')!)).toBe('/home/ada/coding/hapi/docs/a b.md')
+    })
+
+    it.each(['C:/workspace', 'C:\\workspace'])('opens drive-qualified file URLs within %s', (root) => {
+        renderFileUrl('file:///c:/WORKSPACE/docs/a%20b.md:12', chatContext({ metadata: { path: root, host: "dev" } }))
+        const link = screen.getByRole('link', { name: 'file' })
+        const url = new URL(link.getAttribute('href')!, 'https://hapi.example')
+        expect(atob(url.searchParams.get('path')!)).toBe('c:/WORKSPACE/docs/a b.md')
+    })
+
+    it.each(['file:///D:/workspace/a.md', 'file:///C:/workspace-other/a.md', 'file:///C:/workspace/%2e%2e/a.md'])(
+        'keeps out-of-workspace Windows URL %s inert', (href) => {
+            renderFileUrl(href, chatContext({ metadata: { path: 'C:/workspace', host: 'dev' } }))
+            expect(screen.queryByRole('link')).toBeNull()
+        }
+    )
+
+    it.each([
+        'file:///etc/secret.md',
+        'file:///home/ada/coding/hapi-other/a.md',
+        'file:///home/ada/coding/hapi/../secret.md',
+        'file:///home/ada/coding/hapi/%2e%2e/secret.md',
+        ...['a.log', 'a.pdf', 'a.patch', 'a.diff', 'README', 'docs/', 'docs.md/'].map(p => `file:///home/ada/coding/hapi/${p}`),
+        'file:///', 'file:///settings', 'file:///sessions/session-2',
+        'file://host/share/a.md', 'file:/home/ada/coding/hapi/a.md', 'file://',
+        'FILE:///home/ada/coding/hapi/a.md',
+    ])('keeps %s unclickable', (href) => {
+        renderFileUrl(href)
+        expect(screen.queryByRole('link')).toBeNull()
+        expect(screen.getByText('file')).toBeInTheDocument()
+    })
+
+    it('keeps canonical URLs inert without workspace metadata', () => {
+        renderFileUrl('file:///home/ada/coding/hapi/a.md', chatContext({ metadata: null }))
+        expect(screen.queryByRole('link')).toBeNull()
     })
 })
 

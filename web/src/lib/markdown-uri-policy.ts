@@ -64,9 +64,17 @@ export function isExternalHttpHref(href: string | null | undefined): boolean {
     return scheme === 'http' || scheme === 'https'
 }
 
-/** Strip only deny-listed schemes; preserve relative and custom URLs. */
+/** Only canonical, host-less file URLs are workspace-file candidates. */
+export function localFileHrefPath(url: string): string | null {
+    if (!url.startsWith('file:///') || url.startsWith('file:////')) return null
+    const path = url.slice('file://'.length)
+    return /^\/[A-Za-z]:(?:\/|%5[Cc])/.test(path) ? path.slice(1) : path
+}
+
+/** Preserve local-file candidates for the renderer's workspace/extension checks. */
 export function denyOnlyTransform(url: string): string {
     if (!url) return url
+    if (localFileHrefPath(url) !== null) return url
     const trimmed = url.trimStart()
     const colonIdx = trimmed.indexOf(':')
     const slashIdx = trimmed.search(/[/?#]/)

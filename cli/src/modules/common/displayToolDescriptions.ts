@@ -5,7 +5,7 @@ export const DISPLAY_IMAGE_TOOL_DESCRIPTION = 'Display a local image to the huma
 
 export const DISPLAY_VIDEO_TOOL_DESCRIPTION = 'Display a local MP4 or WebM video inline in the current HAPI chat. Use an absolute filesystem path (up to 25 MiB). ' + DELIVERY_SCOPE;
 
-export const DISPLAY_MEDIA_TOOL_DESCRIPTION = 'Send a local file to the user in the current HAPI chat. Use an absolute filesystem path (up to 25 MiB). Recognized images, video, and audio are shown inline; other files use a download card. ' + DELIVERY_SCOPE;
+export const DISPLAY_MEDIA_TOOL_DESCRIPTION = 'Send a local file to the user in the current HAPI chat. Use an absolute filesystem path (up to 25 MiB). Recognized images, video, and audio are shown inline; other files use a download card. For file links, prefer Markdown paths relative to the session root for portability; canonical local file URLs within the workspace are also supported; deliver non-allowlisted types (.log/.pdf/.patch/.diff, extensionless files) via display_media. ' + DELIVERY_SCOPE;
 
 /**
  * Cursor-only (#1516): doubled-letter URL recall is a Cursor-routed failure mode.

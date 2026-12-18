@@ -426,10 +426,11 @@ object MarkdownTransforms {
      * Explicit `[label](target)` rewrite (web `rewriteFileLinkNode`): returns the
      * workspace file path a markdown link should open, or null when the target
      * must keep its URL semantics. `#fragment` / `?query` / `:line` suffixes are
-     * stripped; POSIX-absolute and scheme-bearing (colon) targets are rejected;
+     * stripped; canonical local file URLs become workspace-relative after
+     * containment checks; other POSIX-absolute and scheme-bearing targets are rejected;
      * Windows-absolute targets require an allowlisted extension.
      */
-    fun rewriteExplicitLinkTarget(url: String): String? {
+    fun rewriteExplicitLinkTarget(url: String, workspacePath: String? = null): String? {
         if (url.isEmpty()) return null
 
         val hashIdx = url.indexOf('#')
@@ -441,6 +442,20 @@ object MarkdownTransforms {
             else -> -1
         }
         val withoutMeta = if (cut >= 0) url.substring(0, cut) else url
+        if (withoutMeta.startsWith("file:///") && !withoutMeta.startsWith("file:////")) {
+            val root = workspacePath ?: return null
+            val windows = isWindowsAbsolutePath(root)
+            if (!windows && !root.startsWith('/')) return null
+            val decoded = HrefPolicy.percentDecodeOrNull(withoutMeta.removePrefix("file://")) ?: return null
+            if (!hasKnownFileExtension(decoded)) return null
+            if (windows && !isWindowsAbsolutePath(decoded.removePrefix("/"))) return null
+            val path = resolvedAbsolutePath(stripLineSuffix(decoded), windows) ?: return null
+            val prefix = (resolvedAbsolutePath(root, windows) ?: return null).trimEnd('/') + "/"
+            if (!path.startsWith(prefix, ignoreCase = windows)) return null
+            val relative = path.substring(prefix.length)
+            return relative.takeIf { shouldLinkPath(it) }
+        }
+        if (HrefPolicy.normalizedScheme(withoutMeta) == "file") return null
         val target = stripLineSuffix(withoutMeta)
 
         if (isWindowsAbsolutePath(target)) {
@@ -450,5 +465,22 @@ object MarkdownTransforms {
         if (target.contains(':')) return null
         if (!shouldLinkPath(target)) return null
         return target
+    }
+
+    /** Lexical containment using the workspace host's path separators. */
+    private fun resolvedAbsolutePath(path: String, windows: Boolean): String? {
+        val parts = mutableListOf<String>()
+        val normalized = if (windows) path.replace('\\', '/') else path
+        for (part in normalized.split('/')) {
+            when (part) {
+                "", "." -> Unit
+                ".." -> {
+                    if (parts.isEmpty() || (windows && parts.size == 1)) return null
+                    parts.removeAt(parts.lastIndex)
+                }
+                else -> parts += part
+            }
+        }
+        return "/" + parts.joinToString("/")
     }
 }
