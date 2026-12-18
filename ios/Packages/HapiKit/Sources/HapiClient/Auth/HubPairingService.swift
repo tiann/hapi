@@ -16,6 +16,10 @@ public enum PairingFailure: Error, Equatable, Sendable {
     case protocolMismatch(hubVersion: Int, supportedVersion: Int)
     /// `POST /api/auth` answered 401 — the access token is wrong or rotated.
     case invalidAccessToken
+    /// The Access gateway requested an interactive login.
+    case cloudflareAccessRequired
+    /// The provided Access token was malformed or used with an HTTP hub.
+    case invalidCloudflareAccessToken
     /// `POST /api/auth` answered an unexpected status.
     case hubError(status: Int)
     /// The exchange succeeded but the credentials could not be persisted
@@ -89,7 +93,12 @@ public struct HubPairingService: Sendable {
     /// hub is registered, active, and its credentials are persisted (an
     /// existing record for the same hub is replaced — re-pairing refreshes a
     /// rotated token). Throws ``PairingFailure``.
-    public func pair(rawHubUrl: String, accessToken: String) async throws -> PairedHub {
+    public func pair(
+        rawHubUrl: String,
+        accessToken: String,
+        cloudflareAccessToken: String? = nil,
+        cloudflareOAuth: CloudflareAccess? = nil
+    ) async throws -> PairedHub {
         guard let normalized = HubURLNormalization.normalize(rawHubUrl),
               let baseURL = URL(string: normalized) else {
             throw PairingFailure.invalidHubURL
@@ -99,13 +108,29 @@ public struct HubPairingService: Sendable {
             throw PairingFailure.invalidAccessToken
         }
 
-        let client = makeUnauthenticatedClient(baseURL: baseURL)
+        let cloudflareAccess: CloudflareAccess?
+        if let cloudflareOAuth {
+            guard await cloudflareOAuth.latestManagedOAuthGrant(for: baseURL) != nil else {
+                throw PairingFailure.invalidCloudflareAccessToken
+            }
+            cloudflareAccess = cloudflareOAuth
+        } else if let cloudflareAccessToken {
+            guard let access = CloudflareAccess(hubURL: baseURL, token: cloudflareAccessToken) else {
+                throw PairingFailure.invalidCloudflareAccessToken
+            }
+            cloudflareAccess = access
+        } else {
+            cloudflareAccess = nil
+        }
+        let client = makeUnauthenticatedClient(baseURL: baseURL, cloudflareAccess: cloudflareAccess)
         let health = try await checkHealth(client)
 
         // Token exchange.
         let auth: AuthResponse
         do {
             auth = try await client.authenticate(accessToken: token)
+        } catch CloudflareAccessError.signInRequired {
+            throw PairingFailure.cloudflareAccessRequired
         } catch let error as APIError {
             throw error.status == 401
                 ? PairingFailure.invalidAccessToken
@@ -114,15 +139,38 @@ public struct HubPairingService: Sendable {
             throw PairingFailure.unreachable
         }
 
-        return try persist(
-            HubCredentials(
-                hubUrl: normalized,
-                credential: .accessToken(token),
-                jwt: auth.token,
-                jwtObtainedAt: Int(now().timeIntervalSince1970 * 1000)
-            ),
-            hubId: health.hubId
+        var credentials = HubCredentials(
+            hubUrl: normalized, credential: .accessToken(token), jwt: auth.token,
+            jwtObtainedAt: Int(now().timeIntervalSince1970 * 1000),
+            cloudflareAccessToken: cloudflareOAuth == nil ? cloudflareAccess?.token : nil
         )
+        if let access = client.authManager.cloudflareAccess {
+            let temporary = InMemoryCredentialStore()
+            try temporary.store(credentials)
+            let auth = AuthManager(baseURL: baseURL, credentialStore: temporary, performer: performer,
+                                   now: now, cloudflareAccess: access)
+            let protectedClient = APIClient(baseURL: baseURL, authManager: auth, performer: performer)
+            do {
+                _ = try await protectedClient.listSessions(limit: 1, cachePolicy: .reloadIgnoringLocalCacheData)
+            } catch CloudflareAccessError.signInRequired {
+                throw PairingFailure.cloudflareAccessRequired
+            } catch let error as APIError {
+                throw PairingFailure.hubError(status: error.status)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw PairingFailure.unreachable
+            }
+            credentials = try temporary.credentials(forHub: normalized) ?? credentials
+        }
+        if let cloudflareOAuth {
+            guard let verified = await cloudflareOAuth.latestManagedOAuthGrant(for: baseURL) else {
+                throw PairingFailure.invalidCloudflareAccessToken
+            }
+            credentials.cloudflareOAuth = verified
+        }
+        try Task.checkCancellation()
+        return try persist(credentials, hubId: health.hubId)
     }
 
     /// Signs in with a native passkey in a single system ceremony over a
@@ -212,12 +260,17 @@ public struct HubPairingService: Sendable {
 
     // MARK: - Steps
 
-    /// Throwaway client: pairing calls are unauthenticated, so the auth
-    /// manager is wiring-only and never consulted.
-    private func makeUnauthenticatedClient(baseURL: URL) -> APIClient {
+    /// Pairing calls skip HAPI JWT authentication. The auth manager supplies
+    /// the Cloudflare credential when the hub is protected by Access.
+    private func makeUnauthenticatedClient(baseURL: URL, cloudflareAccess: CloudflareAccess? = nil) -> APIClient {
         APIClient(
             baseURL: baseURL,
-            authManager: AuthManager(baseURL: baseURL, credentialStore: credentialStore, performer: performer),
+            authManager: AuthManager(
+                baseURL: baseURL,
+                credentialStore: credentialStore,
+                performer: performer,
+                cloudflareAccess: cloudflareAccess
+            ),
             performer: performer
         )
     }
@@ -228,6 +281,8 @@ public struct HubPairingService: Sendable {
         let health: HubHealthResponse
         do {
             health = try await client.health()
+        } catch CloudflareAccessError.signInRequired {
+            throw PairingFailure.cloudflareAccessRequired
         } catch {
             // Non-2xx, transport failure, or a 200 that does not decode as a
             // hub health body — nothing at this address we can pair with.
@@ -252,7 +307,7 @@ public struct HubPairingService: Sendable {
     /// and makes it active.
     private func persist(_ credentials: HubCredentials, hubId: String? = nil) throws -> PairedHub {
         do {
-            try credentialStore.store(credentials)
+            try storePairing(credentials)
         } catch {
             throw PairingFailure.storageFailure
         }
@@ -262,6 +317,27 @@ public struct HubPairingService: Sendable {
         }
         registry.setActiveHub(credentials.hubUrl)
         return PairedHub(hubUrl: credentials.hubUrl, claims: credentials.jwt.flatMap(JWT.claims(from:)))
+    }
+
+    private func storePairing(_ credentials: HubCredentials) throws {
+        if credentials.cloudflareAccessToken != nil || credentials.cloudflareOAuth != nil {
+            try credentialStore.store(credentials)
+            return
+        }
+
+        // Pairing can renew a saved grant while authenticating. Merge from
+        // storage at the time of the write and retry if a refresh wins.
+        for _ in 0..<4 {
+            guard let current = try credentialStore.credentials(forHub: credentials.hubUrl) else {
+                try credentialStore.store(credentials)
+                return
+            }
+            var updated = credentials
+            updated.cloudflareAccessToken = current.cloudflareAccessToken
+            updated.cloudflareOAuth = current.cloudflareOAuth
+            if try credentialStore.replace(updated, ifCurrent: current) { return }
+        }
+        throw PairingFailure.storageFailure
     }
 
     /// Removes a hub: credentials deleted, registry entry dropped, active

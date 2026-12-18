@@ -2,7 +2,7 @@
 import PackageDescription
 
 // HapiUI (SwiftUI + swift-markdown + Highlightr) cannot build on Linux, but
-// HapiProtocol and HapiClient are pure Foundation and are compile- and
+// HapiProtocol and HapiClient's Foundation code are compile- and
 // fixture-verified in a Linux container by `ios/scripts/linux-test.sh`.
 // Package manifests are Swift evaluated on the build host, so `#if os(Linux)`
 // is the supported way to drop the UI product/targets (and their third-party
@@ -14,6 +14,13 @@ var products: [Product] = [
 ]
 
 var dependencies: [Package.Dependency] = []
+var clientDependencies: [Target.Dependency] = ["HapiProtocol"]
+
+#if !os(Linux)
+// Cloudflare's browser-to-client transfer uses NaCl box.
+dependencies.append(.package(url: "https://github.com/jedisct1/swift-sodium.git", exact: "0.12.0"))
+clientDependencies.append(.product(name: "Sodium", package: "swift-sodium"))
+#endif
 
 var targets: [Target] = [
     // Pure protocol layer: wire models, chat pipeline, window logic.
@@ -21,7 +28,7 @@ var targets: [Target] = [
     // shared/fixtures/** without any UI or transport concerns.
     .target(name: "HapiProtocol"),
     // Transport layer: APIClient, auth, SSE, stores (lands in M1).
-    .target(name: "HapiClient", dependencies: ["HapiProtocol"]),
+    .target(name: "HapiClient", dependencies: clientDependencies),
     .testTarget(name: "HapiProtocolTests", dependencies: ["HapiProtocol"]),
     // HapiProtocol is named directly by SSE tests (SyncEvent assertions).
     .testTarget(name: "HapiClientTests", dependencies: ["HapiClient", "HapiProtocol"]),
@@ -56,7 +63,7 @@ let package = Package(
     name: "HapiKit",
     platforms: [
         // The app targets iOS 17+. macOS is declared so `swift test` can run
-        // the package on macOS CI runners (the code is pure Foundation).
+        // the package on macOS CI runners.
         .iOS(.v17),
         .macOS(.v14),
     ],

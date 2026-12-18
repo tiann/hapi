@@ -37,6 +37,20 @@ struct CredentialStoreTests {
         #expect(stored == updated)
     }
 
+    @Test func conditionalReplaceDoesNotRecreateADeletedRecord() throws {
+        let store = InMemoryCredentialStore()
+        let original = HubCredentials(hubUrl: "https://hub.test", accessToken: "hapi-token")
+        var refreshed = original
+        refreshed.jwt = "new-jwt"
+        try store.store(original)
+        try store.replace(refreshed, ifCurrent: original)
+        #expect(try store.credentials(forHub: original.hubUrl) == refreshed)
+
+        try store.deleteCredentials(forHub: original.hubUrl)
+        try store.replace(refreshed, ifCurrent: refreshed)
+        #expect(try store.credentials(forHub: original.hubUrl) == nil)
+    }
+
     @Test func deleteIsIdempotent() throws {
         let store = InMemoryCredentialStore()
         try store.store(HubCredentials(hubUrl: "https://one.test", accessToken: "t"))

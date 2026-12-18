@@ -22,19 +22,62 @@ struct ManualPairingForm {
     struct Submission: Equatable {
         let hubURL: String
         let accessToken: String
+        var cloudflareAccessToken: String? = nil
+        var cloudflareOAuth: CloudflareAccess? = nil
     }
 
     private(set) var scheme: Scheme = .https
     private(set) var address = ""
     private(set) var accessToken = ""
+    private(set) var cloudflareAccessToken = ""
     private(set) var didImportLink = false
+    private var cloudflareAccessOrigin: String?
+    private var cloudflareOAuth: CloudflareAccess?
     private var validatedFields: Set<Field> = []
 
     var submission: Submission? {
         guard validationError(for: .address) == nil,
               validationError(for: .accessToken) == nil,
               let origin = normalizedAddress(address) else { return nil }
-        return Submission(hubURL: origin, accessToken: trimmed(accessToken))
+        let proxyToken = trimmed(cloudflareAccessToken)
+        return Submission(
+            hubURL: origin,
+            accessToken: trimmed(accessToken),
+            cloudflareAccessToken: cloudflareAccessOrigin == origin && !proxyToken.isEmpty ? proxyToken : nil,
+            cloudflareOAuth: cloudflareAccessOrigin == origin ? cloudflareOAuth : nil
+        )
+    }
+
+    mutating func finalizeSubmission() -> Submission? {
+        finishEditing(.address)
+        finishEditing(.accessToken)
+        // Finishing the token field can import a link that changes the hub
+        // during the same submit action. Let the user review the new hub first.
+        guard !discardCloudflareTokenForOtherHub() else { return nil }
+        return submission
+    }
+
+    mutating func editCloudflareAccessToken(_ token: String) {
+        guard !discardCloudflareTokenForOtherHub() else { return }
+        cloudflareAccessToken = token
+        cloudflareOAuth = nil
+        cloudflareAccessOrigin = passkeyHubURL
+    }
+
+    mutating func applyCloudflareOAuth(_ access: CloudflareAccess) {
+        cloudflareAccessToken = ""
+        cloudflareOAuth = access
+        cloudflareAccessOrigin = passkeyHubURL
+    }
+
+    @discardableResult
+    mutating func discardCloudflareTokenForOtherHub() -> Bool {
+        guard !trimmed(cloudflareAccessToken).isEmpty || cloudflareOAuth != nil,
+              cloudflareAccessOrigin != passkeyHubURL else { return false }
+        cloudflareAccessToken = ""
+        cloudflareOAuth = nil
+        cloudflareAccessOrigin = nil
+        return true
     }
 
     /// Hub origin for a URL-only passkey sign-in: the address alone must be

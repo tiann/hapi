@@ -79,6 +79,70 @@ After you pair a device with the access token, you can add a passkey for that hu
 - Rotating the hub's access token, or deleting the passkey, signs out every device that signed in with it.
 - See [Authentication](./authentication.md) for all sign-in methods.
 
+### Pair iOS with a hub behind Cloudflare Access
+
+If Cloudflare Tunnel gives your hub a public URL, you can use Cloudflare
+Access to require sign-in before visitors can reach HAPI through that URL.
+You can also require MFA in the Access policy. Use one Access application for
+the whole hub hostname; HAPI does not support separate Access applications or
+policies for individual hub routes. Enable **Protect with Access** on the
+tunnel route to validate Access tokens at the tunnel.
+[Cloudflare Access setup guide](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/)
+
+On iOS, choose **Enter Manually**, enter the hub URL and HAPI access token,
+then expand **Cloudflare Access** and tap **Sign in with Cloudflare**. Complete
+sign-in and any MFA prompts in the browser. HAPI pairs the hub, saves the
+Cloudflare credentials in Keychain, and sends the access token only to that
+hub's HTTPS origin.
+
+#### Enable automatic token renewal
+
+The hub administrator can enable [Cloudflare Managed OAuth](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/#enable-managed-oauth-on-a-self-hosted-application)
+on the Access application that protects the hub.
+
+In Cloudflare Zero Trust, go to **Access controls → Applications**, edit the
+HAPI application, and configure **Advanced settings** as follows.
+
+| Setting | Value |
+| --- | --- |
+| Managed OAuth | On |
+| Allow localhost clients | Off |
+| Allow loopback clients | Off |
+| Allowed redirect URIs | `run.hapi.app:/oauth/callback` |
+| Grant session duration | Choose how long users can renew before signing in again. We recommend 1 month. |
+| Access token lifetime | Default (15 minutes) |
+
+Copy the redirect URI exactly, including the single slash after the colon.
+iOS uses this URI to return from Cloudflare's sign-in page to HAPI.
+
+Save the application. On an iPhone already paired through standard Cloudflare
+Access, choose **Settings → Hubs → Renew Cloudflare Access** to authorize
+Managed OAuth.
+
+HAPI detects Managed OAuth during Cloudflare sign-in. After the initial
+authorization, it renews the access token as needed before protected requests
+using the saved refresh grant, without interrupting the app. If Cloudflare
+requires a new authorization, tap **Reconnect with Cloudflare** and complete
+the browser sign-in.
+
+Hubs using the standard Cloudflare Access flow show **Reconnect with
+Cloudflare** when the application token expires. Signing in again keeps the
+HAPI pairing and restarts the hub connection, as re-pairing does: open chats
+close, so reopen the chat to continue.
+
+To supply a token manually during pairing or renewal, choose **Enter token
+manually**. On a computer with `cloudflared`, sign in to the exact hub URL
+and copy the application token into that field.
+
+```sh
+hub='https://hub.example.com'
+cloudflared access login "$hub"
+cloudflared access token --app="$hub"
+```
+
+When using Cloudflare's independent MFA, users can enroll an authenticator
+through the App Launcher. [Cloudflare MFA enrollment](https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/independent-mfa/#enroll-authenticators)
+
 ## Sessions and everyday use
 
 Start an agent on your computer with `hapi` and choose an installed agent, or
@@ -223,6 +287,7 @@ both platforms try paired hubs to resolve the session.
 | Pairing cannot reach the hub | Use the HTTPS hub origin, verify phone network access and certificate trust, and check the hub's listening address or reverse proxy. |
 | Protocol mismatch | Update the app from the App Store / Google Play and update the hub; both apps require the hub protocol version to equal their supported version. |
 | Re-pairing requested | Use the current access token, including the intended namespace suffix. |
+| **Reconnect with Cloudflare** cannot verify Cloudflare Access after Access was removed from the hub | Sign out of that hub in Settings and pair again with only the HAPI token. Once the Access application is deleted, the saved Cloudflare sign-in can no longer be renewed. |
 | No machines for New Session | Start the Runner, verify its connection and namespace, and check agent availability on that machine. |
 | Microphone missing | Configure a standard transcription provider and ensure the hub is reachable. |
 | Notifications missing | Check OS permission, the build's Firebase/APNs configuration, provider connectivity and hub push settings. |

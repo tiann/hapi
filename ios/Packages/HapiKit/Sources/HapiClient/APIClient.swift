@@ -75,6 +75,8 @@ public final class APIClient: Sendable {
     public let baseURL: URL
     public let authManager: AuthManager
     private let performer: any HTTPPerforming
+    /// The active hub asks for Cloudflare sign-in when Access refuses its credential.
+    @MainActor public var onCloudflareSignInRequired: (() -> Void)?
 
     public init(
         baseURL: URL,
@@ -93,9 +95,12 @@ public final class APIClient: Sendable {
         _ method: HTTPMethod,
         _ path: String,
         query: [URLQueryItem] = [],
-        authenticated: Bool = true
+        authenticated: Bool = true,
+        cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy
     ) async throws -> T {
-        let (data, _) = try await send(method, path: path, query: query, authenticated: authenticated)
+        let (data, _) = try await send(
+            method, path: path, query: query, authenticated: authenticated, cachePolicy: cachePolicy
+        )
         return try HapiJSON.decoder.decode(T.self, from: data)
     }
 
@@ -177,11 +182,15 @@ public final class APIClient: Sendable {
         query: [URLQueryItem] = [],
         bodyData: Data? = nil,
         contentType: String? = "application/json",
-        authenticated: Bool = true
+        authenticated: Bool = true,
+        cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy
     ) async throws -> (Data, HTTPURLResponse) {
         let url = try HubRequestURL.make(baseURL: baseURL, path: path, query: query)
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, cachePolicy: cachePolicy)
         request.httpMethod = method.rawValue
+        if cachePolicy == .reloadIgnoringLocalCacheData {
+            request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        }
         if let bodyData {
             request.httpBody = bodyData
             if let contentType {
@@ -189,22 +198,36 @@ public final class APIClient: Sendable {
             }
         }
 
+        do {
+            return try await exchange(request, authenticated: authenticated)
+        } catch CloudflareAccessError.signInRequired {
+            await reportCloudflareSignInRequired()
+            throw CloudflareAccessError.signInRequired
+        }
+    }
+
+    @MainActor private func reportCloudflareSignInRequired() {
+        onCloudflareSignInRequired?()
+    }
+
+    private func exchange(_ original: URLRequest, authenticated: Bool) async throws -> (Data, HTTPURLResponse) {
+        var request = original
         guard authenticated else {
-            let (data, response) = try await performer.perform(request)
+            let (data, response) = try await authorizedExchange(request)
             try Self.validate(status: response.statusCode, data: data)
             return (data, response)
         }
 
         let token = try await authManager.validToken()
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        var (data, response) = try await performer.perform(request)
+        var (data, response) = try await authorizedExchange(request)
 
         if response.statusCode == 401 {
             // Routine JWT expiry: silently re-exchange the stored access
             // token and retry exactly once.
             let refreshed = try await authManager.refreshAfterUnauthorized(failedToken: token)
             request.setValue("Bearer \(refreshed)", forHTTPHeaderField: "Authorization")
-            (data, response) = try await performer.perform(request)
+            (data, response) = try await authorizedExchange(request)
             if response.statusCode == 401 {
                 // A fresh JWT was refused — the credentials are dead.
                 await authManager.markAuthenticationFailed()
@@ -214,6 +237,10 @@ public final class APIClient: Sendable {
 
         try Self.validate(status: response.statusCode, data: data)
         return (data, response)
+    }
+
+    private func authorizedExchange(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        try await CloudflareAccess.perform(request, access: authManager.cloudflareAccess, performer: performer)
     }
 
     private static func validate(status: Int, data: Data) throws {
