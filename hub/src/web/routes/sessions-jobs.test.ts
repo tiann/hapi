@@ -431,4 +431,57 @@ describe('session-attached jobs routes (tiann/hapi#1404)', () => {
         const body = await res.json() as { error: string }
         expect(body.error).toMatch(/attached job is running/i)
     })
+
+    /*
+     * The guard above answers `code: 'attached_job_running'`; the store can still refuse *after* it — the
+     * session turns active, or a job starts between the guard and the delete — and those refusals used to come
+     * back as a 409 with no `code` at all. Every client classification reads `code`, so those two answers were
+     * the only ones on this route that a caller could not tell apart from an unknown refusal.
+     */
+    it('gives a race refusal the same code as the guard that should have caught it', async () => {
+        const session = createSession({ active: false })
+        const engine = {
+            resolveSessionAccess: () => ({ ok: true as const, sessionId: session.id, session }),
+            getPrimaryAttachedJob: () => null,
+            deleteSession: async () => {
+                throw new Error('Cannot delete active session')
+            }
+        } as unknown as SyncEngine
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createSessionsRoutes(() => engine))
+
+        const res = await app.request(`http://localhost/api/sessions/${session.id}`, { method: 'DELETE' })
+        expect(res.status).toBe(409)
+        const body = await res.json() as { code?: string; error: string }
+        expect(body.code).toBe('session_active')
+        expect(body.error).toMatch(/active/i)
+    })
+
+    it('codes an attached-job race separately from an active one', async () => {
+        const session = createSession({ active: false })
+        const engine = {
+            resolveSessionAccess: () => ({ ok: true as const, sessionId: session.id, session }),
+            getPrimaryAttachedJob: () => null,
+            deleteSession: async () => {
+                throw new Error('Cannot delete active session while an attached job is running')
+            }
+        } as unknown as SyncEngine
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createSessionsRoutes(() => engine))
+
+        const res = await app.request(`http://localhost/api/sessions/${session.id}`, { method: 'DELETE' })
+        expect(res.status).toBe(409)
+        const body = await res.json() as { code?: string }
+        expect(body.code).toBe('attached_job_running')
+    })
 })

@@ -1858,9 +1858,18 @@ export function createSessionsRoutes(
             return c.json({ ok: true })
         } catch (error) {
             const message = error instanceof Error ? error.message : 'Failed to delete session'
-            // Map lifecycle conflicts to 409 (active race, or running attached job)
-            if (message.includes('active') || message.includes('attached job')) {
-                return c.json({ error: message }, 409)
+            // Map lifecycle conflicts to 409 (active race, or running attached job) — and give them the same
+            // `code` the guards above use. Without it these answers were the only 409s on this route that a
+            // client could not classify: `code` is what web, iOS and Android switch on, so a codeless body fell
+            // back to "unknown refusal" (and a client that reads a missing `code` out of the sentence gets an
+            // even worse answer). "one shape whichever side answered it" is the comment above; this is that.
+            //
+            // The attached-job test comes first: its sentence may mention the session being active too.
+            if (message.includes('attached job')) {
+                return c.json({ code: 'attached_job_running', error: message }, 409)
+            }
+            if (message.includes('active')) {
+                return c.json({ code: 'session_active', error: message }, 409)
             }
             return c.json({ error: message }, 500)
         }
