@@ -119,6 +119,50 @@ describe('SessionList session groups', () => {
         expect(toggle).toHaveAttribute('aria-expanded', 'false')
     })
 
+    it('does not label a member as elsewhere when its worktree realpath is a sibling of the leader\'s logical path', () => {
+        // Leader is a bare session at the logical (symlinked) spelling; the
+        // member's `path` repeats that same spelling, but its worktree
+        // metadata carries the realpathed, sibling-worktree-rooted form —
+        // the layout HAPI itself uses for `<repo>-worktrees/<name>` checkouts.
+        // Comparing raw `getSessionProjectPath` strings here used to treat
+        // worktree.basePath as authoritative and ignore the shared logical
+        // root, showing a spurious "elsewhere" tag for the same project.
+        const sessions = [
+            makeSession({
+                id: 'leader',
+                active: true,
+                updatedAt: 300,
+                metadata: { path: '/home/me/coding/proj', name: 'Release leader', flavor: 'claude' },
+            }),
+            makeSession({
+                id: 'member-worktree',
+                active: true,
+                updatedAt: 200,
+                metadata: {
+                    path: '/home/me/coding/proj-worktrees/feature-x',
+                    name: 'Feature branch',
+                    flavor: 'claude',
+                    groupLeaderId: 'leader',
+                    worktree: {
+                        name: 'feature-x',
+                        branch: 'feature-x',
+                        basePath: '/work/coding/proj',
+                        worktreePath: '/work/coding/proj-worktrees/feature-x',
+                    },
+                },
+            }),
+        ]
+        renderList(sessions)
+
+        const toggle = screen.getByRole('button', { name: /1 member\b/ })
+        fireEvent.click(toggle)
+
+        const members = within(screen.getByTestId('session-group-members'))
+        const memberRow = members.getByRole('button', { name: /Feature branch/ })
+        expect(memberRow).toBeInTheDocument()
+        expect(within(memberRow).queryByText(/coding\/proj/)).not.toBeInTheDocument()
+    })
+
     it('floats a waiting member into Blocked instead of reporting it as waiting on the folded leader (#2730)', () => {
         renderList(groupSessions({ pendingRequestsCount: 1, pendingRequestKinds: ['permission'] }))
 

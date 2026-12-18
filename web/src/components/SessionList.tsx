@@ -152,10 +152,10 @@ import { isMentionableSession, SESSION_MENTION_DRAG_MIME } from '@/lib/sessionRe
 import { getWorktreeSessionLabel } from '@/lib/sessionWorktreeLabel'
 import {
     disambiguateProjectGroupTitles,
-    getSessionProjectLabel,
-    getSessionProjectPath
+    getSessionProjectLabel
 } from '@/lib/sessionProjectLabel'
 import { retargetSharePendingTransfer } from '@/lib/sharePendingState'
+import { getPathDisplayName } from '@/utils/path'
 import type { Machine } from '@/types/api'
 import { getMachinePlatform, presentMachineHealth } from '@/lib/machineHealth'
 import { MachineFilterBar, MachineSummaryRow } from '@/components/MachineFilterBar'
@@ -4138,7 +4138,7 @@ export function SessionList(props: {
             .filter((member) => !blockedSectionIds.has(member.id))
         if (members.length === 0) return null
         const open = isMemberListOpen(leader.id, members)
-        const leaderProject = getSessionProjectPath(leader.metadata) ?? 'Other'
+        const leaderProject = resolveSessionGroupDirectory(leader.metadata ?? {})
         const leaderMachineId = leader.metadata?.machineId ?? null
         // The leader row carries the count and the toggle; members indent
         // under its title so they read as nested.
@@ -4154,7 +4154,7 @@ export function SessionList(props: {
                                 : listComparator(a, b)
                         }).map((member) => {
                             // A member working somewhere else says where.
-                            const memberProject = getSessionProjectPath(member.metadata) ?? 'Other'
+                            const memberProject = resolveSessionGroupDirectory(member.metadata ?? {})
                             const memberMachineId = member.metadata?.machineId ?? null
                             return (
                                 <Fragment key={member.id}>

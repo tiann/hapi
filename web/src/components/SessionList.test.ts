@@ -26,7 +26,6 @@ import {
     getSessionDedupKey,
     getWorktreeSessionLabel,
     getVisibleSessionPreview,
-    groupSessionsByDirectory,
     isSidebarEmptySessionStub,
     normalizeSearch,
     prepareSidebarSessions,
