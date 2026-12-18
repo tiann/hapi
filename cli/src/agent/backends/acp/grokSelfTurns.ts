@@ -36,6 +36,8 @@ export function watchGrokSelfTurns(backend: AcpSdkBackend, hooks: {
     onEnd: () => void
 }): { running: () => boolean } {
     let running: string | null = null
+    // Ended, but its last output is still being flushed: it still counts as running until then.
+    let finishing = 0
     // Output and these notifications share the backend's update queue, so a turn's
     // start, output, end and ready keep the order Grok sent them in.
     const inOrder = (step: () => void): Promise<void> => backend.flushPendingMessageBuffersInOrder(step)
@@ -43,8 +45,14 @@ export function watchGrokSelfTurns(backend: AcpSdkBackend, hooks: {
         if (running === null) return Promise.resolve()
         running = null
         // A HAPI prompt in flight owns the turn's end.
-        return hooks.promptInFlight() ? Promise.resolve() : inOrder(() => {
-            if (!hooks.promptInFlight()) hooks.onEnd()
+        if (hooks.promptInFlight()) return Promise.resolve()
+        finishing++
+        return inOrder(() => {
+            try {
+                if (!hooks.promptInFlight()) hooks.onEnd()
+            } finally {
+                finishing--
+            }
         })
     }
     backend.registerExtensionRequestHandler('_x.ai/queue/changed', async (params) => {
@@ -70,5 +78,5 @@ export function watchGrokSelfTurns(backend: AcpSdkBackend, hooks: {
         }
         return null
     }, true)
-    return { running: () => running !== null }
+    return { running: () => running !== null || finishing > 0 }
 }

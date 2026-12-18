@@ -1829,7 +1829,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 live: message.live === true
             });
         }
-        if (!this.promptInFlight && message.type === 'text') this.selfTurnSpoke = true;
+        if (!this.promptInFlight && !this.softSteerOutstanding() && message.type === 'text') this.selfTurnSpoke = true;
         const converted = convertAgentMessage(message, this.currentBackendModel);
         if (converted) {
             this.session.sendAgentMessage(converted);

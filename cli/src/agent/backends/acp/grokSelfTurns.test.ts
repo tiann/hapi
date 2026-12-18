@@ -55,6 +55,18 @@ describe('watchGrokSelfTurns', () => {
         expect(h.events).toEqual(['start'])
     })
 
+    it('still counts a wakeup as running until its final output flush has been handled', async () => {
+        const h = harness()
+        await h.queue('remote-turn-1')
+        const release = h.holdNext()
+        const ending = h.turnCompleted()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(h.turns.running()).toBe(true)
+        release()
+        await ending
+        expect(h.turns.running()).toBe(false)
+    })
+
     it('keeps each wakeup start and end in stream order, even while earlier output is still queued', async () => {
         const h = harness()
         await h.queue('remote-turn-1')
