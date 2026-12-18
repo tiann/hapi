@@ -2,7 +2,9 @@ import { useState } from 'react'
 import { MessagePrimitive, useAuiState, type TextMessagePart } from '@assistant-ui/react'
 import { useHappyChatContext } from '@/components/AssistantChat/context'
 import type { HappyChatMessageMetadata } from '@/lib/assistant-runtime'
-import { MessageStatusIndicator } from '@/components/AssistantChat/messages/MessageStatusIndicator'
+import { useOptionalQueuedMessageActions } from '@/components/AssistantChat/queuedMessageActions'
+import { usePendingMessageRow, UserSendLine } from '@/components/AssistantChat/messages/UserSendState'
+import { UserTranslationNote } from '@/components/AssistantChat/messages/UserTranslationNote'
 import { MessageAttachments } from '@/components/AssistantChat/messages/MessageAttachments'
 import { UserBubbleContent, getUserBubbleClassName, shouldShowMessageStatus } from '@/components/AssistantChat/messages/user-bubble'
 import { CliOutputBlock } from '@/components/CliOutputBlock'
@@ -93,7 +95,22 @@ export function HappyUserMessage() {
     }
     const canRetry = status === 'failed' && typeof localId === 'string' && Boolean(ctx.onRetryMessage)
     const onRetry = canRetry ? () => ctx.onRetryMessage!(localId) : undefined
-    const showStatus = shouldShowMessageStatus(status)
+    // A send that failed stays in the thread as a bubble that says so, with a retry, a way back
+    // into the composer and a way to drop it. A message still on its way to the agent is not drawn
+    // here (see PendingUserMessages); `invokedAt` is null for a row the agent took before the
+    // device heard of it, and that one is simply a sent message.
+    const showSendState = invokedAt == null && shouldShowMessageStatus(status)
+    const failedRow = usePendingMessageRow(ctx.sessionId, localId, showSendState)
+    const queuedActions = useOptionalQueuedMessageActions()
+    const failedState = showSendState && failedRow && queuedActions
+        ? {
+            sessionId: ctx.sessionId,
+            row: failedRow,
+            actions: queuedActions.row(failedRow),
+            agentBusy: threadIsRunning,
+            onRetry,
+        }
+        : null
 
     const historyLocked = isConversationHistoryBlocked(ctx.metadata)
     const history = historyLocked
@@ -176,38 +193,18 @@ export function HappyUserMessage() {
                         </details> : null}
                         {hasAttachments ? <MessageAttachments attachments={attachments} /> : null}
                     </div>
-                    {showStatus && (
-                        <div className="happy-message-actions-first-line flex shrink-0 items-center gap-1">
-                            {showStatus ? <MessageStatusIndicator status={status} onRetry={onRetry} /> : null}
-                        </div>
-                    )}
                 </div>
-                {isTranslated ? (
-                    <button
-                        type="button"
-                        aria-pressed={showSentText}
-                        onClick={() => setShowSentText((value) => !value)}
-                        className="mt-1 inline-flex items-center gap-1 text-[10px] leading-none text-[var(--app-hint)] hover:underline"
-                    >
-                        <span>{t('chat.translated.label')}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{t(showSentText ? 'chat.translated.showOriginal' : 'chat.translated.showSent')}</span>
-                    </button>
-                ) : translationFailed ? (
-                    <span
-                        title={t('chat.translated.failedTitle')}
-                        className="mt-1 inline-flex items-center gap-1 text-[10px] leading-none text-[var(--app-hint)]"
-                    >
-                        {t('chat.translated.failed')}
-                    </span>
-                ) : status === 'sending' && ctx.inputTranslationEnabled && !text.trimStart().startsWith('/') ? (
-                    <span
-                        role="status"
-                        className="mt-1 inline-flex items-center gap-1 text-[10px] leading-none text-[var(--app-hint)]"
-                    >
-                        {t('chat.translated.pending')}
-                    </span>
-                ) : null}
+                {/* A send that failed says so under the text, with what can be done about it at the end of the line. */}
+                {failedState ? <UserSendLine {...failedState} /> : null}
+                <UserTranslationNote
+                    text={text}
+                    translatedFrom={translatedFrom}
+                    translationFailed={translationFailed}
+                    sending={status === 'sending'}
+                    inputTranslationEnabled={ctx.inputTranslationEnabled}
+                    showSentText={showSentText}
+                    onToggleSentText={() => setShowSentText((value) => !value)}
+                />
                 {steered ? (
                     <span
                         title={t('queuedMessages.steeredBadgeTitle')}

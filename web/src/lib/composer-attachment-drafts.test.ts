@@ -436,3 +436,27 @@ describe('composer-attachment-drafts', () => {
         )).rejects.toThrow(/quota exceeded|Composer draft/)
     })
 })
+
+describe('attachment draft writes', () => {
+    beforeEach(() => {
+        vi.stubGlobal('indexedDB', undefined)
+        vi.resetModules()
+    })
+
+    afterEach(() => {
+        vi.unstubAllGlobals()
+    })
+
+    it('counts a save, a clear and a move', async () => {
+        const mod = await import('./composer-attachment-drafts')
+        const file = new File(['payload'], 'notes.txt')
+        expect(mod.getAttachmentDraftWriteRevision('session-target')).toBe(0)
+        mod.saveDraftAttachments('session-target', [{ id: 'a1', file }])
+        expect(mod.getAttachmentDraftWriteRevision('session-target')).toBe(1)
+        mod.clearDraftAttachments('session-target')
+        expect(mod.getAttachmentDraftWriteRevision('session-target')).toBe(2)
+        await mod.moveDraftAttachments('session-source', 'session-target', () => [{ id: 'a1', file }])
+        expect(mod.getAttachmentDraftWriteRevision('session-target')).toBe(3)
+        expect(mod.getAttachmentDraftWriteRevision('session-source')).toBe(1)
+    })
+})

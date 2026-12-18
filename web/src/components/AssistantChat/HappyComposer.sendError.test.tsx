@@ -266,12 +266,13 @@ function renderComposer(
     initialSchedule: PendingSchedule | null = { type: 'absolute', ms: 1234 },
     piRunning = false,
     composerEnterBehavior: 'send' | 'newline' = 'send',
+    extra: { composerOverrides?: Partial<ComponentProps<typeof HappyComposer>> } = {},
 ) {
     const controls: { current: HarnessControls | null } = { current: null }
     runtime.sentIntents = []
     runtime.modelChanges = []
     runtime.composerEnterBehavior = composerEnterBehavior
-    render(<ComposerHarness initialText={initialText} initialSchedule={initialSchedule} piRunning={piRunning} controls={controls} />)
+    render(<ComposerHarness initialText={initialText} initialSchedule={initialSchedule} piRunning={piRunning} controls={controls} {...extra} />)
     return controls
 }
 
@@ -668,6 +669,48 @@ describe('HappyComposer send-error atomic restore', () => {
         expect(screen.getByTestId('pending-schedule')).toHaveTextContent('null')
     })
 
+    it('tells whoever sent it when a new draft keeps the failed text from coming back, so the message is not lost with the error', async () => {
+        const onSendErrorNotRestored = vi.fn()
+        const controls = renderComposer('failed text', { type: 'absolute', ms: 1234 }, false, 'send', { composerOverrides: { onSendErrorNotRestored } })
+        send()
+        acceptAndClearSchedule(controls)
+        fireEvent.change(input(), { target: { value: 'new draft' } })
+        setError(controls, fail(1))
+
+        await waitFor(() => expect(input()).toHaveValue('new draft'))
+        await waitFor(() => expect(onSendErrorNotRestored).toHaveBeenCalledWith(fail(1)))
+        // The error itself is dropped, as before: the draft is what the composer shows.
+        expect(screen.queryByText('failed-1')).toBeNull()
+    })
+
+    it('says nothing of the kind when it takes the text back', async () => {
+        const onSendErrorNotRestored = vi.fn()
+        const controls = renderComposer('failed text', { type: 'absolute', ms: 1234 }, false, 'send', { composerOverrides: { onSendErrorNotRestored } })
+        send()
+        acceptAndClearSchedule(controls)
+        setError(controls, fail(1))
+
+        await waitFor(() => expect(input()).toHaveValue('failed text'))
+        expect(onSendErrorNotRestored).not.toHaveBeenCalled()
+    })
+
+    it('and tells whoever sent it once it holds the text put back, so that the sender stops carrying the message', async () => {
+        // Until it does, the sender keeps the message, as one that may have to be brought back as a
+        // failed row should the page go before the composer has it.
+        const onSendErrorRestored = vi.fn()
+        const controls = renderComposer('failed text', { type: 'absolute', ms: 1234 }, false, 'send', { composerOverrides: { onSendErrorRestored } })
+        send()
+        acceptAndClearSchedule(controls)
+        setError(controls, fail(1))
+
+        await waitFor(() => expect(input()).toHaveValue('failed text'))
+        await waitFor(() => expect(onSendErrorRestored).toHaveBeenCalledTimes(1))
+        expect(onSendErrorRestored).toHaveBeenCalledWith(fail(1))
+        // Once: later changes to the composer are not news of it.
+        fireEvent.change(input(), { target: { value: 'failed text, edited' } })
+        expect(onSendErrorRestored).toHaveBeenCalledTimes(1)
+    })
+
     it('does not restore after a user types then deletes back to empty', async () => {
         const controls = renderComposer()
         send()
@@ -736,6 +779,36 @@ describe('HappyComposer send-error atomic restore', () => {
 
         await waitFor(() => expect(input()).toHaveValue('immediate'))
         expect(screen.getByTestId('pending-schedule')).toHaveTextContent('null')
+    })
+})
+
+describe('HappyComposer with a full outbox', () => {
+    it('keeps a message in the composer, and tells whoever listens, while the page already carries as many unsent sends as it keeps', async () => {
+        // Another send could only be carried by letting the oldest unsent one go, which may be a
+        // message the user has no other copy of: it is refused before the editor lets it go.
+        const { forgetSend, rememberSend, resetSendOutbox } = await import('@/lib/sendOutbox')
+        resetSendOutbox()
+        try {
+            for (let at = 0; at < 50; at++) {
+                rememberSend({ sessionId: 'elsewhere', text: `still unsent ${at}`, localId: `kept-${at}`, createdAt: 1_000, deliveryMode: 'queue', live: true, draftWrites: [] })
+            }
+            const onSendRefused = vi.fn()
+            renderComposer('', null, false, 'send', { composerOverrides: { onSendRefused } })
+            fireEvent.change(input(), { target: { value: 'one more' } })
+            send()
+            expect(input()).toHaveValue('one more')
+            expect(runtime.sentIntents).toEqual([])
+            expect(onSendRefused).toHaveBeenCalledWith('outbox-full')
+            // Nothing carried was let go of to make room.
+            expect(JSON.parse(sessionStorage.getItem('hapi:send-outbox:v1') ?? '[]')).toHaveLength(50)
+            // Once one of them has gone there is room again, and the send goes through.
+            act(() => { forgetSend('elsewhere', 'kept-0') })
+            send()
+            expect(runtime.sentIntents).toEqual(['default'])
+            expect(input()).toHaveValue('')
+        } finally {
+            resetSendOutbox()
+        }
     })
 })
 
