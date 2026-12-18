@@ -386,15 +386,15 @@ export class SessionReceiptService {
 
     /**
      * A follow-up waiting for its retry lives only in a timer, so a restart drops it. The transcript still has
-     * it: a delivered receipt whose child's last reply came before a `ready` marker, with no newer prompt,
-     * and differs from what was reported. Send those again; the parent may not be back yet, so look a few times.
+     * it: a delivered receipt whose child's last reply came before a `ready` marker, with and differs from what was reported. Send those again; the parent may not be back yet, so look a few times.
      */
     private recoverFollowUps(attempt = 1): void {
         let waitingForParent = false
         for (const receipt of this.store.sessionReceipts.listDelivered(this.now() - SESSION_RECEIPT_MAX_AGE_MS)) {
             if (this.inFlight.has(`follow-up:${receipt.id}`)) continue
             const turnEnd = this.replyNow(receipt)
-            if (!turnEnd.endedByReady || turnEnd.sawLaterPrompt || turnEnd.outcome?.type !== 'replied') continue
+            // A newer prompt after that marker does not matter: the marker already ended the reply's own turn.
+            if (!turnEnd.endedByReady || turnEnd.outcome?.type !== 'replied') continue
             if (receipt.outcome?.type === 'replied' && receipt.outcome.text === turnEnd.outcome.text) continue
             if (!this.deps.getSession(receipt.parentSessionId)?.active) {
                 waitingForParent = true

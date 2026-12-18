@@ -950,6 +950,10 @@ describe('SessionReceiptService across a hub restart', () => {
         first.service.onTurnEndMarker('worker')
         await settle()
         expect(first.sent).toHaveLength(1)
+        // The worker moves on to a new prompt before the hub restarts.
+        first.store.messages.addMessage('worker', { role: 'user', content: { type: 'text', text: 'next' } }, 'task-2', null, 950)
+        first.store.messages.markMessagesInvoked('worker', ['task-2'], 950)
+        first.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Half a thought' } }, undefined, null, 960)
         first.service.dispose()
         first.store.close()
 
@@ -965,6 +969,7 @@ describe('SessionReceiptService across a hub restart', () => {
         await settle()
         expect(second.sent).toHaveLength(1)
         expect(second.sent[0].text).toContain('Final.')
+        expect(second.sent[0].text).not.toContain('Half a thought')
         // Recovered once: another pass does not repeat it.
         second.service.sweep()
         await settle()
