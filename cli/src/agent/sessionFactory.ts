@@ -499,6 +499,23 @@ export async function bootstrapExistingSession(options: {
                 ...options.metadataOverrides?.capabilities
             }
         }
+        // canonicalProjectPath on baseMetadata was realpathed against
+        // whatever buildSessionMetadata's own live worktree probe found —
+        // but preserved.worktree (restored above from the pre-existing
+        // session) or metadataOverrides can replace updated.worktree/path
+        // with a different basis afterward. Recompute from the basis
+        // `updated` actually ends up with instead of trusting a value
+        // computed against one that may have since been replaced; this runs
+        // on the session's own machine, so a second realpath is authoritative
+        // rather than a guess. Omit on failure, same as buildSessionMetadata:
+        // if the restored worktree's directory is gone here, absence is the
+        // safe answer, not the pre-override value.
+        const finalCanonicalProjectPath = resolveCanonicalProjectPath(updated.worktree?.basePath ?? updated.path)
+        if (finalCanonicalProjectPath) {
+            updated.canonicalProjectPath = finalCanonicalProjectPath
+        } else {
+            delete updated.canonicalProjectPath
+        }
         // A reopen invalidates any earlier confirmation before ACP reopens the
         // native session, including one supplied through metadata overrides.
         delete updated.dshConfirmedNativeId

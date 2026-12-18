@@ -1,6 +1,7 @@
 import os from 'node:os'
 import { randomUUID } from 'node:crypto'
-import { realpathSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Session } from '@/api/types'
 
@@ -208,6 +209,67 @@ describe('bootstrapExistingSession', () => {
                 startedFromRunner: true
             })
         )
+    })
+
+    it('recomputes canonicalProjectPath against the restored worktree, not the basis buildSessionMetadata\'s own probe used', async () => {
+        // The old session's stored worktree.basePath (restored by
+        // pickExistingSessionMetadata) is a real directory distinct from
+        // this resume's own workingDirectory — and this resume has no
+        // HAPI_WORKTREE_* env vars and workingDirectory is not a git repo,
+        // so buildSessionMetadata's own live probe finds no worktree at all.
+        // If canonicalProjectPath were trusted from that probe instead of
+        // recomputed against the restored worktree, it would end up absent
+        // (or pointing at workingDirectory) instead of the worktree's base.
+        const restoredWorktreeBase = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-reopen-worktree-'))
+        const liveWorkingDirectory = mkdtempSync(join(os.tmpdir(), 'hapi-sessionFactory-reopen-cwd-'))
+        try {
+            const session = createSession()
+            session.metadata = {
+                ...session.metadata!,
+                worktree: { basePath: restoredWorktreeBase, branch: 'feat', name: 'feat' }
+            }
+            const sessionClient = { updateMetadata: vi.fn() }
+            getSessionMock.mockResolvedValue(session)
+            getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
+            sessionSyncClientMock.mockReturnValue(sessionClient)
+            readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
+
+            const result = await bootstrapExistingSession({
+                sessionId: 'hapi-session-1',
+                flavor: 'claude',
+                workingDirectory: liveWorkingDirectory
+            })
+
+            expect(result.metadata.worktree?.basePath).toBe(restoredWorktreeBase)
+            expect(result.metadata.canonicalProjectPath).toBe(realpathSync(restoredWorktreeBase))
+            expect(result.metadata.canonicalProjectPath).not.toBe(realpathSync(liveWorkingDirectory))
+        } finally {
+            rmSync(restoredWorktreeBase, { recursive: true, force: true })
+            rmSync(liveWorkingDirectory, { recursive: true, force: true })
+        }
+    })
+
+    it('omits canonicalProjectPath on reopen when the restored worktree no longer exists on this machine', async () => {
+        const session = createSession()
+        const missingWorktreeBase = `${os.tmpdir()}/hapi-sessionFactory-reopen-missing-${randomUUID()}`
+        session.metadata = {
+            ...session.metadata!,
+            worktree: { basePath: missingWorktreeBase, branch: 'feat', name: 'feat' }
+        }
+        const sessionClient = { updateMetadata: vi.fn() }
+        getSessionMock.mockResolvedValue(session)
+        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
+        sessionSyncClientMock.mockReturnValue(sessionClient)
+        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
+
+        const result = await bootstrapExistingSession({
+            sessionId: 'hapi-session-1',
+            flavor: 'claude',
+            workingDirectory: os.tmpdir()
+        })
+
+        expect(result.metadata.worktree?.basePath).toBe(missingWorktreeBase)
+        expect(result.metadata).not.toHaveProperty('canonicalProjectPath')
     })
 
     it('refuses to reopen a hub-archived session (hub-archive resurrection guard)', async () => {
