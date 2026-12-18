@@ -3645,6 +3645,16 @@ export function SessionList(props: {
     )
     const [runningSectionCollapsed, setRunningSectionCollapsed] = useState(false)
     const [pinnedSectionCollapsed, setPinnedSectionCollapsed] = useState(false)
+    const [filterPinnedSectionCollapsed, setFilterPinnedSectionCollapsed] = useState(false)
+    const pinnedFiltering = isFiltering || showBlockedOnly
+    useEffect(() => {
+        if (!pinnedFiltering) setFilterPinnedSectionCollapsed(false)
+    }, [pinnedFiltering])
+    const pinnedSectionOpen = !(pinnedFiltering ? filterPinnedSectionCollapsed : pinnedSectionCollapsed)
+    const togglePinnedSection = () => {
+        const setCollapsed = pinnedFiltering ? setFilterPinnedSectionCollapsed : setPinnedSectionCollapsed
+        setCollapsed(value => !value)
+    }
     const autoExpandedSelectedSessionKeyRef = useRef<string | null>(null)
     const previousSelection = useRef(selectedSessionId)
     const groupOverrides = ephemeralFilter ? filterCollapseOverrides : collapseOverrides
@@ -4648,7 +4658,16 @@ export function SessionList(props: {
         // Blocked one — expand both or the jump lands on a zero-height row
         // inside a collapsed panel and appears to do nothing.
         setBlockedSectionCollapsed(false)
-        setPinnedSectionCollapsed(false)
+        if (target.globalPinned) {
+            const keepsPinnedFilter = renderedIds.has(target.id)
+                ? pinnedFiltering
+                : showBlockedOnly || listView.unreadOnly || timeRange !== null
+            if (keepsPinnedFilter) {
+                setFilterPinnedSectionCollapsed(false)
+            } else {
+                setPinnedSectionCollapsed(false)
+            }
+        }
         setPendingBlockedScrollId(target.id)
     }
 
@@ -4803,14 +4822,12 @@ export function SessionList(props: {
                     headerRect: headerRect('blocked-section')
                 },
                 {
-                    // `isFiltering` forces Pinned open, matching its own
-                    // `aria-expanded`, so it is only truly collapsed without one.
-                    ids: pinnedSectionCollapsed && !isFiltering ? pinnedBlockedIds : [],
+                    ids: pinnedSectionOpen ? [] : pinnedBlockedIds,
                     headerRect: headerRect('pinned-section')
                 }
             ]
         })
-    }, [blockedSectionCollapsed, blockedSectionSessions, pinnedSectionCollapsed, pinnedBlockedIds, isFiltering])
+    }, [blockedSectionCollapsed, blockedSectionSessions, pinnedSectionOpen, pinnedBlockedIds])
     useEffect(() => {
         const container = scrollContainerRef.current
         if (!container || blockedCount === 0) {
@@ -5276,17 +5293,17 @@ export function SessionList(props: {
                             className="group/pinned flex min-w-0 w-full select-none cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 transition-colors hover:bg-[var(--app-secondary-bg)]"
                             role="button"
                             tabIndex={0}
-                            aria-expanded={!pinnedSectionCollapsed || isFiltering}
-                            onClick={() => setPinnedSectionCollapsed((value) => !value)}
+                            aria-expanded={pinnedSectionOpen}
+                            onClick={togglePinnedSection}
                             onKeyDown={(event) => {
                                 if (event.key === 'Enter' || event.key === ' ') {
                                     event.preventDefault()
-                                    setPinnedSectionCollapsed((value) => !value)
+                                    togglePinnedSection()
                                 }
                             }}
                             title={t('sessions.pinnedSection')}
                         >
-                            <ChevronIcon className="h-3 w-3 shrink-0 text-[var(--app-hint)]/70" collapsed={pinnedSectionCollapsed && !isFiltering} />
+                            <ChevronIcon className="h-3 w-3 shrink-0 text-[var(--app-hint)]/70" collapsed={!pinnedSectionOpen} />
                             <PinnedSectionIcon className="h-3.5 w-3.5 shrink-0 text-[var(--app-hint)]" />
                             <span className="min-w-0 flex-1 truncate text-xs font-semibold text-[var(--app-fg)]">
                                 {t('sessions.pinnedSection')}
@@ -5295,8 +5312,8 @@ export function SessionList(props: {
                                 {globalPinnedSessions.length}
                             </span>
                         </div>
-                        <CollapsiblePanel open={!pinnedSectionCollapsed || isFiltering}>
-                                <div className="flex flex-col gap-0.5 py-1">
+                        <CollapsiblePanel open={pinnedSectionOpen}>
+                                <div className="flex flex-col gap-0.5 py-1" inert={!pinnedSectionOpen}>
                                     {globalPinnedSessions.map((s) => (
                                         <Fragment key={s.id}>
                                         <SessionItem
