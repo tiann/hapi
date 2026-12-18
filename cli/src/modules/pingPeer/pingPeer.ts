@@ -17,7 +17,10 @@ import {
     isObject,
     isSteeringSupportedForSession,
     hasActiveSteeringTurn,
+    computePendingRequests,
+    type AgentState,
     type MessageDeliveryMode,
+    type PendingRequest
 } from '@hapi/protocol'
 import { normalizeSessionIdPrefix } from '@hapi/protocol/sessionCitation'
 import { configuration } from '@/configuration'
@@ -66,8 +69,14 @@ export type PingPeerSessionSummary = {
     id: string
     active: boolean
     thinking?: boolean
-    agentState?: { steeringActive?: boolean; controlledByUser?: boolean } | null
+    /** What a full session row reports about itself; a list summary carries the counts below instead. */
+    agentState?: Pick<AgentState, 'controlledByUser' | 'requests' | 'steeringActive'> | null
     updatedAt?: number
+    /** Hub list summary: requests the agent is blocked on, counted in full and listed up to a cap. */
+    pendingRequestsCount?: number
+    pendingRequests?: PendingRequest[]
+    /** Hub list summary: background tasks the agent declared (Claude Code snapshots). */
+    backgroundTaskCount?: number
     metadata?: {
         name?: string
         flavor?: string | null
@@ -639,6 +648,30 @@ const PEER_LIST_FOOTER =
     'inspect_peer an unfamiliar peer before messaging it, and never broadcast.'
 
 /**
+ * True when the session waits on the operator: a pending tool-permission or
+ * question request. Reads the hub list summary when present, else the full
+ * row's `agentState.requests`.
+ */
+export function hasPendingRequests(session: Pick<PingPeerSessionSummary, 'agentState' | 'pendingRequestsCount' | 'pendingRequests'>): boolean {
+    if ((session.pendingRequestsCount ?? 0) > 0) return true
+    if (Array.isArray(session.pendingRequests) && session.pendingRequests.length > 0) return true
+    const requests = session.agentState?.requests
+    return typeof requests === 'object' && requests !== null && Object.keys(requests).length > 0
+}
+
+/** True when the agent declared background tasks (Claude Code `background_tasks_changed` snapshots). */
+export function hasBackgroundTasks(session: Pick<PingPeerSessionSummary, 'backgroundTaskCount'>): boolean {
+    return (session.backgroundTaskCount ?? 0) > 0
+}
+
+/** `busy [waiting] [background]` — the state word, then one bracket per thing holding the session. */
+export function formatPeerSessionState(session: PingPeerSessionSummary): string {
+    const state = session.active ? (session.thinking ? 'busy' : 'idle') : 'inactive'
+    const marks = [hasPendingRequests(session) ? '[waiting]' : null, hasBackgroundTasks(session) ? '[background]' : null].filter(Boolean)
+    return marks.length > 0 ? `${state} ${marks.join(' ')}` : state
+}
+
+/**
  * Human/agent-readable shortlist for MCP `list_peers` and `hapi ping-peer --list`.
  * Newest `updatedAt` first. Same hub/namespace as the caller credentials.
  */
@@ -664,12 +697,11 @@ export function formatPeerSessionsList(
         const meta = session.metadata
         const flavor = meta?.flavor ?? '?'
         const name = resolvePeerSessionLabel(session)
-        const state = session.active ? (session.thinking ? 'busy' : 'idle') : 'inactive'
         const sameMachine = Boolean(callerMachineId) && meta?.machineId === callerMachineId
         const machine = session.machineLabel ?? meta?.machineId?.slice(0, 8) ?? '?'
         const sameCwd = sameMachine && Boolean(callerPath) && meta?.path === callerPath
         const marks = [sameMachine ? 'same-machine' : null, sameCwd ? 'same-cwd' : null].filter(Boolean)
-        return `  ${session.id}  ${state}  flavor=${flavor}  machine=${machine}  cwd=${meta?.path ?? '?'}`
+        return `  ${session.id}  ${formatPeerSessionState(session)}  flavor=${flavor}  machine=${machine}  cwd=${meta?.path ?? '?'}`
             + `${marks.length > 0 ? `  [${marks.join(', ')}]` : ''}  ${name}`
     })
     const omitted = sorted.length - rows.length
@@ -882,9 +914,13 @@ export type InspectPeerResult = {
     machine: string | null
     lifecycleState: string | null
     updatedAt: number | null
+    /** Tool-permission / question requests the agent is blocked on, oldest first: all of them, with their kind. */
+    pendingRequests: PendingRequest[]
     messages: InspectPeerMessage[]
 }
 
+/** An inspection wants every request the session waits on, not the few the list summary carries. */
+const INSPECT_REQUEST_CAP = Number.MAX_SAFE_INTEGER
 const DEFAULT_INSPECT_MESSAGE_LIMIT = 30
 const MAX_INSPECT_MESSAGE_LIMIT = 100
 const MAX_SNIPPET_CHARS = 1_200
@@ -1032,12 +1068,14 @@ export async function inspectPeer(options: InspectPeerOptions): Promise<InspectP
             : typeof matched.updatedAt === 'number'
                 ? matched.updatedAt
                 : null,
+        pendingRequests: computePendingRequests(live.agentState, typeof live.updatedAt === 'number' ? live.updatedAt : 0, INSPECT_REQUEST_CAP),
         messages
     }
 }
 
 /** Human/agent-readable report for MCP tool results and CLI stdout. */
 export function formatInspectPeerReport(result: InspectPeerResult): string {
+    const pending = result.pendingRequests
     const lines: string[] = [
         `sessionId: ${result.sessionId}`,
         `path: /sessions/${result.sessionId}`,
@@ -1049,8 +1087,14 @@ export function formatInspectPeerReport(result: InspectPeerResult): string {
         `machine: ${result.machine ?? '(unknown)'}`,
         `cwd: ${result.path ?? '(unknown)'}`,
         `updatedAt: ${result.updatedAt ?? '(unknown)'}`,
-        `messages (text snippets, newest page): ${result.messages.length}`
+        `pending requests (waiting on an answer): ${pending.length}`
     ]
+    for (const request of pending) {
+        // `since` is 0 only for a request stored without a time, on a row without one either.
+        const since = request.since > 0 ? ` since ${new Date(request.since).toISOString()}` : ''
+        lines.push(`  - id ${request.id}  ${request.tool} (${request.kind === 'input' ? 'question' : 'permission'})${since}`)
+    }
+    lines.push(`messages (text snippets, newest page): ${result.messages.length}`)
     if (result.messages.length === 0) {
         lines.push('(no extractable user/assistant text in this page)')
     } else {
