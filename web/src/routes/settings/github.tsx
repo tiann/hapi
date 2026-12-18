@@ -355,19 +355,27 @@ export default function SettingsGithubPage() {
                                             <p>
                                                 {check.expiresAt
                                                     ? t(
-                                                        new Date(check.expiresAt).getTime() <= Date.now()
-                                                            // "Expired" asserts a cause -- reserve it for a
-                                                            // confirmed expiry. A 'valid' result (GitHub
-                                                            // accepted the request despite a stale header) or
-                                                            // an 'inferred' one (rejection + a passed date,
-                                                            // causally unestablished -- see the headline above)
-                                                            // get the neutral framing instead: the date is
-                                                            // real, but calling it "Expired" here would assert
-                                                            // more than either case has actually shown.
-                                                            ? (check.result === 'expired' && check.expiredReason === 'confirmed'
-                                                                ? 'settings.github.expiry.past'
-                                                                : 'settings.github.expiry.recorded')
-                                                            : 'settings.github.expiry',
+                                                        // A confirmed expiry is "Expired" regardless of what
+                                                        // the date itself says -- GitHub's own message is the
+                                                        // authority here, and `expiresAt` can be a STALE date
+                                                        // carried forward from an earlier check (see
+                                                        // confirmedExpiredWithoutDate's doc comment), so a
+                                                        // still-future carried date must not contradict a
+                                                        // confirmed-expired headline with "Expires {date}".
+                                                        check.result === 'expired' && check.expiredReason === 'confirmed'
+                                                            ? 'settings.github.expiry.past'
+                                                            : new Date(check.expiresAt).getTime() <= Date.now()
+                                                                // "Expired" asserts a cause -- reserve it for a
+                                                                // confirmed expiry (handled above). A 'valid'
+                                                                // result (GitHub accepted the request despite a
+                                                                // stale header) or an 'inferred' one (rejection
+                                                                // + a passed date, causally unestablished -- see
+                                                                // the headline above) get the neutral framing
+                                                                // instead: the date is real, but calling it
+                                                                // "Expired" here would assert more than either
+                                                                // case has actually shown.
+                                                                ? 'settings.github.expiry.recorded'
+                                                                : 'settings.github.expiry',
                                                         { date: new Date(check.expiresAt).toLocaleString() }
                                                     )
                                                     : t('settings.github.expiry.none')}

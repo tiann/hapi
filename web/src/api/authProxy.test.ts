@@ -49,21 +49,50 @@ describe('fetchThroughAuthProxy', () => {
         expect(fetchMock.mock.calls[1][1]).not.toHaveProperty('redirect')
     })
 
-    it('refuses to retry an opaqueredirect for a body-bearing request, instead of risking a 307/308 forwarding that body to the redirect target', async () => {
+    it('refuses to retry an opaqueredirect for a body-bearing request by default, instead of risking a 307/308 forwarding that body to the redirect target -- even when the retry would otherwise have succeeded', async () => {
         // redirect: 'manual' reports an intercepted redirect as
         // type:'opaqueredirect' regardless of its real status -- there is
         // no way to tell a body-dropping 301/302 apart from a
         // body-preserving 307/308 at this point. A request with a body
         // (e.g. a PUT carrying a secret) can't safely retry on that
-        // ambiguity, so it must throw instead of ever attempting the
-        // second fetch.
-        fetchMock.mockResolvedValueOnce(opaqueRedirect())
+        // ambiguity by default, so it must throw instead of ever attempting
+        // the second fetch -- queuing a response for that second fetch
+        // anyway (rather than leaving it unconfigured) proves this is a
+        // deliberate refusal, not just a retry that happens to fail on its
+        // own: a redirect that WOULD have succeeded must still be refused.
+        fetchMock
+            .mockResolvedValueOnce(opaqueRedirect())
+            .mockResolvedValueOnce({ type: 'basic', status: 200, ok: true } as Response)
 
         const init: RequestInit = { method: 'PUT', body: JSON.stringify({ token: 'github_pat_secret' }) }
         const error = await fetchThroughAuthProxy('https://h.example/api/settings/github-credential', init).catch((e) => e)
 
         expect(error).toBeInstanceOf(AuthProxyRedirectError)
         expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('retries a body-bearing request when the call site opts in with allowBodyRedirectRetry, and returns the retry response -- the opt-out exists because some flows (sign-in, passkey) cannot function behind a proxy without it', async () => {
+        const retry = { type: 'basic', status: 200, ok: true } as Response
+        fetchMock.mockResolvedValueOnce(opaqueRedirect()).mockResolvedValueOnce(retry)
+
+        const init: RequestInit = { method: 'POST', body: JSON.stringify({ accessToken: 'tok' }) }
+        await expect(
+            fetchThroughAuthProxy('https://h.example/api/auth', init, { allowBodyRedirectRetry: true })
+        ).resolves.toBe(retry)
+        expect(fetchMock).toHaveBeenCalledTimes(2)
+        expect(fetchMock.mock.calls[1][1]).toBe(init)
+    })
+
+    it('still throws AuthProxyRedirectError for an opted-in body-bearing request when the retry itself fails (e.g. a cross-origin redirect the browser cannot follow)', async () => {
+        fetchMock
+            .mockResolvedValueOnce(opaqueRedirect())
+            .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+        const init: RequestInit = { method: 'POST', body: JSON.stringify({ accessToken: 'tok' }) }
+        const error = await fetchThroughAuthProxy('https://h.example/api/auth', init, { allowBodyRedirectRetry: true }).catch((e) => e)
+
+        expect(error).toBeInstanceOf(AuthProxyRedirectError)
+        expect(fetchMock).toHaveBeenCalledTimes(2)
     })
 
     it('throws AuthProxyRedirectError when the retry rejects with a TypeError', async () => {

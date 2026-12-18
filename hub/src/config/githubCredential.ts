@@ -280,7 +280,17 @@ export async function checkGithubToken(
 ): Promise<GithubCredentialCheck> {
     const checkedAt = new Date().toISOString()
     const sameCredential = previousRecord?.token === token
-    const previousExpiresAt = sameCredential ? (previousRecord.check?.expiresAt ?? null) : null
+    // Every resolveExpiresAt fallback below reads THIS (confirmed-only),
+    // never `previousRecord.check?.expiresAt` -- a display-only date from a
+    // non-confirming response (rate_limited/invalid/error carrying forward
+    // a header that happened to be present, or simply the last thing shown)
+    // must not become this round's `expiresAt`, because deriveConfirmedState
+    // promotes a 'valid'/'expired' result's `expiresAt` directly into
+    // `confirmedExpiresAt` -- laundering an unconfirmed display value into
+    // confirmed evidence the moment a later check succeeds with no fresh
+    // header of its own. Rooting every fallback in the confirmed lineage
+    // instead means a successful check with no header re-confirms the last
+    // genuinely confirmed date (or null), never a speculative one.
     const confirmedExpiresAt = sameCredential ? (previousRecord.confirmedExpiresAt ?? null) : null
     const confirmedInvalidBeforeExpiry = sameCredential && (previousRecord.confirmedInvalidBeforeExpiry ?? false)
     const confirmedExpiredWithoutDate = sameCredential && (previousRecord.confirmedExpiredWithoutDate ?? false)
@@ -300,7 +310,7 @@ export async function checkGithubToken(
         return {
             result: 'invalid',
             login: null,
-            expiresAt: resolveExpiresAt(null, previousExpiresAt),
+            expiresAt: resolveExpiresAt(null, confirmedExpiresAt),
             expiredReason: null,
             visibleRepoCount: null,
             visibleRepos: [],
@@ -328,7 +338,7 @@ export async function checkGithubToken(
         return {
             result: 'error',
             login: null,
-            expiresAt: resolveExpiresAt(null, previousExpiresAt),
+            expiresAt: resolveExpiresAt(null, confirmedExpiresAt),
             expiredReason: null,
             visibleRepoCount: null,
             visibleRepos: [],
@@ -340,7 +350,7 @@ export async function checkGithubToken(
         }
     }
 
-    const expiresAt = resolveExpiresAt(response.headers.get('github-authentication-token-expiration'), previousExpiresAt)
+    const expiresAt = resolveExpiresAt(response.headers.get('github-authentication-token-expiration'), confirmedExpiresAt)
     const classicScopes = parseScopes(response.headers.get('x-oauth-scopes'))
 
     if (response.status === 401) {

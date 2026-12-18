@@ -705,6 +705,54 @@ describe('githubCredential', () => {
             expect(status?.check?.expiredReason).toBe('confirmed')
         })
 
+        it('does not let a rate-limited response\'s display-only expiry header get promoted to confirmedExpiresAt by a later successful check with no header of its own', async () => {
+            dir = makeTempDir()
+            // No expiry header at all on the first successful check -- a
+            // classic PAT without one set, or simply a response that never
+            // sent one. confirmedExpiresAt starts (and stays, through this
+            // step) null.
+            const validFetchNoHeader = (async (url: string | URL) => {
+                const href = url.toString()
+                if (href.endsWith('/user')) return jsonResponse({ login: 'octocat' })
+                return jsonResponse([])
+            }) as unknown as typeof fetch
+            await setGithubCredential(dir, 'github_pat_abcdef1234', 0, validFetchNoHeader)
+
+            // A rate-limited response that (unusually, but possible -- e.g. a
+            // caching edge) DOES carry a fresh expiry header. This is real
+            // data worth DISPLAYING, but it came from a check that did not
+            // itself succeed, so it must never become confirmed evidence.
+            const spuriousExpiry = new Date(Date.now() + 86_400_000).toISOString().slice(0, 19) + '.000Z'
+            const rateLimitedWithHeader = (async () =>
+                jsonResponse(
+                    { message: 'rate limited' },
+                    { status: 403, headers: { 'x-ratelimit-remaining': '0', 'github-authentication-token-expiration': toGithubExpiryHeader(spuriousExpiry) } }
+                )
+            ) as unknown as typeof fetch
+            const rateLimitedStatus = await recheckGithubCredential(dir, rateLimitedWithHeader)
+            expect(rateLimitedStatus?.check?.result).toBe('rate_limited')
+            // Displayed, because it's real data from this exact response.
+            expect(rateLimitedStatus?.check?.expiresAt).toBe(spuriousExpiry)
+
+            // A genuinely successful check, but THIS response has no header
+            // of its own. Before the fix, resolveExpiresAt's fallback was
+            // the previous check's DISPLAYED expiresAt (the rate-limited
+            // response's spurious header) -- laundering it into
+            // confirmedExpiresAt the moment this 'valid' result landed.
+            const status = await recheckGithubCredential(dir, validFetchNoHeader)
+            expect(status?.check?.result).toBe('valid')
+            expect(status?.check?.expiresAt).toBeNull()
+
+            // Prove it didn't just fail to display -- prove it was never
+            // confirmed, by sending a later generic 401 with no evidence of
+            // its own. If the spurious date had been confirmed, this would
+            // incorrectly infer 'expired' (the date is in the future, so it
+            // can't reach that state) instead of 'invalid'.
+            const genericUnauthorizedFetch = (async () => jsonResponse({ message: 'Bad credentials' }, { status: 401 })) as unknown as typeof fetch
+            const finalStatus = await recheckGithubCredential(dir, genericUnauthorizedFetch)
+            expect(finalStatus?.check?.result).toBe('invalid')
+        })
+
         it('recheck discards its result instead of resurrecting a credential cleared while the check was in flight', async () => {
             dir = makeTempDir()
             const seedFetch = (async () => jsonResponse({ login: 'octocat' })) as unknown as typeof fetch
