@@ -217,7 +217,12 @@ export type GithubIssueFetchResult =
     | { kind: 'ok'; state: GithubIssueState }
     | { kind: 'miss' }
     | { kind: 'rate_limited' }
-    | { kind: 'deferred' }
+    /**
+     * Lookup skipped for now. Optional {@link retryAfter} is a hub epoch ms
+     * deadline (item cooldown / global backoff) so the sweep can defer
+     * transcript recovery until a retry can actually proceed.
+     */
+    | { kind: 'deferred'; retryAfter?: number }
 
 export type CachedGithubVerdict = {
     verdict: BlockerResolutionVerdict
@@ -669,6 +674,12 @@ export type EvaluateBlockedSessionResult = {
     clearance: BlockerClearance | null
     /** True when a GitHub lookup was deferred (budget / cooldown) — do not stamp session cooldown. */
     deferred: boolean
+    /**
+     * Hub epoch ms until a deferred GitHub lookup can usefully retry.
+     * Sweep stores this on {@link BlockerResolutionSweepState.githubRetryAfter}
+     * so transcript recovery does not re-run every inactivity tick.
+     */
+    retryAfter?: number
 }
 
 /**
@@ -815,7 +826,11 @@ export async function evaluateBlockedSessionDetailed(
                     byItem,
                     updatedAt: now
                 })
-                return { clearance: null, deferred: true }
+                return {
+                    clearance: null,
+                    deferred: true,
+                    retryAfter: result.retryAfter
+                }
             }
             if (result.kind === 'rate_limited' || result.kind === 'miss') {
                 deps.setGithubVerdictCache?.(null)
@@ -862,7 +877,11 @@ export async function evaluateBlockedSessionDetailed(
                 byItem,
                 updatedAt: now
             })
-            return { clearance: null, deferred: true }
+            return {
+                clearance: null,
+                deferred: true,
+                retryAfter: result.retryAfter
+            }
         }
         if (result.kind === 'rate_limited' || result.kind === 'miss') {
             deps.setGithubVerdictCache?.(null)
@@ -964,7 +983,7 @@ export function createGithubIssueFetcher(
         const now = nowFn()
         const lastNetwork = itemLastNetworkAt.get(itemKey) ?? 0
         if (now - lastNetwork < itemCooldownMs) {
-            return { kind: 'deferred' }
+            return { kind: 'deferred', retryAfter: lastNetwork + itemCooldownMs }
         }
 
         if (options.tryConsumeGithubRequest && !options.tryConsumeGithubRequest()) {
@@ -1048,8 +1067,8 @@ export type BlockerResolutionSweepState = {
     githubVerdictBySession: Map<string, GithubVerdictCacheEntry>
     /**
      * Skip re-evaluating (and transcript recovery) until this hub time.
-     * Used during global GitHub backoff so deferred waits do not decode
-     * full history windows every 5s tick.
+     * Used for global GitHub backoff and per-item cooldown so deferred
+     * waits do not decode full history windows every 5s tick.
      */
     githubRetryAfter: Map<string, number>
 }
@@ -1153,7 +1172,10 @@ export async function runBlockerResolutionSweep(
             // Skipped-by-backoff is deferral, not a completed check — do not
             // stamp the hourly session cooldown.
             if (now < input.state.githubRateLimitedUntil) {
-                return { kind: 'deferred' }
+                return {
+                    kind: 'deferred',
+                    retryAfter: input.state.githubRateLimitedUntil
+                }
             }
             // Charge immediately before the outbound attempt (shared state).
             if (input.state.githubRequestsThisTick >= maxGithubPerTick) {
@@ -1231,15 +1253,15 @@ export async function runBlockerResolutionSweep(
 
         if (input.isCancelled?.()) return cleared
 
-        // Budget / item-cooldown / global-backoff deferral — retry next tick.
-        // During global GitHub backoff, schedule the next attempt at backoff
-        // end so transcript recovery does not re-run every 5s.
+        // Budget / item-cooldown / global-backoff deferral — retry next tick
+        // unless a concrete retryAfter was provided (item cooldown or backoff).
         if (detailed.deferred) {
-            if (now < input.state.githubRateLimitedUntil) {
-                input.state.githubRetryAfter.set(
-                    footerKey,
-                    input.state.githubRateLimitedUntil
-                )
+            const retryAfter = detailed.retryAfter
+                ?? (now < input.state.githubRateLimitedUntil
+                    ? input.state.githubRateLimitedUntil
+                    : 0)
+            if (retryAfter > now) {
+                input.state.githubRetryAfter.set(footerKey, retryAfter)
             }
             continue
         }

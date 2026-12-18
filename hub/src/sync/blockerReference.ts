@@ -383,11 +383,15 @@ export function githubRefRequiresMerge(
 function githubRefRequiresPullRequest(
     text: string,
     matchStart: number,
+    matchEnd: number,
     urlKind?: string
 ): boolean {
     if (urlKind === 'pull') return true
     const before = text.slice(Math.max(0, matchStart - 48), matchStart)
-    return /\b(PRs?|pull\s*requests?)\b/i.test(before)
+    if (/\b(PRs?|pull\s*requests?)\b/i.test(before)) return true
+    // Inline shorthand: `owner/repo#PR 42` / `#PR 42` — the PR marker sits
+    // inside the cite span, not in the prefix window before it.
+    return /#\s*PR\s*\d+/i.test(text.slice(matchStart, matchEnd))
 }
 
 function maybeGithubDependency(
@@ -401,7 +405,7 @@ function maybeGithubDependency(
     const requiresMerge = githubRefRequiresMerge(text, matchStart, matchEnd) || undefined
     const requiresPullRequest =
         requiresMerge
-        || githubRefRequiresPullRequest(text, matchStart, urlKind)
+        || githubRefRequiresPullRequest(text, matchStart, matchEnd, urlKind)
         || undefined
     return {
         ...ref,
@@ -681,9 +685,13 @@ function rejectIfParenthetical(text: string): boolean {
  * Residual prose after removing the single cite must be only supported wait
  * scaffolding (cues that introduce the cite / merge predicate). Anything else
  * is an unverified condition — keep the badge.
+ *
+ * Peer waits that name specific work (`finishing the rebase`) are not
+ * generic session-completion waits: Variant A cannot verify that work, so
+ * they stay out of the scaffolding set.
  */
 const SUPPORTED_SINGLE_WAIT_SCAFFOLDING_RE =
-    /^(?:waiting(?:\s+on|\s+for)?|blocked(?:\s+(?:on|until))?|depends\s+on|until|once|when|retry\s+once)(?:\s+(?:upstream\s+)?(?:prs?|pull\s*requests?|issues?))?(?:\s+peer|\s+session)?(?:\s+(?:to\s+)?(?:merge|merges|land|close|finish(?:ing)?(?:\s+the\s+\w+)?|done|complete|be\s+merged|must\s+be\s+merged))?\.?$|^(?:(?:to\s+)?(?:merge|merges|must\s+be\s+merged|be\s+merged))\.?$/i
+    /^(?:waiting(?:\s+on|\s+for)?|blocked(?:\s+(?:on|until))?|depends\s+on|until|once|when|retry\s+once)(?:\s+(?:upstream\s+)?(?:prs?|pull\s*requests?|issues?))?(?:\s+peer|\s+session)?(?:\s+(?:to\s+)?(?:merge|merges|land|close|finish(?:ing)?|done|complete|be\s+merged|must\s+be\s+merged))?\.?$|^(?:(?:to\s+)?(?:merge|merges|must\s+be\s+merged|be\s+merged))\.?$/i
 
 export function isCompleteSingleDependencyWait(
     text: string,

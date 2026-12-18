@@ -3114,7 +3114,8 @@ export class SyncEngine {
         const messages = this.store.messages.getMessages(session.id, NOTIFY_BACKFILL_MESSAGE_SCAN_MAX)
         const footer = findMatchingNotifySummaryInMessages(messages, {
             status: notify.status,
-            at: notify.at
+            at: notify.at,
+            note: notify.note
         })
         if (!footer) return null
         // Mirror pickNotifyNote's equality guard (without display clamp): when
@@ -3142,7 +3143,8 @@ export class SyncEngine {
         const messages = this.store.messages.getMessages(peer.id, NOTIFY_BACKFILL_MESSAGE_SCAN_MAX)
         const footer = findMatchingNotifySummaryInMessages(messages, {
             status: notify.status,
-            at: notify.at
+            at: notify.at,
+            note: notify.note
         })
         if (!footer) return null
         return { action: footer.action ?? null, summary: footer.summary ?? null }

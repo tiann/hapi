@@ -329,6 +329,25 @@ describe('selectAutoClearableBlockerReferences — complete-match single depende
             kind: 'github',
             requiresPullRequest: true
         })
+        const inlineRefs = parseBlockerReferences('Waiting on acme/app#PR 42')
+        expect(inlineRefs[0]).toMatchObject({
+            kind: 'github',
+            number: 42,
+            requiresPullRequest: true
+        })
+    })
+
+    it('rejects peer waits that name specific work', () => {
+        const id = '96f67085-aaaa-4bbb-8ccc-ddddeeeeffff'
+        expect(selectAutoClearableBlockerReferences(
+            `Blocked on peer /sessions/${id} finishing the rebase`
+        )).toEqual([])
+        expect(keysOf(selectAutoClearableBlockerReferences(
+            `Blocked on peer /sessions/${id}`
+        ))).toEqual([`session:${id}`])
+        expect(keysOf(selectAutoClearableBlockerReferences(
+            `Blocked on peer /sessions/${id} finishing`
+        ))).toEqual([`session:${id}`])
     })
 
     it('requires merge evidence for to-land waits', () => {

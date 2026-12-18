@@ -848,18 +848,20 @@ export function extractSessionNotifySignal(
  * Find the transcript message that produced the session's current notify
  * footer and return its original {@link NotifySummary} fields (#2966 Approach).
  *
- * Matching is status + authorship `at` (not the derived display note): the
- * base formatter used to store `action` alone, so the persisted note cannot
- * distinguish a single-cite wait from one whose summary also required
- * approval. Newest matching message wins. Returns null when unavailable.
+ * Matching is status + authorship `at` first. When the stored display note is
+ * available, it narrows the source after a Codex Desktop merge can append a
+ * second footer that shares status+at with the retained unresolved one.
+ * When multiple matches still disagree on original fields, return null
+ * (fail closed) rather than guessing.
  */
 export function findMatchingNotifySummaryInMessages(
     messages: ReadonlyArray<{ content: unknown; createdAt: number }>,
-    notify: { status: string; at: number }
+    notify: { status: string; at: number; note?: string | null }
 ): NotifySummary | null {
     const expectedStatus = normalizeNotifyStatus(notify.status)
     if (!expectedStatus) return null
 
+    const matches: NotifySummary[] = []
     for (let i = messages.length - 1; i >= 0; i--) {
         const message = messages[i]
         if (!message) continue
@@ -874,9 +876,27 @@ export function findMatchingNotifySummaryInMessages(
         const footer = extractNotifySummary(plainText)
         if (!footer) continue
         if (normalizeNotifyStatus(footer.status) !== expectedStatus) continue
-        return footer
+        matches.push(footer)
     }
-    return null
+    if (matches.length === 0) return null
+
+    let candidates = matches
+    const expectedNote = typeof notify.note === 'string' ? notify.note.trim() : ''
+    if (expectedNote.length > 0) {
+        const noteMatched = matches.filter((footer) => {
+            const picked = pickNotifyNote(footer)
+            return picked != null && picked.trim() === expectedNote
+        })
+        // Stored note available but no transcript row reproduces it → ambiguous.
+        if (noteMatched.length === 0) return null
+        candidates = noteMatched
+    }
+
+    const fingerprints = new Set(
+        candidates.map((footer) => `${footer.action ?? ''}\0${footer.summary ?? ''}`)
+    )
+    if (fingerprints.size > 1) return null
+    return candidates[0] ?? null
 }
 
 /**

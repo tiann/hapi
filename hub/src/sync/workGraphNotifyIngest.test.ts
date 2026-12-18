@@ -1297,6 +1297,51 @@ describe('extractSessionNotifySignal (#1717 blocked session-list chrome)', () =>
         )).toBeNull()
     })
 
+    it('findMatchingNotifySummaryInMessages fails closed when same-at footers disagree', () => {
+        const retained = assistantOutput(
+            'AGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({
+                version: 1,
+                status: 'blocked',
+                action: 'Waiting on acme/app#41',
+                summary: 'Still open'
+            })
+        )
+        const appended = assistantOutput(
+            'AGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({
+                version: 1,
+                status: 'blocked',
+                action: 'Waiting on acme/app#99',
+                summary: 'Already closed elsewhere'
+            })
+        )
+        // No display note → ambiguous originals must not pick the appended row.
+        expect(findMatchingNotifySummaryInMessages(
+            [
+                { content: retained, createdAt: ts },
+                { content: appended, createdAt: ts }
+            ],
+            { status: 'blocked', at: ts }
+        )).toBeNull()
+
+        // Stored note narrows to the retained unresolved footer.
+        expect(findMatchingNotifySummaryInMessages(
+            [
+                { content: retained, createdAt: ts },
+                { content: appended, createdAt: ts }
+            ],
+            {
+                status: 'blocked',
+                at: ts,
+                note: 'Waiting on acme/app#41\nStill open'
+            }
+        )).toMatchObject({
+            action: 'Waiting on acme/app#41',
+            summary: 'Still open'
+        })
+    })
+
     it('falls back to summary when the footer carries no action', () => {
         const signal = extractSessionNotifySignal(
             assistantOutput('AGENT_NOTIFY_SUMMARY {"version":1,"status":"stalled","summary":"waiting on review"}'),

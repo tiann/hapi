@@ -273,6 +273,53 @@ describe('evaluateBlockedSession', () => {
         expect(clearance!.reason.startsWith(AUTO_RESOLVED_REASON_PREFIX)).toBe(true)
     })
 
+    it('does not clear a named-work peer wait on unrelated peer completion', async () => {
+        const peerId = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff'
+        const blocked = session({
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 30_000,
+                note: `Blocked on peer /sessions/${peerId} finishing the rebase`
+            }
+        })
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => ({ kind: 'miss' }),
+            getSession: (id, namespace) => id === peerId && namespace === 'default'
+                ? session({
+                    id: peerId,
+                    namespace: 'default',
+                    lastNotify: {
+                        status: 'done',
+                        at: NOW,
+                        note: null
+                    }
+                })
+                : null,
+            getPeerCompletionFooter: () => ({
+                action: null,
+                summary: 'Lint fixes complete'
+            })
+        }
+        expect(await evaluateBlockedSession(blocked, deps)).toBeNull()
+    })
+
+    it('does not clear owner/repo#PR N waits on a closed ordinary issue', async () => {
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => ({
+                kind: 'ok',
+                state: { state: 'closed' }
+            }),
+            getSession: noSession()
+        }
+        expect(await evaluateBlockedSession(session({
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 30_000,
+                note: 'Waiting on acme/app#PR 42'
+            }
+        }), deps)).toBeNull()
+    })
+
     it('does not resolve a peer from another namespace (confused deputy)', async () => {
         const peerId = 'dddddddd-eeee-4fff-8000-111122223333'
         const blocked = session({
@@ -1173,6 +1220,50 @@ describe('runBlockerResolutionSweep', () => {
         expect(result).toHaveLength(0)
     })
 
+    it('defers transcript recovery until item cooldown expires', async () => {
+        const state = createBlockerResolutionSweepState()
+        const waiter = session({
+            id: 'cooldown-waiter',
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 1,
+                note: 'Waiting on acme/app#42'
+            }
+        })
+        const retryAfter = NOW + BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS
+        let probeCalls = 0
+        const deps = {
+            fetchGithubIssue: async () =>
+                ({ kind: 'deferred' as const, retryAfter }),
+            getSession: noSession(),
+            getFooterProbeText: () => {
+                probeCalls += 1
+                return 'Waiting on acme/app#42'
+            }
+        }
+        const first = await runBlockerResolutionSweep({
+            sessions: [waiter],
+            deps,
+            state,
+            now: NOW,
+            applyClearance: () => true
+        })
+        expect(first).toHaveLength(0)
+        expect(probeCalls).toBe(1)
+        expect(state.githubRetryAfter.get(`cooldown-waiter:notify:${NOW - 1}`)).toBe(retryAfter)
+
+        // Mid-cooldown tick must not re-evaluate (no second transcript decode).
+        const mid = await runBlockerResolutionSweep({
+            sessions: [waiter],
+            deps,
+            state,
+            now: NOW + 5_000,
+            applyClearance: () => true
+        })
+        expect(mid).toHaveLength(0)
+        expect(probeCalls).toBe(1)
+    })
+
     it('does not spend GETs on multi-dependency footers (complete-match scope)', async () => {
         let fetches = 0
         const state = createBlockerResolutionSweepState()
@@ -1649,7 +1740,10 @@ describe('createGithubIssueFetcher (anonymous item GET)', () => {
             now: () => NOW,
             itemCooldownMs: BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS
         })
-        expect(await fetcher(ref)).toEqual({ kind: 'deferred' })
+        expect(await fetcher(ref)).toEqual({
+            kind: 'deferred',
+            retryAfter: (NOW - 1_000) + BLOCKER_RESOLUTION_ITEM_COOLDOWN_MS
+        })
         expect(calls).toBe(0)
         expect(await fetcher({ ...ref, number: 988 })).toEqual({
             kind: 'ok',
