@@ -386,7 +386,8 @@ export class SessionReceiptService {
 
     /**
      * A follow-up waiting for its retry lives only in a timer, so a restart drops it. The transcript still has
-     * it: a delivered receipt whose child's last reply came before a `ready` marker, with and differs from what was reported. Send those again; the parent may not be back yet, so look a few times.
+     * it: a delivered receipt whose child's last reply came before a `ready` marker and
+     * differs from what was reported. Send those again; the parent may not be back yet, so look a few times.
      */
     private recoverFollowUps(attempt = 1): void {
         let waitingForParent = false
