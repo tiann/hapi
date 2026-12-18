@@ -321,14 +321,14 @@ export function githubRefIsDependencyCondition(
 
 function hasMergeVerb(fragment: string): boolean {
     return (
-        /\bmerges?\b/i.test(fragment)
+        // merge / merges / merging / merged — same clearance predicate
+        /\bmerg(?:e|es|ing|ed)\b/i.test(fragment)
         || /\bto\s+merge\b/i.test(fragment)
         || /\bmust\s+be\s+merged\b/i.test(fragment)
         || /\bbe\s+merged\b/i.test(fragment)
-        || /\bmerged\b/i.test(fragment)
-        // "to land" / "lands" means the change reached the target branch —
-        // closed-unmerged must not clear.
-        || /\blands?\b/i.test(fragment)
+        // "to land" / "lands" / "landing" means the change reached the target
+        // branch — closed-unmerged must not clear.
+        || /\bland(?:s|ing)?\b/i.test(fragment)
         || /\bto\s+land\b/i.test(fragment)
     )
 }

@@ -193,6 +193,29 @@ describe('parseBlockerReferences — fail closed on lossy prose', () => {
         )[0]).toMatchObject({ requiresMerge: true })
     })
 
+    it('marks requiresMerge across prefix wait-cues and merge/land gerunds (#2967)', () => {
+        // Dimension check: prefix merge is not "depends on"-only. Wait cues are
+        // until|when|after|once|waiting|blocked|depends on; verb position may
+        // be before (prefix) or after (suffix). Gerunds count as merge/land.
+        for (const note of [
+            'Blocked until acme/app#42 merges',
+            'Blocked until merge of acme/app#42',
+            'Blocked on merge of acme/app#42',
+            'Blocked on landing acme/app#42',
+            'Waiting for landing of acme/app#42',
+            'Waiting for the merge of acme/app#42',
+            'Depends on the merge of acme/app#42',
+            'Until merge of acme/app#42'
+        ]) {
+            const refs = parseBlockerReferences(note)
+            expect(refs[0]).toMatchObject({
+                kind: 'github',
+                number: 42,
+                requiresMerge: true
+            })
+        }
+    })
+
     it('marks merge requirements stated after the reference (must be merged)', () => {
         const refs = parseBlockerReferences('acme/app#42 must be merged before rollout')
         expect(refs).toHaveLength(1)
