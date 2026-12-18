@@ -212,6 +212,23 @@ describe('SessionList machine filter', () => {
         expect(screen.queryByTitle('/work/docs')).toBeNull()
     })
 
+    it('lets users retry a failed machine request without disabling the online filter', () => {
+        localStorage.setItem('hapi-session-list-online-machines-only', 'true')
+        const onRetryMachines = vi.fn()
+        const { update } = renderSessionList(multiMachineSessions, {}, vi.fn(), {
+            machineListState: 'error',
+            onRetryMachines
+        })
+        fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Retry' }))
+        expect(onRetryMachines).toHaveBeenCalledTimes(1)
+        update({ machineListState: 'loading' })
+        expect(screen.queryByRole('alert')).toBeNull()
+        expect(screen.getByText('Loading machines…')).toBeTruthy()
+        update({ machineListState: 'ready', machinesById: { 'machine-1': makeMachine({ id: 'machine-1' }) } })
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        expect(screen.queryByTitle('/work/docs')).toBeNull()
+    })
+
     it('distinguishes unavailable machine data from an empty online list', () => {
         localStorage.setItem('hapi-session-list-online-machines-only', 'true')
         const { update } = renderSessionList(multiMachineSessions, {}, vi.fn(), { machineListState: 'loading' })

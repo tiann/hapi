@@ -2690,6 +2690,24 @@ function PullRefreshIcon(props: { rotation: number }) {
     )
 }
 
+function SessionFilterError({ message, onRetry }: { message: string; onRetry?: () => Promise<unknown> | void }) {
+    const { t } = useTranslation()
+    return (
+        <div role="alert" className="flex flex-col items-center gap-2 px-4 py-8 text-center text-sm text-[var(--app-hint)]">
+            {message}
+            {onRetry ? (
+                <button
+                    type="button"
+                    onClick={() => { void onRetry() }}
+                    className="rounded-md px-2 py-1 text-[var(--app-link)] hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
+                >
+                    {t('sessions.filter.retry')}
+                </button>
+            ) : null}
+        </div>
+    )
+}
+
 export function SessionList(props: {
     sessions: SessionSummary[]
     onSelect: (sessionId: string, targetMessageId?: string, targetMessageQuery?: string, pendingRequestId?: string) => void
@@ -2707,6 +2725,7 @@ export function SessionList(props: {
     machineLabelsById?: Record<string, string>
     machinesById?: Record<string, Machine>
     machineListState?: 'loading' | 'error' | 'ready'
+    onRetryMachines?: () => Promise<unknown> | void
     selectedSessionId?: string | null
 }) {
     const { t } = useTranslation()
@@ -5240,16 +5259,7 @@ export function SessionList(props: {
                 ) : null}
 
                 {props.sessions.length > 0 && scratchlistStatusError && showScratchlistOnly ? (
-                    <div role="alert" className="flex flex-col items-center gap-2 px-4 py-8 text-center text-sm text-[var(--app-hint)]">
-                        {t('sessions.filter.error')}
-                        <button
-                            type="button"
-                            onClick={() => { void refetchScratchlistSessionIds() }}
-                            className="rounded-md px-2 py-1 text-[var(--app-link)] hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
-                        >
-                            {t('sessions.filter.retry')}
-                        </button>
-                    </div>
+                    <SessionFilterError message={t('sessions.filter.error')} onRetry={refetchScratchlistSessionIds} />
                 ) : null}
 
                 {props.sessions.length > 0 && contentSearchLoading ? (
@@ -5279,10 +5289,13 @@ export function SessionList(props: {
                     </div>
                 ) : null}
 
-                {props.sessions.length > 0 && machineListState !== 'ready' ? (
-                    <div role={machineListState === 'error' ? 'alert' : 'status'} className="px-4 py-8 text-center text-sm text-[var(--app-hint)]">
-                        {t(machineListState === 'error' ? 'sessions.filter.machinesError' : 'loading.machines')}
+                {props.sessions.length > 0 && machineListState === 'loading' ? (
+                    <div role="status" className="px-4 py-8 text-center text-sm text-[var(--app-hint)]">
+                        {t('loading.machines')}
                     </div>
+                ) : null}
+                {props.sessions.length > 0 && machineListState === 'error' ? (
+                    <SessionFilterError message={t('sessions.filter.machinesError')} onRetry={props.onRetryMachines} />
                 ) : null}
                 {props.sessions.length > 0 && machineListState === 'ready' && !contentSearchLoading && !contentSearchError && !contentSearchHasIncompleteResults && !isScratchlistStatusLoading && !scratchlistStatusError && (isFiltering || activeMachineFilter !== null || listView.status !== 'all' || listView.unreadOnly || listView.onlineMachinesOnly || showBlockedOnly) && groups.length === 0 && runningSessionTotal === 0 && globalPinnedSessions.length === 0 && blockedSectionSessions.length === 0 ? (
                     <div className="px-4 py-8 text-center text-sm text-[var(--app-hint)]">
