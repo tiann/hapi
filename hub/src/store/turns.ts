@@ -185,13 +185,11 @@ export function confirmOpenHubPromptTurn(
 /**
  * Work-provenance for a peer completion: a turn that could have produced it.
  *
- * Accepts:
- * - a *closed* turn with {@link confirmed_at} predating the completion and
- *   linked to the completion message via `messages.received_at` (any
- *   started_by, including confirmed hub_prompt - enqueue alone is not
- *   confirmation; an open later turn cannot clear a delayed done)
- * - a closed `hub_prompt` with durable delivery bound to that turn (thinking
- *   heartbeat dropped); delivery may precede the wait when the turn overlaps it
+ * Accepts a closed `hub_prompt` with durable delivery bound to that turn
+ * window (thinking heartbeat dropped). Delivery may precede the wait when
+ * the turn overlaps it. Confirm+close+footer timestamps alone are not a
+ * producing-turn link — a later unrelated turn can close around a delayed
+ * done (#2967); fail closed when delivery evidence is unavailable.
  *
  * Accepts turn windows:
  * - a turn that started at/after the wait and at/before the completion arrival
@@ -200,8 +198,7 @@ export function confirmOpenHubPromptTurn(
  * Identity-binding to the subject footer:
  * - {@link completionAuthorAt} must be at/after `started_at` so a later turn
  *   cannot validate an older delayed done (#2967)
- * - confirm path also requires a message with `created_at = completionAuthorAt`
- *   whose hub `received_at` is at/after confirm
+ * - delivery `invoked_at` capped at {@link completionAuthorAt} and `ended_at`
  *
  * Rejects a turn that only starts *after* the completion was ingested (e.g.
  * queued prompt after a replayed done) - that is not work that produced the
@@ -229,32 +226,16 @@ export function sessionHadProvenanceTurnForCompletion(
             )
           )
           AND (
-            (
-              -- Confirmed turn must be closed and linked to the completion
-              -- message (hub received_at). Open later turns cannot validate a
-              -- delayed done via timestamps alone (#2967).
-              confirmed_at IS NOT NULL
-              AND ended_at IS NOT NULL
-              AND confirmed_at <= ?
-              AND confirmed_at <= ?
-              AND EXISTS (
-                SELECT 1 FROM messages f
-                WHERE f.session_id = session_turns.session_id
-                  AND f.created_at = ?
-                  AND f.received_at IS NOT NULL
-                  AND f.received_at >= session_turns.started_at
-                  AND confirmed_at <= f.received_at
-              )
-            )
-            OR (
               -- Closed hub_prompt with delivery bound to THIS turn window.
               -- Cap invoked_at at ended_at so a cancelled turn cannot borrow
               -- a later prompt's delivery before that turn closes (#2967).
-              -- Cap at completionAuthorAt so queue/delivery after the footer
+              -- Cap at completionAuthorAt so enqueue/delivery after the footer
               -- was written cannot validate a delayed done (#2967).
               -- Delivery may precede waitHub when the turn overlaps the wait;
               -- ended_at may be after the footer.
               -- Merge may clear local_id while keeping agent_delivered = 1.
+              -- Confirm+close+footer timestamps alone are not a producing-turn
+              -- link (#2967): a later turn can close around a delayed done.
               started_by = 'hub_prompt'
               AND ended_at IS NOT NULL
               AND EXISTS (
@@ -273,7 +254,6 @@ export function sessionHadProvenanceTurnForCompletion(
                   AND m.invoked_at <= ?
                   AND m.invoked_at <= ?
               )
-            )
           )
         LIMIT 1
     `).get(
@@ -284,9 +264,6 @@ export function sessionHadProvenanceTurnForCompletion(
         completionHubAt,
         waitHubAt,
         waitHubAt,
-        completionHubAt,
-        completionAuthorAt,
-        completionAuthorAt,
         completionHubAt,
         completionAuthorAt
     ) as { ok: number } | null

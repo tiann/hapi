@@ -143,17 +143,11 @@ describe('TurnStore', () => {
                 completionHub
             )).toBe(false)
 
-            // Confirm + close + footer received_at link — open confirm alone is
-            // not enough (#2967).
+            // Confirm+close+footer timestamps are not a producing-turn link —
+            // recorded provenance requires durable delivery (#2967).
             expect(store.turns.open(session.id, 'default', 4_000, 'hub_prompt')).toBe(true)
             expect(store.turns.confirmOpenHubPrompt(session.id, 4_500)).toBe(true)
             expect(store.turns.list('default', 0, 10_000).at(-1)?.trigger).toBe('hub_prompt')
-            expect(store.turns.hadProvenanceTurnForCompletion(
-                session.id,
-                waitHub,
-                completionHub,
-                completionHub
-            )).toBe(false)
             store.messages.addMessage(
                 session.id,
                 { role: 'agent', content: { type: 'text', text: 'done' } },
@@ -168,15 +162,16 @@ describe('TurnStore', () => {
                 waitHub,
                 completionHub,
                 completionHub
-            )).toBe(true)
+            )).toBe(false)
         } finally {
             store.close()
         }
     })
 
-    it('rejects an open confirmed turn validating a delayed footer (#2967)', () => {
+    it('rejects a later turn closing around a delayed footer (#2967)', () => {
         // Fast-runner timeline: footer authored at T+20s, wait at T+5s, later
-        // turn confirms at T+10s while still open; delayed footer arrives T+25s.
+        // turn confirms at T+10s; delayed footer arrives T+25s. Closing that
+        // unrelated turn must not make the old footer eligible.
         const { store, session } = setup()
         try {
             const waitHub = 5_000
@@ -204,7 +199,7 @@ describe('TurnStore', () => {
                 waitHub,
                 completionHub,
                 completionAuthorAt
-            )).toBe(true)
+            )).toBe(false)
         } finally {
             store.close()
         }

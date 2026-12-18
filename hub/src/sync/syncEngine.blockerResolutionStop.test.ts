@@ -111,9 +111,27 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
             NOW,
             NOW
         )
-        // Live-turn provenance: a turn that started after the wait (not
-        // reconnect activeAt).
-        store.turns.open(peer.id, NAMESPACE, waitAt + 1_000, 'agent')
+        // Eligible recorded provenance: delivered hub_prompt closed after the
+        // wait (confirm+close alone is not a producing-turn link — #2967).
+        const turnStart = waitAt + 1_000
+        store.turns.open(peer.id, NAMESPACE, turnStart, 'hub_prompt')
+        store.messages.addMessage(
+            peer.id,
+            { role: 'user', content: { type: 'text', text: 'go' } },
+            'peer-prompt',
+            undefined,
+            turnStart,
+            turnStart
+        )
+        store.messages.markMessagesInvoked(peer.id, ['peer-prompt'], turnStart + 500)
+        store.turns.close(peer.id, NOW + 100, 'idle')
+        // Live-cache alternate path (idle + confirmed turn bounds).
+        Object.assign(peer, {
+            thinking: false,
+            thinkingConfirmed: true,
+            activeTurnStartedAt: turnStart,
+            thinkingConfirmedAt: turnStart + 500
+        })
         return blocked.id
     }
 
@@ -225,15 +243,27 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
             waitAt,
             waitAt
         )
-        store.turns.open(survivor.id, NAMESPACE, waitAt + 1_000, 'agent')
-        cache().setSessionLastNotify(survivor.id, {
-            status: 'done',
-            at: NOW,
-            note: null,
-            receivedAt: NOW
-        })
+        const turnStart = waitAt + 1_000
+        // Produce completion on the cited peer, then merge into survivor so
+        // redirect resolution must follow the transfer (#2967).
+        const oldPeer = cache().getOrCreateSession(
+            oldPeerId,
+            { path: '/tmp/p', host: 'h', lifecycleState: 'idle' },
+            null,
+            NAMESPACE
+        )
+        store.turns.open(oldPeer.id, NAMESPACE, turnStart, 'hub_prompt')
         store.messages.addMessage(
-            survivor.id,
+            oldPeer.id,
+            { role: 'user', content: { type: 'text', text: 'go' } },
+            'merged-peer-prompt',
+            undefined,
+            turnStart,
+            turnStart
+        )
+        store.messages.markMessagesInvoked(oldPeer.id, ['merged-peer-prompt'], turnStart + 500)
+        store.messages.addMessage(
+            oldPeer.id,
             agentFooterMessage({
                 version: 1,
                 status: 'done',
@@ -244,6 +274,27 @@ describe('SyncEngine blocker-resolution stop guard (#2966)', () => {
             NOW,
             NOW
         )
+        store.turns.close(oldPeer.id, NOW + 50, 'idle')
+        cache().setSessionLastNotify(oldPeer.id, {
+            status: 'done',
+            at: NOW,
+            note: null,
+            receivedAt: NOW
+        })
+        store.turns.transferSession(oldPeer.id, survivor.id, NOW + 100)
+        store.messages.mergeSessionMessages(oldPeer.id, survivor.id)
+        cache().setSessionLastNotify(survivor.id, {
+            status: 'done',
+            at: NOW,
+            note: null,
+            receivedAt: NOW
+        })
+        Object.assign(survivor, {
+            thinking: false,
+            thinkingConfirmed: true,
+            activeTurnStartedAt: turnStart,
+            thinkingConfirmedAt: turnStart + 500
+        })
         await reconcile()
         expect(cache().getSession(blocked.id)?.blockedAck).toBeTruthy()
     })

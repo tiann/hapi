@@ -156,6 +156,24 @@ describe('resolveGithubBlocker', () => {
         )).toBe('open')
     })
 
+    it('clears Blocked on landing only when merged_at is present (#2967)', () => {
+        const refs = selectAutoClearableBlockerReferences('Blocked on landing acme/app#42')
+        expect(refs[0]).toMatchObject({ kind: 'github', requiresMerge: true })
+        const ref = refs[0] as { requiresMerge?: boolean; requiresPullRequest?: boolean }
+        const opts = {
+            requiresMerge: ref.requiresMerge === true,
+            requiresPullRequest: ref.requiresPullRequest === true
+        }
+        expect(resolveGithubBlocker(
+            { state: 'closed', pull_request: { merged_at: null } },
+            opts
+        )).toBe('open')
+        expect(resolveGithubBlocker(
+            { state: 'closed', pull_request: { merged_at: '2026-01-01T00:00:00Z' } },
+            opts
+        )).toBe('resolved')
+    })
+
     it('treats open as open and missing/odd as unknown', () => {
         expect(resolveGithubBlocker({ state: 'open' })).toBe('open')
         expect(resolveGithubBlocker(null)).toBe('unknown')

@@ -193,7 +193,7 @@ describe('parseBlockerReferences — fail closed on lossy prose', () => {
         )[0]).toMatchObject({ requiresMerge: true })
     })
 
-    it('marks requiresMerge across prefix wait-cues and merge/land gerunds (#2967)', () => {
+    it('marks requiresMerge across prefix wait-cues and merge/land gerunds (#2966)', () => {
         // Dimension check: prefix merge is not "depends on"-only. Wait cues are
         // until|when|after|once|waiting|blocked|depends on; verb position may
         // be before (prefix) or after (suffix). Gerunds count as merge/land.
@@ -214,6 +214,10 @@ describe('parseBlockerReferences — fail closed on lossy prose', () => {
                 requiresMerge: true
             })
         }
+        // Complete-match scaffolding must admit the same gerunds (#2967).
+        expect(selectAutoClearableBlockerReferences(
+            'Blocked on landing acme/app#42'
+        )[0]).toMatchObject({ kind: 'github', requiresMerge: true })
     })
 
     it('marks merge requirements stated after the reference (must be merged)', () => {

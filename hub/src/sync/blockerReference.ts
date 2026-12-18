@@ -799,7 +799,7 @@ function rejectIfParenthetical(text: string): boolean {
  * they stay out of the scaffolding set.
  */
 const SUPPORTED_SINGLE_WAIT_SCAFFOLDING_RE =
-    /^(?:waiting(?:\s+on|\s+for)?|blocked(?:\s+(?:on|until))?|depends\s+on|until|once|when|retry\s+once)(?:\s+(?:upstream\s+)?(?:prs?|pull\s*requests?|issues?))?(?:\s+peer|\s+session)?(?:\s+(?:to\s+)?(?:merge|merges|land|close|finish(?:ing)?|done|complete|be\s+merged|must\s+be\s+merged))?\.?$|^(?:(?:to\s+)?(?:merge|merges|must\s+be\s+merged|be\s+merged))\.?$/i
+    /^(?:waiting(?:\s+on|\s+for)?|blocked(?:\s+(?:on|until))?|depends\s+on|until|once|when|retry\s+once)(?:\s+(?:upstream\s+)?(?:prs?|pull\s*requests?|issues?))?(?:\s+peer|\s+session)?(?:\s+(?:to\s+)?(?:merg(?:e|es|ing|ed)|land(?:s|ing|ed)?|close|finish(?:ing)?|done|complete|be\s+merged|must\s+be\s+merged))?\.?$|^(?:(?:to\s+)?(?:merg(?:e|es|ing|ed)|must\s+be\s+merged|be\s+merged|land(?:s|ing|ed)?))\.?$/i
 
 /**
  * Merge / land / close predicates are GitHub clearance conditions. A peer
