@@ -7,8 +7,44 @@ import { SharedCodexProjection, inputText } from './projection';
 import { codexPlanProposalId } from './plan';
 import { extractNotifySummary } from '@hapi/protocol/messages';
 import { asyncQuestionsForItem } from './asyncQuestions';
+import { clearGeneratedImages, flushGeneratedImageDiskWritesForTesting, resetGeneratedMediaSessionForTesting, resolveGeneratedImage, setGeneratedMediaSession } from '@/modules/common/generatedImages';
+import { configuration } from '@/configuration';
 
 describe('shared history projection', () => {
+    it('publishes media under the originating session after a second session starts', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'shared-media-scope-'));
+        const oldToken = configuration.cliApiToken;
+        const oldCacheDir = process.env.HAPI_GENERATED_MEDIA_CACHE_DIR;
+        try {
+            process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = directory;
+            configuration._setCliApiToken('shared-projection-test');
+            resetGeneratedMediaSessionForTesting();
+            setGeneratedMediaSession('first-session');
+            const send = vi.fn();
+            const session = { sessionId: 'first-session', getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
+            const projection = new SharedCodexProjection(session, 'thread', async () => {});
+            setGeneratedMediaSession('second-session');
+            const path = join(directory, 'image.png');
+            await writeFile(path, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+            await projection.notification('item/completed', {
+                threadId: 'thread', turnId: 'turn',
+                item: { type: 'imageView', id: 'view-1', path }
+            });
+            const imageId = send.mock.calls[0]?.[0]?.imageId;
+            expect(imageId).toBeTruthy();
+            expect(await resolveGeneratedImage(imageId, 'first-session')).not.toBeNull();
+            expect(await resolveGeneratedImage(imageId, 'second-session')).toBeNull();
+        } finally {
+            clearGeneratedImages();
+            await flushGeneratedImageDiskWritesForTesting();
+            resetGeneratedMediaSessionForTesting();
+            configuration._setCliApiToken(oldToken);
+            if (oldCacheDir === undefined) delete process.env.HAPI_GENERATED_MEDIA_CACHE_DIR;
+            else process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = oldCacheDir;
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
     it('replays nothing for a legacy row until its turns are captured (#2086)', async () => {
         let metadata: Record<string, unknown> = { codexLegacyTurns: {} };
         const user = vi.fn();

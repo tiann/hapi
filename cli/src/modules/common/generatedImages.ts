@@ -1,9 +1,11 @@
-import { basename, extname } from 'node:path'
-import { constants } from 'node:fs'
+import { basename, extname, join, posix } from 'node:path'
+import { constants, rmSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { open } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
+import { chmod, mkdir, open, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
 import { asString, isObject } from '@hapi/protocol'
+import { configuration } from '@/configuration'
 
 /**
  * Read a regular file through one open descriptor: size is taken from the fd
@@ -58,6 +60,18 @@ export const MAX_GENERATED_IMAGE_BYTES = 25 * 1024 * 1024
 export const MAX_GENERATED_IMAGE_BASE64_CHARS = Math.ceil(MAX_GENERATED_IMAGE_BYTES * 4 / 3) + 4
 const MAX_GENERATED_IMAGE_TOTAL_BYTES = 100 * 1024 * 1024
 const MAX_GENERATED_IMAGE_COUNT = 100
+const MAX_GENERATED_IMAGE_DISK_COUNT = 200
+const MAX_GENERATED_IMAGE_DISK_BYTES = 256 * 1024 * 1024
+const MAX_GENERATED_IMAGE_META_BYTES = 64 * 1024
+const MAX_PENDING_SNAPSHOT_COUNT = 32
+const MAX_PENDING_SNAPSHOT_BYTES = MAX_GENERATED_IMAGE_TOTAL_BYTES
+
+type PersistedGeneratedImageMeta = {
+    id: string
+    fileName: string
+    mimeType: string
+    createdAt: number
+}
 
 /** Decode inline media base64 only after a cheap length gate (avoids huge Buffer allocations). */
 export function decodeGeneratedImageBase64(data: string): Buffer | null {
@@ -72,7 +86,181 @@ export function decodeGeneratedImageBase64(data: string): Buffer | null {
 }
 
 const generatedImages = new Map<string, GeneratedImageMetadata>()
+const pendingDiskWrites = new Map<string, Promise<void>>()
+const writtenDiskFilePaths = new Set<string>()
+let diskWriteQueue: Promise<void> = Promise.resolve()
+let cacheGeneration = 0
+let tmpWriteSequence = 0
 let generatedImageBytes = 0
+let pendingDiskWriteCount = 0
+let pendingDiskWriteBytes = 0
+let generatedMediaSessionId: string | undefined
+let hasMultipleMediaSessions = false
+const unscopedMediaKey = randomUUID()
+
+export function setGeneratedMediaSession(sessionId: string): void {
+    if (generatedMediaSessionId && generatedMediaSessionId !== sessionId) {
+        hasMultipleMediaSessions = true
+    }
+    if (!hasMultipleMediaSessions) generatedMediaSessionId = sessionId
+}
+
+export function resetGeneratedMediaSessionForTesting(): void {
+    generatedMediaSessionId = undefined
+    hasMultipleMediaSessions = false
+}
+
+function scopedMediaKey(id: string, sessionId = hasMultipleMediaSessions ? undefined : generatedMediaSessionId): string {
+    return createHash('sha256')
+        .update(JSON.stringify([configuration.apiUrl, configuration.cliApiToken || unscopedMediaKey, sessionId || unscopedMediaKey, id]))
+        .digest('hex')
+}
+
+function resolveGeneratedMediaCacheDir(): string {
+    const overrideDir = process.env.HAPI_GENERATED_MEDIA_CACHE_DIR?.trim()
+    if (overrideDir) {
+        return join(overrideDir.replace(/^~/, homedir()), 'generated-media')
+    }
+    const home = process.env.HAPI_HOME
+        ? process.env.HAPI_HOME.replace(/^~/, homedir())
+        : join(homedir(), '.hapi')
+    return join(home, 'cache', 'generated-media')
+}
+
+async function ensurePrivateCacheDir(cacheDir: string): Promise<void> {
+    await mkdir(cacheDir, { recursive: true, mode: 0o700 })
+    if (process.platform !== 'win32') await chmod(cacheDir, 0o700)
+}
+
+async function writeFileAtomic(targetPath: string, data: string | Uint8Array): Promise<void> {
+    tmpWriteSequence += 1
+    const tmpPath = `${targetPath}.${process.pid}.${tmpWriteSequence}.tmp`
+    try {
+        await writeFile(tmpPath, data, { mode: 0o600 })
+        await rename(tmpPath, targetPath)
+    } catch (error) {
+        await rm(tmpPath, { force: true }).catch(() => undefined)
+        throw error
+    }
+}
+
+async function pruneDiskCache(cacheDir: string, generation: number): Promise<void> {
+    if (generation !== cacheGeneration) return
+    const entries = await readdir(cacheDir, { withFileTypes: true }).catch(() => [])
+    const snapshots: Array<{ key: string; binPath: string; metaPath: string; size: number; mtimeMs: number }> = []
+    let totalBytes = 0
+
+    for (const entry of entries) {
+        if (!entry.isFile()) continue
+        const temporary = /^[a-f0-9]{64}\.(?:bin|json)\.(\d+)\.\d+\.tmp$/.exec(entry.name)
+        if (temporary) {
+            let active = true
+            try {
+                process.kill(Number(temporary[1]), 0)
+            } catch (error) {
+                active = (error as NodeJS.ErrnoException).code !== 'ESRCH'
+            }
+            if (!active) await rm(join(cacheDir, entry.name), { force: true }).catch(() => undefined)
+            continue
+        }
+        if (!/^[a-f0-9]{64}\.bin$/.test(entry.name)) continue
+        const key = entry.name.slice(0, -4)
+        const binPath = join(cacheDir, entry.name)
+        const metaPath = join(cacheDir, `${key}.json`)
+        const info = await stat(binPath).catch(() => null)
+        if (!info || !info.isFile()) continue
+        totalBytes += info.size
+        snapshots.push({ key, binPath, metaPath, size: info.size, mtimeMs: info.mtimeMs })
+    }
+
+    if (snapshots.length <= MAX_GENERATED_IMAGE_DISK_COUNT && totalBytes <= MAX_GENERATED_IMAGE_DISK_BYTES) {
+        return
+    }
+
+    snapshots.sort((a, b) => a.mtimeMs - b.mtimeMs)
+    let remainingCount = snapshots.length
+    for (const snap of snapshots) {
+        if (generation !== cacheGeneration) return
+        if (remainingCount <= MAX_GENERATED_IMAGE_DISK_COUNT && totalBytes <= MAX_GENERATED_IMAGE_DISK_BYTES) {
+            break
+        }
+        await rm(snap.binPath, { force: true }).catch(() => undefined)
+        await rm(snap.metaPath, { force: true }).catch(() => undefined)
+        writtenDiskFilePaths.delete(snap.binPath)
+        writtenDiskFilePaths.delete(snap.metaPath)
+        remainingCount -= 1
+        totalBytes -= snap.size
+    }
+}
+
+function scheduleSnapshotWrite(metadata: GeneratedImageMetadata, key: string, sessionId?: string): void {
+    if (!sessionId || !configuration.cliApiToken) return
+    const byteLength = metadata.content.byteLength
+    if (
+        pendingDiskWriteCount >= MAX_PENDING_SNAPSHOT_COUNT
+        || pendingDiskWriteBytes + byteLength > MAX_PENDING_SNAPSHOT_BYTES
+    ) {
+        return
+    }
+
+    const generation = cacheGeneration
+    const cacheDir = resolveGeneratedMediaCacheDir()
+    const binPath = join(cacheDir, `${key}.bin`)
+    const metaPath = join(cacheDir, `${key}.json`)
+    const payload: PersistedGeneratedImageMeta = {
+        id: metadata.id,
+        fileName: metadata.fileName,
+        mimeType: metadata.mimeType,
+        createdAt: metadata.createdAt
+    }
+
+    pendingDiskWriteCount += 1
+    pendingDiskWriteBytes += byteLength
+
+    const task = diskWriteQueue.then(async () => {
+        if (generation !== cacheGeneration) return
+        await ensurePrivateCacheDir(cacheDir)
+        if (generation !== cacheGeneration) return
+        writtenDiskFilePaths.add(binPath)
+        writtenDiskFilePaths.add(metaPath)
+        await writeFileAtomic(binPath, metadata.content)
+        if (generation !== cacheGeneration) {
+            await rm(binPath, { force: true }).catch(() => undefined)
+            writtenDiskFilePaths.delete(binPath)
+            return
+        }
+        await writeFileAtomic(metaPath, JSON.stringify(payload))
+        if (generation !== cacheGeneration) {
+            await rm(binPath, { force: true }).catch(() => undefined)
+            await rm(metaPath, { force: true }).catch(() => undefined)
+            writtenDiskFilePaths.delete(binPath)
+            writtenDiskFilePaths.delete(metaPath)
+            return
+        }
+        await pruneDiskCache(cacheDir, generation)
+    }).catch(() => undefined)
+
+    diskWriteQueue = task
+    pendingDiskWrites.set(key, task)
+    void task.finally(() => {
+        pendingDiskWriteCount = Math.max(0, pendingDiskWriteCount - 1)
+        pendingDiskWriteBytes = Math.max(0, pendingDiskWriteBytes - byteLength)
+        if (pendingDiskWrites.get(key) === task) {
+            pendingDiskWrites.delete(key)
+        }
+    })
+}
+
+function storeInMemoryGeneratedImage(metadata: GeneratedImageMetadata, key: string): void {
+    const previous = generatedImages.get(key)
+    if (previous) {
+        generatedImageBytes -= previous.content.byteLength
+        generatedImages.delete(key)
+    }
+    generatedImages.set(key, metadata)
+    generatedImageBytes += metadata.content.byteLength
+    evictOldGeneratedImages()
+}
 
 export function detectImageMimeType(bytes: Uint8Array): string | null {
     if (bytes.length >= 8
@@ -313,7 +501,7 @@ function ascii(bytes: Uint8Array, start: number, end: number): string {
     return String.fromCharCode(...bytes.subarray(start, end))
 }
 
-export function registerGeneratedImage(args: { id: string; path: string; mimeType: string; bytes: Uint8Array; fileName?: string | null }): GeneratedImageMetadata {
+export function registerGeneratedImage(args: { id: string; path: string; mimeType: string; bytes: Uint8Array; fileName?: string | null; sessionId?: string }): GeneratedImageMetadata {
     const content = Buffer.from(args.bytes)
     if (content.byteLength > MAX_GENERATED_IMAGE_BYTES) {
         throw new Error('File is too large to display inline')
@@ -321,11 +509,6 @@ export function registerGeneratedImage(args: { id: string; path: string; mimeTyp
 
     if (!isInlineMediaMimeType(args.mimeType) && args.mimeType !== 'application/octet-stream') {
         throw new Error('Unsupported generated media MIME type')
-    }
-
-    const previous = generatedImages.get(args.id)
-    if (previous) {
-        generatedImageBytes -= previous.content.byteLength
     }
 
     const fallbackFileName = basename(args.path) || `${args.id}.png`
@@ -336,10 +519,10 @@ export function registerGeneratedImage(args: { id: string; path: string; mimeTyp
         mimeType: args.mimeType,
         createdAt: Date.now()
     }
-    generatedImages.set(args.id, metadata)
-    generatedImageBytes += content.byteLength
-
-    evictOldGeneratedImages()
+    const sessionId = args.sessionId ?? (hasMultipleMediaSessions ? undefined : generatedMediaSessionId)
+    const key = scopedMediaKey(metadata.id, sessionId)
+    storeInMemoryGeneratedImage(metadata, key)
+    scheduleSnapshotWrite(metadata, key, sessionId)
 
     return metadata
 }
@@ -356,30 +539,116 @@ function evictOldGeneratedImages(): void {
     }
 }
 
-export function getGeneratedImage(id: string): GeneratedImageMetadata | null {
-    return generatedImages.get(id) ?? null
+export function getGeneratedImage(id: string, sessionId = hasMultipleMediaSessions ? undefined : generatedMediaSessionId): GeneratedImageMetadata | null {
+    const key = scopedMediaKey(id, sessionId)
+    const existing = generatedImages.get(key) ?? null
+    if (!existing) {
+        return null
+    }
+    generatedImages.delete(key)
+    generatedImages.set(key, existing)
+    return existing
+}
+
+export async function resolveGeneratedImage(id: string, sessionId = hasMultipleMediaSessions ? undefined : generatedMediaSessionId): Promise<GeneratedImageMetadata | null> {
+    const key = scopedMediaKey(id, sessionId)
+    const cached = getGeneratedImage(id, sessionId)
+    if (cached) {
+        return cached
+    }
+    const pendingWrite = pendingDiskWrites.get(key)
+    if (pendingWrite) {
+        await pendingWrite
+        const afterWrite = getGeneratedImage(id, sessionId)
+        if (afterWrite) {
+            return afterWrite
+        }
+    }
+
+    if (!sessionId || !configuration.cliApiToken) return null
+    const cacheDir = resolveGeneratedMediaCacheDir()
+    const binPath = join(cacheDir, `${key}.bin`)
+    const metaPath = join(cacheDir, `${key}.json`)
+
+    try {
+        await ensurePrivateCacheDir(cacheDir)
+        const metaBytes = await readBoundedRegularFile(metaPath, MAX_GENERATED_IMAGE_META_BYTES)
+        const parsed = JSON.parse(metaBytes.toString('utf8')) as Partial<PersistedGeneratedImageMeta>
+        if (
+            !parsed
+            || parsed.id !== id
+            || typeof parsed.fileName !== 'string'
+            || typeof parsed.mimeType !== 'string'
+            || typeof parsed.createdAt !== 'number'
+            || (!isInlineMediaMimeType(parsed.mimeType) && parsed.mimeType !== 'application/octet-stream')
+        ) {
+            return null
+        }
+        const content = await readBoundedRegularFile(binPath, MAX_GENERATED_IMAGE_BYTES)
+        const metadata: GeneratedImageMetadata = {
+            id,
+            fileName: parsed.fileName,
+            content,
+            mimeType: parsed.mimeType,
+            createdAt: parsed.createdAt
+        }
+        storeInMemoryGeneratedImage(metadata, key)
+        const now = new Date()
+        await utimes(binPath, now, now).catch(() => undefined)
+        return metadata
+    } catch {
+        return null
+    }
+}
+
+export function resetGeneratedImageMemoryCacheForTesting(): void {
+    generatedImages.clear()
+    generatedImageBytes = 0
+}
+
+export async function flushGeneratedImageDiskWritesForTesting(): Promise<void> {
+    await diskWriteQueue
 }
 
 export function clearGeneratedImages(): void {
+    cacheGeneration += 1
     generatedImages.clear()
+    pendingDiskWrites.clear()
     generatedImageBytes = 0
+    for (const filePath of writtenDiskFilePaths) {
+        try {
+            rmSync(filePath, { force: true })
+        } catch {
+            // ignore cleanup errors in tests
+        }
+    }
+    writtenDiskFilePaths.clear()
 }
 
 export async function registerGeneratedImageFromPath(args: {
     id?: string
     path: string
     fileName?: string | null
+    sessionId?: string
+    contentAddressed?: boolean
 }): Promise<GeneratedImageMetadata | null> {
     try {
+        if (args.contentAddressed && args.id) {
+            const legacy = await resolveGeneratedImage(args.id, args.sessionId)
+            if (legacy) return legacy
+        }
         const bytes = await readBoundedRegularFile(args.path, MAX_GENERATED_IMAGE_BYTES)
         const mimeType = detectImageMimeType(bytes) ?? detectVideoMimeType(bytes)
         if (!mimeType) {
             throw new Error('Unsupported inline media content')
         }
         return registerGeneratedImage({
-            id: args.id ?? randomUUID(),
+            id: args.contentAddressed && args.id
+                ? createHash('sha256').update(args.id).update(bytes).digest('hex')
+                : args.id ?? randomUUID(),
             path: args.path,
             fileName: args.fileName,
+            sessionId: args.sessionId,
             mimeType,
             bytes
         })
@@ -407,7 +676,19 @@ export function safeAcpFileName(uri: string | undefined | null): string | null {
     if (!uri) return null
     try {
         if (uri.startsWith('file://')) {
-            return basename(fileURLToPath(uri)).slice(0, 255) || null
+            try {
+                return basename(fileURLToPath(uri)).slice(0, 255) || null
+            } catch {
+                const parsed = new URL(uri)
+                if (
+                    parsed.protocol === 'file:'
+                    && (!parsed.hostname || parsed.hostname.toLowerCase() === 'localhost')
+                    && parsed.pathname.startsWith('/')
+                ) {
+                    return posix.basename(decodeURIComponent(parsed.pathname)).slice(0, 255) || null
+                }
+                return null
+            }
         }
         if (/^https?:\/\//i.test(uri)) {
             const name = basename(new URL(uri).pathname)

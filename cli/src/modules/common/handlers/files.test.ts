@@ -4,6 +4,8 @@ import { join } from 'path'
 import { tmpdir } from 'os'
 import { RpcHandlerManager } from '../../../api/rpc/RpcHandlerManager'
 import { registerFileHandlers } from './files'
+import { registerGeneratedImage, clearGeneratedImages, setGeneratedMediaSession, flushGeneratedImageDiskWritesForTesting, resetGeneratedImageMemoryCacheForTesting } from '../generatedImages'
+import { configuration } from '@/configuration'
 
 async function createTempDir(prefix: string): Promise<string> {
     const path = join(tmpdir(), `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2)}`)
@@ -14,15 +16,53 @@ async function createTempDir(prefix: string): Promise<string> {
 describe('file RPC handlers', () => {
     let rootDir: string
     let rpc: RpcHandlerManager
+    let originalToken: string
+    let originalApiUrl: string
 
     beforeEach(async () => {
         rootDir = await createTempDir('hapi-file-handler')
+        originalToken = configuration.cliApiToken
+        originalApiUrl = configuration.apiUrl
+        configuration._setCliApiToken('namespace-a')
+        setGeneratedMediaSession('session-test')
         rpc = new RpcHandlerManager({ scopePrefix: 'session-test' })
-        registerFileHandlers(rpc, rootDir)
+        registerFileHandlers(rpc, rootDir, 'session-test')
     })
 
     afterEach(async () => {
+        clearGeneratedImages()
+        await flushGeneratedImageDiskWritesForTesting()
+        configuration._setCliApiToken(originalToken)
+        configuration._setApiUrl(originalApiUrl)
         await rm(rootDir, { recursive: true, force: true })
+    })
+
+    it('does not serve another session’s generated media', async () => {
+        registerGeneratedImage({ id: 'private-media', path: 'private.png', mimeType: 'image/png', bytes: Buffer.from('private') })
+        const other = new RpcHandlerManager({ scopePrefix: 'other-session' })
+        registerFileHandlers(other, rootDir, 'other-session')
+        const request = async (target: RpcHandlerManager, scope: string) => JSON.parse(await target.handleRequest({
+            method: `${scope}:readGeneratedImage`,
+            params: JSON.stringify({ id: 'private-media' })
+        }))
+        expect((await request(rpc, 'session-test')).success).toBe(true)
+        const response = await other.handleRequest({
+            method: 'other-session:readGeneratedImage',
+            params: JSON.stringify({ id: 'private-media' })
+        })
+        expect(JSON.parse(response).success).toBe(false)
+        await flushGeneratedImageDiskWritesForTesting()
+        resetGeneratedImageMemoryCacheForTesting()
+        expect((await request(rpc, 'session-test')).success).toBe(true)
+        expect((await request(other, 'other-session')).success).toBe(false)
+        configuration._setCliApiToken('namespace-b')
+        expect((await request(rpc, 'session-test')).success).toBe(false)
+        configuration._setCliApiToken('namespace-a')
+        expect((await request(rpc, 'session-test')).success).toBe(true)
+        configuration._setApiUrl('https://other-hub.example')
+        expect((await request(rpc, 'session-test')).success).toBe(false)
+        configuration._setApiUrl(originalApiUrl)
+        expect((await request(rpc, 'session-test')).success).toBe(true)
     })
 
     it('returns file metadata alongside content', async () => {
