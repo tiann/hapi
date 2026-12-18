@@ -143,7 +143,8 @@ describe('TurnStore', () => {
                 completionHub
             )).toBe(false)
 
-            // Confirm records confirmed_at only — keeps hub_prompt provenance.
+            // Confirm + close + footer received_at link — open confirm alone is
+            // not enough (#2967).
             expect(store.turns.open(session.id, 'default', 4_000, 'hub_prompt')).toBe(true)
             expect(store.turns.confirmOpenHubPrompt(session.id, 4_500)).toBe(true)
             expect(store.turns.list('default', 0, 10_000).at(-1)?.trigger).toBe('hub_prompt')
@@ -152,6 +153,57 @@ describe('TurnStore', () => {
                 waitHub,
                 completionHub,
                 completionHub
+            )).toBe(false)
+            store.messages.addMessage(
+                session.id,
+                { role: 'agent', content: { type: 'text', text: 'done' } },
+                undefined,
+                undefined,
+                completionHub,
+                completionHub
+            )
+            expect(store.turns.close(session.id, completionHub + 100, 'idle')).toBe(true)
+            expect(store.turns.hadProvenanceTurnForCompletion(
+                session.id,
+                waitHub,
+                completionHub,
+                completionHub
+            )).toBe(true)
+        } finally {
+            store.close()
+        }
+    })
+
+    it('rejects an open confirmed turn validating a delayed footer (#2967)', () => {
+        // Fast-runner timeline: footer authored at T+20s, wait at T+5s, later
+        // turn confirms at T+10s while still open; delayed footer arrives T+25s.
+        const { store, session } = setup()
+        try {
+            const waitHub = 5_000
+            const completionAuthorAt = 20_000
+            const completionHub = 25_000
+            expect(store.turns.open(session.id, 'default', 10_000, 'hub_prompt')).toBe(true)
+            expect(store.turns.confirmOpenHubPrompt(session.id, 10_000)).toBe(true)
+            store.messages.addMessage(
+                session.id,
+                { role: 'agent', content: { type: 'text', text: 'old done' } },
+                undefined,
+                undefined,
+                completionAuthorAt,
+                completionHub
+            )
+            expect(store.turns.hadProvenanceTurnForCompletion(
+                session.id,
+                waitHub,
+                completionHub,
+                completionAuthorAt
+            )).toBe(false)
+            expect(store.turns.close(session.id, completionHub + 100, 'idle')).toBe(true)
+            expect(store.turns.hadProvenanceTurnForCompletion(
+                session.id,
+                waitHub,
+                completionHub,
+                completionAuthorAt
             )).toBe(true)
         } finally {
             store.close()

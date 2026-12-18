@@ -63,6 +63,11 @@ describe('getMessagesByCreatedAt', () => {
             const byAt = store.messages.getMessagesByCreatedAt(session.id, footerAt)
             expect(byAt).toHaveLength(1)
             expect(byAt[0]?.createdAt).toBe(footerAt)
+            const db = (store as unknown as { db: Database }).db
+            const indexes = (
+                db.prepare(`PRAGMA index_list('messages')`).all() as Array<{ name: string }>
+            ).map((row) => row.name)
+            expect(indexes).toContain('idx_messages_session_created_at')
         } finally {
             store.close()
         }

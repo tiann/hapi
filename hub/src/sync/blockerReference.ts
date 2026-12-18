@@ -450,10 +450,11 @@ export function githubRefRequiresMerge(
     if (hasMergeVerb(after)) return true
     if (sharedListMergePredicate(text, matchEnd)) return true
     const before = text.slice(Math.max(0, matchStart - 72), matchStart)
-    // Prefix form (`Waiting to land acme/app#42`) must use the same merge/land
-    // predicate as the suffix form — not merge-verbs alone.
+    // Prefix form (`Waiting to land …`, `Depends on … merge …`) must use the
+    // same merge/land predicate as the suffix form — not merge-verbs alone.
     if (
-        /\b(until|when|after|once|waiting(?:\s+on|\s+for)?|blocked(?:\s+until|\s+on)?)\b/i.test(before)
+        /\b(until|when|after|once|waiting(?:\s+on|\s+for)?|blocked(?:\s+until|\s+on)?|depends\s+on)\b/i
+            .test(before)
         && hasMergeVerb(before)
         && !/\bclos(?:e|es|ed|ing)\b/i.test(after)
     ) {

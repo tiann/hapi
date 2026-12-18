@@ -178,6 +178,21 @@ describe('parseBlockerReferences — fail closed on lossy prose', () => {
         })
     })
 
+    it('marks requiresMerge for prefix Depends on … merge owner/repo#N (#2967)', () => {
+        // Round-14 prefix finishing was unverifiable; prefix merge must still
+        // require merged_at — close≠merged for "Depends on … merge …".
+        const refs = parseBlockerReferences('Depends on upstream PR merge acme/app#42')
+        expect(refs[0]).toMatchObject({
+            kind: 'github',
+            number: 42,
+            requiresMerge: true,
+            requiresPullRequest: true
+        })
+        expect(selectAutoClearableBlockerReferences(
+            'Depends on upstream PR merge acme/app#42'
+        )[0]).toMatchObject({ requiresMerge: true })
+    })
+
     it('marks merge requirements stated after the reference (must be merged)', () => {
         const refs = parseBlockerReferences('acme/app#42 must be merged before rollout')
         expect(refs).toHaveLength(1)

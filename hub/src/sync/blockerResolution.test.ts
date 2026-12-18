@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import type { Session } from '@hapi/protocol/types'
+import { selectAutoClearableBlockerReferences } from './blockerReference'
 import {
     AUTO_RESOLVED_REASON_PREFIX,
     BLOCKER_RESOLUTION_CHECK_INTERVAL_MS,
@@ -138,6 +139,21 @@ describe('resolveGithubBlocker', () => {
             { state: 'closed', pull_request: { merged_at: '2026-01-01T00:00:00Z' } },
             { requiresMerge: true }
         )).toBe('resolved')
+    })
+
+    it('keeps prefix Depends on … merge blocked when PR is closed unmerged (#2967)', () => {
+        const refs = selectAutoClearableBlockerReferences(
+            'Depends on upstream PR merge acme/app#42'
+        )
+        expect(refs[0]).toMatchObject({ kind: 'github', requiresMerge: true })
+        const ref = refs[0] as { requiresMerge?: boolean; requiresPullRequest?: boolean }
+        expect(resolveGithubBlocker(
+            { state: 'closed', pull_request: { merged_at: null } },
+            {
+                requiresMerge: ref.requiresMerge === true,
+                requiresPullRequest: ref.requiresPullRequest === true
+            }
+        )).toBe('open')
     })
 
     it('treats open as open and missing/odd as unknown', () => {

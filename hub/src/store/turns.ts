@@ -186,8 +186,10 @@ export function confirmOpenHubPromptTurn(
  * Work-provenance for a peer completion: a turn that could have produced it.
  *
  * Accepts:
- * - turns with {@link confirmed_at} predating the completion (any started_by,
- *   including confirmed hub_prompt — queue time alone is not confirmation)
+ * - a *closed* turn with {@link confirmed_at} predating the completion and
+ *   linked to the completion message via `messages.received_at` (any
+ *   started_by, including confirmed hub_prompt - enqueue alone is not
+ *   confirmation; an open later turn cannot clear a delayed done)
  * - a closed `hub_prompt` with durable delivery bound to that turn (thinking
  *   heartbeat dropped); delivery may precede the wait when the turn overlaps it
  *
@@ -198,9 +200,11 @@ export function confirmOpenHubPromptTurn(
  * Identity-binding to the subject footer:
  * - {@link completionAuthorAt} must be at/after `started_at` so a later turn
  *   cannot validate an older delayed done (#2967)
+ * - confirm path also requires a message with `created_at = completionAuthorAt`
+ *   whose hub `received_at` is at/after confirm
  *
  * Rejects a turn that only starts *after* the completion was ingested (e.g.
- * queued prompt after a replayed done) — that is not work that produced the
+ * queued prompt after a replayed done) - that is not work that produced the
  * footer (#2967). Evidence must bind to the subject completion, not merely
  * to "some activity after the wait."
  */
@@ -226,9 +230,21 @@ export function sessionHadProvenanceTurnForCompletion(
           )
           AND (
             (
+              -- Confirmed turn must be closed and linked to the completion
+              -- message (hub received_at). Open later turns cannot validate a
+              -- delayed done via timestamps alone (#2967).
               confirmed_at IS NOT NULL
+              AND ended_at IS NOT NULL
               AND confirmed_at <= ?
               AND confirmed_at <= ?
+              AND EXISTS (
+                SELECT 1 FROM messages f
+                WHERE f.session_id = session_turns.session_id
+                  AND f.created_at = ?
+                  AND f.received_at IS NOT NULL
+                  AND f.received_at >= session_turns.started_at
+                  AND confirmed_at <= f.received_at
+              )
             )
             OR (
               -- Closed hub_prompt with delivery bound to THIS turn window.
@@ -269,6 +285,7 @@ export function sessionHadProvenanceTurnForCompletion(
         waitHubAt,
         waitHubAt,
         completionHubAt,
+        completionAuthorAt,
         completionAuthorAt,
         completionHubAt,
         completionAuthorAt
