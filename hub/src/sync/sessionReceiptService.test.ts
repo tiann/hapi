@@ -931,6 +931,47 @@ describe('SessionReceiptService across a hub restart', () => {
         for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
     })
 
+    it('a follow-up waiting to retry when the hub went down goes out once the caller is back', async () => {
+        const dbPath = restartableDir()
+        const first = makeHarness({ dbPath })
+        session(first, 'home')
+        session(first, 'worker')
+        first.service.register('worker', request())
+        childTakes(first, 'worker', 'task-1', ['Interim.'])
+        first.service.onTurnEndMarker('worker')
+        await settle()
+        expect(first.sent).toHaveLength(1)
+
+        // The final reply and its ready marker land, but the parent refuses the follow-up.
+        const deps = (first.service as unknown as { deps: { sendMessage: (...args: unknown[]) => Promise<void> } }).deps
+        deps.sendMessage = async () => { throw new Error('history action in progress') }
+        first.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Final.' } }, undefined, null, 900)
+        first.store.messages.addMessage('worker', { role: 'agent', content: { type: 'event', data: { type: 'ready' } } }, undefined, null, 901)
+        first.service.onTurnEndMarker('worker')
+        await settle()
+        expect(first.sent).toHaveLength(1)
+        first.service.dispose()
+        first.store.close()
+
+        // The retry timer died with the old hub; the caller reconnects a moment after the new one starts.
+        const second = makeHarness({ dbPath, load: true })
+        session(second, 'worker', { active: false })
+        second.sessions.set('home', { id: 'home', name: 'home', active: false, thinking: false })
+        await settle()
+        expect(second.sent).toEqual([])
+        second.sessions.set('home', { id: 'home', name: 'home', active: true, thinking: false })
+        second.fire()
+        await settle()
+        await settle()
+        expect(second.sent).toHaveLength(1)
+        expect(second.sent[0].text).toContain('Final.')
+        // Recovered once: another pass does not repeat it.
+        second.service.sweep()
+        await settle()
+        expect(second.sent).toHaveLength(1)
+        second.store.close()
+    })
+
     it('a worker still on its turn when the hub went down is reported when that turn ends, not before', async () => {
         const dbPath = restartableDir()
         const first = makeHarness({ dbPath })

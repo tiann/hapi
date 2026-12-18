@@ -179,6 +179,15 @@ export class SessionReceiptStore {
         return rows.map(toStoredSessionReceipt)
     }
 
+    /** Every receipt already delivered and created since `since`. */
+    listDelivered(since: number): StoredSessionReceipt[] {
+        const rows = prepareCached(this.db,
+            `SELECT ${RECEIPT_COLUMNS} FROM session_receipts
+             WHERE state = 'delivered' AND created_at >= ? ORDER BY created_at ASC`
+        ).all(since) as DbReceiptRow[]
+        return rows.map(toStoredSessionReceipt)
+    }
+
     /** The reply a delivered receipt last reported, replaced once a follow-up with a newer one went out. */
     updateDeliveredOutcome(id: string, outcome: SessionReceiptOutcome): boolean {
         const result = prepareCached(this.db,

@@ -111,7 +111,7 @@ type ReceiptTimerKind = 'look' | 'retry'
  * What a child's turn ended on, and the transcript row the reply was read from. `sawLaterPrompt`: the child
  * has taken a newer prompt since, so this turn end is not the task's.
  */
-type HeldTurnEnd = { outcome: SessionReceiptOutcome | null; replyId: string | null; sawLaterPrompt?: boolean }
+type HeldTurnEnd = { outcome: SessionReceiptOutcome | null; replyId: string | null; sawLaterPrompt?: boolean; endedByReady?: boolean }
 
 /**
  * What the child did with the message a receipt answers. Null while the
@@ -122,6 +122,14 @@ function isTranscriptEcho(content: unknown): boolean {
     if (typeof content !== 'object' || content === null) return false
     const meta = (content as { meta?: unknown }).meta
     return typeof meta === 'object' && meta !== null && (meta as { isTranscriptEcho?: unknown }).isTranscriptEcho === true
+}
+
+/** Whether a row is the `ready` event a child posts when it ends a turn. */
+function isReadyMarker(content: unknown): boolean {
+    const inner = unwrapRoleWrappedRecordEnvelope(content)?.content
+    if (typeof inner !== 'object' || inner === null || (inner as { type?: unknown }).type !== 'event') return false
+    const data = (inner as { data?: unknown }).data
+    return typeof data === 'object' && data !== null && (data as { type?: unknown }).type === 'ready'
 }
 
 export function computeSessionReceiptOutcome(
@@ -135,7 +143,7 @@ export function computeSessionReceiptOutcome(
 function findSessionReceiptReply(
     store: Pick<Store, 'messages'>,
     input: { childSessionId: string; taskLocalId: string; childActive: boolean }
-): { outcome: SessionReceiptOutcome | null; replyId: string | null; sawLaterPrompt?: boolean } {
+): HeldTurnEnd {
     const { childSessionId, taskLocalId } = input
     const lookup = store.messages.lookupQueuedMessage(childSessionId, taskLocalId)
     if (lookup.status === 'absent') return { outcome: { type: 'canceled' }, replyId: null }
@@ -160,12 +168,15 @@ function findSessionReceiptReply(
     let reply: string | null = null
     let replyId: string | null = null
     let sawLaterPrompt = false
+    // A `ready` row came after the last reply row: that reply is a finished turn's.
+    let endedByReady = false
     let cursor = { at: task.invokedAt ?? task.createdAt, seq: taskSeq }
     while (!sawLaterPrompt) {
         const page = store.messages.getMessagesAfterPosition(childSessionId, PAGE_SIZE, cursor)
         if (page.length === 0) break
         for (const row of page) {
             if (isTranscriptEcho(row.content)) continue
+            if (reply !== null && isReadyMarker(row.content)) endedByReady = true
             // Any later prompt ends the turn, one with no searchable text too (attachments only).
             if (unwrapRoleWrappedRecordEnvelope(row.content)?.role === 'user'
                 && row.invokedAt != null && row.invokedAt !== task.invokedAt) {
@@ -183,12 +194,13 @@ function findSessionReceiptReply(
             }
             reply = extracted.text
             replyId = row.id
+            endedByReady = false
         }
         if (page.length < PAGE_SIZE) break
         const last = page[page.length - 1]!
         cursor = { at: last.invokedAt ?? last.createdAt, seq: last.seq }
     }
-    if (reply !== null && reply.trim().length > 0) return { outcome: { type: 'replied', text: reply }, replyId, sawLaterPrompt }
+    if (reply !== null && reply.trim().length > 0) return { outcome: { type: 'replied', text: reply }, replyId, sawLaterPrompt, endedByReady }
     return {
         outcome: input.childActive ? { type: 'no-reply' } : { type: 'died', reason: 'it stopped before replying' },
         replyId: null
@@ -369,6 +381,31 @@ export class SessionReceiptService {
             }
         }
         this.store.sessionReceipts.deleteSettledBefore(now - SESSION_RECEIPT_MAX_AGE_MS)
+        this.recoverFollowUps()
+    }
+
+    /**
+     * A follow-up waiting for its retry lives only in a timer, so a restart drops it. The transcript still has
+     * it: a delivered receipt whose child's last reply came before a `ready` marker, with no newer prompt,
+     * and differs from what was reported. Send those again; the parent may not be back yet, so look a few times.
+     */
+    private recoverFollowUps(attempt = 1): void {
+        let waitingForParent = false
+        for (const receipt of this.store.sessionReceipts.listDelivered(this.now() - SESSION_RECEIPT_MAX_AGE_MS)) {
+            if (this.inFlight.has(`follow-up:${receipt.id}`)) continue
+            const turnEnd = this.replyNow(receipt)
+            if (!turnEnd.endedByReady || turnEnd.sawLaterPrompt || turnEnd.outcome?.type !== 'replied') continue
+            if (receipt.outcome?.type === 'replied' && receipt.outcome.text === turnEnd.outcome.text) continue
+            if (!this.deps.getSession(receipt.parentSessionId)?.active) {
+                waitingForParent = true
+                continue
+            }
+            void this.followUp(receipt, turnEnd)
+        }
+        if (waitingForParent && attempt <= FOLLOW_UP_MAX_RETRIES) {
+            const delay = Math.min(RETRY_BASE_MS * 2 ** (attempt - 1), RETRY_MAX_MS)
+            this.setTimer('recover-follow-ups', delay, () => this.recoverFollowUps(attempt + 1), 'retry')
+        }
     }
 
     /** A machine came back: what was deferred for its sessions may go out now. */
