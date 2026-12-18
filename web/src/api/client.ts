@@ -366,12 +366,17 @@ export class ApiClient {
         auth: { initData: string } | { accessToken: string } | { passkeySession: string },
         options?: { signal?: AbortSignal }
     ): Promise<AuthResponse> {
+        // This body (initData/accessToken/passkeySession) is also sensitive -- opting out of
+        // fetchThroughAuthProxy's default redirect refusal below is not a claim that it's
+        // harmless, only that sign-in cannot complete behind a proxy without this retry.
+        // Refusing it here would mean the owner can never sign in at all, not that they fail
+        // safely and retry -- a materially worse failure mode than the leak risk being accepted.
         const res = await fetchThroughAuthProxy(this.buildUrl('/api/auth'), {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify(auth),
             ...(options?.signal ? { signal: options.signal } : {})
-        })
+        }, { allowBodyRedirectRetry: true })
 
         if (!res.ok) {
             let body: string
@@ -393,13 +398,19 @@ export class ApiClient {
         return await res.json() as AuthResponse
     }
 
-    /** Unauthenticated JSON POST used by the passkey login ceremony. */
+    /**
+     * Unauthenticated JSON POST used by the passkey login ceremony. Its body (a passkey
+     * challenge/code+verifier pair) is sensitive the same way sign-in's is -- opts out of
+     * fetchThroughAuthProxy's default redirect refusal for the same reason: passkey login cannot
+     * complete behind a proxy without this retry, and refusing it would just make the ceremony
+     * fail outright, not fail safely.
+     */
     private async postPublic<T>(path: string, body: unknown, label: string): Promise<T> {
         const res = await fetchThroughAuthProxy(this.buildUrl(path), {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify(body)
-        })
+        }, { allowBodyRedirectRetry: true })
         if (!res.ok) {
             const text = await res.text().catch(() => '')
             const code = parseErrorCode(text)
@@ -430,11 +441,14 @@ export class ApiClient {
     }
 
     async bind(auth: { initData: string; accessToken: string }): Promise<AuthResponse> {
+        // Same reasoning as authenticate(): this body is sensitive too, and opting out of the
+        // default redirect refusal accepts that risk rather than denying it -- binding an account
+        // cannot complete behind a proxy without this retry.
         const res = await fetchThroughAuthProxy(this.buildUrl('/api/bind'), {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify(auth)
-        })
+        }, { allowBodyRedirectRetry: true })
 
         if (!res.ok) {
             const body = await res.text().catch(() => '')

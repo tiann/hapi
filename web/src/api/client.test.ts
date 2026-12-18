@@ -731,6 +731,31 @@ describe('ApiClient auth proxy redirect', () => {
         await expect(run(api)).rejects.toBeInstanceOf(AuthProxyRedirectError)
     })
 
+    // The negative-only cases above (every call site rejecting when the retry
+    // itself fails) never exercised a redirect the browser CAN follow -- the
+    // case that actually matters for sign-in, which cannot function at all
+    // behind a proxy that legitimately redirects it. authenticate() and
+    // bind() opt into fetchThroughAuthProxy's retry via allowBodyRedirectRetry
+    // for exactly this reason; this proves that opt-out still lets a
+    // followable redirect complete, not just that an unfollowable one fails.
+    it('authenticate succeeds through a same-origin redirect the browser follows, instead of being refused like the GitHub credential PUT', async () => {
+        fetchMock
+            .mockResolvedValueOnce(opaqueRedirect())
+            .mockResolvedValueOnce({ type: 'basic', status: 200, ok: true, json: async () => ({ token: 'tok', machineId: 'm' }) } as unknown as Response)
+
+        const api = new ApiClient('test-token', { baseUrl: 'https://hub.example' })
+        await expect(api.authenticate({ accessToken: 'token' })).resolves.toMatchObject({ token: 'tok' })
+    })
+
+    it('bind succeeds through a same-origin redirect the browser follows', async () => {
+        fetchMock
+            .mockResolvedValueOnce(opaqueRedirect())
+            .mockResolvedValueOnce({ type: 'basic', status: 200, ok: true, json: async () => ({ token: 'tok', machineId: 'm' }) } as unknown as Response)
+
+        const api = new ApiClient('test-token', { baseUrl: 'https://hub.example' })
+        await expect(api.bind({ initData: 'init', accessToken: 'token' })).resolves.toMatchObject({ token: 'tok' })
+    })
+
     it('getGeneratedImageBlob rejects with AuthProxyRedirectError on the 304 cache re-read', async () => {
         fetchMock
             .mockResolvedValueOnce({ type: 'basic', status: 304, ok: false } as Response)
