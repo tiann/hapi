@@ -310,7 +310,6 @@ export class SessionCache {
      * a restart re-sweeps. Never an acknowledgement.
      */
     private readonly blockerResolutionHints: Map<string, SessionBlockerResolutionHint> = new Map()
-    private nextBlockerResolutionHintRevision = 1
     private readonly sessionIdleTimeoutMs: number = resolveSessionIdleTimeoutMs()
     /**
      * One value per hub process, identifying the generation `thinkingRevision`
@@ -338,6 +337,8 @@ export class SessionCache {
              *  the single notification point; owners keyed on the removed id
              *  (e.g. the hub's enumeration cache) release their entries here. */
             onSessionMergedAway?: (oldSessionId: string, newSessionId: string) => void
+            /** Live githubPrAwareness. Advisory acks re-read this at use. */
+            isGithubPrAwarenessEnabled?: () => boolean
         } = {}
     ) {
     }
@@ -750,7 +751,7 @@ export class SessionCache {
         reason: string,
         at: number = Date.now(),
         key?: string,
-        options?: { requireHint?: boolean; hintRevision?: number }
+        options?: { requireHint?: boolean; hintId?: string }
     ): {
         at: number
         reason: string
@@ -759,26 +760,9 @@ export class SessionCache {
         const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
         if (!session) return null
         // Validity-at-use: advisory / bulk dismiss may only consume a hint that
-        // is still published. Ordinary #1717 manual ack does not pass this.
-        if (options?.requireHint) {
-            const hint = this.blockerResolutionHints.get(sessionId)
-            if (
-                !hint
-                || key == null
-                || hint.observedKey !== key
-                || options.hintRevision == null
-                || hint.revision !== options.hintRevision
-            ) {
-                throw new BlockedAckHintRequiredError(sessionId)
-            }
-            // Validity-at-use: reopenable evidence must still be inside the
-            // freshness window. Merge-backed hints are terminal (#2967).
-            if (
-                hint.reopenable
-                && Date.now() - hint.at > BLOCKER_RESOLUTION_VERDICT_CACHE_TTL_MS
-            ) {
-                throw new BlockedAckHintRequiredError(sessionId)
-            }
+        // is still actionable. Ordinary #1717 manual ack does not pass this.
+        if (options?.requireHint && !this.hintStillActionable(sessionId, key, options.hintId)) {
+            throw new BlockedAckHintRequiredError(sessionId)
         }
         // Merge, never replace: dismissing a second prompt must not un-dismiss
         // the first. Deduped and bounded by the store.
@@ -848,19 +832,59 @@ export class SessionCache {
     }
 
     /**
+     * One consumption check for advisory dismiss: identity, reopenable TTL,
+     * and live githubPrAwareness. Callers that add another guard should add
+     * it here rather than beside this method.
+     */
+    private hintStillActionable(
+        sessionId: string,
+        key: string | undefined,
+        hintId: string | undefined
+    ): boolean {
+        if (this.hooks.isGithubPrAwarenessEnabled && !this.hooks.isGithubPrAwarenessEnabled()) {
+            return false
+        }
+        const hint = this.blockerResolutionHints.get(sessionId)
+        if (
+            !hint
+            || key == null
+            || hint.observedKey !== key
+            || hintId == null
+            || hint.id !== hintId
+        ) {
+            return false
+        }
+        // Reopenable evidence must still be inside the freshness window.
+        // Merge-backed hints are terminal (#2967).
+        if (
+            hint.reopenable
+            && Date.now() - hint.at > BLOCKER_RESOLUTION_VERDICT_CACHE_TTL_MS
+        ) {
+            return false
+        }
+        return true
+    }
+
+    /**
      * Publish a list-adjacent advisory that the cited blocker appears resolved.
      * Does NOT acknowledge — the session stays blocked until the operator
      * dismisses via the existing blocked-ack path (#2966).
      */
     setBlockerResolutionHint(
         sessionId: string,
-        hint: Omit<SessionBlockerResolutionHint, 'revision'> & { revision?: number }
+        hint: Omit<SessionBlockerResolutionHint, 'id'> & { id?: string }
     ): SessionBlockerResolutionHint | null {
         const session = this.sessions.get(sessionId)
         if (!session) return null
         const published: SessionBlockerResolutionHint = {
-            ...hint,
-            revision: this.nextBlockerResolutionHintRevision++
+            at: hint.at,
+            reason: hint.reason,
+            observedAt: hint.observedAt,
+            observedKey: hint.observedKey,
+            observedStatus: hint.observedStatus,
+            observedNote: hint.observedNote,
+            reopenable: hint.reopenable,
+            id: randomUUID()
         }
         this.blockerResolutionHints.set(sessionId, published)
         session.blockerResolutionHint = published

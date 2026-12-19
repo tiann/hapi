@@ -11,7 +11,7 @@ export type ResolvedHintTarget = {
     note: string | null
     observedAt: number
     observedKey: string
-    hintRevision: number
+    hintId: string
 }
 
 /**
@@ -197,13 +197,13 @@ export function toResolvedHintTargets(sessions: SessionSummary[]): ResolvedHintT
             note: hint.observedNote ?? session.lastNotify?.note ?? null,
             observedAt: hint.observedAt,
             observedKey: hint.observedKey,
-            hintRevision: hint.revision
+            hintId: hint.id
         })
     }
     return targets
 }
 
-/** Keep only snapshot entries whose live hint still matches key, time, and revision. */
+/** Keep only snapshot entries whose live hint still matches key, time, and publication id. */
 export function filterStillHintedTargets(
     snapshot: ResolvedHintTarget[],
     liveSessions: SessionSummary[]
@@ -215,6 +215,6 @@ export function filterStillHintedTargets(
         if (!hint) return false
         return hint.observedKey === target.observedKey
             && hint.observedAt === target.observedAt
-            && hint.revision === target.hintRevision
+            && hint.id === target.hintId
     })
 }

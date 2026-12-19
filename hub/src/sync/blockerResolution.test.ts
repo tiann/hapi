@@ -2217,7 +2217,7 @@ describe('resolution hint dropped when dependency reopens (#2967)', () => {
                 observedKey: `notify:${NOW - 1}`,
                 observedStatus: 'blocked',
                 observedNote: 'Waiting on acme/one#1',
-                revision: 1,
+                id: '11111111-1111-4111-8111-111111111111',
                 reopenable: true
             }
         })
@@ -2257,7 +2257,7 @@ describe('resolution hint dropped when dependency reopens (#2967)', () => {
                 observedKey: `notify:${NOW - 1}`,
                 observedStatus: 'blocked',
                 observedNote: 'Waiting on acme/one#1',
-                revision: 1,
+                id: '11111111-1111-4111-8111-111111111111',
                 reopenable: true
             }
         })
@@ -2301,7 +2301,7 @@ describe('resolution hint dropped when dependency reopens (#2967)', () => {
                 observedKey: `notify:${NOW - 1}`,
                 observedStatus: 'blocked',
                 observedNote: 'Waiting on acme/one#1',
-                revision: 1,
+                id: '11111111-1111-4111-8111-111111111111',
                 reopenable: true
             }
         })
@@ -2345,7 +2345,7 @@ describe('resolution hint dropped when dependency reopens (#2967)', () => {
                 observedKey: `notify:${NOW - 1}`,
                 observedStatus: 'blocked',
                 observedNote: 'Waiting on acme/one#1',
-                revision: 1,
+                id: '11111111-1111-4111-8111-111111111111',
                 reopenable: false
             }
         })

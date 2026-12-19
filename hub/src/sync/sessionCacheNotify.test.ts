@@ -2522,7 +2522,7 @@ describe('advisory hint invalidation (#2967 Discovery Majors)', () => {
             'cited dependency appears resolved',
             at,
             `notify:${at}`,
-            { requireHint: true, hintRevision: published!.revision }
+            { requireHint: true, hintId: published!.id }
         )
         expect(ack).toBeTruthy()
         expect(cache.getSession(id)?.blockerResolutionHint ?? null).toBeNull()
@@ -2548,14 +2548,14 @@ describe('advisory hint invalidation (#2967 Discovery Majors)', () => {
             'cited dependency appears resolved',
             at,
             undefined,
-            { requireHint: true, hintRevision: published!.revision }
+            { requireHint: true, hintId: published!.id }
         )).toThrow(BlockedAckHintRequiredError)
         expect(() => cache.setSessionBlockedAck(
             id,
             'cited dependency appears resolved',
             at,
             'notify:0',
-            { requireHint: true, hintRevision: published!.revision }
+            { requireHint: true, hintId: published!.id }
         )).toThrow(BlockedAckHintRequiredError)
         expect(cache.getSession(id)?.blockedAck ?? null).toBeNull()
         expect(cache.getSession(id)?.blockerResolutionHint).toBeTruthy()
@@ -2573,7 +2573,6 @@ describe('advisory hint invalidation (#2967 Discovery Majors)', () => {
             observedKey: `notify:${at}`,
             observedStatus: 'blocked',
             observedNote: session.lastNotify!.note,
-            revision: 0,
             reopenable: false
         })
         cache.clearBlockerResolutionHint(id)
@@ -2584,17 +2583,16 @@ describe('advisory hint invalidation (#2967 Discovery Majors)', () => {
             observedKey: `notify:${at}`,
             observedStatus: 'blocked',
             observedNote: session.lastNotify!.note,
-            revision: 0,
             reopenable: false
         })
-        expect(first?.revision).not.toBe(second?.revision)
+        expect(first?.id).not.toBe(second?.id)
 
         expect(() => cache.setSessionBlockedAck(
             id,
             'cited dependency appears resolved',
             at,
             `notify:${at}`,
-            { requireHint: true, hintRevision: first!.revision }
+            { requireHint: true, hintId: first!.id }
         )).toThrow(BlockedAckHintRequiredError)
         expect(cache.getSession(id)?.blockedAck ?? null).toBeNull()
     })
@@ -2611,7 +2609,6 @@ describe('advisory hint invalidation (#2967 Discovery Majors)', () => {
             observedKey: `notify:${at}`,
             observedStatus: 'blocked',
             observedNote: session.lastNotify!.note,
-            revision: 0,
             reopenable: true
         })
 
@@ -2620,7 +2617,7 @@ describe('advisory hint invalidation (#2967 Discovery Majors)', () => {
             'cited dependency appears resolved',
             at,
             `notify:${at}`,
-            { requireHint: true, hintRevision: published!.revision }
+            { requireHint: true, hintId: published!.id }
         )).toThrow(BlockedAckHintRequiredError)
         expect(cache.getSession(id)?.blockedAck ?? null).toBeNull()
         expect(cache.getSession(id)?.blockerResolutionHint).toBeTruthy()
@@ -2638,7 +2635,6 @@ describe('advisory hint invalidation (#2967 Discovery Majors)', () => {
             observedKey: `notify:${at}`,
             observedStatus: 'blocked',
             observedNote: session.lastNotify!.note,
-            revision: 0,
             reopenable: false
         })
 
@@ -2647,8 +2643,105 @@ describe('advisory hint invalidation (#2967 Discovery Majors)', () => {
             'cited dependency appears resolved',
             at,
             `notify:${at}`,
-            { requireHint: true, hintRevision: published!.revision }
+            { requireHint: true, hintId: published!.id }
         )
         expect(ack).toBeTruthy()
+    })
+
+    it('mints a unique publication id so a restarted hub cannot reuse a frozen confirm', () => {
+        const store = new Store(':memory:')
+        const publisher = { emit: (_event: SyncEvent) => {} } as EventPublisher
+        const firstCache = new SessionCache(store, publisher)
+        const id = seedBlocked(firstCache, 'hint-ack-restart')
+        const session = firstCache.getSession(id)!
+        const at = session.lastNotify!.at
+        const first = firstCache.setBlockerResolutionHint(id, {
+            at: at + 1,
+            reason: 'auto-resolved:acme/app#1: appears resolved',
+            observedAt: at,
+            observedKey: `notify:${at}`,
+            observedStatus: 'blocked',
+            observedNote: session.lastNotify!.note,
+            reopenable: false
+        })
+        expect(first?.id).toMatch(
+            /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+        )
+
+        const restarted = new SessionCache(store, publisher)
+        restarted.reloadAll()
+        expect(restarted.getSession(id)?.blockerResolutionHint ?? null).toBeNull()
+        const second = restarted.setBlockerResolutionHint(id, {
+            at: at + 2,
+            reason: 'auto-resolved:acme/app#1: appears resolved',
+            observedAt: at,
+            observedKey: `notify:${at}`,
+            observedStatus: 'blocked',
+            observedNote: session.lastNotify!.note,
+            reopenable: false
+        })
+        expect(second?.id).toMatch(
+            /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+        )
+        expect(second?.id).not.toBe(first?.id)
+
+        expect(() => restarted.setSessionBlockedAck(
+            id,
+            'cited dependency appears resolved',
+            at,
+            `notify:${at}`,
+            { requireHint: true, hintId: first!.id }
+        )).toThrow(BlockedAckHintRequiredError)
+        expect(restarted.getSession(id)?.blockedAck ?? null).toBeNull()
+
+        const ack = restarted.setSessionBlockedAck(
+            id,
+            'cited dependency appears resolved',
+            at,
+            `notify:${at}`,
+            { requireHint: true, hintId: second!.id }
+        )
+        expect(ack).toBeTruthy()
+    })
+
+    it('refuses an advisory ack after githubPrAwareness is turned off, even if the hint is still published', () => {
+        const store = new Store(':memory:')
+        let awarenessOn = true
+        const cache = new SessionCache(
+            store,
+            { emit: (_event: SyncEvent) => {} } as EventPublisher,
+            { isGithubPrAwarenessEnabled: () => awarenessOn }
+        )
+        const id = seedBlocked(cache, 'hint-ack-awareness')
+        const session = cache.getSession(id)!
+        const at = session.lastNotify!.at
+        const published = cache.setBlockerResolutionHint(id, {
+            at: at + 1,
+            reason: 'auto-resolved:acme/app#1: appears resolved',
+            observedAt: at,
+            observedKey: `notify:${at}`,
+            observedStatus: 'blocked',
+            observedNote: session.lastNotify!.note,
+            reopenable: true
+        })
+        awarenessOn = false
+
+        expect(() => cache.setSessionBlockedAck(
+            id,
+            'cited dependency appears resolved',
+            at,
+            `notify:${at}`,
+            { requireHint: true, hintId: published!.id }
+        )).toThrow(BlockedAckHintRequiredError)
+        expect(cache.getSession(id)?.blockedAck ?? null).toBeNull()
+        expect(cache.getSession(id)?.blockerResolutionHint).toBeTruthy()
+
+        const manual = cache.setSessionBlockedAck(
+            id,
+            'operator dismissed without advisory',
+            at,
+            `notify:${at}`
+        )
+        expect(manual).toBeTruthy()
     })
 })

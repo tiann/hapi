@@ -513,7 +513,14 @@ export class SyncEngine {
             // mergeSessionData is the single choke point that deletes rows for
             // merges — resume-id rotation here and sessionCache's internal
             // dedup alike — so enumeration cleanup rides on one hook.
-            onSessionMergedAway: (oldSessionId, newSessionId) => this.onSessionMergedAway(oldSessionId, newSessionId)
+            onSessionMergedAway: (oldSessionId, newSessionId) => this.onSessionMergedAway(oldSessionId, newSessionId),
+            isGithubPrAwarenessEnabled: () => {
+                try {
+                    return getConfiguration().githubPrAwareness
+                } catch {
+                    return false
+                }
+            }
         })
         this.eventPublisher.subscribe((event) => {
             if (event.type === 'message-received') {
@@ -720,7 +727,7 @@ export class SyncEngine {
          * longer auto-acks — it publishes an advisory hint instead.
          */
         source: BlockedAckSource = 'web',
-        options?: { requireHint?: boolean; hintRevision?: number }
+        options?: { requireHint?: boolean; hintId?: string }
     ): { at: number; reason: string } | null {
         const session = this.getSession(sessionId)
         if (!session) return null

@@ -603,7 +603,7 @@ export const SessionBlockerResolutionHintSchema = z.object({
     observedKey: z.string().max(256),
     observedStatus: z.string(),
     observedNote: z.string().nullable(),
-    revision: z.number().int().nonnegative().safe(),
+    id: z.string().uuid(),
     reopenable: z.boolean()
 })
 

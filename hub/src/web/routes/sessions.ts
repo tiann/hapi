@@ -1817,7 +1817,7 @@ export function createSessionsRoutes(
                 parsed.data.observedKey,
                 'web',
                 parsed.data.requireHint === true
-                    ? { requireHint: true, hintRevision: parsed.data.hintRevision }
+                    ? { requireHint: true, hintId: parsed.data.hintId }
                     : undefined
             )
         } catch (error) {

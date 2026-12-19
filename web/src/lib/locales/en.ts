@@ -177,6 +177,7 @@ export default {
   'sessions.resolvedHint.confirm': 'Dismiss {count}',
   'sessions.resolvedHint.confirming': 'Dismissing…',
   'sessions.resolvedHint.reason': 'Cited dependency appears resolved',
+  'sessions.resolvedHint.skipped': 'Dismissed {dismissed}, skipped {skipped}. Skipped sessions still show as blocked.',
   'sessions.blockedChip.stalled': 'Stalled',
   'sessions.blockedChip.permission': 'Permission',
   'sessions.blockedChip.decision': 'Decision',

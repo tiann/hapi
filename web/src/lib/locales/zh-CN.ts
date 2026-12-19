@@ -177,6 +177,7 @@ export default {
   'sessions.resolvedHint.confirm': '关闭 {count} 个',
   'sessions.resolvedHint.confirming': '正在关闭…',
   'sessions.resolvedHint.reason': '所引用的依赖似乎已解决',
+  'sessions.resolvedHint.skipped': '已关闭 {dismissed} 个，跳过 {skipped} 个。跳过的会话仍显示为阻塞。',
   'sessions.blockedChip.stalled': '已停滞',
   'sessions.blockedChip.permission': '需要权限',
   'sessions.blockedChip.decision': '需要决策',

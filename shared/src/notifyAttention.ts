@@ -154,10 +154,10 @@ export type SessionBlockerResolutionHint = {
     /** Footer note at evaluate time (may be clipped). */
     observedNote: string | null
     /**
-     * Hub-assigned identity for this publication. A replacement hint under the
-     * same footer key gets a new revision, so a frozen confirm cannot ack it.
+     * Opaque identity for this publication. Minted per publish so a frozen
+     * confirm cannot ack a later hint, including after a hub restart.
      */
-    revision: number
+    id: string
     /**
      * True when the cited evidence can change back (closed issue). Merged PRs
      * are terminal: those hints are not TTL-expired.

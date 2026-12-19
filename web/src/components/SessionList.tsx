@@ -3510,24 +3510,33 @@ export function SessionList(props: {
             // new arrivals wait for the next Review (#2967).
             const stillValid = filterStillHintedTargets(targets, blockedSessions)
             const reason = t('sessions.resolvedHint.reason')
+            let dismissed = 0
+            let skipped = targets.length - stillValid.length
             for (const target of stillValid) {
                 try {
                     await api.acknowledgeSessionBlocked(target.session.id, reason, {
                         at: target.observedAt,
                         key: target.observedKey,
                         requireHint: true,
-                        hintRevision: target.hintRevision
+                        hintId: target.hintId
                     })
+                    dismissed += 1
                 } catch (error) {
                     // Hub refused because the hint was withdrawn mid-batch.
                     const status = error && typeof error === 'object' && 'status' in error
                         ? (error as { status: number }).status
                         : undefined
-                    if (status === 409) continue
+                    if (status === 409) {
+                        skipped += 1
+                        continue
+                    }
                     throw error
                 }
             }
             await props.onRefresh()
+            if (skipped > 0) {
+                throw new Error(t('sessions.resolvedHint.skipped', { dismissed, skipped }))
+            }
         } finally {
             setBulkDismissPending(false)
         }

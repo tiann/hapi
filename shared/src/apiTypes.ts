@@ -585,8 +585,8 @@ export const SetSessionBlockedAckRequestSchema = z.object({
     /** Advisory / bulk dismiss (#2967): refuse the ack unless a matching
      *  resolution hint is still live. Ordinary manual unblock omits this. */
     requireHint: z.boolean().optional(),
-    /** Frozen hint revision the operator reviewed. Required with requireHint. */
-    hintRevision: z.number().int().nonnegative().safe().optional()
+    /** Frozen hint publication id the operator reviewed. Required with requireHint. */
+    hintId: z.string().uuid().optional()
 })
 export type SetSessionBlockedAckRequest = z.infer<typeof SetSessionBlockedAckRequestSchema>
 export type SessionPinMode = SetSessionPinnedRequest['mode']

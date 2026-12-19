@@ -42,7 +42,7 @@ function makeSession(overrides: Partial<SessionSummary> & { id: string }): Sessi
             observedKey: 'notify:1000',
             observedStatus: 'blocked',
             observedNote: `waiting on #${overrides.id}`,
-            revision: 1,
+            id: '11111111-1111-4111-8111-111111111111',
             reopenable: false
         },
         ...overrides
@@ -64,7 +64,7 @@ describe('toResolvedHintTargets', () => {
 })
 
 describe('filterStillHintedTargets', () => {
-    it('drops a frozen target whose live hint revision no longer matches', () => {
+    it('drops a frozen target whose live hint id no longer matches', () => {
         const original = makeSession({
             id: 'a',
             blockerResolutionHint: {
@@ -74,7 +74,7 @@ describe('filterStillHintedTargets', () => {
                 observedKey: 'notify:1000',
                 observedStatus: 'blocked',
                 observedNote: 'waiting on #a',
-                revision: 1,
+                id: '11111111-1111-4111-8111-111111111111',
                 reopenable: false
             }
         })
@@ -88,7 +88,7 @@ describe('filterStillHintedTargets', () => {
                 observedKey: 'notify:1000',
                 observedStatus: 'blocked',
                 observedNote: 'waiting on #a',
-                revision: 2,
+                id: '22222222-2222-4222-8222-222222222222',
                 reopenable: false
             }
         })
