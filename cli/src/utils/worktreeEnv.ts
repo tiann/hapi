@@ -351,18 +351,28 @@ function hasGitEntryAtOrAbove(resolvedDir: string): GitEntrySearchResult {
 // `.git` entry anywhere) as a distinct candidate shape. An earlier
 // version of this file did, with its own structural pre-scan and a
 // second git-based semantic validation step alongside this one's. Removed
-// on review: unlike the ceiling mechanism below (load-bearing against two
-// separately repro'd escapes — a nested checkout with a dangling `.git`
-// symlink or a `.git` directory missing `HEAD`, both of which git's own
-// discovery nonfatal-skips past rather than failing on) and the
-// `commondir`-redirect validation in `resolveWithoutCeiling` (which
-// guards its own separately repro'd wrong-key case), bare-repo detection
-// guarded no wrong-key escape of its own — its absence costs a
-// capability (a bare-repo session directory now omits the key, same as
-// any other unresolved directory) rather than correctness. Omission on
-// that outcome is the safe, truthful answer this mechanism already
-// prefers everywhere else; it was disproportionate machinery for a case
-// the rest of the mechanism already degrades safely for.
+// on review: unlike the ceiling mechanism below and the `commondir`-
+// redirect validation in `resolveWithoutCeiling` — each load-bearing
+// against its own separately repro'd "discovery resolves confidently to
+// the WRONG repository" escape (a `.git` directory missing `HEAD`, and a
+// legitimate `commondir` redirect respectively) — bare-repo detection
+// guarded no wrong-key escape of its own; its absence costs a capability
+// (a bare-repo session directory now omits the key, same as any other
+// unresolved directory) rather than correctness. Omission on that
+// outcome is the safe, truthful answer this mechanism already prefers
+// everywhere else; it was disproportionate machinery for a case the rest
+// of the mechanism already degrades safely for.
+//
+// A dangling `.git` symlink is a THIRD escape shape, but it's caught
+// earlier and separately, by `dotGitSymlinkIsDangling` below — a cheap,
+// lstat-based filesystem check that runs before the ceiling is ever
+// computed or git is ever invoked, predates this review round entirely,
+// and was never a candidate for removal. Crediting the ceiling for that
+// escape too (an earlier version of this comment did) would be wrong:
+// the ceiling's actual justification is narrower and stands on the
+// missing-`HEAD` case alone — there's no equivalent cheap check for "a
+// `.git` directory is present but its `HEAD` content is invalid" the way
+// there is for "the `.git` entry is a symlink to a missing target".
 //
 // `lstatSync` rather than `existsSync`: does not follow a symlink, so a
 // `.git` symlink with a currently-missing target still reports as
@@ -402,8 +412,7 @@ function dotGitSymlinkIsDangling(path: string): boolean | 'indeterminate' {
 
 // Called only once the caller has already confirmed the entry exists
 // and (if a symlink) isn't dangling — statSync here reports the
-// effective type git itself would see, following any indirection, the
-// same reasoning entryIsExpectedType uses below.
+// effective type git itself would see, following any indirection.
 function gitEntryKind(path: string): 'file' | 'directory' | 'indeterminate' {
     try {
         const stat = statSync(path);
