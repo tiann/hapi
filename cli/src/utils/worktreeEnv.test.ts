@@ -273,6 +273,42 @@ describe('discoverGitCommonDir', () => {
         expect(key).not.toBe(realpathSync(truncatedPrefix));
     });
 
+    it.skipIf(process.platform === 'win32')('omits the key, rather than trusting a lossily-decoded path, when git-common-dir output contains a byte that is not valid UTF-8', () => {
+        // POSIX filenames can legally contain any byte except NUL and `/`,
+        // including bytes that are not valid UTF-8 on their own (0xFF is
+        // never valid in any position of a UTF-8 sequence). `Buffer#toString`
+        // (which `execFileSync`'s own `encoding: 'utf8'` option used
+        // internally) silently replaces such bytes with U+FFFD rather than
+        // failing — confirmed by direct repro before writing this test.
+        // A relocated git-common-dir path containing such a byte would,
+        // decoded that way, describe a *different* string than the real
+        // directory — risking a present, wrong key if some unrelated
+        // directory happens to exist at the replacement-character spelling,
+        // not the safe omission this mechanism otherwise prefers. A fake
+        // `git` on PATH exercises the real claim (this code's own output
+        // handling for a byte sequence git's stdout could legitimately
+        // contain), the same technique as the trailing-CR test above.
+        const realGitPath = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+        const checkoutDir = tempDir('hapi-worktreeEnv-invalidutf8-checkout-');
+        initGitRepo(checkoutDir);
+
+        const fakeGitDir = tempDir('hapi-worktreeEnv-invalidutf8-bin-');
+        const fakeGitPath = join(fakeGitDir, 'git');
+        writeFileSync(fakeGitPath, [
+            '#!/bin/sh',
+            'if [ "$1" = "rev-parse" ] && [ "$2" = "--git-common-dir" ]; then',
+            '    printf "/tmp/hapi-worktreeEnv-invalidutf8-\\377-repo.git\\n"',
+            '    exit 0',
+            'fi',
+            `exec "${realGitPath}" "$@"`,
+            ''
+        ].join('\n'));
+        chmodSync(fakeGitPath, 0o755);
+        setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
+
+        expect(discoverGitCommonDir(checkoutDir)).toBeUndefined();
+    });
+
     it('does not collide two unrelated repos whose relocated git directories share a parent', () => {
         const sharedGitDataDir = tempDir('hapi-worktreeEnv-shared-gitdata-');
         const repoA = tempDir('hapi-worktreeEnv-repoA-');
@@ -942,9 +978,11 @@ describe('discoverGitCommonDir', () => {
         // checkout with two disagreeing keys if this one instead fell
         // back to realpath(directory). lstatSync (which doesn't follow
         // the symlink) detects the entry regardless of whether its
-        // target currently resolves; the walk then checks the symlink's
-        // own reachability directly and lands on "indeterminate" (omit)
-        // without ever needing to ask git at all.
+        // target currently resolves; with nothing above this directory,
+        // git's own probe simply fails here directly (no enclosing
+        // repository to nonfatal-walk into), landing on "undefined"
+        // (omit) without this mechanism needing to follow the symlink
+        // itself first.
         const checkoutDir = tempDir('hapi-worktreeEnv-danglinggit-checkout-');
         symlinkSync(join(checkoutDir, 'nonexistent-gitdir-target'), join(checkoutDir, '.git'));
 
@@ -959,12 +997,18 @@ describe('discoverGitCommonDir', () => {
         // run from inside a nested checkout with a dangling .git symlink
         // does NOT fail — git's own setup code treats the failed stat as
         // nonfatal and keeps walking upward, succeeding with the
-        // *enclosing* repository's common dir instead. Without the
-        // reachability check added alongside this test, this directory
-        // would get a present, wrong key (the outer repo's) instead of
-        // omitting — exactly the "two disagreeing keys for one directory"
-        // shape this whole mechanism exists to avoid, just reached via a
-        // dangling symlink instead of a git-init transition.
+        // *enclosing* repository's common dir instead. This is now caught
+        // by the SAME mechanism that catches the missing-HEAD case below
+        // (withDiscoveryCeiling fencing git's own subprocess at the
+        // directory the filesystem walk found), not by a dedicated
+        // reachability pre-check — a dedicated `statSync`-following check
+        // used to live here and was removed once direct repro confirmed
+        // the ceiling closes this escape too (see hasGitEntryAtOrAbove's
+        // doc comment). Without either, this directory would get a
+        // present, wrong key (the outer repo's) instead of omitting —
+        // exactly the "two disagreeing keys for one directory" shape this
+        // whole mechanism exists to avoid, just reached via a dangling
+        // symlink instead of a git-init transition.
         const outerRepo = tempDir('hapi-worktreeEnv-nesteddangle-outer-');
         initGitRepo(outerRepo);
         const nestedDir = join(outerRepo, 'nested');

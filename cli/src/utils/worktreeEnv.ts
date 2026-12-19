@@ -74,6 +74,37 @@ export function readWorktreeEnv(): WorktreeInfo | null {
  * `--separate-git-dir` checkout (its `.git` *file*, not directory, is
  * what the walk needs to find, and does).
  *
+ * This filesystem walk — and `physicalDir`'s own `realpathSync` just
+ * before it — run synchronously, and Node gives `statSync`/`lstatSync`/
+ * `realpathSync` no timeout option at all (confirmed by inspecting
+ * `fs.statSync`'s own implementation: its options are `{bigint,
+ * throwIfNoEntry}`, nothing that bounds how long it may block). Unlike
+ * `runCanonicalKeyProbe`'s git subprocess below, which IS bounded
+ * (`timeout: 3_000`), a `.git` entry on an unresponsive mount blocks this
+ * walk, and therefore the entire synchronous bootstrap/reopen/update
+ * flow that calls it, for as long as the mount stays unresponsive — no
+ * mechanism in this file can interrupt a blocked sync syscall once
+ * started (a `Promise.race` can only stop *waiting* on the main thread,
+ * not free the blocked OS call; forcibly interrupting one needs a
+ * worker thread calling `.terminate()`, a mechanism this codebase has
+ * never used anywhere and that a single identity probe doesn't justify
+ * introducing). This is a pre-existing *class* of exposure, not a new
+ * one this PR invented: `readWorktreeFromGit()` (below) already runs
+ * unbounded sync fs calls — `normalizePath`'s `realpathSync`,
+ * `readCreatedAt`'s `statSync` — during the exact same bootstrap flow,
+ * on every session whose `HAPI_WORKTREE_*` env vars are absent, i.e.
+ * every ordinary non-worktree session, today, on `main`. What's new here
+ * is narrower than "unbounded sync fs during bootstrap": this probe
+ * reaches that same hazard class unconditionally (every create, reopen,
+ * and metadata update, not just an env-var-absent fallback) and on a
+ * caller-supplied directory (`metadata.path`, not necessarily this
+ * invocation's own cwd). Accepted as a documented residual rather than
+ * fixed, because the fix (worker-thread interruptibility) would be the
+ * first construct of its kind in this codebase, introduced to bound a
+ * hazard class every other sync-fs call site here still leaves
+ * unbounded — disproportionate machinery, and still incomplete once
+ * built, since those other sites would remain exposed regardless.
+ *
  * This is the third time a guard in this mechanism got deleted rather
  * than extended (the borrowed worktree source, the worktree-vs-not
  * branch) and the fifth time a simplification needed correcting rather
@@ -217,7 +248,17 @@ function withDiscoveryCeiling(env: NodeJS.ProcessEnv, ceiling: string): NodeJS.P
 //   confirms git didn't skip past the candidate; `--git-common-dir` is
 //   the value actually trusted once that's confirmed, even when the two
 //   differ.
-function resolveWithoutCeiling(resolvedDir: string, gitEntry: { at: string; kind: GitEntryKind }, env: NodeJS.ProcessEnv): string | undefined {
+//
+// `gitEntryKind` is called here, lazily, rather than carried on
+// `gitEntry` from the walk that found it: this is the ONLY place the
+// file-vs-directory distinction matters (the ceiling-fenced path in
+// discoverGitCommonDir never needs it), and this fallback is already
+// rare (only reached when the candidate's own parent path contains the
+// platform delimiter) — confining the extra, symlink-following `statSync`
+// this needs to that rare path, instead of paying it on every walk,
+// including the ceiling-fenced common case that was never going to use
+// the answer.
+function resolveWithoutCeiling(resolvedDir: string, gitEntry: { at: string }, env: NodeJS.ProcessEnv): string | undefined {
     const result = runCanonicalKeyProbe(['rev-parse', '--git-common-dir'], resolvedDir, env, 'git-common-dir-unfenced');
     if (!result) return undefined;
     let resolved: string;
@@ -226,7 +267,9 @@ function resolveWithoutCeiling(resolvedDir: string, gitEntry: { at: string; kind
     } catch {
         return undefined;
     }
-    if (gitEntry.kind === 'file') return resolved;
+    const kind = gitEntryKind(join(gitEntry.at, '.git'));
+    if (kind === 'indeterminate') return undefined;
+    if (kind === 'file') return resolved;
     let expected: string;
     try {
         expected = realpathSync(join(gitEntry.at, '.git'));
@@ -277,32 +320,31 @@ function resolveWithoutCeiling(resolvedDir: string, gitEntry: { at: string; kind
 //    behavior over. Boundaries are detected the same way git's own
 //    discovery does: comparing `stat().dev` between a directory and its
 //    parent.
-// 3. A dangling `.git` symlink can't simply be treated as "found, let the
-//    git subprocess sort it out": for a directory that's its own repo
-//    with nothing above it, git's probe does fail there, landing on the
-//    omit path correctly — but for a directory NESTED inside another
-//    checkout, git's own setup code treats the failed stat as nonfatal
-//    and keeps walking upward, landing on the ENCLOSING repository's real
-//    identity instead of failing at all (confirmed against git's own
-//    source: https://github.com/git/git/blob/v2.47.3/setup.c#L1491-L1565,
-//    and by direct repro — `git rev-parse --git-common-dir` from inside a
-//    nested checkout whose own `.git` symlink is dangling returns the
-//    *outer* repo's common dir, exit 0, not a failure). That's a present,
-//    wrong key — the outer's, for a directory that has (or will again
-//    have) its own identity the moment the symlink target returns — not
-//    the safe, weaker omission this mechanism exists to prefer. So a
-//    `.git` entry that's specifically a symlink must have its *target*
-//    checked for reachability before this walk trusts "found" at all;
-//    a file or directory `.git` has no such target to check.
-// Only needed to pick a validation strategy when the ceiling itself
-// can't be represented (see resolveWithoutCeiling): a `.git` FILE's
-// expected common-dir can be anywhere (it names the primary checkout,
-// which this walk never visits), but a `.git` DIRECTORY's expected
-// common-dir is derivable purely from `at` itself.
-type GitEntryKind = 'file' | 'directory';
-
+//
+// Deliberately does NOT also follow a `.git` symlink here to check
+// whether its target is reachable, even though a dangling one is a real
+// escape shape: a directory NESTED inside another checkout, whose own
+// `.git` symlink is dangling, makes git's setup code treat the failed
+// stat as nonfatal and keep walking upward, landing on the ENCLOSING
+// repository's real identity instead of failing (confirmed against
+// git's own source, https://github.com/git/git/blob/v2.47.3/setup.c#L1491-L1565,
+// and by direct repro). An earlier version of this walk caught that
+// here, with its own `statSync`-following check, reasoned as "cheap to
+// catch without ever spawning git". It wasn't cheap: that follow is a
+// second, redundant sync syscall on the same path this walk cannot
+// bound (see discoverGitCommonDir's own doc comment on the unboundable-
+// sync-fs residual above), for an escape `withDiscoveryCeiling` already
+// closes by the identical mechanism it uses for the missing-`HEAD` case
+// below — confirmed by direct repro before removing the dedicated check:
+// fencing git's own walk at this directory's parent makes
+// `git rev-parse --git-common-dir`, run against a dangling `.git`
+// symlink, fail cleanly (`fatal: not a git repository`, exit 128)
+// rather than walk past the fence to the enclosing repo — the same safe
+// omission the dedicated check produced, reached through the mechanism
+// that was already there for a different reason. Removed rather than
+// kept redundant.
 type GitEntrySearchResult =
-    | { state: 'found'; at: string; kind: GitEntryKind }
+    | { state: 'found'; at: string }
     | { state: 'not-found' }
     | { state: 'indeterminate' };
 
@@ -318,21 +360,7 @@ function hasGitEntryAtOrAbove(resolvedDir: string): GitEntrySearchResult {
         const gitPath = join(current, '.git');
         const gitEntry = lstatEntryExists(gitPath);
         if (gitEntry === 'indeterminate') return { state: 'indeterminate' };
-        if (gitEntry) {
-            const dangling = dotGitSymlinkIsDangling(gitPath);
-            if (dangling === 'indeterminate') return { state: 'indeterminate' };
-            // Don't let 'found' stand for a dangling symlink: see point 3
-            // in this function's own doc comment above. The caller also
-            // fences git's own subprocess at this directory regardless
-            // (see withDiscoveryCeiling), covering invalidity shapes this
-            // filesystem-only check can't enumerate up front — a `.git`
-            // directory missing HEAD, for one — but the dangling-symlink
-            // case is cheap to catch here without ever spawning git at all.
-            if (dangling) return { state: 'indeterminate' };
-            const kind = gitEntryKind(gitPath);
-            if (kind === 'indeterminate') return { state: 'indeterminate' };
-            return { state: 'found', at: current, kind };
-        }
+        if (gitEntry) return { state: 'found', at: current };
         const parent = dirname(current);
         if (parent === current) return { state: 'not-found' };
         let parentDev: number;
@@ -364,16 +392,12 @@ function hasGitEntryAtOrAbove(resolvedDir: string): GitEntrySearchResult {
 // everywhere else; it was disproportionate machinery for a case the rest
 // of the mechanism already degrades safely for.
 //
-// A dangling `.git` symlink is a THIRD escape shape, but it's caught
-// earlier and separately, by `dotGitSymlinkIsDangling` below — a cheap,
-// lstat-based filesystem check that runs before the ceiling is ever
-// computed or git is ever invoked, predates this review round entirely,
-// and was never a candidate for removal. Crediting the ceiling for that
-// escape too (an earlier version of this comment did) would be wrong:
-// the ceiling's actual justification is narrower and stands on the
-// missing-`HEAD` case alone — there's no equivalent cheap check for "a
-// `.git` directory is present but its `HEAD` content is invalid" the way
-// there is for "the `.git` entry is a symlink to a missing target".
+// A dangling `.git` symlink was briefly treated as a THIRD, distinct
+// escape shape needing its own dedicated check — see
+// hasGitEntryAtOrAbove's doc comment above for why that check was
+// removed instead: the ceiling closes this escape too, by the same
+// mechanism as the missing-`HEAD` case, confirmed by direct repro rather
+// than assumed from the missing-`HEAD` precedent alone.
 //
 // `lstatSync` rather than `existsSync`: does not follow a symlink, so a
 // `.git` symlink with a currently-missing target still reports as
@@ -388,32 +412,13 @@ function lstatEntryExists(path: string): boolean | 'indeterminate' {
     }
 }
 
-// Only a `.git` *symlink* can be "dangling" — a file or directory `.git`
-// has no separate target to lose. `lstatSync` first (never follows),
-// then `statSync` (always follows) only if that confirms it's actually a
-// symlink: calling `statSync` on a `.git` file or directory would be
-// harmless but pointless, since there's nothing for it to resolve.
-function dotGitSymlinkIsDangling(path: string): boolean | 'indeterminate' {
-    let isSymlink: boolean;
-    try {
-        isSymlink = lstatSync(path).isSymbolicLink();
-    } catch (error) {
-        const code = typeof error === 'object' && error !== null && 'code' in error ? (error as { code?: unknown }).code : undefined;
-        return code === 'ENOENT' ? false : 'indeterminate';
-    }
-    if (!isSymlink) return false;
-    try {
-        statSync(path);
-        return false;
-    } catch (error) {
-        const code = typeof error === 'object' && error !== null && 'code' in error ? (error as { code?: unknown }).code : undefined;
-        return code === 'ENOENT' ? true : 'indeterminate';
-    }
-}
-
-// Called only once the caller has already confirmed the entry exists
-// and (if a symlink) isn't dangling — statSync here reports the
-// effective type git itself would see, following any indirection.
+// Called only from resolveWithoutCeiling, lazily, and only for a `.git`
+// entry whose directory-vs-file distinction that fallback actually needs
+// (see that function). `statSync` here follows any symlink indirection,
+// reporting the effective type git itself would see — including a
+// dangling one, which surfaces as the `catch` branch below rather than
+// a distinct "dangling" state, since the caller treats any failure here
+// identically (omit).
 function gitEntryKind(path: string): 'file' | 'directory' | 'indeterminate' {
     try {
         const stat = statSync(path);
@@ -510,14 +515,34 @@ function runCanonicalKeyProbe(args: string[], dir: string, env: NodeJS.ProcessEn
         return null;
     }
     try {
-        const output = execFileSync(gitExecutable, args, {
+        // No `encoding` option here, deliberately: with one set,
+        // `execFileSync` decodes stdout via `Buffer.toString(encoding)`,
+        // which for `'utf8'` silently replaces any byte sequence that
+        // isn't valid UTF-8 with U+FFFD rather than failing — confirmed
+        // by direct repro (bytes 0xFF/0xFE decode to the replacement
+        // character, the original bytes gone). POSIX filenames can
+        // legally contain such bytes, so a relocated `.git` common
+        // directory with one in its path would have its reported path
+        // silently corrupted before `normalizePath`'s `realpathSync` ever
+        // runs — risking a PRESENT, WRONG key if some other, unrelated
+        // directory happens to exist at the replacement-character
+        // spelling, not the safe omission this mechanism otherwise
+        // prefers. Reading the raw `Buffer` instead and verifying the
+        // decode round-trips losslessly (decode, then re-encode, then
+        // compare byte-for-byte against the original) catches exactly
+        // that case before any corrupted string is ever trusted.
+        const rawOutput = execFileSync(gitExecutable, args, {
             cwd: dir,
-            encoding: 'utf8',
             timeout: 3_000,
             stdio: ['ignore', 'pipe', 'pipe'],
             env
         });
-        const trimmed = output.replace(/\n$/, '');
+        const decoded = rawOutput.toString('utf8');
+        if (!Buffer.from(decoded, 'utf8').equals(rawOutput)) {
+            logger.debug(`[CANONICAL-KEY] ${label} probe failed for ${dir}: output could not be decoded as UTF-8 without loss`);
+            return null;
+        }
+        const trimmed = decoded.replace(/\n$/, '');
         return trimmed.length > 0 ? trimmed : null;
     } catch (error) {
         const stderr = typeof error === 'object' && error !== null && 'stderr' in error
