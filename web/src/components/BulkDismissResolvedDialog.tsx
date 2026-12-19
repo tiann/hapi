@@ -144,8 +144,13 @@ export function BulkDismissResolvedDialog(props: {
                             <div className="truncate font-medium text-[var(--app-fg)]" title={target.title}>
                                 {target.title}
                             </div>
-                            <div className="mt-0.5 truncate text-xs text-[var(--app-hint)]" title={target.note ?? target.reason}>
-                                {target.note ?? target.reason}
+                            {target.note ? (
+                                <div className="mt-0.5 truncate text-xs text-[var(--app-hint)]" title={target.note}>
+                                    {target.note}
+                                </div>
+                            ) : null}
+                            <div className="mt-0.5 truncate text-xs text-[var(--app-hint)]" title={target.reason}>
+                                {target.reason}
                             </div>
                         </li>
                     ))}

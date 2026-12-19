@@ -121,5 +121,6 @@ describe('SessionList bulk dismiss skip reporting (#2967)', () => {
         })
         expect(acknowledgeSessionBlocked).not.toHaveBeenCalled()
         expect(screen.getByRole('alert').textContent).toMatch(/skipped/i)
+        expect(screen.getByRole('alert').textContent).not.toMatch(/still show as blocked/i)
     })
 })

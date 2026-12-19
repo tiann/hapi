@@ -127,6 +127,44 @@ describe('BulkDismissResolvedDialog', () => {
         await waitFor(() => expect(onClose).toHaveBeenCalled())
     })
 
+    it('shows the footer note and the verified dependency the hub checked', () => {
+        const targets: ResolvedHintTarget[] = toResolvedHintTargets([
+            makeSession({
+                id: 'one',
+                metadata: { name: 'Session One', path: '/tmp' },
+                lastNotify: {
+                    status: 'blocked',
+                    at: 1000,
+                    note: 'Waiting on #42'
+                },
+                blockerResolutionHint: {
+                    at: 2000,
+                    reason: 'auto-resolved:acme/app#42: appears resolved',
+                    observedAt: 1000,
+                    observedKey: 'notify:1000',
+                    observedStatus: 'blocked',
+                    observedNote: 'Waiting on #42',
+                    id: '11111111-1111-4111-8111-111111111111',
+                    reopenable: false
+                }
+            })
+        ])
+
+        render(
+            <I18nProvider>
+                <BulkDismissResolvedDialog
+                    isOpen
+                    targets={targets}
+                    onClose={() => undefined}
+                    onConfirm={async () => undefined}
+                />
+            </I18nProvider>
+        )
+
+        expect(screen.getByText('Waiting on #42')).toBeTruthy()
+        expect(screen.getByText('auto-resolved:acme/app#42: appears resolved')).toBeTruthy()
+    })
+
     it('freezes the target list at open so live hint arrivals stay out of the batch', async () => {
         const initial = toResolvedHintTargets([
             makeSession({ id: 'one', metadata: { name: 'Session One', path: '/tmp' } })
