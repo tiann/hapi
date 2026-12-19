@@ -95,6 +95,30 @@ describe('MARKDOWN_PLUGINS — CJK autolink boundaries', () => {
         }
     )
 
+    it.each([
+        ['**', 'strong'], ['*', 'em'], ['__', 'strong'], ['_', 'em'], ['~~', 'del'],
+    ])('preserves a bare query flag before closing %s', (marker, tag) => {
+        const url = 'https://example.com/download?file=売上，2026.pdf&download'
+        const link = `<a href="${encodeURI(url).replace('&', '&#x26;')}">${url.replace('&', '&#x26;')}</a>`
+        for (const prose of ['', '，後続']) {
+            expect(render(`${marker}${url}${marker}${prose}`)).toBe(`<p><${tag}>${link}</${tag}>${prose}</p>`)
+        }
+    })
+
+    it('rejects an escaped closing run after a query flag', () => {
+        const url = 'editor://open?file=売上'
+        expect(render(String.raw`**${url}，2026.pdf&download\*\*，後続`)).toBe(
+            `<p>**<a href="${encodeURI(url)}">${url}</a>，2026.pdf&#x26;download**，後続</p>`
+        )
+    })
+
+    it('rejects a query flag ending in unpaired stars', () => {
+        const url = 'https://example.com/download?file=売上'
+        expect(render(`${url}，2026.pdf&download**，後続`)).toBe(
+            `<p><a href="${encodeURI(url)}">${url}</a>，2026.pdf&#x26;download**，後続</p>`
+        )
+    })
+
     it.each(['', '，後続'])('keeps an encoded filename suffix before "%s"', (suffix) => {
         const url = 'https://example.com/images/ロゴ（白）%20final.png'
         const href = encodeURI(url).replace('%2520', '%20')
@@ -230,6 +254,7 @@ describe('MARKDOWN_PLUGINS — CJK autolink boundaries', () => {
         'https://example.com/資料（改訂版）_v2.pdf',
         'https://example.com/releases/build（arm64）-v2',
         'https://example.com/releases/build（arm64）_v2',
+        'https://example.com/releases/build（arm64）~rc1',
         'https://example.com/files/設計－改訂.pdf',
     ])('preserves filename punctuation in the complete destination: %s', (url) => {
         expect(render(url)).toBe(`<p><a href="${encodeURI(url)}">${url}</a></p>`)

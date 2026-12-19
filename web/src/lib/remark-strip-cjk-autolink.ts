@@ -33,6 +33,14 @@ function emphasisType(delimiter: string | undefined): 'strong' | 'emphasis' | 'd
 }
 
 function punctuationBoundary(url: string, isClosingEmphasis: (closing: string, end: number) => boolean): number {
+    function hasQueryContinuation(start: number): boolean {
+        const rest = url.slice(start)
+        const flag = /^[^#]*&[\p{L}\p{N}._~%-]+\**(?=$|[、。，．；：！？　…｡､])/u.exec(rest)
+        const closing = flag?.[0].match(/([*_~])\1*$/)?.[0]
+        if (flag && closing && isClosingEmphasis(closing, start + flag[0].length)) return true
+        return /^[^#]*&[\p{L}\p{N}._~%-]+(?:=|$|(?=[#、。，．；：！？　…｡､]))/u.test(rest)
+    }
+
     const hostname = /^([a-z][a-z\d+.-]*:\/\/(?:[^/?#@]*@)?)([\p{L}\p{N}\p{M}-]+(?:[.。．｡][\p{L}\p{N}\p{M}-]+)*)/iu.exec(url)
     const hostnameStart = hostname?.[1].length ?? 0
     const hostnameEnd = hostname?.[0].length ?? 0
@@ -47,8 +55,7 @@ function punctuationBoundary(url: string, isClosingEmphasis: (closing: string, e
         }
         const prefix = url.slice(0, i)
         const inQuery = prefix.includes('?') && !prefix.includes('#')
-        if (inQuery && /[?&][^?&#=]+=[^&]*$/u.test(prefix)
-            && /^[^#]*&[\p{L}\p{N}._~%-]+(?:=|$|(?=[#、。，．；：！？　…｡､]))/u.test(url.slice(i + 1))) {
+        if (inQuery && /[?&][^?&#=]+=[^&]*$/u.test(prefix) && hasQueryContinuation(i + 1)) {
             const candidate = prefix.replace(TRAILING_CUSTOM_PUNCT, '')
             const closing = candidate.match(/([*_~])\1*$/)?.[0]
             if (closing && isClosingEmphasis(closing, candidate.length)) return i
@@ -69,7 +76,7 @@ function punctuationBoundary(url: string, isClosingEmphasis: (closing: string, e
             const afterClosing = closing ? continuation.slice(closing.length).replace(/^[.,:;!?'"]+/, '') : ''
             const closesEmphasis = closing && (afterClosing === '' || CJK_PUNCT.test(afterClosing[0]))
                 && isClosingEmphasis(closing, end + 1 + closing.length)
-            if (stack.length === 0 && (/^(?:[/?#]|%[\da-fA-F]{2}|(?:[-_－][\p{L}\p{N}._－-]+|@\d+x)?\.[\p{L}\p{N}]|[-_－][\p{L}\p{N}])/u.test(continuation)
+            if (stack.length === 0 && (/^(?:[/?#]|%[\da-fA-F]{2}|(?:[-_－][\p{L}\p{N}._－-]+|@\d+x)?\.[\p{L}\p{N}]|[-_~－][\p{L}\p{N}])/u.test(continuation)
                 || (inQuery && /^(?:$|&[\p{L}\p{N}._~-]+=|[、。，．；：！？　…｡､])/u.test(continuation))
                 || closesEmphasis)) {
                 i = end
