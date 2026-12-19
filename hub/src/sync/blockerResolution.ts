@@ -1167,8 +1167,8 @@ export type RunBlockerResolutionSweepInput = {
     isGithubChecksEnabled?: () => boolean
     /**
      * Drop a previously published advisory. Used when a fresh lookup reports
-     * the dependency open again, or when a reopenable hint outlives its
-     * freshness window while revalidation is deferred (#2967).
+     * the dependency open again. Reopenable TTL is enforced at ack, not by
+     * retiring a still-visible chip (#2967).
      */
     clearHint?: (sessionId: string) => void
     enabled?: boolean
@@ -1347,17 +1347,8 @@ export async function runBlockerResolutionSweep(
 
     for (const session of candidates) {
         if (input.isCancelled?.()) return cleared
-        // Cadence, retry, and backoff skips must not leave a stale advisory
-        // actionable. Expire before those continues (#2967).
-        const publishedHint = session.blockerResolutionHint
-        if (
-            publishedHint
-            && input.clearHint
-            && publishedHint.reopenable !== false
-            && now - publishedHint.at > BLOCKER_RESOLUTION_VERDICT_CACHE_TTL_MS
-        ) {
-            input.clearHint(session.id)
-        }
+        // Reopenable freshness is enforced at acknowledgement, not here.
+        // Sweep-side expiry hid the chip for most of the 60m cycle (#2967).
         const last = input.state.lastCheckedAt.get(session.id) ?? 0
         if (now - last < intervalMs) continue
         const footerKey = session.lastNotify
@@ -1438,17 +1429,6 @@ export async function runBlockerResolutionSweep(
                     until,
                     notifyUpdatedAt: footerRev
                 })
-            }
-            // Reopenable advisories must not outlive the verdict-cache window
-            // while revalidation waits on budget / backoff (#2967).
-            const hint = session.blockerResolutionHint
-            if (
-                hint
-                && input.clearHint
-                && hint.reopenable !== false
-                && now - hint.at > BLOCKER_RESOLUTION_VERDICT_CACHE_TTL_MS
-            ) {
-                input.clearHint(session.id)
             }
             continue
         }

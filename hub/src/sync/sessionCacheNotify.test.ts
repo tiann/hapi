@@ -2869,4 +2869,95 @@ describe('advisory hint invalidation (#2967 Discovery Majors)', () => {
         )
         expect(ack).toBeTruthy()
     })
+
+    it('withdraws a hint when a same-at clipped replacement comes from a different message', () => {
+        const { cache } = makeCache()
+        const session = cache.getOrCreateSession(
+            'hint-same-at-clipped',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        cache.markSessionActive(session.id)
+        const at = Date.now()
+        const clipped = `${'Waiting on context '.repeat(8)}acme/app#192…`
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: clipped,
+            messageId: 'msg-original'
+        })
+        const published = cache.setBlockerResolutionHint(session.id, {
+            at: at + 1,
+            reason: 'auto-resolved:acme/app#42: appears resolved',
+            observedAt: at,
+            observedKey: `notify:${at}`,
+            observedStatus: 'blocked',
+            observedNote: clipped,
+            reopenable: false
+        })
+        expect(cache.getSession(session.id)?.blockerResolutionHint?.id).toBe(published!.id)
+
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: clipped,
+            messageId: 'msg-replacement'
+        })
+
+        expect(cache.getSession(session.id)?.blockerResolutionHint ?? null).toBeNull()
+        expect(() => cache.setSessionBlockedAck(
+            session.id,
+            'cited dependency appears resolved',
+            at,
+            `notify:${at}`,
+            { requireHint: true, hintId: published!.id }
+        )).toThrow(BlockedAckHintRequiredError)
+        expect(cache.getSession(session.id)?.blockedAck ?? null).toBeNull()
+    })
+
+    it('keeps a hint when the same source message is replayed', () => {
+        const { cache } = makeCache()
+        const session = cache.getOrCreateSession(
+            'hint-same-message-replay',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        cache.markSessionActive(session.id)
+        const at = Date.now()
+        const clipped = `${'Waiting on context '.repeat(8)}acme/app#192…`
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: clipped,
+            messageId: 'msg-original'
+        })
+        const published = cache.setBlockerResolutionHint(session.id, {
+            at: at + 1,
+            reason: 'auto-resolved:acme/app#42: appears resolved',
+            observedAt: at,
+            observedKey: `notify:${at}`,
+            observedStatus: 'blocked',
+            observedNote: clipped,
+            reopenable: false
+        })
+
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: clipped,
+            messageId: 'msg-original'
+        })
+
+        expect(cache.getSession(session.id)?.blockerResolutionHint?.id).toBe(published!.id)
+        const ack = cache.setSessionBlockedAck(
+            session.id,
+            'cited dependency appears resolved',
+            at,
+            `notify:${at}`,
+            { requireHint: true, hintId: published!.id }
+        )
+        expect(ack).toBeTruthy()
+    })
 })

@@ -111,7 +111,7 @@ export class SessionStore {
 
     setSessionLastNotify(
         id: string,
-        signal: { status: string; at: number; note: string | null; receivedAt?: number | null },
+        signal: { status: string; at: number; note: string | null; receivedAt?: number | null; messageId?: string | null },
         namespace: string
     ): boolean {
         return setSessionLastNotify(this.db, id, signal, namespace)
@@ -140,7 +140,7 @@ export class SessionStore {
     replaceNotifyAfterTruncate(
         id: string,
         namespace: string,
-        signal: { status: string; at: number; note: string | null; receivedAt?: number | null } | null,
+        signal: { status: string; at: number; note: string | null; receivedAt?: number | null; messageId?: string | null } | null,
         clearedAt: number = Date.now(),
         clearedAuthorAt: number | null = null
     ): boolean {

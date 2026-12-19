@@ -702,7 +702,7 @@ export class SessionCache {
      */
     setSessionLastNotify(
         sessionId: string,
-        signal: { status: string; at: number; note: string | null; receivedAt?: number | null }
+        signal: { status: string; at: number; note: string | null; receivedAt?: number | null; messageId?: string | null }
     ): void {
         const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
         if (!session) return
@@ -737,10 +737,17 @@ export class SessionCache {
         }
         // Unchanged status for the same turn: skip the write + SSE fan-out.
         // The list only renders status/note, so a repeated footer is a no-op.
+        // Same `at` plus a clipped note is not identity: two different source
+        // messages can share those displayed fields (#2967). Callers that omit
+        // messageId keep the old skip; live ingest always supplies the id.
+        const storedMessageId = stored?.lastNotifyMessageId ?? null
+        const incomingMessageId = signal.messageId ?? null
+        const sameSourceMessage = incomingMessageId == null || storedMessageId === incomingMessageId
         if (session.lastNotify
             && session.lastNotify.status === signal.status
             && session.lastNotify.note === signal.note
             && session.lastNotify.at >= signal.at
+            && sameSourceMessage
         ) {
             return
         }
@@ -864,6 +871,9 @@ export class SessionCache {
      * assigns `session.metadata` next) do not have to remember hints exist:
      * the publication carries `hintDerivationRefKey`, and a changed live
      * identity fails here.
+     *
+     * Reopenable TTL lives here, not in the sweep. A stale closed-issue hint
+     * may stay visible for the polling cycle; confirming it is refused.
      */
     private hintStillActionable(
         sessionId: string,
@@ -988,7 +998,7 @@ export class SessionCache {
 
     replaceNotifyAfterTruncate(
         sessionId: string,
-        signal: { status: string; at: number; note: string | null; receivedAt?: number | null } | null,
+        signal: { status: string; at: number; note: string | null; receivedAt?: number | null; messageId?: string | null } | null,
         boundaryAt: number = Date.now(),
         boundaryAuthorAt: number | null = null
     ): void {
@@ -1048,6 +1058,8 @@ export class SessionCache {
         // rewind/merge also publish non-null replacements through here).
         this.clearBlockerResolutionHint(session.id, { emit: false })
         session.lastNotify = signal
+            ? { status: signal.status, at: signal.at, note: signal.note }
+            : null
         // Bumped on every write INCLUDING a clear: without an ordering key a
         // delayed snapshot on the other SSE stream re-applies the pre-clear
         // state and the row flips back to blocked.
@@ -3718,7 +3730,8 @@ export class SessionCache {
                     status: oldStored.lastNotifyStatus,
                     at: oldNotifyAt,
                     note: oldStored.lastNotifyNote,
-                    receivedAt: oldStored.lastNotifyReceivedAt
+                    receivedAt: oldStored.lastNotifyReceivedAt,
+                    messageId: oldStored.lastNotifyMessageId
                 }
                 if (this.store.sessions.setSessionLastNotify(newSessionId, signal, namespace)) {
                     applyNotifyCacheUpdate = () => {

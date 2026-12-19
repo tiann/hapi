@@ -8,8 +8,8 @@ import { SCHEMA_VERSION, Store } from './index'
 /**
  * v42→v43: messages(session_id, created_at, seq) for exact footer recovery
  * (#2967 / #2966). Peer confirmed_at column deliberately omitted (#2992).
- * SCHEMA_VERSION stays at 43 — live fleet was verified at user_version=42;
- * a permanent no-op v44 ladder is not justified for local dogfood alone.
+ * SCHEMA_VERSION is 44 after the footer source-message id column.
+ * Live fleet was verified at user_version=42.
  */
 it('adds idx_messages_session_created_at when upgrading a v42 database', () => {
     const dir = mkdtempSync(join(tmpdir(), 'hapi-messages-created-at-v43-migration-'))
@@ -31,7 +31,7 @@ it('adds idx_messages_session_created_at when upgrading a v42 database', () => {
             expect(
                 (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
             ).toBe(SCHEMA_VERSION)
-            expect(SCHEMA_VERSION).toBe(43)
+            expect(SCHEMA_VERSION).toBe(44)
             const indexes = (
                 db.prepare(`PRAGMA index_list('messages')`).all() as Array<{ name: string }>
             ).map((row) => row.name)

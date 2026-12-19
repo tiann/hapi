@@ -2240,7 +2240,7 @@ describe('resolution hint dropped when dependency reopens (#2967)', () => {
         expect(clearedHints).toEqual(['hinted-reopen'])
     })
 
-    it('expires a stale issue hint even when the session cooldown skips revalidation', async () => {
+    it('keeps a stale issue hint visible when the session cooldown skips revalidation', async () => {
         const state = createBlockerResolutionSweepState()
         state.lastCheckedAt.set('hinted-cooldown', NOW - 1_000)
         const blocked = session({
@@ -2281,10 +2281,11 @@ describe('resolution hint dropped when dependency reopens (#2967)', () => {
             }
         })
         expect(fetches).toBe(0)
-        expect(clearedHints).toEqual(['hinted-cooldown'])
+        expect(clearedHints).toEqual([])
+        expect(blocked.blockerResolutionHint?.id).toBe('11111111-1111-4111-8111-111111111111')
     })
 
-    it('expires a stale issue hint even when global GitHub backoff skips revalidation', async () => {
+    it('keeps a stale issue hint visible when global GitHub backoff skips revalidation', async () => {
         const state = createBlockerResolutionSweepState()
         state.githubRateLimitedUntil = NOW + 60_000
         const blocked = session({
@@ -2325,7 +2326,8 @@ describe('resolution hint dropped when dependency reopens (#2967)', () => {
             }
         })
         expect(fetches).toBe(0)
-        expect(clearedHints).toEqual(['hinted-backoff'])
+        expect(clearedHints).toEqual([])
+        expect(blocked.blockerResolutionHint?.id).toBe('11111111-1111-4111-8111-111111111111')
     })
 
     it('keeps a merge-backed hint through the session cooldown after the TTL', async () => {

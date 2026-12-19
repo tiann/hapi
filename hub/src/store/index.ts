@@ -66,7 +66,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-export const SCHEMA_VERSION: number = 43
+export const SCHEMA_VERSION: number = 44
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -474,11 +474,10 @@ export class Store {
             40: () => this.migrateFromV40ToV41(),
             41: () => this.migrateFromV41ToV42(),
             // #2967 exact footer recovery by (session_id, created_at, seq).
-            // Peer confirmed_at omitted (#2992). Fleet / live hub is at v42 —
-            // do not keep a permanent no-op v43 slot just for local dogfood
-            // DBs that briefly stamped 44 on an intermediate tip; recreate
-            // those locally instead of carving empty steps into upstream.
+            // Peer confirmed_at omitted (#2992). Fleet / live hub is at v42.
             42: () => this.migrateFromV42ToV43(),
+            // #2967 footer source-message identity for same-at clipped replacements.
+            43: () => this.migrateFromV43ToV44(),
         }
 
         if (currentVersion !== 0 && (currentVersion > SCHEMA_VERSION || !stepMigrations[currentVersion])) {
@@ -572,6 +571,7 @@ export class Store {
                 last_notify_status TEXT,
                 last_notify_at INTEGER,
                 last_notify_note TEXT,
+                last_notify_message_id TEXT,
                 last_notify_cleared_at INTEGER,
                 last_notify_received_at INTEGER,
                 last_notify_cleared_author_at INTEGER,
@@ -1479,6 +1479,19 @@ export class Store {
      */
     private migrateFromV42ToV43(): void {
         this.ensureMessagesSessionCreatedAtIndex()
+    }
+
+    /**
+     * v43→v44: persist the source message id of the stored footer (#2967).
+     * Same `created_at` plus a clipped note is not identity; the message id is.
+     * Rollback: SQLite cannot DROP COLUMN portably; recreate from v43 instead.
+     */
+    private migrateFromV43ToV44(): void {
+        const columns = this.getSessionColumnNames()
+        if (columns.size === 0) return
+        if (!columns.has('last_notify_message_id')) {
+            this.db.exec('ALTER TABLE sessions ADD COLUMN last_notify_message_id TEXT')
+        }
     }
 
 

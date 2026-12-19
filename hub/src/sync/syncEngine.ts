@@ -233,6 +233,9 @@ type DerivedNotifyState = {
         at: number
         note: string | null
         receivedAt?: number | null
+        /** Hub message id of the source footer. Same `created_at` plus a
+         *  clipped note is not identity (#2967). */
+        messageId?: string | null
         /** `notifySignalIdentity`'s identity for this footer — a native
          *  message id when one exists, content otherwise. Two footers can
          *  share every displayed field (status, note, author time) while
@@ -1060,13 +1063,14 @@ export class SyncEngine {
         const supersededIdentities = new Set<string>()
         const identity = notifySignalIdentity
         const footers: Array<{
-            signal: { status: string; at: number; note: string | null }
+            signal: { status: string; at: number; note: string | null; messageId: string }
             position: NotifyPosition
             identity: string
         }> = []
         for (const message of scanned) {
-            const signal = extractSessionNotifySignal(message.content, message.createdAt)
-            if (!signal) continue
+            const extracted = extractSessionNotifySignal(message.content, message.createdAt)
+            if (!extracted) continue
+            const signal = { ...extracted, messageId: message.id }
             const here = position(message)
             footers.push({ signal, position: here, identity: identity(message, signal) })
             if (boundary !== null && atOrBefore(here, boundary)) {
@@ -1080,7 +1084,7 @@ export class SyncEngine {
         // author cutoff (same clock as the other footers); which of the
         // eligible ones is newest is decided on AUTHOR time.
         let best: {
-            signal: { status: string; at: number; note: string | null }
+            signal: { status: string; at: number; note: string | null; messageId: string }
             position: NotifyPosition
             identity: string
         } | null = null
@@ -1984,7 +1988,8 @@ export class SyncEngine {
                     // clipped replacement cannot supply its own identity.
                     this.sessionCache.setSessionLastNotify(session.id, {
                         ...notifySignal,
-                        receivedAt: messageReceivedAt(event.message)
+                        receivedAt: messageReceivedAt(event.message),
+                        messageId: event.message.id
                     })
                 }
 
