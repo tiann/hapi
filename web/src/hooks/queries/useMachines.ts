@@ -22,13 +22,16 @@ export function useMachines(api: ApiClient | null, enabled: boolean): {
             if (!api) {
                 throw new Error('API unavailable')
             }
-            const deadline = new AbortController()
-            const requestSignal = AbortSignal.any([signal, deadline.signal])
-            const timer = setTimeout(() => deadline.abort(new Error('Machine list request timed out')), MACHINE_LIST_TIMEOUT_MS)
+            const request = new AbortController()
+            const cancel = () => request.abort(signal.reason)
+            if (signal.aborted) cancel()
+            else signal.addEventListener('abort', cancel, { once: true })
+            const timer = setTimeout(() => request.abort(new Error('Machine list request timed out')), MACHINE_LIST_TIMEOUT_MS)
             try {
-                return await readMachinesWithLiveUpdates(client, () => api.getMachines(requestSignal))
+                return await readMachinesWithLiveUpdates(client, () => api.getMachines(request.signal))
             } finally {
                 clearTimeout(timer)
+                signal.removeEventListener('abort', cancel)
             }
         },
         enabled: Boolean(api && enabled),

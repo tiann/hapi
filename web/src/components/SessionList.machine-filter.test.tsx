@@ -231,6 +231,18 @@ describe('online machine refresh', () => {
         expect(screen.getByTitle('/work/docs')).toBeTruthy()
     })
 
+    it.each([false, true])('loads machines without AbortSignal.any (filter enabled=%s)', async enabled => {
+        vi.stubGlobal('AbortSignal', class LegacyAbortSignal {})
+        localStorage.setItem('hapi-session-list-online-machines-only', String(enabled))
+        const getMachines = vi.fn().mockResolvedValue({ machines: [mint] })
+        renderRefresh(getMachines)
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(1)
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        expect(Boolean(screen.queryByTitle('/work/docs'))).toBe(!enabled)
+        expect(screen.queryByRole('alert')).toBeNull()
+    })
+
     it.each([false, true])('retries a stalled machine request once and allows manual recovery (cached=%s)', async cached => {
         const getMachines = vi.fn<ApiClient['getMachines']>(signal => new Promise((_resolve, reject) => {
             signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
