@@ -1267,7 +1267,6 @@ describe('extractSessionNotifySignal (#1717 blocked session-list chrome)', () =>
             status: 'blocked',
             at: ts,
             note: 'need prod creds\ncannot deploy',
-            sourceKey: 'need prod creds\ncannot deploy'
         })
     })
 
@@ -1376,7 +1375,6 @@ describe('extractSessionNotifySignal (#1717 blocked session-list chrome)', () =>
             status: 'stalled',
             at: ts,
             note: 'waiting on review',
-            sourceKey: '\nwaiting on review'
         })
     })
 

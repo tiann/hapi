@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, type NativeIdDedupIdentity, type NativeSessionIdField, type SessionBlockerResolutionHint } from '@hapi/protocol'
 import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
 import type { ScratchlistAttachmentMetadata } from '@hapi/protocol'
@@ -11,12 +11,7 @@ import { EventPublisher } from './eventPublisher'
 import { extractTodoWriteTodosFromMessageContent, TodosSchema } from './todos'
 import { InvalidExternalRefsError } from './externalRefErrors'
 import { resolveSessionIdleTimeoutMs, shouldClearKeepaliveIdle, shouldMarkKeepaliveIdle } from './sessionIdle'
-import {
-    findMatchingNotifySummaryInMessages,
-    isDeliveredOperatorReply,
-    messageReceivedAt,
-    operatorReplyDeliveredAt
-} from './workGraphNotifyIngest'
+import { isDeliveredOperatorReply, messageReceivedAt, operatorReplyDeliveredAt } from './workGraphNotifyIngest'
 
 /** Transcript window scanned for a newer operator reply when merging a
  *  notify signal (#1717). Matches the startup backfill's scan depth. */
@@ -34,83 +29,6 @@ export class BlockedAckMissingKeyError extends Error {
         super(`Blocked-ack request for session ${sessionId} is missing a key, and this session already has a keyed dismissal — a key is required to dismiss a specific blocker rather than guessing at one.`)
         this.name = 'BlockedAckMissingKeyError'
     }
-}
-
-/** Display notes truncated by `clampNotifyNote` end with U+2026. */
-export function isClippedDisplayNotifyNote(note: string | null | undefined): boolean {
-    return typeof note === 'string' && note.includes('…')
-}
-
-/**
- * Unclamped action+summary identity for a notify footer occurrence.
- * Used when the display note is clipped and can no longer distinguish
- * distinct same-`at` footers (#2967).
- */
-export function notifyFooterSourceKey(footer: {
-    action?: string | null
-    summary?: string | null
-}): string {
-    const action = typeof footer.action === 'string' ? footer.action.trim() : ''
-    const summary = typeof footer.summary === 'string' ? footer.summary.trim() : ''
-    return `${action}\n${summary}`
-}
-
-/**
- * Companion ack key binding `notify:<at>` to the footer occurrence that was
- * cleared. Fingerprint is opaque SHA-256 of `status\\nsourceKey` so:
- * - same-`at` siblings with different status/text cannot inherit a clear
- * - keys stay well under the 256-char wire/schema limit (#2967).
- */
-export function notifyFooterAckFingerprint(status: string, sourceKey: string): string {
-    const normalized = status.trim().toLowerCase()
-    return createHash('sha256')
-        .update(`${normalized}\n${sourceKey}`, 'utf8')
-        .digest('hex')
-}
-
-export function notifyFooterAckBindingKey(
-    at: number,
-    status: string,
-    sourceKey: string
-): string {
-    return `nfs:${at}:${notifyFooterAckFingerprint(status, sourceKey)}`
-}
-
-export function notifyFooterAckBindingPrefix(at: number): string {
-    return `nfs:${at}:`
-}
-
-export function decodeNotifyFooterAckBindingKey(
-    key: string
-): { at: number; fingerprint: string } | null {
-    const match = /^nfs:(\d+):([0-9a-f]{64})$/.exec(key)
-    if (!match) return null
-    return { at: Number(match[1]), fingerprint: match[2]! }
-}
-
-/**
- * True when `next` is the same footer occurrence as `prior` for ack retention.
- *
- * Agreeing {@link sourceKey} values (original action+summary) identify the
- * same occurrence across display-form changes: clipped notes, and legacy
- * action-only stores upgrading to joined action+summary. Missing keys fall
- * back to exact unclipped note match; clipped notes without keys fail closed
- * so a replacement beyond the clip boundary cannot inherit an auto-clear.
- */
-export function isCompatibleNotifyFooterEvolution(
-    prior: { status: string; note: string | null },
-    next: { status: string; note: string | null },
-    priorSourceKey?: string | null,
-    nextSourceKey?: string | null
-): boolean {
-    if (prior.status !== next.status) return false
-    if (priorSourceKey != null && nextSourceKey != null) {
-        return priorSourceKey === nextSourceKey
-    }
-    if (isClippedDisplayNotifyNote(prior.note) || isClippedDisplayNotifyNote(next.note)) {
-        return false
-    }
-    return (prior.note ?? null) === (next.note ?? null)
 }
 
 const QUEUED_MESSAGE_THINKING_GRACE_MS = 15_000
@@ -367,9 +285,7 @@ export class SessionCache {
      */
     private readonly activeMaintenanceTurnSessionIds = new Set<string>()
     private readonly interruptedTurnSessionIds: Set<string> = new Set()
-    /** Unclamped footer identity when display note is clipped (#2967). */
-    private readonly lastNotifySourceKeys: Map<string, string> = new Map()
-    /**
+        /**
      * In-memory advisory hints from blocker-resolution (#2966). Not persisted —
      * a restart re-sweeps. Never an acknowledgement.
      */
@@ -575,12 +491,11 @@ export class SessionCache {
             const cached = this.sessions.get(sessionId)
             const namespace = cached?.namespace
             const existed = this.sessions.delete(sessionId)
+            this.blockerResolutionHints.delete(sessionId)
             this.pendingThinkingUntilBySessionId.delete(sessionId)
             this.activeMaintenanceTurnSessionIds.delete(sessionId)
             this.runtimeConfigUpdatedAtBySessionId.delete(sessionId)
             this.agentProgressAtBySessionId.delete(sessionId)
-            this.lastNotifySourceKeys.delete(sessionId)
-            this.blockerResolutionHints.delete(sessionId)
             if (existed) {
                 this.publisher.emit({ type: 'session-removed', sessionId, namespace })
             }
@@ -737,18 +652,7 @@ export class SessionCache {
      */
     setSessionLastNotify(
         sessionId: string,
-        signal: {
-            status: string
-            at: number
-            note: string | null
-            receivedAt?: number | null
-            /** Unclamped action+summary identity when display note may be clipped. */
-            sourceKey?: string | null
-        },
-        options?: {
-            /** Incoming message id — excluded from prior-source recovery (#2967). */
-            excludeMessageId?: string
-        }
+        signal: { status: string; at: number; note: string | null; receivedAt?: number | null }
     ): void {
         const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
         if (!session) return
@@ -781,156 +685,20 @@ export class SessionCache {
         if (clearedAuthorAt !== null && signal.at <= clearedAuthorAt) {
             return
         }
-        const prior = session.lastNotify
-        let priorSourceKey = this.lastNotifySourceKeys.get(sessionId) ?? null
-        // After restart the in-memory map is empty — recover from transcript
-        // so clipped / legacy action-only display forms can still match the
-        // original footer. Never use the incoming row as the prior source.
-        if (priorSourceKey == null && prior) {
-            const notesDiffer = (prior.note ?? null) !== (signal.note ?? null)
-            if (notesDiffer || isClippedDisplayNotifyNote(prior.note)) {
-                priorSourceKey = this.recoverNotifySourceKeyFromTranscript(
-                    sessionId,
-                    prior,
-                    options?.excludeMessageId
-                )
-                if (priorSourceKey) this.lastNotifySourceKeys.set(sessionId, priorSourceKey)
-            }
-        }
-        const nextSourceKey = signal.sourceKey ?? null
-        let sameOccurrence = prior != null
-            && isCompatibleNotifyFooterEvolution(prior, signal, priorSourceKey, nextSourceKey)
-        // Persisted nfs binding is the occurrence identity that survives
-        // restart (in-memory sourceKey map is empty). Equal display notes at
-        // the same `at` must not look like a replay when the binding was for
-        // a richer cleared footer (legacy action-only projection + recovered
-        // summary) (#2967 Major).
-        const ackKeys = stored?.blockedAckKeys ?? []
-        const bindingPrefix = notifyFooterAckBindingPrefix(signal.at)
-        const bindings = ackKeys
-            .filter((entry) => entry.startsWith(bindingPrefix))
-            .map(decodeNotifyFooterAckBindingKey)
-            .filter((entry): entry is { at: number; fingerprint: string } => entry != null)
-        if (bindings.length > 0 && prior != null && prior.at === signal.at) {
-            const incomingSourceKey = nextSourceKey
-                ?? this.recoverNotifySourceKeyFromTranscript(
-                    sessionId,
-                    signal,
-                    options?.excludeMessageId
-                )
-            if (incomingSourceKey) {
-                const incomingFp = notifyFooterAckFingerprint(signal.status, incomingSourceKey)
-                if (!bindings.some((entry) => entry.fingerprint === incomingFp)) {
-                    sameOccurrence = false
-                }
-            }
-        }
-        // Unchanged occurrence: skip the write + SSE fan-out. Clipped notes
-        // require sourceKey agreement so a replacement beyond the clip cannot
-        // look identical to the cleared footer.
-        if (
-            prior
-            && sameOccurrence
-            && prior.at >= signal.at
+        // Unchanged status for the same turn: skip the write + SSE fan-out.
+        // The list only renders status/note, so a repeated footer is a no-op.
+        if (session.lastNotify
+            && session.lastNotify.status === signal.status
+            && session.lastNotify.note === signal.note
+            && session.lastNotify.at >= signal.at
         ) {
-            if (nextSourceKey) this.lastNotifySourceKeys.set(sessionId, nextSourceKey)
             return
         }
-        // Same author `at` with a genuinely distinct footer is a replacement.
-        // Timestamp-only ack keys would hide it after an auto-clear — drop just
-        // that key.
-        const sameAtReplacement = prior != null
-            && prior.at === signal.at
-            && !sameOccurrence
         if (this.store.sessions.setSessionLastNotify(sessionId, signal, session.namespace)) {
             this.applyLastNotifyToCache(session, signal)
-            if (nextSourceKey) this.lastNotifySourceKeys.set(sessionId, nextSourceKey)
-            else this.lastNotifySourceKeys.delete(sessionId)
-            if (sameAtReplacement) {
-                this.dropBlockedAckKey(sessionId, notifyBlockerKey(signal.at))
-            }
-            // Footer moved (or left blocked) — any prior advisory is stale.
-            if (!sameOccurrence) {
-                this.clearBlockerResolutionHint(sessionId, { emit: false })
-            }
+            // Footer write — drop any prior resolution advisory for this session.
+            this.clearBlockerResolutionHint(sessionId, { emit: false })
         }
-    }
-
-    /** Recover unclamped sourceKey from the transcript row matching this footer. */
-    private recoverNotifySourceKeyFromTranscript(
-        sessionId: string,
-        notify: { status: string; at: number; note: string | null },
-        excludeMessageId?: string
-    ): string | null {
-        // Exact created_at match (indexed) — no newest-seq fallback (#2967).
-        const messages = this.store.messages.getMessagesByCreatedAt(sessionId, notify.at)
-        const footer = findMatchingNotifySummaryInMessages(
-            messages,
-            {
-                status: notify.status,
-                at: notify.at,
-                note: notify.note
-            },
-            excludeMessageId
-                ? { excludeMessageIds: new Set([excludeMessageId]) }
-                : undefined
-        )
-        if (!footer) return null
-        return notifyFooterSourceKey(footer)
-    }
-
-    /**
-     * Remove one acknowledgement key without clearing unrelated dismissals.
-     * Used when a same-`at` footer replacement must not inherit a prior clear.
-     */
-    private dropBlockedAckKey(sessionId: string, key: string): void {
-        const session = this.sessions.get(sessionId)
-        if (!session) return
-        const stored = this.store.sessions.getSessionByNamespace(sessionId, session.namespace)
-        const existing = stored?.blockedAckKeys ?? []
-        const notifyAt = /^notify:(\d+)$/.exec(key)?.[1]
-        const bindingPrefix = notifyAt != null ? notifyFooterAckBindingPrefix(Number(notifyAt)) : null
-        const next = existing.filter((entry) => {
-            if (entry === key) return false
-            if (bindingPrefix && entry.startsWith(bindingPrefix)) return false
-            return true
-        })
-        if (next.length === existing.length) return
-        if (next.length === 0) {
-            if (!this.store.sessions.clearSessionBlockedAck(sessionId, session.namespace)) return
-            session.blockedAck = null
-        } else {
-            const at = stored?.blockedAckAt ?? Date.now()
-            const reason = stored?.blockedAckReason ?? ''
-            const livePendingKeys = new Set<string>()
-            if (session.lastNotify) {
-                livePendingKeys.add(notifyBlockerKey(session.lastNotify.at))
-                const livePrefix = notifyFooterAckBindingPrefix(session.lastNotify.at)
-                for (const entry of next) {
-                    if (entry.startsWith(livePrefix)) livePendingKeys.add(entry)
-                }
-            }
-            for (const requestId of Object.keys(session.agentState?.requests ?? {})) {
-                livePendingKeys.add(requestBlockerKey(requestId))
-            }
-            if (!this.store.sessions.setSessionBlockedAck(
-                sessionId,
-                { at, reason, keys: next, livePendingKeys },
-                session.namespace
-            )) {
-                return
-            }
-            const refreshed = this.store.sessions.getSessionByNamespace(sessionId, session.namespace)
-            session.blockedAck = refreshed?.blockedAckAt != null
-                ? {
-                    at: refreshed.blockedAckAt,
-                    reason: refreshed.blockedAckReason ?? reason,
-                    keys: refreshed.blockedAckKeys ?? null
-                }
-                : null
-        }
-        session.notifyUpdatedAt = this.readNotifyRevision(session)
-        this.publisher.emit({ type: 'session-updated', sessionId: session.id, data: session })
     }
 
     /**
@@ -968,49 +736,8 @@ export class SessionCache {
         if (!key && existingKeys.length > 0) {
             throw new BlockedAckMissingKeyError(sessionId)
         }
-        // Watermark → keyed: when adding the first automatic footer key after
-        // a keyless manual dismissal, preserve pending request dismissals the
-        // watermark already covered so the web does not resurrect them.
-        const preservedRequestKeys: string[] = []
-        const watermarkAt = this.store.sessions.getSessionByNamespace(sessionId, session.namespace)
-            ?.blockedAckAt ?? null
-        if (key && existingKeys.length === 0 && watermarkAt != null) {
-            // Match sessionSummary: absent createdAt falls back to updatedAt.
-            const fallbackSince = session.updatedAt
-            for (const [requestId, request] of Object.entries(session.agentState?.requests ?? {})) {
-                const since = typeof request?.createdAt === 'number'
-                    ? request.createdAt
-                    : fallbackSince
-                if (since <= watermarkAt) {
-                    preservedRequestKeys.push(requestBlockerKey(requestId))
-                }
-            }
-        }
-        // Bind notify:<at> to status+sourceKey fingerprint when known so
-        // rewind can tell same-`at` siblings apart (#2967 Major).
-        const bindingKeys: string[] = []
-        if (
-            key
-            && session.lastNotify
-            && key === notifyBlockerKey(session.lastNotify.at)
-        ) {
-            const sourceKey = this.lastNotifySourceKeys.get(sessionId)
-                ?? this.recoverNotifySourceKeyFromTranscript(sessionId, session.lastNotify)
-            if (sourceKey) {
-                bindingKeys.push(notifyFooterAckBindingKey(
-                    session.lastNotify.at,
-                    session.lastNotify.status,
-                    sourceKey
-                ))
-            }
-        }
         const keys = key
-            ? Array.from(new Set([
-                ...existingKeys,
-                ...preservedRequestKeys,
-                key,
-                ...bindingKeys
-            ]))
+            ? Array.from(new Set([...existingKeys, key]))
             : null
         // Keys the store's retention bound must never evict even if 64 newer
         // dismissals pile up: the current footer and every request the agent
@@ -1019,13 +746,6 @@ export class SessionCache {
         const livePendingKeys = new Set<string>()
         if (session.lastNotify) {
             livePendingKeys.add(notifyBlockerKey(session.lastNotify.at))
-            for (const entry of bindingKeys) livePendingKeys.add(entry)
-            if (keys) {
-                const livePrefix = notifyFooterAckBindingPrefix(session.lastNotify.at)
-                for (const entry of keys) {
-                    if (entry.startsWith(livePrefix)) livePendingKeys.add(entry)
-                }
-            }
         }
         for (const requestId of Object.keys(session.agentState?.requests ?? {})) {
             livePendingKeys.add(requestBlockerKey(requestId))
@@ -1056,8 +776,7 @@ export class SessionCache {
         // In place + full-session emit, for the same reason as the notify
         // writes: refreshSession would discard in-memory runtime state.
         session.blockedAck = ack
-        // Operator (or any) ack disposes the advisory — inference proposes,
-        // human disposes (#2966 advisory ruling).
+        // Operator ack disposes the advisory (#2966).
         this.clearBlockerResolutionHint(sessionId, { emit: false })
         // Read the revision BACK from the row rather than inventing one from
         // hub-now. SQLite versions the write using the blocker's observed
@@ -1157,60 +876,7 @@ export class SessionCache {
             boundaryAt,
             boundaryAuthorAt
         )) {
-            const previous = session.lastNotify
             this.applyLastNotifyToCache(session, signal)
-            // Rewind restores an earlier footer — drop any post-rewind sourceKey
-            // (e.g. footer B) so replay of A cannot look like a replacement and
-            // undo A's dismissal (#2967).
-            this.lastNotifySourceKeys.delete(sessionId)
-            if (signal) {
-                // `notify:<at>` is shared across same-timestamp footers
-                // (untimestamped imports). Drop when ownership of that key
-                // cannot be tied to the restored wait: empty projection
-                // (prompt cleared lastNotify), a different footer at the
-                // same `at`, or a newer footer masking a same-at sibling
-                // clear (A open + B cleared at T, then C at T2, rewind to A).
-                // Occurrence bindings (`nfs:<at>:…`) decide when present;
-                // legacy keys keep the prior same-at / null-previous heuristic
-                // so operator dismiss A → B → rewind A still retains A's ack.
-                const key = notifyBlockerKey(signal.at)
-                const storedKeys = this.store.sessions.getSessionByNamespace(
-                    sessionId,
-                    session.namespace
-                )?.blockedAckKeys ?? []
-                const recovered = this.recoverNotifySourceKeyFromTranscript(sessionId, {
-                    status: signal.status,
-                    at: signal.at,
-                    note: signal.note
-                })
-                if (storedKeys.includes(key)) {
-                    const bindings = storedKeys
-                        .map(decodeNotifyFooterAckBindingKey)
-                        .filter((entry): entry is { at: number; fingerprint: string } =>
-                            entry != null && entry.at === signal.at
-                        )
-                    if (bindings.length > 0) {
-                        const restoredFingerprint = recovered != null
-                            ? notifyFooterAckFingerprint(signal.status, recovered)
-                            : null
-                        const belongsToRestored = restoredFingerprint != null
-                            && bindings.some((entry) => entry.fingerprint === restoredFingerprint)
-                        if (!belongsToRestored) {
-                            this.dropBlockedAckKey(sessionId, key)
-                        }
-                    } else {
-                        const sameProjectedFooter = !!previous
-                            && previous.at === signal.at
-                            && previous.status === signal.status
-                            && (previous.note ?? null) === (signal.note ?? null)
-                        const sameAtCollision = !!previous && previous.at === signal.at
-                        if (!sameProjectedFooter && (!previous || sameAtCollision)) {
-                            this.dropBlockedAckKey(sessionId, key)
-                        }
-                    }
-                }
-                if (recovered) this.lastNotifySourceKeys.set(sessionId, recovered)
-            }
         }
     }
 
@@ -1228,10 +894,8 @@ export class SessionCache {
             boundaryAt
         )
         if (session.lastNotify && cleared) {
-            this.lastNotifySourceKeys.delete(sessionId)
             this.applyLastNotifyToCache(session, null)
         } else if (cleared) {
-            this.lastNotifySourceKeys.delete(sessionId)
             session.notifyUpdatedAt = this.readNotifyRevision(session)
         }
     }
@@ -1251,13 +915,9 @@ export class SessionCache {
      */
     private applyLastNotifyToCache(
         session: Session,
-        signal: { status: string; at: number; note: string | null; sourceKey?: string | null } | null
+        signal: { status: string; at: number; note: string | null } | null
     ): void {
-        // Never put hub-only sourceKey on the Session wire/summary payload.
         session.lastNotify = signal
-            ? { status: signal.status, at: signal.at, note: signal.note }
-            : null
-        // Cleared / replaced footer invalidates any resolution advisory.
         if (!signal) {
             this.clearBlockerResolutionHint(session.id, { emit: false })
         }
@@ -1634,9 +1294,6 @@ export class SessionCache {
         // it here hid the footer anyway, and ending compaction made the SAME
         // unanswered blocker look newly arrived (#1717 cold-review round 23).
         if (requestedThinking) {
-            // Queued hub prompts open as hub_prompt; CLI confirmation flips
-            // thinkingConfirmed without a separate schema column (peer
-            // confirmed_at deferred with peer auto-clear — #2992).
             session.thinkingConfirmed = !this.activeMaintenanceTurnSessionIds.has(session.id)
         }
         if (!requestedThinking && preserveQueuedThinking && hasUnconsumedPrompt) {
@@ -1827,7 +1484,7 @@ export class SessionCache {
             // into thinking: a reply queued mid-turn must not demote an
             // already-confirmed turn back to unconfirmed.
             session.thinkingConfirmed = false
-                    }
+        }
         this.recordTurn(session, wasThinking, session.activeTurnStartedAt ?? nextTime, 'hub_prompt', 'idle')
         session.updatedAt = Math.max(session.updatedAt, nextTime)
         this.pendingThinkingUntilBySessionId.set(session.id, nextTime + QUEUED_MESSAGE_THINKING_GRACE_MS)
@@ -3129,7 +2786,6 @@ export class SessionCache {
         this.activeMaintenanceTurnSessionIds.delete(sessionId)
         this.agentProgressAtBySessionId.delete(sessionId)
         this.attachedJobEmitVersion.delete(sessionId)
-        this.lastNotifySourceKeys.delete(sessionId)
 
         void import('../scratchlistAttachments/storage').then(async ({
             deleteScratchlistAttachmentFiles,
@@ -3496,9 +3152,6 @@ export class SessionCache {
             }
             this.agentProgressAtBySessionId.delete(oldSessionId)
             this.attachedJobEmitVersion.delete(oldSessionId)
-            // Footer key may already have moved to the destination; always
-            // drop the source entry so deleted-session text does not linger.
-            this.lastNotifySourceKeys.delete(oldSessionId)
             this.hooks.onSessionMergedAway?.(oldSessionId, newSessionId)
         } else {
             this.refreshSession(oldSessionId)
@@ -3709,9 +3362,6 @@ export class SessionCache {
             }
             this.agentProgressAtBySessionId.delete(oldSessionId)
             this.attachedJobEmitVersion.delete(oldSessionId)
-            // Footer key may already have moved to the destination; always
-            // drop the source entry so deleted-session text does not linger.
-            this.lastNotifySourceKeys.delete(oldSessionId)
             // So do the receipts waiting on it, or on a session that messaged it.
             this.store.sessionReceipts.transfer(oldSessionId, newSessionId)
             this.hooks.onSessionMergedAway?.(oldSessionId, newSessionId)
@@ -3909,7 +3559,6 @@ export class SessionCache {
                         applyNotifyCacheUpdate = () => {
                             const session = this.sessions.get(newSessionId)
                             if (!session) return
-                            this.lastNotifySourceKeys.delete(newSessionId)
                             if (session.lastNotify) {
                                 this.applyLastNotifyToCache(session, null)
                             } else {
@@ -3945,28 +3594,9 @@ export class SessionCache {
                     receivedAt: oldStored.lastNotifyReceivedAt
                 }
                 if (this.store.sessions.setSessionLastNotify(newSessionId, signal, namespace)) {
-                    const transferredSourceKey = this.lastNotifySourceKeys.get(oldSessionId) ?? null
                     applyNotifyCacheUpdate = () => {
                         const session = this.sessions.get(newSessionId)
                         if (session) this.applyLastNotifyToCache(session, signal)
-                        // Dest may still cache a pre-merge footer identity —
-                        // replace it with the transferred footer's key so a
-                        // same-at replay cannot drop the moved dismissal (#2967).
-                        this.lastNotifySourceKeys.delete(newSessionId)
-                        if (transferredSourceKey) {
-                            this.lastNotifySourceKeys.set(newSessionId, transferredSourceKey)
-                        } else {
-                            const recovered = this.recoverNotifySourceKeyFromTranscript(
-                                newSessionId,
-                                {
-                                    status: signal.status,
-                                    at: signal.at,
-                                    note: signal.note
-                                }
-                            )
-                            if (recovered) this.lastNotifySourceKeys.set(newSessionId, recovered)
-                        }
-                        this.lastNotifySourceKeys.delete(oldSessionId)
                     }
                 }
             }

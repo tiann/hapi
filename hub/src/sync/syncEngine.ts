@@ -1976,7 +1976,7 @@ export class SyncEngine {
                     this.sessionCache.setSessionLastNotify(session.id, {
                         ...notifySignal,
                         receivedAt: messageReceivedAt(event.message)
-                    }, { excludeMessageId: event.message.id })
+                    })
                 }
 
                 try {
