@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { lstatSync, realpathSync, statSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 
 import type { WorktreeInfo } from '@/runner/worktree';
 import { logger } from '@/ui/logger';
@@ -91,13 +91,29 @@ export function discoverGitCommonDir(dir: string): string | null | undefined {
         logger.debug(`[CANONICAL-KEY] realpath failed for ${dir} before any git probe could run`);
         return undefined;
     }
-    const gitEntryState = hasGitEntryAtOrAbove(resolvedDir);
-    if (gitEntryState === 'not-found') return null;
-    if (gitEntryState === 'indeterminate') {
+    const gitEntry = hasGitEntryAtOrAbove(resolvedDir);
+    if (gitEntry.state === 'not-found') return null;
+    if (gitEntry.state === 'indeterminate') {
         logger.debug(`[CANONICAL-KEY] could not determine whether a .git entry exists at or above ${dir}`);
         return undefined;
     }
     const env = minimalGitEnv();
+    // Fence git's own walk at the directory where *we* found the entry:
+    // a `.git` entry can exist and still be invalid in ways git's own
+    // discovery doesn't treat as fatal — a symlink whose target is
+    // unreachable (handled explicitly below, before this point), or a
+    // `.git` directory missing HEAD after a partial restore (confirmed by
+    // direct repro: deleting a nested checkout's own .git/HEAD made
+    // `git rev-parse --git-common-dir`, run from inside it, silently
+    // succeed with the ENCLOSING repository's identity instead of
+    // failing). Without this fence, this probe would persist that
+    // enclosing repository's key for a directory that has, or will again
+    // have, its own identity — the same "two disagreeing keys for one
+    // directory" shape this mechanism exists to avoid. Appending to
+    // whatever ceiling the operator already set (rather than replacing
+    // it) means a stricter operator ceiling still wins — git's own
+    // upward walk stops at whichever listed boundary it reaches first.
+    const ceilingEnv = withDiscoveryCeiling(env, dirname(gitEntry.at));
     // resolvedDir, not dir: hasGitEntryAtOrAbove already scanned from
     // resolvedDir, and the relative-path re-anchoring below assumes git
     // computed its output relative to that same directory. Running the
@@ -107,9 +123,20 @@ export function discoverGitCommonDir(dir: string): string | null | undefined {
     // against the one scanned moments earlier — silently persisting the
     // old checkout's identity as the key for whatever the symlink now
     // points to.
-    const gitCommonDir = runCanonicalKeyProbe(['rev-parse', '--git-common-dir'], resolvedDir, env, 'git-common-dir');
+    const gitCommonDir = runCanonicalKeyProbe(['rev-parse', '--git-common-dir'], resolvedDir, ceilingEnv, 'git-common-dir');
     if (!gitCommonDir) return undefined;
     return normalizePath(gitCommonDir, resolvedDir);
+}
+
+// GIT_CEILING_DIRECTORIES is a list (platform path-list delimiter — `:`
+// on POSIX, `;` on Windows, same as PATH), and git stops at whichever
+// listed boundary its upward walk reaches first — so appending our own
+// candidate-derived ceiling never weakens a stricter one the operator
+// already set; it only ever adds a boundary git wasn't already going to
+// respect.
+function withDiscoveryCeiling(env: NodeJS.ProcessEnv, ceiling: string): NodeJS.ProcessEnv {
+    const existing = env.GIT_CEILING_DIRECTORIES;
+    return { ...env, GIT_CEILING_DIRECTORIES: existing ? `${existing}${delimiter}${ceiling}` : ceiling };
 }
 
 // A `.git` entry (file or directory — a linked worktree, submodule, or
@@ -162,37 +189,47 @@ export function discoverGitCommonDir(dir: string): string | null | undefined {
 //    `.git` entry that's specifically a symlink must have its *target*
 //    checked for reachability before this walk trusts "found" at all;
 //    a file or directory `.git` has no such target to check.
-function hasGitEntryAtOrAbove(resolvedDir: string): 'found' | 'not-found' | 'indeterminate' {
+type GitEntrySearchResult =
+    | { state: 'found'; at: string }
+    | { state: 'not-found' }
+    | { state: 'indeterminate' };
+
+function hasGitEntryAtOrAbove(resolvedDir: string): GitEntrySearchResult {
     let current = resolvedDir;
     let currentDev: number;
     try {
         currentDev = statSync(current).dev;
     } catch {
-        return 'indeterminate';
+        return { state: 'indeterminate' };
     }
     while (true) {
         const gitPath = join(current, '.git');
         const gitEntry = lstatEntryExists(gitPath);
-        if (gitEntry === 'indeterminate') return 'indeterminate';
+        if (gitEntry === 'indeterminate') return { state: 'indeterminate' };
         if (gitEntry) {
             const dangling = dotGitSymlinkIsDangling(gitPath);
-            if (dangling === 'indeterminate') return 'indeterminate';
+            if (dangling === 'indeterminate') return { state: 'indeterminate' };
             // Don't let 'found' stand for a dangling symlink: see point 3
-            // in this function's own doc comment above.
-            return dangling ? 'indeterminate' : 'found';
+            // in this function's own doc comment above. The caller also
+            // fences git's own subprocess at this directory regardless
+            // (see withDiscoveryCeiling), covering invalidity shapes this
+            // filesystem-only check can't enumerate up front — a `.git`
+            // directory missing HEAD, for one — but the dangling-symlink
+            // case is cheap to catch here without ever spawning git at all.
+            return dangling ? { state: 'indeterminate' } : { state: 'found', at: current };
         }
         const bareSignature = bareRepoSignatureAt(current);
-        if (bareSignature === 'indeterminate') return 'indeterminate';
-        if (bareSignature === 'found') return 'found';
+        if (bareSignature === 'indeterminate') return { state: 'indeterminate' };
+        if (bareSignature === 'found') return { state: 'found', at: current };
         const parent = dirname(current);
-        if (parent === current) return 'not-found';
+        if (parent === current) return { state: 'not-found' };
         let parentDev: number;
         try {
             parentDev = statSync(parent).dev;
         } catch {
-            return 'indeterminate';
+            return { state: 'indeterminate' };
         }
-        if (parentDev !== currentDev) return 'not-found';
+        if (parentDev !== currentDev) return { state: 'not-found' };
         current = parent;
         currentDev = parentDev;
     }

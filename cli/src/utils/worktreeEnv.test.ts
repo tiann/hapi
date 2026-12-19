@@ -611,10 +611,16 @@ describe('discoverGitCommonDir', () => {
         const fakeGitPath = join(fakeGitDir, 'git');
         writeFileSync(fakeGitPath, [
             '#!/bin/sh',
-            `if [ "$GIT_CEILING_DIRECTORIES" != "${expectedCeiling}" ]; then`,
+            // Contains, not equals: discoverGitCommonDir now appends its
+            // own discovery-candidate-derived ceiling (see
+            // withDiscoveryCeiling) to whatever the operator already set,
+            // rather than replacing it — so the operator's own value
+            // survives as one entry in a colon-separated list, not the
+            // whole value.
+            `case ":$GIT_CEILING_DIRECTORIES:" in *":${expectedCeiling}:"*) ;; *)`,
             '    echo "fatal: simulated dubious ownership (GIT_CEILING_DIRECTORIES not forwarded)" >&2',
             '    exit 128',
-            'fi',
+            ';; esac',
             `exec "${realGitPath}" "$@"`,
             ''
         ].join('\n'));
@@ -665,6 +671,30 @@ describe('discoverGitCommonDir', () => {
         const nestedDir = join(outerRepo, 'nested');
         mkdirSync(nestedDir);
         symlinkSync(join(nestedDir, 'nonexistent-gitdir-target'), join(nestedDir, '.git'));
+
+        expect(discoverGitCommonDir(nestedDir)).toBeUndefined();
+    });
+
+    it('omits, rather than inheriting the enclosing repository\'s key, when a nested checkout\'s own .git directory is missing HEAD', () => {
+        // A different way a `.git` entry can exist and still be invalid in
+        // a way git's own discovery doesn't treat as fatal: a real .git
+        // *directory* (not a symlink — the dangling-symlink test above
+        // can't exercise this) that's missing HEAD, e.g. after a partial
+        // restore. Confirmed by direct repro against real git before
+        // trusting it: deleting a nested checkout's own .git/HEAD and
+        // running `git rev-parse --git-common-dir` from inside it does NOT
+        // fail — it succeeds with the ENCLOSING repository's common dir.
+        // The filesystem pre-scan alone can't catch this (the .git entry
+        // genuinely exists as a directory), so this is specifically
+        // exercising withDiscoveryCeiling fencing the git subprocess at
+        // the directory the pre-scan found, not the symlink-specific check
+        // above.
+        const outerRepo = tempDir('hapi-worktreeEnv-nestedincomplete-outer-');
+        initGitRepo(outerRepo);
+        const nestedDir = join(outerRepo, 'nested');
+        mkdirSync(nestedDir);
+        git(nestedDir, ['init', '-q']);
+        rmSync(join(nestedDir, '.git', 'HEAD'));
 
         expect(discoverGitCommonDir(nestedDir)).toBeUndefined();
     });
