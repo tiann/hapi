@@ -4,6 +4,8 @@ import type { Machine } from '@/types/api'
 import { queryKeys } from '@/lib/query-keys'
 import { readMachinesWithLiveUpdates } from '@/lib/machineListRead'
 
+const MACHINE_LIST_TIMEOUT_MS = 15_000
+
 export type MachineListState = 'loading' | 'refreshing' | 'error' | 'stale' | 'ready'
 
 export function useMachines(api: ApiClient | null, enabled: boolean): {
@@ -20,7 +22,14 @@ export function useMachines(api: ApiClient | null, enabled: boolean): {
             if (!api) {
                 throw new Error('API unavailable')
             }
-            return readMachinesWithLiveUpdates(client, () => api.getMachines(signal))
+            const deadline = new AbortController()
+            const requestSignal = AbortSignal.any([signal, deadline.signal])
+            const timer = setTimeout(() => deadline.abort(new Error('Machine list request timed out')), MACHINE_LIST_TIMEOUT_MS)
+            try {
+                return await readMachinesWithLiveUpdates(client, () => api.getMachines(requestSignal))
+            } finally {
+                clearTimeout(timer)
+            }
         },
         enabled: Boolean(api && enabled),
         retry: 1,
