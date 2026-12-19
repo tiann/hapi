@@ -384,81 +384,54 @@ describe('discoverGitCommonDir', () => {
         }
     });
 
-    it('omits the key for a bare repository — no .git entry anywhere, and bare-repository detection is deliberately out of scope', () => {
+    it('omits the key for a standalone bare repository — recognized directly via looksLikeBareRepository, not by walking past it', () => {
         // A bare repo (`git init --bare`) has no working tree and no `.git`
         // entry at all: HEAD, objects, and refs sit directly inside it.
-        // An earlier version of this mechanism detected this shape
-        // explicitly (its own structural pre-scan plus a second
-        // git-based semantic validation step). Removed on review: that
-        // detection guarded no wrong-key escape of its own — unlike the
-        // ceiling mechanism and the `commondir`-redirect validation,
-        // which each guard a separately repro'd case where discovery
-        // resolves *confidently to the wrong repository* — so its
-        // absence costs a capability, not correctness. A bare-repo
-        // session directory now takes the same safe, truthful omission
-        // path as any other unresolved directory.
+        // `hasGitEntryAtOrAbove` recognizes `objects`+`refs` at `resolvedDir`
+        // itself (see `looksLikeBareRepository`'s own doc comment for why
+        // `HEAD` isn't required) and reports 'found' right there — no
+        // climbing past `bareDir` needed, so unlike an earlier version of
+        // this test, no device-ID mock is needed either to keep the result
+        // independent of whatever TMPDIR's own ancestry happens to be: this
+        // check fires before any climbing, regardless of what (if anything)
+        // sits above `bareDir`.
         //
-        // Same TMPDIR-inside-a-checkout hazard as the plain-non-git-
-        // directory test above, for a different reason: if TMPDIR
-        // genuinely points inside a real git checkout, `hasGitEntryAtOrAbove`
-        // would find that real ancestor's `.git` first, and the resulting
-        // ceiling-fenced git subprocess — invoked with cwd at `bareDir`
-        // regardless of where that ceiling lands — would still recognize
-        // `bareDir` itself as a bare repository (the same built-in git
-        // behavior that makes `cd some.git && git log` work without
-        // `GIT_DIR`) and resolve a real, present identity for it, the
-        // IDENTICAL bare repository this test expects to omit — exactly
-        // the context-dependent inconsistency `resolvedIsBareRepository`
-        // now exists to close (see the dedicated nested-bare-repo test
-        // below, which exercises that resolution path for real rather
-        // than mocking around it). Mocks the device ID here only so THIS
-        // test stays a clean, single-variable check of the "nothing above
-        // it" case specifically, rather than also depending on the
-        // bare-repository check below.
+        // `resolvedIsBareRepository` is what actually produces the
+        // omission here, for consistency with the nested case below: both
+        // are the SAME bare repository shape, and both now take the same
+        // path to the same `undefined` outcome, rather than this one
+        // reaching `null` via "not found" and the other reaching
+        // `undefined` via "found but discarded" — the inconsistency an
+        // earlier version of this mechanism had.
         const bareDir = tempDir('hapi-worktreeEnv-bare-');
         git(bareDir, ['init', '--bare', '-q', '-b', 'main']);
 
-        const realStatSync = vi.mocked(mockableStatSync).getMockImplementation();
-        if (!realStatSync) throw new Error('expected a default mock implementation for statSync');
-        const resolvedBareDir = realpathSync(bareDir);
-        vi.mocked(mockableStatSync).mockImplementation((path, ...rest) => {
-            const real = realStatSync(path, ...rest);
-            if (String(path) !== resolvedBareDir) return real;
-            return Object.assign(Object.create(Object.getPrototypeOf(real)), real, { dev: -1 });
-        });
-
-        try {
-            expect(discoverGitCommonDir(bareDir)).toBeNull();
-        } finally {
-            vi.mocked(mockableStatSync).mockImplementation(realStatSync);
-        }
+        expect(discoverGitCommonDir(bareDir)).toBeUndefined();
     });
 
     it('omits the key for a bare repository nested inside a real checkout, the same as the identical standalone bare repository above', () => {
-        // The inconsistency this guards against, confirmed by direct repro
-        // before writing this test: put the bare repo from the test above
-        // inside an enclosing checkout instead of standing alone (no device-
-        // ID mock this time — the walk is allowed to find the enclosing
-        // `.git` for real). hasGitEntryAtOrAbove finds the ENCLOSING
-        // checkout's `.git`, not the bare repo's own entry (a bare repo has
-        // none), so the probe runs — fenced correctly, no escape — and git,
-        // invoked with cwd at the bare repo's own directory, recognizes IT
-        // as a bare repository before ever needing to climb toward the
-        // fence, resolving its own real common directory. Without
-        // resolvedIsBareRepository, that would be trusted: a real, present
-        // key for a bare repository, while the byte-for-byte identical
-        // standalone bare repository above gets omitted — two instances of
-        // the same kind of directory treated differently based purely on
-        // whether something unrelated happens to exist above it.
+        // The inconsistency `resolvedIsBareRepository` guards against: this
+        // is the SAME bare-repository shape as the standalone test above,
+        // just with a real enclosing checkout present too. `looksLikeBareRepository`
+        // recognizes `bareDir` itself via its own `objects`/`refs`,
+        // regardless of what sits above it, so `hasGitEntryAtOrAbove` never
+        // even needs to climb to the enclosing `.git` here — the two tests
+        // reach the identical `{state: 'found', at: bareDir}` the identical
+        // way. Before `resolvedIsBareRepository` existed, the probe would
+        // have resolved and trusted `bareDir`'s own real, present identity
+        // (git recognizes it as a bare repository before any fence ever
+        // matters) — this test exists to confirm that's no longer what
+        // happens, now that both reach the same omission for the same
+        // reason rather than one reaching it by "not found" and the other
+        // by discarding a real answer.
         //
-        // `undefined`, not `null`: unlike the standalone case (where
-        // hasGitEntryAtOrAbove never finds any `.git` entry at all — the
-        // "genuinely not part of any repository" outcome), a `.git` entry
-        // WAS found here (the enclosing checkout's) and git DID resolve
-        // successfully. This is a deliberate discard of a real answer for
-        // consistency, not "no identity found" — the `undefined`/anomaly
-        // category this file's own doc comment describes, even though the
-        // caller omits the key identically either way.
+        // `undefined`, not `null`: a `.git`-shaped candidate WAS found
+        // (via `looksLikeBareRepository`, not a literal `.git` entry) and
+        // git DID resolve successfully. This is a deliberate discard of a
+        // real answer for consistency, not "no identity found" — the
+        // `undefined`/anomaly category this file's own doc comment
+        // describes, even though the caller omits the key identically
+        // either way.
         const outerRepo = tempDir('hapi-worktreeEnv-nestedbare-outer-');
         initGitRepo(outerRepo);
         const bareDir = join(outerRepo, 'nested-bare');
@@ -466,6 +439,152 @@ describe('discoverGitCommonDir', () => {
         git(bareDir, ['init', '--bare', '-q', '-b', 'main']);
 
         expect(discoverGitCommonDir(bareDir)).toBeUndefined();
+    });
+
+    it('omits, rather than inheriting the enclosing repository\'s key, when a broken bare repository — missing HEAD — is nested inside a real checkout', () => {
+        // The escape this guards against, confirmed by direct repro against
+        // real git before writing this test: with `HEAD` deleted, a bare
+        // repository no longer looks valid to git's own recognition
+        // (`git rev-parse --is-bare-repository`, run from inside it,
+        // answers `false` — correctly, for the ENCLOSING checkout it
+        // nonfatally falls through to, not a lie about the bare repo
+        // itself). `resolvedIsBareRepository` can't catch this: it's
+        // asking a true question about the wrong subject, the same shape
+        // as the escape the dangling-`.git`-symlink and missing-HEAD
+        // `.git`-directory cases already needed a FENCE for, not a
+        // post-hoc classification. `looksLikeBareRepository` closes it the
+        // same way those do: recognized at `bareDir` itself via
+        // `objects`/`refs` alone (deliberately not `HEAD` — see that
+        // function's own doc comment for why requiring it would make this
+        // exact test's case invisible to the check), so the ceiling lands
+        // at `bareDir`'s own parent and git's fenced probe fails cleanly
+        // rather than climbing past it to the enclosing repository.
+        //
+        // Without `looksLikeBareRepository`, this returns the enclosing
+        // checkout's real `.git` common dir — a present, wrong key for a
+        // directory that in a healthy state would have (and, repaired,
+        // will again have) its own identity.
+        const outerRepo = tempDir('hapi-worktreeEnv-brokenbare-outer-');
+        initGitRepo(outerRepo);
+        const bareDir = join(outerRepo, 'broken-bare');
+        mkdirSync(bareDir);
+        git(bareDir, ['init', '--bare', '-q', '-b', 'main']);
+        rmSync(join(bareDir, 'HEAD'));
+
+        expect(discoverGitCommonDir(bareDir)).toBeUndefined();
+    });
+
+    it('omits, rather than inheriting the enclosing repository\'s key, when the session directory is a subdirectory of a broken bare repository, not its root', () => {
+        // The sibling case the test above can't exercise: `looksLikeBareRepository`
+        // is checked at every directory the climb loop was already going
+        // to visit, not only the first — this is what exercises that,
+        // rather than only the single-level case. A session directory
+        // inside a bare repository's OWN subdirectory (`objects`, `refs`,
+        // `hooks` — an odd but reachable session root) has no
+        // `objects`/`refs` of its OWN, so `looksLikeBareRepository` does
+        // not fire for it directly; without this check running again on
+        // every directory the climb visits (not just the first), the walk
+        // would pass straight through the broken bare repo's own root —
+        // which a one-shot, resolvedDir-only check would have missed
+        // entirely — and keep climbing to find the ENCLOSING checkout's
+        // `.git`, landing on the identical present-wrong-key escape one
+        // level further out. Confirmed by direct repro before writing this
+        // test.
+        const outerRepo = tempDir('hapi-worktreeEnv-brokenbare-subdir-outer-');
+        initGitRepo(outerRepo);
+        const bareDir = join(outerRepo, 'broken-bare');
+        mkdirSync(bareDir);
+        git(bareDir, ['init', '--bare', '-q', '-b', 'main']);
+        rmSync(join(bareDir, 'HEAD'));
+
+        expect(discoverGitCommonDir(join(bareDir, 'objects'))).toBeUndefined();
+    });
+
+    it('still resolves an ordinary checkout whose root happens to carry a full set of bare-repository-shaped markers of its own, rather than misclassifying it as bare', () => {
+        // The false-positive risk `looksLikeBareRepository` trades for,
+        // flipped the other direction from every other test in this
+        // file: `objects`, `refs`, AND `config` all present at a project
+        // root that also has its own genuine `.git`. Resolves correctly
+        // regardless of which check `hasGitEntryAtOrAbove`'s loop runs
+        // first at this level — confirmed by direct repro, reversing that
+        // order and rerunning this exact test, that it still passes:
+        // `resolvedIsBareRepository`'s own post-hoc `git` query (run
+        // downstream, from `resolvedDir` itself) rescues a same-level
+        // false positive either way, since git's classification of
+        // `resolvedDir` only cares whether IT genuinely has a working
+        // `.git`, not which marker set made the walk stop there. Kept as
+        // a regression test anyway for the outcome itself, not as proof
+        // of the ordering (see hasGitEntryAtOrAbove's own doc comment for
+        // why that ordering is kept regardless).
+        const repoRoot = tempDir('hapi-worktreeEnv-fakebaremarkers-');
+        initGitRepo(repoRoot);
+        mkdirSync(join(repoRoot, 'objects'));
+        mkdirSync(join(repoRoot, 'refs'));
+        writeFileSync(join(repoRoot, 'config'), 'not actually a git config\n');
+
+        expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
+    });
+
+    it('still resolves a healthy nested checkout whose INTERMEDIATE ancestor merely happens to contain top-level objects/ and refs/ directories, rather than wrongly omitting a present key', () => {
+        // The real false-positive cost of checking `looksLikeBareRepository`
+        // at every level the climb visits (see hasGitEntryAtOrAbove's doc
+        // comment), not just `resolvedDir` itself: a false positive at an
+        // INTERMEDIATE ancestor isn't equivalent to "no `.git` entry found"
+        // the way a false positive at `resolvedDir` alone would be --
+        // confirmed by direct repro before this `config` requirement was
+        // added, where an ancestor with only `objects`/`refs` (no
+        // `config`) got the walk fenced right there, and the correctly-
+        // resolving enclosing repository one level up was wrongly omitted
+        // instead. Requiring `config` too (see `looksLikeBareRepository`'s
+        // own doc comment) closes it: this ancestor has none, so the walk
+        // correctly climbs past it and resolves the real, enclosing
+        // repository's identity.
+        const outerRepo = tempDir('hapi-worktreeEnv-fakebare-ancestor-outer-');
+        initGitRepo(outerRepo);
+        const fakeBareAncestor = join(outerRepo, 'fakebare');
+        mkdirSync(fakeBareAncestor);
+        mkdirSync(join(fakeBareAncestor, 'objects'));
+        mkdirSync(join(fakeBareAncestor, 'refs'));
+        const sessionDir = join(fakeBareAncestor, 'deep', 'session');
+        mkdirSync(sessionDir, { recursive: true });
+
+        expect(discoverGitCommonDir(sessionDir)).toBe(realpathSync(join(outerRepo, '.git')));
+    });
+
+    it('documents, rather than silently permits, the residual: a bare repository missing BOTH HEAD and config still leaks the enclosing checkout\'s key', () => {
+        // Not a regression test for a fix — a documented boundary, so a
+        // future change to this file either preserves it knowingly or
+        // forces this test to be revisited, rather than silently
+        // widening or narrowing it. `looksLikeBareRepository`'s own doc
+        // comment names this as the accepted residual: `config` survives
+        // `HEAD` alone being missing or corrupted (see the broken-bare-
+        // repository tests above), but git's own `core.bare` recognition
+        // lives in `config` too, so a candidate missing BOTH isn't
+        // recognized by git itself either — confirmed by direct repro —
+        // and this check, which exists only to recognize what git itself
+        // would, has nothing left to recognize here. The result is the
+        // SAME present-wrong-key escape the rest of this mechanism exists
+        // to close, just reached through a narrower door: deliberate
+        // deletion or corruption of `config` specifically, not an
+        // ordinary interruption (a genuine kill-9-interrupted clone
+        // leaves `config` intact — see the other broken-bare-repository
+        // tests).
+        const outerRepo = tempDir('hapi-worktreeEnv-residual-outer-');
+        initGitRepo(outerRepo);
+        const bareDir = join(outerRepo, 'doubly-broken-bare');
+        mkdirSync(bareDir);
+        git(bareDir, ['init', '-q', '--bare', '-b', 'main']);
+        rmSync(join(bareDir, 'HEAD'));
+        rmSync(join(bareDir, 'config'));
+
+        // The message, not just the surrounding comment, carries the
+        // intent: a red run here is read in CI output long before anyone
+        // opens this file, and the usual instinct for a red test is to
+        // "fix" it back toward the leak this documents.
+        expect(
+            discoverGitCommonDir(bareDir),
+            'This boundary was accepted deliberately (see looksLikeBareRepository\'s own doc comment) -- if you have actually closed it, update this test\'s expectation rather than reverting whatever change made it fail.'
+        ).toBe(realpathSync(join(outerRepo, '.git')));
     });
 
     it.skipIf(process.platform === 'win32')('resolves through a symlink into a repo subdirectory, re-anchoring git\'s relative output against the real directory', () => {

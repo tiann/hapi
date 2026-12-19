@@ -403,10 +403,66 @@ function hasGitEntryAtOrAbove(resolvedDir: string): GitEntrySearchResult {
         return { state: 'indeterminate' };
     }
     while (true) {
+        // Checked at every directory this loop was already going to
+        // visit -- not a new traversal, just one more O(1) check folded
+        // into the existing one -- because the escape it closes isn't
+        // limited to `resolvedDir` itself. A bare repository has no
+        // `.git` entry of its own (its admin files sit directly inside
+        // it), so without this, the walk would skip straight past a bare
+        // repo -- healthy or broken -- to look for a `.git` entry
+        // somewhere above it. For a BROKEN bare repository (missing or
+        // corrupted `HEAD` -- a partial restore, disk corruption, or any
+        // interruption that leaves `HEAD` itself absent or invalid;
+        // confirmed by direct repro that git's own recognition of a bare
+        // repository survives a genuinely interrupted clone, since `HEAD`
+        // is written early and intact even when objects/refs are
+        // incomplete -- this guards the narrower, but real, case where
+        // `HEAD` specifically is gone or garbage) nested inside a real
+        // checkout, that skip-past is the same "discovery resolves
+        // confidently to the WRONG repository" escape already guarded
+        // against for a `.git` directory missing HEAD. Confirmed by
+        // direct repro that this isn't limited to the bare repository's
+        // OWN root either: a session directory inside one of its
+        // subdirectories (`hooks`, `objects`, `refs` -- an odd but
+        // reachable session root) walks past the bare repo's root too
+        // if this check only ran once at the start, landing on the same
+        // present-wrong-key escape one level further out. Checking at
+        // every level this loop already visits, rather than only the
+        // first, closes that without adding a second traversal.
+        //
+        // This is NOT the structural pre-scan removed earlier in this
+        // file's history (which walked and classified candidates with
+        // its own second git-based semantic validation step); it's two
+        // existence checks per directory a walk already in progress was
+        // going to visit anyway, and it costs no additional git
+        // subprocess -- `resolvedIsBareRepository` still runs afterward
+        // to decide whether a HEALTHY bare repository found this way gets
+        // omitted too, for consistency with the standalone case.
+        //
+        // The `.git`-entry check below runs first, and the bare-repository
+        // check only once it's confirmed absent here. Checked and found
+        // NOT to matter the way it first looked like it would: at
+        // `current === resolvedDir`, `resolvedIsBareRepository`'s own
+        // post-hoc `git rev-parse --is-bare-repository` query (run from
+        // `resolvedDir` itself, downstream of this function entirely)
+        // already rescues a same-level false positive regardless of this
+        // ordering — confirmed by direct repro, reversing this order and
+        // re-running the suite, that an ordinary checkout whose root also
+        // happens to carry a full set of bare-repository-shaped markers
+        // still resolves correctly either way, because git's own
+        // classification of `resolvedDir` doesn't care which marker set
+        // made this function stop there, only whether `resolvedDir`
+        // itself genuinely has a working `.git`. Kept `.git`-first
+        // anyway, as the cheaper, more certain signal to prefer by
+        // default when nothing forces a choice — e.g. a permission error
+        // specifically on the `.git` lstat, which this ordering surfaces
+        // as `'indeterminate'` (logged) rather than silently masking it
+        // behind a bare-repository match that happened to also be true.
         const gitPath = join(current, '.git');
         const gitEntry = lstatEntryExists(gitPath);
         if (gitEntry === 'indeterminate') return { state: 'indeterminate' };
         if (gitEntry) return { state: 'found', at: current };
+        if (looksLikeBareRepository(current)) return { state: 'found', at: current };
         const parent = dirname(current);
         if (parent === current) return { state: 'not-found' };
         let parentDev: number;
@@ -421,22 +477,22 @@ function hasGitEntryAtOrAbove(resolvedDir: string): GitEntrySearchResult {
     }
 }
 
-// Deliberately does NOT detect a bare repository (a session directory
-// that IS a repository — `HEAD`/`objects`/`refs` directly inside it, no
-// `.git` entry anywhere) as a distinct candidate shape. An earlier
-// version of this file did, with its own structural pre-scan and a
-// second git-based semantic validation step alongside this one's. Removed
-// on review: unlike the ceiling mechanism below and the `commondir`-
-// redirect validation in `resolveWithoutCeiling` — each load-bearing
-// against its own separately repro'd "discovery resolves confidently to
-// the WRONG repository" escape (a `.git` directory missing `HEAD`, and a
-// legitimate `commondir` redirect respectively) — bare-repo detection
-// guarded no wrong-key escape of its own; its absence costs a capability
-// (a bare-repo session directory now omits the key, same as any other
-// unresolved directory) rather than correctness. Omission on that
-// outcome is the safe, truthful answer this mechanism already prefers
-// everywhere else; it was disproportionate machinery for a case the rest
-// of the mechanism already degrades safely for.
+// A full structural pre-scan for a bare repository (its own git-based
+// semantic validation step alongside this one's) was tried earlier in
+// this file's history and removed on review, reasoned at the time as
+// "guards no wrong-key escape of its own; costs a capability, not
+// correctness." That reasoning considered only a STANDALONE bare
+// repository, and was wrong for a bare repository nested inside another
+// checkout: confirmed by direct repro that a broken one there resolves
+// the ENCLOSING repository's identity instead of omitting — a present,
+// wrong key, correctness lost, not just a capability. What's kept now
+// (see `looksLikeBareRepository`, used only in `hasGitEntryAtOrAbove`'s
+// own doc comment above) is deliberately much narrower than what was
+// removed: two existence checks at `resolvedDir` only, no recursive
+// walk, no semantic validation of any file's content, no extra git
+// subprocess — closing the specific repro'd escape without
+// reintroducing the discovery mechanism the earlier removal correctly
+// rejected as disproportionate.
 //
 // A dangling `.git` symlink was briefly treated as a THIRD, distinct
 // escape shape needing its own dedicated check — see
@@ -474,6 +530,60 @@ function gitEntryKind(path: string): 'file' | 'directory' | 'indeterminate' {
     } catch {
         return 'indeterminate';
     }
+}
+
+// Existence-only, three checks, no recursion, no semantic validation of
+// any file's content, no git subprocess: this is a guard checked at
+// every directory a walk in progress was already going to visit, not a
+// repository-discovery mechanism of its own. Deliberately does NOT
+// require `HEAD` to exist, even though a real bare repository always
+// has one: `HEAD` missing or corrupted is exactly the broken shape this
+// exists to catch (see hasGitEntryAtOrAbove's doc comment), so requiring
+// its presence would make this check inert for the one case it needs to
+// recognize. `objects`, `refs`, and `config` all survive that kind of
+// damage in every repro checked — `git init --bare`/`git clone --bare`
+// create all three up front, before `HEAD`'s content can ever become
+// invalid, and deleting or corrupting `HEAD` alone leaves them untouched.
+//
+// `config` is required alongside `objects`/`refs`, not just those two,
+// for a reason stronger than belt-and-suspenders: checked at every
+// directory a walk visits (not only `resolvedDir`, see
+// hasGitEntryAtOrAbove's doc comment on why), a false positive here is
+// NOT equivalent to "no `.git` entry found" the way it would be if this
+// ran only once at the start. Confirmed by direct repro: an ordinary,
+// healthy nested checkout with an INTERMEDIATE ancestor directory that
+// merely happens to contain subdirectories named `objects` and `refs`
+// (no `config`) — a coincidence, unrelated to git — got its walk fenced
+// at that ancestor with only those two markers required, and the
+// correctly-resolving enclosing repository above it was wrongly omitted:
+// not a safe degrade, a regression of a case that worked before this
+// check existed. Two directory names colliding by accident is plausible
+// enough to matter once checked at every level; two directory names AND
+// a file all named to match git's own bare-repository layout is not,
+// while remaining a third existence check, not a new hazard class.
+//
+// This set is a chosen trade-off point, not a checklist to extend:
+// every marker required here is one whose absence would reopen the
+// wrong-key escape this exists to close (verify that by repro before
+// adding a fourth for tidiness — that's exactly the mistake requiring
+// `HEAD` itself would have been). `objects`/`refs`: survive `HEAD`
+// missing or corrupted, confirmed above. `config`: survives that same
+// damage, but NOT a candidate missing BOTH `HEAD` and `config` —
+// confirmed by direct repro that git's own `core.bare` recognition
+// lives in `config`, so a candidate missing both still falls through to
+// the enclosing checkout, the original escape behind a narrower door
+// (deliberate deletion or corruption of `config` specifically, not an
+// ordinary interruption — `config` was separately confirmed to survive
+// a genuine kill-9-interrupted clone). Accepted as a residual, not
+// closed: a sufficiently damaged bare repository is indistinguishable
+// from "not a repository" to git's own recognition too, not only to
+// this check, and chasing every remaining marker (`description`,
+// `hooks`, `info`) narrows the collision window further without
+// eliminating it.
+function looksLikeBareRepository(dir: string): boolean {
+    return gitEntryKind(join(dir, 'objects')) === 'directory'
+        && gitEntryKind(join(dir, 'refs')) === 'directory'
+        && gitEntryKind(join(dir, 'config')) === 'file';
 }
 
 // A bare 'git' command name isn't enough, even with a sanitized PATH:
