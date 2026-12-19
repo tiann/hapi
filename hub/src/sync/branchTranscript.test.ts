@@ -93,8 +93,10 @@ describe('portable branch reference', () => {
     it('rejects imported Pi image placeholders inside the prefix like native attachments', () => {
         // The Pi importer flattens image blocks into visible user text
         // (cli/src/modules/common/piSessions.ts extractUserText), so the
-        // attachments-array guard cannot see them.
-        const imported = row(0, { role: 'user', content: { type: 'text', text: 'See attached\n[Image attachment: image/png]' }, meta: { sentFrom: 'cli' } }, 'imported-pi')
+        // attachments-array guard cannot see them. Imported rows carry the
+        // importer's `pi:<sessionId>:<entryId>:<suffix>` localId and
+        // importedUser's sentFrom meta.
+        const imported = row(0, { role: 'user', content: { type: 'text', text: 'See attached\n[Image attachment: image/png]' }, meta: { sentFrom: 'cli' } }, 'pi:9f1c3b2a-4d5e-4f60-8a7b-1234567890ab:entry-42:user')
         let nativeMessage: string | undefined
         try {
             buildBranchPrompt([row(0, { role: 'user', content: { type: 'text', text: 'See attached', attachments: [{ id: 'image' }] } }, 'native'), ...messages], request, 'claude')
@@ -107,8 +109,16 @@ describe('portable branch reference', () => {
         expect(() => buildBranchPrompt([...messages, later], request, 'claude')).not.toThrow()
     })
 
-    it('lets Pi users mention the image placeholder mid-sentence rather than as its own line', () => {
-        const mention = row(0, { role: 'user', content: { type: 'text', text: 'The importer writes [Image attachment: image/png] into history' }, meta: { sentFrom: 'cli' } }, 'mention')
+    it('lets a live Pi web prompt whose text is the bare placeholder line branch past the turn', () => {
+        // A web prompt is stored with sentFrom 'webapp' and an ordinary
+        // (hub/web-minted UUID) localId (hub/src/sync/messageService.ts
+        // sendMessageNow) — only importer rows carry the `pi:` localId scheme.
+        const webPrompt = row(0, { role: 'user', content: { type: 'text', text: '[Image attachment: image/png]' }, meta: { sentFrom: 'webapp' } }, '7c9e6679-7425-40de-944b-e07fc1f90ae7')
+        expect(buildBranchPrompt([webPrompt, ...messages], request, 'pi').text).toContain('[Image attachment: image/png]')
+    })
+
+    it('lets imported Pi rows mention the image placeholder mid-sentence rather than as its own line', () => {
+        const mention = row(0, { role: 'user', content: { type: 'text', text: 'The importer writes [Image attachment: image/png] into history' }, meta: { sentFrom: 'cli' } }, 'pi:9f1c3b2a-4d5e-4f60-8a7b-1234567890ab:entry-43:user')
         expect(buildBranchPrompt([mention, ...messages], request, 'pi').text).toContain('[Image attachment: image/png]')
     })
 
