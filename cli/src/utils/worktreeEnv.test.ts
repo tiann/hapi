@@ -704,6 +704,39 @@ describe('discoverGitCommonDir', () => {
         expect(existsSync(plantedMarker)).toBe(false);
     });
 
+    it.skipIf(process.platform === 'win32')('omits the PATH key entirely, rather than forwarding an empty string, when every entry is non-absolute', () => {
+        // `PATH: ''` is NOT equivalent to omitting the key entirely: an
+        // empty string is still a *present* PATH value, and Node/the OS
+        // still treat it as containing exactly the one risk the test
+        // above exists to catch (an empty entry resolves against `cwd`)
+        // — so filtering every non-absolute entry out and then
+        // forwarding the resulting empty string would silently reopen
+        // the identical hole. Confirmed by direct repro before fixing:
+        // a planted `git` in the target directory ran under
+        // `env: { PATH: '' }` exactly as it did with an unfiltered PATH
+        // consisting of one empty entry; an `env` object with no `PATH`
+        // key at all correctly fell through to the OS's own default
+        // search path instead.
+        const repoRoot = tempDir('hapi-worktreeEnv-pathstrip-allrelative-repo-');
+        initGitRepo(repoRoot);
+
+        const plantedMarker = join(repoRoot, 'planted-git-ran');
+        const plantedGitPath = join(repoRoot, 'git');
+        writeFileSync(plantedGitPath, [
+            '#!/bin/sh',
+            `touch "${plantedMarker}"`,
+            'exit 1'
+        ].join('\n'));
+        chmodSync(plantedGitPath, 0o755);
+
+        // Every entry here is non-absolute — the filtered PATH has
+        // nothing left at all, not just fewer entries than before.
+        setEnv('PATH', '.');
+
+        expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
+        expect(existsSync(plantedMarker)).toBe(false);
+    });
+
     it.skipIf(process.platform === 'win32')('omits, rather than falls back, when a .git entry is a symlink whose target is currently missing', () => {
         // existsSync follows symlinks, so a `.git` symlink pointing at a
         // temporarily unavailable target (a drive not mounted right now,

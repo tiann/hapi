@@ -563,26 +563,72 @@ const MINIMAL_GIT_ENV_KEYS = ['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'wind
 // happens to read next; a sibling call site outside this file that never
 // routes through `minimalGitEnv()` at all (and the pre-existing,
 // untouched-by-this-PR `runGit`/`readWorktreeFromGit` site inside this
-// same file, which defaults to the full ambient `process.env`) carry the
-// same class of risk and are out of scope here — filed as tiann/hapi#2993.
+// same file, which defaults to the full ambient `process.env`) carry a
+// RELATED but DISTINCT risk, tracked in tiann/hapi#2993 — that issue is
+// about those sites inheriting `GIT_DIR`/`GIT_WORK_TREE`/
+// `GIT_COMMON_DIR` unfiltered (ambient env redirects WHICH repo git
+// resolves), not this PATH-bare-command-resolution problem, which #2993
+// as filed never mentions. Noted there rather than claimed as already
+// covered by it: the fix #2993 proposes (an explicit minimal env
+// excluding the GIT_DIR family) wouldn't by itself close this PATH
+// hazard unless it also strips non-absolute PATH entries the way this
+// function does.
 // Accepted cost, stated rather than left silent: a setup whose `git` is
-// reachable ONLY via a relative or empty PATH entry stops resolving.
-// That isn't a real configuration for a programmatically-invoked
-// subprocess (a human's interactive shell might tolerate it; a probe
-// that never prompts can't), and an operator actually depending on it
-// has a problem well beyond this probe.
-function pathEntriesWithoutRelative(rawPath: string): string {
-    return rawPath
+// reachable ONLY via a relative or empty PATH entry falls back to the
+// OS's own default search path (confirmed by direct repro: an `env`
+// object with no `PATH` key at all still resolves `git` from a normal
+// install) rather than this process's PATH — not a real configuration
+// for a programmatically-invoked subprocess (a human's interactive
+// shell might tolerate it; a probe that never prompts can't), and an
+// operator actually depending on it has a problem well beyond this probe.
+//
+// Returns `undefined`, not an empty string, when every entry is
+// filtered out: `PATH: ''` is NOT equivalent to omitting the key.
+// Confirmed by direct repro before trusting this distinction — an empty
+// string is still a *present* PATH value, and Node/the OS still treat it
+// as containing exactly the one risk this function exists to remove (an
+// empty entry resolves against `cwd`), so a planted `git` in the target
+// directory ran under `env: { PATH: '' }` exactly as it did before any
+// filtering, while an `env` object with no `PATH` key at all correctly
+// fell through to a safe default. Omitting the key, not emptying it, is
+// what actually degrades to "stops resolving via the operator's own
+// PATH" rather than silently reopening the same hole this filters.
+function pathEntriesWithoutRelative(rawPath: string): string | undefined {
+    const filtered = rawPath
         .split(delimiter)
         .filter((entry) => isAbsolute(entry))
         .join(delimiter);
+    return filtered.length > 0 ? filtered : undefined;
 }
 
+// Known residual, deferred rather than silently missed: `GIT_CONFIG_GLOBAL`
+// and `GIT_CONFIG_SYSTEM` are forwarded verbatim below, and a RELATIVE
+// value in either resolves against the subprocess's `cwd` the same way
+// a relative PATH entry did — confirmed by direct repro, a relative
+// `GIT_CONFIG_GLOBAL` picked up a planted config file from the target
+// directory instead of the operator's real one. Narrower than the PATH
+// case: these are config FILE paths, not a search list, so there's no
+// equivalent "strip the dangerous entries, keep the rest" fix, only
+// "resolve absolute or drop" — and no demonstrated code-execution path
+// through the specific read-only probe subcommands this file calls
+// (`rev-parse` variants don't invoke hooks, a pager, or fsmonitor). Not
+// fixed here: an operator setting either to a relative path at all is
+// already an unusual configuration this probe doesn't control, and
+// widening scope for an unconfirmed-severity residual risks the same
+// "half-swept, looks deliberate" shape this PR has repeatedly paid for
+// elsewhere tonight. Left as a named, open question rather than a
+// silent gap.
 export function minimalGitEnv(): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = {};
     for (const key of MINIMAL_GIT_ENV_KEYS) {
         const value = process.env[key];
-        if (value !== undefined) env[key] = key === 'PATH' ? pathEntriesWithoutRelative(value) : value;
+        if (value === undefined) continue;
+        if (key === 'PATH') {
+            const filtered = pathEntriesWithoutRelative(value);
+            if (filtered !== undefined) env[key] = filtered;
+            continue;
+        }
+        env[key] = value;
     }
     return env;
 }
@@ -664,10 +710,13 @@ function readWorktreeFromGit(): WorktreeInfo | null {
 }
 
 // This spawn deliberately does NOT route through `minimalGitEnv()` (so
-// it doesn't get that helper's PATH-stripping fix either) — pre-existing,
-// tracked in tiann/hapi#2993 alongside four sibling call sites outside
-// this file with the identical shape. Do not "complete" it here: the
-// real fix is one change across all five, not a second one-off here.
+// it doesn't get that helper's PATH-stripping fix either) — pre-existing.
+// Its GIT_DIR/GIT_WORK_TREE/GIT_COMMON_DIR ambient-inheritance exposure
+// (not the PATH one) is tracked in tiann/hapi#2993 alongside four
+// sibling call sites outside this file with the identical shape. Do not
+// "complete" it here: that fix is one change across all five, not a
+// second one-off here, and it wouldn't cover the PATH hazard anyway
+// unless deliberately widened to.
 function runGit(args: string[], cwd: string, env: NodeJS.ProcessEnv = process.env): string | null {
     try {
         const output = execFileSync('git', args, {
