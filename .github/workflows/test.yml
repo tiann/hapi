@@ -36,6 +36,7 @@ jobs:
                   auth-network-recovery.spec.ts
                   machine-cache.spec.ts
                   session-list-blocked.spec.ts
+                  session-list-filter.spec.ts
                   lightbox-state.spec.ts
             # playwright.config.ts already sets `trace: 'retain-on-failure'` and
             # the html reporter on CI, but nothing collected the output, so every
