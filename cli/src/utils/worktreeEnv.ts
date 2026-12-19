@@ -134,6 +134,12 @@ export function discoverGitCommonDir(dir: string): string | null | undefined {
 // candidate-derived ceiling never weakens a stricter one the operator
 // already set; it only ever adds a boundary git wasn't already going to
 // respect.
+//
+// `ceiling` here is `dirname(gitEntry.at)`, which degenerates to
+// `gitEntry.at` itself only for a repository rooted at the filesystem
+// root — an exotic layout, and the degenerate case still fails safely
+// into the existing omit path rather than resolving a wrong identity,
+// so it's accepted rather than special-cased.
 function withDiscoveryCeiling(env: NodeJS.ProcessEnv, ceiling: string): NodeJS.ProcessEnv {
     const existing = env.GIT_CEILING_DIRECTORIES;
     return { ...env, GIT_CEILING_DIRECTORIES: existing ? `${existing}${delimiter}${ceiling}` : ceiling };
