@@ -835,6 +835,15 @@ export class SessionCache {
      * One consumption check for advisory dismiss: identity, reopenable TTL,
      * and live githubPrAwareness. Callers that add another guard should add
      * it here rather than beside this method.
+     *
+     * Load-bearing, and not redundant with the client's
+     * `filterStillHintedTargets`. A delayed list response (and the SSE
+     * sibling `keepExistingNotify`, same strict `>` on `notifyUpdatedAt`)
+     * can revive a withdrawn hint's id in the client cache, so the client
+     * filter can let a stale confirm through. Only this in-memory map is
+     * authoritative. Removing this check because "the client already
+     * filters" would collapse the bulk-dismiss authority condition; the
+     * happy-path tests would still pass.
      */
     private hintStillActionable(
         sessionId: string,
