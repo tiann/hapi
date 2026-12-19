@@ -243,7 +243,16 @@ function hasGitEntryAtOrAbove(resolvedDir: string): GitEntrySearchResult {
         }
         const bareSignature = bareRepoSignatureAt(current);
         if (bareSignature === 'indeterminate') return { state: 'indeterminate' };
-        if (bareSignature === 'found') return { state: 'found', at: current };
+        if (bareSignature === 'found') {
+            const validity = bareRepoCandidateIsValid(current);
+            if (validity === 'indeterminate') return { state: 'indeterminate' };
+            if (validity === 'valid') return { state: 'found', at: current };
+            // 'not-valid' falls through to continue the walk upward,
+            // exactly as if bareRepoSignatureAt itself had returned
+            // 'not-found' — see bareRepoCandidateIsValid's own doc
+            // comment for why a structurally plausible candidate still
+            // needs this.
+        }
         const parent = dirname(current);
         if (parent === current) return { state: 'not-found' };
         let parentDev: number;
@@ -290,6 +299,31 @@ function bareRepoSignatureAt(dir: string): 'found' | 'not-found' | 'indeterminat
         if (entry !== 'found') return entry;
     }
     return 'found';
+}
+
+// Structurally plausible isn't semantically valid: HEAD existing as a
+// file doesn't mean its *content* is a valid ref or SHA. Confirmed by
+// direct repro: git correctly skips a candidate with garbage HEAD
+// content and resolves the enclosing repository's identity on its own,
+// unfenced, no ceiling involved at all — so trusting bareRepoSignatureAt's
+// structural "found" and fencing discovery there (as every other 'found'
+// case in this file does) would block that correct behavior instead of
+// helping it. Validated here against git itself, unfenced, scoped to
+// exactly this directory: only if git's own unconstrained answer agrees
+// the candidate IS the repository (not an ancestor it fell through to)
+// does the caller trust 'found' and go on to fence the real probe there.
+function bareRepoCandidateIsValid(dir: string): 'valid' | 'not-valid' | 'indeterminate' {
+    const result = runCanonicalKeyProbe(['rev-parse', '--git-common-dir'], dir, minimalGitEnv(), 'bare-repo-candidate-validation');
+    if (!result) return 'indeterminate';
+    let resolved: string;
+    let realDir: string;
+    try {
+        resolved = normalizePath(result, dir);
+        realDir = realpathSync(dir);
+    } catch {
+        return 'indeterminate';
+    }
+    return resolved === realDir ? 'valid' : 'not-valid';
 }
 
 // Follows symlinks deliberately (statSync, not lstatSync): a bare repo's

@@ -382,6 +382,25 @@ describe('discoverGitCommonDir', () => {
         expect(discoverGitCommonDir(subdir)).toBe(realpathSync(join(checkoutRoot, '.git')));
     });
 
+    it('does not fence discovery at a structurally plausible but semantically invalid bare-repo candidate, and still resolves the real enclosing checkout', () => {
+        // A sharper version of the false-positive above: HEAD is a plain
+        // file (passes the type check from that test's fix) and objects/
+        // refs are real directories, but HEAD's *content* is garbage, not
+        // a valid ref or SHA. Confirmed by direct repro before trusting
+        // it: git itself already skips a candidate like this correctly
+        // and resolves the enclosing repository on its own, unfenced — so
+        // this exercises bareRepoCandidateIsValid specifically, not the
+        // structural type check (which this candidate passes).
+        const checkoutRoot = tempDir('hapi-worktreeEnv-invalidbarehead-checkout-');
+        initGitRepo(checkoutRoot);
+        const subdir = join(checkoutRoot, 'subdir');
+        mkdirSync(join(subdir, 'objects'), { recursive: true });
+        mkdirSync(join(subdir, 'refs'));
+        writeFileSync(join(subdir, 'HEAD'), 'this is not a valid ref\n');
+
+        expect(discoverGitCommonDir(subdir)).toBe(realpathSync(join(checkoutRoot, '.git')));
+    });
+
     it.skipIf(process.platform === 'win32')('resolves through a symlink into a repo subdirectory, re-anchoring git\'s relative output against the real directory', () => {
         // git computes a *relative* --git-common-dir result (e.g. "../.git")
         // against its own getcwd(), which the kernel resolves through
