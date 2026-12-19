@@ -654,7 +654,8 @@ describe('sessions routes', () => {
                 reason: 'cited dependency appears resolved',
                 observedAt: 1000,
                 observedKey: 'notify:1000',
-                requireHint: true
+                requireHint: true,
+                hintRevision: 7
             })
         })
 
@@ -664,7 +665,7 @@ describe('sessions routes', () => {
             'cited dependency appears resolved',
             1000,
             'notify:1000',
-            { requireHint: true }
+            { requireHint: true, hintRevision: 7 }
         ]])
     })
 

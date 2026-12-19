@@ -3515,7 +3515,8 @@ export function SessionList(props: {
                     await api.acknowledgeSessionBlocked(target.session.id, reason, {
                         at: target.observedAt,
                         key: target.observedKey,
-                        requireHint: true
+                        requireHint: true,
+                        hintRevision: target.hintRevision
                     })
                 } catch (error) {
                     // Hub refused because the hint was withdrawn mid-batch.

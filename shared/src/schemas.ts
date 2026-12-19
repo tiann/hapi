@@ -602,7 +602,9 @@ export const SessionBlockerResolutionHintSchema = z.object({
     observedAt: z.number(),
     observedKey: z.string().max(256),
     observedStatus: z.string(),
-    observedNote: z.string().nullable()
+    observedNote: z.string().nullable(),
+    revision: z.number().int().nonnegative().safe(),
+    reopenable: z.boolean()
 })
 
 export const ThreadGoalStatusSchema = z.enum([

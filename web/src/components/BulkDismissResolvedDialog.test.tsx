@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { I18nProvider } from '@/lib/i18n-context'
 import {
     BulkDismissResolvedDialog,
+    filterStillHintedTargets,
     toResolvedHintTargets,
     type ResolvedHintTarget
 } from '@/components/BulkDismissResolvedDialog'
@@ -40,7 +41,9 @@ function makeSession(overrides: Partial<SessionSummary> & { id: string }): Sessi
             observedAt: 1000,
             observedKey: 'notify:1000',
             observedStatus: 'blocked',
-            observedNote: `waiting on #${overrides.id}`
+            observedNote: `waiting on #${overrides.id}`,
+            revision: 1,
+            reopenable: false
         },
         ...overrides
     }
@@ -57,6 +60,39 @@ describe('toResolvedHintTargets', () => {
                 observedAt: 1000
             })
         ])
+    })
+})
+
+describe('filterStillHintedTargets', () => {
+    it('drops a frozen target whose live hint revision no longer matches', () => {
+        const original = makeSession({
+            id: 'a',
+            blockerResolutionHint: {
+                at: 2000,
+                reason: 'auto-resolved:acme/app#42: appears resolved',
+                observedAt: 1000,
+                observedKey: 'notify:1000',
+                observedStatus: 'blocked',
+                observedNote: 'waiting on #a',
+                revision: 1,
+                reopenable: false
+            }
+        })
+        const snapshot = toResolvedHintTargets([original])
+        const replaced = makeSession({
+            id: 'a',
+            blockerResolutionHint: {
+                at: 3000,
+                reason: 'auto-resolved:other/repo#42: appears resolved',
+                observedAt: 1000,
+                observedKey: 'notify:1000',
+                observedStatus: 'blocked',
+                observedNote: 'waiting on #a',
+                revision: 2,
+                reopenable: false
+            }
+        })
+        expect(filterStillHintedTargets(snapshot, [replaced])).toEqual([])
     })
 })
 

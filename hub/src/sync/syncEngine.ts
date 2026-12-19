@@ -720,7 +720,7 @@ export class SyncEngine {
          * longer auto-acks — it publishes an advisory hint instead.
          */
         source: BlockedAckSource = 'web',
-        options?: { requireHint?: boolean }
+        options?: { requireHint?: boolean; hintRevision?: number }
     ): { at: number; reason: string } | null {
         const session = this.getSession(sessionId)
         if (!session) return null
@@ -3284,7 +3284,8 @@ export class SyncEngine {
                             observedAt: clearance.observedAt,
                             observedKey: clearance.observedKey,
                             observedStatus: clearance.observedStatus,
-                            observedNote: clearance.observedNote
+                            observedNote: clearance.observedNote,
+                            reopenable: clearance.reopenable
                         }
                     )
                     return hint != null

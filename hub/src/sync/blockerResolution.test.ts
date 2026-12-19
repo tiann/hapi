@@ -272,6 +272,26 @@ describe('evaluateBlockedSession', () => {
         expect(clearance!.reason.startsWith(AUTO_RESOLVED_REASON_PREFIX)).toBe(true)
         expect(clearance!.reason).toContain('tiann/hapi#987')
         expect(clearance!.reason).toContain('appears resolved')
+        expect(clearance!.reopenable).toBe(false)
+    })
+
+    it('marks a completed ordinary issue hint as reopenable', async () => {
+        const deps: BlockerResolutionDeps = {
+            fetchGithubIssue: async () => ({
+                kind: 'ok',
+                state: { state: 'closed', state_reason: 'completed' }
+            }),
+            getSession: noSession()
+        }
+        const clearance = await evaluateBlockedSession(session({
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 30_000,
+                note: 'Waiting on issue tiann/hapi#987'
+            }
+        }), deps)
+        expect(clearance).not.toBeNull()
+        expect(clearance!.reopenable).toBe(true)
     })
 
     it('leaves the status alone when the PR is still open', async () => {
@@ -2196,7 +2216,9 @@ describe('resolution hint dropped when dependency reopens (#2967)', () => {
                 observedAt: NOW - 1,
                 observedKey: `notify:${NOW - 1}`,
                 observedStatus: 'blocked',
-                observedNote: 'Waiting on acme/one#1'
+                observedNote: 'Waiting on acme/one#1',
+                revision: 1,
+                reopenable: true
             }
         })
         const clearedHints: string[] = []
@@ -2234,7 +2256,9 @@ describe('resolution hint dropped when dependency reopens (#2967)', () => {
                 observedAt: NOW - 1,
                 observedKey: `notify:${NOW - 1}`,
                 observedStatus: 'blocked',
-                observedNote: 'Waiting on acme/one#1'
+                observedNote: 'Waiting on acme/one#1',
+                revision: 1,
+                reopenable: true
             }
         })
         const clearedHints: string[] = []
@@ -2276,7 +2300,9 @@ describe('resolution hint dropped when dependency reopens (#2967)', () => {
                 observedAt: NOW - 1,
                 observedKey: `notify:${NOW - 1}`,
                 observedStatus: 'blocked',
-                observedNote: 'Waiting on acme/one#1'
+                observedNote: 'Waiting on acme/one#1',
+                revision: 1,
+                reopenable: true
             }
         })
         const clearedHints: string[] = []
@@ -2300,5 +2326,44 @@ describe('resolution hint dropped when dependency reopens (#2967)', () => {
         })
         expect(fetches).toBe(0)
         expect(clearedHints).toEqual(['hinted-backoff'])
+    })
+
+    it('keeps a merge-backed hint through the session cooldown after the TTL', async () => {
+        const state = createBlockerResolutionSweepState()
+        state.lastCheckedAt.set('hinted-merge', NOW - 1_000)
+        const blocked = session({
+            id: 'hinted-merge',
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 1,
+                note: 'Waiting on acme/one#1'
+            },
+            blockerResolutionHint: {
+                at: NOW - BLOCKER_RESOLUTION_VERDICT_CACHE_TTL_MS - 1,
+                reason: 'auto-resolved:acme/one#1: appears resolved',
+                observedAt: NOW - 1,
+                observedKey: `notify:${NOW - 1}`,
+                observedStatus: 'blocked',
+                observedNote: 'Waiting on acme/one#1',
+                revision: 1,
+                reopenable: false
+            }
+        })
+        const clearedHints: string[] = []
+        await runBlockerResolutionSweep({
+            sessions: [blocked],
+            deps: {
+                fetchGithubIssue: async () => okClosed(),
+                getSession: noSession()
+            },
+            state,
+            now: NOW,
+            intervalMs: 60 * 60 * 1000,
+            applyClearance: () => true,
+            clearHint: (sessionId) => {
+                clearedHints.push(sessionId)
+            }
+        })
+        expect(clearedHints).toEqual([])
     })
 })

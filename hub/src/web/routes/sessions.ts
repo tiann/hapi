@@ -1816,7 +1816,9 @@ export function createSessionsRoutes(
                 parsed.data.observedAt,
                 parsed.data.observedKey,
                 'web',
-                parsed.data.requireHint === true ? { requireHint: true } : undefined
+                parsed.data.requireHint === true
+                    ? { requireHint: true, hintRevision: parsed.data.hintRevision }
+                    : undefined
             )
         } catch (error) {
             if (error instanceof BlockedAckMissingKeyError) {

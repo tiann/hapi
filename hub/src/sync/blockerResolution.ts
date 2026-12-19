@@ -344,6 +344,11 @@ export type BlockerClearance = {
      */
     observedNotifyUpdatedAt: number | null
     refs: BlockerReference[]
+    /**
+     * True when the cited GitHub evidence can reopen (closed issue). Merged
+     * PRs are terminal and must not be TTL-expired.
+     */
+    reopenable: boolean
 }
 
 function isNotifyAlreadyAcked(session: Session): boolean {
@@ -870,7 +875,9 @@ export async function evaluateBlockedSessionDetailed(
             sessionId: session.id,
             reason: buildAutoResolvedReason(verdicts.map(({ ref }) => ref)),
             ...clearanceSnapshot(session, notify),
-            refs: verdicts.map(({ ref }) => ref)
+            refs: verdicts.map(({ ref }) => ref),
+            // merged_at is terminal; a closed ordinary issue can reopen.
+            reopenable: verdicts.some(({ durable }) => !durable)
         },
         deferred: false
     }
@@ -1346,6 +1353,7 @@ export async function runBlockerResolutionSweep(
         if (
             publishedHint
             && input.clearHint
+            && publishedHint.reopenable !== false
             && now - publishedHint.at > BLOCKER_RESOLUTION_VERDICT_CACHE_TTL_MS
         ) {
             input.clearHint(session.id)
@@ -1437,6 +1445,7 @@ export async function runBlockerResolutionSweep(
             if (
                 hint
                 && input.clearHint
+                && hint.reopenable !== false
                 && now - hint.at > BLOCKER_RESOLUTION_VERDICT_CACHE_TTL_MS
             ) {
                 input.clearHint(session.id)

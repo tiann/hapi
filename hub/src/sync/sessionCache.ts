@@ -11,6 +11,7 @@ import { EventPublisher } from './eventPublisher'
 import { extractTodoWriteTodosFromMessageContent, TodosSchema } from './todos'
 import { InvalidExternalRefsError } from './externalRefErrors'
 import { resolveSessionIdleTimeoutMs, shouldClearKeepaliveIdle, shouldMarkKeepaliveIdle } from './sessionIdle'
+import { BLOCKER_RESOLUTION_VERDICT_CACHE_TTL_MS } from './blockerResolution'
 import { isDeliveredOperatorReply, messageReceivedAt, operatorReplyDeliveredAt } from './workGraphNotifyIngest'
 
 /** Transcript window scanned for a newer operator reply when merging a
@@ -309,6 +310,7 @@ export class SessionCache {
      * a restart re-sweeps. Never an acknowledgement.
      */
     private readonly blockerResolutionHints: Map<string, SessionBlockerResolutionHint> = new Map()
+    private nextBlockerResolutionHintRevision = 1
     private readonly sessionIdleTimeoutMs: number = resolveSessionIdleTimeoutMs()
     /**
      * One value per hub process, identifying the generation `thinkingRevision`
@@ -748,7 +750,7 @@ export class SessionCache {
         reason: string,
         at: number = Date.now(),
         key?: string,
-        options?: { requireHint?: boolean }
+        options?: { requireHint?: boolean; hintRevision?: number }
     ): {
         at: number
         reason: string
@@ -760,7 +762,21 @@ export class SessionCache {
         // is still published. Ordinary #1717 manual ack does not pass this.
         if (options?.requireHint) {
             const hint = this.blockerResolutionHints.get(sessionId)
-            if (!hint || key == null || hint.observedKey !== key) {
+            if (
+                !hint
+                || key == null
+                || hint.observedKey !== key
+                || options.hintRevision == null
+                || hint.revision !== options.hintRevision
+            ) {
+                throw new BlockedAckHintRequiredError(sessionId)
+            }
+            // Validity-at-use: reopenable evidence must still be inside the
+            // freshness window. Merge-backed hints are terminal (#2967).
+            if (
+                hint.reopenable
+                && Date.now() - hint.at > BLOCKER_RESOLUTION_VERDICT_CACHE_TTL_MS
+            ) {
                 throw new BlockedAckHintRequiredError(sessionId)
             }
         }
@@ -838,14 +854,18 @@ export class SessionCache {
      */
     setBlockerResolutionHint(
         sessionId: string,
-        hint: SessionBlockerResolutionHint
+        hint: Omit<SessionBlockerResolutionHint, 'revision'> & { revision?: number }
     ): SessionBlockerResolutionHint | null {
         const session = this.sessions.get(sessionId)
         if (!session) return null
-        this.blockerResolutionHints.set(sessionId, hint)
-        session.blockerResolutionHint = hint
+        const published: SessionBlockerResolutionHint = {
+            ...hint,
+            revision: this.nextBlockerResolutionHintRevision++
+        }
+        this.blockerResolutionHints.set(sessionId, published)
+        session.blockerResolutionHint = published
         this.publisher.emit({ type: 'session-updated', sessionId: session.id, data: session })
-        return hint
+        return published
     }
 
     /**

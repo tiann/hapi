@@ -1634,7 +1634,7 @@ export class ApiClient {
     async acknowledgeSessionBlocked(
         sessionId: string,
         reason: string,
-        observed?: { at: number; key: string; requireHint?: boolean }
+        observed?: { at: number; key: string; requireHint?: boolean; hintRevision?: number }
     ): Promise<void> {
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/blocked-ack`, {
             method: 'PUT',
@@ -1644,7 +1644,8 @@ export class ApiClient {
                     reason,
                     observedAt: observed.at,
                     observedKey: observed.key,
-                    ...(observed.requireHint ? { requireHint: true } : {})
+                    ...(observed.requireHint ? { requireHint: true } : {}),
+                    ...(observed.hintRevision != null ? { hintRevision: observed.hintRevision } : {})
                 })
         })
     }
