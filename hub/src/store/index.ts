@@ -66,7 +66,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-export const SCHEMA_VERSION: number = 42
+export const SCHEMA_VERSION: number = 43
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -398,6 +398,7 @@ export class Store {
             this.assertRequiredTablesPresent()
             this.ensureUsageScanParserVersion()
             this.ensureUninvokedLocalMessageIndex()
+            this.ensureMessagesSessionCreatedAtIndex()
             return
         }
 
@@ -472,6 +473,12 @@ export class Store {
             39: () => this.migrateFromV39ToV40(),
             40: () => this.migrateFromV40ToV41(),
             41: () => this.migrateFromV41ToV42(),
+            // #2967 exact footer recovery by (session_id, created_at, seq).
+            // Peer confirmed_at omitted (#2992). Fleet / live hub is at v42 —
+            // do not keep a permanent no-op v43 slot just for local dogfood
+            // DBs that briefly stamped 44 on an intermediate tip; recreate
+            // those locally instead of carving empty steps into upstream.
+            42: () => this.migrateFromV42ToV43(),
         }
 
         if (currentVersion !== 0 && (currentVersion > SCHEMA_VERSION || !stepMigrations[currentVersion])) {
@@ -530,6 +537,7 @@ export class Store {
         this.assertRequiredTablesPresent()
         this.ensureUsageScanParserVersion()
         this.ensureUninvokedLocalMessageIndex()
+        this.ensureMessagesSessionCreatedAtIndex()
         this.setUserVersion(SCHEMA_VERSION)
     }
 
@@ -610,6 +618,8 @@ export class Store {
                 FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
             );
             CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, seq);
+            CREATE INDEX IF NOT EXISTS idx_messages_session_created_at
+                ON messages(session_id, created_at, seq);
             CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_local_id ON messages(session_id, local_id) WHERE local_id IS NOT NULL;
             CREATE INDEX IF NOT EXISTS idx_messages_session_position
                 ON messages(session_id, COALESCE(invoked_at, created_at) DESC, seq DESC);
@@ -1462,6 +1472,16 @@ export class Store {
         }
     }
 
+    /**
+     * v42→v43: composite index for exact footer recovery by created_at (#2967).
+     * Rollback: DROP INDEX IF EXISTS idx_messages_session_created_at;
+     * PRAGMA user_version = 42;
+     */
+    private migrateFromV42ToV43(): void {
+        this.ensureMessagesSessionCreatedAtIndex()
+    }
+
+
     private getSessionColumnNames(): Set<string> {
         const rows = this.db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>
         return new Set(rows.map((row) => row.name))
@@ -1626,6 +1646,15 @@ export class Store {
             CREATE INDEX IF NOT EXISTS idx_messages_uninvoked_local
                 ON messages(session_id, seq)
                 WHERE invoked_at IS NULL AND local_id IS NOT NULL
+        `)
+    }
+
+    /** Exact created_at footer recovery (#2967) — fresh schema + reopen + upgrade. */
+    private ensureMessagesSessionCreatedAtIndex(): void {
+        if (this.getMessageColumnNames().size === 0) return
+        this.db.exec(`
+            CREATE INDEX IF NOT EXISTS idx_messages_session_created_at
+                ON messages(session_id, created_at, seq)
         `)
     }
 
