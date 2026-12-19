@@ -200,6 +200,16 @@ export const MetadataSchema = z.object({
     // non-git directory, a discovery failure, or a session whose metadata
     // predates the field. Grouping falls back to the existing path-based
     // heuristic for any row where it's absent. tiann/hapi#2978.
+    //
+    // This is git's own raw subprocess output, re-anchored but not
+    // otherwise sanitized — it may contain any byte legal in a filename,
+    // including embedded newlines or other control characters (confirmed
+    // by direct repro: a crafted commondir file can make git report a
+    // common directory whose path contains one). Harmless today only
+    // because nothing reads this field for display yet; a future
+    // consumer (the sidebar grouping work this field exists for) must
+    // NOT assume it is line-oriented or safe to render as-is — compare
+    // it for byte equality only, same as every other consumer does now.
     canonicalProjectKey: z.string().optional(),
     host: z.string(),
     version: z.string().optional(),
