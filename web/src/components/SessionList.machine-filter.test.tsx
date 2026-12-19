@@ -363,6 +363,47 @@ describe('online machine refresh', () => {
         }
     )
 
+    it.each([mint, { active: false }, null])('reloads the missing list after two HTTP failures on a machine update (%j)', async data => {
+        const getMachines = vi.fn().mockRejectedValue(new Error('HTTP 503'))
+        const emit = renderRefresh(getMachines)
+        await advance(5000)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+
+        getMachines.mockResolvedValue({ machines: data?.active ? [mint, teemo] : [teemo] })
+        emit(mint.id, data)
+        emit(mint.id, data)
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(3)
+        expect(screen.queryByRole('alert')).toBeNull()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+        expect(Boolean(screen.queryByTitle('/work/hapi'))).toBe(Boolean(data?.active))
+    })
+
+    it('adds an online machine to a cached empty list without another request', async () => {
+        const getMachines = vi.fn().mockResolvedValue({ machines: [] })
+        const emit = renderRefresh(getMachines)
+        await advance(100)
+        emit(mint.id, mint)
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(1)
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+    })
+
+    it('keeps a full online event with the pending initial request', async () => {
+        const first = Promise.withResolvers<{ machines: Machine[] }>()
+        const getMachines = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue({ machines: [mint, teemo] })
+        const emit = renderRefresh(getMachines)
+        emit(mint.id, mint)
+        await advance(100)
+        expect(getMachines).toHaveBeenCalledTimes(1)
+        first.resolve({ machines: [teemo] })
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+    })
+
     it('retries once for events during a refresh and starts a new refresh for later events', async () => {
         const first = Promise.withResolvers<{ machines: Machine[] }>()
         const second = Promise.withResolvers<{ machines: Machine[] }>()
@@ -449,7 +490,11 @@ describe('online machine refresh', () => {
         expect(screen.getByText(expected)).toBeTruthy()
     })
 
-    it.each([true, false])('offers manual Retry after two conflicting responses (cached=%s)', async cached => {
+    it.each([
+        { cached: true, recovery: 'manual' },
+        { cached: false, recovery: 'manual' },
+        { cached: false, recovery: 'SSE' }
+    ])('recovers after two conflicting responses via $recovery (cached=$cached)', async ({ cached, recovery }) => {
         const first = Promise.withResolvers<{ machines: Machine[] }>()
         const second = Promise.withResolvers<{ machines: Machine[] }>()
         const getMachines = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
@@ -465,14 +510,16 @@ describe('online machine refresh', () => {
         await advance(200)
         expect(getMachines).toHaveBeenCalledTimes(2)
         expect(screen.getByRole('alert')).toBeTruthy()
-        emit(mint.id, mint)
+        if (cached) emit(mint.id, mint)
         await advance(5000)
         expect(getMachines).toHaveBeenCalledTimes(2)
         const alert = screen.getByRole('alert')
         expect(alert).toHaveTextContent(cached ? 'Machine list may be outdated' : 'Could not load online machines')
         expect(Boolean(screen.queryByTitle('/work/hapi'))).toBe(cached)
         expect(screen.queryByTitle('/work/docs')).toBeNull()
-        fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }))
+        const retry = within(alert).getByRole('button', { name: 'Retry' })
+        if (recovery === 'manual') fireEvent.click(retry)
+        else emit(teemo.id, teemo)
         await advance(1000)
         expect(getMachines).toHaveBeenCalledTimes(3)
         expect(screen.queryByRole('alert')).toBeNull()
