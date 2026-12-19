@@ -3908,7 +3908,7 @@ export function SessionList(props: {
     // click that isFiltering currently forces open.
     const [filterRunningSectionCollapsed, setFilterRunningSectionCollapsed] = useState(false)
     const pinnedFilterAfterJump = showBlockedOnly || listView.unreadOnly || timeRange !== null
-        || activeMachineFilter !== null || listView.status !== 'all'
+        || activeMachineFilter !== null || listView.status !== 'all' || listView.onlineMachinesOnly
     const pinnedFiltering = ephemeralFilter || pinnedFilterAfterJump
     const [foldedPinnedIds, setFoldedPinnedIds] = useState<ReadonlySet<string> | null>(null)
     const [filterBlockedSectionCollapsed, setFilterBlockedSectionCollapsed] = useState(false)
@@ -3930,6 +3930,7 @@ export function SessionList(props: {
         isFiltering,
         listView.unreadOnly,
         listView.status,
+        listView.onlineMachinesOnly,
         showScratchlistOnly,
         showActiveOnly,
         showWorkingOnly,
@@ -3938,8 +3939,8 @@ export function SessionList(props: {
     ])
     useEffect(() => {
         setFoldedPinnedIds(null)
-    }, [pinnedFiltering, listView.unreadOnly, listView.status, showScratchlistOnly, showActiveOnly,
-        showWorkingOnly, showBlockedOnly, activeMachineFilter])
+    }, [pinnedFiltering, listView.unreadOnly, listView.status, listView.onlineMachinesOnly,
+        showScratchlistOnly, showActiveOnly, showWorkingOnly, showBlockedOnly, activeMachineFilter])
     useEffect(() => {
         // Applying or editing a date range starts a new search even without text.
         if (timeRange?.start !== undefined) setFoldedPinnedIds(null)
@@ -4033,11 +4034,14 @@ export function SessionList(props: {
     )
 
     // Opening a member reopens a list that was folded by hand earlier.
+    const lastSelectedMember = useRef<{ id: string; leaderId: string } | null>(null)
     const selectedMemberLeaderId = selectedSessionId
         ? sessionGroupLayout.leaderIdByMember.get(selectedSessionId)
         : undefined
     useEffect(() => {
-        if (!selectedMemberLeaderId) return
+        if (lastSelectedMember.current?.id !== selectedSessionId) lastSelectedMember.current = null
+        if (!selectedSessionId || !selectedMemberLeaderId || lastSelectedMember.current?.leaderId === selectedMemberLeaderId) return
+        lastSelectedMember.current = { id: selectedSessionId, leaderId: selectedMemberLeaderId }
         setMemberListOverrides(prev => {
             if (prev.get(selectedMemberLeaderId) !== false) return prev
             const next = new Map(prev)

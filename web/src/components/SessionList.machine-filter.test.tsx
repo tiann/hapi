@@ -669,6 +669,40 @@ describe('SessionList machine filter', () => {
         window.localStorage.clear()
     })
 
+    it.each(['reconnect', 'disable filter', 'change selection'])(
+        'keeps a manually folded member list until navigation (%s)',
+        scenario => {
+            localStorage.setItem('hapi-session-list-online-machines-only', 'true')
+            const metadata = { path: '/work/hapi', machineId: 'machine-1' }
+            const sessions = [
+                makeSession({ id: 'leader', active: true, metadata: { ...metadata, name: 'Leader' } }),
+                ...['first', 'second'].map(id => makeSession({
+                    id, active: true, metadata: { ...metadata, name: id, groupLeaderId: 'leader' }
+                }))
+            ]
+            const machines = { 'machine-1': makeMachine({ id: 'machine-1' }) }
+            const { update } = renderSessionList(sessions, machines, vi.fn(), { selectedSessionId: 'first' })
+            const toggle = () => screen.getByRole('button', { name: /2 members/ })
+            expect(toggle()).toHaveAttribute('aria-expanded', 'true')
+            fireEvent.click(toggle())
+            expect(toggle()).toHaveAttribute('aria-expanded', 'false')
+
+            update({ machinesById: {} })
+            expect(screen.queryByTitle('/work/hapi')).toBeNull()
+            if (scenario === 'change selection') {
+                update({ machinesById: {}, selectedSessionId: 'second' })
+                update({ machinesById: machines, selectedSessionId: 'second' })
+            } else {
+                if (scenario === 'disable filter') act(() => updateSessionListView({ onlineMachinesOnly: false }))
+                else update({ machinesById: machines })
+                expect(toggle()).toHaveAttribute('aria-expanded', 'false')
+                update({ selectedSessionId: 'second' })
+            }
+            expect(toggle()).toHaveAttribute('aria-expanded', 'true')
+            expect(screen.getByRole('button', { name: /second/ })).toBeTruthy()
+        }
+    )
+
     it.each(['reconnect', 'toggle', 'status', 'delete'])(
         'preserves project expansion and preview size only while the project exists (%s)',
         scenario => {
@@ -704,6 +738,30 @@ describe('SessionList machine filter', () => {
             }
         }
     )
+
+    it('reopens Pinned when Online machines only is cleared while Blocked only stays on', () => {
+        const pins = ['machine-1', 'machine-2'].map(machineId => makeSession({
+            id: machineId,
+            globalPinned: true,
+            updatedAt: Date.now(),
+            metadata: { machineId, name: machineId, path: '/work/hapi' },
+            lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' }
+        }))
+        renderSessionList(pins, { 'machine-1': makeMachine({ id: 'machine-1' }) })
+        const header = () => screen.getByTitle('Pinned sessions')
+        const toggleOnline = () => fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Online machines only' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        toggleOnline()
+        expect(document.querySelector('[data-session-id="machine-1"]')).toBeTruthy()
+        expect(document.querySelector('[data-session-id="machine-2"]')).toBeNull()
+
+        fireEvent.click(header())
+        expect(header()).toHaveAttribute('aria-expanded', 'false')
+        toggleOnline()
+        expect(header()).toHaveAttribute('aria-expanded', 'true')
+        expect(document.querySelector('[data-session-id="machine-2"]')).toBeTruthy()
+    })
 
     it('keeps online history and excludes offline and unidentified sessions before grouping', () => {
         const sessions = [
