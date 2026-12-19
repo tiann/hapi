@@ -4,7 +4,7 @@ import type { Machine } from '@/types/api'
 import { queryKeys } from '@/lib/query-keys'
 import { readMachinesWithLiveUpdates } from '@/lib/machineListRead'
 
-export type MachineListState = 'loading' | 'error' | 'stale' | 'ready'
+export type MachineListState = 'loading' | 'refreshing' | 'error' | 'stale' | 'ready'
 
 export function useMachines(api: ApiClient | null, enabled: boolean): {
     machines: Machine[]
@@ -26,12 +26,15 @@ export function useMachines(api: ApiClient | null, enabled: boolean): {
         retry: 1,
     })
 
-    const initialLoad = query.isPending && query.fetchStatus !== 'idle'
-    const refreshFailed = query.fetchStatus === 'idle' && query.failureCount > 0
+    const listState: MachineListState = query.isRefetching && !query.isRefetchError ? 'refreshing'
+        : query.fetchStatus !== 'idle' ? 'loading'
+        : query.isLoadingError ? 'error'
+        : query.failureCount > 0 ? 'stale'
+        : 'ready'
     return {
         machines: query.data?.machines ?? [],
         isLoading: query.isLoading,
-        listState: initialLoad ? 'loading' : query.isLoadingError ? 'error' : refreshFailed ? 'stale' : 'ready',
+        listState,
         error: query.error instanceof Error ? query.error.message : query.error ? 'Failed to load machines' : null,
         refetch: query.refetch,
     }

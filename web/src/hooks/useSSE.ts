@@ -27,7 +27,7 @@ import type {
 } from '@/types/api'
 import { observeSessionMembership } from '@/lib/sessionListRead'
 import { observeSessionDetail } from '@/lib/sessionDetailRead'
-import { observeMachineActivity } from '@/lib/machineListRead'
+import { latestOnlineMachine, observeMachineUpdate } from '@/lib/machineListRead'
 import { queryKeys } from '@/lib/query-keys'
 import { applyAgyCatalogAnnouncement } from '@/lib/agyCatalogAnnouncement'
 import { clearMessageWindow, getMessageWindowState, ingestIncomingMessages, markMessagesConsumed, markMessagesIndeterminate, markMessagesDispatching, markMessagesRequeued, removeOptimisticMessage, updateMessageStatus } from '@/lib/message-window-store'
@@ -461,7 +461,7 @@ export function useSSE(options: {
                 tasks.push(queryClient.invalidateQueries({ queryKey: queryKeys.scratchlistSessionIds }))
             }
             if (shouldInvalidateMachines) {
-                tasks.push(queryClient.invalidateQueries({ queryKey: queryKeys.machines }))
+                tasks.push(queryClient.invalidateQueries({ queryKey: queryKeys.machines }, { cancelRefetch: false }))
             }
 
             if (tasks.length === 0) {
@@ -500,7 +500,13 @@ export function useSSE(options: {
             scheduleInvalidationFlush()
         }
 
-        const queueMachinesInvalidation = () => {
+        const queueMachinesInvalidation = (machineId: string) => {
+            const state = queryClient.getQueryState(queryKeys.machines)
+            if (state?.fetchStatus === 'fetching') {
+                observeMachineUpdate(queryClient, machineId, 'refetch')
+                return
+            }
+            if (state?.fetchFailureCount) return
             pendingInvalidationsRef.current.machines = true
             scheduleInvalidationFlush()
         }
@@ -856,8 +862,8 @@ export function useSSE(options: {
             })
         }
 
-        const upsertMachine = (machine: Machine) => {
-            observeMachineActivity(queryClient, machine.id, machine.active)
+        const upsertOnlineMachine = (machine: Machine) => {
+            observeMachineUpdate(queryClient, machine.id, machine)
             queryClient.setQueryData<MachinesResponse | undefined>(queryKeys.machines, (previous) => {
                 if (!previous) {
                     return previous
@@ -865,16 +871,8 @@ export function useSSE(options: {
 
                 const nextMachines = previous.machines.slice()
                 const index = nextMachines.findIndex((item) => item.id === machine.id)
-                if (!machine.active) {
-                    if (index >= 0) {
-                        nextMachines.splice(index, 1)
-                        return { ...previous, machines: nextMachines }
-                    }
-                    return previous
-                }
-
                 if (index >= 0) {
-                    nextMachines[index] = machine
+                    nextMachines[index] = latestOnlineMachine(nextMachines[index], machine)
                 } else {
                     nextMachines.push(machine)
                 }
@@ -883,7 +881,7 @@ export function useSSE(options: {
         }
 
         const removeMachine = (machineId: string) => {
-            observeMachineActivity(queryClient, machineId, false)
+            observeMachineUpdate(queryClient, machineId, null)
             queryClient.setQueryData<MachinesResponse | undefined>(queryKeys.machines, (previous) => {
                 if (!previous) {
                     return previous
@@ -1043,19 +1041,12 @@ export function useSSE(options: {
 
             if (event.type === 'machine-updated') {
                 if (isMachineRecord(event.data)) {
-                    upsertMachine(event.data)
-                } else if (event.data === null) {
+                    if (event.data.active) upsertOnlineMachine(event.data)
+                    else removeMachine(event.data.id)
+                } else if (event.data === null || getMachinePatch(event.data)?.active === false) {
                     removeMachine(event.machineId)
                 } else {
-                    const patch = getMachinePatch(event.data)
-                    if (patch?.active === false) {
-                        removeMachine(event.machineId)
-                    } else {
-                        queueMachinesInvalidation()
-                    }
-                }
-                if (event.data === undefined) {
-                    queueMachinesInvalidation()
+                    queueMachinesInvalidation(event.machineId)
                 }
             }
 
