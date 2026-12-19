@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 
+import { resolveExecutable } from '@/agent/agentLaunchCommand';
 import type { WorktreeInfo } from '@/runner/worktree';
 import { logger } from '@/ui/logger';
 import { getInvokedCwd } from '@/utils/invokedCwd';
@@ -424,12 +425,50 @@ function gitEntryKind(path: string): 'file' | 'directory' | 'indeterminate' {
     }
 }
 
+// A bare 'git' command name isn't enough, even with a sanitized PATH:
+// on Windows, the OS (and Bun's own spawn implementation, matching
+// libuv/CreateProcess) searches the subprocess's `cwd` for a bare
+// executable name BEFORE consulting PATH at all — unconditionally,
+// regardless of what PATH contains. Stripping non-absolute PATH entries
+// (see minimalGitEnv) closes the equivalent POSIX hole completely but
+// does nothing here, since Windows's cwd-first search doesn't go
+// through PATH parsing in the first place. Confirmed by checking Bun's
+// own documented behavior before trusting this distinction.
+//
+// Resolving git to an absolute path ONCE, via `resolveExecutable`
+// (plain `fs` existence checks against PATH's own directories, no
+// subprocess spawn), and passing THAT to `execFileSync` instead of the
+// bare name closes it on every platform: an absolute path never
+// triggers any PATH-or-cwd search at all, on POSIX or Windows alike.
+//
+// Every caller passes `env` built from `minimalGitEnv()`, whose `PATH`
+// is already filtered to absolute entries only — so `resolveExecutable`
+// never has a relative candidate to resolve in the first place, and
+// which directory it would have resolved one against is moot. That's a
+// stronger argument than relying on `process.cwd()` being this
+// process's own stable invocation directory (true — checked directly,
+// zero `process.chdir()` calls anywhere in production — but stability
+// isn't the same as trustworthiness: the actual hazard this whole file
+// defends against is HAPI itself choosing a `cwd` the user never
+// picked, and a user who put `.` in their own PATH while running from
+// an untrusted clone carries that risk from their shell regardless of
+// anything this probe does). Filtering PATH before resolving means the
+// question of what `process.cwd()` is doesn't need answering at all.
+function resolveGitExecutable(env: NodeJS.ProcessEnv): string | null {
+    return resolveExecutable('git', { pathValue: env.PATH, platform: process.platform });
+}
+
 // Captures stderr purely for the debug log below, never to branch on: see
 // discoverGitCommonDir's doc comment for why classifying this text
 // stopped being worth its unbounded, version/locale-dependent upkeep.
 function runCanonicalKeyProbe(args: string[], dir: string, env: NodeJS.ProcessEnv, label: string): string | null {
+    const gitExecutable = resolveGitExecutable(env);
+    if (!gitExecutable) {
+        logger.debug(`[CANONICAL-KEY] ${label} probe failed for ${dir}: could not resolve a git executable from PATH`);
+        return null;
+    }
     try {
-        const output = execFileSync('git', args, {
+        const output = execFileSync(gitExecutable, args, {
             cwd: dir,
             encoding: 'utf8',
             stdio: ['ignore', 'pipe', 'pipe'],
@@ -574,10 +613,12 @@ const MINIMAL_GIT_ENV_KEYS = ['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'wind
 // hazard unless it also strips non-absolute PATH entries the way this
 // function does.
 // Accepted cost, stated rather than left silent: a setup whose `git` is
-// reachable ONLY via a relative or empty PATH entry falls back to the
-// OS's own default search path (confirmed by direct repro: an `env`
-// object with no `PATH` key at all still resolves `git` from a normal
-// install) rather than this process's PATH — not a real configuration
+// reachable ONLY via a relative or empty PATH entry stops resolving
+// entirely — `resolveGitExecutable` (above) does its own candidate
+// search in plain JS, with no further OS-level default search path
+// behind it the way a bare `'git'` string handed to `execFileSync`
+// would have had, so there's nothing left to fall through to once the
+// filtered PATH has nothing absolute in it. Not a real configuration
 // for a programmatically-invoked subprocess (a human's interactive
 // shell might tolerate it; a probe that never prompts can't), and an
 // operator actually depending on it has a problem well beyond this probe.
@@ -589,8 +630,7 @@ const MINIMAL_GIT_ENV_KEYS = ['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'wind
 // as containing exactly the one risk this function exists to remove (an
 // empty entry resolves against `cwd`), so a planted `git` in the target
 // directory ran under `env: { PATH: '' }` exactly as it did before any
-// filtering, while an `env` object with no `PATH` key at all correctly
-// fell through to a safe default. Omitting the key, not emptying it, is
+// filtering. Omitting the key, not emptying it, is
 // what actually degrades to "stops resolving via the operator's own
 // PATH" rather than silently reopening the same hole this filters.
 function pathEntriesWithoutRelative(rawPath: string): string | undefined {
@@ -601,24 +641,28 @@ function pathEntriesWithoutRelative(rawPath: string): string | undefined {
     return filtered.length > 0 ? filtered : undefined;
 }
 
-// Known residual, deferred rather than silently missed: `GIT_CONFIG_GLOBAL`,
-// `GIT_CONFIG_SYSTEM`, `HOME`, `USERPROFILE`, and `XDG_CONFIG_HOME` are all
-// forwarded verbatim below, and a RELATIVE value in any of them resolves
-// against the subprocess's `cwd` the same way a relative PATH entry did
-// — confirmed by direct repro for both `GIT_CONFIG_GLOBAL` and `HOME`,
-// each picking up a planted config file from the target directory
-// instead of the operator's real one. Narrower than the PATH case:
-// these are config FILE paths, not a search list, so there's no
-// equivalent "strip the dangerous entries, keep the rest" fix, only
-// "resolve absolute or drop" — and no demonstrated code-execution path
-// through the specific read-only probe subcommands this file calls
-// (`rev-parse` variants don't invoke hooks, a pager, or fsmonitor). Not
-// fixed here: an operator setting any of these to a relative path at
-// all is already an unusual configuration this probe doesn't control,
-// and widening scope for an unconfirmed-severity residual risks the
-// same "half-swept, looks deliberate" shape this PR has repeatedly paid
-// for elsewhere tonight. Left as a named, open question rather than a
-// silent gap.
+// `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `HOME`, `USERPROFILE`, and
+// `XDG_CONFIG_HOME` are each a single FILE or directory path, not a
+// search list like PATH — so a relative value doesn't need "strip the
+// dangerous entries, keep the rest" (there's only ever one entry); it
+// needs "anchor it against the right base directory instead of letting
+// it resolve wherever the subprocess happens to run." Confirmed by
+// direct repro for both `GIT_CONFIG_GLOBAL` and `HOME` before fixing:
+// each, left relative, picked up a planted config file from the probe's
+// target directory instead of the operator's real one. An earlier
+// version of this comment treated this as a residual to defer rather
+// than fix, reasoning that no strip-and-keep-rest fix was available —
+// true, and not the question that mattered: the available fix was
+// resolve-if-relative, not strip, the same answer a correct observation
+// to the wrong question kept hiding elsewhere in this file tonight.
+// Anchored against `getInvokedCwd()` (this process's own invocation
+// directory, already used elsewhere in this file for the identical
+// reason) rather than `process.cwd()` directly, for the one case they
+// can differ — an explicit `HAPI_INVOKED_CWD` override.
+function anchorIfRelative(value: string): string {
+    return isAbsolute(value) ? value : resolve(getInvokedCwd(), value);
+}
+
 export function minimalGitEnv(): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = {};
     for (const key of MINIMAL_GIT_ENV_KEYS) {
@@ -627,6 +671,10 @@ export function minimalGitEnv(): NodeJS.ProcessEnv {
         if (key === 'PATH') {
             const filtered = pathEntriesWithoutRelative(value);
             if (filtered !== undefined) env[key] = filtered;
+            continue;
+        }
+        if (key === 'HOME' || key === 'USERPROFILE' || key === 'XDG_CONFIG_HOME' || key === 'GIT_CONFIG_GLOBAL' || key === 'GIT_CONFIG_SYSTEM') {
+            env[key] = anchorIfRelative(value);
             continue;
         }
         env[key] = value;

@@ -704,7 +704,7 @@ describe('discoverGitCommonDir', () => {
         expect(existsSync(plantedMarker)).toBe(false);
     });
 
-    it.skipIf(process.platform === 'win32')('omits the PATH key entirely, rather than forwarding an empty string, when every entry is non-absolute', () => {
+    it.skipIf(process.platform === 'win32')('fails the probe, rather than forwarding an empty PATH, when every entry is non-absolute', () => {
         // `PATH: ''` is NOT equivalent to omitting the key entirely: an
         // empty string is still a *present* PATH value, and Node/the OS
         // still treat it as containing exactly the one risk the test
@@ -714,9 +714,18 @@ describe('discoverGitCommonDir', () => {
         // the identical hole. Confirmed by direct repro before fixing:
         // a planted `git` in the target directory ran under
         // `env: { PATH: '' }` exactly as it did with an unfiltered PATH
-        // consisting of one empty entry; an `env` object with no `PATH`
-        // key at all correctly fell through to the OS's own default
-        // search path instead.
+        // consisting of one empty entry.
+        //
+        // Omitting the key itself (rather than emptying it) means
+        // `resolveGitExecutable` has no absolute candidate to find —
+        // there's no further fallback to an OS-level default search
+        // path the way a bare `'git'` string passed straight to
+        // `execFileSync` would have had, since resolution now happens
+        // entirely in JS before any subprocess is spawned at all. The
+        // probe fails and the key is omitted, same as any other
+        // unresolved directory — a tighter, not a weaker, outcome than
+        // the "stops resolving via the operator's own PATH" accepted
+        // cost this mechanism already chose for this degenerate case.
         const repoRoot = tempDir('hapi-worktreeEnv-pathstrip-allrelative-repo-');
         initGitRepo(repoRoot);
 
@@ -733,7 +742,7 @@ describe('discoverGitCommonDir', () => {
         // nothing left at all, not just fewer entries than before.
         setEnv('PATH', '.');
 
-        expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
+        expect(discoverGitCommonDir(repoRoot)).toBeUndefined();
         expect(existsSync(plantedMarker)).toBe(false);
     });
 
