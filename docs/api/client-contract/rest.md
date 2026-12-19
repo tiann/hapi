@@ -76,7 +76,7 @@ Source: `hub/src/web/routes/sessions.ts`; request schemas in `shared/src/apiType
 
 | Method & path | Request | Response |
 |---|---|---|
-| `POST /api/sessions/:id/resume` | `{permissionMode?}` (`ResumeSessionRequestSchema`) | `{type: 'success', sessionId}` |
+| `POST /api/sessions/:id/resume` | `{permissionMode?}` (`ResumeSessionRequestSchema`) | `{type: 'success', sessionId}`. The body mode must be valid for the session (agy `auto` only when `metadata.agyAvailableModes` advertises it, else 400) and is resolved onto a launchable mode before the agent is launched (agy `auto` → `request-review`). |
 | `POST /api/sessions/:id/reopen` | `{}` | `{ok: true, sessionId, resumed: boolean, cursorSessionProtocol?}` (`ReopenSessionResponseSchema`); `422 {error, missing[]}` if metadata is incomplete |
 | `POST /api/sessions/:id/abort` | `{}` | `{ok: true}` (active sessions only) |
 | `POST /api/sessions/:id/archive` | `{}` | `{ok: true}` or `{ok: true, alreadyArchived: true}`; 409 for a plain inactive session; unconfirmed Runner cleanup returns 409 `archive-cleanup-unconfirmed` or 503 `archive-cleanup-unavailable` / `archive-cleanup-timeout` |
@@ -151,7 +151,7 @@ candidate. `canceled` can instead mean withdrawal after a transport disconnect.
 | `POST /api/sessions/:id/permissions/:requestId/deny` | `{decision?}` | `{ok: true}` |
 
 - `decision`: `'approved' | 'approved_for_session' | 'denied' | 'abort'`.
-- `mode`: optionally switch permission mode while approving; validated against the session flavor.
+- `mode`: optionally switch permission mode while approving; validated against the session flavor (for agy `auto`, also against the session's advertised modes — see below).
 - `answers` has **two formats**, matching the requesting tool: flat `Record<string, string[]>` (AskUserQuestion) or nested `Record<string, {answers: string[]}>` (request_user_input). Both routes 404 with `Request not found` if the id is not currently pending, and 409 `session_inactive` when the session is inactive.
 
 ### Session config — mode / model / effort (per flavor)
@@ -160,7 +160,7 @@ Source: `hub/src/web/routes/sessions.ts`; flavor gates in `shared/src/modes.ts` 
 
 | Method & path | Request | Applies to |
 |---|---|---|
-| `POST /api/sessions/:id/permission-mode` | `{mode: PermissionMode}` | All flavors except `pi` and `dsh` (per-flavor allowed sets in `modes.ts`) |
+| `POST /api/sessions/:id/permission-mode` | `{mode: PermissionMode}` | All flavors except `pi` and `dsh` (per-flavor allowed sets in `modes.ts`). agy `auto` additionally requires the session's advertised modes (`metadata.agyAvailableModes`) to include `auto`; otherwise 400 `Invalid permission mode for session flavor`. |
 | `POST /api/sessions/:id/model` | `{model: string \| {provider, modelId} \| null, effort?: string \| null}` | Flavors with `supportsModelChange` (not `dsh`); remote-only for claude, codex, copilot, cursor, grok, kimi and opencode. Only claude and agy accept `effort` with a model change. |
 | `POST /api/sessions/:id/effort` | `{effort: string \| null}` | agy, claude, copilot, grok, kimi, pi (`supportsEffort`); remote-only for claude, copilot, grok and kimi |
 | `POST /api/sessions/:id/model-reasoning-effort` | `{modelReasoningEffort: string \| null}` | codex, opencode (remote-only) |

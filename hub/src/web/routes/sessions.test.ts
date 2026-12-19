@@ -1883,6 +1883,91 @@ describe('sessions routes', () => {
         expect(response.status).toBe(400)
     })
 
+    it('rejects agy Auto until the CLI advertises it for the session', async () => {
+        const session = createSession({
+            active: false,
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'agy' }
+        })
+        const { app, applySessionConfigCalls } = createApp(session)
+
+        const response = await app.request('/api/sessions/session-1/permission-mode', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ mode: 'auto' })
+        })
+
+        expect(response.status).toBe(400)
+        expect(await response.json()).toEqual({ error: 'Invalid permission mode for session flavor' })
+        expect(applySessionConfigCalls).toEqual([])
+    })
+
+    it('applies agy Auto once the CLI publishes it in session metadata', async () => {
+        const session = createSession({
+            active: false,
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'agy', agyAvailableModes: ['default', 'auto'] }
+        })
+        const { app, applySessionConfigCalls } = createApp(session)
+
+        const response = await app.request('/api/sessions/session-1/permission-mode', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ mode: 'auto' })
+        })
+
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({ ok: true })
+        expect(applySessionConfigCalls).toEqual([
+            ['session-1', { permissionMode: 'auto' }]
+        ])
+    })
+
+    it('passes an advertised agy Auto resume body through (the engine resolves it to a launchable mode)', async () => {
+        const session = createSession({
+            active: false,
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'agy', agyAvailableModes: ['default', 'auto'] }
+        })
+        const resumeInputs: Array<unknown> = []
+        const { app } = createApp(session, {
+            resumeSession: async (sessionId, _namespace, resumeOpts) => {
+                resumeInputs.push(resumeOpts)
+                return { type: 'success', sessionId }
+            }
+        })
+
+        const response = await app.request('/api/sessions/session-1/resume', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ permissionMode: 'auto' })
+        })
+
+        expect(response.status).toBe(200)
+        expect(resumeInputs).toEqual([{ permissionMode: 'auto' }])
+    })
+
+    it('rejects agy Auto in a resume body until the session advertises it', async () => {
+        const session = createSession({
+            active: false,
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'agy' }
+        })
+        const resumeInputs: Array<unknown> = []
+        const { app } = createApp(session, {
+            resumeSession: async (sessionId, _namespace, resumeOpts) => {
+                resumeInputs.push(resumeOpts)
+                return { type: 'success', sessionId }
+            }
+        })
+
+        const response = await app.request('/api/sessions/session-1/resume', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ permissionMode: 'auto' })
+        })
+
+        expect(response.status).toBe(400)
+        expect(await response.json()).toEqual({ error: 'Invalid permission mode for session flavor' })
+        expect(resumeInputs).toEqual([])
+    })
+
     it('passes permissionMode from resume body to resumeSession', async () => {
         const session = createSession({
             active: false,

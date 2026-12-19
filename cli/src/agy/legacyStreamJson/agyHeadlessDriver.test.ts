@@ -156,6 +156,11 @@ describe('buildAgyHeadlessArgs', () => {
         expect(args).not.toContain('--dangerously-skip-permissions');
     });
 
+    it('rejects Auto instead of mapping it to --dangerously-skip-permissions', () => {
+        expect(() => buildAgyHeadlessArgs({ permissionMode: 'auto' })).toThrow('Auto mode requires agy acp');
+        expect(() => buildAgyHeadlessArgs({ permissionMode: 'auto' })).not.toThrow(/dangerously/i);
+    });
+
     it('rejects a conflicting unnormalized variant instead of spawning an invalid selection', () => {
         expect(() => buildAgyHeadlessArgs({
             permissionMode: 'request-review', model: 'gemini-4-argon-medium', effort: 'high',

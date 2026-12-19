@@ -132,6 +132,11 @@ class WakeupTestBackend {
     getSessionModelsMetadata() {
         return { availableModels: [], currentModelId: this.currentModelId };
     }
+    getSessionModesMetadata() {
+        // Nothing advertised: only non-auto turns run in this harness (the
+        // launcher refuses agy auto unless the session advertises it).
+        return { availableModes: [] as string[] };
+    }
     async setMode(_sessionId: string, modeId: string): Promise<void> {
         this.setModeCalls.push(modeId);
     }

@@ -16,6 +16,7 @@ import type { AbortChunkedUploadResponse, CursorChatStoreStatus, CursorMigrateOu
 import { FORK_PREVIEW_TAIL_ROWS, type ForkBoundary, type ForkBoundaryErrorCode, type ForkPreviewRequest, type ForkPreviewResponse, type ForkPreviewRow } from '@hapi/protocol/forkBoundary'
 import type { UsageQueryAgent, UsageQueryAgentSettings, UsageQueryResult, UsageQuerySettingsResponse, UsageQueryTemplate } from '@hapi/protocol/usageQuery'
 import type { SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
+import { resolvePermissionModeForFlavor } from '@hapi/protocol/peerSpawnDefaults'
 import type { SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import type { ListLocalSessionsRpcResponse, LocalSessionFlavor } from '@hapi/protocol/localTranscript'
 import type { CopilotReasoningEffortResponse, ImplementCodexPlanResult, KimiReasoningEffortResponse } from '@hapi/protocol/apiTypes'
@@ -6844,11 +6845,21 @@ export class SyncEngine {
         }
 
         const metadataPermissionMode = session.metadata?.preferredPermissionMode
-        const preferredPermissionMode = metadataPermissionMode === 'yolo' && opts?.permissionMode === 'default'
+        const rawPreferredMode = metadataPermissionMode === 'yolo' && opts?.permissionMode === 'default'
             ? metadataPermissionMode
             : opts?.permissionMode
                 ?? session.permissionMode
                 ?? metadataPermissionMode
+        // Resume is a launch: a session-only mode (agy `auto`, kept in
+        // session.permissionMode / preferredPermissionMode for the session's
+        // turns) must resolve onto a launchable mode exactly like the CLI
+        // local resume's storedMode — passing it through makes the runner's
+        // `--permission-mode` parse fail and every resume die with
+        // resume_failed. Auto is not re-applied after resume; re-selecting it
+        // is a session-mode change, not a launch parameter.
+        const preferredPermissionMode = rawPreferredMode === undefined
+            ? undefined
+            : resolvePermissionModeForFlavor(rawPreferredMode, flavor)
         const resumedStartingMode =
             (session.agentState as { startingMode?: 'local' | 'remote' | 'pty' } | null)?.startingMode === 'pty'
                 ? 'pty'

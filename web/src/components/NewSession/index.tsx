@@ -2636,7 +2636,9 @@ export function NewSession(props: {
                 agent={agent}
                 nativeValue={agent === 'grok' ? grokPermissionMode : nativePermissionMode}
                 yoloMode={yoloMode}
-                autoPermissionModeSupported={agent === 'grok' ? grokModelsState.autoPermissionModeSupported : null}
+                autoPermissionModeSupported={agent === 'grok'
+                    ? grokModelsState.autoPermissionModeSupported
+                    : null}
                 isDisabled={isFormDisabled}
                 onNativeChange={(mode) => {
                     editedPermissionRef.current = true

@@ -1,7 +1,7 @@
 import {
     getCodexCollaborationModeOptions,
     getCopilotAgentModeOptions,
-    getPermissionModeOptionsForFlavor,
+    getPermissionModeOptionsForSession,
     type CopilotAgentMode
 } from '@hapi/protocol'
 import { ComposerPrimitive, useAui, useAuiState } from '@assistant-ui/react'
@@ -340,6 +340,8 @@ export function HappyComposer(props: {
     disabled?: boolean
     isAborting?: boolean
     permissionMode?: PermissionMode
+    /** Mode ids advertised by agy ACP for this session; gates agy-only modes such as Auto. */
+    agyAvailableModes?: readonly string[] | null
     collaborationMode?: CodexCollaborationMode
     copilotAgentMode?: CopilotAgentMode
     model?: string | null
@@ -469,6 +471,7 @@ export function HappyComposer(props: {
         sessionId,
         disabled = false,
         permissionMode: rawPermissionMode,
+        agyAvailableModes,
         collaborationMode: rawCollaborationMode,
         copilotAgentMode: rawCopilotAgentMode,
         model: rawModel,
@@ -1115,8 +1118,8 @@ export function HappyComposer(props: {
     }, [switchDisabled, onSwitchToRemote, haptic])
 
     const permissionModeOptions = useMemo(
-        () => getPermissionModeOptionsForFlavor(agentFlavor),
-        [agentFlavor]
+        () => getPermissionModeOptionsForSession({ flavor: agentFlavor, agyAvailableModes }),
+        [agentFlavor, agyAvailableModes]
     )
     const collaborationModeOptions = useMemo(
         () => agentFlavor === 'codex' ? getCodexCollaborationModeOptions() : [],
@@ -2493,6 +2496,7 @@ export function HappyComposer(props: {
                         effort={effort}
                         serviceTier={serviceTier}
                         permissionMode={permissionMode}
+                        agyAvailableModes={agyAvailableModes}
                         collaborationMode={collaborationMode}
                         copilotAgentMode={copilotAgentMode}
                         agentFlavor={agentFlavor}

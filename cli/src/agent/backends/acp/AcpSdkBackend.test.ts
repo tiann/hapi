@@ -463,6 +463,57 @@ describe('AcpSdkBackend', () => {
         });
     });
 
+    it('captures ACP advertised modes from the spec modes shape of session/new only', async () => {
+        const backend = new AcpSdkBackend({ command: 'agy', args: ['acp'] });
+        const backendInternal = backend as unknown as {
+            transport: { sendRequest: (method: string, params: unknown) => Promise<unknown>; close: () => Promise<void> } | null;
+        };
+        let topLevelShape = false;
+        backendInternal.transport = {
+            sendRequest: async (method) => {
+                if (method === 'session/new') {
+                    if (topLevelShape) {
+                        // Not the spec shape; only `modes.availableModes` is captured.
+                        return {
+                            sessionId: 'agy-session-10',
+                            availableModes: [{ id: 'auto' }],
+                            currentModeId: 'auto'
+                        };
+                    }
+                    return {
+                        sessionId: 'agy-session-9',
+                        modes: {
+                            availableModes: [
+                                { id: 'default', name: 'Default' },
+                                { id: 'accept-edits' },
+                                { id: 'auto', name: 'Auto' },
+                                { id: 'plan' }
+                            ],
+                            currentModeId: 'default'
+                        }
+                    };
+                }
+                return null;
+            },
+            close: async () => {}
+        };
+
+        const sessionId = await backend.newSession({ cwd: '/tmp/x', mcpServers: [] });
+
+        expect(backend.getSessionModesMetadata(sessionId)).toEqual({
+            availableModes: ['default', 'accept-edits', 'auto', 'plan']
+        });
+
+        topLevelShape = true;
+        const otherSession = await backend.newSession({ cwd: '/tmp/x', mcpServers: [] });
+
+        expect(backend.getSessionModesMetadata(otherSession)).toBeUndefined();
+
+        await backend.disconnect();
+
+        expect(backend.getSessionModesMetadata(sessionId)).toBeUndefined();
+    });
+
     it('captures Grok reasoning efforts from x.ai session metadata and switches with set_mode', async () => {
         const backend = new AcpSdkBackend({ command: 'grok' });
         const calls: Array<{ method: string; params: unknown }> = [];

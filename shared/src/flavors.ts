@@ -267,8 +267,10 @@ const agy = defineFlavor({
     settingsFields: [],
     effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: true, launchGatedBySelectedModel: true },
     permissionReplyStyle: 'generic',
-    permissionModes: ['request-review', 'acceptEdits', 'plan', 'always-proceed'],
-    launchPermissionModes: null,
+    permissionModes: ['request-review', 'acceptEdits', 'auto', 'plan', 'always-proceed'],
+    // `auto` is advertised per ACP session (metadata.agyAvailableModes), so it
+    // is a session mode only — never a launch default on any surface.
+    launchPermissionModes: ['request-review', 'acceptEdits', 'plan', 'always-proceed'],
     decisionToolNamePrefix: null,
     ownPermissionFormState: false,
     migratesYoloToggle: true,
@@ -934,6 +936,19 @@ export function hasActiveSteeringTurn(session: SteeringSessionState): boolean {
 
 export function getPermissionModesForFlavor(flavor?: string | null): readonly PermissionMode[] {
     return traitsOf(flavor).permissionModes
+}
+
+/**
+ * Modes a *new* session of this flavor may launch with: the offered catalog
+ * narrowed to `launchPermissionModes`. Session-only modes (agy `auto`, which
+ * the CLI advertises per session in `metadata.agyAvailableModes`) are absent,
+ * so launch flags, spawn routes and saved defaults can never resolve into
+ * them. DSH's spawn presets are launcher-only and not offered, so the result
+ * stays empty there.
+ */
+export function getLaunchablePermissionModesForFlavor(flavor?: string | null): readonly PermissionMode[] {
+    const traits = traitsOf(flavor)
+    return traits.permissionModes.filter((mode) => traits.allowsLaunchPermissionMode(mode))
 }
 
 export function isPermissionModeAllowedForFlavor(mode: PermissionMode, flavor?: string | null): boolean {

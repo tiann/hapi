@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import {
     CREATABLE_AGENT_FLAVORS,
-    getPermissionModesForFlavor,
+    getLaunchablePermissionModesForFlavor,
     getPermissionModeLabel,
     type AgentFlavor,
     type PermissionMode
@@ -75,7 +75,9 @@ export default function SettingsGeneralPage() {
 
     const peerDefaults = hubSettingsQuery.data?.peerSpawnDefaults
     const agentOptions = CREATABLE_AGENT_FLAVORS.map((value) => ({ value, label: value }))
-    const permissionOptions = getPermissionModesForFlavor(peerDefaults?.agent).map((mode) => ({
+    // A saved default is a launch default: offer the launch catalog only, so
+    // session-only modes (agy auto) are not selectable here.
+    const permissionOptions = getLaunchablePermissionModesForFlavor(peerDefaults?.agent).map((mode) => ({
         value: mode,
         label: getPermissionModeLabel(mode)
     }))

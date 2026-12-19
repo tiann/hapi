@@ -6,6 +6,7 @@ import {
     getRewindProtocol,
     getRewindStopPreparation,
     getFlavorLabel,
+    getLaunchablePermissionModesForFlavor,
     getLegacyNativeIdFieldsInDisplayOrder,
     getNativeChatStore,
     getNativeIdDedupPolicy,
@@ -124,6 +125,33 @@ describe('new-session form mode source', () => {
     test('other flavors with modes use the native select and the shared state', () => {
         expect(usesNativePermissionSelect('codex')).toBe(true)
         expect(usesSharedPermissionModeState('codex')).toBe(true)
+    })
+})
+
+describe('launch permission catalog', () => {
+    test('agy auto is a session mode only: the launch catalog excludes it', () => {
+        expect(getPermissionModesForFlavor('agy')).toContain('auto')
+        expect(Flavors.agy.launchPermissionModes).toEqual(
+            ['request-review', 'acceptEdits', 'plan', 'always-proceed']
+        )
+        expect(getLaunchablePermissionModesForFlavor('agy')).toEqual(
+            ['request-review', 'acceptEdits', 'plan', 'always-proceed']
+        )
+        expect(Flavors.agy.allowsLaunchPermissionMode('auto')).toBe(false)
+    })
+
+    test('every launchable mode is offered; launch equals offer except where a flavor narrows it', () => {
+        for (const flavor of AGENT_FLAVORS) {
+            const launchable = getLaunchablePermissionModesForFlavor(flavor)
+            for (const mode of launchable) {
+                expect(getPermissionModesForFlavor(flavor)).toContain(mode)
+            }
+            if (flavor === 'agy' || flavor === 'dsh') continue
+            expect(launchable).toEqual([...getPermissionModesForFlavor(flavor)])
+        }
+        // DSH's spawn presets are launcher-only; nothing is offered, so nothing
+        // is launchable through the shared default resolution.
+        expect(getLaunchablePermissionModesForFlavor('dsh')).toEqual([])
     })
 })
 

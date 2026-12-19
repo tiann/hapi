@@ -8,6 +8,7 @@ import {
     listPeerSessions,
     pingPeer,
     resolveSessionByPrefix,
+    setPeerPermissionMode,
     type PingPeerSessionSummary
 } from './pingPeer'
 
@@ -1265,6 +1266,81 @@ describe('listSessions query params', () => {
         })
         expect(result.sessionId).toBe(sessionId)
         expect(pingParams[0]).toBeUndefined()
+    })
+})
+
+
+describe('setPeerPermissionMode', () => {
+    const sessionId = 'c0ffee00-1111-1111-1111-111111111111'
+
+    function authAndSession(overrides?: { metadata?: Record<string, unknown> }) {
+        return {
+            post: (url: string) => {
+                if (url.endsWith('/api/auth')) {
+                    return { status: 200, data: { token: 'jwt' } }
+                }
+                throw new Error(`unexpected POST ${url}`)
+            },
+            get: (url: string) => {
+                if (url.endsWith('/api/sessions')) {
+                    return {
+                        status: 200,
+                        data: { sessions: [{ id: sessionId, active: true, metadata: { flavor: 'agy' } }] }
+                    }
+                }
+                if (url.endsWith(`/api/sessions/${sessionId}`)) {
+                    return {
+                        status: 200,
+                        data: { session: { id: sessionId, active: true, metadata: overrides?.metadata ?? { flavor: 'agy' } } }
+                    }
+                }
+                throw new Error(`unexpected GET ${url}`)
+            }
+        }
+    }
+
+    it('refuses agy auto the session does not advertise, before POSTing the mode', async () => {
+        const http = createHttpMock({
+            post: (url) => {
+                if (url.endsWith(`/api/sessions/${sessionId}/permission-mode`)) {
+                    throw new Error('set-mode must not POST an unadvertised mode')
+                }
+                return authAndSession().post(url)
+            },
+            get: authAndSession().get
+        })
+
+        await expect(setPeerPermissionMode({
+            sessionIdPrefix: sessionId,
+            mode: 'auto',
+            apiUrl: 'http://hub.test',
+            accessToken: 'tok',
+            http: http as never
+        })).rejects.toMatchObject({ code: 'bad_args' })
+    })
+
+    it('announces the mode as allowed only when the session advertises it', async () => {
+        const http = createHttpMock({
+            post: (url, body) => {
+                if (url.endsWith(`/api/sessions/${sessionId}/permission-mode`)) {
+                    expect(body).toEqual({ mode: 'auto' })
+                    return { status: 200, data: { ok: true } }
+                }
+                return authAndSession().post(url)
+            },
+            get: authAndSession({ metadata: { flavor: 'agy', agyAvailableModes: ['default', 'auto'] } }).get
+        })
+
+        const result = await setPeerPermissionMode({
+            sessionIdPrefix: sessionId,
+            mode: 'auto',
+            apiUrl: 'http://hub.test',
+            accessToken: 'tok',
+            http: http as never
+        })
+
+        expect(result.mode).toBe('auto')
+        expect(result.flavor).toBe('agy')
     })
 })
 

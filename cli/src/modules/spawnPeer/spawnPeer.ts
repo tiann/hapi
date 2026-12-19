@@ -19,6 +19,7 @@ import { RunnerStateSchema } from '@hapi/protocol/schemas'
 import { isObject, SESSION_NAME_MAX_LENGTH } from '@hapi/protocol'
 import {
     CREATABLE_AGENT_FLAVORS,
+    getLaunchablePermissionModesForFlavor,
     getPermissionModesForFlavor,
     type AgentFlavor,
     type PermissionMode
@@ -616,11 +617,12 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
         effort: options.effort
     }, hubDefaults)
 
-    // Validate explicit permission against the resolved agent (hub default when
-    // agent is omitted) — not a Claude preview before settings load.
+    // Validate explicit permission against the resolved agent's launch catalog
+    // (hub default when agent is omitted) — session-only modes (agy auto) are
+    // not launchable here either.
     if (
         options.permissionMode
-        && !getPermissionModesForFlavor(resolved.agent).includes(options.permissionMode)
+        && !getLaunchablePermissionModesForFlavor(resolved.agent).includes(options.permissionMode)
     ) {
         throw new SpawnPeerError(
             'bad_args',

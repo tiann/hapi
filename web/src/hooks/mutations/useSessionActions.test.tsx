@@ -228,3 +228,39 @@ describe('useSessionActions - setModel', () => {
         expect(invalidate).toHaveBeenCalledWith({ queryKey: ['session', 'session-A'] })
     })
 })
+
+describe('useSessionActions - setPermissionMode (agy auto gate)', () => {
+    const createPermissionApi = () => ({
+        setPermissionMode: vi.fn(async () => undefined),
+    } as unknown as ApiClient)
+
+    it('sends api.setPermissionMode for auto when the agy session advertises it', async () => {
+        const api = createPermissionApi()
+        // Ids exactly as the CLI publishes them in metadata.agyAvailableModes
+        // (agy-native ACP ids; only 'auto' coincides with a HAPI mode id).
+        const { result } = renderHook(
+            () => useSessionActions(api, 'session-A', 'agy', undefined, ['default', 'accept-edits', 'auto', 'plan']),
+            { wrapper: createWrapper() },
+        )
+
+        await act(async () => {
+            await result.current.setPermissionMode('auto')
+        })
+
+        expect(api.setPermissionMode).toHaveBeenCalledWith('session-A', 'auto')
+    })
+
+    it.each([
+        ['without auto among the advertised modes', ['default', 'accept-edits', 'plan'] as const],
+        ['with no advertised modes at all', undefined],
+    ])('rejects auto for an agy session %s without calling the api', async (_label, agyAvailableModes) => {
+        const api = createPermissionApi()
+        const { result } = renderHook(
+            () => useSessionActions(api, 'session-A', 'agy', undefined, agyAvailableModes),
+            { wrapper: createWrapper() },
+        )
+
+        await expect(result.current.setPermissionMode('auto')).rejects.toThrow('Invalid permission mode for session flavor')
+        expect(api.setPermissionMode).not.toHaveBeenCalled()
+    })
+})

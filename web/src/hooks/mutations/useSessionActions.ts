@@ -1,6 +1,6 @@
 import { useCallback } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { isPermissionModeAllowedForFlavor } from '@hapi/protocol'
+import { isPermissionModeAvailableForSession } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import type { CodexCollaborationMode, CopilotAgentMode, PermissionMode, SessionResponse, SessionsResponse } from '@/types/api'
 import type { ReopenSessionResponse } from '@hapi/protocol/apiTypes'
@@ -16,7 +16,8 @@ export function useSessionActions(
     api: ApiClient | null,
     sessionId: string | null,
     agentFlavor?: string | null,
-    codexCollaborationModeSupported?: boolean
+    codexCollaborationModeSupported?: boolean,
+    agyAvailableModes?: readonly string[] | null
 ): {
     abortSession: () => Promise<void>
     isAborting: boolean
@@ -144,7 +145,7 @@ export function useSessionActions(
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')
             }
-            if (isKnownFlavor(agentFlavor) && !isPermissionModeAllowedForFlavor(mode, agentFlavor)) {
+            if (isKnownFlavor(agentFlavor) && !isPermissionModeAvailableForSession(mode, { flavor: agentFlavor, agyAvailableModes })) {
                 throw new Error('Invalid permission mode for session flavor')
             }
             await api.setPermissionMode(sessionId, mode)

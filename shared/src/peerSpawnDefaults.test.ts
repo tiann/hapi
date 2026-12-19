@@ -35,6 +35,10 @@ describe('resolvePermissionModeForFlavor', () => {
     it('falls back to AGY request-review instead of Claude default', () => {
         expect(resolvePermissionModeForFlavor('default', 'agy')).toBe('request-review')
     })
+
+    it('never resolves agy auto into a launch default (session-advertised only)', () => {
+        expect(resolvePermissionModeForFlavor('auto', 'agy')).toBe('request-review')
+    })
 })
 
 describe('mergePeerSpawnDefaults', () => {

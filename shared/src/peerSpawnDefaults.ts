@@ -2,7 +2,7 @@ import { z } from 'zod'
 import {
     AgentFlavorSchema,
     CREATABLE_AGENT_FLAVORS,
-    getPermissionModesForFlavor,
+    getLaunchablePermissionModesForFlavor,
     type AgentFlavor,
     type PermissionMode
 } from './modes'
@@ -52,12 +52,14 @@ const YOLO_EQUIVALENTS: readonly PermissionMode[] = [
     'bypassPermissions'
 ]
 
-/** Map a cross-flavor permission intent (e.g. yolo) to a *launchable* mode. */
+/** Map a cross-flavor permission intent (e.g. yolo) to a *launchable* mode.
+ * Resolves against the flavor's launch catalog, so session-only modes (agy
+ * `auto`) remap instead of becoming a launch default. */
 export function resolvePermissionModeForFlavor(
     mode: PermissionMode,
     flavor: AgentFlavor
 ): PermissionMode {
-    const launchModes = getPermissionModesForFlavor(flavor)
+    const launchModes = getLaunchablePermissionModesForFlavor(flavor)
     if (launchModes.includes(mode)) {
         return mode
     }
