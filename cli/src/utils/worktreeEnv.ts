@@ -123,12 +123,24 @@ export function discoverGitCommonDir(dir: string): string | null | undefined {
     // name did NOT stop git's walk, which resolved an enclosing
     // repository's identity exactly as if no fence had been set at all —
     // the fence we believe we set is a fence we didn't actually set.
-    // Since there's no way to escape the delimiter within a single
-    // GIT_CEILING_DIRECTORIES entry, omitting is the only option that
-    // doesn't risk silently persisting whatever git resolves instead.
+    //
+    // Omitting unconditionally here would be the safe choice but an
+    // overreaction: a `.git` *file* entry (linked worktree pointer) was
+    // never at risk from the escape this fence guards against in the
+    // first place — an invalid worktree pointer fails loudly on its own
+    // (see the existing "administrative git directory is unavailable"
+    // test), it doesn't nonfatal-skip upward the way a `.git` directory
+    // or bare candidate can. And even for the directory/bare shapes that
+    // DO need the fence, there's a cheaper path than omitting outright:
+    // run the probe unfenced (same as bareRepoCandidateIsValid already
+    // does) and validate the result against what `gitEntry.at`'s own
+    // entry would resolve to if git considered it valid. Confirmed by
+    // direct repro before relying on this: a healthy checkout under a
+    // colon-bearing parent resolves correctly when validated this way,
+    // where blanket omission lost a real, present key for no reason.
     if (ceiling.includes(delimiter)) {
-        logger.debug(`[CANONICAL-KEY] cannot fence discovery at ${ceiling}: contains the path-list delimiter (${delimiter}) and would silently fail to constrain git`);
-        return undefined;
+        logger.debug(`[CANONICAL-KEY] cannot fence discovery at ${ceiling}: contains the path-list delimiter (${delimiter}); validating the unfenced result against ${gitEntry.at} instead`);
+        return resolveWithoutCeiling(resolvedDir, gitEntry, env);
     }
     const ceilingEnv = withDiscoveryCeiling(env, ceiling);
     // resolvedDir, not dir: hasGitEntryAtOrAbove already scanned from
@@ -160,6 +172,41 @@ export function discoverGitCommonDir(dir: string): string | null | undefined {
 function withDiscoveryCeiling(env: NodeJS.ProcessEnv, ceiling: string): NodeJS.ProcessEnv {
     const existing = env.GIT_CEILING_DIRECTORIES;
     return { ...env, GIT_CEILING_DIRECTORIES: existing ? `${existing}${delimiter}${ceiling}` : ceiling };
+}
+
+// Only reached when the candidate's own path can't be represented as a
+// GIT_CEILING_DIRECTORIES entry (see discoverGitCommonDir). Runs the
+// real probe with no ceiling at all, then decides whether to trust it
+// based on what shape of `.git` entry was actually found:
+//
+// - A `.git` *file* (linked worktree pointer) was never at risk from the
+//   escape a ceiling guards against — an invalid pointer fails loudly on
+//   its own, it doesn't nonfatal-skip upward — so its unfenced result is
+//   trusted directly, same as if no ceiling logic existed at all.
+// - A `.git` *directory* or bare candidate's unfenced result is only
+//   trusted if it matches what `gitEntry.at`'s own entry would resolve to
+//   if git considered it valid (`gitEntry.at/.git`, or `gitEntry.at`
+//   itself for bare) — if the probe resolved to something else, git
+//   silently escaped upward exactly the way the ceiling exists to catch,
+//   and this candidate can't be trusted without a fence we're unable to
+//   construct here.
+function resolveWithoutCeiling(resolvedDir: string, gitEntry: { at: string; kind: GitEntryKind }, env: NodeJS.ProcessEnv): string | undefined {
+    const result = runCanonicalKeyProbe(['rev-parse', '--git-common-dir'], resolvedDir, env, 'git-common-dir-unfenced');
+    if (!result) return undefined;
+    let resolved: string;
+    try {
+        resolved = normalizePath(result, resolvedDir);
+    } catch {
+        return undefined;
+    }
+    if (gitEntry.kind === 'file') return resolved;
+    let expected: string;
+    try {
+        expected = gitEntry.kind === 'bare' ? realpathSync(gitEntry.at) : realpathSync(join(gitEntry.at, '.git'));
+    } catch {
+        return undefined;
+    }
+    return resolved === expected ? resolved : undefined;
 }
 
 // A `.git` entry (file or directory — a linked worktree, submodule, or
@@ -212,8 +259,15 @@ function withDiscoveryCeiling(env: NodeJS.ProcessEnv, ceiling: string): NodeJS.P
 //    `.git` entry that's specifically a symlink must have its *target*
 //    checked for reachability before this walk trusts "found" at all;
 //    a file or directory `.git` has no such target to check.
+// Only needed to pick a validation strategy when the ceiling itself
+// can't be represented (see resolveWithoutCeiling): a `.git` FILE's
+// expected common-dir can be anywhere (it names the primary checkout,
+// which this walk never visits), but a `.git` DIRECTORY's or a bare
+// repo's expected common-dir is derivable purely from `at` itself.
+type GitEntryKind = 'file' | 'directory' | 'bare';
+
 type GitEntrySearchResult =
-    | { state: 'found'; at: string }
+    | { state: 'found'; at: string; kind: GitEntryKind }
     | { state: 'not-found' }
     | { state: 'indeterminate' };
 
@@ -239,14 +293,17 @@ function hasGitEntryAtOrAbove(resolvedDir: string): GitEntrySearchResult {
             // filesystem-only check can't enumerate up front — a `.git`
             // directory missing HEAD, for one — but the dangling-symlink
             // case is cheap to catch here without ever spawning git at all.
-            return dangling ? { state: 'indeterminate' } : { state: 'found', at: current };
+            if (dangling) return { state: 'indeterminate' };
+            const kind = gitEntryKind(gitPath);
+            if (kind === 'indeterminate') return { state: 'indeterminate' };
+            return { state: 'found', at: current, kind };
         }
         const bareSignature = bareRepoSignatureAt(current);
         if (bareSignature === 'indeterminate') return { state: 'indeterminate' };
         if (bareSignature === 'found') {
             const validity = bareRepoCandidateIsValid(current);
             if (validity === 'indeterminate') return { state: 'indeterminate' };
-            if (validity === 'valid') return { state: 'found', at: current };
+            if (validity === 'valid') return { state: 'found', at: current, kind: 'bare' };
             // 'not-valid' falls through to continue the walk upward,
             // exactly as if bareRepoSignatureAt itself had returned
             // 'not-found' — see bareRepoCandidateIsValid's own doc
@@ -375,6 +432,21 @@ function dotGitSymlinkIsDangling(path: string): boolean | 'indeterminate' {
     } catch (error) {
         const code = typeof error === 'object' && error !== null && 'code' in error ? (error as { code?: unknown }).code : undefined;
         return code === 'ENOENT' ? true : 'indeterminate';
+    }
+}
+
+// Called only once the caller has already confirmed the entry exists
+// and (if a symlink) isn't dangling — statSync here reports the
+// effective type git itself would see, following any indirection, the
+// same reasoning entryIsExpectedType uses below.
+function gitEntryKind(path: string): 'file' | 'directory' | 'indeterminate' {
+    try {
+        const stat = statSync(path);
+        if (stat.isFile()) return 'file';
+        if (stat.isDirectory()) return 'directory';
+        return 'indeterminate';
+    } catch {
+        return 'indeterminate';
     }
 }
 
