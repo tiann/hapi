@@ -4,7 +4,15 @@ import { SessionBlockedAckSchema } from '@hapi/protocol/schemas'
 import { Store } from '../store'
 import { ACK_KEYS_RETENTION_LIMIT } from '../store/sessions'
 import type { EventPublisher } from './eventPublisher'
-import { BlockedAckMissingKeyError, SessionCache } from './sessionCache'
+import {
+    BlockedAckMissingKeyError,
+    isClippedDisplayNotifyNote,
+    isCompatibleNotifyFooterEvolution,
+    notifyFooterAckBindingKey,
+    notifyFooterSourceKey,
+    SessionCache
+} from './sessionCache'
+import { clampNotifyNote, NOTIFY_NOTE_MAX_CHARS } from '@hapi/protocol'
 
 function makeCache(): { cache: SessionCache; store: Store } {
     const store = new Store(':memory:')
@@ -24,6 +32,865 @@ function seedBlocked(cache: SessionCache, tag: string): string {
     expect(cache.getSession(session.id)?.lastNotify?.status).toBe('blocked')
     return session.id
 }
+
+describe('isCompatibleNotifyFooterEvolution', () => {
+    it('treats exact status+note as the same occurrence', () => {
+        expect(isCompatibleNotifyFooterEvolution(
+            { status: 'blocked', note: 'Waiting on acme/app#42' },
+            { status: 'blocked', note: 'Waiting on acme/app#42' }
+        )).toBe(true)
+    })
+
+    it('treats a same-at note that gains a summary line as a replacement', () => {
+        // Bot Major: prefix+\n must not inherit notify:<at> after auto-clear.
+        expect(isCompatibleNotifyFooterEvolution(
+            { status: 'blocked', note: 'Waiting on acme/app#42' },
+            {
+                status: 'blocked',
+                note: 'Waiting on acme/app#42\nProduction approval still needed'
+            }
+        )).toBe(false)
+    })
+
+    it('requires sourceKey agreement when display notes are clipped', () => {
+        const longUrl = `https://github.com/acme/app/pull/42?${'x'.repeat(NOTIFY_NOTE_MAX_CHARS)}`
+        const clipped = clampNotifyNote(longUrl)
+        expect(isClippedDisplayNotifyNote(clipped)).toBe(true)
+        expect(isCompatibleNotifyFooterEvolution(
+            { status: 'blocked', note: clipped },
+            { status: 'blocked', note: clipped },
+            notifyFooterSourceKey({ action: longUrl }),
+            notifyFooterSourceKey({
+                action: longUrl,
+                summary: 'Production approval still needed'
+            })
+        )).toBe(false)
+        expect(isCompatibleNotifyFooterEvolution(
+            { status: 'blocked', note: clipped },
+            { status: 'blocked', note: clipped },
+            notifyFooterSourceKey({ action: longUrl }),
+            notifyFooterSourceKey({ action: longUrl })
+        )).toBe(true)
+    })
+
+    it('preserves dismissal when action-only note upgrades to joined display of the same footer', () => {
+        // Bot Minor: pre-upgrade keyed dismissals stored action alone; post-upgrade
+        // re-ingest joins action+summary. Same original footer → keep notify:<at>.
+        const sourceKey = notifyFooterSourceKey({
+            action: 'Waiting on acme/app#42',
+            summary: 'Need prod creds'
+        })
+        expect(isCompatibleNotifyFooterEvolution(
+            { status: 'blocked', note: 'Waiting on acme/app#42' },
+            {
+                status: 'blocked',
+                note: 'Waiting on acme/app#42\nNeed prod creds'
+            },
+            sourceKey,
+            sourceKey
+        )).toBe(true)
+        // Distinct summary (real replacement) still drops the ack.
+        expect(isCompatibleNotifyFooterEvolution(
+            { status: 'blocked', note: 'Waiting on acme/app#42' },
+            {
+                status: 'blocked',
+                note: 'Waiting on acme/app#42\nProduction approval still needed'
+            },
+            notifyFooterSourceKey({ action: 'Waiting on acme/app#42' }),
+            notifyFooterSourceKey({
+                action: 'Waiting on acme/app#42',
+                summary: 'Production approval still needed'
+            })
+        )).toBe(false)
+    })
+})
+
+describe('same-at notify footer replacement drops timestamp ack', () => {
+    it('drops notify:<at> when a joined note replaces an exact cleared note', () => {
+        const { cache, store } = makeCache()
+        const at = 1_700_000_000_000
+        const session = cache.getOrCreateSession(
+            'notify-ack-prefix-replace',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#42'
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'auto-resolved: github closed',
+            at + 1_000,
+            `notify:${at}`
+        )
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
+            .toEqual([`notify:${at}`])
+
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#42\nProduction approval still needed'
+        })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
+            .not.toContain(`notify:${at}`)
+    })
+
+    it('keeps notify:<at> on an exact same-note re-ingest', () => {
+        const { cache, store } = makeCache()
+        const at = 1_700_000_000_100
+        const session = cache.getOrCreateSession(
+            'notify-ack-exact-replay',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#42'
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'handled out of band',
+            at + 1_000,
+            `notify:${at}`
+        )
+
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#42'
+        })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
+            .toContain(`notify:${at}`)
+    })
+
+    it('drops notify:<at> after restart when a same-note replacement lacks the cleared summary (#2967)', () => {
+        // Bot Major: legacy action-only projection + recovered summary clears;
+        // after restart a distinct footer shares the display note with empty
+        // summary — equal notes skip sourceKey recovery and would keep the ack.
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, { emit: (_event: SyncEvent) => {} } as EventPublisher)
+        const at = 1_700_000_000_105
+        const session = cache.getOrCreateSession(
+            'notify-ack-restart-same-note',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const clearedKey = notifyFooterSourceKey({
+            action: 'Waiting on upstream PR',
+            summary: 'acme/app#42'
+        })
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on upstream PR',
+            sourceKey: clearedKey
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'auto-resolved:acme/app#42: status corrected, session not resumed',
+            at + 1_000,
+            `notify:${at}`
+        )
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
+            .toContain(`notify:${at}`)
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys
+            ?.some((key) => key.startsWith(`nfs:${at}:`))).toBe(true)
+
+        // Simulate hub restart: new cache, empty in-memory sourceKey map.
+        const restarted = new SessionCache(store, { emit: (_event: SyncEvent) => {} } as EventPublisher)
+        restarted.getOrCreateSession(
+            session.id,
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const replacementKey = notifyFooterSourceKey({
+            action: 'Waiting on upstream PR',
+            summary: ''
+        })
+        restarted.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on upstream PR',
+            sourceKey: replacementKey
+        })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
+            .not.toContain(`notify:${at}`)
+        expect(restarted.getSession(session.id)?.blockedAck).toBeFalsy()
+    })
+
+    it('drops notify:<at> when clipped display notes hide a distinct source footer', () => {
+        const { cache, store } = makeCache()
+        const at = 1_700_000_000_200
+        const longUrl = `https://github.com/acme/app/pull/42?${'x'.repeat(NOTIFY_NOTE_MAX_CHARS)}`
+        const clipped = clampNotifyNote(longUrl)
+        expect(isClippedDisplayNotifyNote(clipped)).toBe(true)
+        const session = cache.getOrCreateSession(
+            'notify-ack-clipped-replace',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: clipped,
+            sourceKey: notifyFooterSourceKey({ action: longUrl })
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'auto-resolved: github closed',
+            at + 1_000,
+            `notify:${at}`
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: clipped,
+            sourceKey: notifyFooterSourceKey({
+                action: longUrl,
+                summary: 'Production approval still needed'
+            })
+        })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
+            .not.toContain(`notify:${at}`)
+    })
+
+    it('keeps notify:<at> on exact clipped replay with the same sourceKey', () => {
+        const { cache, store } = makeCache()
+        const at = 1_700_000_000_300
+        const longUrl = `https://github.com/acme/app/pull/42?${'y'.repeat(NOTIFY_NOTE_MAX_CHARS)}`
+        const clipped = clampNotifyNote(longUrl)
+        const sourceKey = notifyFooterSourceKey({ action: longUrl })
+        const session = cache.getOrCreateSession(
+            'notify-ack-clipped-replay',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: clipped,
+            sourceKey
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'handled out of band',
+            at + 1_000,
+            `notify:${at}`
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: clipped,
+            sourceKey
+        })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
+            .toContain(`notify:${at}`)
+    })
+
+    it('keeps notify:<at> when replaying a joined note over a legacy action-only store', () => {
+        const { cache, store } = makeCache()
+        const at = 1_700_000_000_350
+        const session = cache.getOrCreateSession(
+            'notify-ack-legacy-action-replay',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const sourceKey = notifyFooterSourceKey({
+            action: 'Waiting on acme/app#42',
+            summary: 'Need prod creds'
+        })
+        // Pre-upgrade: display note was action alone; dismissal keyed on at.
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#42',
+            sourceKey
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'handled out of band',
+            at + 1_000,
+            `notify:${at}`
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#42\nNeed prod creds',
+            sourceKey
+        })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
+            .toContain(`notify:${at}`)
+    })
+
+    it('keeps notify:<at> when rewind restores a dismissed footer after a replacement', () => {
+        // Bot Minor: dismiss A, report B (sourceKey=B), rewind restores A —
+        // map must not keep B or A's replay drops the ack.
+        const { cache, store } = makeCache()
+        const atA = 1_700_000_000_370
+        const atB = atA + 10_000
+        const session = cache.getOrCreateSession(
+            'notify-ack-rewind-restore',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const keyA = notifyFooterSourceKey({
+            action: 'Waiting on acme/app#42',
+            summary: 'Waiting on acme/app#42'
+        })
+        const keyB = notifyFooterSourceKey({ action: 'Waiting on acme/app#99' })
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at: atA,
+            note: 'Waiting on acme/app#42',
+            sourceKey: keyA
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'handled out of band',
+            atA + 1_000,
+            `notify:${atA}`
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at: atB,
+            note: 'Waiting on acme/app#99',
+            sourceKey: keyB
+        })
+        // Rewind restores footer A in the projection.
+        store.messages.addMessage(
+            session.id,
+            {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: {
+                        type: 'assistant',
+                        message: {
+                            content: [{
+                                type: 'text',
+                                text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                    version: 1,
+                                    status: 'blocked',
+                                    action: 'Waiting on acme/app#42',
+                                    summary: 'Waiting on acme/app#42'
+                                })}`
+                            }]
+                        }
+                    }
+                }
+            },
+            undefined,
+            undefined,
+            atA,
+            atA
+        )
+        cache.replaceNotifyAfterTruncate(session.id, {
+            status: 'blocked',
+            at: atA,
+            note: 'Waiting on acme/app#42'
+        })
+        // Replay of A after rewind must keep the dismissal.
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at: atA,
+            note: 'Waiting on acme/app#42',
+            sourceKey: keyA
+        })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
+            .toContain(`notify:${atA}`)
+    })
+
+    it('drops notify:<at> when rewind restores a failed footer that shares text with a cleared blocked wait (#2967)', () => {
+        // Bot Major: untimestamped import can stamp failed + blocked at the
+        // same `at` with identical action/summary. Binding must include status
+        // so the failed restore cannot inherit the blocked clear.
+        const { cache, store } = makeCache()
+        const at = 1_700_000_000_379
+        const session = cache.getOrCreateSession(
+            'notify-ack-rewind-failed-inherits',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const sourceKey = notifyFooterSourceKey({
+            action: 'Waiting on acme/app#42',
+            summary: 'Waiting on acme/app#42'
+        })
+        cache.setSessionLastNotify(session.id, {
+            status: 'failed',
+            at,
+            note: 'Waiting on acme/app#42',
+            sourceKey
+        })
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#42',
+            sourceKey
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'auto-resolved:acme/app#42: status corrected, session not resumed',
+            at + 1_000,
+            `notify:${at}`
+        )
+        store.messages.addMessage(
+            session.id,
+            {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: {
+                        type: 'assistant',
+                        message: {
+                            content: [{
+                                type: 'text',
+                                text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                    version: 1,
+                                    status: 'failed',
+                                    action: 'Waiting on acme/app#42',
+                                    summary: 'Waiting on acme/app#42'
+                                })}`
+                            }]
+                        }
+                    }
+                }
+            },
+            undefined,
+            undefined,
+            at,
+            at
+        )
+        cache.replaceNotifyAfterTruncate(session.id, {
+            status: 'failed',
+            at,
+            note: 'Waiting on acme/app#42'
+        })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
+            .toBeNull()
+        expect(cache.getSession(session.id)?.blockedAck).toBeFalsy()
+    })
+
+    it('keeps acknowledgement binding keys under the 256-char schema limit (#2967)', () => {
+        // Bot Major: percent-encoded action+summary blew past z.string().max(256)
+        // and invalidated web session SSE updates.
+        const { cache, store } = makeCache()
+        const at = 1_700_000_000_378
+        const session = cache.getOrCreateSession(
+            'notify-ack-binding-schema-cap',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const action = '等待上游合并'.repeat(30)
+        const summary = '需要生产凭据才能继续部署验证'.repeat(10)
+        const sourceKey = notifyFooterSourceKey({ action, summary })
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: clampNotifyNote(`${action}\n${summary}`),
+            sourceKey
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'handled out of band',
+            at + 1_000,
+            `notify:${at}`
+        )
+        const keys = store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? []
+        expect(keys.some((key) => key.startsWith(`nfs:${at}:`))).toBe(true)
+        for (const key of keys) {
+            expect(key.length).toBeLessThanOrEqual(256)
+        }
+        expect(() => SessionBlockedAckSchema.parse({
+            at: at + 1_000,
+            reason: 'handled out of band',
+            keys
+        })).not.toThrow()
+        expect(notifyFooterAckBindingKey(at, 'blocked', sourceKey).length).toBeLessThanOrEqual(256)
+    })
+
+    it('drops notify:<at> when a newer footer masks a same-at ack collision on rewind (#2967)', () => {
+        // Bot Major: A (open) and B (auto-cleared) share `at`; C is newer.
+        // Rewinding past B+C restores A — must not keep B's acknowledgement.
+        const { cache, store } = makeCache()
+        const at = 1_700_000_000_380
+        const atC = at + 20_000
+        const session = cache.getOrCreateSession(
+            'notify-ack-rewind-third-footer',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const keyA = notifyFooterSourceKey({ action: 'Waiting on acme/app#42' })
+        const keyB = notifyFooterSourceKey({ action: 'Waiting on acme/app#99' })
+        const keyC = notifyFooterSourceKey({ action: 'Waiting on acme/app#7' })
+        // A first (never cleared).
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#42',
+            sourceKey: keyA
+        })
+        // Same-at replacement B, then auto-clear B.
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#99',
+            sourceKey: keyB
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'auto-resolved:acme/app#99: status corrected, session not resumed',
+            at + 1_000,
+            `notify:${at}`
+        )
+        // Newer footer C — projection no longer same-at with A/B.
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at: atC,
+            note: 'Waiting on acme/app#7',
+            sourceKey: keyC
+        })
+        store.messages.addMessage(
+            session.id,
+            {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: {
+                        type: 'assistant',
+                        message: {
+                            content: [{
+                                type: 'text',
+                                text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                    version: 1,
+                                    status: 'blocked',
+                                    action: 'Waiting on acme/app#42',
+                                    summary: 'Waiting on acme/app#42'
+                                })}`
+                            }]
+                        }
+                    }
+                }
+            },
+            undefined,
+            undefined,
+            at,
+            at
+        )
+        // Rewind restores A while previous projection was C (distinct `at`).
+        cache.replaceNotifyAfterTruncate(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#42'
+        })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
+            .toBeNull()
+        expect(cache.getSession(session.id)?.blockedAck).toBeFalsy()
+    })
+
+    it('drops notify:<at> when rewind restores a different same-timestamp footer (#2967)', () => {
+        // Bot Major: untimestamped imports share `at`. Auto-clear of B must
+        // not hide restored A when both stamped at T.
+        const { cache, store } = makeCache()
+        const at = 1_700_000_000_380
+        const session = cache.getOrCreateSession(
+            'notify-ack-rewind-same-at',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const keyB = notifyFooterSourceKey({ action: 'Waiting on acme/app#99' })
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#99',
+            sourceKey: keyB
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'auto-resolved:acme/app#99: status corrected, session not resumed',
+            at + 1_000,
+            `notify:${at}`
+        )
+        store.messages.addMessage(
+            session.id,
+            {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: {
+                        type: 'assistant',
+                        message: {
+                            content: [{
+                                type: 'text',
+                                text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                    version: 1,
+                                    status: 'blocked',
+                                    action: 'Waiting on acme/app#42',
+                                    summary: 'Waiting on acme/app#42'
+                                })}`
+                            }]
+                        }
+                    }
+                }
+            },
+            undefined,
+            undefined,
+            at,
+            at
+        )
+        cache.replaceNotifyAfterTruncate(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#42'
+        })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
+            .toBeNull()
+        expect(cache.getSession(session.id)?.blockedAck).toBeFalsy()
+    })
+
+    it('drops notify:<at> when prompt clears projection before rewind restores older wait (#2967)', () => {
+        // Bot Major follow-up: delivery clears lastNotify but keeps the ack
+        // key; rewind then has previous=null and must still invalidate the
+        // colliding footer key so restored A is not hidden under B's clear.
+        const { cache, store } = makeCache()
+        const at = 1_700_000_000_381
+        const session = cache.getOrCreateSession(
+            'notify-ack-rewind-after-prompt',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const keyB = notifyFooterSourceKey({ action: 'Waiting on acme/app#99' })
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#99',
+            sourceKey: keyB
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'auto-resolved:acme/app#99: status corrected, session not resumed',
+            at + 1_000,
+            `notify:${at}`
+        )
+        // Prompt delivery: clear projected footer, leave acknowledgement.
+        cache.clearSessionLastNotify(session.id, at + 2_000)
+        expect(cache.getSession(session.id)?.lastNotify).toBeNull()
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
+            .toContain(`notify:${at}`)
+
+        store.messages.addMessage(
+            session.id,
+            {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: {
+                        type: 'assistant',
+                        message: {
+                            content: [{
+                                type: 'text',
+                                text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                    version: 1,
+                                    status: 'blocked',
+                                    action: 'Waiting on acme/app#42',
+                                    summary: 'Waiting on acme/app#42'
+                                })}`
+                            }]
+                        }
+                    }
+                }
+            },
+            undefined,
+            undefined,
+            at,
+            at
+        )
+        cache.replaceNotifyAfterTruncate(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#42'
+        })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
+            .toBeNull()
+        expect(cache.getSession(session.id)?.blockedAck).toBeFalsy()
+        expect(cache.getSession(session.id)?.lastNotify?.note).toBe('Waiting on acme/app#42')
+    })
+
+    it('drops notify:<at> when clipped prior recovery excludes the incoming replacement', () => {
+        // Bot Minor: after restart the prior row is outside the recovery window;
+        // the incoming clipped footer must not supply its own prior identity.
+        const { cache, store } = makeCache()
+        const at = 1_700_000_000_360
+        // Shared long prefix so clamp truncates before the distinguishing suffix.
+        const shared = `https://github.com/acme/app/pull/42?${'x'.repeat(NOTIFY_NOTE_MAX_CHARS)}`
+        const priorAction = `${shared}&prior=1`
+        const nextAction = `${shared}&next=2&condition=replacement`
+        const clipped = clampNotifyNote(priorAction)
+        expect(isClippedDisplayNotifyNote(clipped)).toBe(true)
+        // Same clipped display prefix for a distinct condition.
+        expect(clampNotifyNote(nextAction)).toBe(clipped)
+
+        const session = cache.getOrCreateSession(
+            'notify-ack-clipped-incoming-exclude',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        // Simulate restart: prior clipped note in cache, no in-memory sourceKey.
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: clipped
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'auto-resolved: github closed',
+            at + 1_000,
+            `notify:${at}`
+        )
+
+        const incoming = store.messages.addMessage(
+            session.id,
+            {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: {
+                        type: 'assistant',
+                        message: {
+                            content: [{
+                                type: 'text',
+                                text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                    version: 1,
+                                    status: 'blocked',
+                                    action: nextAction,
+                                    summary: 'Replacement condition'
+                                })}`
+                            }]
+                        }
+                    }
+                }
+            },
+            undefined,
+            undefined,
+            at,
+            at
+        )
+
+        cache.setSessionLastNotify(
+            session.id,
+            {
+                status: 'blocked',
+                at,
+                note: clipped,
+                sourceKey: notifyFooterSourceKey({
+                    action: nextAction,
+                    summary: 'Replacement condition'
+                })
+            },
+            { excludeMessageId: incoming.id }
+        )
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
+            .not.toContain(`notify:${at}`)
+    })
+})
+
+describe('watermark to keyed ack preserves covered request dismissals', () => {
+    it('adds request keys covered by the watermark when auto-clearing a footer', () => {
+        const { cache, store } = makeCache()
+        const footerAt = 1_700_000_000_400
+        const requestSince = footerAt - 5_000
+        const session = cache.getOrCreateSession(
+            'notify-ack-watermark-preserve',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at: footerAt,
+            note: 'Waiting on acme/app#42'
+        })
+        // Keyless manual dismissal (watermark covers pending prompts).
+        cache.setSessionBlockedAck(session.id, 'handled out of band', requestSince + 1_000)
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
+            .toBeNull()
+
+        const live = cache.getSession(session.id)!
+        live.agentState = {
+            requests: {
+                'tool-1': {
+                    tool: 'AskUserQuestion',
+                    arguments: { questions: [] },
+                    createdAt: requestSince
+                }
+            }
+        }
+
+        // Auto-clear adds the footer key — must preserve the covered request.
+        cache.setSessionBlockedAck(
+            session.id,
+            'auto-resolved: github closed',
+            footerAt,
+            `notify:${footerAt}`
+        )
+        const keys = store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? []
+        expect(keys).toContain(`notify:${footerAt}`)
+        expect(keys).toContain('request:tool-1')
+    })
+
+    it('preserves requests without createdAt using session.updatedAt fallback', () => {
+        const { cache, store } = makeCache()
+        const footerAt = 1_700_000_000_500
+        const session = cache.getOrCreateSession(
+            'notify-ack-watermark-no-created',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at: footerAt,
+            note: 'Waiting on acme/app#42'
+        })
+        const live = cache.getSession(session.id)!
+        // Stamp updatedAt before the watermark so the fallback is covered.
+        live.updatedAt = footerAt - 2_000
+        live.agentState = {
+            requests: {
+                'tool-2': {
+                    tool: 'AskUserQuestion',
+                    arguments: { questions: [] }
+                }
+            }
+        }
+        cache.setSessionBlockedAck(session.id, 'handled out of band', footerAt - 1_000)
+        cache.setSessionBlockedAck(
+            session.id,
+            'auto-resolved: github closed',
+            footerAt,
+            `notify:${footerAt}`
+        )
+        const keys = store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? []
+        expect(keys).toContain(`notify:${footerAt}`)
+        expect(keys).toContain('request:tool-2')
+    })
+})
 
 describe('lastNotify clearing on turn start (#1717)', () => {
     it('keeps the footer while the prompt is only QUEUED, clears on delivery', () => {
@@ -1298,6 +2165,96 @@ describe('blocked acknowledgement across a session merge (#1717)', () => {
 
         expect(cache.getSession(target)?.lastNotify?.status).toBe('blocked')
         expect(cache.getSession(target)?.lastNotify?.note).toBe('needs a key')
+    })
+
+    it('keeps a transferred dismissal when the destination had a stale sourceKey', async () => {
+        // Bot Minor: dest cached key for footer B; merge copies dismissed A —
+        // replay of A must not look like a replacement against B's key.
+        const { cache, store } = makeCache()
+        const source = makeSession(cache, 'merge-sourcekey-source')
+        const target = makeSession(cache, 'merge-sourcekey-target')
+        const atA = 1_700_000_000_500
+        const atB = atA - 10_000
+        const keyA = notifyFooterSourceKey({ action: 'Waiting on acme/app#42' })
+        const keyB = notifyFooterSourceKey({ action: 'Waiting on acme/app#99' })
+        cache.setSessionLastNotify(target, {
+            status: 'blocked',
+            at: atB,
+            note: 'Waiting on acme/app#99',
+            sourceKey: keyB
+        })
+        cache.setSessionLastNotify(source, {
+            status: 'blocked',
+            at: atA,
+            note: 'Waiting on acme/app#42',
+            sourceKey: keyA
+        })
+        cache.setSessionBlockedAck(
+            source,
+            'handled out of band',
+            atA + 1_000,
+            `notify:${atA}`
+        )
+        store.messages.addMessage(
+            source,
+            {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: {
+                        type: 'assistant',
+                        message: {
+                            content: [{
+                                type: 'text',
+                                text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                    version: 1,
+                                    status: 'blocked',
+                                    action: 'Waiting on acme/app#42',
+                                    summary: 'Waiting on acme/app#42'
+                                })}`
+                            }]
+                        }
+                    }
+                }
+            },
+            undefined,
+            undefined,
+            atA,
+            atA
+        )
+
+        await cache.mergeSessionHistory(source, target, 'default')
+        expect(cache.getSession(target)?.lastNotify?.at).toBe(atA)
+        expect(store.sessions.getSessionByNamespace(target, 'default')?.blockedAckKeys)
+            .toContain(`notify:${atA}`)
+
+        // Replay of transferred A must keep the dismissal.
+        cache.setSessionLastNotify(target, {
+            status: 'blocked',
+            at: atA,
+            note: 'Waiting on acme/app#42',
+            sourceKey: keyA
+        })
+        expect(store.sessions.getSessionByNamespace(target, 'default')?.blockedAckKeys)
+            .toContain(`notify:${atA}`)
+    })
+
+    it('evicts lastNotifySourceKeys when a session is deleted (#2967)', async () => {
+        const { cache } = makeCache()
+        const id = makeSession(cache, 'delete-sourcekey')
+        const key = notifyFooterSourceKey({ action: 'Waiting on acme/app#42' })
+        cache.setSessionLastNotify(id, {
+            status: 'blocked',
+            at: 1_700_000_000_000,
+            note: 'Waiting on acme/app#42',
+            sourceKey: key
+        })
+        const keys = (cache as unknown as { lastNotifySourceKeys: Map<string, string> })
+            .lastNotifySourceKeys
+        expect(keys.get(id)).toBe(key)
+        cache.handleSessionEnd({ sid: id, time: Date.now() })
+        await cache.deleteSession(id)
+        expect(keys.has(id)).toBe(false)
     })
 
     it('does not resurrect a footer the destination already answered', async () => {

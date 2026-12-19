@@ -899,6 +899,35 @@ export function getMessages(
     return rows.reverse().map(toStoredMessage)
 }
 
+/**
+ * Cap for footer recovery by created_at. Untimestamped imports can stamp an
+ * entire transcript with one created_at; loading that set unboundedly during
+ * the inactivity sweep stalls the hub (#2967). Over-cap → empty (fail closed).
+ */
+export const MESSAGES_BY_CREATED_AT_LIMIT = 64
+
+/**
+ * Messages stamped with a specific created_at — used to recover a notify
+ * footer after a merge buries source rows below the newest-seq scan window.
+ * Footer recovery matches on createdAt === notify.at.
+ *
+ * Returns `[]` when more than {@link MESSAGES_BY_CREATED_AT_LIMIT} rows share
+ * the stamp so callers keep the badge rather than decoding a whole import.
+ */
+export function getMessagesByCreatedAt(
+    db: Database,
+    sessionId: string,
+    createdAt: number,
+    limit: number = MESSAGES_BY_CREATED_AT_LIMIT
+): StoredMessage[] {
+    const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(MESSAGES_BY_CREATED_AT_LIMIT, limit)) : MESSAGES_BY_CREATED_AT_LIMIT
+    const rows = prepareCached(db,
+        'SELECT * FROM messages WHERE session_id = ? AND created_at = ? ORDER BY seq ASC LIMIT ?'
+    ).all(sessionId, createdAt, safeLimit + 1) as DbMessageRow[]
+    if (rows.length > safeLimit) return []
+    return rows.map(toStoredMessage)
+}
+
 export function getAllMessages(
     db: Database,
     sessionId: string
