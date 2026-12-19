@@ -16,11 +16,11 @@ export function useMachines(api: ApiClient | null, enabled: boolean): {
     const client = useQueryClient()
     const query = useQuery({
         queryKey: queryKeys.machines,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             if (!api) {
                 throw new Error('API unavailable')
             }
-            return readMachinesWithLiveUpdates(client, () => api.getMachines())
+            return readMachinesWithLiveUpdates(client, () => api.getMachines(signal))
         },
         enabled: Boolean(api && enabled),
         retry: 1,
