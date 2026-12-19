@@ -152,7 +152,7 @@ describe('online machine refresh', () => {
         vi.unstubAllGlobals()
     })
 
-    function renderRefresh(getMachines: ApiClient['getMachines'], cached?: Machine[]) {
+    function renderRefresh(getMachines: ApiClient['getMachines'], cached?: Machine[], onRefresh = vi.fn()) {
         const client = new QueryClient({ defaultOptions: { queries: { retry: 3, retryDelay: 100 } } })
         if (cached) client.setQueryData(queryKeys.machines, { machines: cached })
         const source = { onmessage: vi.fn<(event: MessageEvent<string>) => void>(), close: vi.fn() }
@@ -170,7 +170,7 @@ describe('online machine refresh', () => {
                 onRetryMachines={refetch}
                 onSelect={vi.fn()}
                 onNewSession={vi.fn()}
-                onRefresh={vi.fn()}
+                onRefresh={onRefresh}
                 isLoading={false}
                 api={null}
             />
@@ -205,6 +205,29 @@ describe('online machine refresh', () => {
         await advance(100)
         expect(getMachines).toHaveBeenCalledTimes(2)
         expect(screen.queryByTitle('/work/hapi')).toBeNull()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+    })
+
+    it.each([true, false])('allows another pull while a machine refresh stalls (filter enabled=%s)', async enabled => {
+        const stalled = Promise.withResolvers<{ machines: Machine[] }>()
+        const getMachines = vi.fn().mockResolvedValueOnce({ machines: [mint] }).mockReturnValue(stalled.promise)
+        const onRefresh = vi.fn().mockResolvedValue(undefined)
+        renderRefresh(getMachines, undefined, onRefresh)
+        await advance(100)
+
+        pullToRefresh()
+        await advance(100)
+        expect(onRefresh).toHaveBeenCalledTimes(1)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        if (!enabled) act(() => updateSessionListView({ onlineMachinesOnly: false }))
+        expect(screen.queryByText('Refreshing…')).toBeNull()
+
+        pullToRefresh()
+        await advance(100)
+        expect(onRefresh).toHaveBeenCalledTimes(2)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        stalled.resolve({ machines: [teemo] })
+        await advance(100)
         expect(screen.getByTitle('/work/docs')).toBeTruthy()
     })
 
