@@ -128,6 +128,18 @@ describe('settings export/import', () => {
         expect(localStorage.getItem('hapi-appearance')).toBe('dark')
     })
 
+    it('round-trips the online machine filter and clears it for older exports', () => {
+        const key = 'hapi-session-list-online-machines-only'
+        const previous = exportSettings()
+        localStorage.setItem(key, 'true')
+        const enabled = exportSettings()
+        localStorage.clear()
+        importSettings(JSON.stringify(enabled))
+        expect(localStorage.getItem(key)).toBe('true')
+        importSettings(JSON.stringify(previous))
+        expect(localStorage.getItem(key)).toBeNull()
+    })
+
     it('round-trips custom chat shortcuts', () => {
         const shortcuts = JSON.stringify({ ...DEFAULT_CHAT_SHORTCUTS, permission: null, effort: 'shift+Tab' })
         localStorage.setItem(CHAT_SHORTCUTS_STORAGE_KEY, shortcuts)

@@ -47,6 +47,7 @@ export const SETTINGS_STORAGE_KEYS: readonly string[] = [
     'hapi-session-list-status',
     'hapi-session-list-sort',
     'hapi-session-list-active-first',
+    'hapi-session-list-online-machines-only',
     'hapi-session-list-unread-only',
     'hapi-show-active-sessions-only', // legacy fallback for hapi-session-list-status
     'hapi-blocked-alert-mode',

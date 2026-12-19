@@ -1,10 +1,15 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ReactNode } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { Machine, SessionSummary } from '@/types/api'
+import { useMachines } from '@/hooks/queries/useMachines'
+import { useMachineLabels } from '@/hooks/useMachineLabels'
+import { useSSE } from '@/hooks/useSSE'
+import { updateSessionListView } from '@/hooks/useSessionListView'
 import { I18nProvider } from '@/lib/i18n-context'
+import { queryKeys } from '@/lib/query-keys'
 import { ToastProvider } from '@/lib/toast-context'
 import { SessionList, SessionListSearch } from './SessionList'
 
@@ -40,15 +45,15 @@ function makeSession(overrides: Partial<SessionSummary> & { id: string }): Sessi
     }
 }
 
-function renderWithProviders(children: ReactNode) {
-    const queryClient = new QueryClient({
+function renderWithProviders(children: ReactNode, client?: QueryClient) {
+    const queryClient = client ?? new QueryClient({
         defaultOptions: {
             queries: { retry: false },
             mutations: { retry: false },
         }
     })
 
-    return render(
+    const wrapper = ({ children }: { children: ReactNode }) => (
         <QueryClientProvider client={queryClient}>
             <ToastProvider>
                 <I18nProvider>
@@ -57,6 +62,7 @@ function renderWithProviders(children: ReactNode) {
             </ToastProvider>
         </QueryClientProvider>
     )
+    return render(children, { wrapper })
 }
 
 function makeMachine(overrides: Partial<Machine> & { id: string }): Machine {
@@ -80,7 +86,7 @@ function renderSessionList(
     sessions: SessionSummary[],
     apiOrMachinesById?: ApiClient | null | Record<string, Machine>,
     onRefresh: () => Promise<unknown> | void = vi.fn(),
-    machinesByIdParam?: Record<string, Machine>
+    options: Partial<ComponentProps<typeof SessionList>> = {}
 ) {
     const isApiClient = Boolean(
         apiOrMachinesById &&
@@ -88,11 +94,11 @@ function renderSessionList(
     )
     const api = isApiClient ? (apiOrMachinesById as ApiClient) : null
     const machinesById = isApiClient
-        ? machinesByIdParam
+        ? options.machinesById
         : (apiOrMachinesById && !('getScratchlistSessionIds' in apiOrMachinesById)
             ? (apiOrMachinesById as Record<string, Machine>)
             : undefined)
-    return renderWithProviders(
+    const list = (overrides: typeof options) => (
         <SessionList
             sessions={sessions}
             selectedSessionId={null}
@@ -104,8 +110,12 @@ function renderSessionList(
             api={api}
             machineLabelsById={{ 'machine-1': 'Mint', 'machine-2': 'Teemo' }}
             machinesById={machinesById}
+            {...options}
+            {...overrides}
         />
     )
+    const rendered = renderWithProviders(list({}))
+    return { ...rendered, update: (overrides: typeof options) => rendered.rerender(list(overrides)) }
 }
 
 const multiMachineSessions = [
@@ -121,9 +131,788 @@ const multiMachineSessions = [
     })
 ]
 
+function pullToRefresh() {
+    const scrollContainer = document.querySelector('.session-list-scrollbar-left') as HTMLElement
+    fireEvent.touchStart(scrollContainer, { touches: [{ clientY: 100 }] })
+    fireEvent.touchMove(scrollContainer, { touches: [{ clientY: 180 }] })
+    fireEvent.touchEnd(scrollContainer)
+}
+
+describe('online machine refresh', () => {
+    const mint = makeMachine({ id: 'machine-1' })
+    const teemo = makeMachine({ id: 'machine-2' })
+
+    beforeEach(() => {
+        vi.useFakeTimers()
+        localStorage.setItem('hapi-session-list-online-machines-only', 'true')
+    })
+
+    afterEach(() => {
+        vi.useRealTimers()
+        vi.unstubAllGlobals()
+    })
+
+    function renderRefresh(getMachines: ApiClient['getMachines'], cached?: Machine[], onRefresh = vi.fn()) {
+        const client = new QueryClient({ defaultOptions: { queries: { retry: 3, retryDelay: 100 } } })
+        if (cached) client.setQueryData(queryKeys.machines, { machines: cached })
+        const source = { onmessage: vi.fn<(event: MessageEvent<string>) => void>(), close: vi.fn() }
+        vi.stubGlobal('EventSource', vi.fn(function () { return source }))
+        const api = { getMachines } as ApiClient
+        function Sidebar() {
+            useSSE({ enabled: true, token: 'test', baseUrl: 'http://hub.test', subscription: { all: true }, onEvent: vi.fn() })
+            const { machines, listState, refetch } = useMachines(api, true)
+            const labels = useMachineLabels(machines)
+            return <SessionList
+                sessions={multiMachineSessions}
+                machineLabelsById={labels}
+                machinesById={Object.fromEntries(machines.map(machine => [machine.id, machine]))}
+                machineListState={listState}
+                onRetryMachines={refetch}
+                onSelect={vi.fn()}
+                onNewSession={vi.fn()}
+                onRefresh={onRefresh}
+                isLoading={false}
+                api={null}
+            />
+        }
+        renderWithProviders(<Sidebar />, client)
+        return (machineId: string, data?: Machine | { active: boolean } | null) => {
+            const event = { type: 'machine-updated', machineId, data }
+            source.onmessage(new MessageEvent('message', { data: JSON.stringify(event) }))
+        }
+    }
+
+    async function advance(milliseconds: number) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(milliseconds) })
+    }
+
+    it('refreshes the online filter on pull without restarting a pending request', async () => {
+        const first = Promise.withResolvers<{ machines: Machine[] }>()
+        const getMachines = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue({ machines: [teemo] })
+        renderRefresh(getMachines, [mint])
+        pullToRefresh()
+        await advance(100)
+        expect(getMachines).toHaveBeenCalledTimes(1)
+        first.resolve({ machines: [mint] })
+        await advance(100)
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        act(() => updateSessionListView({ onlineMachinesOnly: false }))
+        pullToRefresh()
+        await advance(100)
+        expect(getMachines).toHaveBeenCalledTimes(1)
+        act(() => updateSessionListView({ onlineMachinesOnly: true }))
+        pullToRefresh()
+        await advance(100)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+    })
+
+    it.each([true, false])('allows another pull while a machine refresh stalls (filter enabled=%s)', async enabled => {
+        const stalled = Promise.withResolvers<{ machines: Machine[] }>()
+        const getMachines = vi.fn().mockResolvedValueOnce({ machines: [mint] }).mockReturnValue(stalled.promise)
+        const onRefresh = vi.fn().mockResolvedValue(undefined)
+        renderRefresh(getMachines, undefined, onRefresh)
+        await advance(100)
+
+        pullToRefresh()
+        await advance(100)
+        expect(onRefresh).toHaveBeenCalledTimes(1)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        if (!enabled) act(() => updateSessionListView({ onlineMachinesOnly: false }))
+        expect(screen.queryByText('Refreshing…')).toBeNull()
+
+        pullToRefresh()
+        await advance(100)
+        expect(onRefresh).toHaveBeenCalledTimes(2)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        stalled.resolve({ machines: [teemo] })
+        await advance(100)
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+    })
+
+    it.each([false, true])('loads machines without AbortSignal.any (filter enabled=%s)', async enabled => {
+        vi.stubGlobal('AbortSignal', class LegacyAbortSignal {})
+        localStorage.setItem('hapi-session-list-online-machines-only', String(enabled))
+        const getMachines = vi.fn().mockResolvedValue({ machines: [mint] })
+        renderRefresh(getMachines)
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(1)
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        expect(Boolean(screen.queryByTitle('/work/docs'))).toBe(!enabled)
+        expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    const recoveryCases = [
+        { cached: true, recovery: 'manual' },
+        { cached: false, recovery: 'manual' },
+        { cached: true, recovery: 'SSE' },
+        { cached: false, recovery: 'SSE' }
+    ]
+
+    it.each(recoveryCases)('recovers after two timeouts via $recovery (cached=$cached)', async ({ cached, recovery }) => {
+        const getMachines = vi.fn<ApiClient['getMachines']>(signal => new Promise((_resolve, reject) => {
+            signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+        }))
+        const emit = renderRefresh(getMachines, cached ? [mint] : undefined)
+        await advance(14_000)
+        expect(getMachines).toHaveBeenCalledTimes(1)
+        expect(getMachines.mock.calls[0][0]?.aborted).toBe(false)
+
+        await advance(2_000)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        expect(getMachines.mock.calls[0][0]?.aborted).toBe(true)
+        expect(getMachines.mock.calls[1][0]?.aborted).toBe(false)
+        expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+
+        await advance(15_000)
+        expect(getMachines.mock.calls[1][0]?.aborted).toBe(true)
+        expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+        if (cached) expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        await advance(60_000)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+
+        getMachines.mockResolvedValue({ machines: [teemo] })
+        if (recovery === 'manual') fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+        else emit(teemo.id, teemo)
+        await advance(100)
+        expect(getMachines).toHaveBeenCalledTimes(3)
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+        expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    it('keeps the sidebar loading while the first machine retry is paused offline', async () => {
+        const getMachines = vi.fn().mockRejectedValueOnce(new Error('Unavailable'))
+            .mockResolvedValue({ machines: [mint] })
+        renderRefresh(getMachines)
+        await advance(10)
+        try {
+            onlineManager.setOnline(false)
+            await advance(1000)
+            expect(getMachines).toHaveBeenCalledTimes(1)
+            expect(screen.queryByText('No sessions match your filters.')).toBeNull()
+            expect(screen.getByText('Loading machines…')).toBeTruthy()
+        } finally {
+            onlineManager.setOnline(true)
+        }
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        expect(screen.queryByText('Loading machines…')).toBeNull()
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+    })
+
+    it('retains cached rows and offers Retry when a background refresh fails', async () => {
+        const getMachines = vi.fn().mockRejectedValue(new Error('Unavailable'))
+        renderRefresh(getMachines, [mint])
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        expect(screen.getByRole('alert')).toHaveTextContent('Machine list may be outdated')
+        getMachines.mockResolvedValue({ machines: [teemo] })
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+        await advance(1000)
+        expect(screen.queryByRole('alert')).toBeNull()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+    })
+
+    it('keeps an offline machine hidden when a later refresh fails', async () => {
+        const getMachines = vi.fn().mockResolvedValueOnce({ machines: [mint, teemo] })
+            .mockRejectedValue(new TypeError('Failed to fetch'))
+        const emit = renderRefresh(getMachines)
+        await advance(100)
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        emit(mint.id, { active: false })
+        await advance(100)
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+
+        pullToRefresh()
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(3)
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+        expect(screen.getByRole('alert')).toHaveTextContent('Machine list may be outdated')
+        expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+    })
+
+    it('keeps cached sessions visible and signals a paused retry until reconnect', async () => {
+        const getMachines = vi.fn().mockRejectedValue(new Error('Unavailable'))
+        const emit = renderRefresh(getMachines, [mint])
+        await advance(1000)
+        getMachines.mockResolvedValue({ machines: [teemo] })
+        try {
+            onlineManager.setOnline(false)
+            fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+            emit(mint.id, mint)
+            emit(teemo.id)
+            await advance(1000)
+            expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+            expect(screen.getByText('Loading machines…')).toBeTruthy()
+            expect(getMachines).toHaveBeenCalledTimes(2)
+        } finally {
+            onlineManager.setOnline(true)
+        }
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(3)
+        expect(screen.queryByText('Loading machines…')).toBeNull()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+    })
+
+    it.each(['empty', 'paused', 'unrelated', 'offline before retry', 'offline during retry'])(
+        'waits for a successful refresh before reporting no matches (%s)',
+        async scenario => {
+            const cached = scenario === 'unrelated' ? [makeMachine({ id: 'other' })]
+                : scenario.startsWith('offline') ? [mint] : []
+            const getMachines = vi.fn().mockRejectedValue(new Error('Unavailable'))
+            const emit = renderRefresh(getMachines, cached)
+            await advance(1000)
+            if (scenario === 'offline before retry') emit(mint.id, { active: false })
+            await advance(10)
+            expect(screen.getByRole('alert')).toHaveTextContent('Machine list may be outdated')
+
+            const retry = Promise.withResolvers<{ machines: Machine[] }>()
+            getMachines.mockReturnValue(retry.promise)
+            try {
+                if (scenario === 'paused') onlineManager.setOnline(false)
+                fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+                await advance(10)
+                if (scenario === 'offline during retry') emit(mint.id, { active: false })
+                await advance(1000)
+                expect(getMachines).toHaveBeenCalledTimes(scenario === 'paused' ? 2 : 3)
+                expect(screen.queryByText('No sessions match your filters.')).toBeNull()
+                expect(screen.getByText('Loading machines…')).toBeTruthy()
+            } finally {
+                onlineManager.setOnline(true)
+            }
+            retry.resolve({ machines: [] })
+            await advance(1000)
+            expect(getMachines).toHaveBeenCalledTimes(3)
+            expect(screen.getByText('No sessions match your filters.')).toBeTruthy()
+            expect(screen.queryByText('Loading machines…')).toBeNull()
+        }
+    )
+
+    it('verifies an old snapshot after an offline event and keeps newly discovered machines', async () => {
+        const first = Promise.withResolvers<{ machines: Machine[] }>()
+        const getMachines = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue({ machines: [teemo] })
+        const emit = renderRefresh(getMachines, [mint])
+        expect(getMachines).toHaveBeenCalledTimes(1)
+        emit(mint.id, { active: false })
+        await advance(10)
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+        first.resolve({ machines: [mint, teemo] })
+        await advance(10)
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+        expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    it.each([undefined, { active: true }])('coalesces incomplete events during the initial load (%j)', async data => {
+        const first = Promise.withResolvers<{ machines: Machine[] }>()
+        const getMachines = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue({ machines: [mint] })
+        const emit = renderRefresh(getMachines)
+        emit(mint.id, data)
+        await advance(100)
+        emit(mint.id, data)
+        await advance(100)
+        expect(getMachines).toHaveBeenCalledTimes(1)
+        first.resolve({ machines: [] })
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+    })
+
+    it.each([
+        { cached: false, delay: 5 },
+        { cached: true, delay: 5 },
+        { cached: true, delay: 5, heartbeat: true },
+        { cached: false, delay: 50 },
+        { cached: true, delay: 50 }
+    ])('lets a manual Retry cover queued machine updates (%j)', async ({ cached, delay, heartbeat }) => {
+        const getMachines = vi.fn().mockRejectedValue(new Error('Unavailable'))
+        const emit = renderRefresh(getMachines, cached ? [mint] : undefined)
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        getMachines.mockImplementationOnce(() => new Promise(resolve => {
+            setTimeout(() => resolve({ machines: [teemo] }), delay)
+        }))
+        emit(teemo.id, cached && !heartbeat ? undefined : teemo)
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(3)
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+        expect(screen.queryByRole('alert')).toBeNull()
+
+        getMachines.mockResolvedValue({ machines: [mint] })
+        emit(teemo.id)
+        await advance(100)
+        expect(getMachines).toHaveBeenCalledTimes(4)
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+    })
+
+    it('still refreshes an incomplete update after another machine sends a full record', async () => {
+        const getMachines = vi.fn().mockResolvedValueOnce({ machines: [] }).mockResolvedValue({ machines: [mint, teemo] })
+        const emit = renderRefresh(getMachines)
+        await advance(100)
+        emit(teemo.id)
+        emit(mint.id, mint)
+        await advance(100)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+    })
+
+    it('batches incomplete events when the machine list is idle', async () => {
+        const getMachines = vi.fn().mockResolvedValueOnce({ machines: [mint] }).mockResolvedValue({ machines: [teemo] })
+        const emit = renderRefresh(getMachines)
+        await advance(100)
+        emit(mint.id)
+        emit(teemo.id, { active: true })
+        await advance(100)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+    })
+
+    it.each([{ cached: undefined }, { cached: [] }, { cached: [mint] }])(
+        'recovers from HTTP errors on the next batch of machine notifications (%j)',
+        async ({ cached }) => {
+            const getMachines = vi.fn().mockRejectedValue(new Error('HTTP 503'))
+            const emit = renderRefresh(getMachines, cached)
+            await advance(5000)
+            expect(getMachines).toHaveBeenCalledTimes(2)
+            expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+
+            getMachines.mockResolvedValue({ machines: [teemo] })
+            emit(mint.id)
+            emit(teemo.id, { active: true })
+            await advance(1000)
+            expect(getMachines).toHaveBeenCalledTimes(3)
+            expect(screen.queryByRole('alert')).toBeNull()
+            expect(screen.queryByTitle('/work/hapi')).toBeNull()
+            expect(screen.getByTitle('/work/docs')).toBeTruthy()
+        }
+    )
+
+    it('applies a full heartbeat immediately and repairs a stale list after HTTP failures', async () => {
+        const getMachines = vi.fn().mockRejectedValue(new Error('HTTP 503'))
+        const emit = renderRefresh(getMachines, [mint])
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        const refresh = Promise.withResolvers<{ machines: Machine[] }>()
+        getMachines.mockReturnValue(refresh.promise)
+        emit(teemo.id, teemo)
+        emit(teemo.id, teemo)
+        await advance(100)
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        expect(getMachines).toHaveBeenCalledTimes(3)
+
+        refresh.resolve({ machines: [teemo] })
+        await advance(100)
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+        expect(screen.queryByRole('alert')).toBeNull()
+        emit(teemo.id, teemo)
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(3)
+    })
+
+    it.each([{ active: false }, null])('applies an offline event before recovering from a network error (%j)', async data => {
+        const getMachines = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'))
+        const emit = renderRefresh(getMachines, [mint])
+        await advance(1000)
+        getMachines.mockResolvedValue({ machines: [teemo] })
+        emit(mint.id, data)
+        await advance(5)
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(3)
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+        expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    it('retries only once per heartbeat batch while HTTP keeps failing with a cached list', async () => {
+        const getMachines = vi.fn().mockRejectedValue(new Error('HTTP 503'))
+        const emit = renderRefresh(getMachines, [])
+        await advance(1000)
+        emit(mint.id, mint)
+        emit(teemo.id, teemo)
+        await advance(50)
+        emit(mint.id, mint)
+        await advance(60_000)
+        expect(getMachines).toHaveBeenCalledTimes(4)
+        expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+    })
+
+    it.each([mint, { active: false }, null])('reloads the missing list after two HTTP failures on a machine update (%j)', async data => {
+        const getMachines = vi.fn().mockRejectedValue(new Error('HTTP 503'))
+        const emit = renderRefresh(getMachines)
+        await advance(5000)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+
+        getMachines.mockResolvedValue({ machines: data?.active ? [mint, teemo] : [teemo] })
+        emit(mint.id, data)
+        emit(mint.id, data)
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(3)
+        expect(screen.queryByRole('alert')).toBeNull()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+        expect(Boolean(screen.queryByTitle('/work/hapi'))).toBe(Boolean(data?.active))
+    })
+
+    it('adds an online machine to a cached empty list without another request', async () => {
+        const getMachines = vi.fn().mockResolvedValue({ machines: [] })
+        const emit = renderRefresh(getMachines)
+        await advance(100)
+        emit(mint.id, mint)
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(1)
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+    })
+
+    it('keeps a full online event with the pending initial request', async () => {
+        const first = Promise.withResolvers<{ machines: Machine[] }>()
+        const getMachines = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue({ machines: [mint, teemo] })
+        const emit = renderRefresh(getMachines)
+        emit(mint.id, mint)
+        await advance(100)
+        expect(getMachines).toHaveBeenCalledTimes(1)
+        first.resolve({ machines: [teemo] })
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+    })
+
+    it('retries once for events during a refresh and starts a new refresh for later events', async () => {
+        const first = Promise.withResolvers<{ machines: Machine[] }>()
+        const second = Promise.withResolvers<{ machines: Machine[] }>()
+        const getMachines = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+            .mockResolvedValue({ machines: [teemo] })
+        const emit = renderRefresh(getMachines, [mint])
+        for (const request of [first, second]) {
+            emit(teemo.id)
+            await advance(100)
+            emit(teemo.id, { active: true })
+            request.resolve({ machines: [mint] })
+            await advance(200)
+        }
+        await advance(5000)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+
+        emit(teemo.id)
+        emit(teemo.id, { active: true })
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(3)
+        expect(screen.queryByRole('alert')).toBeNull()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+    })
+
+    it.each([
+        { first: 'HTTP error', second: 'conflict', cached: false },
+        { first: 'conflict', second: 'HTTP error', cached: false },
+        { first: 'HTTP error', second: 'conflict', cached: true },
+        { first: 'conflict', second: 'HTTP error', cached: true }
+    ])('shares one retry across mixed failures ($first then $second, cached=$cached)', async ({ first, second, cached }) => {
+        const requests = [first, second].map(failure => ({
+            failure,
+            ...Promise.withResolvers<{ machines: Machine[] }>()
+        }))
+        const getMachines = vi.fn().mockReturnValueOnce(requests[0].promise).mockReturnValueOnce(requests[1].promise)
+            .mockResolvedValue({ machines: [mint] })
+        const emit = renderRefresh(getMachines, cached ? [teemo] : undefined)
+        for (const request of requests) {
+            if (request.failure === 'HTTP error') {
+                request.reject(new Error('HTTP 503'))
+            } else {
+                emit(mint.id, mint)
+                request.resolve({ machines: [] })
+            }
+            await advance(200)
+        }
+        await advance(5000)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+
+        emit(mint.id, cached ? mint : undefined)
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(3)
+        expect(screen.queryByRole('alert')).toBeNull()
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        expect(screen.queryByTitle('/work/docs')).toBeNull()
+    })
+
+    const original = makeMachine({
+        id: mint.id,
+        seq: 5,
+        metadata: { host: 'mint', platform: 'linux', happyCliVersion: '1', displayName: 'Original' },
+        health: { collectedAt: 100, cpuPercent: 12, memoryPercent: 88 }
+    })
+    const renamed = { ...original, seq: 6, metadataVersion: 1, metadata: { ...original.metadata!, displayName: 'Renamed' } }
+    const heartbeat = { ...original, activeAt: 200, health: { ...original.health!, collectedAt: 200, cpuPercent: 23 } }
+    const recreated = { ...renamed, createdAt: 300, activeAt: 300, seq: 1 }
+
+    it.each([
+        { name: 'rename', snapshot: original, events: [renamed], expected: 'Renamed' },
+        { name: 'heartbeat', snapshot: original, events: [heartbeat], expected: /CPU 23%/ },
+        { name: 'newer snapshot', snapshot: renamed, events: [original], expected: 'Renamed' },
+        { name: 'older replay', snapshot: original, events: [renamed, original], expected: 'Renamed' },
+        { name: 'recreated machine', snapshot: recreated, events: [original], expected: 'Renamed' }
+    ])('keeps the newer online machine record ($name)', async ({ snapshot, events, expected }) => {
+        const first = Promise.withResolvers<{ machines: Machine[] }>()
+        const getMachines = vi.fn().mockReturnValue(first.promise)
+        const emit = renderRefresh(getMachines, [original])
+        for (const event of events) emit(mint.id, event)
+        first.resolve({ machines: [snapshot] })
+        await advance(1000)
+        emit(mint.id, original)
+        await advance(100)
+        expect(getMachines).toHaveBeenCalledTimes(1)
+        expect(screen.getByText(expected)).toBeTruthy()
+    })
+
+    it.each(recoveryCases)('recovers after two conflicting responses via $recovery (cached=$cached)', async ({ cached, recovery }) => {
+        const first = Promise.withResolvers<{ machines: Machine[] }>()
+        const second = Promise.withResolvers<{ machines: Machine[] }>()
+        const getMachines = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+            .mockResolvedValue({ machines: [teemo] })
+        const emit = renderRefresh(getMachines, cached ? [mint, teemo] : undefined)
+        expect(getMachines).toHaveBeenCalledTimes(1)
+        emit(teemo.id, { active: false })
+        first.resolve({ machines: [mint, teemo] })
+        await advance(200)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        emit(mint.id, mint)
+        second.resolve({ machines: [] })
+        await advance(200)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        expect(screen.getByRole('alert')).toBeTruthy()
+        await advance(5000)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        const alert = screen.getByRole('alert')
+        expect(alert).toHaveTextContent(cached ? 'Machine list may be outdated' : 'Could not load online machines')
+        expect(Boolean(screen.queryByTitle('/work/hapi'))).toBe(cached)
+        expect(screen.queryByTitle('/work/docs')).toBeNull()
+        const retry = within(alert).getByRole('button', { name: 'Retry' })
+        if (recovery === 'manual') fireEvent.click(retry)
+        else emit(teemo.id, teemo)
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(3)
+        expect(screen.queryByRole('alert')).toBeNull()
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+    })
+
+    it('does not refetch when the last event for each machine agrees with the response', async () => {
+        const first = Promise.withResolvers<{ machines: Machine[] }>()
+        const getMachines = vi.fn().mockReturnValue(first.promise)
+        const emit = renderRefresh(getMachines, [mint, teemo])
+        emit(mint.id, { active: false })
+        emit(mint.id, mint)
+        emit(teemo.id, null)
+        first.resolve({ machines: [mint] })
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(1)
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        expect(screen.queryByTitle('/work/docs')).toBeNull()
+        expect(screen.queryByRole('alert')).toBeNull()
+    })
+})
+
 describe('SessionList machine filter', () => {
     beforeEach(() => {
         window.localStorage.clear()
+    })
+
+    it.each(['reconnect', 'disable filter', 'change selection'])(
+        'keeps a manually folded member list until navigation (%s)',
+        scenario => {
+            localStorage.setItem('hapi-session-list-online-machines-only', 'true')
+            const metadata = { path: '/work/hapi', machineId: 'machine-1' }
+            const sessions = [
+                makeSession({ id: 'leader', active: true, metadata: { ...metadata, name: 'Leader' } }),
+                ...['first', 'second'].map(id => makeSession({
+                    id, active: true, metadata: { ...metadata, name: id, groupLeaderId: 'leader' }
+                }))
+            ]
+            const machines = { 'machine-1': makeMachine({ id: 'machine-1' }) }
+            const { update } = renderSessionList(sessions, machines, vi.fn(), { selectedSessionId: 'first' })
+            const toggle = () => screen.getByRole('button', { name: /2 members/ })
+            expect(toggle()).toHaveAttribute('aria-expanded', 'true')
+            fireEvent.click(toggle())
+            expect(toggle()).toHaveAttribute('aria-expanded', 'false')
+
+            update({ machinesById: {} })
+            expect(screen.queryByTitle('/work/hapi')).toBeNull()
+            if (scenario === 'change selection') {
+                update({ machinesById: {}, selectedSessionId: 'second' })
+                update({ machinesById: machines, selectedSessionId: 'second' })
+            } else {
+                if (scenario === 'disable filter') act(() => updateSessionListView({ onlineMachinesOnly: false }))
+                else update({ machinesById: machines })
+                expect(toggle()).toHaveAttribute('aria-expanded', 'false')
+                update({ selectedSessionId: 'second' })
+            }
+            expect(toggle()).toHaveAttribute('aria-expanded', 'true')
+            expect(screen.getByRole('button', { name: /second/ })).toBeTruthy()
+        }
+    )
+
+    it.each(['reconnect', 'toggle', 'status', 'delete'])(
+        'preserves project expansion and preview size only while the project exists (%s)',
+        scenario => {
+            localStorage.setItem('hapi-session-preview-limit', '2')
+            localStorage.setItem('hapi-session-list-online-machines-only', 'true')
+            const sessions = Array.from({ length: 4 }, (_, index) => makeSession({
+                id: `archived-${index}`,
+                updatedAt: 100 - index,
+                metadata: { path: '/work/hapi', name: `Task ${index + 1}`, machineId: 'machine-1' }
+            }))
+            const machines = { 'machine-1': makeMachine({ id: 'machine-1' }) }
+            const { update } = renderSessionList(sessions, machines)
+            fireEvent.click(screen.getByTitle('/work/hapi'))
+            fireEvent.click(screen.getByRole('button', { name: 'Expand 2' }))
+            expect(screen.getByRole('button', { name: /Task 4/ })).toBeTruthy()
+
+            if (scenario === 'delete') update({ sessions: [] })
+            else if (scenario === 'status') act(() => updateSessionListView({ status: 'active' }))
+            else update({ machinesById: {} })
+            expect(screen.queryByTitle('/work/hapi')).toBeNull()
+
+            if (scenario === 'toggle') act(() => updateSessionListView({ onlineMachinesOnly: false }))
+            else if (scenario === 'status') act(() => updateSessionListView({ status: 'all' }))
+            else update({ machinesById: machines })
+            const header = screen.getByTitle('/work/hapi')
+            if (scenario === 'delete') {
+                expect(header).toHaveAttribute('aria-expanded', 'false')
+                fireEvent.click(header)
+                expect(screen.queryByRole('button', { name: /Task 4/ })).toBeNull()
+            } else {
+                expect(header).toHaveAttribute('aria-expanded', 'true')
+                expect(screen.getByRole('button', { name: /Task 4/ })).toBeTruthy()
+            }
+        }
+    )
+
+    it('keeps online history and excludes offline and unidentified sessions before grouping', () => {
+        const sessions = [
+            ...multiMachineSessions,
+            makeSession({ id: 'unknown', metadata: { path: '/work/unknown', name: 'Unknown machine' } }),
+            makeSession({ id: 'live', active: true, metadata: { path: '/work/live', machineId: 'machine-1' } })
+        ]
+        renderSessionList(sessions, {
+            'machine-1': makeMachine({ id: 'machine-1' }),
+            'machine-2': makeMachine({ id: 'machine-2', active: false })
+        })
+        expect(screen.getByTitle('/work/unknown')).toBeTruthy()
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Online machines only' }))
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        expect(screen.getByTitle('/work/live')).toBeTruthy()
+        expect(screen.queryByTitle('/work/docs')).toBeNull()
+        expect(screen.queryByTitle('/work/unknown')).toBeNull()
+        expect(screen.queryByRole('group', { name: 'Filter sessions by machine' })).toBeNull()
+        fireEvent.click(screen.getByRole('menuitemradio', { name: 'Archived only' }))
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        expect(screen.queryByTitle('/work/live')).toBeNull()
+        fireEvent.click(screen.getByRole('menuitemradio', { name: 'Active only' }))
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+        expect(screen.getByTitle('/work/live')).toBeTruthy()
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Reset to default' }))
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+        expect(screen.getByTitle('/work/unknown')).toBeTruthy()
+        expect(localStorage.getItem('hapi-session-list-online-machines-only')).toBeNull()
+    })
+
+    it('falls back to all when the selected machine disconnects without navigating away', () => {
+        localStorage.setItem('hapi-session-list-online-machines-only', 'true')
+        localStorage.setItem('hapi-session-list-machine-filter', 'machine-2')
+        const onSelect = vi.fn()
+        const mint = makeMachine({ id: 'machine-1' })
+        const both = { 'machine-1': mint, 'machine-2': makeMachine({ id: 'machine-2' }) }
+        const { update } = renderSessionList(multiMachineSessions, both, vi.fn(), {
+            selectedSessionId: 'session-m2', onSelect
+        })
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+        update({ machinesById: { 'machine-1': mint } })
+        expect(screen.queryByTitle('/work/docs')).toBeNull()
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        update({ machinesById: {} })
+        expect(screen.getByText('No sessions match your filters.')).toBeTruthy()
+        update({ machinesById: both })
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+        expect(onSelect).not.toHaveBeenCalled()
+    })
+
+    it('hides the summary when the only known machine is offline', () => {
+        localStorage.setItem('hapi-session-list-online-machines-only', 'true')
+        renderSessionList(multiMachineSessions, {
+            'machine-1': makeMachine({ id: 'machine-1', active: false })
+        })
+        expect(screen.queryByText('Mint')).toBeNull()
+        expect(screen.getByText('No sessions match your filters.')).toBeTruthy()
+    })
+
+    it('limits content search candidates and results to online machines', async () => {
+        localStorage.setItem('hapi-session-list-online-machines-only', 'true')
+        const searchSessionContent = vi.fn().mockResolvedValue({
+            results: multiMachineSessions.map(session => ({
+                session,
+                match: { messageId: session.id, role: 'user', seq: 1, createdAt: 1, snippet: 'query result' }
+            }))
+        })
+        const api = { searchSessionContent, getScratchlistSessionIds: async () => [] } as unknown as ApiClient
+        renderSessionList(multiMachineSessions, api, vi.fn(), {
+            machinesById: { 'machine-1': makeMachine({ id: 'machine-1' }) }
+        })
+        fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+        fireEvent.click(screen.getByTestId('session-list-search-scope'))
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'query' } })
+        await screen.findByText(/query result/)
+        expect(searchSessionContent.mock.calls[0][3]).toEqual(['session-m1'])
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        expect(screen.queryByTitle('/work/docs')).toBeNull()
+    })
+
+    it('lets users retry a failed machine request without disabling the online filter', () => {
+        localStorage.setItem('hapi-session-list-online-machines-only', 'true')
+        const onRetryMachines = vi.fn()
+        const { update } = renderSessionList(multiMachineSessions, {}, vi.fn(), {
+            machineListState: 'error',
+            onRetryMachines
+        })
+        fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Retry' }))
+        expect(onRetryMachines).toHaveBeenCalledTimes(1)
+        update({ machineListState: 'loading' })
+        expect(screen.queryByRole('alert')).toBeNull()
+        expect(screen.getByText('Loading machines…')).toBeTruthy()
+        update({ machineListState: 'ready', machinesById: { 'machine-1': makeMachine({ id: 'machine-1' }) } })
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        expect(screen.queryByTitle('/work/docs')).toBeNull()
+    })
+
+    it('distinguishes unavailable machine data from an empty online list', () => {
+        localStorage.setItem('hapi-session-list-online-machines-only', 'true')
+        const { update } = renderSessionList(multiMachineSessions, {}, vi.fn(), { machineListState: 'loading' })
+        expect(screen.getByText('Loading machines…')).toBeTruthy()
+        expect(screen.queryByText('No sessions match your filters.')).toBeNull()
+        update({ machineListState: 'error' })
+        expect(screen.getByRole('alert')).toHaveTextContent('Could not load online machines')
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Online machines only' }))
+        expect(screen.queryByRole('alert')).toBeNull()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
     })
 
     it('shows a compact summary row instead of filter chips on a single machine', () => {
@@ -263,6 +1052,14 @@ describe('SessionList machine filter', () => {
         expect(screen.getByTitle('/work/read')).toBeTruthy()
     })
 
+    it('keeps the unread-only empty state when online filtering is off', () => {
+        localStorage.setItem('hapi-session-list-unread-only', 'true')
+        renderSessionList([makeSession({
+            id: 'read', contentRevision: 1, readState: { readRevision: 1, manualUnread: false, version: 0 }
+        })])
+        expect(screen.getByText('No sessions match your filters.')).toBeTruthy()
+    })
+
     it('preserves a selected machine when unread filtering has no matches for it', () => {
         const readState = (readRevision: number) => ({ readRevision, manualUnread: false, version: 0 })
         renderSessionList([
@@ -375,6 +1172,7 @@ describe('SessionList machine filter', () => {
             'Allsessions',
             'Activeonly',
             'Archivedonly',
+            'Onlinemachinesonly',
             'Unreadonly',
             'Updateddate',
             'Activenow',
@@ -406,6 +1204,7 @@ describe('SessionList session filter menu', () => {
             'All sessions',
             'Active only',
             'Archived only',
+            'Online machines only',
             'Unread only',
             'Updated date',
             'Active now',
@@ -500,10 +1299,7 @@ describe('SessionList session filter menu', () => {
         fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'With drafts only' }))
         await waitFor(() => expect(getScratchlistSessionIds).toHaveBeenCalledTimes(1))
 
-        const scrollContainer = document.querySelector('.session-list-scrollbar-left') as HTMLElement
-        fireEvent.touchStart(scrollContainer, { touches: [{ clientY: 100 }] })
-        fireEvent.touchMove(scrollContainer, { touches: [{ clientY: 180 }] })
-        fireEvent.touchEnd(scrollContainer)
+        pullToRefresh()
 
         await waitFor(() => {
             expect(onRefresh).toHaveBeenCalledTimes(1)

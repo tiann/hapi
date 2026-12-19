@@ -136,11 +136,17 @@ matching rows.
 
 ## Filters and display settings
 
-- **Sort and filter** in the list toolbar holds the rarely changed view
-  choices: sort by last message (the default) or date created; **Active
-  first** (on by default); show all sessions, active only, or archived only;
-  and **Unread only**. The currently open session stays visible. Choices are
-  remembered locally, and a dot on the button marks a non-default view.
+- **Sort and filter** in the list toolbar lets you sort by last message
+  (the default) or date created, toggle **Active first** (on by default),
+  and filter by session status or **Unread only**. These filters keep the
+  open session visible. Choices are remembered locally, and a dot on the
+  button marks a non-default view.
+- **Online machines only** is an independent checkbox under **Show**. It
+  works with **All sessions**, **Active only**, and **Archived only**.
+  For example, choose **All sessions** and check **Online machines only**
+  to hide offline machines while keeping archived sessions on online machines.
+  If a machine goes offline, its sessions disappear from the list, but
+  the current conversation stays open.
 - **Machine** filters can be applied when more than one machine is present:
   chips under the toolbar on wide screens, a filter button in the toolbar on
   narrow ones. The selection is remembered locally in the browser and falls

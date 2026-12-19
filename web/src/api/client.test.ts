@@ -96,6 +96,12 @@ describe('ApiClient error mapping', () => {
         })
     })
 
+    it('requests the online machine list without a cached fallback', async () => {
+        fetchMock.mockResolvedValueOnce(Response.json({ machines: [] }))
+        await new ApiClient('test-token').getMachines()
+        expect(fetchMock).toHaveBeenCalledWith('/api/machines', expect.objectContaining({ cache: 'no-store' }))
+    })
+
     it('passes an optional maxBytes bound to session file reads', async () => {
         fetchMock.mockResolvedValueOnce(
             new Response(JSON.stringify({ success: true, content: '' }), { status: 200 })

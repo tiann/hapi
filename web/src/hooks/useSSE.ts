@@ -1,6 +1,6 @@
 import { mergeReadState } from '@hapi/protocol'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { partialMatchKey, useQueryClient, type QueryKey } from '@tanstack/react-query'
 import {
     compareSessionSummaries,
     computePendingRequestKinds,
@@ -26,6 +26,7 @@ import type {
     SyncEvent
 } from '@/types/api'
 import { observeSessionDetail } from '@/lib/sessionDetailRead'
+import { latestOnlineMachine, machineListReadCount, observeMachineUpdate } from '@/lib/machineListRead'
 import { queryKeys } from '@/lib/query-keys'
 import { applyAgyCatalogAnnouncement } from '@/lib/agyCatalogAnnouncement'
 import { clearMessageWindow, getMessageWindowState, ingestIncomingMessages, markMessagesConsumed, markMessagesIndeterminate, markMessagesDispatching, markMessagesRequeued, removeOptimisticMessage, updateMessageStatus } from '@/lib/message-window-store'
@@ -267,7 +268,7 @@ export function useSSE(options: {
      * when the hub replayed everything missed since the last connection, so
      * the caller can skip its full REST resync.
      */
-    onConnect?: (info: { resumed: boolean }) => void
+    onConnect?: (info: { resumed: boolean }) => QueryKey[] | void
     onDisconnect?: (reason: string) => void
     onError?: (error: unknown) => void
     onToast?: (event: ToastEvent) => void
@@ -282,11 +283,11 @@ export function useSSE(options: {
     const invalidationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
     const pendingInvalidationsRef = useRef<{
         sessions: boolean
-        machines: boolean
+        machineReadsAtQueue: number | null
         sessionIds: Set<string>
         scratchlistSessionIds: Set<string>
         scratchlistStatus: boolean
-    }>({ sessions: false, machines: false, sessionIds: new Set(), scratchlistSessionIds: new Set(), scratchlistStatus: false })
+    }>({ sessions: false, machineReadsAtQueue: null, sessionIds: new Set(), scratchlistSessionIds: new Set(), scratchlistStatus: false })
     const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
     const reconnectAttemptRef = useRef(0)
     // Set when a reconnect was due while the tab was hidden. Hidden tabs do
@@ -330,18 +331,24 @@ export function useSSE(options: {
     }, [scope, subscription.all, subscription.sessionId, subscription.machineId])
 
     useEffect(() => {
-        if (!options.enabled) {
-            eventSourceRef.current?.close()
-            eventSourceRef.current = null
+        const pending = pendingInvalidationsRef.current
+        return () => {
             if (invalidationTimerRef.current) {
                 clearTimeout(invalidationTimerRef.current)
                 invalidationTimerRef.current = null
             }
-            pendingInvalidationsRef.current.sessions = false
-            pendingInvalidationsRef.current.machines = false
-            pendingInvalidationsRef.current.sessionIds.clear()
-            pendingInvalidationsRef.current.scratchlistSessionIds.clear()
-            pendingInvalidationsRef.current.scratchlistStatus = false
+            pending.sessions = false
+            pending.machineReadsAtQueue = null
+            pending.sessionIds.clear()
+            pending.scratchlistSessionIds.clear()
+            pending.scratchlistStatus = false
+        }
+    }, [options.baseUrl, options.enabled, options.token, subscriptionKey, queryClient])
+
+    useEffect(() => {
+        if (!options.enabled) {
+            eventSourceRef.current?.close()
+            eventSourceRef.current = null
             if (reconnectTimerRef.current) {
                 clearTimeout(reconnectTimerRef.current)
                 reconnectTimerRef.current = null
@@ -425,7 +432,7 @@ export function useSSE(options: {
             const pending = pendingInvalidationsRef.current
             if (
                 !pending.sessions
-                && !pending.machines
+                && pending.machineReadsAtQueue === null
                 && pending.sessionIds.size === 0
                 && pending.scratchlistSessionIds.size === 0
                 && !pending.scratchlistStatus
@@ -434,13 +441,13 @@ export function useSSE(options: {
             }
 
             const shouldInvalidateSessions = pending.sessions
-            const shouldInvalidateMachines = pending.machines
+            const shouldInvalidateMachines = pending.machineReadsAtQueue === machineListReadCount(queryClient)
             const shouldInvalidateScratchlistStatus = pending.scratchlistStatus
             const sessionIds = Array.from(pending.sessionIds)
             const scratchlistSessionIds = Array.from(pending.scratchlistSessionIds)
 
             pending.sessions = false
-            pending.machines = false
+            pending.machineReadsAtQueue = null
             pending.scratchlistStatus = false
             pending.sessionIds.clear()
             pending.scratchlistSessionIds.clear()
@@ -459,7 +466,7 @@ export function useSSE(options: {
                 tasks.push(queryClient.invalidateQueries({ queryKey: queryKeys.scratchlistSessionIds }))
             }
             if (shouldInvalidateMachines) {
-                tasks.push(queryClient.invalidateQueries({ queryKey: queryKeys.machines }))
+                tasks.push(queryClient.invalidateQueries({ queryKey: queryKeys.machines }, { cancelRefetch: false }))
             }
 
             if (tasks.length === 0) {
@@ -499,7 +506,7 @@ export function useSSE(options: {
         }
 
         const queueMachinesInvalidation = () => {
-            pendingInvalidationsRef.current.machines = true
+            pendingInvalidationsRef.current.machineReadsAtQueue = machineListReadCount(queryClient)
             scheduleInvalidationFlush()
         }
 
@@ -854,7 +861,8 @@ export function useSSE(options: {
             })
         }
 
-        const upsertMachine = (machine: Machine) => {
+        const upsertOnlineMachine = (machine: Machine) => {
+            observeMachineUpdate(queryClient, machine.id, machine)
             queryClient.setQueryData<MachinesResponse | undefined>(queryKeys.machines, (previous) => {
                 if (!previous) {
                     return previous
@@ -862,16 +870,8 @@ export function useSSE(options: {
 
                 const nextMachines = previous.machines.slice()
                 const index = nextMachines.findIndex((item) => item.id === machine.id)
-                if (!machine.active) {
-                    if (index >= 0) {
-                        nextMachines.splice(index, 1)
-                        return { ...previous, machines: nextMachines }
-                    }
-                    return previous
-                }
-
                 if (index >= 0) {
-                    nextMachines[index] = machine
+                    nextMachines[index] = latestOnlineMachine(nextMachines[index], machine)
                 } else {
                     nextMachines.push(machine)
                 }
@@ -880,6 +880,7 @@ export function useSSE(options: {
         }
 
         const removeMachine = (machineId: string) => {
+            observeMachineUpdate(queryClient, machineId, null)
             queryClient.setQueryData<MachinesResponse | undefined>(queryKeys.machines, (previous) => {
                 if (!previous) {
                     return previous
@@ -914,7 +915,20 @@ export function useSSE(options: {
                 // the field, which safely reads as a full resync.
                 const resumed = data && typeof data === 'object'
                     && (data as { resume?: unknown }).resume === 'ok'
-                onConnectRef.current?.({ resumed: Boolean(resumed) })
+                const resyncKeys = onConnectRef.current?.({ resumed: Boolean(resumed) })
+                if (resyncKeys?.length && invalidationTimerRef.current !== null) {
+                    const pending = pendingInvalidationsRef.current
+                    const covered = (key: QueryKey) => resyncKeys.some(prefix => partialMatchKey(key, prefix))
+                    if (covered(queryKeys.sessions)) pending.sessions = false
+                    if (covered(queryKeys.machines)) pending.machineReadsAtQueue = null
+                    if (covered(queryKeys.scratchlistSessionIds)) pending.scratchlistStatus = false
+                    for (const id of pending.sessionIds) {
+                        if (covered(queryKeys.session(id))) pending.sessionIds.delete(id)
+                    }
+                    for (const id of pending.scratchlistSessionIds) {
+                        if (covered(queryKeys.scratchlist(id))) pending.scratchlistSessionIds.delete(id)
+                    }
+                }
             }
 
             if (event.type === 'toast') {
@@ -1036,21 +1050,18 @@ export function useSSE(options: {
             }
 
             if (event.type === 'machine-updated') {
+                const state = queryClient.getQueryState(queryKeys.machines)
+                let needsRefresh = state?.data === undefined || state.isInvalidated || state.fetchFailureCount > 0
                 if (isMachineRecord(event.data)) {
-                    upsertMachine(event.data)
-                } else if (event.data === null) {
+                    if (event.data.active) upsertOnlineMachine(event.data)
+                    else removeMachine(event.data.id)
+                } else if (event.data === null || getMachinePatch(event.data)?.active === false) {
                     removeMachine(event.machineId)
                 } else {
-                    const patch = getMachinePatch(event.data)
-                    if (patch?.active === false) {
-                        removeMachine(event.machineId)
-                    } else {
-                        queueMachinesInvalidation()
-                    }
+                    observeMachineUpdate(queryClient, event.machineId, 'refetch')
+                    needsRefresh = true
                 }
-                if (event.data === undefined) {
-                    queueMachinesInvalidation()
-                }
+                if (needsRefresh && (!state || state.fetchStatus === 'idle')) queueMachinesInvalidation()
             }
 
             onEventRef.current(event)
@@ -1171,15 +1182,6 @@ export function useSSE(options: {
             clearInterval(watchdogTimer)
             clearTimeout(connectDeadlineTimer)
             document.removeEventListener('visibilitychange', onVisibilityChange)
-            if (invalidationTimerRef.current) {
-                clearTimeout(invalidationTimerRef.current)
-                invalidationTimerRef.current = null
-            }
-            pendingInvalidationsRef.current.sessions = false
-            pendingInvalidationsRef.current.machines = false
-            pendingInvalidationsRef.current.sessionIds.clear()
-            pendingInvalidationsRef.current.scratchlistSessionIds.clear()
-            pendingInvalidationsRef.current.scratchlistStatus = false
             if (reconnectTimerRef.current) {
                 clearTimeout(reconnectTimerRef.current)
                 reconnectTimerRef.current = null

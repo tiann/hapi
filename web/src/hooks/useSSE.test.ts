@@ -2,10 +2,13 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, renderHook } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { SessionSummary } from '@/types/api'
-import type { Session } from '@/types/api'
+import type { ApiClient } from '@/api/client'
+import { useMachines } from '@/hooks/queries/useMachines'
+import { useSessions } from '@/hooks/queries/useSessions'
+import type { Session, SessionSummary } from '@/types/api'
 import { readSessionWithLiveUpdates } from '@/lib/sessionDetailRead'
 import { queryKeys } from '@/lib/query-keys'
+import { getAppSseResyncQueryKeys, resyncAppQuery } from '@/lib/sseResync'
 import { reconcileDelayedListSession } from '@/lib/sessionPatch'
 import { findLatestCompletedBoundaryId } from '@/lib/assistant-runtime'
 import type { VisibleChatBlock } from '@/chat/toolGroups'
@@ -64,26 +67,26 @@ class FakeEventSource {
         this.onopen?.()
     }
 
-    simulateMessage(data: unknown): void {
-        this.onmessage?.({ data: JSON.stringify(data) } as MessageEvent<string>)
+    simulateMessage(data: unknown, lastEventId = ''): void {
+        this.onmessage?.(new MessageEvent('message', { data: JSON.stringify(data), lastEventId }))
     }
 }
 
-function renderUseSSE(options?: {
-    onDisconnect?: (reason: string) => void
-}) {
-    const queryClient = new QueryClient()
+type SseOptions = Parameters<typeof useSSE>[0]
+
+function renderUseSSE(options: Partial<SseOptions> = {}, queryClient = new QueryClient()) {
     const wrapper = ({ children }: { children: ReactNode }) =>
         createElement(QueryClientProvider, { client: queryClient }, children)
-    const hook = renderHook(() => useSSE({
+    const initialProps: SseOptions = {
         enabled: true,
         token: 'test-token',
         baseUrl: 'http://hub.test',
         subscription: { all: true },
         onEvent: () => {},
-        onDisconnect: options?.onDisconnect
-    }), { wrapper })
-    return { ...hook, queryClient }
+        ...options
+    }
+    const hook = renderHook(useSSE, { wrapper, initialProps })
+    return { ...hook, queryClient, wrapper, initialProps }
 }
 
 describe('useSSE connection liveness (mobile suspend/resume)', () => {
@@ -185,6 +188,200 @@ describe('useSSE connection liveness (mobile suspend/resume)', () => {
         expect(FakeEventSource.instances[1]?.readyState).toBe(FakeEventSource.CLOSED)
 
         unmount()
+    })
+})
+
+describe('useSSE pending refreshes', () => {
+    beforeEach(() => {
+        vi.useFakeTimers()
+        vi.spyOn(Math, 'random').mockReturnValue(0)
+        FakeEventSource.instances = []
+        vi.stubGlobal('EventSource', FakeEventSource)
+    })
+
+    afterEach(() => {
+        vi.restoreAllMocks()
+        vi.unstubAllGlobals()
+        vi.useRealTimers()
+    })
+
+    function renderGlobalStream() {
+        const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 0, staleTime: 5000 } } })
+        return renderUseSSE({
+            scope: 'global',
+            onConnect: info => {
+                const keys = getAppSseResyncQueryKeys(info, false)
+                for (const key of keys) void resyncAppQuery(client, key)
+                return keys
+            }
+        }, client)
+    }
+
+    function queueUpdates(source: FakeEventSource, sessionId: string) {
+        source.simulateMessage({ type: 'session-updated', sessionId, data: { scratchlistUpdatedAt: 1234 } })
+        source.simulateMessage({ type: 'machine-updated', machineId: 'mint' }, 'hub:42:team')
+    }
+
+    function reconnect(resume: 'ok' | 'gap') {
+        const sources = FakeEventSource.instances
+        const previous = sources.length
+        act(() => {
+            sources[previous - 1].onerror?.({})
+            vi.advanceTimersByTime(1)
+        })
+        expect(sources).toHaveLength(previous + 1)
+        const next = sources[previous]
+        expect(new URL(next.url).searchParams.get('lastEventId')).toBe('hub:42:team')
+        act(() => {
+            next.simulateOpen()
+            next.simulateMessage({ type: 'connection-changed', data: { subscriptionId: 'new', resume } })
+        })
+        return next
+    }
+
+    it('batches updates across repeated reconnects without delaying or duplicating the refresh', () => {
+        const { queryClient } = renderGlobalStream()
+        const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+        act(() => {
+            queueUpdates(FakeEventSource.instances[0], 'first')
+            vi.advanceTimersByTime(5)
+        })
+        const next = reconnect('ok')
+        act(() => queueUpdates(next, 'second'))
+        reconnect('ok')
+        expect(invalidate).not.toHaveBeenCalled()
+        act(() => vi.advanceTimersByTime(9))
+        const keys = [
+            queryKeys.sessions, queryKeys.machines, queryKeys.scratchlistSessionIds,
+            queryKeys.session('first'), queryKeys.session('second'),
+            queryKeys.scratchlist('first'), queryKeys.scratchlist('second')
+        ]
+        expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey)).toEqual(expect.arrayContaining(keys))
+        act(() => vi.advanceTimersByTime(5000))
+        expect(invalidate).toHaveBeenCalledTimes(keys.length)
+    })
+
+    it('refreshes an invalidated list even when the next event only removes one machine', async () => {
+        const { wrapper, queryClient } = renderGlobalStream()
+        queryClient.setQueryData(queryKeys.machines, { machines: [{ id: 'mint' }, { id: 'teemo' }] })
+        const getMachines = vi.fn().mockResolvedValue({ machines: [] })
+        const api = { getMachines } as unknown as ApiClient
+        const { result } = renderHook(() => useMachines(api, true), { wrapper })
+        await queryClient.invalidateQueries({ queryKey: queryKeys.machines, refetchType: 'none' })
+        expect(getMachines).not.toHaveBeenCalled()
+        act(() => FakeEventSource.instances[0].simulateMessage({ type: 'machine-updated', machineId: 'mint', data: null }))
+        await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+        expect(getMachines).toHaveBeenCalledTimes(1)
+        expect(result.current.machines).toEqual([])
+    })
+
+    it.each(['resume', 'retry', 'gap', 'failure'] as const)('bounds machine requests after reconnect (%s)', async scenario => {
+        const { wrapper } = renderGlobalStream()
+        const getMachines = vi.fn().mockRejectedValue(new Error('Unavailable'))
+        const api = { getMachines } as unknown as ApiClient
+        const { result } = renderHook(() => useMachines(api, true), { wrapper })
+        await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+        expect(result.current.listState).toBe('error')
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        if (scenario !== 'failure') getMachines.mockResolvedValue({ machines: [{ id: 'mint', active: true }] })
+        act(() => FakeEventSource.instances[0].simulateMessage({ type: 'machine-updated', machineId: 'mint' }, 'hub:42:team'))
+        reconnect(scenario === 'gap' ? 'gap' : 'ok')
+        if (scenario === 'retry') await act(async () => { await result.current.refetch() })
+        await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+        if (scenario === 'failure') {
+            expect(result.current.listState).toBe('error')
+            expect(getMachines).toHaveBeenCalledTimes(4)
+            return
+        }
+        expect(result.current.machines.map(machine => machine.id)).toEqual(['mint'])
+        expect(result.current.listState).toBe('ready')
+        expect(getMachines).toHaveBeenCalledTimes(3)
+    })
+
+    it('keeps scratchlist details on a global gap without repeating the full sync', async () => {
+        const { wrapper, queryClient } = renderGlobalStream()
+        queryClient.setQueryData(queryKeys.sessions, { sessions: [] })
+        const getSessions = vi.fn().mockResolvedValue({ sessions: [] })
+        const api = { getSessions } as unknown as ApiClient
+        renderHook(() => useSessions(api), { wrapper })
+        const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+        act(() => queueUpdates(FakeEventSource.instances[0], 'first'))
+        reconnect('gap')
+        await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.scratchlist('first') })
+        expect(getSessions).toHaveBeenCalledTimes(1)
+        expect(invalidate).toHaveBeenCalledTimes(getAppSseResyncQueryKeys({ resumed: false }, false).length + 1)
+    })
+
+    it('refreshes updates received after the global sync starts in the same batch', async () => {
+        const { queryClient } = renderGlobalStream()
+        const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+        act(() => queueUpdates(FakeEventSource.instances[0], 'first'))
+        const next = reconnect('gap')
+        await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+        invalidate.mockClear()
+        act(() => {
+            queueUpdates(next, 'second')
+            vi.advanceTimersByTime(100)
+        })
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.session('second') })
+        expect(invalidate).not.toHaveBeenCalledWith({ queryKey: queryKeys.session('first') })
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.scratchlist('first') })
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.scratchlist('second') })
+        expect(invalidate).toHaveBeenCalledTimes(6)
+    })
+
+    it('keeps session details on a session stream gap without a global sync', () => {
+        const { queryClient } = renderUseSSE({ subscription: { sessionId: 'first' } })
+        const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+        act(() => FakeEventSource.instances[0].simulateMessage({
+            type: 'session-updated', sessionId: 'first', data: { scratchlistUpdatedAt: 1234 }
+        }, 'hub:42:team'))
+        reconnect('gap')
+        act(() => vi.advanceTimersByTime(100))
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.session('first') })
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.scratchlist('first') })
+        expect(invalidate).toHaveBeenCalledTimes(4)
+    })
+
+    it('keeps a pending update when a hidden tab reconnects on visibility change', () => {
+        const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+        const { queryClient } = renderGlobalStream()
+        const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+        act(() => {
+            queueUpdates(FakeEventSource.instances[0], 'first')
+            FakeEventSource.instances[0].onerror?.({})
+        })
+        expect(FakeEventSource.instances).toHaveLength(1)
+        visibility.mockReturnValue('visible')
+        act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+        expect(FakeEventSource.instances).toHaveLength(2)
+        act(() => vi.advanceTimersByTime(100))
+        expect(invalidate).toHaveBeenCalledTimes(5)
+    })
+
+    it.each([
+        ['disable', { enabled: false }],
+        ['token', { token: 'another-token' }],
+        ['hub', { baseUrl: 'http://other.test' }],
+        ['subscription', { subscription: { sessionId: 'second' } }],
+        ['unmount', null]
+    ] as const)('discards the old batch on %s', (_reason, change) => {
+        const { queryClient, initialProps, rerender, unmount } = renderUseSSE()
+        const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+        act(() => queueUpdates(FakeEventSource.instances[0], 'first'))
+        if (change) rerender({ ...initialProps, ...change })
+        else unmount()
+        act(() => vi.advanceTimersByTime(100))
+        expect(invalidate).not.toHaveBeenCalled()
+        if (change && !('enabled' in change)) {
+            act(() => {
+                FakeEventSource.instances[1].simulateMessage({ type: 'session-updated', sessionId: 'second' })
+                vi.advanceTimersByTime(100)
+            })
+            expect(invalidate).toHaveBeenCalledTimes(2)
+            expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.session('second') })
+        }
     })
 })
 
