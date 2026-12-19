@@ -7100,6 +7100,14 @@ export class SyncEngine {
             if (needsReadyBeforeSuccess) {
                 const readyResult = await this.waitForSessionReady(spawnResult.sessionId)
                 if (readyResult !== 'ready') {
+                    // 'ended' is itself a confirmation (waitForSessionReady
+                    // observed session.active go false). 'timeout' means
+                    // every poll up to the deadline still saw it active -
+                    // ambiguous by default, same as the becameActive case
+                    // above, unless a PTY/Pi branch below actually confirms
+                    // termination (this also covers the Cursor-ACP-merge
+                    // sub-case, which has no termination check of its own).
+                    let confirmedNotRunning = readyResult === 'ended'
                     if (resumedStartingMode === 'pty' && readyResult === 'timeout') {
                         let status: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
                         try {
@@ -7142,6 +7150,7 @@ export class SyncEngine {
                                 rollbackSafe: false,
                             }
                         }
+                        confirmedNotRunning = true
                     }
                     if (requiresPiNativeReady && readyResult !== 'ended') {
                         const inactive = await this.terminateInPlacePiResume(
@@ -7153,6 +7162,7 @@ export class SyncEngine {
                             await this.quarantinePiResume(access.sessionId, namespace, targetMachine.id)
                             return { type: 'error', message: 'Pi native resume timed out and the child is still active', code: 'resume_failed', rollbackSafe: false }
                         }
+                        confirmedNotRunning = true
                     }
                     if (resumedStartingMode === 'pty') {
                         try {
@@ -7180,7 +7190,12 @@ export class SyncEngine {
                         : readyResult === 'ended'
                             ? 'Session ended before Cursor ACP load completed'
                             : 'Session failed to become ready'
-                    return { type: 'error', message, code: 'resume_failed' }
+                    return {
+                        type: 'error',
+                        message,
+                        code: 'resume_failed',
+                        ...(confirmedNotRunning ? {} : { rollbackSafe: false })
+                    }
                 }
             }
 
@@ -7193,7 +7208,11 @@ export class SyncEngine {
                         await this.sessionCache.mergeSessions(access.sessionId, spawnResult.sessionId, namespace)
                     } catch (error) {
                         const message = error instanceof Error ? error.message : 'Failed to merge resumed session'
-                        return { type: 'error', message, code: 'resume_failed' }
+                        // spawnResult.sessionId is confirmed active by this
+                        // point (becameActive, or readyResult === 'ready') -
+                        // never safe to restore 'archived' over a live child
+                        // just because the merge write itself failed.
+                        return { type: 'error', message, code: 'resume_failed', rollbackSafe: false }
                     }
                 }
             }
