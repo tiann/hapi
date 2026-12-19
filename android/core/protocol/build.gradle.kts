@@ -37,8 +37,10 @@ dependencies {
 }
 
 tasks.test {
-    // Golden fixtures live at the repo root (outside the Gradle root dir).
-    // Track K (M2) drops conformance fixtures into shared/fixtures/; protocol
-    // tests read them via this system property -- no build changes needed then.
-    systemProperty("hapi.fixtures.dir", rootDir.parentFile.resolve("shared/fixtures").absolutePath)
+    // Golden fixtures live at the repo root, outside the Gradle root dir.
+    // They are a task input, so edits under shared/fixtures/ rerun these tests
+    // instead of being skipped as up-to-date or restored from the build cache.
+    val fixturesDir = rootDir.parentFile.resolve("shared/fixtures")
+    inputs.dir(fixturesDir).withPropertyName("hapiFixtures").withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty("hapi.fixtures.dir", fixturesDir.absolutePath)
 }
