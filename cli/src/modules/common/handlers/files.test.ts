@@ -389,6 +389,9 @@ describe('file RPC handlers', () => {
         let release!: () => void
         const started = new Promise<void>(resolve => { start = resolve })
         vi.mocked(readFile).mockImplementation(async (path, options) => {
+            if (String(path) === join(rootDir, 'local.md')) {
+                await new Promise(resolve => setTimeout(resolve, 11_000))
+            }
             if (String(path) !== sibling) return fs.readFile(path, options)
             start()
             await new Promise<void>(resolve => { release = resolve })
@@ -400,38 +403,61 @@ describe('file RPC handlers', () => {
         try {
             await vi.advanceTimersByTimeAsync(5_000)
             expect(await first).toMatchObject({ success: false, error: expect.stringContaining('ETIMEDOUT') })
-            for (const path of ['local.md', join(rootDir, 'local.md')]) {
-                expect(await read(path)).toMatchObject({ success: true, content: Buffer.from('workspace').toString('base64') })
+            const local = Promise.all([read('local.md'), read(join(rootDir, 'local.md'))])
+            await vi.waitFor(() => expect(vi.mocked(readFile).mock.calls).toHaveLength(3))
+            await vi.advanceTimersByTimeAsync(11_000)
+            for (const result of await local) {
+                expect(result).toMatchObject({ success: true, content: Buffer.from('workspace').toString('base64') })
             }
         } finally { release() }
     })
 
-    it('skips a busy nested root when retrying through a workspace symlink', async () => {
+    it.each(['direct', 'alias', 'alias stat'])('skips a busy nested root (%s) when retrying through a workspace symlink', async mode => {
         const nested = join(rootDir, 'mount')
         const file = join(nested, 'notes.md')
         const requested = join('linked', 'notes.md')
         await mkdir(nested)
+        const configured = mode === 'direct' ? nested : join(fixtureDir, 'alias')
+        if (configured !== nested) await symlink(nested, configured, process.platform === 'win32' ? 'junction' : 'dir')
         await writeFile(file, 'stalled')
         await symlink(nested, join(rootDir, 'linked'), process.platform === 'win32' ? 'junction' : 'dir')
         await mkdir(join(readRoot, 'linked'))
         await writeFile(join(readRoot, requested), 'fallback')
-        vi.stubEnv('HAPI_READ_ROOTS', [nested, readRoot].join(delimiter))
+        vi.stubEnv('HAPI_READ_ROOTS', [configured, readRoot].join(delimiter))
         let start!: () => void
         let release!: () => void
         const started = new Promise<void>(resolve => { start = resolve })
-        vi.mocked(readFile).mockImplementationOnce(() => new Promise(resolve => {
-            release = () => resolve(Buffer.from('stalled'))
-            start()
-        }))
+        const blocked = new Promise<void>(resolve => { release = resolve })
+        if (mode === 'alias stat') {
+            const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises')
+            vi.mocked(stat).mockImplementation(async (path, options) => {
+                if (String(path) === nested) {
+                    start()
+                    await blocked
+                }
+                return fs.stat(path, options)
+            })
+        } else {
+            vi.mocked(readFile).mockImplementationOnce(async () => {
+                start()
+                await blocked
+                return Buffer.from('stalled')
+            })
+        }
         vi.useFakeTimers()
-        const first = read(file)
+        const first = read(join(configured, 'notes.md'))
         await started
         try {
             await vi.advanceTimersByTimeAsync(5_000)
-            expect(await first).toMatchObject({ success: false, error: expect.stringContaining('ETIMEDOUT') })
+            expect(await first).toMatchObject(mode === 'alias stat' ? { success: false }
+                : { success: false, error: expect.stringContaining('ETIMEDOUT') })
+            vi.mocked(readFile).mockClear()
             expect(await read(requested)).toMatchObject({ success: true, content: Buffer.from('fallback').toString('base64') })
-            expect(vi.mocked(readFile).mock.calls.map(([path]) => path)).toEqual([file, join(readRoot, requested)])
+            expect(vi.mocked(readFile).mock.calls.map(([path]) => path)).toEqual([join(readRoot, requested)])
         } finally { release() }
+        await vi.waitFor(async () => expect(await read(requested)).toMatchObject({
+            success: true, content: Buffer.from('stalled').toString('base64')
+        }))
     })
 
     it('retains workspace symlink resolution EIO while trying later roots', async () => {

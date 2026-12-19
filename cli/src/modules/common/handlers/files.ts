@@ -35,9 +35,14 @@ interface WriteFileResponse {
 }
 
 const OPTIONAL_ROOT_PROBE_BUDGET_MS = 10_000
-const pendingOptionalOperations = new Map<string, { pending: Promise<unknown>; signal: AbortSignal }>()
+interface OptionalOperation {
+    pending: Promise<unknown>
+    signal: AbortSignal
+    canonicalRoot?: string
+}
+const pendingOptionalOperations = new Map<string, OptionalOperation>()
 
-function optionalOperation<T>(root: string, probe: () => Promise<T>, signal: AbortSignal): Promise<T> {
+function optionalOperation<T>(root: string, probe: (operation: OptionalOperation) => Promise<T>, signal: AbortSignal): Promise<T> {
     const active = pendingOptionalOperations.get(root)
     if (active) {
         if (active.signal.aborted) {
@@ -48,8 +53,8 @@ function optionalOperation<T>(root: string, probe: () => Promise<T>, signal: Abo
             return optionalOperation(root, probe, signal)
         })
     }
-    const pending = Promise.resolve().then(probe)
-    const operation = { pending, signal }
+    const pending = Promise.resolve().then(() => probe(operation))
+    const operation: OptionalOperation = { pending, signal }
     pendingOptionalOperations.set(root, operation)
     const release = () => {
         if (pendingOptionalOperations.get(root) === operation) pendingOptionalOperations.delete(root)
@@ -76,8 +81,9 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
             // Divide the request budget equally so a stalled root leaves time
             // for later roots without changing their lookup order.
             root.realPath = await Promise.race([
-                optionalOperation(root.path, async () => {
+                optionalOperation(root.path, async operation => {
                     const canonical = await realpath(root.path)
+                    operation.canonicalRoot = canonical
                     controller.signal.throwIfAborted()
                     return (await stat(canonical)).isDirectory() ? canonical : null
                 }, controller.signal),
@@ -136,7 +142,14 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
             let timer: ReturnType<typeof setTimeout> | undefined
             try {
                 return await Promise.race([
-                    optionalOperation(operationRoot === roots[0] ? candidate : operationRoot.path, probe, candidateController.signal),
+                    optionalOperation(
+                        operationRoot === roots[0] ? candidate : operationRoot.path,
+                        operation => {
+                            if (operationRoot !== roots[0] && operationRoot.realPath) operation.canonicalRoot = operationRoot.realPath
+                            return probe()
+                        },
+                        candidateController.signal
+                    ),
                     new Promise<never>((_resolve, reject) => {
                         timer = setTimeout(() => {
                             candidateController.abort()
@@ -192,7 +205,13 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
                 continue
             }
             // A workspace grant does not clear pending I/O on a nested mount.
-            if (inWorkspace && matchingOptionalRoots.some(root => pendingOptionalOperations.get(root.path)?.signal.aborted)) {
+            if (inWorkspace && roots.slice(1).some(root => {
+                const active = pendingOptionalOperations.get(root.path)
+                if (!active?.signal.aborted) return false
+                const directory = active.canonicalRoot
+                return matchingOptionalRoots.includes(root)
+                    || (directory !== undefined && !contains(directory, realCwd) && contains(directory, realPath))
+            })) {
                 lookupError ??= 'Optional read root has pending I/O (ETIMEDOUT)'
                 continue
             }
