@@ -3745,11 +3745,14 @@ export function SessionList(props: {
     )
 
     // Opening a member reopens a list that was folded by hand earlier.
+    const lastSelectedMember = useRef<{ id: string; leaderId: string } | null>(null)
     const selectedMemberLeaderId = selectedSessionId
         ? sessionGroupLayout.leaderIdByMember.get(selectedSessionId)
         : undefined
     useEffect(() => {
-        if (!selectedMemberLeaderId) return
+        if (lastSelectedMember.current?.id !== selectedSessionId) lastSelectedMember.current = null
+        if (!selectedSessionId || !selectedMemberLeaderId || lastSelectedMember.current?.leaderId === selectedMemberLeaderId) return
+        lastSelectedMember.current = { id: selectedSessionId, leaderId: selectedMemberLeaderId }
         setMemberListOverrides(prev => {
             if (prev.get(selectedMemberLeaderId) !== false) return prev
             const next = new Map(prev)
