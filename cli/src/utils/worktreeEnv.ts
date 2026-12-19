@@ -601,22 +601,23 @@ function pathEntriesWithoutRelative(rawPath: string): string | undefined {
     return filtered.length > 0 ? filtered : undefined;
 }
 
-// Known residual, deferred rather than silently missed: `GIT_CONFIG_GLOBAL`
-// and `GIT_CONFIG_SYSTEM` are forwarded verbatim below, and a RELATIVE
-// value in either resolves against the subprocess's `cwd` the same way
-// a relative PATH entry did — confirmed by direct repro, a relative
-// `GIT_CONFIG_GLOBAL` picked up a planted config file from the target
-// directory instead of the operator's real one. Narrower than the PATH
-// case: these are config FILE paths, not a search list, so there's no
+// Known residual, deferred rather than silently missed: `GIT_CONFIG_GLOBAL`,
+// `GIT_CONFIG_SYSTEM`, `HOME`, `USERPROFILE`, and `XDG_CONFIG_HOME` are all
+// forwarded verbatim below, and a RELATIVE value in any of them resolves
+// against the subprocess's `cwd` the same way a relative PATH entry did
+// — confirmed by direct repro for both `GIT_CONFIG_GLOBAL` and `HOME`,
+// each picking up a planted config file from the target directory
+// instead of the operator's real one. Narrower than the PATH case:
+// these are config FILE paths, not a search list, so there's no
 // equivalent "strip the dangerous entries, keep the rest" fix, only
 // "resolve absolute or drop" — and no demonstrated code-execution path
 // through the specific read-only probe subcommands this file calls
 // (`rev-parse` variants don't invoke hooks, a pager, or fsmonitor). Not
-// fixed here: an operator setting either to a relative path at all is
-// already an unusual configuration this probe doesn't control, and
-// widening scope for an unconfirmed-severity residual risks the same
-// "half-swept, looks deliberate" shape this PR has repeatedly paid for
-// elsewhere tonight. Left as a named, open question rather than a
+// fixed here: an operator setting any of these to a relative path at
+// all is already an unusual configuration this probe doesn't control,
+// and widening scope for an unconfirmed-severity residual risks the
+// same "half-swept, looks deliberate" shape this PR has repeatedly paid
+// for elsewhere tonight. Left as a named, open question rather than a
 // silent gap.
 export function minimalGitEnv(): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = {};
