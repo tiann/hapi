@@ -7296,7 +7296,29 @@ export class SyncEngine {
 
         let session = access.session
         if (session.metadata?.codexResumePending) {
+            // This exits before the isArchived snapshot/restore below ever
+            // runs, but resumeSessionUnlocked still clears archive metadata
+            // internally if the row was archived. Capture/restore here too,
+            // or a pending-Codex-resume reopen of an archived session never
+            // gets its metadata back on a confirmed-no-launch rejection.
+            const metadata = session.metadata
+            const archiveSnapshot = metadata?.lifecycleState === 'archived' ? {
+                lifecycleState: metadata.lifecycleState,
+                archivedBy: metadata.archivedBy,
+                archiveReason: metadata.archiveReason,
+                lifecycleStateSince: metadata.lifecycleStateSince
+            } : undefined
             const result = await this.resumeSessionUnlocked(sessionId, namespace)
+            if (archiveSnapshot && result.type === 'error') {
+                const current = this.sessionCache.getSessionByNamespace(sessionId, namespace)
+                if (result.rollbackSafe !== false && !current?.active) {
+                    try {
+                        await this.sessionCache.restoreSessionArchiveMetadata(sessionId, archiveSnapshot)
+                    } catch {
+                        // Swallow restore failures - the resume error is the more important signal.
+                    }
+                }
+            }
             return result.type === 'error' ? result : { type: 'success', sessionId: result.sessionId, resumed: true }
         }
         if (await this.recoverInactiveReservedClear(session, namespace)) {

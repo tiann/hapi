@@ -481,4 +481,32 @@ describe('archived Codex fork coordination', () => {
             expect(f.counts()).toEqual({ forks: 0, spawns: 0 })
         } finally { f.engine.stop() }
     })
+
+    it('restores archive metadata on reopen when a pending Codex resume reconciles into a confirmed pre-launch rejection', async () => {
+        // reopenSessionUnlocked's codexResumePending branch returns
+        // resumeSessionUnlocked's result directly, before ever reaching the
+        // isArchived snapshot/restore further down in the same function.
+        // resumeSessionUnlocked still clears archive metadata internally
+        // (the row is archived here), so without a snapshot/restore of its
+        // own in this branch, a confirmed-no-launch rejection after
+        // reconciliation left the row stranded unarchived.
+        const f = fixture()
+        try {
+            const current = f.store.sessions.getSession(f.source.id)!
+            f.store.sessions.updateSessionMetadata(f.source.id, {
+                ...current.metadata as object,
+                codexResumePending: { machineId: f.machineId, nativeSessionId: 'native-source' }
+            }, current.metadataVersion, 'ns')
+            ;(f.engine as unknown as { sessionCache: { refreshSession(id: string): void } }).sessionCache.refreshSession(f.source.id)
+            expect(f.engine.getSession(f.source.id)?.metadata?.lifecycleState).toBe('archived')
+
+            f.rpc.stopRunnerSession = async () => 'already_gone' // reconcileCodexResume succeeds
+            f.rpc.spawnSession = async () => ({ type: 'error', message: 'workspace missing', childStarted: false })
+
+            const result = await f.engine.reopenSession(f.source.id, 'ns')
+
+            expect(result.type).toBe('error')
+            expect(f.engine.getSession(f.source.id)?.metadata?.lifecycleState).toBe('archived')
+        } finally { f.engine.stop() }
+    })
 })
