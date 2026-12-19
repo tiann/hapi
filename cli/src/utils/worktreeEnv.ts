@@ -183,13 +183,21 @@ function withDiscoveryCeiling(env: NodeJS.ProcessEnv, ceiling: string): NodeJS.P
 //   escape a ceiling guards against — an invalid pointer fails loudly on
 //   its own, it doesn't nonfatal-skip upward — so its unfenced result is
 //   trusted directly, same as if no ceiling logic existed at all.
-// - A `.git` *directory* or bare candidate's unfenced result is only
-//   trusted if it matches what `gitEntry.at`'s own entry would resolve to
-//   if git considered it valid (`gitEntry.at/.git`, or `gitEntry.at`
-//   itself for bare) — if the probe resolved to something else, git
-//   silently escaped upward exactly the way the ceiling exists to catch,
-//   and this candidate can't be trusted without a fence we're unable to
-//   construct here.
+// - A `.git` *directory* or bare candidate needs a *separate* validation
+//   probe, `--absolute-git-dir`, rather than comparing `--git-common-dir`
+//   against `gitEntry.at`'s own entry directly: a `.git` directory (or a
+//   bare repo) can legitimately carry its own `commondir` file
+//   redirecting the shared object store elsewhere, in which case
+//   `--git-common-dir`'s CORRECT answer is that redirected location, not
+//   `gitEntry.at/.git` — confirmed by direct repro before trusting it,
+//   including that `--absolute-git-dir` still correctly reports
+//   `gitEntry.at`'s own administrative directory in that case (it answers
+//   "which gitdir is git using", not "where does its shared data live"),
+//   and that it ALSO still correctly escapes to the enclosing repository
+//   for the already-covered broken-checkout case. So `--absolute-git-dir`
+//   is what confirms git didn't skip past the candidate; `--git-common-dir`
+//   is the value actually trusted once that's confirmed, even when the
+//   two differ.
 function resolveWithoutCeiling(resolvedDir: string, gitEntry: { at: string; kind: GitEntryKind }, env: NodeJS.ProcessEnv): string | undefined {
     const result = runCanonicalKeyProbe(['rev-parse', '--git-common-dir'], resolvedDir, env, 'git-common-dir-unfenced');
     if (!result) return undefined;
@@ -206,7 +214,15 @@ function resolveWithoutCeiling(resolvedDir: string, gitEntry: { at: string; kind
     } catch {
         return undefined;
     }
-    return resolved === expected ? resolved : undefined;
+    const absoluteGitDir = runCanonicalKeyProbe(['rev-parse', '--absolute-git-dir'], resolvedDir, env, 'absolute-git-dir-unfenced');
+    if (!absoluteGitDir) return undefined;
+    let resolvedAbsoluteGitDir: string;
+    try {
+        resolvedAbsoluteGitDir = normalizePath(absoluteGitDir, resolvedDir);
+    } catch {
+        return undefined;
+    }
+    return resolvedAbsoluteGitDir === expected ? resolved : undefined;
 }
 
 // A `.git` entry (file or directory — a linked worktree, submodule, or

@@ -807,6 +807,38 @@ describe('discoverGitCommonDir', () => {
         expect(discoverGitCommonDir(worktreeDir)).toBe(realpathSync(join(repoRoot, '.git')));
     });
 
+    it.skipIf(process.platform === 'win32')('still resolves a checkout whose own .git directory redirects to a separate common directory, under a colon-bearing parent', () => {
+        // A `.git` *directory* (unlike the worktree-pointer *file* shape
+        // covered above) can carry its own `commondir` file redirecting
+        // the shared object store elsewhere — not only the
+        // `.git/worktrees/<name>/commondir` shape a linked worktree uses
+        // internally, but one sitting directly at a checkout's top-level
+        // `.git` (or, equivalently, inside a bare repository's own
+        // directory). When that happens, `--git-common-dir`'s CORRECT
+        // answer is the redirected location, not `gitEntry.at/.git` —
+        // confirmed by direct repro before trusting it. Comparing
+        // `--git-common-dir`'s result directly against `gitEntry.at/.git`
+        // (an earlier version of this fallback) would reject this exactly
+        // as if git had escaped upward, losing a present, valid key for
+        // no reason — the same overreaction the two healthy-checkout
+        // tests above guard against, but for this entry kind
+        // specifically. The validation fix uses a *separate* probe,
+        // `--absolute-git-dir`, to confirm no escape happened, then
+        // trusts `--git-common-dir`'s (possibly redirected) answer rather
+        // than the validation target itself.
+        const colonParent = tempDir('hapi-worktreeEnv-commondir-redirect-parent:name-');
+        const sharedStore = join(colonParent, 'shared-store');
+        mkdirSync(sharedStore);
+        git(sharedStore, ['init', '-q', '--bare']);
+        const checkoutRoot = join(colonParent, 'checkout');
+        const dotGit = join(checkoutRoot, '.git');
+        mkdirSync(dotGit, { recursive: true });
+        writeFileSync(join(dotGit, 'HEAD'), 'ref: refs/heads/main\n');
+        writeFileSync(join(dotGit, 'commondir'), `${sharedStore}\n`);
+
+        expect(discoverGitCommonDir(checkoutRoot)).toBe(realpathSync(sharedStore));
+    });
+
     it.skipIf(process.platform === 'win32')('treats a directory on a separate filesystem as not-a-repo rather than deferring to an unrelated ancestor repo across the mount boundary', () => {
         // git's own discovery stops walking at a filesystem (mount)
         // boundary unless GIT_DISCOVERY_ACROSS_FILESYSTEM is set — this
