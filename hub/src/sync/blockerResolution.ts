@@ -4,9 +4,10 @@
  * Read-side only: parse existing notify prose, check live state, and publish
  * a list-adjacent **advisory hint** when the cited dependency appears
  * resolved. Does NOT acknowledge, auto-wake, or resume the session. The
- * operator dismisses via the existing manual blocked-ack path (including
- * bulk dismiss with a confirm list). Does NOT persist a durable blocker
- * reference (that is Variant B / a schema change).
+ * operator dismisses via the existing manual blocked-ack path, one session
+ * at a time. The hint is display-only: it does not authorize a dismissal.
+ * Does NOT persist a durable blocker reference (that is Variant B / a
+ * schema change).
  *
  * Hang off the existing inactivity tick (see SyncEngine.expireInactive) —
  * same piggyback pattern as keepalive-idle reconciliation
@@ -18,7 +19,7 @@
  * collapses "machine thinks resolved" with "operator handled this" and
  * fails open across identity sites. The shipped Variant A shape publishes
  * `SessionBlockerResolutionHint` instead: the Blocked count stays loud
- * until a human (or bulk human) writes an acknowledgement. Hint reasons
+ * until a human writes an acknowledgement. Hint reasons
  * still start with the stable `auto-resolved:` prefix for greppability.
  *
  * ## Enablement — peer always; GitHub behind existing opt-in

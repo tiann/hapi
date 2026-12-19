@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@/types/api'
@@ -61,66 +61,43 @@ function hintedBlocked(id: string, hintId: string): SessionSummary {
     }
 }
 
-describe('SessionList bulk dismiss skip reporting (#2967)', () => {
-    it('keeps the dialog open and reports a skip when every frozen hint is gone at confirm', async () => {
-        const acknowledgeSessionBlocked = vi.fn(async () => undefined)
-        const api = {
-            acknowledgeSessionBlocked,
-            getFeatures: async () => ({
-                githubPrAwareness: { enabled: true, source: 'file' },
-                prChipDisplay: undefined
-            })
-        }
-        const queryClient = new QueryClient({
-            defaultOptions: { queries: { retry: false }, mutations: { retry: false } }
-        })
-        const onRefresh = vi.fn(async () => undefined)
-        const hinted = hintedBlocked('stuck-one', '11111111-1111-4111-8111-111111111111')
-        const view = render(
-            <QueryClientProvider client={queryClient}>
-                <ToastProvider>
-                    <I18nProvider>
-                        <SessionList
-                            sessions={[hinted]}
-                            selectedSessionId={null}
-                            onSelect={vi.fn()}
-                            onNewSession={vi.fn()}
-                            onRefresh={onRefresh}
-                            isLoading={false}
-                            api={api as never}
-                        />
-                    </I18nProvider>
-                </ToastProvider>
-            </QueryClientProvider>
-        )
+function renderList(sessions: SessionSummary[]) {
+    const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false }, mutations: { retry: false } }
+    })
+    return render(
+        <QueryClientProvider client={queryClient}>
+            <ToastProvider>
+                <I18nProvider>
+                    <SessionList
+                        sessions={sessions}
+                        selectedSessionId={null}
+                        onSelect={vi.fn()}
+                        onNewSession={vi.fn()}
+                        onRefresh={vi.fn(async () => undefined)}
+                        isLoading={false}
+                        api={{
+                            getFeatures: async () => ({
+                                githubPrAwareness: { enabled: true, source: 'file' },
+                                prChipDisplay: undefined
+                            })
+                        } as never}
+                    />
+                </I18nProvider>
+            </ToastProvider>
+        </QueryClientProvider>
+    )
+}
 
-        fireEvent.click(screen.getByTestId('blocked-resolved-hint-review'))
-        expect(screen.getByTestId('bulk-dismiss-resolved-dialog')).toBeTruthy()
+describe('SessionList resolution hint is display-only (#2967)', () => {
+    it('shows the chip and Blocked-section count without offering bulk dismiss', () => {
+        renderList([hintedBlocked('stuck-one', '11111111-1111-4111-8111-111111111111')])
 
-        view.rerender(
-            <QueryClientProvider client={queryClient}>
-                <ToastProvider>
-                    <I18nProvider>
-                        <SessionList
-                            sessions={[{ ...hinted, blockerResolutionHint: null }]}
-                            selectedSessionId={null}
-                            onSelect={vi.fn()}
-                            onNewSession={vi.fn()}
-                            onRefresh={onRefresh}
-                            isLoading={false}
-                            api={api as never}
-                        />
-                    </I18nProvider>
-                </ToastProvider>
-            </QueryClientProvider>
-        )
-
-        fireEvent.click(screen.getByTestId('bulk-dismiss-resolved-confirm'))
-        await waitFor(() => {
-            expect(screen.getByTestId('bulk-dismiss-resolved-dialog')).toBeTruthy()
-        })
-        expect(acknowledgeSessionBlocked).not.toHaveBeenCalled()
-        expect(screen.getByRole('alert').textContent).toMatch(/skipped/i)
-        expect(screen.getByRole('alert').textContent).not.toMatch(/still show as blocked/i)
+        expect(screen.getByTestId('session-resolved-hint-chip')).toBeTruthy()
+        const banner = screen.getByTestId('blocked-resolved-hint-banner')
+        expect(banner.textContent).toMatch(/appear/i)
+        expect(banner.textContent).not.toMatch(/dismiss/i)
+        expect(screen.queryByTestId('blocked-resolved-hint-review')).toBeNull()
+        expect(screen.queryByTestId('bulk-dismiss-resolved-dialog')).toBeNull()
     })
 })

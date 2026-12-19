@@ -5,7 +5,7 @@ import type { WebAppEnv } from '../middleware/auth'
 import { createSessionsRoutes } from './sessions'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
-import { BlockedAckHintRequiredError, BlockedAckMissingKeyError } from '../../sync/sessionCache'
+import { BlockedAckMissingKeyError } from '../../sync/sessionCache'
 
 function createSession(overrides?: Partial<Session>): Session {
     const baseMetadata = {
@@ -638,12 +638,12 @@ describe('sessions routes', () => {
         expect(calls).toEqual([['session-1', 'handled', undefined, 'request:r0']])
     })
 
-    it('forwards requireHint on advisory blocked-ack and maps a withdrawn hint to 409', async () => {
-        const calls: Array<[string, string, number | undefined, string | undefined, unknown]> = []
+    it('treats leftover requireHint fields as an ordinary manual unblock', async () => {
+        const calls: Array<[string, string, number | undefined, string | undefined]> = []
         const { app } = createApp(createSession(), {
-            acknowledgeSessionBlocked: (sessionId, reason, observedAt, observedKey, source, options) => {
-                calls.push([sessionId, reason, observedAt, observedKey, options])
-                throw new BlockedAckHintRequiredError(sessionId)
+            acknowledgeSessionBlocked: (sessionId, reason, observedAt, observedKey) => {
+                calls.push([sessionId, reason, observedAt, observedKey])
+                return { at: Date.now(), reason }
             }
         })
 
@@ -651,7 +651,7 @@ describe('sessions routes', () => {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                reason: 'cited dependency appears resolved',
+                reason: 'handled from the existing unblock path',
                 observedAt: 1000,
                 observedKey: 'notify:1000',
                 requireHint: true,
@@ -659,13 +659,12 @@ describe('sessions routes', () => {
             })
         })
 
-        expect(response.status).toBe(409)
+        expect(response.status).toBe(200)
         expect(calls).toEqual([[
             'session-1',
-            'cited dependency appears resolved',
+            'handled from the existing unblock path',
             1000,
-            'notify:1000',
-            { requireHint: true, hintId: '11111111-1111-4111-8111-111111111111' }
+            'notify:1000'
         ]])
     })
 

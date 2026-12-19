@@ -581,12 +581,7 @@ export const SetSessionBlockedAckRequestSchema = z.object({
     observedAt: z.number().int().nonnegative().safe().optional(),
     /** Identity of that blocker, so the acknowledgement covers exactly it
      *  rather than everything older than its timestamp. */
-    observedKey: z.string().max(256).optional(),
-    /** Advisory / bulk dismiss (#2967): refuse the ack unless a matching
-     *  resolution hint is still live. Ordinary manual unblock omits this. */
-    requireHint: z.boolean().optional(),
-    /** Frozen hint publication id the operator reviewed. Required with requireHint. */
-    hintId: z.string().uuid().optional()
+    observedKey: z.string().max(256).optional()
 })
 export type SetSessionBlockedAckRequest = z.infer<typeof SetSessionBlockedAckRequestSchema>
 export type SessionPinMode = SetSessionPinnedRequest['mode']

@@ -718,7 +718,6 @@ export class SyncEngine {
     }
 
     /** @throws {BlockedAckMissingKeyError} see `SessionCache.setSessionBlockedAck`. */
-    /** @throws {BlockedAckHintRequiredError} when `requireHint` is set and the advisory is gone. */
     acknowledgeSessionBlocked(
         sessionId: string,
         reason: string,
@@ -729,8 +728,7 @@ export class SyncEngine {
          * Agent self-clear passes `'agent'`. Blocker-resolution (#2966) no
          * longer auto-acks — it publishes an advisory hint instead.
          */
-        source: BlockedAckSource = 'web',
-        options?: { requireHint?: boolean; hintId?: string }
+        source: BlockedAckSource = 'web'
     ): { at: number; reason: string } | null {
         const session = this.getSession(sessionId)
         if (!session) return null
@@ -752,7 +750,7 @@ export class SyncEngine {
         const ackAt = typeof observedAt === 'number'
             ? Math.min(observedAt, Date.now())
             : Date.now()
-        const ack = this.sessionCache.setSessionBlockedAck(sessionId, reason, ackAt, observedKey, options)
+        const ack = this.sessionCache.setSessionBlockedAck(sessionId, reason, ackAt, observedKey)
         if (!ack) return null
 
         // The ledger records WHEN THE CLEARER DECIDED, which is now — not the
@@ -761,7 +759,7 @@ export class SyncEngine {
         // The log sorts by event time, so either of those filed today's
         // rationale among days-old activity, or outside a recent-events window
         // entirely. What was dismissed is carried as detail instead.
-        // Bulk / manual dismiss (#2966 advisory) reuses this path — same ack
+        // Manual dismiss (#2966 advisory) reuses this path — same ack
         // chrome, never a resume. Hub no longer auto-acks from the sweep.
         const decidedAt = Date.now()
         const clearedBy: OperatorUnblockClearedBy = source === 'agent'
@@ -3185,8 +3183,8 @@ export class SyncEngine {
         // Peer auto-clear deferred (#2992). With awareness off the sweep has
         // nothing to clear — skip so lastCheckedAt is not stamped and the
         // first tick after opt-in can run immediately (#2967).
-        // Also retire any leftover advisories so the chip/bulk controls cannot
-        // keep offering dismissals after the owner opts out (#2967 Minor).
+        // Also retire leftover advisories so the chip cannot keep advertising
+        // a resolved dependency after the owner opts out.
         if (!githubChecksEnabled) {
             for (const session of this.sessionCache.getSessions()) {
                 if (session.blockerResolutionHint) {
@@ -3286,8 +3284,8 @@ export class SyncEngine {
                             this.recoverBlockerProbeTextFromTranscript(session)
                     })) return false
                     // Advisory only (#2966 ruling): inference proposes; the
-                    // operator disposes via manual / bulk blocked-ack. No
-                    // auto-ack, no watermark write, no resume.
+                    // operator disposes via the existing manual blocked-ack.
+                    // No auto-ack, no watermark write, no resume.
                     const hint = this.sessionCache.setBlockerResolutionHint(
                         clearance.sessionId,
                         {

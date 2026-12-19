@@ -4,7 +4,7 @@ import { SessionBlockedAckSchema } from '@hapi/protocol/schemas'
 import { Store } from '../store'
 import { ACK_KEYS_RETENTION_LIMIT } from '../store/sessions'
 import type { EventPublisher } from './eventPublisher'
-import { BlockedAckHintRequiredError, BlockedAckMissingKeyError, SessionCache } from './sessionCache'
+import { BlockedAckMissingKeyError, SessionCache } from './sessionCache'
 
 function makeCache(): { cache: SessionCache; store: Store } {
     const store = new Store(':memory:')
@@ -2468,9 +2468,52 @@ describe('advisory hint invalidation (#2967 Discovery Majors)', () => {
         expect(cache.getSession(session.id)?.blockerResolutionHint).toBeTruthy()
     })
 
-    it('refuses an advisory ack when the hint is gone, but still allows a manual ack', () => {
+    it('does not write a dismissal when a hint is published', () => {
         const { cache } = makeCache()
-        const id = seedBlocked(cache, 'hint-ack-gate')
+        const id = seedBlocked(cache, 'hint-display-only')
+        const session = cache.getSession(id)!
+        const at = session.lastNotify!.at
+        cache.setBlockerResolutionHint(id, {
+            at: at + 1,
+            reason: 'auto-resolved:acme/app#1: appears resolved',
+            observedAt: at,
+            observedKey: `notify:${at}`,
+            observedStatus: 'blocked',
+            observedNote: session.lastNotify!.note,
+            reopenable: true
+        })
+        expect(cache.getSession(id)?.blockerResolutionHint).toBeTruthy()
+        expect(cache.getSession(id)?.blockedAck ?? null).toBeNull()
+    })
+
+    it('lets the existing manual ack dismiss a hinted footer without a hint gate', () => {
+        const { cache } = makeCache()
+        const id = seedBlocked(cache, 'hint-manual-ack')
+        const session = cache.getSession(id)!
+        const at = session.lastNotify!.at
+        cache.setBlockerResolutionHint(id, {
+            at: at + 1,
+            reason: 'auto-resolved:acme/app#1: appears resolved',
+            observedAt: at,
+            observedKey: `notify:${at}`,
+            observedStatus: 'blocked',
+            observedNote: session.lastNotify!.note,
+            reopenable: true
+        })
+
+        const manual = cache.setSessionBlockedAck(
+            id,
+            'operator dismissed without advisory',
+            at,
+            `notify:${at}`
+        )
+        expect(manual).toBeTruthy()
+        expect(cache.getSession(id)?.blockerResolutionHint ?? null).toBeNull()
+    })
+
+    it('still allows a manual ack after the hint is gone', () => {
+        const { cache } = makeCache()
+        const id = seedBlocked(cache, 'hint-manual-after-clear')
         const session = cache.getSession(id)!
         const at = session.lastNotify!.at
         cache.setBlockerResolutionHint(id, {
@@ -2484,15 +2527,6 @@ describe('advisory hint invalidation (#2967 Discovery Majors)', () => {
         })
         cache.clearBlockerResolutionHint(id)
 
-        expect(() => cache.setSessionBlockedAck(
-            id,
-            'cited dependency appears resolved',
-            at,
-            `notify:${at}`,
-            { requireHint: true }
-        )).toThrow(BlockedAckHintRequiredError)
-        expect(cache.getSession(id)?.blockedAck ?? null).toBeNull()
-
         const manual = cache.setSessionBlockedAck(
             id,
             'operator dismissed without advisory',
@@ -2500,374 +2534,6 @@ describe('advisory hint invalidation (#2967 Discovery Majors)', () => {
             `notify:${at}`
         )
         expect(manual).toBeTruthy()
-    })
-
-    it('accepts an advisory ack while the matching hint is still live', () => {
-        const { cache } = makeCache()
-        const id = seedBlocked(cache, 'hint-ack-live')
-        const session = cache.getSession(id)!
-        const at = session.lastNotify!.at
-        const published = cache.setBlockerResolutionHint(id, {
-            at: at + 1,
-            reason: 'auto-resolved:acme/app#1: appears resolved',
-            observedAt: at,
-            observedKey: `notify:${at}`,
-            observedStatus: 'blocked',
-            observedNote: session.lastNotify!.note,
-            reopenable: true
-        })
-
-        const ack = cache.setSessionBlockedAck(
-            id,
-            'cited dependency appears resolved',
-            at,
-            `notify:${at}`,
-            { requireHint: true, hintId: published!.id }
-        )
-        expect(ack).toBeTruthy()
-        expect(cache.getSession(id)?.blockerResolutionHint ?? null).toBeNull()
-    })
-
-    it('refuses an advisory ack that omits or mismatches the reviewed hint key', () => {
-        const { cache } = makeCache()
-        const id = seedBlocked(cache, 'hint-ack-mismatch')
-        const session = cache.getSession(id)!
-        const at = session.lastNotify!.at
-        const published = cache.setBlockerResolutionHint(id, {
-            at: at + 1,
-            reason: 'auto-resolved:acme/app#1: appears resolved',
-            observedAt: at,
-            observedKey: `notify:${at}`,
-            observedStatus: 'blocked',
-            observedNote: session.lastNotify!.note,
-            reopenable: true
-        })
-
-        expect(() => cache.setSessionBlockedAck(
-            id,
-            'cited dependency appears resolved',
-            at,
-            undefined,
-            { requireHint: true, hintId: published!.id }
-        )).toThrow(BlockedAckHintRequiredError)
-        expect(() => cache.setSessionBlockedAck(
-            id,
-            'cited dependency appears resolved',
-            at,
-            'notify:0',
-            { requireHint: true, hintId: published!.id }
-        )).toThrow(BlockedAckHintRequiredError)
-        expect(cache.getSession(id)?.blockedAck ?? null).toBeNull()
-        expect(cache.getSession(id)?.blockerResolutionHint).toBeTruthy()
-    })
-
-    it('refuses an advisory ack of a replacement hint that kept the same footer key', () => {
-        const { cache } = makeCache()
-        const id = seedBlocked(cache, 'hint-ack-replace')
-        const session = cache.getSession(id)!
-        const at = session.lastNotify!.at
-        const first = cache.setBlockerResolutionHint(id, {
-            at: at + 1,
-            reason: 'auto-resolved:acme/app#42: appears resolved',
-            observedAt: at,
-            observedKey: `notify:${at}`,
-            observedStatus: 'blocked',
-            observedNote: session.lastNotify!.note,
-            reopenable: false
-        })
-        cache.clearBlockerResolutionHint(id)
-        const second = cache.setBlockerResolutionHint(id, {
-            at: at + 2,
-            reason: 'auto-resolved:other/repo#42: appears resolved',
-            observedAt: at,
-            observedKey: `notify:${at}`,
-            observedStatus: 'blocked',
-            observedNote: session.lastNotify!.note,
-            reopenable: false
-        })
-        expect(first?.id).not.toBe(second?.id)
-
-        expect(() => cache.setSessionBlockedAck(
-            id,
-            'cited dependency appears resolved',
-            at,
-            `notify:${at}`,
-            { requireHint: true, hintId: first!.id }
-        )).toThrow(BlockedAckHintRequiredError)
-        expect(cache.getSession(id)?.blockedAck ?? null).toBeNull()
-    })
-
-    it('refuses an expired reopenable hint at ack time even if the sweep has not retired it', () => {
-        const { cache } = makeCache()
-        const id = seedBlocked(cache, 'hint-ack-expired')
-        const session = cache.getSession(id)!
-        const at = session.lastNotify!.at
-        const published = cache.setBlockerResolutionHint(id, {
-            at: Date.now() - 5 * 60 * 1000 - 1,
-            reason: 'auto-resolved:acme/app#1: appears resolved',
-            observedAt: at,
-            observedKey: `notify:${at}`,
-            observedStatus: 'blocked',
-            observedNote: session.lastNotify!.note,
-            reopenable: true
-        })
-
-        expect(() => cache.setSessionBlockedAck(
-            id,
-            'cited dependency appears resolved',
-            at,
-            `notify:${at}`,
-            { requireHint: true, hintId: published!.id }
-        )).toThrow(BlockedAckHintRequiredError)
-        expect(cache.getSession(id)?.blockedAck ?? null).toBeNull()
-        expect(cache.getSession(id)?.blockerResolutionHint).toBeTruthy()
-    })
-
-    it('accepts an expired merge-backed hint at ack time', () => {
-        const { cache } = makeCache()
-        const id = seedBlocked(cache, 'hint-ack-merge')
-        const session = cache.getSession(id)!
-        const at = session.lastNotify!.at
-        const published = cache.setBlockerResolutionHint(id, {
-            at: Date.now() - 5 * 60 * 1000 - 1,
-            reason: 'auto-resolved:acme/app#42: appears resolved',
-            observedAt: at,
-            observedKey: `notify:${at}`,
-            observedStatus: 'blocked',
-            observedNote: session.lastNotify!.note,
-            reopenable: false
-        })
-
-        const ack = cache.setSessionBlockedAck(
-            id,
-            'cited dependency appears resolved',
-            at,
-            `notify:${at}`,
-            { requireHint: true, hintId: published!.id }
-        )
-        expect(ack).toBeTruthy()
-    })
-
-    it('mints a unique publication id so a restarted hub cannot reuse a frozen confirm', () => {
-        const store = new Store(':memory:')
-        const publisher = { emit: (_event: SyncEvent) => {} } as EventPublisher
-        const firstCache = new SessionCache(store, publisher)
-        const id = seedBlocked(firstCache, 'hint-ack-restart')
-        const session = firstCache.getSession(id)!
-        const at = session.lastNotify!.at
-        const first = firstCache.setBlockerResolutionHint(id, {
-            at: at + 1,
-            reason: 'auto-resolved:acme/app#1: appears resolved',
-            observedAt: at,
-            observedKey: `notify:${at}`,
-            observedStatus: 'blocked',
-            observedNote: session.lastNotify!.note,
-            reopenable: false
-        })
-        expect(first?.id).toMatch(
-            /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-        )
-
-        const restarted = new SessionCache(store, publisher)
-        restarted.reloadAll()
-        expect(restarted.getSession(id)?.blockerResolutionHint ?? null).toBeNull()
-        const second = restarted.setBlockerResolutionHint(id, {
-            at: at + 2,
-            reason: 'auto-resolved:acme/app#1: appears resolved',
-            observedAt: at,
-            observedKey: `notify:${at}`,
-            observedStatus: 'blocked',
-            observedNote: session.lastNotify!.note,
-            reopenable: false
-        })
-        expect(second?.id).toMatch(
-            /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-        )
-        expect(second?.id).not.toBe(first?.id)
-
-        expect(() => restarted.setSessionBlockedAck(
-            id,
-            'cited dependency appears resolved',
-            at,
-            `notify:${at}`,
-            { requireHint: true, hintId: first!.id }
-        )).toThrow(BlockedAckHintRequiredError)
-        expect(restarted.getSession(id)?.blockedAck ?? null).toBeNull()
-
-        const ack = restarted.setSessionBlockedAck(
-            id,
-            'cited dependency appears resolved',
-            at,
-            `notify:${at}`,
-            { requireHint: true, hintId: second!.id }
-        )
-        expect(ack).toBeTruthy()
-    })
-
-    it('refuses an advisory ack after githubPrAwareness is turned off, even if the hint is still published', () => {
-        const store = new Store(':memory:')
-        let awarenessOn = true
-        const cache = new SessionCache(
-            store,
-            { emit: (_event: SyncEvent) => {} } as EventPublisher,
-            { isGithubPrAwarenessEnabled: () => awarenessOn }
-        )
-        const id = seedBlocked(cache, 'hint-ack-awareness')
-        const session = cache.getSession(id)!
-        const at = session.lastNotify!.at
-        const published = cache.setBlockerResolutionHint(id, {
-            at: at + 1,
-            reason: 'auto-resolved:acme/app#1: appears resolved',
-            observedAt: at,
-            observedKey: `notify:${at}`,
-            observedStatus: 'blocked',
-            observedNote: session.lastNotify!.note,
-            reopenable: true
-        })
-        awarenessOn = false
-
-        expect(() => cache.setSessionBlockedAck(
-            id,
-            'cited dependency appears resolved',
-            at,
-            `notify:${at}`,
-            { requireHint: true, hintId: published!.id }
-        )).toThrow(BlockedAckHintRequiredError)
-        expect(cache.getSession(id)?.blockedAck ?? null).toBeNull()
-        expect(cache.getSession(id)?.blockerResolutionHint).toBeTruthy()
-
-        const manual = cache.setSessionBlockedAck(
-            id,
-            'operator dismissed without advisory',
-            at,
-            `notify:${at}`
-        )
-        expect(manual).toBeTruthy()
-    })
-
-    it('refuses an advisory ack after a CLI metadata patch changes linked PR identity', async () => {
-        const { cache } = makeCache()
-        const session = cache.getOrCreateSession(
-            'hint-cli-metadata-patch',
-            { path: '/tmp/project', host: 'localhost' },
-            null,
-            'default'
-        )
-        cache.markSessionActive(session.id)
-        await cache.setSessionExternalRefs(session.id, [{
-            kind: 'github_pr',
-            url: 'https://github.com/acme/app/pull/42',
-            repo: 'acme/app',
-            number: 42,
-            role: 'primary'
-        }])
-        const at = Date.now()
-        cache.setSessionLastNotify(session.id, {
-            status: 'blocked',
-            at,
-            note: 'Waiting on #42'
-        })
-        const published = cache.setBlockerResolutionHint(session.id, {
-            at: at + 1,
-            reason: 'auto-resolved:acme/app#42: appears resolved',
-            observedAt: at,
-            observedKey: `notify:${at}`,
-            observedStatus: 'blocked',
-            observedNote: 'Waiting on #42',
-            reopenable: false
-        })
-        const live = cache.getSession(session.id)!
-        expect(live.blockerResolutionHint).toBeTruthy()
-
-        const applied = cache.applySessionPatch(session.id, {
-            metadata: {
-                version: live.metadataVersion + 1,
-                value: {
-                    ...live.metadata,
-                    externalRefs: [{
-                        kind: 'github_pr',
-                        url: 'https://github.com/other/repo/pull/42',
-                        repo: 'other/repo',
-                        number: 42,
-                        role: 'primary'
-                    }]
-                }
-            }
-        })
-        expect(applied).toBe(true)
-        expect(cache.getSession(session.id)?.metadata?.externalRefs?.[0]?.repo).toBe('other/repo')
-        // The CLI patch path does not drop the published object. Consumption
-        // must still refuse the old publication against the new refs.
-        expect(cache.getSession(session.id)?.blockerResolutionHint?.id).toBe(published!.id)
-
-        expect(() => cache.setSessionBlockedAck(
-            session.id,
-            'cited dependency appears resolved',
-            at,
-            `notify:${at}`,
-            { requireHint: true, hintId: published!.id }
-        )).toThrow(BlockedAckHintRequiredError)
-        expect(cache.getSession(session.id)?.blockedAck ?? null).toBeNull()
-    })
-
-    it('still accepts an advisory ack after a CLI metadata patch that only rewrites PR snapshot fields', async () => {
-        const { cache } = makeCache()
-        const session = cache.getOrCreateSession(
-            'hint-cli-snapshot-patch',
-            { path: '/tmp/project', host: 'localhost' },
-            null,
-            'default'
-        )
-        cache.markSessionActive(session.id)
-        await cache.setSessionExternalRefs(session.id, [{
-            kind: 'github_pr',
-            url: 'https://github.com/acme/app/pull/42',
-            repo: 'acme/app',
-            number: 42,
-            role: 'primary'
-        }])
-        const at = Date.now()
-        cache.setSessionLastNotify(session.id, {
-            status: 'blocked',
-            at,
-            note: 'Waiting on #42'
-        })
-        const published = cache.setBlockerResolutionHint(session.id, {
-            at: at + 1,
-            reason: 'auto-resolved:acme/app#42: appears resolved',
-            observedAt: at,
-            observedKey: `notify:${at}`,
-            observedStatus: 'blocked',
-            observedNote: 'Waiting on #42',
-            reopenable: false
-        })
-        const live = cache.getSession(session.id)!
-        const applied = cache.applySessionPatch(session.id, {
-            metadata: {
-                version: live.metadataVersion + 1,
-                value: {
-                    ...live.metadata,
-                    externalRefs: [{
-                        kind: 'github_pr',
-                        url: 'https://github.com/acme/app/pull/42',
-                        repo: 'acme/app',
-                        number: 42,
-                        role: 'primary',
-                        openState: 'closed'
-                    }]
-                }
-            }
-        })
-        expect(applied).toBe(true)
-
-        const ack = cache.setSessionBlockedAck(
-            session.id,
-            'cited dependency appears resolved',
-            at,
-            `notify:${at}`,
-            { requireHint: true, hintId: published!.id }
-        )
-        expect(ack).toBeTruthy()
     })
 
     it('withdraws a hint when a same-at clipped replacement comes from a different message', () => {
@@ -2906,13 +2572,6 @@ describe('advisory hint invalidation (#2967 Discovery Majors)', () => {
         })
 
         expect(cache.getSession(session.id)?.blockerResolutionHint ?? null).toBeNull()
-        expect(() => cache.setSessionBlockedAck(
-            session.id,
-            'cited dependency appears resolved',
-            at,
-            `notify:${at}`,
-            { requireHint: true, hintId: published!.id }
-        )).toThrow(BlockedAckHintRequiredError)
         expect(cache.getSession(session.id)?.blockedAck ?? null).toBeNull()
     })
 
@@ -2951,13 +2610,6 @@ describe('advisory hint invalidation (#2967 Discovery Majors)', () => {
         })
 
         expect(cache.getSession(session.id)?.blockerResolutionHint?.id).toBe(published!.id)
-        const ack = cache.setSessionBlockedAck(
-            session.id,
-            'cited dependency appears resolved',
-            at,
-            `notify:${at}`,
-            { requireHint: true, hintId: published!.id }
-        )
-        expect(ack).toBeTruthy()
+        expect(cache.getSession(session.id)?.blockedAck ?? null).toBeNull()
     })
 })

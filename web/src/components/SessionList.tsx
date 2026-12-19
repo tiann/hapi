@@ -177,12 +177,6 @@ import { formatGithubPrChipDetailParts, SessionPrChip } from '@/components/Sessi
 import { useScratchlistSessionIds } from '@/hooks/queries/useScratchlistSessionIds'
 import { CalendarIcon, formatDateValue, parseLocalDate, SessionDateRangePicker } from '@/components/SessionDateFilter'
 import { UnblockReasonDialog } from '@/components/UnblockReasonDialog'
-import {
-    BulkDismissResolvedDialog,
-    filterStillHintedTargets,
-    toResolvedHintTargets,
-    type ResolvedHintTarget
-} from '@/components/BulkDismissResolvedDialog'
 import { Spinner } from '@/components/Spinner'
 import { transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
 import { useAddToast } from '@/lib/toast-context'
@@ -2787,9 +2781,6 @@ export function SessionList(props: {
     // another client can move the row to a different section mid-typing, and
     // React would unmount the row — and the half-written reason with it.
     const [unblockTarget, setUnblockTarget] = useState<UnblockDialogTarget | null>(null)
-    const [bulkDismissResolvedOpen, setBulkDismissResolvedOpen] = useState(false)
-    const [bulkDismissSnapshot, setBulkDismissSnapshot] = useState<ResolvedHintTarget[] | null>(null)
-    const [bulkDismissPending, setBulkDismissPending] = useState(false)
     const requestUnblockDialog = useCallback((target: UnblockDialogTarget) => {
         setUnblockTarget(target)
         setBlockedDialogSessionId(target.sessionId)
@@ -3491,56 +3482,15 @@ export function SessionList(props: {
             .sort((a, b) => b.updatedAt - a.updatedAt)
     }, [sidebarSessions])
     const blockedCount = blockedSessions.length
-    const resolvedHintTargets = useMemo(
-        () => toResolvedHintTargets(blockedSessions),
+    const resolvedHintCount = useMemo(
+        () => blockedSessions.filter((session) => session.blockerResolutionHint).length,
         [blockedSessions]
     )
-    const resolvedHintCount = resolvedHintTargets.length
     const blockedAlerting = useBlockedArrivalAlert(
         useMemo(() => blockedSessions.map(session => session.id), [blockedSessions]),
         blockedAlertMode,
         props.sessions.length > 0
     )
-
-    const confirmBulkDismissResolved = useCallback(async (targets: ResolvedHintTarget[]) => {
-        if (!api) throw new Error('API unavailable')
-        setBulkDismissPending(true)
-        try {
-            // Skip entries whose hint/blocker changed after the snapshot —
-            // new arrivals wait for the next Review (#2967).
-            const stillValid = filterStillHintedTargets(targets, blockedSessions)
-            const reason = t('sessions.resolvedHint.reason')
-            let dismissed = 0
-            let skipped = targets.length - stillValid.length
-            for (const target of stillValid) {
-                try {
-                    await api.acknowledgeSessionBlocked(target.session.id, reason, {
-                        at: target.observedAt,
-                        key: target.observedKey,
-                        requireHint: true,
-                        hintId: target.hintId
-                    })
-                    dismissed += 1
-                } catch (error) {
-                    // Hub refused because the hint was withdrawn mid-batch.
-                    const status = error && typeof error === 'object' && 'status' in error
-                        ? (error as { status: number }).status
-                        : undefined
-                    if (status === 409) {
-                        skipped += 1
-                        continue
-                    }
-                    throw error
-                }
-            }
-            await props.onRefresh()
-            if (skipped > 0) {
-                throw new Error(t('sessions.resolvedHint.skipped', { dismissed, skipped }))
-            }
-        } finally {
-            setBulkDismissPending(false)
-        }
-    }, [api, blockedSessions, props, t])
 
     // Rows for the pinned Blocked section. Globally pinned rows keep their own
     // section (the operator put them there on purpose) and still carry the
@@ -5430,18 +5380,6 @@ export function SessionList(props: {
                                                 ? t('sessions.resolvedHint.bannerOne')
                                                 : t('sessions.resolvedHint.banner', { count: resolvedHintCount })}
                                         </span>
-                                        <button
-                                            type="button"
-                                            data-testid="blocked-resolved-hint-review"
-                                            className="shrink-0 rounded-md border border-[var(--app-badge-warning-border)] bg-[var(--app-bg)] px-2 py-1 font-semibold hover:opacity-90"
-                                            onClick={(event) => {
-                                                event.stopPropagation()
-                                                setBulkDismissSnapshot(resolvedHintTargets)
-                                                setBulkDismissResolvedOpen(true)
-                                            }}
-                                        >
-                                            {t('sessions.resolvedHint.review')}
-                                        </button>
                                     </div>
                                 ) : null}
                                 <div className="flex flex-col gap-0.5 ml-3 pl-1 py-1">
@@ -5501,21 +5439,6 @@ export function SessionList(props: {
                     api={props.api}
                     scrollContainer={scrollContainerRef}
                     onClose={closeUnblockDialog}
-                />
-            ) : null}
-            {bulkDismissResolvedOpen && bulkDismissSnapshot && bulkDismissSnapshot.length > 0 ? (
-                <BulkDismissResolvedDialog
-                    isOpen
-                    targets={bulkDismissSnapshot}
-                    isPending={bulkDismissPending}
-                    onClose={() => {
-                        setBulkDismissResolvedOpen(false)
-                        setBulkDismissSnapshot(null)
-                    }}
-                    onConfirm={confirmBulkDismissResolved}
-                    returnFocusTo={() => document.querySelector<HTMLElement>(
-                        '[data-testid="blocked-resolved-hint-review"]'
-                    )}
                 />
             ) : null}
             </BlockedDialogOpenContext.Provider>

@@ -11,7 +11,6 @@ import { EventPublisher } from './eventPublisher'
 import { extractTodoWriteTodosFromMessageContent, TodosSchema } from './todos'
 import { InvalidExternalRefsError } from './externalRefErrors'
 import { resolveSessionIdleTimeoutMs, shouldClearKeepaliveIdle, shouldMarkKeepaliveIdle } from './sessionIdle'
-import { BLOCKER_RESOLUTION_VERDICT_CACHE_TTL_MS } from './blockerResolution'
 import { isDeliveredOperatorReply, messageReceivedAt, operatorReplyDeliveredAt } from './workGraphNotifyIngest'
 
 /** Transcript window scanned for a newer operator reply when merging a
@@ -32,15 +31,6 @@ export class BlockedAckMissingKeyError extends Error {
     }
 }
 
-/** Advisory dismiss asked the hub to require a live resolution hint, but the
- *  hint is gone or no longer matches the footer the operator reviewed (#2967). */
-export class BlockedAckHintRequiredError extends Error {
-    constructor(sessionId: string) {
-        super(`Blocked-ack for session ${sessionId} requires a live resolution hint that is no longer present.`)
-        this.name = 'BlockedAckHintRequiredError'
-    }
-}
-
 /** Linked-PR identity a bare `#N` hint is derived from. Snapshot fields
  *  (`openState`, timestamps) are not part of that basis. */
 function hintDerivationRefKey(refs: readonly ExternalRef[] | null | undefined): string {
@@ -49,20 +39,6 @@ function hintDerivationRefKey(refs: readonly ExternalRef[] | null | undefined): 
         .map((ref) => `${ref.repo}#${ref.number}@${ref.url}`)
         .sort()
     return JSON.stringify(identity)
-}
-
-function sessionHintDerivationRefKey(session: { metadata?: Session['metadata'] } | null | undefined): string {
-    const metadata = session?.metadata
-    const refs = metadata && 'externalRefs' in metadata
-        ? metadata.externalRefs ?? null
-        : null
-    return hintDerivationRefKey(refs)
-}
-
-/** Hub-only publication: the wire hint plus the linked-ref identity it was derived from. */
-type StoredBlockerResolutionHint = {
-    published: SessionBlockerResolutionHint
-    derivationRefKey: string
 }
 
 const QUEUED_MESSAGE_THINKING_GRACE_MS = 15_000
@@ -323,7 +299,7 @@ export class SessionCache {
      * In-memory advisory hints from blocker-resolution (#2966). Not persisted —
      * a restart re-sweeps. Never an acknowledgement.
      */
-    private readonly blockerResolutionHints: Map<string, StoredBlockerResolutionHint> = new Map()
+    private readonly blockerResolutionHints: Map<string, SessionBlockerResolutionHint> = new Map()
     private readonly sessionIdleTimeoutMs: number = resolveSessionIdleTimeoutMs()
     /**
      * One value per hub process, identifying the generation `thinkingRevision`
@@ -646,7 +622,7 @@ export class SessionCache {
                 }
                 : null,
             // Transient advisory — survive refreshSession, never persist.
-            blockerResolutionHint: this.blockerResolutionHints.get(sessionId)?.published ?? null,
+            blockerResolutionHint: this.blockerResolutionHints.get(sessionId) ?? null,
             notifyUpdatedAt: stored.lastNotifyUpdatedAt ?? 0,
             lastNotify: stored.lastNotifyStatus !== null && stored.lastNotifyAt !== null
                 ? {
@@ -772,7 +748,6 @@ export class SessionCache {
         reason: string,
         at: number = Date.now(),
         key?: string,
-        options?: { requireHint?: boolean; hintId?: string }
     ): {
         at: number
         reason: string
@@ -780,11 +755,6 @@ export class SessionCache {
     } | null {
         const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
         if (!session) return null
-        // Validity-at-use: advisory / bulk dismiss may only consume a hint that
-        // is still actionable. Ordinary #1717 manual ack does not pass this.
-        if (options?.requireHint && !this.hintStillActionable(sessionId, key, options.hintId)) {
-            throw new BlockedAckHintRequiredError(sessionId)
-        }
         // Merge, never replace: dismissing a second prompt must not un-dismiss
         // the first. Deduped and bounded by the store.
         const existingKeys = this.store.sessions.getSessionByNamespace(sessionId, session.namespace)
@@ -853,64 +823,6 @@ export class SessionCache {
     }
 
     /**
-     * One consumption check for advisory dismiss: identity, reopenable TTL,
-     * and live githubPrAwareness. Callers that add another guard should add
-     * it here rather than beside this method.
-     *
-     * Load-bearing, and not redundant with the client's
-     * `filterStillHintedTargets`. A delayed list response (and the SSE
-     * sibling `keepExistingNotify`, same strict `>` on `notifyUpdatedAt`)
-     * can revive a withdrawn hint's id in the client cache, so the client
-     * filter can let a stale confirm through. Only this in-memory map is
-     * authoritative. Removing this check because "the client already
-     * filters" would collapse the bulk-dismiss authority condition; the
-     * happy-path tests would still pass.
-     *
-     * Also the authority for the evidence the hint was derived from.
-     * Mutation paths (`refreshSession`, `applySessionPatch`, and whatever
-     * assigns `session.metadata` next) do not have to remember hints exist:
-     * the publication carries `hintDerivationRefKey`, and a changed live
-     * identity fails here.
-     *
-     * Reopenable TTL lives here, not in the sweep. A stale closed-issue hint
-     * may stay visible for the polling cycle; confirming it is refused.
-     */
-    private hintStillActionable(
-        sessionId: string,
-        key: string | undefined,
-        hintId: string | undefined
-    ): boolean {
-        if (this.hooks.isGithubPrAwarenessEnabled && !this.hooks.isGithubPrAwarenessEnabled()) {
-            return false
-        }
-        const stored = this.blockerResolutionHints.get(sessionId)
-        const hint = stored?.published
-        if (
-            !stored
-            || !hint
-            || key == null
-            || hint.observedKey !== key
-            || hintId == null
-            || hint.id !== hintId
-        ) {
-            return false
-        }
-        const session = this.sessions.get(sessionId)
-        if (!session || stored.derivationRefKey !== sessionHintDerivationRefKey(session)) {
-            return false
-        }
-        // Reopenable evidence must still be inside the freshness window.
-        // Merge-backed hints are terminal (#2967).
-        if (
-            hint.reopenable
-            && Date.now() - hint.at > BLOCKER_RESOLUTION_VERDICT_CACHE_TTL_MS
-        ) {
-            return false
-        }
-        return true
-    }
-
-    /**
      * Publish a list-adjacent advisory that the cited blocker appears resolved.
      * Does NOT acknowledge — the session stays blocked until the operator
      * dismisses via the existing blocked-ack path (#2966).
@@ -931,10 +843,7 @@ export class SessionCache {
             reopenable: hint.reopenable,
             id: randomUUID()
         }
-        this.blockerResolutionHints.set(sessionId, {
-            published,
-            derivationRefKey: sessionHintDerivationRefKey(session)
-        })
+        this.blockerResolutionHints.set(sessionId, published)
         session.blockerResolutionHint = published
         this.publisher.emit({ type: 'session-updated', sessionId: session.id, data: session })
         return published
