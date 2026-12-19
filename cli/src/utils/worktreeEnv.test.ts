@@ -525,6 +525,46 @@ describe('discoverGitCommonDir', () => {
         expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
     });
 
+    it('documents, rather than silently permits, the residual: an INTERMEDIATE ancestor coincidentally carrying all three bare-repository markers still omits a resolvable enclosing key', () => {
+        // Not a regression test for a fix — a documented boundary, same
+        // shape as the HEAD+config residual test above. The test two
+        // above this one (checkout ROOT with all three markers) is
+        // rescued by `resolvedIsBareRepository`'s downstream git query,
+        // because that directory also has its own genuine `.git`. This
+        // one has none: a directory with `objects`/`refs`/`config` but
+        // no `.git` of its own, nested inside a real checkout. There is
+        // no git query downstream that can rescue this one — the ceiling
+        // is already wrong before any subprocess runs, exactly like the
+        // two-marker version this was raised against before `config` was
+        // added, just requiring a three-way coincidence instead of a
+        // two-way one now. Accepted per `looksLikeBareRepository`'s own
+        // doc comment ("two directory names AND a file... is not [a
+        // plausible accidental collision]"): existence-only checks can
+        // reduce this collision's probability, never eliminate it,
+        // without reading file content and re-validating it against
+        // git's own parsing (exactly the "second git-based semantic
+        // validation step" this file's history already rejected as
+        // disproportionate). Confirmed by direct repro before writing
+        // this test.
+        const outerRepo = tempDir('hapi-worktreeEnv-fakebare-threemarker-outer-');
+        initGitRepo(outerRepo);
+        const fakeBareAncestor = join(outerRepo, 'fakebare');
+        mkdirSync(fakeBareAncestor);
+        mkdirSync(join(fakeBareAncestor, 'objects'));
+        mkdirSync(join(fakeBareAncestor, 'refs'));
+        writeFileSync(join(fakeBareAncestor, 'config'), 'not actually a git config\n');
+        const sessionDir = join(fakeBareAncestor, 'deep', 'session');
+        mkdirSync(sessionDir, { recursive: true });
+
+        // The message, not just the surrounding comment, carries the
+        // intent: a red run here is read in CI output long before anyone
+        // opens this file.
+        expect(
+            discoverGitCommonDir(sessionDir),
+            'This boundary was accepted deliberately (see looksLikeBareRepository\'s own doc comment) -- existence-only markers cannot distinguish a three-way accidental collision from a real bare repository without reading file content. If you have actually closed it (e.g. by validating config content against git\'s own parsing), update this test\'s expectation rather than reverting whatever change made it fail.'
+        ).toBeUndefined();
+    });
+
     it('still resolves a healthy nested checkout whose INTERMEDIATE ancestor merely happens to contain top-level objects/ and refs/ directories, rather than wrongly omitting a present key', () => {
         // The real false-positive cost of checking `looksLikeBareRepository`
         // at every level the climb visits (see hasGitEntryAtOrAbove's doc

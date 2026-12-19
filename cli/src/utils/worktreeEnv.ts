@@ -580,6 +580,26 @@ function gitEntryKind(path: string): 'file' | 'directory' | 'indeterminate' {
 // this check, and chasing every remaining marker (`description`,
 // `hooks`, `info`) narrows the collision window further without
 // eliminating it.
+//
+// A SECOND, distinct residual, in the opposite direction: an ordinary
+// directory that coincidentally has all three markers — a project
+// nested under a checkout, named such that it has `objects`/`refs`
+// subdirectories and a `config` file for reasons unrelated to git — and
+// no `.git` of its own, wrongly fences the walk there and omits the
+// real, resolvable enclosing repository's key. Confirmed by direct
+// repro and locked in with a dedicated test (see the one right before
+// the checkout-root version of this test in worktreeEnv.test.ts).
+// Checking the marker set's existence can make this collision less
+// likely (which is the entire justification for requiring `config`
+// alongside `objects`/`refs`) but never impossible, without reading
+// `config`'s content and re-validating it against git's own config
+// parsing — exactly the "second git-based semantic validation step"
+// this file's history already rejected once as disproportionate for a
+// narrower case. Both residuals share the same root cause: existence-
+// only checks cannot be simultaneously immune to under-matching (a
+// genuinely bare, damaged repository) and over-matching (an unrelated
+// directory that happens to look like one) — tightening one side always
+// loosens the other.
 function looksLikeBareRepository(dir: string): boolean {
     return gitEntryKind(join(dir, 'objects')) === 'directory'
         && gitEntryKind(join(dir, 'refs')) === 'directory'
