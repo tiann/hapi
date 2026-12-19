@@ -323,6 +323,23 @@ describe('RpcGateway no-target diagnostics (tiann/hapi#916)', () => {
         expect(error).toBeInstanceOf(RpcTargetMissingError)
         expect((error as RpcTargetMissingError).code).toBe('socket-disconnected')
     })
+
+    it('reports childStarted:false when spawnSession never dispatches because the target is missing', async () => {
+        // Unlike killSession, spawnSession catches RpcTargetMissingError
+        // itself and converts it to a structured result. The request never
+        // left the hub (no socket to dispatch to), so this is a confirmed
+        // "no child started" fact - distinct from a post-dispatch timeout,
+        // which must stay ambiguous (no childStarted:false) since the
+        // runner may have started a child before the ack was lost.
+        const io = { of() { return { sockets: { get() { return undefined } } } } } as unknown as Server
+        const rpcRegistry = { getSocketIdForMethod() { return undefined } } as unknown as RpcRegistry
+        const gateway = new RpcGateway(io, rpcRegistry)
+
+        const result = await gateway.spawnSession('machine-1', '/tmp/project', 'claude')
+
+        expect(result.type).toBe('error')
+        expect(result.type === 'error' && result.childStarted).toBe(false)
+    })
 })
 
 // tiann/hapi#1735: a stale/canceled permission request answer must surface as

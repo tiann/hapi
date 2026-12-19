@@ -932,7 +932,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           await maybeCleanupWorktree('no-pid');
           return {
             type: 'error',
-            errorMessage
+            errorMessage,
+            childStarted: false
           };
         }
         happyProcess.removeListener('error', captureSpawnErrorBeforePidCheck);

@@ -241,4 +241,16 @@ describe('runner intentional-stop marker cleanup', () => {
             expect.objectContaining({ sid: 'sibling-b', pid: 6200 })
         ))
     })
+
+    it('reports childStarted:false when the OS process never gets a PID', async () => {
+        // A spawn ENOENT or similar OS-level failure never produces a PID -
+        // no child could have started, unlike a timeout or RPC-level
+        // ambiguity further up the call chain. The hub's archive-metadata
+        // rollback for a resumed archived session depends on this signal.
+        const noPidChild = new EventEmitter() as EventEmitter & { pid?: number }
+        mocks.spawnHappyCLI.mockImplementation(() => noPidChild)
+        const result = await handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: 'sess-no-pid' })
+        expect(result).toMatchObject({ type: 'error', childStarted: false })
+        expect((result as { errorMessage?: string }).errorMessage).toMatch(/no PID returned/i)
+    })
 })
