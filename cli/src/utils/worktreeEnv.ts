@@ -453,9 +453,29 @@ function gitEntryKind(path: string): 'file' | 'directory' | 'indeterminate' {
 // picked, and a user who put `.` in their own PATH while running from
 // an untrusted clone carries that risk from their shell regardless of
 // anything this probe does). Filtering PATH before resolving means the
-// question of what `process.cwd()` is doesn't need answering at all.
+// question of what `process.cwd()` is doesn't need answering at all —
+// PROVIDED `resolveExecutable` is actually given the filtered value
+// rather than falling through to the unfiltered one.
+//
+// `env.PATH ?? ''`, not `env.PATH`: `minimalGitEnv()` OMITS the key
+// (rather than setting it to `''`) when every entry was filtered out
+// — correct for the reason explained there, but it means a bare
+// `env.PATH` here is `undefined` for exactly that degenerate case, and
+// `executableCandidates`' own `options.pathValue ?? process.env.PATH`
+// treats `undefined` as "not supplied" and falls through to this
+// process's AMBIENT, unfiltered PATH — which, in the exact scenario
+// that produced `undefined` in the first place, can itself consist
+// entirely of non-absolute entries. Confirmed by direct repro before
+// fixing: with the ambient `PATH` set to a single relative entry,
+// `resolveExecutable('git', { pathValue: undefined, ... })` returned a
+// RELATIVE path, not `null` — silently reopening the exact hijack this
+// function exists to close, for whatever directory the long-lived CLI
+// process's own `process.cwd()` happens to be. An explicit `''` is not
+// nullish, so `??` never fires, and `''.split(...).filter(Boolean)`
+// correctly yields no candidates — confirmed the same repro then
+// returns `null`.
 function resolveGitExecutable(env: NodeJS.ProcessEnv): string | null {
-    return resolveExecutable('git', { pathValue: env.PATH, platform: process.platform });
+    return resolveExecutable('git', { pathValue: env.PATH ?? '', platform: process.platform });
 }
 
 // Captures stderr purely for the debug log below, never to branch on: see

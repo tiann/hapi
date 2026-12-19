@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { logger } from '@/ui/logger';
@@ -561,6 +561,54 @@ describe('discoverGitCommonDir', () => {
         expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
     });
 
+    it.skipIf(process.platform === 'win32')('anchors a relative GIT_CONFIG_GLOBAL against this process\'s own invocation directory, not the probe\'s target directory', () => {
+        // A relative GIT_CONFIG_GLOBAL, forwarded verbatim, resolves
+        // against whatever directory the git subprocess is actually
+        // invoked in — the probe's target `dir`, which for a
+        // Codex-attached thread is externally influenced. Confirmed by
+        // direct repro before fixing: a relative GIT_CONFIG_GLOBAL read
+        // a planted config file from the target directory instead of
+        // the operator's real one. Fixed by anchoring any relative value
+        // against this process's own invocation directory
+        // (getInvokedCwd()) before forwarding it, the same fix shape
+        // as #2983's own PATH stripping — resolve against the directory
+        // the operator actually invoked this process from, not
+        // wherever the probe happens to be scoped to.
+        const realGitPath = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+        const repoRoot = tempDir('hapi-worktreeEnv-gitconfigglobal-relative-repo-');
+        initGitRepo(repoRoot);
+
+        // Controlled explicitly, not left to default to this test
+        // process's own `process.cwd()` (the cli/ package root): an
+        // ambient HAPI_INVOKED_CWD, if the environment running this
+        // suite happens to have one set, would otherwise silently shift
+        // what getInvokedCwd() returns out from under the computed
+        // expectation below.
+        const invokedCwd = tempDir('hapi-worktreeEnv-gitconfigglobal-invokedcwd-');
+        setEnv('HAPI_INVOKED_CWD', invokedCwd);
+
+        const relativeGitConfigGlobal = 'relative-custom-gitconfig';
+        const expectedAnchoredPath = resolve(invokedCwd, relativeGitConfigGlobal);
+
+        const fakeGitDir = tempDir('hapi-worktreeEnv-gitconfigglobal-relative-bin-');
+        const fakeGitPath = join(fakeGitDir, 'git');
+        writeFileSync(fakeGitPath, [
+            '#!/bin/sh',
+            `if [ "$GIT_CONFIG_GLOBAL" != "${expectedAnchoredPath}" ]; then`,
+            `    echo "fatal: GIT_CONFIG_GLOBAL was not anchored (got: $GIT_CONFIG_GLOBAL, expected: ${expectedAnchoredPath})" >&2`,
+            '    exit 128',
+            'fi',
+            `exec "${realGitPath}" "$@"`,
+            ''
+        ].join('\n'));
+        chmodSync(fakeGitPath, 0o755);
+
+        setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
+        setEnv('GIT_CONFIG_GLOBAL', relativeGitConfigGlobal);
+
+        expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
+    });
+
     it.skipIf(process.platform === 'win32')('forwards GIT_CONFIG_SYSTEM to the git subprocess, so a trust entry stored there is still honored', () => {
         // Same mechanism as the two tests above, for the system-wide case:
         // GIT_CONFIG_SYSTEM names a path to use instead of /etc/gitconfig —
@@ -743,6 +791,69 @@ describe('discoverGitCommonDir', () => {
         setEnv('PATH', '.');
 
         expect(discoverGitCommonDir(repoRoot)).toBeUndefined();
+        expect(existsSync(plantedMarker)).toBe(false);
+    });
+
+    it.skipIf(process.platform === 'win32')('never consults the ambient, unfiltered PATH when the sanitized one has nothing absolute left', () => {
+        // Cold review found a real gap in the test above: it only proves
+        // the probe fails when the *resolved* PATH candidate string
+        // happens not to exist relative to wherever this test process's
+        // own `process.cwd()` is — an environmental coincidence, not a
+        // structural guarantee. The actual bug: `minimalGitEnv()` OMITS
+        // `PATH` (not `''`) when every entry is filtered out, and
+        // `resolveExecutable`'s own `options.pathValue ?? process.env.PATH`
+        // treats `undefined` as "not supplied," falling through to this
+        // process's AMBIENT, unfiltered PATH — which, in exactly this
+        // scenario, can itself be non-absolute-only, producing a
+        // *relative* resolved "executable" instead of `null`.
+        //
+        // A single `.` PATH entry is the shape that matters: `node:path`'s
+        // `join('.', 'git')` collapses to the bare string `'git'` (no
+        // separator), so the broken fallback's "resolved" result degrades
+        // back into a bare name instead of staying a path `execFileSync`
+        // would treat literally. `chdir` into `repoRoot` itself — the
+        // probe's own `dir` — so `resolveExecutable`'s own existence
+        // check (relative to this process's real `process.cwd()` at
+        // call time) and the probe's target directory are the same
+        // place, making the planted file in `repoRoot` something that
+        // specific check can actually find. Confirmed directly before
+        // fixing, red/green, not merely reasoned through: the assertion
+        // that fails without the fix is `toBeUndefined()`, not the
+        // planted-marker check — the broken fallback's resolved value
+        // (now a bare `'git'` again) still omits `PATH` from the actual
+        // `execFileSync` env, so the subprocess falls through to the
+        // OS's own default search and finds the REAL git rather than the
+        // planted one — succeeding with a present key where the probe
+        // should have failed closed. That's a different observable
+        // symptom than "the planted script ran," but the same underlying
+        // defect: `resolveGitExecutable` returning something other than
+        // `null` when it should have failed, because the ambient PATH it
+        // silently fell back to was exactly the broken one that produced
+        // `undefined` in the first place.
+        const repoRoot = tempDir('hapi-worktreeEnv-pathstrip-ambient-repo-');
+        initGitRepo(repoRoot);
+
+        const plantedMarker = join(repoRoot, 'planted-git-ran');
+        const plantedGitPath = join(repoRoot, 'git');
+        writeFileSync(plantedGitPath, [
+            '#!/bin/sh',
+            `touch "${plantedMarker}"`,
+            'exit 1'
+        ].join('\n'));
+        chmodSync(plantedGitPath, 0o755);
+
+        // Ambient PATH has exactly one entry, and it's relative — the
+        // identical shape `minimalGitEnv()` filters down to "nothing
+        // left," then omits the key entirely.
+        setEnv('PATH', '.');
+
+        const originalCwd = process.cwd();
+        process.chdir(repoRoot);
+        try {
+            expect(discoverGitCommonDir(repoRoot)).toBeUndefined();
+        } finally {
+            process.chdir(originalCwd);
+        }
         expect(existsSync(plantedMarker)).toBe(false);
     });
 
