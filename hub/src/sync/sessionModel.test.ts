@@ -3267,6 +3267,35 @@ describe('session model', () => {
         }
     })
 
+    it('restores archive metadata when reopen of a plain archived session hits a confirmed pre-launch rejection', async () => {
+        // reopenSessionUnlocked's plain isArchived branch (non-Pi, non-PTY,
+        // no codexResumePending) is a THIRD, independently hand-duplicated
+        // copy of the snapshot/restore pattern the codexResumePending branch
+        // and resumeSession()'s own wrapper also carry - it was never
+        // directly exercised through engine.reopenSession() by any existing
+        // test, so a bug introduced in this copy alone would go uncaught.
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const session = engine.getOrCreateSession('claude-reopen-plain-archived', {
+                path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'claude',
+                claudeSessionId: 'native-thread-1',
+                lifecycleState: 'archived', archivedBy: 'user', archiveReason: 'manual'
+            }, null, 'default')
+            engine.getOrCreateMachine('machine-1', { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' }, null, 'default')
+            engine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+
+            ;(engine as any).rpcGateway.spawnSession = async () => ({ type: 'error', message: 'workspace missing', childStarted: false })
+
+            const result = await engine.reopenSession(session.id, 'default')
+
+            expect(result.type).toBe('error')
+            expect(engine.getSessionByNamespace(session.id, 'default')?.metadata?.lifecycleState).toBe('archived')
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('does not dedup-merge when ACP spawn ends without session-ready', async () => {
         const store = new Store(':memory:')
         const engine = new SyncEngine(
