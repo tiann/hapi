@@ -136,7 +136,7 @@ User starts an agent from the terminal:
 
 ### Directory Creation Approval
 
-When spawning a session, `validateWorkspaceDirectory()` (`validateWorkspaceDirectory.ts`) inspects the directory with `fs.lstat()` (not `fs.access()`, which follows symlinks and misreports dangling ones):
+For a simple-type spawn, `validateWorkspaceDirectory()` (`validateWorkspaceDirectory.ts`) inspects the directory with `fs.lstat()` (not `fs.access()`, which follows symlinks and misreports dangling ones). A worktree-type spawn checks its base repository with a plain `fs.access()` instead (`run.ts`) - it doesn't create a new top-level directory, so the lstat/approval flow below doesn't apply to it:
 1. Path exists and is a directory (or a symlink resolving to one): `ok`, no creation
 2. Path exists but is a regular file, or a symlink to one: `error`
 3. Path exists but is a dangling symlink (e.g. target removed by `git worktree remove` without cleaning up the link): `error`, naming the recovery options
@@ -144,7 +144,7 @@ When spawning a session, `validateWorkspaceDirectory()` (`validateWorkspaceDirec
 5. Path is missing and approved: creates it with `fs.mkdir({ recursive: true })`
 6. Error handling for directory creation (`describeMkdirError`): `EACCES` (permission denied), `ENOTDIR` (file exists at path), `ENOSPC` (disk full), `EROFS` (read-only filesystem)
 
-`approvedNewDirectoryCreation` defaults to `true` for a genuinely new spawn, but to `false` when the request carries `existingSessionId` or `resumeSessionId` (`resolveApprovedNewDirectoryCreation()`) - resuming a session means the workspace was supposed to already exist, so a missing directory there must surface as a decision, not silently become an empty folder.
+`approvedNewDirectoryCreation` defaults to `true` for a genuinely new spawn, but to `false` when the request carries `existingSessionId` or `resumeSessionId` (`resolveApprovedNewDirectoryCreation()`) - resuming a session means the workspace was supposed to already exist, so a missing directory there must surface as a decision, not silently become an empty folder. The hub overrides this explicitly back to `true` for one case: a resume whose prior launch never actually started (no native thread, no messages) - `existingSessionId` alone can't distinguish that from a genuine resume, so the hub passes the override itself (`canFreshSpawnNeverStartedSession` in `syncEngine.ts`).
 
 ### Session Termination
 
