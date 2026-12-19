@@ -7044,6 +7044,16 @@ export class SyncEngine {
 
             const becameActive = await this.waitForSessionActive(spawnResult.sessionId)
             if (!becameActive) {
+                // A spawn RPC that reported success but never confirmed
+                // activity within the timeout is ambiguous by default - the
+                // 15s poll above measured elapsed time, not a termination.
+                // Only the PTY/Pi branches below actually confirm the child
+                // is gone; everything else (the common case: a plain
+                // Claude/Codex/Cursor resume just taking longer than the
+                // poll window) must not let the caller's archive-metadata
+                // restore fire on the strength of a launch that may still
+                // complete.
+                let confirmedNotRunning = false
                 if (resumedStartingMode === 'pty') {
                     const current = this.sessionCache.getSessionByNamespace(access.sessionId, namespace)
                     const stopped = current
@@ -7058,6 +7068,7 @@ export class SyncEngine {
                             rollbackSafe: false,
                         }
                     }
+                    confirmedNotRunning = true
                 }
                 if (requiresPiNativeReady) {
                     const inactive = await this.terminateInPlacePiResume(
@@ -7069,8 +7080,14 @@ export class SyncEngine {
                         await this.quarantinePiResume(access.sessionId, namespace, targetMachine.id)
                         return { type: 'error', message: 'Pi resume failed and the child is still active', code: 'resume_failed', rollbackSafe: false }
                     }
+                    confirmedNotRunning = true
                 }
-                return { type: 'error', message: 'Session failed to become active', code: 'resume_failed' }
+                return {
+                    type: 'error',
+                    message: 'Session failed to become active',
+                    code: 'resume_failed',
+                    ...(confirmedNotRunning ? {} : { rollbackSafe: false })
+                }
             }
 
             const needsReadyBeforeSuccess = resumedStartingMode === 'pty'

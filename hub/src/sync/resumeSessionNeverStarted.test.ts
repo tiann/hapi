@@ -199,4 +199,35 @@ describe('SyncEngine resume of a never-started session (tiann/hapi#2950)', () =>
             expect(after?.metadata?.lifecycleState).toBe('archived')
         })
     }
+
+    it('does not restore archive metadata when a resumed session never confirms activity within the timeout', async () => {
+        // waitForSessionActive is a flat poll of elapsed time, not a
+        // termination check - a spawn RPC that reported success but never
+        // confirmed activity is genuinely ambiguous for a plain (non-PTY,
+        // non-Pi-native-ready) resume: the agent may still be starting up
+        // (slow cold start, disk, model warm-up) and could become active
+        // seconds later. Restoring 'archived' over that races a launch
+        // that might still complete, exactly like the confirmed-vs-ambiguous
+        // bug class fixed earlier in this file for the pre-spawn case.
+        const sessionId = insertSession('claude-archived-never-active', {
+            path: '/tmp/some-workspace',
+            host: 'localhost',
+            machineId: 'machine-x',
+            flavor: 'claude',
+            claudeSessionId: 'native-thread-1',
+            lifecycleState: 'archived',
+            archivedBy: 'user',
+            archiveReason: 'manual'
+        }).id
+        ;(engine as unknown as { machineCache: unknown }).machineCache = fakeMachineCache()
+        ;(engine as unknown as { waitForSessionActive: unknown }).waitForSessionActive = async () => false
+        ;(engine as unknown as { rpcGateway: { spawnSession: unknown } }).rpcGateway.spawnSession =
+            async () => ({ type: 'success', sessionId })
+
+        const result = await engine.resumeSession(sessionId, NAMESPACE)
+
+        expect(result).toMatchObject({ type: 'error', rollbackSafe: false })
+        const after = engine.getSession(sessionId)
+        expect(after?.metadata?.lifecycleState).not.toBe('archived')
+    })
 })
