@@ -415,6 +415,44 @@ describe('online machine refresh', () => {
         expect(screen.getByTitle('/work/hapi')).toBeTruthy()
     })
 
+    it.each([
+        { cached: false, delay: 5 },
+        { cached: true, delay: 5 },
+        { cached: false, delay: 50 },
+        { cached: true, delay: 50 }
+    ])('lets a manual Retry cover queued machine updates (%j)', async ({ cached, delay }) => {
+        const getMachines = vi.fn().mockRejectedValue(new Error('Unavailable'))
+        const emit = renderRefresh(getMachines, cached ? [mint] : undefined)
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        getMachines.mockImplementationOnce(() => new Promise(resolve => {
+            setTimeout(() => resolve({ machines: [teemo] }), delay)
+        }))
+        emit(teemo.id, cached ? undefined : teemo)
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(3)
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+        expect(screen.queryByRole('alert')).toBeNull()
+
+        getMachines.mockResolvedValue({ machines: [mint] })
+        emit(teemo.id)
+        await advance(100)
+        expect(getMachines).toHaveBeenCalledTimes(4)
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+    })
+
+    it('still refreshes an incomplete update after another machine sends a full record', async () => {
+        const getMachines = vi.fn().mockResolvedValueOnce({ machines: [] }).mockResolvedValue({ machines: [mint, teemo] })
+        const emit = renderRefresh(getMachines)
+        await advance(100)
+        emit(teemo.id)
+        emit(mint.id, mint)
+        await advance(100)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+    })
+
     it('batches incomplete events when the machine list is idle', async () => {
         const getMachines = vi.fn().mockResolvedValueOnce({ machines: [mint] }).mockResolvedValue({ machines: [teemo] })
         const emit = renderRefresh(getMachines)
