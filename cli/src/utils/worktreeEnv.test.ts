@@ -530,6 +530,45 @@ describe('discoverGitCommonDir', () => {
         expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
     });
 
+    it.skipIf(process.platform === 'win32')('passes an empty XDG_CONFIG_HOME through unchanged, rather than anchoring it to a real directory', () => {
+        // Anchoring a relative value against this process's own
+        // invocation directory is correct for a genuinely relative
+        // path, but git gives an EMPTY XDG_CONFIG_HOME a specific
+        // meaning of its own — "use the default, $HOME/.config" —
+        // which anchoring to a real, non-empty directory would destroy:
+        // git would then look in that directory instead of applying
+        // its own default, the same "present but wrong" shape this
+        // whole mechanism exists to avoid elsewhere. Confirmed by
+        // direct repro before fixing: an empty XDG_CONFIG_HOME, left
+        // untouched, correctly fell through to $HOME/.config and found
+        // a planted config there; anchored to a real directory instead,
+        // that same lookup failed. The fake git here checks for the
+        // EMPTY string specifically, which it would never see if an
+        // empty value got resolved against a non-empty invocation
+        // directory first.
+        const realGitPath = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+        const repoRoot = tempDir('hapi-worktreeEnv-xdg-empty-repo-');
+        initGitRepo(repoRoot);
+
+        const fakeGitDir = tempDir('hapi-worktreeEnv-xdg-empty-bin-');
+        const fakeGitPath = join(fakeGitDir, 'git');
+        writeFileSync(fakeGitPath, [
+            '#!/bin/sh',
+            'if [ -n "$XDG_CONFIG_HOME" ]; then',
+            '    echo "fatal: empty XDG_CONFIG_HOME was anchored to a non-empty value ($XDG_CONFIG_HOME)" >&2',
+            '    exit 128',
+            'fi',
+            `exec "${realGitPath}" "$@"`,
+            ''
+        ].join('\n'));
+        chmodSync(fakeGitPath, 0o755);
+
+        setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
+        setEnv('XDG_CONFIG_HOME', '');
+
+        expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
+    });
+
     it.skipIf(process.platform === 'win32')('forwards GIT_CONFIG_GLOBAL to the git subprocess, so a trust entry stored there is still honored', () => {
         // Same mechanism as the XDG_CONFIG_HOME test above, for the other
         // way to relocate git's global config: GIT_CONFIG_GLOBAL names a
@@ -714,6 +753,41 @@ describe('discoverGitCommonDir', () => {
 
         expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
     });
+
+    it.skipIf(process.platform === 'win32')('bounds the git probe with a timeout, so an unresponsive checkout can\'t hang the probe forever', () => {
+        // This probe runs synchronously during Codex attach, against a
+        // thread's own checkout directory, before the hub session even
+        // exists — a directory this process doesn't control the
+        // filesystem health of. Without a bound, a `.git` directory (or
+        // its commondir-redirected target) on an unresponsive mount
+        // could hang `execFileSync` indefinitely, stalling the entire
+        // synchronous attach flow, not just this one probe. A fake
+        // `git` that never exits stands in for that unresponsive
+        // filesystem — the real failure mode isn't a git bug, it's the
+        // underlying I/O never completing, which looks identical to the
+        // probe either way (git hangs because the kernel call it's
+        // blocked in hangs). Asserts the probe actually gives up well
+        // before the fake script's own (much longer) sleep would have
+        // returned, proving the bound is real rather than coincidental.
+        const repoRoot = tempDir('hapi-worktreeEnv-timeout-repo-');
+        initGitRepo(repoRoot);
+
+        const fakeGitDir = tempDir('hapi-worktreeEnv-timeout-bin-');
+        const fakeGitPath = join(fakeGitDir, 'git');
+        writeFileSync(fakeGitPath, [
+            '#!/bin/sh',
+            'sleep 30',
+            ''
+        ].join('\n'));
+        chmodSync(fakeGitPath, 0o755);
+
+        setEnv('PATH', `${fakeGitDir}:${process.env.PATH}`);
+
+        const start = Date.now();
+        expect(discoverGitCommonDir(repoRoot)).toBeUndefined();
+        const elapsedMs = Date.now() - start;
+        expect(elapsedMs).toBeLessThan(15_000);
+    }, 20_000);
 
     it.skipIf(process.platform === 'win32')('strips an empty or relative PATH entry before spawning git, so a file literally named "git" in the target directory can\'t run instead', () => {
         // execFileSync resolves a bare command name against PATH — and,

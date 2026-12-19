@@ -481,6 +481,28 @@ function resolveGitExecutable(env: NodeJS.ProcessEnv): string | null {
 // Captures stderr purely for the debug log below, never to branch on: see
 // discoverGitCommonDir's doc comment for why classifying this text
 // stopped being worth its unbounded, version/locale-dependent upkeep.
+//
+// `timeout: 3_000` (matching the identical value `codex/shared/runtime.ts`'s
+// own git probe already uses): this probe now runs synchronously during
+// Codex attach, against a thread's own checkout directory, before the
+// hub session is created or reopened — a directory this process doesn't
+// control the filesystem health of. Without a bound, a `.git` directory
+// (or its `commondir`-redirected target) on an unresponsive mount could
+// hang `execFileSync` indefinitely, and since this call is synchronous,
+// that stalls the ENTIRE attach flow, not just this one probe. Confirmed
+// `execFileSync`'s own `timeout` option actually works as needed before
+// relying on it: a child that doesn't exit within the deadline is sent
+// `SIGTERM` and the call throws with `code: 'ETIMEDOUT'` — which the
+// existing `catch` below already treats like any other probe failure
+// (log, return `null`, let the caller omit the key), so no new branch
+// is needed for this to degrade safely.
+//
+// A pre-existing sibling without this bound: `isLinkedGitWorktree.ts`'s
+// own `runGit()` spawns git with no `timeout` either, and is already on
+// `upstream/main` today — out of scope here for the same reason the
+// PATH-hijack sibling at `runGit`/`readWorktreeFromGit` (below) is: not
+// introduced by this PR, not touched by it. Named here so the two files
+// don't read as "handled" together when only one of them is.
 function runCanonicalKeyProbe(args: string[], dir: string, env: NodeJS.ProcessEnv, label: string): string | null {
     const gitExecutable = resolveGitExecutable(env);
     if (!gitExecutable) {
@@ -491,6 +513,7 @@ function runCanonicalKeyProbe(args: string[], dir: string, env: NodeJS.ProcessEn
         const output = execFileSync(gitExecutable, args, {
             cwd: dir,
             encoding: 'utf8',
+            timeout: 3_000,
             stdio: ['ignore', 'pipe', 'pipe'],
             env
         });
@@ -679,7 +702,27 @@ function pathEntriesWithoutRelative(rawPath: string): string | undefined {
 // directory, already used elsewhere in this file for the identical
 // reason) rather than `process.cwd()` directly, for the one case they
 // can differ — an explicit `HAPI_INVOKED_CWD` override.
+//
+// An empty string is passed through UNCHANGED, never anchored. Not
+// because empty happens to be safe for all five keys — it isn't the
+// same kind of safe twice: confirmed by direct repro that an empty
+// `XDG_CONFIG_HOME` specifically means "use the default,
+// `$HOME/.config`" (anchoring it to a real directory broke that,
+// making git look there instead of applying its own default), while
+// an empty `GIT_CONFIG_GLOBAL` means something different again
+// ("disabled," same as unset) — and `HOME`/`USERPROFILE` were never
+// checked for a third meaning. The property this relies on isn't "we
+// verified what empty means for each key and it's fine" — that would
+// only be as good as the verification, and a sixth anchored key later
+// would need the same check repeated. It's structural: passing a value
+// through unchanged preserves WHATEVER it already meant to git, for
+// any key, without this function needing a semantic model of each one
+// at all. Anchoring a non-empty relative value is still correct and
+// still needed (a relative path has no comparably special meaning to
+// preserve), but "empty" and "relative-but-present" are genuinely
+// different cases this function must not collapse into one.
 function anchorIfRelative(value: string): string {
+    if (value === '') return value;
     return isAbsolute(value) ? value : resolve(getInvokedCwd(), value);
 }
 
