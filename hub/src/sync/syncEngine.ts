@@ -6973,14 +6973,22 @@ export class SyncEngine {
             )
 
             if (spawnResult.type !== 'success') {
-                // Only an explicit childStarted:false is a confirmed fact
-                // that nothing is running. Everything else - a timeout, a
+                // An explicit childStarted:false is a confirmed fact that
+                // nothing is running - and so, independently, is a rejection
+                // on 'agent_unavailable' or 'outside_workspace_roots': both
+                // are pre-exec checks in the runner's spawnSessionOnce that
+                // return before ever touching the workspace or forking a
+                // process, so by construction no child could have started,
+                // whether or not this particular response happened to carry
+                // childStarted:false too. Everything else - a timeout, a
                 // generic error with no confirmation either way - is
                 // genuinely ambiguous, so it must default to
                 // rollbackSafe:false: the caller's archive-metadata restore
                 // (if any) must not fire on the strength of a launch whose
                 // outcome we can't actually vouch for.
                 let confirmedNotRunning = spawnResult.childStarted === false
+                    || spawnResult.code === 'agent_unavailable'
+                    || spawnResult.code === 'outside_workspace_roots'
                 if (flavor === 'codex' && resumeToken) {
                     if (confirmedNotRunning) this.writeCodexResumePending(access.sessionId, namespace, undefined)
                     else return { type: 'error', message: spawnResult.message, code: 'resume_failed', rollbackSafe: false }

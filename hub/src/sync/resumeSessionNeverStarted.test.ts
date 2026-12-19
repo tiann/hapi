@@ -168,4 +168,35 @@ describe('SyncEngine resume of a never-started session (tiann/hapi#2950)', () =>
         const after = engine.getSession(sessionId)
         expect(after?.metadata?.lifecycleState).not.toBe('archived')
     })
+
+    for (const code of ['agent_unavailable', 'outside_workspace_roots'] as const) {
+        it(`restores archive metadata for a direct resume rejected pre-exec with code ${code}`, async () => {
+            // Both codes are pre-exec checks in the runner's spawnSessionOnce
+            // (agent availability, workspace-roots validation) that return
+            // before ever touching the workspace or forking a process. No
+            // child could have started, independent of whether this
+            // particular response happens to also carry childStarted:false -
+            // so the rollback must treat these as confirmed, not ambiguous.
+            const sessionId = insertSession(`claude-archived-${code}`, {
+                path: '/tmp/some-workspace',
+                host: 'localhost',
+                machineId: 'machine-x',
+                flavor: 'claude',
+                claudeSessionId: 'native-thread-1',
+                lifecycleState: 'archived',
+                archivedBy: 'user',
+                archiveReason: 'manual'
+            }).id
+            ;(engine as unknown as { machineCache: unknown }).machineCache = fakeMachineCache()
+            ;(engine as unknown as { waitForSessionActive: unknown }).waitForSessionActive = async () => true
+            ;(engine as unknown as { rpcGateway: { spawnSession: unknown } }).rpcGateway.spawnSession =
+                async () => ({ type: 'error', message: 'rejected pre-exec', code })
+
+            const result = await engine.resumeSession(sessionId, NAMESPACE)
+
+            expect(result.type).toBe('error')
+            const after = engine.getSession(sessionId)
+            expect(after?.metadata?.lifecycleState).toBe('archived')
+        })
+    }
 })
