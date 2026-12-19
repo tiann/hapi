@@ -597,6 +597,18 @@ export const SessionBlockedAckSchema = z.object({
     keys: z.array(z.string().max(256)).max(SUPPORTED_LIVE_DISMISSAL_CAP).nullish()
 })
 
+/** Hub advisory that a cited blocker appears resolved (#2966). Not an ack. */
+export const SessionBlockerResolutionHintSchema = z.object({
+    at: z.number(),
+    reason: z.string(),
+    observedAt: z.number(),
+    observedKey: z.string().max(256),
+    observedStatus: z.string(),
+    observedNote: z.string().nullable(),
+    id: z.string().uuid(),
+    reopenable: z.boolean()
+})
+
 export const ThreadGoalStatusSchema = z.enum([
     'active',
     'paused',
@@ -733,6 +745,9 @@ export const SessionSchema = z.object({
     /** Operator dismissed blocked chrome up to this point; newer blockers still
      *  count. See `SessionBlockedAck`. */
     blockedAck: SessionBlockedAckSchema.nullish(),
+    /** Hub advisory that the cited blocker appears resolved (#2966). Not an
+     *  acknowledgement — list chrome stays blocked until the operator dismisses. */
+    blockerResolutionHint: SessionBlockerResolutionHintSchema.nullish(),
     /** Monotonic watermark for `lastNotify` / `blockedAck` (#1717). Both ride
      *  full-session snapshots on two SSE streams, so a client needs an ordering
      *  key to reject a stale snapshot that would revive a cleared blocker. */

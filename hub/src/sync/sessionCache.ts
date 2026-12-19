@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, type NativeIdDedupIdentity, type NativeSessionIdField } from '@hapi/protocol'
+import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, type NativeIdDedupIdentity, type NativeSessionIdField, type SessionBlockerResolutionHint } from '@hapi/protocol'
 import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
 import type { ScratchlistAttachmentMetadata } from '@hapi/protocol'
 import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
@@ -29,6 +29,16 @@ export class BlockedAckMissingKeyError extends Error {
         super(`Blocked-ack request for session ${sessionId} is missing a key, and this session already has a keyed dismissal — a key is required to dismiss a specific blocker rather than guessing at one.`)
         this.name = 'BlockedAckMissingKeyError'
     }
+}
+
+/** Linked-PR identity a bare `#N` hint is derived from. Snapshot fields
+ *  (`openState`, timestamps) are not part of that basis. */
+function hintDerivationRefKey(refs: readonly ExternalRef[] | null | undefined): string {
+    const identity = (refs ?? [])
+        .filter((ref): ref is ExternalRef & { kind: 'github_pr' } => ref.kind === 'github_pr')
+        .map((ref) => `${ref.repo}#${ref.number}@${ref.url}`)
+        .sort()
+    return JSON.stringify(identity)
 }
 
 const QUEUED_MESSAGE_THINKING_GRACE_MS = 15_000
@@ -285,6 +295,11 @@ export class SessionCache {
      */
     private readonly activeMaintenanceTurnSessionIds = new Set<string>()
     private readonly interruptedTurnSessionIds: Set<string> = new Set()
+        /**
+     * In-memory advisory hints from blocker-resolution (#2966). Not persisted —
+     * a restart re-sweeps. Never an acknowledgement.
+     */
+    private readonly blockerResolutionHints: Map<string, SessionBlockerResolutionHint> = new Map()
     private readonly sessionIdleTimeoutMs: number = resolveSessionIdleTimeoutMs()
     /**
      * One value per hub process, identifying the generation `thinkingRevision`
@@ -312,6 +327,8 @@ export class SessionCache {
              *  the single notification point; owners keyed on the removed id
              *  (e.g. the hub's enumeration cache) release their entries here. */
             onSessionMergedAway?: (oldSessionId: string, newSessionId: string) => void
+            /** Live githubPrAwareness. Advisory acks re-read this at use. */
+            isGithubPrAwarenessEnabled?: () => boolean
         } = {}
     ) {
     }
@@ -486,6 +503,7 @@ export class SessionCache {
             const cached = this.sessions.get(sessionId)
             const namespace = cached?.namespace
             const existed = this.sessions.delete(sessionId)
+            this.blockerResolutionHints.delete(sessionId)
             this.pendingThinkingUntilBySessionId.delete(sessionId)
             this.activeMaintenanceTurnSessionIds.delete(sessionId)
             this.runtimeConfigUpdatedAtBySessionId.delete(sessionId)
@@ -518,6 +536,20 @@ export class SessionCache {
             const parsed = MetadataSchema.safeParse(stored.metadata)
             return parsed.success ? parsed.data : null
         })()
+        const nextExternalRefs = metadata && 'externalRefs' in metadata
+            ? metadata.externalRefs ?? null
+            : null
+        const prevExternalRefs = existing?.metadata && 'externalRefs' in existing.metadata
+            ? existing.metadata.externalRefs ?? null
+            : null
+        // Hint is derived from the linked refs. A metadata refresh that changes
+        // that basis must drop the advisory rather than restore it (#2967).
+        if (
+            existing?.blockerResolutionHint
+            && hintDerivationRefKey(prevExternalRefs) !== hintDerivationRefKey(nextExternalRefs)
+        ) {
+            this.blockerResolutionHints.delete(sessionId)
+        }
 
         const agentState = (() => {
             const parsed = AgentStateSchema.safeParse(stored.agentState)
@@ -589,6 +621,8 @@ export class SessionCache {
                     keys: stored.blockedAckKeys
                 }
                 : null,
+            // Transient advisory — survive refreshSession, never persist.
+            blockerResolutionHint: this.blockerResolutionHints.get(sessionId) ?? null,
             notifyUpdatedAt: stored.lastNotifyUpdatedAt ?? 0,
             lastNotify: stored.lastNotifyStatus !== null && stored.lastNotifyAt !== null
                 ? {
@@ -644,7 +678,7 @@ export class SessionCache {
      */
     setSessionLastNotify(
         sessionId: string,
-        signal: { status: string; at: number; note: string | null; receivedAt?: number | null }
+        signal: { status: string; at: number; note: string | null; receivedAt?: number | null; messageId?: string | null }
     ): void {
         const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
         if (!session) return
@@ -679,14 +713,24 @@ export class SessionCache {
         }
         // Unchanged status for the same turn: skip the write + SSE fan-out.
         // The list only renders status/note, so a repeated footer is a no-op.
+        // Same `at` plus a clipped note is not identity: two different source
+        // messages can share those displayed fields (#2967). Callers that omit
+        // messageId keep the old skip; live ingest always supplies the id.
+        const storedMessageId = stored?.lastNotifyMessageId ?? null
+        const incomingMessageId = signal.messageId ?? null
+        const sameSourceMessage = incomingMessageId == null || storedMessageId === incomingMessageId
         if (session.lastNotify
             && session.lastNotify.status === signal.status
             && session.lastNotify.note === signal.note
             && session.lastNotify.at >= signal.at
+            && sameSourceMessage
         ) {
             return
         }
         if (this.store.sessions.setSessionLastNotify(sessionId, signal, session.namespace)) {
+            // Hint clear happens inside applyLastNotifyToCache *before* emit so
+            // a replacement footer never publishes still carrying the prior
+            // advisory (#2967).
             this.applyLastNotifyToCache(session, signal)
         }
     }
@@ -703,7 +747,7 @@ export class SessionCache {
         sessionId: string,
         reason: string,
         at: number = Date.now(),
-        key?: string
+        key?: string,
     ): {
         at: number
         reason: string
@@ -766,6 +810,8 @@ export class SessionCache {
         // In place + full-session emit, for the same reason as the notify
         // writes: refreshSession would discard in-memory runtime state.
         session.blockedAck = ack
+        // Operator ack disposes the advisory (#2966).
+        this.clearBlockerResolutionHint(sessionId, { emit: false })
         // Read the revision BACK from the row rather than inventing one from
         // hub-now. SQLite versions the write using the blocker's observed
         // timestamp; broadcasting a now-based revision made a later refresh
@@ -774,6 +820,51 @@ export class SessionCache {
         session.notifyUpdatedAt = this.readNotifyRevision(session)
         this.publisher.emit({ type: 'session-updated', sessionId: session.id, data: session })
         return ack
+    }
+
+    /**
+     * Publish a list-adjacent advisory that the cited blocker appears resolved.
+     * Does NOT acknowledge — the session stays blocked until the operator
+     * dismisses via the existing blocked-ack path (#2966).
+     */
+    setBlockerResolutionHint(
+        sessionId: string,
+        hint: Omit<SessionBlockerResolutionHint, 'id'> & { id?: string }
+    ): SessionBlockerResolutionHint | null {
+        const session = this.sessions.get(sessionId)
+        if (!session) return null
+        const published: SessionBlockerResolutionHint = {
+            at: hint.at,
+            reason: hint.reason,
+            observedAt: hint.observedAt,
+            observedKey: hint.observedKey,
+            observedStatus: hint.observedStatus,
+            observedNote: hint.observedNote,
+            reopenable: hint.reopenable,
+            id: randomUUID()
+        }
+        this.blockerResolutionHints.set(sessionId, published)
+        session.blockerResolutionHint = published
+        this.publisher.emit({ type: 'session-updated', sessionId: session.id, data: session })
+        return published
+    }
+
+    /**
+     * Drop a published advisory. Used when the footer changes, the session
+     * leaves blocked, or the operator acknowledges.
+     */
+    clearBlockerResolutionHint(
+        sessionId: string,
+        options?: { emit?: boolean }
+    ): void {
+        const had = this.blockerResolutionHints.delete(sessionId)
+        const session = this.sessions.get(sessionId)
+        if (!session) return
+        if (session.blockerResolutionHint == null && !had) return
+        session.blockerResolutionHint = null
+        if (options?.emit !== false) {
+            this.publisher.emit({ type: 'session-updated', sessionId: session.id, data: session })
+        }
     }
 
     /**
@@ -816,7 +907,7 @@ export class SessionCache {
 
     replaceNotifyAfterTruncate(
         sessionId: string,
-        signal: { status: string; at: number; note: string | null; receivedAt?: number | null } | null,
+        signal: { status: string; at: number; note: string | null; receivedAt?: number | null; messageId?: string | null } | null,
         boundaryAt: number = Date.now(),
         boundaryAuthorAt: number | null = null
     ): void {
@@ -870,7 +961,14 @@ export class SessionCache {
         session: Session,
         signal: { status: string; at: number; note: string | null } | null
     ): void {
+        // Drop any prior advisory *before* assigning + broadcasting. A
+        // replacement blocked footer must not inherit the previous hint on
+        // the SSE snapshot (clear-after-emit left that window open, and
+        // rewind/merge also publish non-null replacements through here).
+        this.clearBlockerResolutionHint(session.id, { emit: false })
         session.lastNotify = signal
+            ? { status: signal.status, at: signal.at, note: signal.note }
+            : null
         // Bumped on every write INCLUDING a clear: without an ordering key a
         // delayed snapshot on the other SSE stream re-applies the pre-clear
         // state and the row flips back to blocked.
@@ -3541,7 +3639,8 @@ export class SessionCache {
                     status: oldStored.lastNotifyStatus,
                     at: oldNotifyAt,
                     note: oldStored.lastNotifyNote,
-                    receivedAt: oldStored.lastNotifyReceivedAt
+                    receivedAt: oldStored.lastNotifyReceivedAt,
+                    messageId: oldStored.lastNotifyMessageId
                 }
                 if (this.store.sessions.setSessionLastNotify(newSessionId, signal, namespace)) {
                     applyNotifyCacheUpdate = () => {

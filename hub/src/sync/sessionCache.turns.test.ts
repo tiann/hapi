@@ -180,6 +180,7 @@ describe('SessionCache turn recording', () => {
         }
     })
 
+
     it('keeps a merged-away session\'s turns', async () => {
         const { store, cache, session } = setup()
         const replacement = cache.getOrCreateSession('turns-new', { path: '/tmp/project', host: 'mac', flavor: 'claude' }, null, 'default')

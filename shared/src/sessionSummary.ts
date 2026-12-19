@@ -2,7 +2,11 @@ import type { AgentState, AttachedJob, ExternalRef, Metadata, Session, TodoItem,
 import type { SessionReadState } from './sessionReadState'
 import type { ConversationHistoryCapabilities } from './conversationHistory'
 import { getLegacyNativeIdFieldsInDisplayOrder, getNativeSessionId, isKnownFlavor, resolveNativeIdDedupIdentity, type NativeIdDedupIdentity } from './flavors'
-import type { SessionBlockedAck, SessionNotifySignal } from './notifyAttention'
+import type {
+    SessionBlockedAck,
+    SessionBlockerResolutionHint,
+    SessionNotifySignal
+} from './notifyAttention'
 import { requestBlockerKey } from './notifyAttention'
 import type { AgentFlavor } from './modes'
 
@@ -244,6 +248,8 @@ export type SessionSummary = {
     lastNotify?: SessionNotifySignal | null
     /** Operator's manual "not blocked" watermark + rationale. */
     blockedAck?: SessionBlockedAck | null
+    /** Hub advisory that the cited blocker appears resolved (#2966). */
+    blockerResolutionHint?: SessionBlockerResolutionHint | null
     /** Ordering key for the two fields above; see `Session.notifyUpdatedAt`. */
     notifyUpdatedAt?: number
     futureScheduledMessageCount: number
@@ -539,6 +545,7 @@ export function toSessionSummary(
         derivedToolWork: session.derivedToolWork === true,
         lastNotify: session.lastNotify ?? null,
         blockedAck: session.blockedAck ?? null,
+        blockerResolutionHint: session.blockerResolutionHint ?? null,
         notifyUpdatedAt: session.notifyUpdatedAt ?? 0,
         futureScheduledMessageCount: 0,
         nextScheduledAt: null,

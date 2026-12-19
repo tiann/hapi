@@ -3482,6 +3482,10 @@ export function SessionList(props: {
             .sort((a, b) => b.updatedAt - a.updatedAt)
     }, [sidebarSessions])
     const blockedCount = blockedSessions.length
+    const resolvedHintCount = useMemo(
+        () => blockedSessions.filter((session) => session.blockerResolutionHint).length,
+        [blockedSessions]
+    )
     const blockedAlerting = useBlockedArrivalAlert(
         useMemo(() => blockedSessions.map(session => session.id), [blockedSessions]),
         blockedAlertMode,
@@ -5366,6 +5370,18 @@ export function SessionList(props: {
                             out of a collapsed header landed on invisible rows — one
                             dead tab stop per blocker. */}
                         <CollapsiblePanel open={!blockedSectionCollapsed || isFiltering}>
+                                {githubPrAwarenessEnabled && resolvedHintCount > 0 ? (
+                                    <div
+                                        data-testid="blocked-resolved-hint-banner"
+                                        className="ml-3 mr-1 mt-1 flex flex-wrap items-center gap-2 rounded-md border border-[var(--app-badge-warning-border)] bg-[var(--app-badge-warning-bg)] px-2 py-1.5 text-xs text-[var(--app-badge-warning-text)]"
+                                    >
+                                        <span className="min-w-0 flex-1">
+                                            {resolvedHintCount === 1
+                                                ? t('sessions.resolvedHint.bannerOne')
+                                                : t('sessions.resolvedHint.banner', { count: resolvedHintCount })}
+                                        </span>
+                                    </div>
+                                ) : null}
                                 <div className="flex flex-col gap-0.5 ml-3 pl-1 py-1">
                                     {blockedSectionSessions.map((s) => (
                                         <Fragment key={s.id}>

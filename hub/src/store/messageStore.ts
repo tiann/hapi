@@ -17,6 +17,7 @@ import {
     claimIndeterminateMessage,
     lookupQueuedMessage,
     getMessages,
+    getMessagesByCreatedAt,
     getFirstMessages,
     getDeliverableMessagesAfter,
     getMessagesByPosition,
@@ -170,6 +171,10 @@ export class MessageStore {
 
     getMessages(sessionId: string, limit: number = 200): StoredMessage[] {
         return getMessages(this.db, sessionId, limit)
+    }
+
+    getMessagesByCreatedAt(sessionId: string, createdAt: number): StoredMessage[] {
+        return getMessagesByCreatedAt(this.db, sessionId, createdAt)
     }
 
     getFirstMessages(sessionId: string, limit: number = 50): StoredMessage[] {
