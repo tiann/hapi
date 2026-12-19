@@ -778,6 +778,48 @@ describe('startHappyServer dynamic link_pr awareness', () => {
         } as unknown as ApiSessionClient
     }
 
+    it.each(['responsive', 'stalled'])('bounds shutdown with a %s in-flight bridge request', async state => {
+        const server = await startHappyServer(sessionClient(), { enableLinkPr: true })
+        stopServer = server.stop
+        mcp = new Client({ name: 'bridge-drain', version: '1' })
+        await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        let release!: () => void
+        const gate = new Promise<void>(resolve => { release = resolve })
+        let enter!: () => void
+        const entered = new Promise<void>(resolve => { enter = resolve })
+        mockUpsertSessionExternalRef.mockImplementationOnce(async (_, ref) => {
+            enter()
+            await gate
+            return { ok: true, status: 200, externalRefs: [ref] }
+        })
+        const request = mcp.callTool({
+            name: 'link_pr',
+            arguments: { url: 'https://github.com/tiann/hapi/pull/1163' }
+        })
+        await entered
+        let done = false
+        const closing = server.stop()
+        expect(server.stop()).toBe(closing)
+        void closing.then(() => { done = true })
+        const outcome = request.catch(() => null)
+        try {
+            await new Promise(resolve => setTimeout(resolve, 30))
+            expect(done).toBe(false)
+            if (state === 'stalled') {
+                await closing
+                // The client can keep an unanswered RPC pending for reconnect.
+                await mcp.close()
+                await expect(outcome).resolves.toBeNull()
+            } else {
+                release()
+                await expect(outcome).resolves.toMatchObject({ isError: false })
+                await closing
+            }
+        } finally { release() }
+        expect(server.stop()).toBe(closing)
+        await expect(fetch(server.url)).rejects.toThrow()
+    })
+
     it('toggles link_pr list visibility without dropping the MCP session', async () => {
         mockFetchGithubPrAwarenessEnabled.mockResolvedValue(false)
         const server = await startHappyServer(sessionClient(), {

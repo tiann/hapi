@@ -276,7 +276,8 @@ describe('DshRemoteLauncher', () => {
         const { buildHapiMcpBridge } = await import('@/codex/utils/buildHapiMcpBridge')
         let release!: () => void
         const gate = new Promise<void>(resolve => { release = resolve })
-        const stop = vi.fn()
+        let finish!: () => void
+        const stop = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
         vi.mocked(buildHapiMcpBridge).mockImplementationOnce(async () => {
             await gate
             return { server: { url: 'http://unused', stop }, mcpServers: {} } as never
@@ -289,6 +290,10 @@ describe('DshRemoteLauncher', () => {
         try {
             expect(await settlesQuickly(closed)).toBe(false)
         } finally { release() }
+        await vi.waitFor(() => expect(stop).toHaveBeenCalled())
+        try {
+            expect(await settlesQuickly(closed)).toBe(false)
+        } finally { finish() }
         await Promise.all([launched, closed])
         expect(harness.backends).toHaveLength(0)
         expect(stop).toHaveBeenCalledTimes(1)

@@ -75,7 +75,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
     /** Guards against concurrent backend rebuilds (prompt retry vs abort). */
     private respawnInProgress = false
     /** HAPI MCP bridge HTTP server; mounted into every (re)established session. */
-    private happyServer: { stop: () => void } | null = null
+    private happyServer: { stop: () => Promise<void> } | null = null
     /** ACP form of the hapi MCP bridge servers (name/command/args/env). */
     private acpMcpServers: McpServerStdio[] = []
 
@@ -976,7 +976,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 await this.disconnectBackend()
             } finally {
                 this.backend = null
-                this.happyServer?.stop()
+                await this.happyServer?.stop()
                 this.happyServer = null
             }
         }

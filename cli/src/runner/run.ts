@@ -335,6 +335,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     const scopeRecordSchema = z.object({
       pid: z.number().int().positive(), sessionIds: z.array(z.string()), scope: DetachedScopeSchema.nullable(),
       wrapperStartMarker: z.string().optional(),
+      wrapperExited: z.boolean().optional(),
       scopeId: z.string().uuid().optional(),
       bootId: z.string().optional(),
     });
@@ -371,8 +372,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       const launchBoot = normalizeBootId(entry.bootId);
       if (bootId && launchBoot && bootId !== launchBoot) return 'empty';
       if (!entry.scopeId || !bootId) return 'unknown';
-      if (entry.wrapperStartMarker && isProcessAlive(entry.pid)
-          && getProcessStartMarker(entry.pid) === entry.wrapperStartMarker) {
+      const currentMarker = !entry.wrapperExited && entry.wrapperStartMarker ? getProcessStartMarker(entry.pid) : null;
+      if (entry.wrapperStartMarker && currentMarker === entry.wrapperStartMarker) {
         const captured = captureDetachedScope(entry.pid, entry.scopeId);
         if (captured && getProcessStartMarker(entry.pid) === entry.wrapperStartMarker) {
           entry.scope = captured;
@@ -384,8 +385,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       if (launchBoot === bootId) {
         const candidate = { pid: entry.pid, scopeId: entry.scopeId, bootId, members: {} };
         let exited = false;
-        try { process.kill(entry.pid, 0); }
-        catch (error) { exited = (error as NodeJS.ErrnoException).code === 'ESRCH'; }
+        try {
+          process.kill(entry.pid, 0);
+          exited = entry.wrapperExited === true || Boolean(currentMarker && currentMarker !== entry.wrapperStartMarker);
+        } catch (error) { exited = (error as NodeJS.ErrnoException).code === 'ESRCH'; }
         const ownership = refreshDetachedScope(candidate);
         if (ownership === 'empty' && exited) return 'empty';
         if (ownership === 'owned') {
@@ -394,6 +397,20 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         }
       }
       return 'unknown';
+    };
+    const bindScopeSession = (pid: number, sessionId: string, marker?: string | null) => {
+      const entry = detachedScopes.get(pid);
+      if (!entry || entry.wrapperExited) return;
+      // Only a tracked child has a direct launch binding. Adoption after
+      // restart must match the retained wrapper generation on this boot.
+      if (!pidToTrackedSession.get(pid)?.childProcess) {
+        const boot = entry.scope?.bootId ?? normalizeBootId(entry.bootId);
+        if (!marker || marker !== entry.wrapperStartMarker || !boot || boot !== getSystemBootId()
+            || getProcessStartMarker(pid) !== marker) return;
+      }
+      if (!entry.sessionIds.includes(sessionId)) entry.sessionIds.push(sessionId);
+      refreshScopeEntry(entry);
+      persistDetachedScopes();
     };
     const refreshDetachedScopes = () => {
       const before = JSON.stringify([...detachedScopes.values()]);
@@ -610,12 +627,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         invalidateVerifiedExit(`PID-${pid}`);
         existingSession.happySessionId = sessionId;
         pidToConfirmedSessionId.set(pid, sessionId);
-        const scopeEntry = detachedScopes.get(pid);
-        if (scopeEntry) {
-          if (!scopeEntry.sessionIds.includes(sessionId)) scopeEntry.sessionIds.push(sessionId);
-          refreshScopeEntry(scopeEntry);
-          persistDetachedScopes();
-        }
+        bindScopeSession(pid, sessionId, sessionMetadata.hostStartMarker);
         const persisted = persistedResumeProcesses.get(pid);
         if (persisted) {
           persisted.confirmedSessionId = sessionId;
@@ -715,6 +727,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           invalidateVerifiedExit(sessionId);
           invalidateVerifiedExit(`PID-${pid}`);
           pidToTrackedSession.set(pid, adopted);
+          bindScopeSession(pid, sessionId, processStartMarker);
           pidToConfirmedSessionId.set(pid, sessionId);
           if (processStartMarker) {
             persistedResumeProcesses.set(pid, {
@@ -975,6 +988,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
         const detachedScopeId = process.platform === 'linux' && agent === 'dsh' ? randomUUID() : undefined;
         if (detachedScopeId && !scopeRecordsReadable) throw new Error('Cannot read detached session registry');
+        const launchBoot = detachedScopeId ? getSystemBootId() : undefined;
+        if (detachedScopeId && !launchBoot) throw new Error('Cannot establish detached session boot identity');
         happyProcess = spawnHappyCLI(args, {
           cwd: spawnDirectory,
           detached: true,  // Sessions stay alive when runner stops
@@ -1109,7 +1124,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             scope: captureDetachedScope(pid, detachedScopeId),
             wrapperStartMarker: getProcessStartMarker(pid) ?? undefined,
             scopeId: detachedScopeId,
-            bootId: getSystemBootId() ?? undefined,
+            bootId: launchBoot ?? undefined,
           });
           scopeRecorded = persistDetachedScopes();
         }
@@ -1140,6 +1155,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             pidToErrorAwaiter.delete(pid);
             pidToAwaiter.delete(pid);
             errorAwaiter(buildWebhookFailureMessage('exit-before-webhook'));
+          }
+          // Only this child event proves exit of the original launch.
+          const entry = detachedScopes.get(pid);
+          if (detachedScopeId && entry?.scopeId === detachedScopeId && !entry.scope) {
+            entry.wrapperExited = true;
+            persistDetachedScopes();
           }
           onChildExited(pid);
         });
@@ -1877,6 +1898,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       opts?: { processStartMarker?: string }
     ): Promise<'stopped' | 'already_gone' | 'still_alive' | 'unknown'> => {
       refreshDetachedScopes();
+      if (sessionId.startsWith('PID-') && !opts?.processStartMarker
+          && detachedScopes.has(Number(sessionId.slice(4)))) return 'unknown';
       // Raw aliases may use retained scope evidence only for their own generation.
       // Otherwise the normal stop path must check current OS liveness and marker.
       const entries = [...detachedScopes.values()].filter(entry =>

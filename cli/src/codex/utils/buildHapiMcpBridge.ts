@@ -39,7 +39,7 @@ export interface HapiMcpBridge {
     /** The running server instance */
     server: {
         url: string;
-        stop: () => void;
+        stop: () => Promise<void>;
     };
     /** MCP server config to pass to Codex (works for both CLI and SDK) */
     mcpServers: McpServersConfig;

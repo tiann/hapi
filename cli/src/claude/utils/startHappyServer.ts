@@ -946,6 +946,12 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     const enabledTools = new Set(toolNames);
     const transports = new Map<string, StreamableHTTPServerTransport>();
     const mcps = new Map<string, McpServer>();
+    const pendingCloses = new Set<Promise<void>>();
+    const closeTransport = (mcp: McpServer) => {
+        const pending = mcp.close().catch(error => logger.debug('[hapiMCP] Transport close failed', error));
+        pendingCloses.add(pending);
+        void pending.then(() => pendingCloses.delete(pending));
+    };
     const linkPrVisibilitySyncers = new Set<(enabled: boolean) => void>();
 
     const syncLinkPrVisibility = async (): Promise<void> => {
@@ -982,14 +988,27 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
                 if (setLinkPrVisible) {
                     linkPrVisibilitySyncers.delete(setLinkPrVisible);
                 }
-                void mcp.close();
+                closeTransport(mcp);
             },
         });
         void mcp.connect(transport);
         return transport;
     };
 
+    const requests = new Set<Promise<void>>();
+    let closing: Promise<void> | undefined;
     const server = createServer(async (req, res) => {
+        if (closing) {
+            res.writeHead(503, { Connection: 'close' }).end();
+            return;
+        }
+        // GET streams stay open until transport shutdown. For RPCs wait
+        // for the response itself, since dispatch can return before delivery.
+        if (req.method !== 'GET') {
+            const response = new Promise<void>(resolve => res.once('close', () => resolve()));
+            requests.add(response);
+            void response.then(() => requests.delete(response));
+        }
         try {
             const sessionId = readMcpSessionId(req);
             const isNewSession = !sessionId;
@@ -1042,22 +1061,45 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
         }, awarenessPollMs);
         awarenessPollTimer.unref?.();
     }
-    return {
-        url: mcpUrl,
-        toolNames,
-        stop: () => {
-            logger.debug('[hapiMCP] Stopping server');
-            if (awarenessPollTimer) {
-                clearInterval(awarenessPollTimer);
-                awarenessPollTimer = undefined;
-            }
-            for (const mcp of mcps.values()) {
-                mcp.close();
-            }
+    const shutdown = async () => {
+        logger.debug('[hapiMCP] Stopping server');
+        clearInterval(awarenessPollTimer);
+        const closed = new Promise<void>(resolve => server.close(() => resolve()));
+        // Reserve the last 500 ms for transport teardown and the HTTP
+        // close callback if an RPC has exhausted its drain budget.
+        let graceTimer: ReturnType<typeof setTimeout> | undefined;
+        const grace = new Promise<void>(resolve => {
+            graceTimer = setTimeout(() => {
+                server.closeAllConnections();
+                resolve();
+            }, 1_500);
+        });
+        const drain = async () => {
+            await Promise.race([Promise.all(requests), grace]);
+            for (const mcp of mcps.values()) closeTransport(mcp);
+            server.closeIdleConnections();
+            await Promise.all([closed, ...pendingCloses]);
+        };
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const deadline = new Promise<void>(resolve => {
+            timer = setTimeout(() => {
+                server.closeAllConnections();
+                resolve();
+            }, 2_000);
+        });
+        try {
+            await Promise.race([drain(), deadline]);
+        } finally {
+            clearTimeout(timer);
+            clearTimeout(graceTimer);
             transports.clear();
             mcps.clear();
             linkPrVisibilitySyncers.clear();
-            server.close();
         }
+    };
+    return {
+        url: mcpUrl,
+        toolNames,
+        stop: () => closing ??= shutdown()
     };
 }

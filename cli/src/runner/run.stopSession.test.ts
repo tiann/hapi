@@ -300,13 +300,12 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         expect(mocks.stopScope).toHaveBeenCalled()
     })
 
-    it.skipIf(process.platform !== 'linux').each(['probe', 'boot'])('retries incomplete scope capture after a failed %s read before the first webhook', async failure => {
+    it.skipIf(process.platform !== 'linux')('retries incomplete scope capture after a failed probe before the first webhook', async () => {
         record.sessions = {}
         const child = Object.assign(new EventEmitter(), {
             pid: 4265, stdout: new EventEmitter(), stderr: new EventEmitter(), unref() {},
         })
         mocks.captureScope.mockReturnValueOnce(null)
-        if (failure === 'boot') mocks.bootId.mockReturnValueOnce(null)
         mocks.spawn.mockImplementationOnce(() => {
             setTimeout(() => reportSession('retry-scope-dsh', { hostPid: child.pid, startedBy: 'runner', flavor: 'dsh' } as Parameters<typeof reportSession>[1]), 0)
             return child
@@ -371,14 +370,22 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         expect(mocks.captureScope).not.toHaveBeenCalled()
     })
 
-    it.skipIf(process.platform !== 'linux')('fails startup and stops the child when the initial scope write fails', async () => {
+    it.skipIf(process.platform !== 'linux').each(['boot', 'registry'])('fails startup on missing %s evidence', async failure => {
         const child = Object.assign(new EventEmitter(), {
             pid: 4270, stdout: new EventEmitter(), stderr: new EventEmitter(), unref() {},
         })
-        mocks.spawn.mockReturnValueOnce(child)
-        mocks.failScopeWrite.mockReturnValueOnce(true)
+        if (failure === 'boot') mocks.bootId.mockReturnValue(null)
+        else {
+            mocks.spawn.mockReturnValueOnce(child)
+            mocks.failScopeWrite.mockReturnValueOnce(true)
+        }
         await expect(spawnSession({ directory: home, agent: 'dsh', reservedSessionId: 'failed-write' }))
-            .resolves.toMatchObject({ type: 'error', errorMessage: expect.stringContaining('registry') })
+            .resolves.toMatchObject({ type: 'error', errorMessage: expect.stringContaining(failure) })
+        if (failure === 'boot') {
+            expect(mocks.spawn).not.toHaveBeenCalled()
+            expect(mocks.kill).not.toHaveBeenCalled()
+            return
+        }
         expect(mocks.kill).toHaveBeenCalledWith(child)
         mocks.refreshScope.mockReturnValue('empty')
         child.emit('exit', 1, null)
@@ -408,8 +415,9 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         await expect(stopSession('retry-alias')).resolves.toBe('stopped')
     })
 
-    it.skipIf(process.platform !== 'linux')('retires a missed detached launch after wrapper exit and a complete empty scan', async () => {
+    it.skipIf(process.platform !== 'linux').each(['exit', 'error'])('checks a missed launch after child %s and PID reuse across restart', async event => {
         record.sessions = {}
+        const boot = mocks.bootId()
         const child = Object.assign(new EventEmitter(), {
             pid: 4273, stdout: new EventEmitter(), stderr: new EventEmitter(), unref() {},
         })
@@ -417,20 +425,74 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         mocks.startMarker.mockReturnValue(null)
         mocks.refreshScope.mockReturnValue('unknown')
         mocks.spawn.mockImplementationOnce(() => {
+            mocks.bootId.mockReturnValue(null)
             setTimeout(() => reportSession('short-dsh', { hostPid: child.pid, startedBy: 'runner', flavor: 'dsh' } as Parameters<typeof reportSession>[1]), 0)
             return child
         })
         await spawnSession({ directory: home, agent: 'dsh', reservedSessionId: 'short-dsh' })
-        child.emit('exit', 0, null)
         mocks.alive.mockReturnValue(false)
+        if (event === 'exit') child.emit('exit', 0, null)
+        else child.emit('error', new Error('tracking lost'))
+        mocks.bootId.mockReturnValue(boot)
+        mocks.alive.mockReturnValue(true)
         await reopenRunner()
-        const probe = vi.spyOn(process, 'kill').mockImplementation(() => { throw Object.assign(new Error(), { code: 'ESRCH' }) })
+        const probe = vi.spyOn(process, 'kill').mockReturnValue(true)
         try {
             await expect(stopSession('short-dsh')).resolves.toBe('still_alive')
             mocks.refreshScope.mockReturnValue('empty')
+            probe.mockImplementationOnce(() => { throw Object.assign(new Error(), { code: 'EPERM' }) })
+            await expect(stopSession('short-dsh')).resolves.toBe('still_alive')
+            if (event === 'error') {
+                await expect(stopSession('short-dsh')).resolves.toBe('still_alive')
+                probe.mockImplementation(() => { throw Object.assign(new Error(), { code: 'ESRCH' }) })
+            }
             await expect(stopSession('short-dsh')).resolves.toBe('already_gone')
             expect(mocks.stopScope).not.toHaveBeenCalled()
+            expect(mocks.kill).not.toHaveBeenCalled()
             expect(probe.mock.calls.every(([pid, signal]) => pid === child.pid && signal === 0)).toBe(true)
+        } finally { probe.mockRestore() }
+    })
+
+    it.skipIf(process.platform !== 'linux').each(['generation', 'previous'])('binds an adopted ID only to its retained generation (%s)', async wrapperStartMarker => {
+        record.sessions = {}
+        const pid = 4274
+        const file = join(home, 'runner.json.detached-scopes.json')
+        const scope = { pid, bootId: mocks.bootId(), members: { [pid]: 'start' } }
+        writeFileSync(file, JSON.stringify([{ pid, sessionIds: [], wrapperStartMarker, scope }]))
+        await reopenRunner()
+        const id = 'adopted-' + wrapperStartMarker
+        reportSession(id, { hostPid: pid, startedBy: 'runner', flavor: 'dsh', hostStartMarker: 'generation' } as Parameters<typeof reportSession>[1])
+        expect(JSON.parse(readFileSync(file, 'utf8'))[0].sessionIds).toEqual(wrapperStartMarker === 'generation' ? [id] : [])
+        mocks.alive.mockReturnValue(false)
+        await reopenRunner()
+        await expect(stopSession('PID-4274')).resolves.toBe('unknown')
+        expect(mocks.stopScope).not.toHaveBeenCalled()
+        expect(mocks.kill).not.toHaveBeenCalled()
+        if (wrapperStartMarker === 'generation') {
+            mocks.stopScope.mockResolvedValue(true)
+            await stopSession(id)
+            expect(mocks.stopScope).toHaveBeenCalledWith(scope)
+        }
+    })
+
+    it.skipIf(process.platform !== 'linux')('requires a verified replacement and a complete empty scan while the PID remains live', async () => {
+        record.sessions = {}
+        const entry = { pid: 4275, sessionIds: ['reused'], bootId: mocks.bootId(), scopeId: mocks.bootId(), scope: null, wrapperStartMarker: 'old' }
+        writeFileSync(join(home, 'runner.json.detached-scopes.json'), JSON.stringify([entry]))
+        await reopenRunner()
+        const probe = vi.spyOn(process, 'kill').mockReturnValue(true)
+        try {
+            mocks.startMarker.mockReturnValue(null)
+            mocks.refreshScope.mockReturnValue('empty')
+            await expect(stopSession('reused')).resolves.toBe('still_alive')
+            mocks.startMarker.mockReturnValue('replacement')
+            mocks.refreshScope.mockReturnValue('unknown')
+            await expect(stopSession('reused')).resolves.toBe('still_alive')
+            mocks.refreshScope.mockReturnValue('empty')
+            await expect(stopSession('reused')).resolves.toBe('already_gone')
+            expect(mocks.kill).not.toHaveBeenCalled()
+            expect(mocks.stopScope).not.toHaveBeenCalled()
+            expect(probe.mock.calls.every(([, signal]) => signal === 0)).toBe(true)
         } finally { probe.mockRestore() }
     })
 
