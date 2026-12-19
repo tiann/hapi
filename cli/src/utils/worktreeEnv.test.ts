@@ -406,13 +406,15 @@ describe('discoverGitCommonDir', () => {
         // regardless of where that ceiling lands — would still recognize
         // `bareDir` itself as a bare repository (the same built-in git
         // behavior that makes `cd some.git && git log` work without
-        // `GIT_DIR`) and return a real, present key, not `null`, for a
-        // directory that in that specific environment really is both. A
-        // ceiling only restricts walking *past* a boundary; it does
-        // nothing to stop git from recognizing the directory it's
-        // actually invoked in. Mocks the device ID exactly as the
-        // non-git-directory test does, so the walk stops right after
-        // checking `bareDir` itself.
+        // `GIT_DIR`) and resolve a real, present identity for it, the
+        // IDENTICAL bare repository this test expects to omit — exactly
+        // the context-dependent inconsistency `resolvedIsBareRepository`
+        // now exists to close (see the dedicated nested-bare-repo test
+        // below, which exercises that resolution path for real rather
+        // than mocking around it). Mocks the device ID here only so THIS
+        // test stays a clean, single-variable check of the "nothing above
+        // it" case specifically, rather than also depending on the
+        // bare-repository check below.
         const bareDir = tempDir('hapi-worktreeEnv-bare-');
         git(bareDir, ['init', '--bare', '-q', '-b', 'main']);
 
@@ -430,6 +432,40 @@ describe('discoverGitCommonDir', () => {
         } finally {
             vi.mocked(mockableStatSync).mockImplementation(realStatSync);
         }
+    });
+
+    it('omits the key for a bare repository nested inside a real checkout, the same as the identical standalone bare repository above', () => {
+        // The inconsistency this guards against, confirmed by direct repro
+        // before writing this test: put the bare repo from the test above
+        // inside an enclosing checkout instead of standing alone (no device-
+        // ID mock this time — the walk is allowed to find the enclosing
+        // `.git` for real). hasGitEntryAtOrAbove finds the ENCLOSING
+        // checkout's `.git`, not the bare repo's own entry (a bare repo has
+        // none), so the probe runs — fenced correctly, no escape — and git,
+        // invoked with cwd at the bare repo's own directory, recognizes IT
+        // as a bare repository before ever needing to climb toward the
+        // fence, resolving its own real common directory. Without
+        // resolvedIsBareRepository, that would be trusted: a real, present
+        // key for a bare repository, while the byte-for-byte identical
+        // standalone bare repository above gets omitted — two instances of
+        // the same kind of directory treated differently based purely on
+        // whether something unrelated happens to exist above it.
+        //
+        // `undefined`, not `null`: unlike the standalone case (where
+        // hasGitEntryAtOrAbove never finds any `.git` entry at all — the
+        // "genuinely not part of any repository" outcome), a `.git` entry
+        // WAS found here (the enclosing checkout's) and git DID resolve
+        // successfully. This is a deliberate discard of a real answer for
+        // consistency, not "no identity found" — the `undefined`/anomaly
+        // category this file's own doc comment describes, even though the
+        // caller omits the key identically either way.
+        const outerRepo = tempDir('hapi-worktreeEnv-nestedbare-outer-');
+        initGitRepo(outerRepo);
+        const bareDir = join(outerRepo, 'nested-bare');
+        mkdirSync(bareDir);
+        git(bareDir, ['init', '--bare', '-q', '-b', 'main']);
+
+        expect(discoverGitCommonDir(bareDir)).toBeUndefined();
     });
 
     it.skipIf(process.platform === 'win32')('resolves through a symlink into a repo subdirectory, re-anchoring git\'s relative output against the real directory', () => {

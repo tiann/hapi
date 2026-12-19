@@ -204,7 +204,47 @@ export function discoverGitCommonDir(dir: string): string | null | undefined {
     // unnecessary.
     const gitCommonDir = runCanonicalKeyProbe(['rev-parse', '--git-common-dir'], resolvedDir, ceilingEnv, 'git-common-dir');
     if (!gitCommonDir) return undefined;
+    // See resolvedIsBareRepository's own doc comment: a bare repository's
+    // resolved identity is trustworthy (git genuinely did resolve ITS OWN
+    // common directory, not an enclosing one — confirmed by direct repro),
+    // but whether it gets a key AT ALL depends on an accident of context
+    // (something unrelated existing above it) this mechanism doesn't
+    // otherwise condition on, and that inconsistency is itself the thing
+    // being guarded against here.
+    if (resolvedIsBareRepository(resolvedDir, ceilingEnv, 'git-common-dir')) {
+        logger.debug(`[CANONICAL-KEY] omitting a resolved bare-repository identity for ${dir}, for consistency with how a standalone bare repository omits`);
+        return undefined;
+    }
     return normalizePath(gitCommonDir, resolvedDir);
+}
+
+// A standalone bare repository (nothing above it) omits the key today:
+// hasGitEntryAtOrAbove never recognizes bare-repo structure as a
+// candidate in its own right (see that function's doc comment for why
+// detecting it structurally was tried and removed), so the walk simply
+// reaches the filesystem root and returns 'not-found'. But the IDENTICAL
+// bare repository, if it happens to sit inside another checkout, DOES
+// get a key: the walk finds the enclosing `.git`, the probe runs
+// (correctly fenced or validated), and git recognizes the bare
+// repository's own common directory starting right at `resolvedDir`,
+// before ever needing to climb toward the enclosing checkout or any
+// fence — confirmed by direct repro. Two instances of the exact same
+// kind of directory get opposite treatment based on whether something
+// unrelated exists above it, not on anything about the bare repository
+// itself.
+//
+// Checking `--is-bare-repository` post-hoc, with the identical
+// env/ceiling the caller's own probe just used, costs one more bounded
+// subprocess call and needs no structural pre-scan of its own: it asks
+// git the same question the already-resolved value implicitly answered,
+// just phrased directly, so a bare result is omitted for consistency
+// with the standalone case rather than persisted because of where it
+// happened to be found. Defaults to treating the result as bare
+// (omit) unless git explicitly answers `false`, matching the "omit
+// over guess" rule this mechanism uses everywhere else — a probe
+// failure here is as inconclusive as any other, not evidence of safety.
+function resolvedIsBareRepository(resolvedDir: string, env: NodeJS.ProcessEnv, label: string): boolean {
+    return runCanonicalKeyProbe(['rev-parse', '--is-bare-repository'], resolvedDir, env, `${label}-is-bare`) !== 'false';
 }
 
 // GIT_CEILING_DIRECTORIES is a list (platform path-list delimiter — `:`
@@ -267,6 +307,12 @@ function resolveWithoutCeiling(resolvedDir: string, gitEntry: { at: string }, en
     } catch {
         return undefined;
     }
+    // See resolvedIsBareRepository's own doc comment: applies here too,
+    // not only in discoverGitCommonDir's fenced path — this fallback can
+    // resolve a nested bare repository's own identity exactly the same
+    // way, and the inconsistency it guards against doesn't depend on
+    // which branch found the candidate.
+    if (resolvedIsBareRepository(resolvedDir, env, 'git-common-dir-unfenced')) return undefined;
     const kind = gitEntryKind(join(gitEntry.at, '.git'));
     if (kind === 'indeterminate') return undefined;
     if (kind === 'file') return resolved;
