@@ -1,3 +1,5 @@
+import { randomId } from '@/lib/randomId'
+
 /** Message of AuthProxyRedirectError; the login screen keys its redirect notice on it. */
 export const AUTH_PROXY_REDIRECT_MESSAGE = 'Request was redirected'
 
@@ -12,6 +14,12 @@ export class AuthProxyRedirectError extends Error {
 }
 
 export async function fetchThroughAuthProxy(input: string, init?: RequestInit): Promise<Response> {
+    if (init?.cache === 'no-store' && (init.method ?? 'GET').toUpperCase() === 'GET' && globalThis.navigator?.serviceWorker?.controller) {
+        const url = new URL(input, window.location.href)
+        url.searchParams.append('hapi_request', randomId())
+        input = url.href
+    }
+
     const first = await fetch(input, { ...init, redirect: 'manual' })
     if (first.type !== 'opaqueredirect') {
         return first

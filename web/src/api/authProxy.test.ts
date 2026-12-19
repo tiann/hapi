@@ -17,6 +17,29 @@ describe('fetchThroughAuthProxy', () => {
 
     afterEach(() => {
         globalThis.fetch = originalFetch
+        vi.unstubAllGlobals()
+    })
+
+    it('gives each controlled no-store GET a distinct URL while preserving the hub and query', async () => {
+        vi.stubGlobal('navigator', { serviceWorker: { controller: {} } })
+        fetchMock.mockResolvedValue(Response.json({}))
+        const input = 'https://hub.example/api/machines?filter=online'
+        await fetchThroughAuthProxy(input, { cache: 'no-store' })
+        await fetchThroughAuthProxy(input, { method: 'GET', cache: 'no-store' })
+        const urls = fetchMock.mock.calls.map(([url]) => new URL(url))
+        expect(urls[0].href).not.toBe(urls[1].href)
+        for (const url of urls) {
+            expect(url.origin + url.pathname).toBe('https://hub.example/api/machines')
+            expect(url.searchParams.get('filter')).toBe('online')
+        }
+    })
+
+    it('leaves ordinary GETs and no-store writes unchanged under a service worker', async () => {
+        vi.stubGlobal('navigator', { serviceWorker: { controller: {} } })
+        fetchMock.mockResolvedValue(Response.json({}))
+        await fetchThroughAuthProxy('/api/sessions')
+        await fetchThroughAuthProxy('/api/auth', { method: 'POST', cache: 'no-store' })
+        expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/sessions', '/api/auth'])
     })
 
     it('returns a normal response as is and asks for a manual redirect', async () => {
