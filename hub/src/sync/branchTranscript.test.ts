@@ -90,6 +90,23 @@ describe('portable branch reference', () => {
         }
     })
 
+    it('rejects imported Pi image placeholders inside the prefix like native attachments', () => {
+        // The Pi importer flattens image blocks into visible user text
+        // (cli/src/modules/common/piSessions.ts extractUserText), so the
+        // attachments-array guard cannot see them.
+        const imported = row(0, { role: 'user', content: { type: 'text', text: 'See attached\n[Image attachment: image/png]' }, meta: { sentFrom: 'cli' } }, 'imported-pi')
+        let nativeMessage: string | undefined
+        try {
+            buildBranchPrompt([row(0, { role: 'user', content: { type: 'text', text: 'See attached', attachments: [{ id: 'image' }] } }, 'native'), ...messages], request)
+        } catch (error) { nativeMessage = (error as Error).message }
+        expect(nativeMessage).toContain('attachments')
+        expect(() => buildBranchPrompt([imported, ...messages], request)).toThrow(nativeMessage!)
+        // The guard is scoped to the chosen prefix: a placeholder after the
+        // boundary stays branchable.
+        const later = row(7, { role: 'user', content: { type: 'text', text: '[Image attachment: image/jpeg]' } }, 'later-image')
+        expect(() => buildBranchPrompt([...messages, later], request)).not.toThrow()
+    })
+
     it('never imports arbitrary system fields or raw private envelopes', () => {
         const hidden = row(0, { role: 'agent', content: { type: 'output', data: {
             type: 'system', systemPrompt: 'PRIVATE_SYSTEM', credentials: 'PRIVATE_TOKEN'
