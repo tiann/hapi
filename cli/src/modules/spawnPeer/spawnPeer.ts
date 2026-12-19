@@ -237,22 +237,22 @@ const RPC_TIMEOUT_MESSAGE = 'operation has timed out'
 
 const spawnDiagnosticsSchema = RunnerStateSchema.pick({ lastSpawnError: true })
 
-async function readSpawnFailure(
+async function withRunnerDiagnostic(
+    message: string,
     apiUrl: string,
     jwt: string,
     http: AxiosInstance,
-    machineId: string,
-    startedAt: number
-): Promise<string | undefined> {
-    const machines = await fetchHubMachines(apiUrl, jwt, http)
+    machineId: string
+): Promise<string> {
+    const machines = await fetchHubMachines(apiUrl, jwt, http).catch(() => [])
     const machine = machines.find(entry => entry?.id === machineId)
-    if (!machine || !('runnerState' in machine)) return
+    if (!machine || !('runnerState' in machine)) return message
 
     const state = spawnDiagnosticsSchema.safeParse(machine.runnerState)
     const failure = state.success ? state.data.lastSpawnError : undefined
-    if (!failure || failure.at < startedAt) return
+    if (!failure) return message
 
-    return failure.message
+    return `${message} (runner's latest spawn error on this machine, may be unrelated to this request: ${failure.message})`
 }
 
 async function fetchHubMachines(
@@ -656,7 +656,6 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
     }
 
     onProgress?.(`spawning agent=${resolved.agent} permission=${resolved.permissionMode} type=${sessionType} dir=${directory}`)
-    const spawnStartedAt = now()
     const spawnResponse = await http.post(
         `${apiUrl}/api/machines/${encodeURIComponent(machineId)}/spawn`,
         spawnBody,
@@ -669,12 +668,8 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
         if (!isObject(error) || (error.code !== 'ECONNABORTED' && error.code !== 'ETIMEDOUT')) {
             throw error
         }
-        const failure = await readSpawnFailure(apiUrl, jwt, http, machineId, spawnStartedAt)
-            .catch(() => undefined)
-        if (failure !== undefined) {
-            throw new SpawnPeerError('spawn_failed', `spawn failed: ${failure}`)
-        }
-        throw new SpawnPeerError('timeout', error instanceof Error ? error.message : 'spawn timed out')
+        const message = error instanceof Error ? error.message : 'spawn timed out'
+        throw new SpawnPeerError('timeout', await withRunnerDiagnostic(message, apiUrl, jwt, http, machineId))
     })
     const spawnData = spawnResponse.data as { type?: string; sessionId?: string; message?: string; error?: string } | undefined
     const sessionId = typeof spawnData?.sessionId === 'string' ? spawnData.sessionId : ''
@@ -685,13 +680,11 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
         || !sessionId
     ) {
         // The hub reports its own 30 s RPC timeout as a 200 `error` reply with a bare transport message.
-        const runnerFailure = spawnData?.type === 'error' && spawnData.message === RPC_TIMEOUT_MESSAGE
-            ? await readSpawnFailure(apiUrl, jwt, http, machineId, spawnStartedAt).catch(() => undefined)
-            : undefined
-        const detail = runnerFailure
-            || spawnData?.message
-            || spawnData?.error
-            || (spawnData?.type === 'success' && !sessionId ? 'spawn returned no sessionId' : `HTTP ${spawnResponse.status}`)
+        const detail = spawnData?.type === 'error' && spawnData.message === RPC_TIMEOUT_MESSAGE
+            ? await withRunnerDiagnostic(RPC_TIMEOUT_MESSAGE, apiUrl, jwt, http, machineId)
+            : spawnData?.message
+                || spawnData?.error
+                || (spawnData?.type === 'success' && !sessionId ? 'spawn returned no sessionId' : `HTTP ${spawnResponse.status}`)
         throw new SpawnPeerError('spawn_failed', `spawn failed: ${detail}`)
     }
     onProgress?.(`spawned ${sessionId}`)

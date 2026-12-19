@@ -506,12 +506,14 @@ it('resolves relative directory against cwd (MCP session working directory)', as
         expect(http.post).not.toHaveBeenCalled()
     })
 
+    const diagnostic = " (runner's latest spawn error on this machine, may be unrelated to this request: Cannot use this model)"
+
     it.each([
-        ['fresh', 'spawn_failed', 3],
-        ['stale', 'timeout', 4],
-        ['missing', 'timeout', 4],
-        ['unreadable', 'timeout', 4]
-    ] as const)('handles a spawn timeout with %s runner diagnostics', async (scenario, code, exitCode) => {
+        ['fresh', diagnostic],
+        ['stale', diagnostic],
+        ['missing', ''],
+        ['unreadable', '']
+    ] as const)('handles a spawn timeout with %s runner diagnostics', async (scenario, suffix) => {
         let startedAt = 0
         const http = createHttpMock({
             post: (url) => {
@@ -552,19 +554,17 @@ it('resolves relative directory against cwd (MCP session working directory)', as
 
         expect(error).toBeInstanceOf(SpawnPeerError)
         if (!(error instanceof SpawnPeerError)) throw error
-        expect(error.code).toBe(code)
-        expect(exitCodeForSpawnPeerError(error)).toBe(exitCode)
+        expect(error.code).toBe('timeout')
+        expect(exitCodeForSpawnPeerError(error)).toBe(4)
         expect(http.get).toHaveBeenCalledWith('http://hub.test/api/machines', expect.anything())
-        if (scenario === 'fresh') {
-            expect(error.message).toBe('spawn failed: Cannot use this model')
-        }
+        expect(error.message).toBe(`timeout of 60000ms exceeded${suffix}`)
     })
 
     it.each([
-        ['fresh', 'spawn failed: Cannot use this model'],
-        ['stale', 'spawn failed: operation has timed out'],
-        ['missing', 'spawn failed: operation has timed out']
-    ] as const)('names the runner failure when the hub reports its RPC timeout (%s diagnostics)', async (scenario, message) => {
+        ['fresh', diagnostic],
+        ['stale', diagnostic],
+        ['missing', '']
+    ] as const)('preserves the hub RPC timeout with %s runner diagnostics', async (scenario, suffix) => {
         let startedAt = 0
         const http = createHttpMock({
             post: (url) => {
@@ -602,7 +602,7 @@ it('resolves relative directory against cwd (MCP session working directory)', as
         expect(error).toBeInstanceOf(SpawnPeerError)
         if (!(error instanceof SpawnPeerError)) throw error
         expect(error.code).toBe('spawn_failed')
-        expect(error.message).toBe(message)
+        expect(error.message).toBe(`spawn failed: operation has timed out${suffix}`)
     })
 
     it('maps spawn type=error to spawn_failed', async () => {
