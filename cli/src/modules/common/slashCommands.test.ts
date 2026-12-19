@@ -15,6 +15,7 @@ describe('listSlashCommands', () => {
     let codexHome: string
     let xdgConfigHome: string
     let opencodeUserDir: string
+    let grokUserDir: string
     let projectDir: string
 
     beforeEach(async () => {
@@ -24,6 +25,7 @@ describe('listSlashCommands', () => {
         codexHome = join(sandboxDir, 'global-codex')
         xdgConfigHome = join(sandboxDir, 'xdg-config')
         opencodeUserDir = join(xdgConfigHome, 'opencode', 'command')
+        grokUserDir = join(homeDir, '.agents', 'commands')
         projectDir = join(sandboxDir, 'project')
 
         process.env.HOME = homeDir
@@ -35,9 +37,11 @@ describe('listSlashCommands', () => {
         await mkdir(join(claudeConfigDir, 'commands'), { recursive: true })
         await mkdir(join(codexHome, 'prompts'), { recursive: true })
         await mkdir(opencodeUserDir, { recursive: true })
+        await mkdir(grokUserDir, { recursive: true })
         await mkdir(join(projectDir, '.claude', 'commands'), { recursive: true })
         await mkdir(join(projectDir, '.codex', 'prompts'), { recursive: true })
         await mkdir(join(projectDir, '.opencode', 'command'), { recursive: true })
+        await mkdir(join(projectDir, '.grok', 'commands'), { recursive: true })
     })
 
     afterEach(async () => {
@@ -230,6 +234,30 @@ describe('listSlashCommands', () => {
         })
     })
 
+    it('loads Grok user and project commands', async () => {
+        await writeFile(
+            join(grokUserDir, 'global-grok.md'),
+            ['---', 'description: Global Grok prompt', '---', '', 'Global Grok body'].join('\n')
+        )
+        await writeFile(
+            join(projectDir, '.grok', 'commands', 'project-grok.md'),
+            ['---', 'description: Project Grok prompt', '---', '', 'Project Grok body'].join('\n')
+        )
+
+        const commands = await listSlashCommands('grok', projectDir)
+
+        expect(commands.find(cmd => cmd.name === 'global-grok')).toMatchObject({
+            source: 'user',
+            description: 'Global Grok prompt',
+            content: 'Global Grok body',
+        })
+        expect(commands.find(cmd => cmd.name === 'project-grok')).toMatchObject({
+            source: 'project',
+            description: 'Project Grok prompt',
+            content: 'Project Grok body',
+        })
+    })
+
     it('exposes only Grok ACP-native built-ins', async () => {
         const commands = await listSlashCommands('grok', projectDir)
         const builtinNames = commands
@@ -326,5 +354,25 @@ describe('listSlashCommands', () => {
         ]))
         expect(names).not.toContain('doctor')
         expect(names).not.toContain('cost')
+    })
+
+    it('loads no user or project commands for an unknown agent', async () => {
+        const unknownUserDir = join(homeDir, '.unknownagent', 'commands')
+        const unknownProjectDir = join(projectDir, '.unknownagent', 'commands')
+        await mkdir(unknownUserDir, { recursive: true })
+        await mkdir(unknownProjectDir, { recursive: true })
+        await writeFile(
+            join(unknownUserDir, 'custom.md'),
+            ['---', 'description: Unknown user command', '---', '', 'Unknown body'].join('\n')
+        )
+        await writeFile(
+            join(unknownProjectDir, 'project-custom.md'),
+            ['---', 'description: Unknown project command', '---', '', 'Unknown project body'].join('\n')
+        )
+
+        const commands = await listSlashCommands('unknownagent', projectDir)
+
+        expect(commands.find((command) => command.name === 'custom')).toBeUndefined()
+        expect(commands.find((command) => command.name === 'project-custom')).toBeUndefined()
     })
 })
