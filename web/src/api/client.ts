@@ -1243,7 +1243,7 @@ export class ApiClient {
     }
 
     async getMachines(signal?: AbortSignal): Promise<MachinesResponse> {
-        return await this.request<MachinesResponse>('/api/machines', { signal })
+        return await this.request<MachinesResponse>('/api/machines', { signal, cache: 'no-store' })
     }
 
     /** Pass an empty string to clear the custom name and fall back to the hostname. */

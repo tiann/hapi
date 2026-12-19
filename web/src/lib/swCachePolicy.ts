@@ -16,6 +16,10 @@ async function withoutRedirectHistory(response: Response): Promise<Response> {
     })
 }
 
+export function matchesMachineCacheRoute({ url, request }: { url: URL; request: Request }): boolean {
+    return url.pathname === '/api/machines' && request.cache !== 'no-store'
+}
+
 export const cacheOkResponsesOnly = {
     cacheWillUpdate: async ({ response }: { response: Response }): Promise<Response | null> =>
         response.status === 200 ? await withoutRedirectHistory(response) : null,

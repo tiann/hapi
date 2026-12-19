@@ -243,6 +243,25 @@ describe('online machine refresh', () => {
         expect(screen.queryByTitle('/work/hapi')).toBeNull()
     })
 
+    it('keeps an offline machine hidden when a later refresh fails', async () => {
+        const getMachines = vi.fn().mockResolvedValueOnce({ machines: [mint, teemo] })
+            .mockRejectedValue(new TypeError('Failed to fetch'))
+        const emit = renderRefresh(getMachines)
+        await advance(100)
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        emit(mint.id, { active: false })
+        await advance(100)
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+
+        pullToRefresh()
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(3)
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+        expect(screen.getByRole('alert')).toHaveTextContent('Machine list may be outdated')
+        expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+    })
+
     it('keeps cached sessions visible and signals a paused retry until reconnect', async () => {
         const getMachines = vi.fn().mockRejectedValue(new Error('Unavailable'))
         renderRefresh(getMachines, [mint])
