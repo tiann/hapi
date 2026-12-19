@@ -1,8 +1,16 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { listSlashCommands } from './slashCommands'
+
+// `os.homedir()` ignores `HOME` on Windows (it reads USERPROFILE), so pin it to the
+// sandboxed `HOME` this suite sets in `beforeEach`; every other `os` export stays real.
+// `slashCommands.ts` imports from the bare `os` specifier, so that is what must be mocked.
+vi.mock('os', async () => {
+    const actual = await vi.importActual<typeof import('os')>('os')
+    return { ...actual, homedir: () => process.env.HOME ?? actual.homedir() }
+})
 
 describe('listSlashCommands', () => {
     const originalClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR
