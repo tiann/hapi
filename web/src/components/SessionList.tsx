@@ -3646,7 +3646,9 @@ export function SessionList(props: {
     const [runningSectionCollapsed, setRunningSectionCollapsed] = useState(false)
     const [pinnedSectionCollapsed, setPinnedSectionCollapsed] = useState(false)
     const [filterPinnedSectionCollapsed, setFilterPinnedSectionCollapsed] = useState(false)
-    const pinnedFiltering = isFiltering || showBlockedOnly
+    const pinnedFilterAfterJump = showBlockedOnly || listView.unreadOnly || timeRange !== null
+        || activeMachineFilter !== null || listView.status !== 'all'
+    const pinnedFiltering = ephemeralFilter || pinnedFilterAfterJump
     useEffect(() => {
         if (!pinnedFiltering) setFilterPinnedSectionCollapsed(false)
     }, [pinnedFiltering])
@@ -4661,7 +4663,7 @@ export function SessionList(props: {
         if (target.globalPinned) {
             const keepsPinnedFilter = renderedIds.has(target.id)
                 ? pinnedFiltering
-                : showBlockedOnly || listView.unreadOnly || timeRange !== null
+                : pinnedFilterAfterJump
             if (keepsPinnedFilter) {
                 setFilterPinnedSectionCollapsed(false)
             } else {
