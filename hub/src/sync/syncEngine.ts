@@ -6684,7 +6684,33 @@ export class SyncEngine {
         this.historyActionsInFlight.add(sessionId)
         const promise = (async () => {
             try {
-                return await this.resumeSessionUnlocked(sessionId, namespace, opts)
+                // resumeSessionUnlocked clears archive metadata internally
+                // before its spawn attempt. reopenSessionUnlocked already
+                // guards its own archived-session call into
+                // resumeSessionUnlocked with a snapshot/restore pair (see
+                // below); mirror that here so a direct resume of an archived
+                // session rolls back on spawn failure the same way, instead
+                // of leaving the row unarchived with a failed resume.
+                const access = this.sessionCache.resolveSessionAccess(sessionId, namespace)
+                const metadata = access.ok ? access.session.metadata : undefined
+                const archiveSnapshot = metadata?.lifecycleState === 'archived' ? {
+                    lifecycleState: metadata.lifecycleState,
+                    archivedBy: metadata.archivedBy,
+                    archiveReason: metadata.archiveReason,
+                    lifecycleStateSince: metadata.lifecycleStateSince
+                } : undefined
+                const result = await this.resumeSessionUnlocked(sessionId, namespace, opts)
+                if (archiveSnapshot && result.type === 'error') {
+                    const current = this.sessionCache.getSessionByNamespace(sessionId, namespace)
+                    if (result.rollbackSafe !== false && !current?.active) {
+                        try {
+                            await this.sessionCache.restoreSessionArchiveMetadata(sessionId, archiveSnapshot)
+                        } catch {
+                            // Swallow restore failures - the resume error is the more important signal.
+                        }
+                    }
+                }
+                return result
             } finally {
                 this.historyActionsInFlight.delete(sessionId)
                 this.resumeTails.delete(sessionId)

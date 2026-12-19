@@ -103,4 +103,38 @@ describe('SyncEngine resume of a never-started session (tiann/hapi#2950)', () =>
         // explicit override) is what should gate this ordinary resume.
         expect(capturedApprovedNewDirectoryCreation).toBeUndefined()
     })
+
+    it('restores archive metadata when a direct resume of an archived session is rejected pre-launch', async () => {
+        // resumeSessionUnlocked clears archive metadata before spawning so
+        // the CLI does not refuse an archived row. Before this fix, a
+        // direct engine.resumeSession() call (as opposed to
+        // engine.reopenSession(), which already wraps the archived case
+        // with a snapshot/restore pair) had no equivalent rollback, so a
+        // rejected pre-launch spawn - newly reachable via the
+        // missing-workspace approval gate this PR adds - left the row
+        // unarchived with a failed resume instead of back in its original
+        // archived state.
+        const sessionId = insertSession('claude-archived-rejected', {
+            path: '/tmp/missing-workspace',
+            host: 'localhost',
+            machineId: 'machine-x',
+            flavor: 'claude',
+            claudeSessionId: 'native-thread-1',
+            lifecycleState: 'archived',
+            archivedBy: 'user',
+            archiveReason: 'manual'
+        }).id
+        ;(engine as unknown as { machineCache: unknown }).machineCache = fakeMachineCache()
+        ;(engine as unknown as { waitForSessionActive: unknown }).waitForSessionActive = async () => true
+        ;(engine as unknown as { rpcGateway: { spawnSession: unknown } }).rpcGateway.spawnSession =
+            async () => ({ type: 'error', message: 'workspace missing', childStarted: false })
+
+        const result = await engine.resumeSession(sessionId, NAMESPACE)
+
+        expect(result.type).toBe('error')
+        const after = engine.getSession(sessionId)
+        expect(after?.metadata?.lifecycleState).toBe('archived')
+        expect(after?.metadata?.archivedBy).toBe('user')
+        expect(after?.metadata?.archiveReason).toBe('manual')
+    })
 })
