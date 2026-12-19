@@ -5,7 +5,9 @@ import type { ComponentProps, ReactNode } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { Machine, SessionSummary } from '@/types/api'
 import { useMachines } from '@/hooks/queries/useMachines'
+import { useMachineLabels } from '@/hooks/useMachineLabels'
 import { useSSE } from '@/hooks/useSSE'
+import { updateSessionListView } from '@/hooks/useSessionListView'
 import { I18nProvider } from '@/lib/i18n-context'
 import { queryKeys } from '@/lib/query-keys'
 import { ToastProvider } from '@/lib/toast-context'
@@ -129,6 +131,13 @@ const multiMachineSessions = [
     })
 ]
 
+function pullToRefresh() {
+    const scrollContainer = document.querySelector('.session-list-scrollbar-left') as HTMLElement
+    fireEvent.touchStart(scrollContainer, { touches: [{ clientY: 100 }] })
+    fireEvent.touchMove(scrollContainer, { touches: [{ clientY: 180 }] })
+    fireEvent.touchEnd(scrollContainer)
+}
+
 describe('online machine refresh', () => {
     const mint = makeMachine({ id: 'machine-1' })
     const teemo = makeMachine({ id: 'machine-2' })
@@ -152,8 +161,10 @@ describe('online machine refresh', () => {
         function Sidebar() {
             useSSE({ enabled: true, token: 'test', baseUrl: 'http://hub.test', subscription: { all: true }, onEvent: vi.fn() })
             const { machines, listState, refetch } = useMachines(api, true)
+            const labels = useMachineLabels(machines)
             return <SessionList
                 sessions={multiMachineSessions}
+                machineLabelsById={labels}
                 machinesById={Object.fromEntries(machines.map(machine => [machine.id, machine]))}
                 machineListState={listState}
                 onRetryMachines={refetch}
@@ -165,7 +176,7 @@ describe('online machine refresh', () => {
             />
         }
         renderWithProviders(<Sidebar />, client)
-        return (machineId: string, data: Machine | { active: false } | null) => {
+        return (machineId: string, data?: Machine | { active: boolean } | null) => {
             const event = { type: 'machine-updated', machineId, data }
             source.onmessage(new MessageEvent('message', { data: JSON.stringify(event) }))
         }
@@ -174,6 +185,28 @@ describe('online machine refresh', () => {
     async function advance(milliseconds: number) {
         await act(async () => { await vi.advanceTimersByTimeAsync(milliseconds) })
     }
+
+    it('refreshes the online filter on pull without restarting a pending request', async () => {
+        const first = Promise.withResolvers<{ machines: Machine[] }>()
+        const getMachines = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue({ machines: [teemo] })
+        renderRefresh(getMachines, [mint])
+        pullToRefresh()
+        await advance(100)
+        expect(getMachines).toHaveBeenCalledTimes(1)
+        first.resolve({ machines: [mint] })
+        await advance(100)
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        act(() => updateSessionListView({ onlineMachinesOnly: false }))
+        pullToRefresh()
+        await advance(100)
+        expect(getMachines).toHaveBeenCalledTimes(1)
+        act(() => updateSessionListView({ onlineMachinesOnly: true }))
+        pullToRefresh()
+        await advance(100)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+    })
 
     it('keeps the sidebar loading while the first machine retry is paused offline', async () => {
         const getMachines = vi.fn().mockRejectedValueOnce(new Error('Unavailable'))
@@ -210,6 +243,61 @@ describe('online machine refresh', () => {
         expect(screen.queryByTitle('/work/hapi')).toBeNull()
     })
 
+    it('keeps cached sessions visible and signals a paused retry until reconnect', async () => {
+        const getMachines = vi.fn().mockRejectedValue(new Error('Unavailable'))
+        renderRefresh(getMachines, [mint])
+        await advance(1000)
+        getMachines.mockResolvedValue({ machines: [teemo] })
+        try {
+            onlineManager.setOnline(false)
+            fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+            await advance(1000)
+            expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+            expect(screen.getByText('Loading machines…')).toBeTruthy()
+            expect(getMachines).toHaveBeenCalledTimes(2)
+        } finally {
+            onlineManager.setOnline(true)
+        }
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(3)
+        expect(screen.queryByText('Loading machines…')).toBeNull()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+    })
+
+    it.each(['empty', 'paused', 'unrelated', 'offline before retry', 'offline during retry'])(
+        'waits for a successful refresh before reporting no matches (%s)',
+        async scenario => {
+            const cached = scenario === 'unrelated' ? [makeMachine({ id: 'other' })]
+                : scenario.startsWith('offline') ? [mint] : []
+            const getMachines = vi.fn().mockRejectedValue(new Error('Unavailable'))
+            const emit = renderRefresh(getMachines, cached)
+            await advance(1000)
+            if (scenario === 'offline before retry') emit(mint.id, { active: false })
+            await advance(10)
+            expect(screen.getByRole('alert')).toHaveTextContent('Machine list may be outdated')
+
+            const retry = Promise.withResolvers<{ machines: Machine[] }>()
+            getMachines.mockReturnValue(retry.promise)
+            try {
+                if (scenario === 'paused') onlineManager.setOnline(false)
+                fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+                await advance(10)
+                if (scenario === 'offline during retry') emit(mint.id, { active: false })
+                await advance(1000)
+                expect(getMachines).toHaveBeenCalledTimes(scenario === 'paused' ? 2 : 3)
+                expect(screen.queryByText('No sessions match your filters.')).toBeNull()
+                expect(screen.getByText('Loading machines…')).toBeTruthy()
+            } finally {
+                onlineManager.setOnline(true)
+            }
+            retry.resolve({ machines: [] })
+            await advance(1000)
+            expect(getMachines).toHaveBeenCalledTimes(3)
+            expect(screen.getByText('No sessions match your filters.')).toBeTruthy()
+            expect(screen.queryByText('Loading machines…')).toBeNull()
+        }
+    )
+
     it('verifies an old snapshot after an offline event and keeps newly discovered machines', async () => {
         const first = Promise.withResolvers<{ machines: Machine[] }>()
         const getMachines = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue({ machines: [teemo] })
@@ -226,6 +314,85 @@ describe('online machine refresh', () => {
         expect(screen.queryByTitle('/work/hapi')).toBeNull()
         expect(screen.getByTitle('/work/docs')).toBeTruthy()
         expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    it.each([undefined, { active: true }])('coalesces incomplete events during the initial load (%j)', async data => {
+        const first = Promise.withResolvers<{ machines: Machine[] }>()
+        const getMachines = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue({ machines: [mint] })
+        const emit = renderRefresh(getMachines)
+        emit(mint.id, data)
+        await advance(100)
+        emit(mint.id, data)
+        await advance(100)
+        expect(getMachines).toHaveBeenCalledTimes(1)
+        first.resolve({ machines: [] })
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+    })
+
+    it('batches incomplete events when the machine list is idle', async () => {
+        const getMachines = vi.fn().mockResolvedValueOnce({ machines: [mint] }).mockResolvedValue({ machines: [teemo] })
+        const emit = renderRefresh(getMachines)
+        await advance(100)
+        emit(mint.id)
+        emit(teemo.id, { active: true })
+        await advance(100)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+    })
+
+    it('stops after one retry when incomplete events keep arriving during a refresh', async () => {
+        const first = Promise.withResolvers<{ machines: Machine[] }>()
+        const second = Promise.withResolvers<{ machines: Machine[] }>()
+        const getMachines = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+            .mockResolvedValue({ machines: [teemo] })
+        const emit = renderRefresh(getMachines, [mint])
+        for (const request of [first, second]) {
+            emit(teemo.id)
+            await advance(100)
+            emit(teemo.id, { active: true })
+            request.resolve({ machines: [mint] })
+            await advance(200)
+        }
+        emit(teemo.id)
+        await advance(5000)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(3)
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+    })
+
+    const original = makeMachine({
+        id: mint.id,
+        seq: 5,
+        metadata: { host: 'mint', platform: 'linux', happyCliVersion: '1', displayName: 'Original' },
+        health: { collectedAt: 100, cpuPercent: 12, memoryPercent: 88 }
+    })
+    const renamed = { ...original, seq: 6, metadataVersion: 1, metadata: { ...original.metadata!, displayName: 'Renamed' } }
+    const heartbeat = { ...original, activeAt: 200, health: { ...original.health!, collectedAt: 200, cpuPercent: 23 } }
+    const recreated = { ...renamed, createdAt: 300, activeAt: 300, seq: 1 }
+
+    it.each([
+        { name: 'rename', snapshot: original, events: [renamed], expected: 'Renamed' },
+        { name: 'heartbeat', snapshot: original, events: [heartbeat], expected: /CPU 23%/ },
+        { name: 'newer snapshot', snapshot: renamed, events: [original], expected: 'Renamed' },
+        { name: 'older replay', snapshot: original, events: [renamed, original], expected: 'Renamed' },
+        { name: 'recreated machine', snapshot: recreated, events: [original], expected: 'Renamed' }
+    ])('keeps the newer online machine record ($name)', async ({ snapshot, events, expected }) => {
+        const first = Promise.withResolvers<{ machines: Machine[] }>()
+        const getMachines = vi.fn().mockReturnValue(first.promise)
+        const emit = renderRefresh(getMachines, [original])
+        for (const event of events) emit(mint.id, event)
+        first.resolve({ machines: [snapshot] })
+        await advance(1000)
+        emit(mint.id, original)
+        await advance(100)
+        expect(getMachines).toHaveBeenCalledTimes(1)
+        expect(screen.getByText(expected)).toBeTruthy()
     })
 
     it.each([true, false])('stops after two conflicting responses until Retry (cached=%s)', async cached => {
@@ -278,6 +445,42 @@ describe('SessionList machine filter', () => {
     beforeEach(() => {
         window.localStorage.clear()
     })
+
+    it.each(['reconnect', 'toggle', 'status', 'delete'])(
+        'preserves project expansion and preview size only while the project exists (%s)',
+        scenario => {
+            localStorage.setItem('hapi-session-preview-limit', '2')
+            localStorage.setItem('hapi-session-list-online-machines-only', 'true')
+            const sessions = Array.from({ length: 4 }, (_, index) => makeSession({
+                id: `archived-${index}`,
+                updatedAt: 100 - index,
+                metadata: { path: '/work/hapi', name: `Task ${index + 1}`, machineId: 'machine-1' }
+            }))
+            const machines = { 'machine-1': makeMachine({ id: 'machine-1' }) }
+            const { update } = renderSessionList(sessions, machines)
+            fireEvent.click(screen.getByTitle('/work/hapi'))
+            fireEvent.click(screen.getByRole('button', { name: 'Expand 2' }))
+            expect(screen.getByRole('button', { name: /Task 4/ })).toBeTruthy()
+
+            if (scenario === 'delete') update({ sessions: [] })
+            else if (scenario === 'status') act(() => updateSessionListView({ status: 'active' }))
+            else update({ machinesById: {} })
+            expect(screen.queryByTitle('/work/hapi')).toBeNull()
+
+            if (scenario === 'toggle') act(() => updateSessionListView({ onlineMachinesOnly: false }))
+            else if (scenario === 'status') act(() => updateSessionListView({ status: 'all' }))
+            else update({ machinesById: machines })
+            const header = screen.getByTitle('/work/hapi')
+            if (scenario === 'delete') {
+                expect(header).toHaveAttribute('aria-expanded', 'false')
+                fireEvent.click(header)
+                expect(screen.queryByRole('button', { name: /Task 4/ })).toBeNull()
+            } else {
+                expect(header).toHaveAttribute('aria-expanded', 'true')
+                expect(screen.getByRole('button', { name: /Task 4/ })).toBeTruthy()
+            }
+        }
+    )
 
     it('keeps online history and excludes offline and unidentified sessions before grouping', () => {
         const sessions = [
@@ -774,10 +977,7 @@ describe('SessionList session filter menu', () => {
         fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'With drafts only' }))
         await waitFor(() => expect(getScratchlistSessionIds).toHaveBeenCalledTimes(1))
 
-        const scrollContainer = document.querySelector('.session-list-scrollbar-left') as HTMLElement
-        fireEvent.touchStart(scrollContainer, { touches: [{ clientY: 100 }] })
-        fireEvent.touchMove(scrollContainer, { touches: [{ clientY: 180 }] })
-        fireEvent.touchEnd(scrollContainer)
+        pullToRefresh()
 
         await waitFor(() => {
             expect(onRefresh).toHaveBeenCalledTimes(1)

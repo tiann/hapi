@@ -1,5 +1,5 @@
 import { isLiveLifecycleState } from '@hapi/protocol/sessionLifecycle'
-import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { createContext, Fragment, memo, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 import type { SessionContentSearchResponse, SessionSummary } from '@/types/api'
@@ -4417,9 +4417,9 @@ export function SessionList(props: {
             if (prev.size === 0) return prev
             const next = new Map(prev)
             const knownKeys = new Set<string>()
-            for (const g of allGroups) {
-                knownKeys.add(g.key)
-                knownKeys.add(`sessions::${g.key}`)
+            for (const projectKey of projectSessionsByKey.keys()) {
+                knownKeys.add(projectKey)
+                knownKeys.add(`sessions::${projectKey}`)
             }
             let changed = false
             for (const key of next.keys()) {
@@ -4430,24 +4430,23 @@ export function SessionList(props: {
             }
             return changed ? next : prev
         })
-    }, [allGroups])
+    }, [projectSessionsByKey])
 
     // Clean up reveal caps for groups that no longer exist.
     useEffect(() => {
         setSessionVisibleCounts(prev => {
             if (prev.size === 0) return prev
-            const knownKeys = new Set(allGroups.map(g => g.key))
             const next = new Map(prev)
             let changed = false
             for (const key of next.keys()) {
-                if (!knownKeys.has(key)) {
+                if (!projectSessionsByKey.has(key)) {
                     next.delete(key)
                     changed = true
                 }
             }
             return changed ? next : prev
         })
-    }, [allGroups])
+    }, [projectSessionsByKey])
 
     // The search control unmounts when the list empties; reset the expansion so
     // it cannot suppress header actions (or re-expand on its own when sessions
@@ -4457,6 +4456,9 @@ export function SessionList(props: {
         if (!showSearch) setSearchExpanded(false)
     }, [showSearch])
 
+    const hasSessionRows = groups.length > 0 || runningSessionTotal > 0
+        || globalPinnedSessions.length > 0 || blockedSectionSessions.length > 0
+    const showMachineLoading = machineListState === 'loading' || (machineListState === 'refreshing' && !hasSessionRows)
     const showHeaderRow = showSearch || renderHeader || Boolean(props.headerActions) || Boolean(props.toolbarExtras?.length)
     const sessionListRef = useRef<HTMLDivElement>(null)
 
@@ -4540,14 +4542,14 @@ export function SessionList(props: {
     const pullStateRef = useRef<PullToRefreshState>('idle')
     const [isRefreshing, setIsRefreshing] = useState(false)
     const isRefreshingRef = useRef(false)
-    const onRefreshRef = useRef(props.onRefresh)
-    const scratchlistFilterEnabledRef = useRef(showScratchlistOnly)
-    const refetchScratchlistSessionIdsRef = useRef(refetchScratchlistSessionIds)
-    useEffect(() => {
-        onRefreshRef.current = props.onRefresh
-        scratchlistFilterEnabledRef.current = showScratchlistOnly
-        refetchScratchlistSessionIdsRef.current = refetchScratchlistSessionIds
-    }, [props.onRefresh, refetchScratchlistSessionIds, showScratchlistOnly])
+    const refreshList = useEffectEvent(() => {
+        const refreshes = [Promise.resolve(props.onRefresh())]
+        if (showScratchlistOnly) refreshes.push(refetchScratchlistSessionIds())
+        if (listView.onlineMachinesOnly && machineListState !== 'loading' && machineListState !== 'refreshing' && props.onRetryMachines) {
+            refreshes.push(Promise.resolve(props.onRetryMachines()))
+        }
+        return Promise.all(refreshes)
+    })
 
     useEffect(() => {
         const container = scrollContainerRef.current
@@ -4569,11 +4571,7 @@ export function SessionList(props: {
             }
             isRefreshingRef.current = true
             setIsRefreshing(true)
-            const refreshes = [Promise.resolve(onRefreshRef.current())]
-            if (scratchlistFilterEnabledRef.current) {
-                refreshes.push(refetchScratchlistSessionIdsRef.current())
-            }
-            void Promise.all(refreshes).finally(() => {
+            void refreshList().finally(() => {
                 isRefreshingRef.current = false
                 setIsRefreshing(false)
             })
@@ -5294,8 +5292,8 @@ export function SessionList(props: {
                     </div>
                 ) : null}
 
-                {props.sessions.length > 0 && machineListState === 'loading' ? (
-                    <div role="status" className="px-4 py-8 text-center text-sm text-[var(--app-hint)]">
+                {props.sessions.length > 0 && showMachineLoading ? (
+                    <div role="status" className={cn('px-4 text-center text-sm text-[var(--app-hint)]', hasSessionRows ? 'py-2' : 'py-8')}>
                         {t('loading.machines')}
                     </div>
                 ) : null}
@@ -5306,7 +5304,7 @@ export function SessionList(props: {
                         compact={machineListState === 'stale'}
                     />
                 ) : null}
-                {props.sessions.length > 0 && machineListState === 'ready' && !contentSearchLoading && !contentSearchError && !contentSearchHasIncompleteResults && !isScratchlistStatusLoading && !scratchlistStatusError && (isFiltering || activeMachineFilter !== null || listView.status !== 'all' || listView.unreadOnly || listView.onlineMachinesOnly || showBlockedOnly) && groups.length === 0 && runningSessionTotal === 0 && globalPinnedSessions.length === 0 && blockedSectionSessions.length === 0 ? (
+                {props.sessions.length > 0 && machineListState === 'ready' && !hasSessionRows && !contentSearchLoading && !contentSearchError && !contentSearchHasIncompleteResults && !isScratchlistStatusLoading && !scratchlistStatusError && (isFiltering || activeMachineFilter !== null || listView.status !== 'all' || listView.unreadOnly || listView.onlineMachinesOnly || showBlockedOnly) ? (
                     <div className="px-4 py-8 text-center text-sm text-[var(--app-hint)]">
                         {contentSearchActive
                             ? contentSearchReady
