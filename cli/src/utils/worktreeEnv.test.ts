@@ -361,10 +361,39 @@ describe('discoverGitCommonDir', () => {
         // absence costs a capability, not correctness. A bare-repo
         // session directory now takes the same safe, truthful omission
         // path as any other unresolved directory.
+        //
+        // Same TMPDIR-inside-a-checkout hazard as the plain-non-git-
+        // directory test above, for a different reason: if TMPDIR
+        // genuinely points inside a real git checkout, `hasGitEntryAtOrAbove`
+        // would find that real ancestor's `.git` first, and the resulting
+        // ceiling-fenced git subprocess — invoked with cwd at `bareDir`
+        // regardless of where that ceiling lands — would still recognize
+        // `bareDir` itself as a bare repository (the same built-in git
+        // behavior that makes `cd some.git && git log` work without
+        // `GIT_DIR`) and return a real, present key, not `null`, for a
+        // directory that in that specific environment really is both. A
+        // ceiling only restricts walking *past* a boundary; it does
+        // nothing to stop git from recognizing the directory it's
+        // actually invoked in. Mocks the device ID exactly as the
+        // non-git-directory test does, so the walk stops right after
+        // checking `bareDir` itself.
         const bareDir = tempDir('hapi-worktreeEnv-bare-');
         git(bareDir, ['init', '--bare', '-q', '-b', 'main']);
 
-        expect(discoverGitCommonDir(bareDir)).toBeNull();
+        const realStatSync = vi.mocked(mockableStatSync).getMockImplementation();
+        if (!realStatSync) throw new Error('expected a default mock implementation for statSync');
+        const resolvedBareDir = realpathSync(bareDir);
+        vi.mocked(mockableStatSync).mockImplementation((path, ...rest) => {
+            const real = realStatSync(path, ...rest);
+            if (String(path) !== resolvedBareDir) return real;
+            return Object.assign(Object.create(Object.getPrototypeOf(real)), real, { dev: -1 });
+        });
+
+        try {
+            expect(discoverGitCommonDir(bareDir)).toBeNull();
+        } finally {
+            vi.mocked(mockableStatSync).mockImplementation(realStatSync);
+        }
     });
 
     it.skipIf(process.platform === 'win32')('resolves through a symlink into a repo subdirectory, re-anchoring git\'s relative output against the real directory', () => {
