@@ -261,6 +261,20 @@ describe('useSSE pending refreshes', () => {
         expect(invalidate).toHaveBeenCalledTimes(keys.length)
     })
 
+    it('refreshes an invalidated list even when the next event only removes one machine', async () => {
+        const { wrapper, queryClient } = renderGlobalStream()
+        queryClient.setQueryData(queryKeys.machines, { machines: [{ id: 'mint' }, { id: 'teemo' }] })
+        const getMachines = vi.fn().mockResolvedValue({ machines: [] })
+        const api = { getMachines } as unknown as ApiClient
+        const { result } = renderHook(() => useMachines(api, true), { wrapper })
+        await queryClient.invalidateQueries({ queryKey: queryKeys.machines, refetchType: 'none' })
+        expect(getMachines).not.toHaveBeenCalled()
+        act(() => FakeEventSource.instances[0].simulateMessage({ type: 'machine-updated', machineId: 'mint', data: null }))
+        await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+        expect(getMachines).toHaveBeenCalledTimes(1)
+        expect(result.current.machines).toEqual([])
+    })
+
     it.each(['resume', 'retry', 'gap', 'failure'] as const)('bounds machine requests after reconnect (%s)', async scenario => {
         const { wrapper } = renderGlobalStream()
         const getMachines = vi.fn().mockRejectedValue(new Error('Unavailable'))

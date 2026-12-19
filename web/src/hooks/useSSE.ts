@@ -1051,18 +1051,17 @@ export function useSSE(options: {
 
             if (event.type === 'machine-updated') {
                 const state = queryClient.getQueryState(queryKeys.machines)
-                if (state?.fetchStatus === 'idle' && state.data === undefined) {
-                    queueMachinesInvalidation()
-                } else if (isMachineRecord(event.data)) {
+                let needsRefresh = state?.data === undefined || state.isInvalidated || state.fetchFailureCount > 0
+                if (isMachineRecord(event.data)) {
                     if (event.data.active) upsertOnlineMachine(event.data)
                     else removeMachine(event.data.id)
                 } else if (event.data === null || getMachinePatch(event.data)?.active === false) {
                     removeMachine(event.machineId)
-                } else if (state?.fetchStatus === 'fetching') {
-                    observeMachineUpdate(queryClient, event.machineId, 'refetch')
                 } else {
-                    queueMachinesInvalidation()
+                    observeMachineUpdate(queryClient, event.machineId, 'refetch')
+                    needsRefresh = true
                 }
+                if (needsRefresh && (!state || state.fetchStatus === 'idle')) queueMachinesInvalidation()
             }
 
             onEventRef.current(event)
