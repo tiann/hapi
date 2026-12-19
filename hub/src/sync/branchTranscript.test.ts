@@ -103,10 +103,10 @@ describe('portable branch reference', () => {
         } catch (error) { nativeMessage = (error as Error).message }
         expect(nativeMessage).toContain('attachments')
         expect(() => buildBranchPrompt([imported, ...messages], request, 'pi')).toThrow(nativeMessage!)
-        // The guard is scoped to the chosen prefix: a placeholder after the
-        // boundary stays branchable.
-        const later = row(7, { role: 'user', content: { type: 'text', text: '[Image attachment: image/jpeg]' } }, 'later-image')
-        expect(() => buildBranchPrompt([...messages, later], request, 'claude')).not.toThrow()
+        // The guard is scoped to the chosen prefix: an imported Pi placeholder
+        // after the boundary stays branchable.
+        const later = row(7, { role: 'user', content: { type: 'text', text: '[Image attachment: image/png]' }, meta: { sentFrom: 'cli' } }, 'pi:9f1c3b2a-4d5e-4f60-8a7b-1234567890ab:entry-44:user')
+        expect(() => buildBranchPrompt([...messages, later], request, 'pi')).not.toThrow()
     })
 
     it('lets a live Pi web prompt whose text is the bare placeholder line branch past the turn', () => {
