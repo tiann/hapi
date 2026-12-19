@@ -113,7 +113,24 @@ export function discoverGitCommonDir(dir: string): string | null | undefined {
     // whatever ceiling the operator already set (rather than replacing
     // it) means a stricter operator ceiling still wins — git's own
     // upward walk stops at whichever listed boundary it reaches first.
-    const ceilingEnv = withDiscoveryCeiling(env, dirname(gitEntry.at));
+    const ceiling = dirname(gitEntry.at);
+    // A ceiling value containing the platform path-list delimiter can't
+    // be represented as one GIT_CEILING_DIRECTORIES entry at all — git
+    // splits the env var on that same delimiter, so a colon (POSIX) or
+    // semicolon (Windows) in the candidate's own path silently breaks it
+    // into unrelated fragments that don't match the intended boundary.
+    // Confirmed by direct repro: fencing at a colon-containing directory
+    // name did NOT stop git's walk, which resolved an enclosing
+    // repository's identity exactly as if no fence had been set at all —
+    // the fence we believe we set is a fence we didn't actually set.
+    // Since there's no way to escape the delimiter within a single
+    // GIT_CEILING_DIRECTORIES entry, omitting is the only option that
+    // doesn't risk silently persisting whatever git resolves instead.
+    if (ceiling.includes(delimiter)) {
+        logger.debug(`[CANONICAL-KEY] cannot fence discovery at ${ceiling}: contains the path-list delimiter (${delimiter}) and would silently fail to constrain git`);
+        return undefined;
+    }
+    const ceilingEnv = withDiscoveryCeiling(env, ceiling);
     // resolvedDir, not dir: hasGitEntryAtOrAbove already scanned from
     // resolvedDir, and the relative-path re-anchoring below assumes git
     // computed its output relative to that same directory. Running the
@@ -252,13 +269,43 @@ function hasGitEntryAtOrAbove(resolvedDir: string): GitEntrySearchResult {
 // in `hasGitEntryAtOrAbove`, alongside the `.git`-entry check right next
 // to it, for the same reason the rest of this walk mirrors git's own
 // discovery rather than a narrower approximation of it.
+//
+// Existence alone isn't enough: an ordinary checkout subdirectory that
+// happens to contain its own files or folders literally named `HEAD`,
+// `objects`, and `refs` would pass a bare-existence check — and once
+// treated as a bare-repo candidate, this walk's caller fences discovery
+// there, confirmed by direct repro to make git refuse to find the REAL
+// enclosing checkout it should have resolved to instead (losing a valid
+// key, not persisting a wrong one — still a regression this check must
+// not cause). Checking each entry's *type* (`HEAD` a file, `objects` and
+// `refs` directories — the shape every real bare repo and non-bare
+// `.git` directory share) is enough to reject that false positive and
+// let the walk continue upward to the real repository, without needing
+// to parse `HEAD`'s content or validate the object store itself.
 function bareRepoSignatureAt(dir: string): 'found' | 'not-found' | 'indeterminate' {
-    for (const name of ['HEAD', 'objects', 'refs']) {
-        const result = lstatEntryExists(join(dir, name));
-        if (result === 'indeterminate') return 'indeterminate';
-        if (result === false) return 'not-found';
+    const head = entryIsExpectedType(join(dir, 'HEAD'), 'file');
+    if (head !== 'found') return head;
+    for (const name of ['objects', 'refs']) {
+        const entry = entryIsExpectedType(join(dir, name), 'directory');
+        if (entry !== 'found') return entry;
     }
     return 'found';
+}
+
+// Follows symlinks deliberately (statSync, not lstatSync): a bare repo's
+// HEAD/objects/refs being symlinks to the expected type is still a
+// plausible layout, and what matters here is the effective type git
+// itself would see, not whether a layer of indirection is involved.
+function entryIsExpectedType(path: string, expected: 'file' | 'directory'): 'found' | 'not-found' | 'indeterminate' {
+    let stat;
+    try {
+        stat = statSync(path);
+    } catch (error) {
+        const code = typeof error === 'object' && error !== null && 'code' in error ? (error as { code?: unknown }).code : undefined;
+        return code === 'ENOENT' ? 'not-found' : 'indeterminate';
+    }
+    const matches = expected === 'file' ? stat.isFile() : stat.isDirectory();
+    return matches ? 'found' : 'not-found';
 }
 
 // `lstatSync` rather than `existsSync`: does not follow a symlink, so a

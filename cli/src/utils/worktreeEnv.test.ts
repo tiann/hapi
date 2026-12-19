@@ -361,6 +361,27 @@ describe('discoverGitCommonDir', () => {
         expect(discoverGitCommonDir(bareDir)).toBe(realpathSync(bareDir));
     });
 
+    it('does not mistake ordinary files named HEAD/objects/refs for a bare repository, and still resolves the real enclosing checkout', () => {
+        // Existence alone can't distinguish a real bare repo from an
+        // ordinary subdirectory that happens to contain its own files or
+        // folders named the same way a bare repo's internals are named.
+        // Confirmed by direct repro before trusting it: without this
+        // check, the false "bare repo" candidate fences discovery at its
+        // own parent, and git then refuses to find the REAL enclosing
+        // checkout it should have resolved to instead — a lost key, not
+        // a wrong one, but still a regression the type check exists to
+        // prevent. HEAD is a directory (not a file) here specifically to
+        // fail the type check, not just the content.
+        const checkoutRoot = tempDir('hapi-worktreeEnv-falsebare-checkout-');
+        initGitRepo(checkoutRoot);
+        const subdir = join(checkoutRoot, 'subdir');
+        mkdirSync(join(subdir, 'HEAD'), { recursive: true });
+        mkdirSync(join(subdir, 'objects'));
+        mkdirSync(join(subdir, 'refs'));
+
+        expect(discoverGitCommonDir(subdir)).toBe(realpathSync(join(checkoutRoot, '.git')));
+    });
+
     it.skipIf(process.platform === 'win32')('resolves through a symlink into a repo subdirectory, re-anchoring git\'s relative output against the real directory', () => {
         // git computes a *relative* --git-common-dir result (e.g. "../.git")
         // against its own getcwd(), which the kernel resolves through
@@ -690,6 +711,29 @@ describe('discoverGitCommonDir', () => {
         // the directory the pre-scan found, not the symlink-specific check
         // above.
         const outerRepo = tempDir('hapi-worktreeEnv-nestedincomplete-outer-');
+        initGitRepo(outerRepo);
+        const nestedDir = join(outerRepo, 'nested');
+        mkdirSync(nestedDir);
+        git(nestedDir, ['init', '-q']);
+        rmSync(join(nestedDir, '.git', 'HEAD'));
+
+        expect(discoverGitCommonDir(nestedDir)).toBeUndefined();
+    });
+
+    it.skipIf(process.platform === 'win32')('omits, rather than silently failing to fence at all, when the discovery ceiling would contain the path-list delimiter', () => {
+        // A colon is a valid POSIX filename character. If the outer
+        // checkout's own directory name contains one, the ceiling this
+        // mechanism would otherwise set (that directory's path) can't be
+        // represented as a single GIT_CEILING_DIRECTORIES entry at all —
+        // git splits the env var on the identical delimiter, so the
+        // "fence" silently stops constraining anything. Confirmed by
+        // direct repro before trusting it: with a colon-bearing outer
+        // directory, git's walk from the nested checkout resolved the
+        // outer repo's identity exactly as if GIT_CEILING_DIRECTORIES had
+        // never been set — the same regression the fence exists to close,
+        // just reopened by a path character rather than a missing
+        // mechanism.
+        const outerRepo = tempDir('hapi-worktreeEnv-coloncheckout-outer:name-');
         initGitRepo(outerRepo);
         const nestedDir = join(outerRepo, 'nested');
         mkdirSync(nestedDir);
