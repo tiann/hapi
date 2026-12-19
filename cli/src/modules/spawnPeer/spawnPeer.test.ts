@@ -552,12 +552,57 @@ it('resolves relative directory against cwd (MCP session working directory)', as
             now: () => nowMs
         }).catch((error: unknown) => error)
 
-        expect(error).toBeInstanceOf(SpawnPeerError)
-        if (!(error instanceof SpawnPeerError)) throw error
-        expect(error.code).toBe('timeout')
-        expect(exitCodeForSpawnPeerError(error)).toBe(4)
+        // The original transport error is preserved (not a SpawnPeerError), so the command's
+        // generic handler keeps its exit status 1.
+        expect(error).toBeInstanceOf(Error)
+        expect(error).not.toBeInstanceOf(SpawnPeerError)
+        expect(error).toMatchObject({ code: 'ECONNABORTED' })
         expect(http.get).toHaveBeenCalledWith('http://hub.test/api/machines', expect.anything())
-        expect(error.message).toBe(`timeout of 60000ms exceeded${suffix}`)
+        expect((error as Error).message).toBe(`timeout of 60000ms exceeded${suffix}`)
+    })
+
+    it.each([
+        ['spawn timeout', 'timeout'],
+        ['hub RPC timeout', 'rpc']
+    ] as const)('strips terminal control sequences from the runner diagnostic on a %s', async (_label, kind) => {
+        const hostile = '\u001b[2J\u001b[Hspawn \u001b]52;c;ZXZpbA==\u0007failed\u009b31m\r\nagain\u0000'
+        const http = createHttpMock({
+            post: (url) => {
+                if (url.endsWith('/api/auth')) {
+                    return { status: 200, data: { token: 'jwt' } }
+                }
+                if (kind === 'rpc') {
+                    return { status: 200, data: { type: 'error', message: 'operation has timed out' } }
+                }
+                throw Object.assign(new Error('timeout of 60000ms exceeded'), { code: 'ECONNABORTED' })
+            },
+            get: (url) => {
+                if (!url.endsWith('/api/machines')) {
+                    throw new Error('not a machine list')
+                }
+                return { status: 200, data: { machines: [
+                    { id: MACHINE_ID, runnerState: { lastSpawnError: { message: hostile, at: nowMs } } }
+                ] } }
+            }
+        })
+
+        const error = await spawnPeer({
+            directory: '/tmp/project',
+            message: 'do the work',
+            machineId: MACHINE_ID,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            http: http as never,
+            now: () => nowMs
+        }).catch((error: unknown) => error)
+
+        const message = (error as Error).message
+        expect(message).toContain("runner's latest spawn error")
+        expect(message).toContain('failed')
+        // eslint-disable-next-line no-control-regex
+        expect(message).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/)
+        expect(message).not.toContain('ZXZpbA')
+        expect(message).not.toContain('[2J')
     })
 
     it.each([

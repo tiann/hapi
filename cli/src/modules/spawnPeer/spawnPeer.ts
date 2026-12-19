@@ -39,6 +39,7 @@ import { isPeerToolsDisabled } from '@/modules/common/peerTools'
 import { getAuthToken } from '@/api/auth'
 import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
 import { readSettings } from '@/persistence'
+import { terminalText } from '@/modules/sessionJob/formatJobLine'
 import {
     PingPeerError,
     extractInspectMessageSnippet,
@@ -252,7 +253,8 @@ async function withRunnerDiagnostic(
     const failure = state.success ? state.data.lastSpawnError : undefined
     if (!failure) return message
 
-    return `${message} (runner's latest spawn error on this machine, may be unrelated to this request: ${failure.message})`
+    // The runner stores captured child stderr; strip VT/control sequences before it reaches a terminal.
+    return `${message} (runner's latest spawn error on this machine, may be unrelated to this request: ${terminalText(failure.message)})`
 }
 
 async function fetchHubMachines(
@@ -665,11 +667,16 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
             validateStatus: () => true
         }
     ).catch(async (error: unknown) => {
-        if (!isObject(error) || (error.code !== 'ECONNABORTED' && error.code !== 'ETIMEDOUT')) {
-            throw error
+        // Append the runner diagnostic but rethrow the original transport error, so the CLI keeps
+        // its generic-handler exit status (1) for a spawn POST timeout.
+        if (
+            error instanceof Error
+            && isObject(error)
+            && (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT')
+        ) {
+            error.message = await withRunnerDiagnostic(error.message, apiUrl, jwt, http, machineId)
         }
-        const message = error instanceof Error ? error.message : 'spawn timed out'
-        throw new SpawnPeerError('timeout', await withRunnerDiagnostic(message, apiUrl, jwt, http, machineId))
+        throw error
     })
     const spawnData = spawnResponse.data as { type?: string; sessionId?: string; message?: string; error?: string } | undefined
     const sessionId = typeof spawnData?.sessionId === 'string' ? spawnData.sessionId : ''
