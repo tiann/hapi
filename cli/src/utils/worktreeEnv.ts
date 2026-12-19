@@ -544,11 +544,45 @@ function physicalDir(dir: string): string | undefined {
 // "nice to have" candidate would be.
 const MINIMAL_GIT_ENV_KEYS = ['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'windir', 'HOMEDRIVE', 'HOMEPATH', 'TEMP', 'TMP', 'XDG_CONFIG_HOME', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM', 'GIT_CEILING_DIRECTORIES'] as const;
 
+// `execFileSync('git', ...)` resolves the bare command name against PATH
+// — and, since Node chdirs to `cwd` before resolving it, against the
+// TARGET directory, not this process's own invocation directory. Every
+// probe in this file that accepts an externally-influenced `cwd` (a
+// Codex-attached thread's own directory, not this process's own) spawns
+// `git` this way. A PATH containing an empty entry (POSIX treats a
+// leading, trailing, or doubled `:` as one, per execvp(3)) or a relative
+// one (`.`, `bin`) resolves against that target directory — letting a
+// file literally named `git` sitting there run instead of the real one,
+// under this process's own account. Confirmed by direct repro:
+// `execFileSync('git', ..., { cwd: attackerDir, env: { PATH: '' } })`
+// ran a planted `./git` script in `attackerDir`, not the real
+// executable, with a plain empty PATH — no symlink, no PATH-order trick
+// needed. Stripping non-absolute entries here, in the shared allowlist
+// builder, is the one fix that reaches every probe in this file built
+// from its result, rather than hardening the one call site a review
+// happens to read next; a sibling call site outside this file that never
+// routes through `minimalGitEnv()` at all (and the pre-existing,
+// untouched-by-this-PR `runGit`/`readWorktreeFromGit` site inside this
+// same file, which defaults to the full ambient `process.env`) carry the
+// same class of risk and are out of scope here — filed as tiann/hapi#2993.
+// Accepted cost, stated rather than left silent: a setup whose `git` is
+// reachable ONLY via a relative or empty PATH entry stops resolving.
+// That isn't a real configuration for a programmatically-invoked
+// subprocess (a human's interactive shell might tolerate it; a probe
+// that never prompts can't), and an operator actually depending on it
+// has a problem well beyond this probe.
+function pathEntriesWithoutRelative(rawPath: string): string {
+    return rawPath
+        .split(delimiter)
+        .filter((entry) => isAbsolute(entry))
+        .join(delimiter);
+}
+
 export function minimalGitEnv(): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = {};
     for (const key of MINIMAL_GIT_ENV_KEYS) {
         const value = process.env[key];
-        if (value !== undefined) env[key] = value;
+        if (value !== undefined) env[key] = key === 'PATH' ? pathEntriesWithoutRelative(value) : value;
     }
     return env;
 }
@@ -629,6 +663,11 @@ function readWorktreeFromGit(): WorktreeInfo | null {
     }
 }
 
+// This spawn deliberately does NOT route through `minimalGitEnv()` (so
+// it doesn't get that helper's PATH-stripping fix either) — pre-existing,
+// tracked in tiann/hapi#2993 alongside four sibling call sites outside
+// this file with the identical shape. Do not "complete" it here: the
+// real fix is one change across all five, not a second one-off here.
 function runGit(args: string[], cwd: string, env: NodeJS.ProcessEnv = process.env): string | null {
     try {
         const output = execFileSync('git', args, {

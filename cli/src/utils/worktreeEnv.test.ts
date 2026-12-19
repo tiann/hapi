@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -665,6 +665,43 @@ describe('discoverGitCommonDir', () => {
         setEnv('GIT_CEILING_DIRECTORIES', expectedCeiling);
 
         expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
+    });
+
+    it.skipIf(process.platform === 'win32')('strips an empty or relative PATH entry before spawning git, so a file literally named "git" in the target directory can\'t run instead', () => {
+        // execFileSync resolves a bare command name against PATH — and,
+        // since Node chdirs to `cwd` before resolving it, against the
+        // TARGET directory a probe was invoked on, not this process's own
+        // invocation directory. An empty PATH entry (POSIX treats a
+        // leading, trailing, or doubled `:` as one, per execvp(3)) or a
+        // relative one (`.`, `bin`) resolves against that target
+        // directory. Every probe in this file accepts an externally-
+        // influenced target — a Codex-attached thread's own directory is
+        // a real one. Confirmed by direct repro before fixing: an
+        // unmodified PATH with a leading empty entry let a file literally
+        // named `git`, placed in the target directory, run instead of the
+        // real executable, with a plain
+        // `execFileSync('git', ..., { cwd, env: { PATH: '' } })` — no
+        // symlink or PATH-ordering trick needed.
+        const repoRoot = tempDir('hapi-worktreeEnv-pathstrip-repo-');
+        initGitRepo(repoRoot);
+
+        const plantedMarker = join(repoRoot, 'planted-git-ran');
+        const plantedGitPath = join(repoRoot, 'git');
+        writeFileSync(plantedGitPath, [
+            '#!/bin/sh',
+            `touch "${plantedMarker}"`,
+            'exit 1'
+        ].join('\n'));
+        chmodSync(plantedGitPath, 0o755);
+
+        // A leading empty entry means "current directory" first in the
+        // search order — the planted executable would be found before
+        // the real one if this empty entry survived into the subprocess
+        // env unmodified.
+        setEnv('PATH', `:${process.env.PATH}`);
+
+        expect(discoverGitCommonDir(repoRoot)).toBe(realpathSync(join(repoRoot, '.git')));
+        expect(existsSync(plantedMarker)).toBe(false);
     });
 
     it.skipIf(process.platform === 'win32')('omits, rather than falls back, when a .git entry is a symlink whose target is currently missing', () => {
