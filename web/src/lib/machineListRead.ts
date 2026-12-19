@@ -4,6 +4,11 @@ import type { Machine, MachinesResponse } from '@/types/api'
 type MachineUpdate = Machine | null | 'refetch'
 type MachineUpdates = Map<string, MachineUpdate>
 const pending = new WeakMap<QueryClient, Set<MachineUpdates>>()
+const readCounts = new WeakMap<QueryClient, number>()
+
+export function machineListReadCount(client: QueryClient): number {
+    return readCounts.get(client) ?? 0
+}
 
 export function observeMachineUpdate(client: QueryClient, id: string, update: MachineUpdate): void {
     pending.get(client)?.forEach(changes => {
@@ -24,6 +29,7 @@ export async function readMachinesWithLiveUpdates(
     client: QueryClient,
     read: () => Promise<MachinesResponse>
 ): Promise<MachinesResponse> {
+    readCounts.set(client, machineListReadCount(client) + 1)
     const requests = pending.get(client) ?? new Set<MachineUpdates>()
     const changes: MachineUpdates = new Map()
     pending.set(client, requests)

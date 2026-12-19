@@ -26,7 +26,7 @@ import type {
     SyncEvent
 } from '@/types/api'
 import { observeSessionDetail } from '@/lib/sessionDetailRead'
-import { latestOnlineMachine, observeMachineUpdate } from '@/lib/machineListRead'
+import { latestOnlineMachine, machineListReadCount, observeMachineUpdate } from '@/lib/machineListRead'
 import { queryKeys } from '@/lib/query-keys'
 import { applyAgyCatalogAnnouncement } from '@/lib/agyCatalogAnnouncement'
 import { clearMessageWindow, getMessageWindowState, ingestIncomingMessages, markMessagesConsumed, markMessagesIndeterminate, markMessagesDispatching, markMessagesRequeued, removeOptimisticMessage, updateMessageStatus } from '@/lib/message-window-store'
@@ -283,11 +283,11 @@ export function useSSE(options: {
     const invalidationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
     const pendingInvalidationsRef = useRef<{
         sessions: boolean
-        machines: boolean
+        machineReadsAtQueue: number | null
         sessionIds: Set<string>
         scratchlistSessionIds: Set<string>
         scratchlistStatus: boolean
-    }>({ sessions: false, machines: false, sessionIds: new Set(), scratchlistSessionIds: new Set(), scratchlistStatus: false })
+    }>({ sessions: false, machineReadsAtQueue: null, sessionIds: new Set(), scratchlistSessionIds: new Set(), scratchlistStatus: false })
     const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
     const reconnectAttemptRef = useRef(0)
     // Set when a reconnect was due while the tab was hidden. Hidden tabs do
@@ -339,7 +339,7 @@ export function useSSE(options: {
                 invalidationTimerRef.current = null
             }
             pendingInvalidationsRef.current.sessions = false
-            pendingInvalidationsRef.current.machines = false
+            pendingInvalidationsRef.current.machineReadsAtQueue = null
             pendingInvalidationsRef.current.sessionIds.clear()
             pendingInvalidationsRef.current.scratchlistSessionIds.clear()
             pendingInvalidationsRef.current.scratchlistStatus = false
@@ -426,7 +426,7 @@ export function useSSE(options: {
             const pending = pendingInvalidationsRef.current
             if (
                 !pending.sessions
-                && !pending.machines
+                && pending.machineReadsAtQueue === null
                 && pending.sessionIds.size === 0
                 && pending.scratchlistSessionIds.size === 0
                 && !pending.scratchlistStatus
@@ -435,13 +435,13 @@ export function useSSE(options: {
             }
 
             const shouldInvalidateSessions = pending.sessions
-            const shouldInvalidateMachines = pending.machines
+            const shouldInvalidateMachines = pending.machineReadsAtQueue === machineListReadCount(queryClient)
             const shouldInvalidateScratchlistStatus = pending.scratchlistStatus
             const sessionIds = Array.from(pending.sessionIds)
             const scratchlistSessionIds = Array.from(pending.scratchlistSessionIds)
 
             pending.sessions = false
-            pending.machines = false
+            pending.machineReadsAtQueue = null
             pending.scratchlistStatus = false
             pending.sessionIds.clear()
             pending.scratchlistSessionIds.clear()
@@ -500,7 +500,7 @@ export function useSSE(options: {
         }
 
         const queueMachinesInvalidation = () => {
-            pendingInvalidationsRef.current.machines = true
+            pendingInvalidationsRef.current.machineReadsAtQueue = machineListReadCount(queryClient)
             scheduleInvalidationFlush()
         }
 
@@ -1169,7 +1169,7 @@ export function useSSE(options: {
                 invalidationTimerRef.current = null
             }
             pendingInvalidationsRef.current.sessions = false
-            pendingInvalidationsRef.current.machines = false
+            pendingInvalidationsRef.current.machineReadsAtQueue = null
             pendingInvalidationsRef.current.sessionIds.clear()
             pendingInvalidationsRef.current.scratchlistSessionIds.clear()
             pendingInvalidationsRef.current.scratchlistStatus = false
