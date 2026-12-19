@@ -3767,7 +3767,18 @@ export class SyncEngine {
             } else if (child.namespace !== namespace || child.metadata?.forkedFrom !== source.id) throw new Error('Invalid archived fork reservation')
             if (attempt.spawnAttempted) {
                 const stopped = await this.rpcGateway.stopRunnerSession(machineId, childId)
-                if (stopped !== 'stopped' && stopped !== 'already_gone') throw new Error('Previous fork launcher outcome is unconfirmed; retry after cleanup')
+                // A runner that never saw this child at all (e.g. the
+                // missing-workspace approval gate rejected it pre-exec)
+                // reports 'unknown', not 'already_gone' - the runner has no
+                // tracked PID and no verified-exit tombstone to report
+                // either. 'unknown' is otherwise genuinely ambiguous (it also
+                // covers an RPC timeout against a child that did start), so
+                // only accept it when the original spawn response itself
+                // confirmed childStarted:false - not from session-row state,
+                // which doesn't distinguish "never started" from "timed out".
+                const confirmed = stopped === 'stopped' || stopped === 'already_gone'
+                    || (stopped === 'unknown' && attempt.spawnConfirmedRejected === true)
+                if (!confirmed) throw new Error('Previous fork launcher outcome is unconfirmed; retry after cleanup')
             }
             if (!attempt.nativeSessionId) {
                 const result = await this.rpcGateway.forkArchivedCodex(machineId, {
@@ -3791,14 +3802,22 @@ export class SyncEngine {
                 { ...child.metadata!, codexSessionId: attempt.nativeSessionId }, child.metadataVersion, namespace, { touchUpdatedAt: false })
             if (updated.result !== 'success') throw new Error('Failed to bind native fork to its child')
             this.sessionCache.refreshSession(childId)
-            attempt = { ...attempt, spawnAttempted: true }
+            // Reset: this attempt's own outcome (below) is the only thing
+            // allowed to decide spawnConfirmedRejected going forward. A
+            // stale `true` surviving from an earlier, unrelated attempt
+            // would let a later genuinely-ambiguous failure be misread as
+            // confirmed on the *next* retry's stop check.
+            attempt = { ...attempt, spawnAttempted: true, spawnConfirmedRejected: false }
             this.setArchivedForkAttempt(source.id, namespace, attempt)
             const spawn = await this.rpcGateway.spawnSession(machineId, path, 'codex',
                 source.model ?? undefined, source.modelReasoningEffort ?? undefined, undefined, 'simple', undefined,
                 attempt.nativeSessionId, source.effort ?? undefined, source.permissionMode, source.serviceTier ?? undefined,
                 childId, source.collaborationMode)
             if (spawn.type === 'success' && spawn.sessionId !== childId) throw new Error('Fork launcher returned a different session')
-            if (spawn.type === 'error' && spawn.childStarted === false) throw new Error(spawn.message)
+            if (spawn.type === 'error' && spawn.childStarted === false) {
+                this.setArchivedForkAttempt(source.id, namespace, { ...attempt, spawnConfirmedRejected: true })
+                throw new Error(spawn.message)
+            }
             // A slow Runner can confirm its already-created child after the
             // spawn RPC deadline. Observe the reserved binding; never spawn a
             // second engine just because that acknowledgement was delayed.
@@ -4412,6 +4431,7 @@ export class SyncEngine {
 
         let childCreated = false
         let spawnAttempted = false
+        let spawnConfirmedRejected = false
         try {
             this.sessionCache.getOrCreateSession(
                 `fork:${childId}`,
@@ -4471,6 +4491,7 @@ export class SyncEngine {
                 rpcResult.resumeSessionAt
             )
             if (spawn.type !== 'success') {
+                if (spawn.type === 'error' && spawn.childStarted === false) spawnConfirmedRejected = true
                 throw new Error(spawn.message)
             }
             // CLI bootstrap can replace the provisional fork metadata before
@@ -4527,7 +4548,7 @@ export class SyncEngine {
         } catch (error) {
             if (childCreated) {
                 try {
-                    await this.cleanupFailedForkChild(childId, machineId, spawnAttempted)
+                    await this.cleanupFailedForkChild(childId, machineId, spawnAttempted, spawnConfirmedRejected)
                 } catch (cleanupError) {
                     const message = cleanupError instanceof Error ? cleanupError.message : String(cleanupError)
                     return { type: 'error', message: `Fork failed; child cleanup was not confirmed: ${message}` }
@@ -4541,9 +4562,15 @@ export class SyncEngine {
     private async cleanupFailedForkChild(
         childId: string,
         machineId: string,
-        spawnAttempted: boolean
+        spawnAttempted: boolean,
+        spawnConfirmedRejected = false
     ): Promise<void> {
-        if (spawnAttempted) {
+        // The spawn RPC response itself already confirmed no child ever
+        // started (childStarted:false). Skip the stop call: StopSession's
+        // 'unknown' is ambiguous (never-tracked child vs. a timed-out check
+        // against one that did start) and would otherwise block cleanup of
+        // a provisional row we already know is safe to remove.
+        if (spawnAttempted && !spawnConfirmedRejected) {
             const status = await this.rpcGateway.stopRunnerSession(machineId, childId)
             if (status === 'still_alive' || status === 'unknown') {
                 throw new Error('Fork child termination was not confirmed')
@@ -6657,7 +6684,33 @@ export class SyncEngine {
         this.historyActionsInFlight.add(sessionId)
         const promise = (async () => {
             try {
-                return await this.resumeSessionUnlocked(sessionId, namespace, opts)
+                // resumeSessionUnlocked clears archive metadata internally
+                // before its spawn attempt. reopenSessionUnlocked already
+                // guards its own archived-session call into
+                // resumeSessionUnlocked with a snapshot/restore pair (see
+                // below); mirror that here so a direct resume of an archived
+                // session rolls back on spawn failure the same way, instead
+                // of leaving the row unarchived with a failed resume.
+                const access = this.sessionCache.resolveSessionAccess(sessionId, namespace)
+                const metadata = access.ok ? access.session.metadata : undefined
+                const archiveSnapshot = metadata?.lifecycleState === 'archived' ? {
+                    lifecycleState: metadata.lifecycleState,
+                    archivedBy: metadata.archivedBy,
+                    archiveReason: metadata.archiveReason,
+                    lifecycleStateSince: metadata.lifecycleStateSince
+                } : undefined
+                const result = await this.resumeSessionUnlocked(sessionId, namespace, opts)
+                if (archiveSnapshot && result.type === 'error') {
+                    const current = this.sessionCache.getSessionByNamespace(sessionId, namespace)
+                    if (result.rollbackSafe !== false && !current?.active) {
+                        try {
+                            await this.sessionCache.restoreSessionArchiveMetadata(sessionId, archiveSnapshot)
+                        } catch {
+                            // Swallow restore failures - the resume error is the more important signal.
+                        }
+                    }
+                }
+                return result
             } finally {
                 this.historyActionsInFlight.delete(sessionId)
                 this.resumeTails.delete(sessionId)
@@ -6735,6 +6788,14 @@ export class SyncEngine {
         let flavor: AgentFlavor
         let resumeToken: string | undefined
         let directory: string
+        // A never-started session's prior launch attempt never created a
+        // native thread or a single message, so its workspace directory may
+        // never have been created either - unlike a genuine resume (the
+        // other branch), it must not be forced through the
+        // missing-workspace approval gate just because it carries an
+        // existingSessionId (tiann/hapi#2950's isResumeSpawn() otherwise
+        // treats any existingSessionId as "must already exist").
+        let isNeverStartedFreshSpawn = false
 
         if (targetResult.type === 'success') {
             flavor = targetResult.target.flavor
@@ -6748,6 +6809,7 @@ export class SyncEngine {
             flavor = this.resolveFlavor(session)
             resumeToken = undefined
             directory = metadata.path
+            isNeverStartedFreshSpawn = true
         } else {
             return targetResult
         }
@@ -6903,15 +6965,34 @@ export class SyncEngine {
                 access.sessionId,
                 session.collaborationMode ?? undefined,
                 session.copilotAgentMode ?? undefined,
-                resumedStartingMode
+                resumedStartingMode,
+                undefined,
+                undefined,
+                undefined,
+                isNeverStartedFreshSpawn ? true : undefined
             )
 
             if (spawnResult.type !== 'success') {
+                // Only an explicit childStarted:false is a confirmed fact
+                // that nothing is running. Everything else - a timeout, a
+                // generic error with no confirmation either way - is
+                // genuinely ambiguous, so it must default to
+                // rollbackSafe:false: the caller's archive-metadata restore
+                // (if any) must not fire on the strength of a launch whose
+                // outcome we can't actually vouch for.
+                let confirmedNotRunning = spawnResult.childStarted === false
                 if (flavor === 'codex' && resumeToken) {
-                    if (spawnResult.childStarted === false) this.writeCodexResumePending(access.sessionId, namespace, undefined)
+                    if (confirmedNotRunning) this.writeCodexResumePending(access.sessionId, namespace, undefined)
                     else return { type: 'error', message: spawnResult.message, code: 'resume_failed', rollbackSafe: false }
                 }
-                if (requiresPiNativeReady) {
+                // childStarted:false (e.g. the missing-workspace approval gate)
+                // means the runner refused before exec - no OS child ever
+                // started, so there is nothing to terminate or quarantine.
+                // Skipping this matches the Codex childStarted:false branch
+                // above; running it anyway risked stopRunnerSession reporting
+                // an unconfirmed/unknown status for a session with no
+                // tracked child and quarantining a plainly retriable rejection.
+                if (requiresPiNativeReady && !confirmedNotRunning) {
                     const stopped = await this.terminateInPlacePiResume(
                         targetMachine.id,
                         access.sessionId,
@@ -6926,8 +7007,15 @@ export class SyncEngine {
                             rollbackSafe: false,
                         }
                     }
+                    // Confirmed stopped by the termination above - safe now.
+                    confirmedNotRunning = true
                 }
-                return { type: 'error', message: spawnResult.message, code: 'resume_failed' }
+                return {
+                    type: 'error',
+                    message: spawnResult.message,
+                    code: 'resume_failed',
+                    ...(confirmedNotRunning ? {} : { rollbackSafe: false })
+                }
             }
 
             if (requiresPiNativeReady && spawnResult.sessionId !== access.sessionId) {

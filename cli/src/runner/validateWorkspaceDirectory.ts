@@ -1,4 +1,5 @@
 import fs from 'fs/promises';
+import { statSync } from 'fs';
 
 /**
  * Result of validating (and optionally creating) a workspace directory before
@@ -20,6 +21,81 @@ export type ValidateWorkspaceDirectoryResult =
 
 export interface ValidateWorkspaceDirectoryOptions {
     approvedNewDirectoryCreation: boolean;
+}
+
+export interface ResumeDirectorySignal {
+    approvedNewDirectoryCreation?: boolean;
+    existingSessionId?: string;
+    resumeSessionId?: string;
+    reservedSessionId?: string;
+}
+
+/**
+ * Whether a spawn request is resuming something whose workspace was supposed
+ * to already exist, as opposed to starting fresh.
+ *
+ * `existingSessionId` (reopening a hub session row) always means resume.
+ * `resumeSessionId` (resuming a specific agent conversation) means resume too
+ * - UNLESS `reservedSessionId` is also set. `reservedSessionId` is the hub's
+ * own preallocated-stub marker for a genuinely new machine-spawn ("must NOT
+ * take the reopen path" per its definition in rpcTypes.ts); no current call
+ * site combines it with `resumeSessionId`, but if one ever does, a fresh
+ * stub's directory is new by definition and must not be forced through the
+ * approval gate just because a native conversation id is also present.
+ */
+export function isResumeSpawn(signal: ResumeDirectorySignal): boolean {
+    if (signal.existingSessionId !== undefined) {
+        return true;
+    }
+    return signal.resumeSessionId !== undefined && signal.reservedSessionId === undefined;
+}
+
+/**
+ * Resolve the effective `approvedNewDirectoryCreation` for a spawn request
+ * when the caller did not pass one explicitly.
+ *
+ * A missing directory on resume is not "spawn a fresh one", it is "the
+ * workspace is gone" (e.g. `git worktree remove` deleted it without anyone
+ * cleaning up the session). Only a genuinely new spawn defaults to
+ * auto-create.
+ */
+export function resolveApprovedNewDirectoryCreation(signal: ResumeDirectorySignal): boolean {
+    if (signal.approvedNewDirectoryCreation !== undefined) {
+        return signal.approvedNewDirectoryCreation;
+    }
+    return !isResumeSpawn(signal);
+}
+
+/** The tracked-session message when a missing workspace directory was auto-created. */
+export function describeDirectoryCreatedMessage(directory: string, isResume: boolean): string {
+    return isResume
+        ? `The path '${directory}' did not exist and was recreated as an empty folder for this resumed session. The original workspace (e.g. a git worktree) may have been removed.`
+        : `The path '${directory}' did not exist. We created a new folder and spawned a new session there.`;
+}
+
+/**
+ * Prefixes a spawn failure message with a cwd diagnosis when `spawnDirectory`
+ * is the actual cause. A spawn ENOENT is ambiguous in Node between "binary
+ * not found" and "cwd not found" - both produce the same generic message
+ * naming the command - so callers check the directory directly and use this
+ * to build the final message.
+ *
+ * Distinguishes a directory that is definitively missing (ENOENT) from one
+ * that exists but is inaccessible for some other reason (e.g. EACCES) -
+ * `fs.existsSync` collapses both into `false`, which would describe a
+ * permissions problem as "does not exist", a different and differently
+ * actionable failure.
+ */
+export function describeCwdSpawnError(spawnDirectory: string, fallbackMessage: string): string {
+    try {
+        statSync(spawnDirectory);
+        return fallbackMessage;
+    } catch (err: any) {
+        if (err?.code === 'ENOENT') {
+            return `Workspace directory '${spawnDirectory}' does not exist. ${fallbackMessage}`;
+        }
+        return `Workspace directory '${spawnDirectory}' is inaccessible (${err?.code ?? 'unknown error'}: ${err?.message ?? err}). ${fallbackMessage}`;
+    }
 }
 
 /**

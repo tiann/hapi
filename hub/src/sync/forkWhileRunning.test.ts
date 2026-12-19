@@ -95,6 +95,27 @@ describe('historical forks while the source runs', () => {
             expect(calls).toBe(0)
         } finally { engine.stop() }
     })
+
+    it('removes the provisional live-fork row on a confirmed pre-launch rejection even when stop status is unknown', async () => {
+        // StopSession's 'unknown' is ambiguous on its own (a never-tracked
+        // child the runner rejected pre-exec looks identical to a timed-out
+        // check against one that did start), so cleanup used to require a
+        // non-'unknown' status before deleting - which left this row
+        // stranded whenever the runner had no PID to report at all. The
+        // spawn response's own childStarted:false is a confirmed fact
+        // independent of that later StopSession call; cleanup must act on
+        // it instead of blocking on an unrelated ambiguity.
+        const { engine, source, rpc } = fixture()
+        let childId: string | undefined
+        rpc.forkConversation = async () => ({ nativeSessionId: 'native-child' })
+        rpc.spawnSession = async (...args) => { childId = args[12]!; return { type: 'error', message: 'workspace missing', childStarted: false } }
+        rpc.stopRunnerSession = async () => 'unknown'
+        try {
+            expect(await engine.forkConversation(source.id, 'default', 'boundary')).toEqual({ type: 'error', message: 'workspace missing' })
+            expect(childId).toBeDefined()
+            expect(engine.getSession(childId!)).toBeUndefined()
+        } finally { engine.stop() }
+    })
 })
 
 describe('opencode fork-at-message exclusive boundary', () => {
