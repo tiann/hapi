@@ -156,10 +156,38 @@ export function mergeSessionMetadataForSessionMerge(
         changed = true
     }
 
+    // canonicalProjectKey is resolveProjectCanonicalKey(path)
+    // (cli/src/agent/sessionFactory.ts) — a function of `path` alone, not
+    // `worktree`, which plays no part in the basis. So
+    // this only follows the `path` carry-forward below, not the `worktree`
+    // one above: carrying `worktree` forward while `path` stays the new
+    // row's own value must leave canonicalProjectKey as the new row's own
+    // value too, or the merged pair would describe two different
+    // directories. tiann/hapi#2978.
+    //
+    // The machineId check is semantic, not defensive: canonicalProjectKey
+    // means "this directory, on this machine". A value computed on one
+    // machine is wrong by definition for a row now associated with another
+    // — not merely possibly stale — so this guard can never become
+    // unnecessary and must not be read as exercised-only-in-theory.
     if (typeof oldObj.path === 'string' && typeof newObj.path !== 'string') {
         merged.path = oldObj.path
         changed = true
+
+        const machineMatches = oldObj.machineId === merged.machineId
+        const oldCanonical = machineMatches && typeof oldObj.canonicalProjectKey === 'string'
+            ? oldObj.canonicalProjectKey
+            : undefined
+        if (merged.canonicalProjectKey !== oldCanonical) {
+            if (oldCanonical !== undefined) {
+                merged.canonicalProjectKey = oldCanonical
+            } else {
+                delete merged.canonicalProjectKey
+            }
+            changed = true
+        }
     }
+
     if (typeof oldObj.host === 'string' && typeof newObj.host !== 'string') {
         merged.host = oldObj.host
         changed = true

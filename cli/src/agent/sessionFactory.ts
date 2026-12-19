@@ -1,5 +1,6 @@
 import os from 'node:os'
 import { randomUUID } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { z } from 'zod'
 
@@ -13,7 +14,7 @@ import { logger } from '@/ui/logger'
 import { runtimePath } from '@/projectPath'
 import { getInvokedCwd } from '@/utils/invokedCwd'
 import { getProcessStartMarker } from '@/utils/process'
-import { readWorktreeEnv } from '@/utils/worktreeEnv'
+import { discoverGitCommonDir, readWorktreeEnv } from '@/utils/worktreeEnv'
 import { getNativeIdFields } from '@hapi/protocol'
 import { CURRENT_MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
 import { exportHapiSessionEnv } from '@/agent/hapiSessionEnv'
@@ -109,6 +110,78 @@ export function buildMachineMetadata(options?: {
     }
 }
 
+/**
+ * realpath() of `dir`, for the hub/client-side canonical grouping key
+ * (tiann/hapi#2978) — never for display. On failure (deleted directory,
+ * permissions, a transient FS hiccup) this returns undefined rather than
+ * falling back to the unresolved `dir`: a fallback value written under a
+ * field named "canonical" would silently reintroduce the exact
+ * symlink-spelling bug this field exists to fix, just dressed up as
+ * resolved. Omitting it instead means the caller has no canonical key for
+ * this write, and grouping falls back to the existing logical-path heuristic
+ * for that row — unchanged, never worse, behavior.
+ */
+function realpathOrUndefined(dir: string): string | undefined {
+    try {
+        return realpathSync(dir)
+    } catch {
+        return undefined
+    }
+}
+
+/**
+ * canonicalProjectKey's basis for `directory` — git's own common directory
+ * for the repo `directory` belongs to. Omits the key entirely when
+ * `directory` isn't part of any git repository: the field is deliberately
+ * git-repository-only. A plain folder with no git has no project identity
+ * to report, and absent is the honest answer there, not a path-shaped
+ * substitute.
+ *
+ * Deliberately does not branch on "is `directory` a linked worktree":
+ * discoverGitCommonDir() returns the identical value whether `directory` is
+ * a repo's primary checkout or any linked worktree of it, verified by
+ * direct repro against two real, previously-reported sessions of the same
+ * project — one with no worktree metadata, one a linked worktree — so
+ * there is no separate "worktree" case to handle, and no primary-checkout
+ * *path* to locate or guess at all. An earlier version of this function did
+ * branch on that distinction and fell back to realpathing `directory`
+ * itself for the non-worktree case; that passed every synthetic fixture
+ * because none of them ever compared a non-worktree directory against a
+ * worktree of the *same* repo, and it left the originally-reported bug
+ * exactly as broken, one path segment short of the worktree case's answer.
+ *
+ * Rediscovers fresh via git rather than trusting any worktree info already
+ * attached to the session's metadata, for the same reason: that metadata's
+ * worktree can describe a directory other than `directory` itself (e.g.
+ * attaching a Codex thread passes that thread's own cwd, which can differ
+ * entirely from whatever repo the attaching CLI process happens to be
+ * invoked from).
+ *
+ * An earlier version fell back to `realpath(directory)` when `directory`
+ * was genuinely, permanently not a git repository, reasoning that fact is
+ * stable across invocations — which it is — so it can never disagree with
+ * *itself*. What it missed: `git init` on an existing working directory is
+ * an ordinary workflow, not an edge case, and it's a state *change*, not a
+ * failure — a session before `git init` got `realpath(directory)`; a
+ * session after got the real git-common-dir value. Two present,
+ * non-matching keys for the literal same directory, confirmed by direct
+ * repro before reverting this. The pre-existing path heuristic groups both
+ * sessions today (their `path` is identical either way); this field would
+ * have silently un-grouped them the moment someone added version control —
+ * not a transient disagreement to weigh against a benefit, but a routine
+ * action breaking grouping that already worked. The symlink-collapse
+ * benefit this fallback bought for plain, non-git folders was real but
+ * weaker than the cost: multi-spelling confusion is a property of
+ * worktrees and submodules (what #2978 is actually about), not of
+ * ordinary working directories, so losing it for non-git folders gives up
+ * little while closing a routine-workflow regression.
+ */
+function resolveProjectCanonicalKey(directory: string): string | undefined {
+    const gitCommonDir = discoverGitCommonDir(directory)
+    if (gitCommonDir === null || gitCommonDir === undefined) return undefined
+    return realpathOrUndefined(gitCommonDir)
+}
+
 export function buildSessionMetadata(options: {
     flavor: string
     startedBy: SessionStartedBy
@@ -149,6 +222,17 @@ export function buildSessionMetadata(options: {
         },
         worktree: worktreeInfo ?? undefined,
         ...options.metadataOverrides
+    }
+    // Computed from metadata.path (post-override), not options.workingDirectory:
+    // an override that carries its own `path` must get a key describing THAT
+    // directory, not the one this bootstrap was invoked with — the same
+    // present-but-wrong-pairing risk this field exists to avoid everywhere
+    // else, just at the write site instead of merge/reopen.
+    const canonicalProjectKey = resolveProjectCanonicalKey(metadata.path)
+    if (canonicalProjectKey) {
+        metadata.canonicalProjectKey = canonicalProjectKey
+    } else {
+        delete metadata.canonicalProjectKey
     }
     // The confirmation describes one launch and an ACP-confirmed native id.
     // No caller may preseed it, including metadata overrides.
@@ -476,6 +560,29 @@ export async function bootstrapExistingSession(options: {
                 ...preserved.capabilities,
                 ...options.metadataOverrides?.capabilities
             }
+        }
+        // canonicalProjectKey on baseMetadata was computed against
+        // options.workingDirectory, but preserved fields or metadataOverrides
+        // can replace updated.path with a different directory afterward.
+        // Recompute from updated.path itself — resolveProjectCanonicalKey
+        // rediscovers the worktree fresh rather than reusing any value
+        // already attached to the metadata, so there's no stale basis to
+        // carry forward in the first place.
+        //
+        // Reuse baseMetadata's own already-computed value when updated.path
+        // hasn't actually moved from options.workingDirectory, rather than
+        // re-running the git subprocess chain: buildUpdatedMetadata can be
+        // invoked more than once per bootstrap (this call, then again as
+        // session.updateMetadata's callback, possibly repeated on a CAS
+        // retry), and updated.path is the same value every time unless a
+        // caller's metadataOverrides genuinely replaces it.
+        const finalCanonicalProjectKey = updated.path === baseMetadata.path
+            ? baseMetadata.canonicalProjectKey
+            : resolveProjectCanonicalKey(updated.path)
+        if (finalCanonicalProjectKey) {
+            updated.canonicalProjectKey = finalCanonicalProjectKey
+        } else {
+            delete updated.canonicalProjectKey
         }
         // A reopen invalidates any earlier confirmation before ACP reopens the
         // native session, including one supplied through metadata overrides.

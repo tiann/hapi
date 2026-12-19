@@ -1,5 +1,5 @@
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
-import { watch, readdirSync, mkdirSync, mkdtempSync, existsSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { watch, readdirSync, mkdirSync, mkdtempSync, existsSync, writeFileSync, readFileSync, rmSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -28,10 +28,21 @@ export async function run(name: string, binary?: string) {
     const startedAt = Date.now()
     const directory = join(corpus, name)
     const scenario: { argv: string[]; env: Record<string,string>; agentScript: string; timeoutMs: number
+        initGit?: boolean
         hubScript: (ScriptStep & { until?: Fence | Fence[]; release?: { after: Fence; marker: string }[]
             settledAlive?: Record<string, unknown>; expectAck?: unknown })[] } =
         JSON.parse(readFileSync(join(directory, 'scenario.json'), 'utf8'))
-    const out = mkdtempSync(join(tmpdir(), 'hapi-parity-'))
+    // realpathSync, not the raw mkdtempSync string: on a symlinked temp
+    // root (e.g. macOS's /var/folders -> /private/var/folders),
+    // canonicalProjectKey resolves through the symlink (discoverGitCommonDir
+    // always realpaths), but normalize.ts's placeholder substitution is a
+    // literal string match against `out` — if `out` itself still carried
+    // the symlinked spelling, the resolved key wouldn't match it and the
+    // placeholder substitution would silently miss, leaking a real absolute
+    // path into normalized output instead of `<tmp>`. Realpathing once here
+    // keeps every downstream path (home, cwd, the git scenario's .git) and
+    // the facts passed to normalize() in the same, already-resolved spelling.
+    const out = realpathSync(mkdtempSync(join(tmpdir(), 'hapi-parity-')))
     const home = join(out, 'hapi')
     mkdirSync(home)
     const cwd = join(out, 'project')
@@ -49,7 +60,68 @@ export async function run(name: string, binary?: string) {
         HAPI_RUNNER_HTTP_TIMEOUT: String(scenario.timeoutMs),
         CLI_API_TOKEN: token, HAPI_HOSTNAME: 'parity', HAPI_CLAUDE_PATH: join(parity, 'fakes/fake-claude.ts'),
         PARITY_AGENT_SCRIPT: join(directory, scenario.agentScript), PARITY_OUT: out, TZ: 'UTC', LC_ALL: 'C',
-        HAPI_CLI_EXECUTABLE: join(cli, 'bin/hapi.cjs')
+        HAPI_CLI_EXECUTABLE: join(cli, 'bin/hapi.cjs'),
+        // Most scenarios deliberately run from a plain, non-git `cwd` and
+        // expect canonicalProjectKey absent. If TMPDIR happens to point
+        // inside (or be) a real git checkout on the machine recording or
+        // replaying this scenario, the CLI's own git-common-dir probe would
+        // otherwise walk straight past `out` and resolve that ancestor's
+        // real key instead of omitting — fencing discovery at `out` keeps
+        // every scenario's result independent of where the box running the
+        // suite keeps its temp files, the same fix already applied to this
+        // repo's own unit test fixtures.
+        GIT_CEILING_DIRECTORIES: out
+    }
+    // Opt-in per scenario: most scenarios deliberately run from a plain,
+    // non-git directory (that's realistic too — not every session starts
+    // inside a repo), but at least one scenario needs a real git identity
+    // so canonicalProjectKey's *presence* stays under parity coverage, not
+    // just its absence. A corpus that only ever asserts the field is
+    // missing can't distinguish "correctly scoped to git repos" from
+    // "stopped being emitted at all".
+    //
+    // `git init` is not hermetic on its own: it reads init.defaultBranch,
+    // init.templateDir, core.hooksPath, and core.autocrlf from whatever
+    // global and system config happen to exist on the machine recording
+    // or replaying this scenario — confirmed by direct repro (a fake
+    // global config with a custom default branch name changed the
+    // resulting branch) before relying on isolation here. A parity
+    // corpus that only replays identically on the machine that recorded
+    // it isn't a parity corpus.
+    //
+    // Deliberately NOT `{ ...env, ... }`: `env` carries `scenario.env`
+    // verbatim, and scenario.json is fixture-authored content with no
+    // guarantee it stays free of GIT_DIR/GIT_WORK_TREE/GIT_COMMON_DIR/
+    // GIT_OBJECT_DIRECTORY/GIT_INDEX_FILE — any one of those redirects
+    // `git init` away from `cwd` entirely, which a spread-plus-override
+    // can't prevent since it forwards whatever `scenario.env` sets instead
+    // of excluding it by construction. Confirmed by direct repro: setting
+    // `scenario.env.GIT_DIR` to an unrelated directory made `git init`
+    // write there instead of into `cwd`, leaving the fixture without its
+    // own `.git` and silently dropping `canonicalProjectKey` from the
+    // output. Built as an explicit allowlist instead — only the handful
+    // of keys `git init` itself needs, matching `minimalGitEnv()`'s own
+    // discipline in production rather than inventing a separate one.
+    if (scenario.initGit) {
+        const gitInitEnv: Record<string, string> = { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' }
+        for (const key of ['PATH', 'HOME', 'TMPDIR'] as const) {
+            const value = env[key]
+            if (value !== undefined) gitInitEnv[key] = value
+        }
+        try {
+            execFileSync('git', ['init', '-q', '-b', 'main', '--template='], { cwd, env: gitInitEnv })
+        } catch (error) {
+            // The real try/finally below (which closes the watcher and the
+            // fake hub, and removes the mkdtempSync output directory) doesn't
+            // start until well after this point, so a thrown error here would
+            // otherwise leak all three. removeOutput is a hoisted function
+            // declaration further down this same scope, so it's callable
+            // here despite being defined later in the source.
+            watcher.close()
+            await hub.close()
+            removeOutput()
+            throw error
+        }
     }
     writeFileSync(join(home, 'settings.json'), JSON.stringify({ machineId }))
     const runner = spawn(bun, [join(parity, 'fakes/runner.ts'), 'runner', 'start-sync'], { env, cwd, stdio: ['pipe', 'pipe', 'inherit'] })

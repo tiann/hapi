@@ -100,6 +100,23 @@ function buildImportMetadata(options: {
         machineId: machine.id,
         flavor: source.flavor
     }
+    // canonicalProjectKey (carried forward via the `...existing` spread
+    // above) describes whichever directory `existing.path` pointed at. This
+    // import never computes the field itself (the hub may not be on the
+    // machine the directory belongs to — tiann/hapi#2978), so it must not
+    // let a stale value survive a path change either.
+    //
+    // Comparing `path` alone is sufficient *because* canonicalProjectKey is
+    // derived from `path` alone: cli/src/agent/sessionFactory.ts's
+    // resolveProjectCanonicalKey() rediscovers the repo identity fresh from
+    // the directory it's given (via git's own common-directory, identical
+    // for a primary checkout or any of its linked worktrees), rather than
+    // from a stored `worktree` object — `worktree` plays no part in the
+    // basis. If a worktree-dependent basis is ever reintroduced there, this
+    // comparison becomes insufficient and must be revisited alongside it.
+    if (typeof existing.path !== 'string' || existing.path !== metadata.path) {
+        delete metadata.canonicalProjectKey
+    }
     if (source.importTimestampKey) {
         const importedAt = existing[source.importTimestampKey]
         metadata[source.importTimestampKey] = typeof importedAt === 'number' ? importedAt : Date.now()
