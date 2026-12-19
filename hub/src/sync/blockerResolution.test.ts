@@ -2179,3 +2179,42 @@ describe('checkBlockerReference', () => {
         )).toBe('unknown')
     })
 })
+
+describe('resolution hint dropped when dependency reopens (#2967)', () => {
+    it('clears a published hint when a fresh lookup reports the dependency open', async () => {
+        const state = createBlockerResolutionSweepState()
+        const blocked = session({
+            id: 'hinted-reopen',
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 1,
+                note: 'Waiting on acme/one#1'
+            },
+            blockerResolutionHint: {
+                at: NOW - 10_000,
+                reason: 'auto-resolved:acme/one#1: appears resolved',
+                observedAt: NOW - 1,
+                observedKey: `notify:${NOW - 1}`,
+                observedStatus: 'blocked',
+                observedNote: 'Waiting on acme/one#1'
+            }
+        })
+        const clearedHints: string[] = []
+        const applied = await runBlockerResolutionSweep({
+            sessions: [blocked],
+            deps: {
+                fetchGithubIssue: async () => okOpen(),
+                getSession: noSession()
+            },
+            state,
+            now: NOW,
+            intervalMs: 0,
+            applyClearance: () => true,
+            clearHint: (sessionId) => {
+                clearedHints.push(sessionId)
+            }
+        })
+        expect(applied).toHaveLength(0)
+        expect(clearedHints).toEqual(['hinted-reopen'])
+    })
+})

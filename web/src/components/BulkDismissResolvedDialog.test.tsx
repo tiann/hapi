@@ -90,4 +90,46 @@ describe('BulkDismissResolvedDialog', () => {
         expect(onConfirm).toHaveBeenCalledWith(targets)
         await waitFor(() => expect(onClose).toHaveBeenCalled())
     })
+
+    it('freezes the target list at open so live hint arrivals stay out of the batch', async () => {
+        const initial = toResolvedHintTargets([
+            makeSession({ id: 'one', metadata: { name: 'Session One', path: '/tmp' } })
+        ])
+        const lateArrival = toResolvedHintTargets([
+            makeSession({ id: 'one', metadata: { name: 'Session One', path: '/tmp' } }),
+            makeSession({ id: 'two', metadata: { name: 'Session Two', path: '/tmp' } })
+        ])
+        const onConfirm = vi.fn(async () => undefined)
+
+        const { rerender } = render(
+            <I18nProvider>
+                <BulkDismissResolvedDialog
+                    isOpen
+                    targets={initial}
+                    onClose={() => undefined}
+                    onConfirm={onConfirm}
+                />
+            </I18nProvider>
+        )
+
+        expect(screen.getByTestId('bulk-dismiss-resolved-list').children).toHaveLength(1)
+
+        rerender(
+            <I18nProvider>
+                <BulkDismissResolvedDialog
+                    isOpen
+                    targets={lateArrival}
+                    onClose={() => undefined}
+                    onConfirm={onConfirm}
+                />
+            </I18nProvider>
+        )
+
+        expect(screen.getByTestId('bulk-dismiss-resolved-list').children).toHaveLength(1)
+        expect(screen.queryByText('Session Two')).toBeNull()
+
+        fireEvent.click(screen.getByTestId('bulk-dismiss-resolved-confirm'))
+        await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1))
+        expect(onConfirm).toHaveBeenCalledWith(initial)
+    })
 })

@@ -695,9 +695,10 @@ export class SessionCache {
             return
         }
         if (this.store.sessions.setSessionLastNotify(sessionId, signal, session.namespace)) {
+            // Hint clear happens inside applyLastNotifyToCache *before* emit so
+            // a replacement footer never publishes still carrying the prior
+            // advisory (#2967).
             this.applyLastNotifyToCache(session, signal)
-            // Footer write — drop any prior resolution advisory for this session.
-            this.clearBlockerResolutionHint(sessionId, { emit: false })
         }
     }
 
@@ -917,10 +918,12 @@ export class SessionCache {
         session: Session,
         signal: { status: string; at: number; note: string | null } | null
     ): void {
+        // Drop any prior advisory *before* assigning + broadcasting. A
+        // replacement blocked footer must not inherit the previous hint on
+        // the SSE snapshot (clear-after-emit left that window open, and
+        // rewind/merge also publish non-null replacements through here).
+        this.clearBlockerResolutionHint(session.id, { emit: false })
         session.lastNotify = signal
-        if (!signal) {
-            this.clearBlockerResolutionHint(session.id, { emit: false })
-        }
         // Bumped on every write INCLUDING a clear: without an ordering key a
         // delayed snapshot on the other SSE stream re-applies the pre-clear
         // state and the row flips back to blocked.

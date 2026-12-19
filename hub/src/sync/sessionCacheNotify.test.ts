@@ -2309,3 +2309,79 @@ describe('startup notify backfill (#1717)', () => {
         expect(engine.getSession(olderBlocked.id)?.lastNotify?.status).toBe('blocked')
     })
 })
+
+describe('blockerResolutionHint cleared before footer replacement publish (#2967)', () => {
+    it('does not broadcast a replacement footer still carrying the prior hint', () => {
+        const store = new Store(':memory:')
+        // Snapshot at emit — the cache mutates the same Session object after
+        // publish, so reading the live reference would hide inheritance.
+        const emitted: Array<{
+            sessionId: string
+            lastNotify: { status: string; at: number; note: string | null } | null
+            hint: unknown
+        }> = []
+        const cache = new SessionCache(store, {
+            emit: (event: SyncEvent) => {
+                if (event.type !== 'session-updated') return
+                const data = (event as { data?: {
+                    id?: string
+                    lastNotify?: { status: string; at: number; note: string | null } | null
+                    blockerResolutionHint?: unknown
+                } }).data
+                if (!data?.id) return
+                emitted.push({
+                    sessionId: data.id,
+                    lastNotify: data.lastNotify
+                        ? {
+                            status: data.lastNotify.status,
+                            at: data.lastNotify.at,
+                            note: data.lastNotify.note
+                        }
+                        : null,
+                    hint: data.blockerResolutionHint ?? null
+                })
+            }
+        } as EventPublisher)
+        const session = cache.getOrCreateSession(
+            'hint-inherit',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        cache.markSessionActive(session.id)
+        const firstAt = Date.now()
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at: firstAt,
+            note: 'Waiting on acme/app#1'
+        })
+        cache.setBlockerResolutionHint(session.id, {
+            at: firstAt + 1,
+            reason: 'auto-resolved:acme/app#1: appears resolved',
+            observedAt: firstAt,
+            observedKey: `notify:${firstAt}`,
+            observedStatus: 'blocked',
+            observedNote: 'Waiting on acme/app#1'
+        })
+        expect(cache.getSession(session.id)?.blockerResolutionHint).toBeTruthy()
+        emitted.length = 0
+
+        const secondAt = firstAt + 5_000
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at: secondAt,
+            note: 'Waiting on acme/app#99'
+        })
+
+        expect(emitted.length).toBeGreaterThan(0)
+        for (const event of emitted) {
+            expect(event.hint).toBeNull()
+            expect(event.lastNotify).toEqual({
+                status: 'blocked',
+                at: secondAt,
+                note: 'Waiting on acme/app#99'
+            })
+        }
+        expect(cache.getSession(session.id)?.blockerResolutionHint ?? null).toBeNull()
+    })
+})

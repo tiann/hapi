@@ -3171,7 +3171,14 @@ export class SyncEngine {
         // Peer auto-clear deferred (#2992). With awareness off the sweep has
         // nothing to clear — skip so lastCheckedAt is not stamped and the
         // first tick after opt-in can run immediately (#2967).
+        // Also retire any leftover advisories so the chip/bulk controls cannot
+        // keep offering dismissals after the owner opts out (#2967 Minor).
         if (!githubChecksEnabled) {
+            for (const session of this.sessionCache.getSessions()) {
+                if (session.blockerResolutionHint) {
+                    this.sessionCache.clearBlockerResolutionHint(session.id)
+                }
+            }
             this.blockerResolutionSweepInFlight = false
             return
         }
@@ -3279,6 +3286,10 @@ export class SyncEngine {
                         }
                     )
                     return hint != null
+                },
+                clearHint: (sessionId) => {
+                    if (this.blockerResolutionStopped) return
+                    this.sessionCache.clearBlockerResolutionHint(sessionId)
                 }
             })
         } catch (error) {

@@ -611,6 +611,11 @@ export type EvaluateBlockedSessionResult = {
      * so transcript recovery does not re-run every inactivity tick.
      */
     retryAfter?: number
+    /**
+     * Fresh evidence that the cited dependency is open (reopened issue, open
+     * PR, incomplete peer). Callers must drop any published resolution hint.
+     */
+    dependencyOpen?: boolean
 }
 
 /**
@@ -741,7 +746,11 @@ export async function evaluateBlockedSessionDetailed(
                     continue
                 }
                 deps.setGithubVerdictCache?.(null)
-                return { clearance: null, deferred: false }
+                return {
+                    clearance: null,
+                    deferred: false,
+                    dependencyOpen: cached.verdict === 'open'
+                }
             }
             // Expired or missing — (re)validate from the network.
 
@@ -759,7 +768,18 @@ export async function evaluateBlockedSessionDetailed(
                     retryAfter: result.retryAfter
                 }
             }
-            if (result.kind === 'rate_limited' || result.kind === 'miss') {
+            if (result.kind === 'rate_limited') {
+                // Defer the triggering waiter until global backoff ends so it
+                // is eligible on the first retry window (#2967 Minor).
+                deps.setGithubVerdictCache?.(null)
+                return {
+                    clearance: null,
+                    deferred: true,
+                    retryAfter: result.retryAfter
+                        ?? (now + BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS)
+                }
+            }
+            if (result.kind === 'miss') {
                 deps.setGithubVerdictCache?.(null)
                 return { clearance: null, deferred: false }
             }
@@ -772,7 +792,11 @@ export async function evaluateBlockedSessionDetailed(
             verdicts.push({ ref, verdict, durable })
             if (verdict !== 'resolved') {
                 deps.setGithubVerdictCache?.(null)
-                return { clearance: null, deferred: false }
+                return {
+                    clearance: null,
+                    deferred: false,
+                    dependencyOpen: verdict === 'open'
+                }
             }
             continue
         }
@@ -780,7 +804,11 @@ export async function evaluateBlockedSessionDetailed(
         verdicts.push({ ref, verdict })
         if (verdict !== 'resolved') {
             deps.setGithubVerdictCache?.(null)
-            return { clearance: null, deferred: false }
+            return {
+                clearance: null,
+                deferred: false,
+                dependencyOpen: verdict === 'open'
+            }
         }
     }
 
@@ -806,7 +834,16 @@ export async function evaluateBlockedSessionDetailed(
                 retryAfter: result.retryAfter
             }
         }
-        if (result.kind === 'rate_limited' || result.kind === 'miss') {
+        if (result.kind === 'rate_limited') {
+            deps.setGithubVerdictCache?.(null)
+            return {
+                clearance: null,
+                deferred: true,
+                retryAfter: result.retryAfter
+                    ?? (now + BLOCKER_RESOLUTION_RATE_LIMIT_BACKOFF_MS)
+            }
+        }
+        if (result.kind === 'miss') {
             deps.setGithubVerdictCache?.(null)
             return { clearance: null, deferred: false }
         }
@@ -818,7 +855,11 @@ export async function evaluateBlockedSessionDetailed(
         byItem.set(itemKey, { verdict, observedAt: now, durable })
         if (verdict !== 'resolved') {
             deps.setGithubVerdictCache?.(null)
-            return { clearance: null, deferred: false }
+            return {
+                clearance: null,
+                deferred: false,
+                dependencyOpen: verdict === 'open'
+            }
         }
         verdicts[i] = { ref, verdict, durable }
     }
@@ -1117,6 +1158,12 @@ export type RunBlockerResolutionSweepInput = {
      * while awareness was on (#2967). Defaults to {@link deps.githubChecksEnabled}.
      */
     isGithubChecksEnabled?: () => boolean
+    /**
+     * Drop a previously published advisory. Used when a fresh lookup reports
+     * the dependency open again, or when a reopenable hint outlives its
+     * freshness window while revalidation is deferred (#2967).
+     */
+    clearHint?: (sessionId: string) => void
     enabled?: boolean
 }
 
@@ -1374,6 +1421,16 @@ export async function runBlockerResolutionSweep(
                     notifyUpdatedAt: footerRev
                 })
             }
+            // Reopenable advisories must not outlive the verdict-cache window
+            // while revalidation waits on budget / backoff (#2967).
+            const hint = session.blockerResolutionHint
+            if (
+                hint
+                && input.clearHint
+                && now - hint.at > BLOCKER_RESOLUTION_VERDICT_CACHE_TTL_MS
+            ) {
+                input.clearHint(session.id)
+            }
             continue
         }
 
@@ -1385,7 +1442,13 @@ export async function runBlockerResolutionSweep(
         }
 
         const clearance = detailed.clearance
-        if (!clearance) continue
+        if (!clearance) {
+            // Fresh open evidence retires any published advisory (#2967).
+            if (detailed.dependencyOpen && input.clearHint) {
+                input.clearHint(session.id)
+            }
+            continue
+        }
 
         if (input.isCancelled?.()) return cleared
 
