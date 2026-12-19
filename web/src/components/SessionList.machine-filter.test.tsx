@@ -231,6 +231,36 @@ describe('online machine refresh', () => {
         expect(screen.getByTitle('/work/docs')).toBeTruthy()
     })
 
+    it.each([false, true])('retries a stalled machine request once and allows manual recovery (cached=%s)', async cached => {
+        const getMachines = vi.fn<ApiClient['getMachines']>(signal => new Promise((_resolve, reject) => {
+            signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+        }))
+        renderRefresh(getMachines, cached ? [mint] : undefined)
+        await advance(14_000)
+        expect(getMachines).toHaveBeenCalledTimes(1)
+        expect(getMachines.mock.calls[0][0]?.aborted).toBe(false)
+
+        await advance(2_000)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        expect(getMachines.mock.calls[0][0]?.aborted).toBe(true)
+        expect(getMachines.mock.calls[1][0]?.aborted).toBe(false)
+        expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+
+        await advance(15_000)
+        expect(getMachines.mock.calls[1][0]?.aborted).toBe(true)
+        expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+        if (cached) expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        await advance(60_000)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+
+        getMachines.mockResolvedValue({ machines: [teemo] })
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+        await advance(100)
+        expect(getMachines).toHaveBeenCalledTimes(3)
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+        expect(screen.queryByRole('alert')).toBeNull()
+    })
+
     it('keeps the sidebar loading while the first machine retry is paused offline', async () => {
         const getMachines = vi.fn().mockRejectedValueOnce(new Error('Unavailable'))
             .mockResolvedValue({ machines: [mint] })
