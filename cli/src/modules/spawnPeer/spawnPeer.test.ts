@@ -506,6 +506,105 @@ it('resolves relative directory against cwd (MCP session working directory)', as
         expect(http.post).not.toHaveBeenCalled()
     })
 
+    it.each([
+        ['fresh', 'spawn_failed', 3],
+        ['stale', 'timeout', 4],
+        ['missing', 'timeout', 4],
+        ['unreadable', 'timeout', 4]
+    ] as const)('handles a spawn timeout with %s runner diagnostics', async (scenario, code, exitCode) => {
+        let startedAt = 0
+        const http = createHttpMock({
+            post: (url) => {
+                if (url.endsWith('/api/auth')) {
+                    nowMs += 100
+                    return { status: 200, data: { token: 'jwt' } }
+                }
+                startedAt = nowMs
+                nowMs += 60_000
+                throw Object.assign(new Error('timeout of 60000ms exceeded'), { code: 'ECONNABORTED' })
+            },
+            get: (url) => {
+                if (!url.endsWith('/api/machines') || scenario === 'unreadable') {
+                    throw new Error('read failed')
+                }
+                const lastSpawnError = scenario === 'missing' ? undefined : {
+                    message: 'Cannot use this model',
+                    exitCode: 1,
+                    signal: 'SIGTERM',
+                    at: startedAt - (scenario === 'stale' ? 1 : 0)
+                }
+                return { status: 200, data: { machines: [
+                    { id: 'other', runnerState: { lastSpawnError: { message: 'unrelated', at: nowMs } } },
+                    { id: MACHINE_ID, runnerState: { lastSpawnError } }
+                ] } }
+            }
+        })
+
+        const error = await spawnPeer({
+            directory: '/tmp/project',
+            message: 'do the work',
+            machineId: MACHINE_ID,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            http: http as never,
+            now: () => nowMs
+        }).catch((error: unknown) => error)
+
+        expect(error).toBeInstanceOf(SpawnPeerError)
+        if (!(error instanceof SpawnPeerError)) throw error
+        expect(error.code).toBe(code)
+        expect(exitCodeForSpawnPeerError(error)).toBe(exitCode)
+        expect(http.get).toHaveBeenCalledWith('http://hub.test/api/machines', expect.anything())
+        if (scenario === 'fresh') {
+            expect(error.message).toBe('spawn failed: Cannot use this model')
+        }
+    })
+
+    it.each([
+        ['fresh', 'spawn failed: Cannot use this model'],
+        ['stale', 'spawn failed: operation has timed out'],
+        ['missing', 'spawn failed: operation has timed out']
+    ] as const)('names the runner failure when the hub reports its RPC timeout (%s diagnostics)', async (scenario, message) => {
+        let startedAt = 0
+        const http = createHttpMock({
+            post: (url) => {
+                if (url.endsWith('/api/auth')) {
+                    nowMs += 100
+                    return { status: 200, data: { token: 'jwt' } }
+                }
+                startedAt = nowMs
+                nowMs += 30_000
+                return { status: 200, data: { type: 'error', message: 'operation has timed out' } }
+            },
+            get: (url) => {
+                if (!url.endsWith('/api/machines')) {
+                    throw new Error('not a machine list')
+                }
+                const lastSpawnError = scenario === 'missing' ? undefined : {
+                    message: 'Cannot use this model',
+                    exitCode: 1,
+                    at: startedAt - (scenario === 'stale' ? 1 : 0)
+                }
+                return { status: 200, data: { machines: [{ id: MACHINE_ID, runnerState: { lastSpawnError } }] } }
+            }
+        })
+
+        const error = await spawnPeer({
+            directory: '/tmp/project',
+            message: 'do the work',
+            machineId: MACHINE_ID,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            http: http as never,
+            now: () => nowMs
+        }).catch((error: unknown) => error)
+
+        expect(error).toBeInstanceOf(SpawnPeerError)
+        if (!(error instanceof SpawnPeerError)) throw error
+        expect(error.code).toBe('spawn_failed')
+        expect(error.message).toBe(message)
+    })
+
     it('maps spawn type=error to spawn_failed', async () => {
         const http = createHttpMock({
             post: (url) => {
