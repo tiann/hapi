@@ -1,6 +1,6 @@
 import { mergeReadState } from '@hapi/protocol'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { partialMatchKey, useQueryClient, type QueryKey } from '@tanstack/react-query'
 import {
     compareSessionSummaries,
     computePendingRequestKinds,
@@ -268,7 +268,7 @@ export function useSSE(options: {
      * when the hub replayed everything missed since the last connection, so
      * the caller can skip its full REST resync.
      */
-    onConnect?: (info: { resumed: boolean }) => void
+    onConnect?: (info: { resumed: boolean }) => QueryKey[] | void
     onDisconnect?: (reason: string) => void
     onError?: (error: unknown) => void
     onToast?: (event: ToastEvent) => void
@@ -331,18 +331,24 @@ export function useSSE(options: {
     }, [scope, subscription.all, subscription.sessionId, subscription.machineId])
 
     useEffect(() => {
-        if (!options.enabled) {
-            eventSourceRef.current?.close()
-            eventSourceRef.current = null
+        const pending = pendingInvalidationsRef.current
+        return () => {
             if (invalidationTimerRef.current) {
                 clearTimeout(invalidationTimerRef.current)
                 invalidationTimerRef.current = null
             }
-            pendingInvalidationsRef.current.sessions = false
-            pendingInvalidationsRef.current.machineReadsAtQueue = null
-            pendingInvalidationsRef.current.sessionIds.clear()
-            pendingInvalidationsRef.current.scratchlistSessionIds.clear()
-            pendingInvalidationsRef.current.scratchlistStatus = false
+            pending.sessions = false
+            pending.machineReadsAtQueue = null
+            pending.sessionIds.clear()
+            pending.scratchlistSessionIds.clear()
+            pending.scratchlistStatus = false
+        }
+    }, [options.baseUrl, options.enabled, options.token, subscriptionKey, queryClient])
+
+    useEffect(() => {
+        if (!options.enabled) {
+            eventSourceRef.current?.close()
+            eventSourceRef.current = null
             if (reconnectTimerRef.current) {
                 clearTimeout(reconnectTimerRef.current)
                 reconnectTimerRef.current = null
@@ -909,7 +915,20 @@ export function useSSE(options: {
                 // the field, which safely reads as a full resync.
                 const resumed = data && typeof data === 'object'
                     && (data as { resume?: unknown }).resume === 'ok'
-                onConnectRef.current?.({ resumed: Boolean(resumed) })
+                const resyncKeys = onConnectRef.current?.({ resumed: Boolean(resumed) })
+                if (resyncKeys?.length && invalidationTimerRef.current !== null) {
+                    const pending = pendingInvalidationsRef.current
+                    const covered = (key: QueryKey) => resyncKeys.some(prefix => partialMatchKey(key, prefix))
+                    if (covered(queryKeys.sessions)) pending.sessions = false
+                    if (covered(queryKeys.machines)) pending.machineReadsAtQueue = null
+                    if (covered(queryKeys.scratchlistSessionIds)) pending.scratchlistStatus = false
+                    for (const id of pending.sessionIds) {
+                        if (covered(queryKeys.session(id))) pending.sessionIds.delete(id)
+                    }
+                    for (const id of pending.scratchlistSessionIds) {
+                        if (covered(queryKeys.scratchlist(id))) pending.scratchlistSessionIds.delete(id)
+                    }
+                }
             }
 
             if (event.type === 'toast') {
@@ -1164,15 +1183,6 @@ export function useSSE(options: {
             clearInterval(watchdogTimer)
             clearTimeout(connectDeadlineTimer)
             document.removeEventListener('visibilitychange', onVisibilityChange)
-            if (invalidationTimerRef.current) {
-                clearTimeout(invalidationTimerRef.current)
-                invalidationTimerRef.current = null
-            }
-            pendingInvalidationsRef.current.sessions = false
-            pendingInvalidationsRef.current.machineReadsAtQueue = null
-            pendingInvalidationsRef.current.sessionIds.clear()
-            pendingInvalidationsRef.current.scratchlistSessionIds.clear()
-            pendingInvalidationsRef.current.scratchlistStatus = false
             if (reconnectTimerRef.current) {
                 clearTimeout(reconnectTimerRef.current)
                 reconnectTimerRef.current = null

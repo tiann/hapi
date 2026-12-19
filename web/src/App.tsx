@@ -299,7 +299,7 @@ function AppInner() {
         // what the replay just delivered. First connects and long gaps arrive
         // with resumed=false and take the resync path.
         if (invalidationKeys.length === 0) {
-            return
+            return invalidationKeys
         }
 
         // Increment token to track this specific connection
@@ -331,6 +331,7 @@ function AppInner() {
                     endSync()
                 }
             })
+        return invalidationKeys
     }, [api, queryClient, selectedSessionId, startSync, endSync, reportSseConnect])
 
     const handleSseDisconnect = useCallback((reason: string) => {
