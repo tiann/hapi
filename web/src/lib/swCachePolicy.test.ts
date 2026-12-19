@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest'
-import { cacheOkResponsesOnly, cacheJavaScriptOnly } from './swCachePolicy'
+import { cacheOkResponsesOnly, cacheJavaScriptOnly, matchesMachineCacheRoute } from './swCachePolicy'
+
+describe('machine list cache', () => {
+    const url = new URL('https://hub.test/api/machines')
+
+    it('bypasses the service worker cache for no-store requests', () => {
+        const request = new Request(url.href, { cache: 'no-store' })
+        expect(matchesMachineCacheRoute({ url, request })).toBe(false)
+    })
+
+    it('keeps the cached fallback for ordinary machine requests', () => {
+        expect(matchesMachineCacheRoute({ url, request: new Request(url.href) })).toBe(true)
+    })
+})
 
 function redirectedResponse(body: string): Response {
     // Response objects built in tests cannot set `redirected`; model one that came through a redirect.
