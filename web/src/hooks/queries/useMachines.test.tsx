@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import type { PropsWithChildren } from 'react'
 import { expect, it, vi } from 'vitest'
-import type { ApiClient } from '@/api/client'
+import { ApiClient } from '@/api/client'
 import { queryKeys } from '@/lib/query-keys'
 import { getAppSseResyncQueryKeys, resyncAppQuery } from '@/lib/sseResync'
 import { useMachines } from './useMachines'
@@ -46,6 +46,40 @@ it('replaces an uncached machine request that started before the first SSE hands
     expect(client.getQueryData(queryKeys.machines)).toEqual({ machines: [] })
     expect(result.current.machines).toEqual([])
     expect(getMachines).toHaveBeenCalledTimes(2)
+})
+
+it.each([false, true])('aborts each superseded HTTP request across repeated SSE gaps (cached=%s)', async cached => {
+    const client = new QueryClient()
+    if (cached) client.setQueryData(queryKeys.machines, { machines: [] })
+    const api = new ApiClient('test')
+    const aborted = vi.fn()
+    const stalled = (_url: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+            aborted()
+            reject(new DOMException('Aborted', 'AbortError'))
+        }, { once: true })
+    })
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+        .mockImplementationOnce(stalled)
+        .mockImplementationOnce(stalled)
+        .mockResolvedValue(Response.json({ machines: [{ id: 'mint', active: true }] }))
+    try {
+        const { result } = renderHook(() => useMachines(api, true), {
+            wrapper: ({ children }: PropsWithChildren) => (
+                <QueryClientProvider client={client}>{children}</QueryClientProvider>
+            )
+        })
+        const firstResync = resyncAppQuery(client, queryKeys.machines)
+        await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+        expect(aborted).toHaveBeenCalledTimes(1)
+        await Promise.all([firstResync, resyncAppQuery(client, queryKeys.machines)])
+        await waitFor(() => expect(result.current.listState).toBe('ready'))
+        expect(aborted).toHaveBeenCalledTimes(2)
+        expect(fetchMock).toHaveBeenCalledTimes(3)
+        expect(result.current.machines.map(machine => machine.id)).toEqual(['mint'])
+    } finally {
+        fetchMock.mockRestore()
+    }
 })
 
 it.each([{ cached: undefined }, { cached: [] }, { cached: [{ id: 'mint', active: true }] }])(

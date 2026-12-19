@@ -506,7 +506,6 @@ export function useSSE(options: {
                 observeMachineUpdate(queryClient, machineId, 'refetch')
                 return
             }
-            if (state?.fetchFailureCount) return
             pendingInvalidationsRef.current.machines = true
             scheduleInvalidationFlush()
         }

@@ -343,7 +343,27 @@ describe('online machine refresh', () => {
         expect(screen.getByTitle('/work/docs')).toBeTruthy()
     })
 
-    it('stops after one retry when incomplete events keep arriving during a refresh', async () => {
+    it.each([{ cached: undefined }, { cached: [] }, { cached: [mint] }])(
+        'recovers from HTTP errors on the next batch of machine notifications (%j)',
+        async ({ cached }) => {
+            const getMachines = vi.fn().mockRejectedValue(new Error('HTTP 503'))
+            const emit = renderRefresh(getMachines, cached)
+            await advance(5000)
+            expect(getMachines).toHaveBeenCalledTimes(2)
+            expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+
+            getMachines.mockResolvedValue({ machines: [teemo] })
+            emit(mint.id)
+            emit(teemo.id, { active: true })
+            await advance(1000)
+            expect(getMachines).toHaveBeenCalledTimes(3)
+            expect(screen.queryByRole('alert')).toBeNull()
+            expect(screen.queryByTitle('/work/hapi')).toBeNull()
+            expect(screen.getByTitle('/work/docs')).toBeTruthy()
+        }
+    )
+
+    it('retries once for events during a refresh and starts a new refresh for later events', async () => {
         const first = Promise.withResolvers<{ machines: Machine[] }>()
         const second = Promise.withResolvers<{ machines: Machine[] }>()
         const getMachines = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
@@ -356,14 +376,48 @@ describe('online machine refresh', () => {
             request.resolve({ machines: [mint] })
             await advance(200)
         }
-        emit(teemo.id)
         await advance(5000)
         expect(getMachines).toHaveBeenCalledTimes(2)
         expect(screen.getByTitle('/work/hapi')).toBeTruthy()
-        fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+        expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+
+        emit(teemo.id)
+        emit(teemo.id, { active: true })
         await advance(1000)
         expect(getMachines).toHaveBeenCalledTimes(3)
+        expect(screen.queryByRole('alert')).toBeNull()
         expect(screen.getByTitle('/work/docs')).toBeTruthy()
+    })
+
+    it.each([
+        ['HTTP error', 'conflict'],
+        ['conflict', 'HTTP error']
+    ])('shares one retry across mixed failures (%s then %s)', async (first, second) => {
+        const requests = [first, second].map(failure => ({
+            failure,
+            ...Promise.withResolvers<{ machines: Machine[] }>()
+        }))
+        const getMachines = vi.fn().mockReturnValueOnce(requests[0].promise).mockReturnValueOnce(requests[1].promise)
+            .mockResolvedValue({ machines: [mint] })
+        const emit = renderRefresh(getMachines)
+        for (const request of requests) {
+            if (request.failure === 'HTTP error') {
+                request.reject(new Error('HTTP 503'))
+            } else {
+                emit(mint.id, mint)
+                request.resolve({ machines: [] })
+            }
+            await advance(200)
+        }
+        await advance(5000)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+
+        emit(mint.id)
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(3)
+        expect(screen.queryByRole('alert')).toBeNull()
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
     })
 
     const original = makeMachine({
@@ -395,7 +449,7 @@ describe('online machine refresh', () => {
         expect(screen.getByText(expected)).toBeTruthy()
     })
 
-    it.each([true, false])('stops after two conflicting responses until Retry (cached=%s)', async cached => {
+    it.each([true, false])('offers manual Retry after two conflicting responses (cached=%s)', async cached => {
         const first = Promise.withResolvers<{ machines: Machine[] }>()
         const second = Promise.withResolvers<{ machines: Machine[] }>()
         const getMachines = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
