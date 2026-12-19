@@ -499,12 +499,7 @@ export function useSSE(options: {
             scheduleInvalidationFlush()
         }
 
-        const queueMachinesInvalidation = (machineId: string) => {
-            const state = queryClient.getQueryState(queryKeys.machines)
-            if (state?.fetchStatus === 'fetching') {
-                observeMachineUpdate(queryClient, machineId, 'refetch')
-                return
-            }
+        const queueMachinesInvalidation = () => {
             pendingInvalidationsRef.current.machines = true
             scheduleInvalidationFlush()
         }
@@ -1036,13 +1031,18 @@ export function useSSE(options: {
             }
 
             if (event.type === 'machine-updated') {
-                if (isMachineRecord(event.data)) {
+                const state = queryClient.getQueryState(queryKeys.machines)
+                if (state?.fetchStatus === 'idle' && state.data === undefined) {
+                    queueMachinesInvalidation()
+                } else if (isMachineRecord(event.data)) {
                     if (event.data.active) upsertOnlineMachine(event.data)
                     else removeMachine(event.data.id)
                 } else if (event.data === null || getMachinePatch(event.data)?.active === false) {
                     removeMachine(event.machineId)
+                } else if (state?.fetchStatus === 'fetching') {
+                    observeMachineUpdate(queryClient, event.machineId, 'refetch')
                 } else {
-                    queueMachinesInvalidation(event.machineId)
+                    queueMachinesInvalidation()
                 }
             }
 
