@@ -189,6 +189,19 @@ describe('portable branch lifecycle', () => {
             expect(reference).not.toContain('Follow-up')
         } finally { engine.stop() }
     })
+    it('lets non-Pi sources discuss the imported-Pi image marker as ordinary text', async () => {
+        const { store, engine, source, rpc } = fixture('claude')
+        store.messages.addMessage(source.id, { role: 'user', content: { type: 'text', text: 'The importer writes [Image attachment: image/png] into history' } })
+        store.messages.addMessage(source.id, { role: 'user', content: { type: 'text', text: 'Follow-up' } }, 'marker-followup')
+        store.messages.markMessagesInvoked(source.id, ['marker-followup'], Date.now())
+        rpc.spawnSession = async (...args) => ({ type: 'success', sessionId: args[17]! })
+        try {
+            const result = await engine.branchConversation(source.id, 'default', { ...request, messageLocalId: 'marker-followup' })
+            expect(result.type).toBe('success')
+            if (result.type !== 'success') throw new Error(result.message)
+            expect(JSON.stringify(store.messages.getAllMessages(result.sessionId))).toContain('[Image attachment: image/png]')
+        } finally { engine.stop() }
+    })
     it('rejects unsupported source flavors with a flavor-agnostic error', async () => {
         const { engine, source, rpc } = fixture('opencode')
         rpc.spawnSession = async () => { throw new Error('unexpected spawn') }
