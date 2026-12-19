@@ -243,11 +243,18 @@ describe('online machine refresh', () => {
         expect(screen.queryByRole('alert')).toBeNull()
     })
 
-    it.each([false, true])('retries a stalled machine request once and allows manual recovery (cached=%s)', async cached => {
+    const recoveryCases = [
+        { cached: true, recovery: 'manual' },
+        { cached: false, recovery: 'manual' },
+        { cached: true, recovery: 'SSE' },
+        { cached: false, recovery: 'SSE' }
+    ]
+
+    it.each(recoveryCases)('recovers after two timeouts via $recovery (cached=$cached)', async ({ cached, recovery }) => {
         const getMachines = vi.fn<ApiClient['getMachines']>(signal => new Promise((_resolve, reject) => {
             signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
         }))
-        renderRefresh(getMachines, cached ? [mint] : undefined)
+        const emit = renderRefresh(getMachines, cached ? [mint] : undefined)
         await advance(14_000)
         expect(getMachines).toHaveBeenCalledTimes(1)
         expect(getMachines.mock.calls[0][0]?.aborted).toBe(false)
@@ -266,9 +273,11 @@ describe('online machine refresh', () => {
         expect(getMachines).toHaveBeenCalledTimes(2)
 
         getMachines.mockResolvedValue({ machines: [teemo] })
-        fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+        if (recovery === 'manual') fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+        else emit(teemo.id, teemo)
         await advance(100)
         expect(getMachines).toHaveBeenCalledTimes(3)
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
         expect(screen.getByTitle('/work/docs')).toBeTruthy()
         expect(screen.queryByRole('alert')).toBeNull()
     })
@@ -329,12 +338,14 @@ describe('online machine refresh', () => {
 
     it('keeps cached sessions visible and signals a paused retry until reconnect', async () => {
         const getMachines = vi.fn().mockRejectedValue(new Error('Unavailable'))
-        renderRefresh(getMachines, [mint])
+        const emit = renderRefresh(getMachines, [mint])
         await advance(1000)
         getMachines.mockResolvedValue({ machines: [teemo] })
         try {
             onlineManager.setOnline(false)
             fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+            emit(mint.id, mint)
+            emit(teemo.id)
             await advance(1000)
             expect(screen.getByTitle('/work/hapi')).toBeTruthy()
             expect(screen.getByText('Loading machines…')).toBeTruthy()
@@ -418,9 +429,10 @@ describe('online machine refresh', () => {
     it.each([
         { cached: false, delay: 5 },
         { cached: true, delay: 5 },
+        { cached: true, delay: 5, heartbeat: true },
         { cached: false, delay: 50 },
         { cached: true, delay: 50 }
-    ])('lets a manual Retry cover queued machine updates (%j)', async ({ cached, delay }) => {
+    ])('lets a manual Retry cover queued machine updates (%j)', async ({ cached, delay, heartbeat }) => {
         const getMachines = vi.fn().mockRejectedValue(new Error('Unavailable'))
         const emit = renderRefresh(getMachines, cached ? [mint] : undefined)
         await advance(1000)
@@ -428,7 +440,7 @@ describe('online machine refresh', () => {
         getMachines.mockImplementationOnce(() => new Promise(resolve => {
             setTimeout(() => resolve({ machines: [teemo] }), delay)
         }))
-        emit(teemo.id, cached ? undefined : teemo)
+        emit(teemo.id, cached && !heartbeat ? undefined : teemo)
         fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
         await advance(1000)
         expect(getMachines).toHaveBeenCalledTimes(3)
@@ -484,6 +496,60 @@ describe('online machine refresh', () => {
             expect(screen.getByTitle('/work/docs')).toBeTruthy()
         }
     )
+
+    it('applies a full heartbeat immediately and repairs a stale list after HTTP failures', async () => {
+        const getMachines = vi.fn().mockRejectedValue(new Error('HTTP 503'))
+        const emit = renderRefresh(getMachines, [mint])
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        const refresh = Promise.withResolvers<{ machines: Machine[] }>()
+        getMachines.mockReturnValue(refresh.promise)
+        emit(teemo.id, teemo)
+        emit(teemo.id, teemo)
+        await advance(100)
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        expect(getMachines).toHaveBeenCalledTimes(3)
+
+        refresh.resolve({ machines: [teemo] })
+        await advance(100)
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+        expect(screen.queryByRole('alert')).toBeNull()
+        emit(teemo.id, teemo)
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(3)
+    })
+
+    it.each([{ active: false }, null])('applies an offline event before recovering from a network error (%j)', async data => {
+        const getMachines = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'))
+        const emit = renderRefresh(getMachines, [mint])
+        await advance(1000)
+        getMachines.mockResolvedValue({ machines: [teemo] })
+        emit(mint.id, data)
+        await advance(5)
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        await advance(1000)
+        expect(getMachines).toHaveBeenCalledTimes(3)
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+        expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    it('retries only once per heartbeat batch while HTTP keeps failing with a cached list', async () => {
+        const getMachines = vi.fn().mockRejectedValue(new Error('HTTP 503'))
+        const emit = renderRefresh(getMachines, [])
+        await advance(1000)
+        emit(mint.id, mint)
+        emit(teemo.id, teemo)
+        await advance(50)
+        emit(mint.id, mint)
+        await advance(60_000)
+        expect(getMachines).toHaveBeenCalledTimes(4)
+        expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        expect(screen.getByTitle('/work/docs')).toBeTruthy()
+    })
 
     it.each([mint, { active: false }, null])('reloads the missing list after two HTTP failures on a machine update (%j)', async data => {
         const getMachines = vi.fn().mockRejectedValue(new Error('HTTP 503'))
@@ -553,16 +619,18 @@ describe('online machine refresh', () => {
     })
 
     it.each([
-        ['HTTP error', 'conflict'],
-        ['conflict', 'HTTP error']
-    ])('shares one retry across mixed failures (%s then %s)', async (first, second) => {
+        { first: 'HTTP error', second: 'conflict', cached: false },
+        { first: 'conflict', second: 'HTTP error', cached: false },
+        { first: 'HTTP error', second: 'conflict', cached: true },
+        { first: 'conflict', second: 'HTTP error', cached: true }
+    ])('shares one retry across mixed failures ($first then $second, cached=$cached)', async ({ first, second, cached }) => {
         const requests = [first, second].map(failure => ({
             failure,
             ...Promise.withResolvers<{ machines: Machine[] }>()
         }))
         const getMachines = vi.fn().mockReturnValueOnce(requests[0].promise).mockReturnValueOnce(requests[1].promise)
             .mockResolvedValue({ machines: [mint] })
-        const emit = renderRefresh(getMachines)
+        const emit = renderRefresh(getMachines, cached ? [teemo] : undefined)
         for (const request of requests) {
             if (request.failure === 'HTTP error') {
                 request.reject(new Error('HTTP 503'))
@@ -576,11 +644,12 @@ describe('online machine refresh', () => {
         expect(getMachines).toHaveBeenCalledTimes(2)
         expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
 
-        emit(mint.id)
+        emit(mint.id, cached ? mint : undefined)
         await advance(1000)
         expect(getMachines).toHaveBeenCalledTimes(3)
         expect(screen.queryByRole('alert')).toBeNull()
         expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        expect(screen.queryByTitle('/work/docs')).toBeNull()
     })
 
     const original = makeMachine({
@@ -612,11 +681,7 @@ describe('online machine refresh', () => {
         expect(screen.getByText(expected)).toBeTruthy()
     })
 
-    it.each([
-        { cached: true, recovery: 'manual' },
-        { cached: false, recovery: 'manual' },
-        { cached: false, recovery: 'SSE' }
-    ])('recovers after two conflicting responses via $recovery (cached=$cached)', async ({ cached, recovery }) => {
+    it.each(recoveryCases)('recovers after two conflicting responses via $recovery (cached=$cached)', async ({ cached, recovery }) => {
         const first = Promise.withResolvers<{ machines: Machine[] }>()
         const second = Promise.withResolvers<{ machines: Machine[] }>()
         const getMachines = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
@@ -632,7 +697,6 @@ describe('online machine refresh', () => {
         await advance(200)
         expect(getMachines).toHaveBeenCalledTimes(2)
         expect(screen.getByRole('alert')).toBeTruthy()
-        if (cached) emit(mint.id, mint)
         await advance(5000)
         expect(getMachines).toHaveBeenCalledTimes(2)
         const alert = screen.getByRole('alert')
@@ -645,6 +709,7 @@ describe('online machine refresh', () => {
         await advance(1000)
         expect(getMachines).toHaveBeenCalledTimes(3)
         expect(screen.queryByRole('alert')).toBeNull()
+        expect(screen.queryByTitle('/work/hapi')).toBeNull()
         expect(screen.getByTitle('/work/docs')).toBeTruthy()
     })
 
