@@ -4546,7 +4546,7 @@ export function SessionList(props: {
         const refreshes = [Promise.resolve(props.onRefresh())]
         if (showScratchlistOnly) refreshes.push(refetchScratchlistSessionIds())
         if (listView.onlineMachinesOnly && machineListState !== 'loading' && machineListState !== 'refreshing' && props.onRetryMachines) {
-            refreshes.push(Promise.resolve(props.onRetryMachines()))
+            void props.onRetryMachines()
         }
         return Promise.all(refreshes)
     })
