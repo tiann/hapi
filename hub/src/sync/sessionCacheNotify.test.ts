@@ -2744,4 +2744,129 @@ describe('advisory hint invalidation (#2967 Discovery Majors)', () => {
         )
         expect(manual).toBeTruthy()
     })
+
+    it('refuses an advisory ack after a CLI metadata patch changes linked PR identity', async () => {
+        const { cache } = makeCache()
+        const session = cache.getOrCreateSession(
+            'hint-cli-metadata-patch',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        cache.markSessionActive(session.id)
+        await cache.setSessionExternalRefs(session.id, [{
+            kind: 'github_pr',
+            url: 'https://github.com/acme/app/pull/42',
+            repo: 'acme/app',
+            number: 42,
+            role: 'primary'
+        }])
+        const at = Date.now()
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on #42'
+        })
+        const published = cache.setBlockerResolutionHint(session.id, {
+            at: at + 1,
+            reason: 'auto-resolved:acme/app#42: appears resolved',
+            observedAt: at,
+            observedKey: `notify:${at}`,
+            observedStatus: 'blocked',
+            observedNote: 'Waiting on #42',
+            reopenable: false
+        })
+        const live = cache.getSession(session.id)!
+        expect(live.blockerResolutionHint).toBeTruthy()
+
+        const applied = cache.applySessionPatch(session.id, {
+            metadata: {
+                version: live.metadataVersion + 1,
+                value: {
+                    ...live.metadata,
+                    externalRefs: [{
+                        kind: 'github_pr',
+                        url: 'https://github.com/other/repo/pull/42',
+                        repo: 'other/repo',
+                        number: 42,
+                        role: 'primary'
+                    }]
+                }
+            }
+        })
+        expect(applied).toBe(true)
+        expect(cache.getSession(session.id)?.metadata?.externalRefs?.[0]?.repo).toBe('other/repo')
+        // The CLI patch path does not drop the published object. Consumption
+        // must still refuse the old publication against the new refs.
+        expect(cache.getSession(session.id)?.blockerResolutionHint?.id).toBe(published!.id)
+
+        expect(() => cache.setSessionBlockedAck(
+            session.id,
+            'cited dependency appears resolved',
+            at,
+            `notify:${at}`,
+            { requireHint: true, hintId: published!.id }
+        )).toThrow(BlockedAckHintRequiredError)
+        expect(cache.getSession(session.id)?.blockedAck ?? null).toBeNull()
+    })
+
+    it('still accepts an advisory ack after a CLI metadata patch that only rewrites PR snapshot fields', async () => {
+        const { cache } = makeCache()
+        const session = cache.getOrCreateSession(
+            'hint-cli-snapshot-patch',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        cache.markSessionActive(session.id)
+        await cache.setSessionExternalRefs(session.id, [{
+            kind: 'github_pr',
+            url: 'https://github.com/acme/app/pull/42',
+            repo: 'acme/app',
+            number: 42,
+            role: 'primary'
+        }])
+        const at = Date.now()
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on #42'
+        })
+        const published = cache.setBlockerResolutionHint(session.id, {
+            at: at + 1,
+            reason: 'auto-resolved:acme/app#42: appears resolved',
+            observedAt: at,
+            observedKey: `notify:${at}`,
+            observedStatus: 'blocked',
+            observedNote: 'Waiting on #42',
+            reopenable: false
+        })
+        const live = cache.getSession(session.id)!
+        const applied = cache.applySessionPatch(session.id, {
+            metadata: {
+                version: live.metadataVersion + 1,
+                value: {
+                    ...live.metadata,
+                    externalRefs: [{
+                        kind: 'github_pr',
+                        url: 'https://github.com/acme/app/pull/42',
+                        repo: 'acme/app',
+                        number: 42,
+                        role: 'primary',
+                        openState: 'closed'
+                    }]
+                }
+            }
+        })
+        expect(applied).toBe(true)
+
+        const ack = cache.setSessionBlockedAck(
+            session.id,
+            'cited dependency appears resolved',
+            at,
+            `notify:${at}`,
+            { requireHint: true, hintId: published!.id }
+        )
+        expect(ack).toBeTruthy()
+    })
 })

@@ -51,6 +51,20 @@ function hintDerivationRefKey(refs: readonly ExternalRef[] | null | undefined): 
     return JSON.stringify(identity)
 }
 
+function sessionHintDerivationRefKey(session: { metadata?: Session['metadata'] } | null | undefined): string {
+    const metadata = session?.metadata
+    const refs = metadata && 'externalRefs' in metadata
+        ? metadata.externalRefs ?? null
+        : null
+    return hintDerivationRefKey(refs)
+}
+
+/** Hub-only publication: the wire hint plus the linked-ref identity it was derived from. */
+type StoredBlockerResolutionHint = {
+    published: SessionBlockerResolutionHint
+    derivationRefKey: string
+}
+
 const QUEUED_MESSAGE_THINKING_GRACE_MS = 15_000
 // A turn the hub closed when it restarted is picked up again if the agent
 // carries on with it this soon after the restart, instead of starting a new one.
@@ -309,7 +323,7 @@ export class SessionCache {
      * In-memory advisory hints from blocker-resolution (#2966). Not persisted —
      * a restart re-sweeps. Never an acknowledgement.
      */
-    private readonly blockerResolutionHints: Map<string, SessionBlockerResolutionHint> = new Map()
+    private readonly blockerResolutionHints: Map<string, StoredBlockerResolutionHint> = new Map()
     private readonly sessionIdleTimeoutMs: number = resolveSessionIdleTimeoutMs()
     /**
      * One value per hub process, identifying the generation `thinkingRevision`
@@ -632,7 +646,7 @@ export class SessionCache {
                 }
                 : null,
             // Transient advisory — survive refreshSession, never persist.
-            blockerResolutionHint: this.blockerResolutionHints.get(sessionId) ?? null,
+            blockerResolutionHint: this.blockerResolutionHints.get(sessionId)?.published ?? null,
             notifyUpdatedAt: stored.lastNotifyUpdatedAt ?? 0,
             lastNotify: stored.lastNotifyStatus !== null && stored.lastNotifyAt !== null
                 ? {
@@ -844,6 +858,12 @@ export class SessionCache {
      * authoritative. Removing this check because "the client already
      * filters" would collapse the bulk-dismiss authority condition; the
      * happy-path tests would still pass.
+     *
+     * Also the authority for the evidence the hint was derived from.
+     * Mutation paths (`refreshSession`, `applySessionPatch`, and whatever
+     * assigns `session.metadata` next) do not have to remember hints exist:
+     * the publication carries `hintDerivationRefKey`, and a changed live
+     * identity fails here.
      */
     private hintStillActionable(
         sessionId: string,
@@ -853,14 +873,20 @@ export class SessionCache {
         if (this.hooks.isGithubPrAwarenessEnabled && !this.hooks.isGithubPrAwarenessEnabled()) {
             return false
         }
-        const hint = this.blockerResolutionHints.get(sessionId)
+        const stored = this.blockerResolutionHints.get(sessionId)
+        const hint = stored?.published
         if (
-            !hint
+            !stored
+            || !hint
             || key == null
             || hint.observedKey !== key
             || hintId == null
             || hint.id !== hintId
         ) {
+            return false
+        }
+        const session = this.sessions.get(sessionId)
+        if (!session || stored.derivationRefKey !== sessionHintDerivationRefKey(session)) {
             return false
         }
         // Reopenable evidence must still be inside the freshness window.
@@ -895,7 +921,10 @@ export class SessionCache {
             reopenable: hint.reopenable,
             id: randomUUID()
         }
-        this.blockerResolutionHints.set(sessionId, published)
+        this.blockerResolutionHints.set(sessionId, {
+            published,
+            derivationRefKey: sessionHintDerivationRefKey(session)
+        })
         session.blockerResolutionHint = published
         this.publisher.emit({ type: 'session-updated', sessionId: session.id, data: session })
         return published
