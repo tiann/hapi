@@ -137,4 +137,35 @@ describe('SyncEngine resume of a never-started session (tiann/hapi#2950)', () =>
         expect(after?.metadata?.archivedBy).toBe('user')
         expect(after?.metadata?.archiveReason).toBe('manual')
     })
+
+    it('does not restore archive metadata when a direct resume fails with a genuinely ambiguous outcome', async () => {
+        // The restore above is correct only because childStarted:false is a
+        // confirmed fact. A spawn failure that carries no such confirmation
+        // (a generic RPC error, a timeout) must NOT be treated the same way
+        // - the launch might still be starting or might have actually
+        // started, and prematurely restoring 'archived' over that would
+        // race a resume that could still complete. rollbackSafe:false on
+        // the returned error is what tells resumeSession() to skip the
+        // restore in exactly this case.
+        const sessionId = insertSession('claude-archived-ambiguous', {
+            path: '/tmp/some-workspace',
+            host: 'localhost',
+            machineId: 'machine-x',
+            flavor: 'claude',
+            claudeSessionId: 'native-thread-1',
+            lifecycleState: 'archived',
+            archivedBy: 'user',
+            archiveReason: 'manual'
+        }).id
+        ;(engine as unknown as { machineCache: unknown }).machineCache = fakeMachineCache()
+        ;(engine as unknown as { waitForSessionActive: unknown }).waitForSessionActive = async () => true
+        ;(engine as unknown as { rpcGateway: { spawnSession: unknown } }).rpcGateway.spawnSession =
+            async () => ({ type: 'error', message: 'connection lost' })
+
+        const result = await engine.resumeSession(sessionId, NAMESPACE)
+
+        expect(result).toMatchObject({ type: 'error', rollbackSafe: false })
+        const after = engine.getSession(sessionId)
+        expect(after?.metadata?.lifecycleState).not.toBe('archived')
+    })
 })

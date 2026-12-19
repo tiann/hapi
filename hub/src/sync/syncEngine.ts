@@ -6973,8 +6973,16 @@ export class SyncEngine {
             )
 
             if (spawnResult.type !== 'success') {
+                // Only an explicit childStarted:false is a confirmed fact
+                // that nothing is running. Everything else - a timeout, a
+                // generic error with no confirmation either way - is
+                // genuinely ambiguous, so it must default to
+                // rollbackSafe:false: the caller's archive-metadata restore
+                // (if any) must not fire on the strength of a launch whose
+                // outcome we can't actually vouch for.
+                let confirmedNotRunning = spawnResult.childStarted === false
                 if (flavor === 'codex' && resumeToken) {
-                    if (spawnResult.childStarted === false) this.writeCodexResumePending(access.sessionId, namespace, undefined)
+                    if (confirmedNotRunning) this.writeCodexResumePending(access.sessionId, namespace, undefined)
                     else return { type: 'error', message: spawnResult.message, code: 'resume_failed', rollbackSafe: false }
                 }
                 // childStarted:false (e.g. the missing-workspace approval gate)
@@ -6984,7 +6992,7 @@ export class SyncEngine {
                 // above; running it anyway risked stopRunnerSession reporting
                 // an unconfirmed/unknown status for a session with no
                 // tracked child and quarantining a plainly retriable rejection.
-                if (requiresPiNativeReady && spawnResult.childStarted !== false) {
+                if (requiresPiNativeReady && !confirmedNotRunning) {
                     const stopped = await this.terminateInPlacePiResume(
                         targetMachine.id,
                         access.sessionId,
@@ -6999,8 +7007,15 @@ export class SyncEngine {
                             rollbackSafe: false,
                         }
                     }
+                    // Confirmed stopped by the termination above - safe now.
+                    confirmedNotRunning = true
                 }
-                return { type: 'error', message: spawnResult.message, code: 'resume_failed' }
+                return {
+                    type: 'error',
+                    message: spawnResult.message,
+                    code: 'resume_failed',
+                    ...(confirmedNotRunning ? {} : { rollbackSafe: false })
+                }
             }
 
             if (requiresPiNativeReady && spawnResult.sessionId !== access.sessionId) {
