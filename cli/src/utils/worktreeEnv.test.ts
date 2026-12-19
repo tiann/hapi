@@ -361,6 +361,40 @@ describe('discoverGitCommonDir', () => {
         expect(discoverGitCommonDir(bareDir)).toBe(realpathSync(bareDir));
     });
 
+    it('resolves a bare repository whose own commondir file redirects to a separate common directory', () => {
+        // The same legitimate redirect `resolveWithoutCeiling` validates
+        // for a `.git` *directory* candidate (see the colon-bearing-parent
+        // test below) can exist for a bare repository too — its own
+        // top-level directory carrying a `commondir` file instead of
+        // local `objects`/`refs`. Two separate defects had to be fixed
+        // together for this to resolve correctly, confirmed by direct
+        // repro before trusting either fix alone:
+        //
+        // 1. `bareRepoSignatureAt`'s structural pre-scan required
+        //    `objects`/`refs` directly under the candidate — which don't
+        //    exist here at all, since the real object store lives at the
+        //    redirected location — so the candidate was never even
+        //    recognized as bare-shaped, let alone handed to git.
+        // 2. `bareRepoCandidateIsValid` compared `--git-common-dir`'s
+        //    result directly against the candidate's own realpath — which
+        //    legitimately differs here, the same mismatch the directory
+        //    case was fixed for, just never carried over to this sibling
+        //    function.
+        //
+        // No colon-bearing parent needed here: this exercises the main,
+        // non-delimiter path (`hasGitEntryAtOrAbove` finding and
+        // validating the bare candidate, then the ceiling-fenced probe
+        // trusting its — possibly redirected — result directly), not
+        // `resolveWithoutCeiling`.
+        const sharedStore = tempDir('hapi-worktreeEnv-barecommondir-shared-');
+        git(sharedStore, ['init', '-q', '--bare']);
+        const bareDir = tempDir('hapi-worktreeEnv-barecommondir-bare-');
+        writeFileSync(join(bareDir, 'HEAD'), 'ref: refs/heads/main\n');
+        writeFileSync(join(bareDir, 'commondir'), `${sharedStore}\n`);
+
+        expect(discoverGitCommonDir(bareDir)).toBe(realpathSync(sharedStore));
+    });
+
     it('does not mistake ordinary files named HEAD/objects/refs for a bare repository, and still resolves the real enclosing checkout', () => {
         // Existence alone can't distinguish a real bare repo from an
         // ordinary subdirectory that happens to contain its own files or
