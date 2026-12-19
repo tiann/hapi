@@ -2217,4 +2217,88 @@ describe('resolution hint dropped when dependency reopens (#2967)', () => {
         expect(applied).toHaveLength(0)
         expect(clearedHints).toEqual(['hinted-reopen'])
     })
+
+    it('expires a stale issue hint even when the session cooldown skips revalidation', async () => {
+        const state = createBlockerResolutionSweepState()
+        state.lastCheckedAt.set('hinted-cooldown', NOW - 1_000)
+        const blocked = session({
+            id: 'hinted-cooldown',
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 1,
+                note: 'Waiting on acme/one#1'
+            },
+            blockerResolutionHint: {
+                at: NOW - BLOCKER_RESOLUTION_VERDICT_CACHE_TTL_MS - 1,
+                reason: 'auto-resolved:acme/one#1: appears resolved',
+                observedAt: NOW - 1,
+                observedKey: `notify:${NOW - 1}`,
+                observedStatus: 'blocked',
+                observedNote: 'Waiting on acme/one#1'
+            }
+        })
+        const clearedHints: string[] = []
+        let fetches = 0
+        await runBlockerResolutionSweep({
+            sessions: [blocked],
+            deps: {
+                fetchGithubIssue: async () => {
+                    fetches += 1
+                    return okClosed()
+                },
+                getSession: noSession()
+            },
+            state,
+            now: NOW,
+            intervalMs: 60 * 60 * 1000,
+            applyClearance: () => true,
+            clearHint: (sessionId) => {
+                clearedHints.push(sessionId)
+            }
+        })
+        expect(fetches).toBe(0)
+        expect(clearedHints).toEqual(['hinted-cooldown'])
+    })
+
+    it('expires a stale issue hint even when global GitHub backoff skips revalidation', async () => {
+        const state = createBlockerResolutionSweepState()
+        state.githubRateLimitedUntil = NOW + 60_000
+        const blocked = session({
+            id: 'hinted-backoff',
+            lastNotify: {
+                status: 'blocked',
+                at: NOW - 1,
+                note: 'Waiting on acme/one#1'
+            },
+            blockerResolutionHint: {
+                at: NOW - BLOCKER_RESOLUTION_VERDICT_CACHE_TTL_MS - 1,
+                reason: 'auto-resolved:acme/one#1: appears resolved',
+                observedAt: NOW - 1,
+                observedKey: `notify:${NOW - 1}`,
+                observedStatus: 'blocked',
+                observedNote: 'Waiting on acme/one#1'
+            }
+        })
+        const clearedHints: string[] = []
+        let fetches = 0
+        await runBlockerResolutionSweep({
+            sessions: [blocked],
+            deps: {
+                fetchGithubIssue: async () => {
+                    fetches += 1
+                    return okClosed()
+                },
+                getSession: noSession()
+            },
+            state,
+            now: NOW,
+            intervalMs: 0,
+            applyClearance: () => true,
+            clearHint: (sessionId) => {
+                clearedHints.push(sessionId)
+            }
+        })
+        expect(fetches).toBe(0)
+        expect(clearedHints).toEqual(['hinted-backoff'])
+    })
 })

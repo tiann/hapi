@@ -31,6 +31,25 @@ export class BlockedAckMissingKeyError extends Error {
     }
 }
 
+/** Advisory dismiss asked the hub to require a live resolution hint, but the
+ *  hint is gone or no longer matches the footer the operator reviewed (#2967). */
+export class BlockedAckHintRequiredError extends Error {
+    constructor(sessionId: string) {
+        super(`Blocked-ack for session ${sessionId} requires a live resolution hint that is no longer present.`)
+        this.name = 'BlockedAckHintRequiredError'
+    }
+}
+
+/** Linked-PR identity a bare `#N` hint is derived from. Snapshot fields
+ *  (`openState`, timestamps) are not part of that basis. */
+function hintDerivationRefKey(refs: readonly ExternalRef[] | null | undefined): string {
+    const identity = (refs ?? [])
+        .filter((ref): ref is ExternalRef & { kind: 'github_pr' } => ref.kind === 'github_pr')
+        .map((ref) => `${ref.repo}#${ref.number}@${ref.url}`)
+        .sort()
+    return JSON.stringify(identity)
+}
+
 const QUEUED_MESSAGE_THINKING_GRACE_MS = 15_000
 // A turn the hub closed when it restarted is picked up again if the agent
 // carries on with it this soon after the restart, instead of starting a new one.
@@ -524,6 +543,20 @@ export class SessionCache {
             const parsed = MetadataSchema.safeParse(stored.metadata)
             return parsed.success ? parsed.data : null
         })()
+        const nextExternalRefs = metadata && 'externalRefs' in metadata
+            ? metadata.externalRefs ?? null
+            : null
+        const prevExternalRefs = existing?.metadata && 'externalRefs' in existing.metadata
+            ? existing.metadata.externalRefs ?? null
+            : null
+        // Hint is derived from the linked refs. A metadata refresh that changes
+        // that basis must drop the advisory rather than restore it (#2967).
+        if (
+            existing?.blockerResolutionHint
+            && hintDerivationRefKey(prevExternalRefs) !== hintDerivationRefKey(nextExternalRefs)
+        ) {
+            this.blockerResolutionHints.delete(sessionId)
+        }
 
         const agentState = (() => {
             const parsed = AgentStateSchema.safeParse(stored.agentState)
@@ -714,7 +747,8 @@ export class SessionCache {
         sessionId: string,
         reason: string,
         at: number = Date.now(),
-        key?: string
+        key?: string,
+        options?: { requireHint?: boolean }
     ): {
         at: number
         reason: string
@@ -722,6 +756,14 @@ export class SessionCache {
     } | null {
         const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
         if (!session) return null
+        // Validity-at-use: advisory / bulk dismiss may only consume a hint that
+        // is still published. Ordinary #1717 manual ack does not pass this.
+        if (options?.requireHint) {
+            const hint = this.blockerResolutionHints.get(sessionId)
+            if (!hint || key == null || hint.observedKey !== key) {
+                throw new BlockedAckHintRequiredError(sessionId)
+            }
+        }
         // Merge, never replace: dismissing a second prompt must not un-dismiss
         // the first. Deduped and bounded by the store.
         const existingKeys = this.store.sessions.getSessionByNamespace(sessionId, session.namespace)

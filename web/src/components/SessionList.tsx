@@ -3511,10 +3511,20 @@ export function SessionList(props: {
             const stillValid = filterStillHintedTargets(targets, blockedSessions)
             const reason = t('sessions.resolvedHint.reason')
             for (const target of stillValid) {
-                await api.acknowledgeSessionBlocked(target.session.id, reason, {
-                    at: target.observedAt,
-                    key: target.observedKey
-                })
+                try {
+                    await api.acknowledgeSessionBlocked(target.session.id, reason, {
+                        at: target.observedAt,
+                        key: target.observedKey,
+                        requireHint: true
+                    })
+                } catch (error) {
+                    // Hub refused because the hint was withdrawn mid-batch.
+                    const status = error && typeof error === 'object' && 'status' in error
+                        ? (error as { status: number }).status
+                        : undefined
+                    if (status === 409) continue
+                    throw error
+                }
             }
             await props.onRefresh()
         } finally {

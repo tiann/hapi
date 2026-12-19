@@ -708,6 +708,7 @@ export class SyncEngine {
     }
 
     /** @throws {BlockedAckMissingKeyError} see `SessionCache.setSessionBlockedAck`. */
+    /** @throws {BlockedAckHintRequiredError} when `requireHint` is set and the advisory is gone. */
     acknowledgeSessionBlocked(
         sessionId: string,
         reason: string,
@@ -718,7 +719,8 @@ export class SyncEngine {
          * Agent self-clear passes `'agent'`. Blocker-resolution (#2966) no
          * longer auto-acks — it publishes an advisory hint instead.
          */
-        source: BlockedAckSource = 'web'
+        source: BlockedAckSource = 'web',
+        options?: { requireHint?: boolean }
     ): { at: number; reason: string } | null {
         const session = this.getSession(sessionId)
         if (!session) return null
@@ -740,7 +742,7 @@ export class SyncEngine {
         const ackAt = typeof observedAt === 'number'
             ? Math.min(observedAt, Date.now())
             : Date.now()
-        const ack = this.sessionCache.setSessionBlockedAck(sessionId, reason, ackAt, observedKey)
+        const ack = this.sessionCache.setSessionBlockedAck(sessionId, reason, ackAt, observedKey, options)
         if (!ack) return null
 
         // The ledger records WHEN THE CLEARER DECIDED, which is now — not the

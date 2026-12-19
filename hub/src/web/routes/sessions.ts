@@ -63,7 +63,7 @@ import {
     serializeContentSearchSessionIds
 } from '../../store/messageContentSearch'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
-import { BlockedAckMissingKeyError } from '../../sync/sessionCache'
+import { BlockedAckHintRequiredError, BlockedAckMissingKeyError } from '../../sync/sessionCache'
 import { requireSessionFromParam, requireSyncEngine } from './guards'
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
@@ -1814,11 +1814,16 @@ export function createSessionsRoutes(
                 sessionResult.sessionId,
                 parsed.data.reason,
                 parsed.data.observedAt,
-                parsed.data.observedKey
+                parsed.data.observedKey,
+                'web',
+                parsed.data.requireHint === true ? { requireHint: true } : undefined
             )
         } catch (error) {
             if (error instanceof BlockedAckMissingKeyError) {
                 return c.json({ error: error.message }, 400)
+            }
+            if (error instanceof BlockedAckHintRequiredError) {
+                return c.json({ error: error.message }, 409)
             }
             throw error
         }

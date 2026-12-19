@@ -1340,6 +1340,16 @@ export async function runBlockerResolutionSweep(
 
     for (const session of candidates) {
         if (input.isCancelled?.()) return cleared
+        // Cadence, retry, and backoff skips must not leave a stale advisory
+        // actionable. Expire before those continues (#2967).
+        const publishedHint = session.blockerResolutionHint
+        if (
+            publishedHint
+            && input.clearHint
+            && now - publishedHint.at > BLOCKER_RESOLUTION_VERDICT_CACHE_TTL_MS
+        ) {
+            input.clearHint(session.id)
+        }
         const last = input.state.lastCheckedAt.get(session.id) ?? 0
         if (now - last < intervalMs) continue
         const footerKey = session.lastNotify
