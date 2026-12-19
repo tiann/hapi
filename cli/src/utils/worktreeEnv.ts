@@ -130,10 +130,9 @@ export function discoverGitCommonDir(dir: string): string | null | undefined {
     // first place — an invalid worktree pointer fails loudly on its own
     // (see the existing "administrative git directory is unavailable"
     // test), it doesn't nonfatal-skip upward the way a `.git` directory
-    // or bare candidate can. And even for the directory/bare shapes that
-    // DO need the fence, there's a cheaper path than omitting outright:
-    // run the probe unfenced (same as bareRepoCandidateIsValid already
-    // does) and validate the result against what `gitEntry.at`'s own
+    // can. And even for the directory shape that DOES need the fence,
+    // there's a cheaper path than omitting outright: run the probe
+    // unfenced and validate the result against what `gitEntry.at`'s own
     // entry would resolve to if git considered it valid. Confirmed by
     // direct repro before relying on this: a healthy checkout under a
     // colon-bearing parent resolves correctly when validated this way,
@@ -154,11 +153,11 @@ export function discoverGitCommonDir(dir: string): string | null | undefined {
     // points to.
     //
     // No validation comparison on the result here, unlike
-    // `resolveWithoutCeiling`'s directory/bare branch: the ceiling
-    // already bounds discovery to at-or-within `gitEntry.at`, and git
-    // validates a candidate's own structural correctness (HEAD, for a
-    // `.git` directory or bare repo) *before* it ever reads that
-    // candidate's `commondir` file — confirmed by direct repro, including
+    // `resolveWithoutCeiling`'s directory branch: the ceiling already
+    // bounds discovery to at-or-within `gitEntry.at`, and git validates a
+    // candidate's own structural correctness (HEAD, for a `.git`
+    // directory) *before* it ever reads that candidate's `commondir`
+    // file — confirmed by direct repro, including
     // the negative case (a structurally-invalid candidate with a
     // `commondir` file pointing elsewhere still fails fenced, exactly as
     // it would without one) and the positive case (a valid candidate's
@@ -202,21 +201,21 @@ function withDiscoveryCeiling(env: NodeJS.ProcessEnv, ceiling: string): NodeJS.P
 //   escape a ceiling guards against — an invalid pointer fails loudly on
 //   its own, it doesn't nonfatal-skip upward — so its unfenced result is
 //   trusted directly, same as if no ceiling logic existed at all.
-// - A `.git` *directory* or bare candidate needs a *separate* validation
-//   probe, `--absolute-git-dir`, rather than comparing `--git-common-dir`
-//   against `gitEntry.at`'s own entry directly: a `.git` directory (or a
-//   bare repo) can legitimately carry its own `commondir` file
-//   redirecting the shared object store elsewhere, in which case
-//   `--git-common-dir`'s CORRECT answer is that redirected location, not
-//   `gitEntry.at/.git` — confirmed by direct repro before trusting it,
-//   including that `--absolute-git-dir` still correctly reports
-//   `gitEntry.at`'s own administrative directory in that case (it answers
-//   "which gitdir is git using", not "where does its shared data live"),
-//   and that it ALSO still correctly escapes to the enclosing repository
-//   for the already-covered broken-checkout case. So `--absolute-git-dir`
-//   is what confirms git didn't skip past the candidate; `--git-common-dir`
-//   is the value actually trusted once that's confirmed, even when the
-//   two differ.
+// - A `.git` *directory* needs a *separate* validation probe,
+//   `--absolute-git-dir`, rather than comparing `--git-common-dir`
+//   against `gitEntry.at`'s own entry directly: a `.git` directory can
+//   legitimately carry its own `commondir` file redirecting the shared
+//   object store elsewhere, in which case `--git-common-dir`'s CORRECT
+//   answer is that redirected location, not `gitEntry.at/.git` —
+//   confirmed by direct repro before trusting it, including that
+//   `--absolute-git-dir` still correctly reports `gitEntry.at`'s own
+//   administrative directory in that case (it answers "which gitdir is
+//   git using", not "where does its shared data live"), and that it ALSO
+//   still correctly escapes to the enclosing repository for the
+//   already-covered broken-checkout case. So `--absolute-git-dir` is what
+//   confirms git didn't skip past the candidate; `--git-common-dir` is
+//   the value actually trusted once that's confirmed, even when the two
+//   differ.
 function resolveWithoutCeiling(resolvedDir: string, gitEntry: { at: string; kind: GitEntryKind }, env: NodeJS.ProcessEnv): string | undefined {
     const result = runCanonicalKeyProbe(['rev-parse', '--git-common-dir'], resolvedDir, env, 'git-common-dir-unfenced');
     if (!result) return undefined;
@@ -229,7 +228,7 @@ function resolveWithoutCeiling(resolvedDir: string, gitEntry: { at: string; kind
     if (gitEntry.kind === 'file') return resolved;
     let expected: string;
     try {
-        expected = gitEntry.kind === 'bare' ? realpathSync(gitEntry.at) : realpathSync(join(gitEntry.at, '.git'));
+        expected = realpathSync(join(gitEntry.at, '.git'));
     } catch {
         return undefined;
     }
@@ -297,9 +296,9 @@ function resolveWithoutCeiling(resolvedDir: string, gitEntry: { at: string; kind
 // Only needed to pick a validation strategy when the ceiling itself
 // can't be represented (see resolveWithoutCeiling): a `.git` FILE's
 // expected common-dir can be anywhere (it names the primary checkout,
-// which this walk never visits), but a `.git` DIRECTORY's or a bare
-// repo's expected common-dir is derivable purely from `at` itself.
-type GitEntryKind = 'file' | 'directory' | 'bare';
+// which this walk never visits), but a `.git` DIRECTORY's expected
+// common-dir is derivable purely from `at` itself.
+type GitEntryKind = 'file' | 'directory';
 
 type GitEntrySearchResult =
     | { state: 'found'; at: string; kind: GitEntryKind }
@@ -333,18 +332,6 @@ function hasGitEntryAtOrAbove(resolvedDir: string): GitEntrySearchResult {
             if (kind === 'indeterminate') return { state: 'indeterminate' };
             return { state: 'found', at: current, kind };
         }
-        const bareSignature = bareRepoSignatureAt(current);
-        if (bareSignature === 'indeterminate') return { state: 'indeterminate' };
-        if (bareSignature === 'found') {
-            const validity = bareRepoCandidateIsValid(current);
-            if (validity === 'indeterminate') return { state: 'indeterminate' };
-            if (validity === 'valid') return { state: 'found', at: current, kind: 'bare' };
-            // 'not-valid' falls through to continue the walk upward,
-            // exactly as if bareRepoSignatureAt itself had returned
-            // 'not-found' — see bareRepoCandidateIsValid's own doc
-            // comment for why a structurally plausible candidate still
-            // needs this.
-        }
         const parent = dirname(current);
         if (parent === current) return { state: 'not-found' };
         let parentDev: number;
@@ -359,120 +346,24 @@ function hasGitEntryAtOrAbove(resolvedDir: string): GitEntrySearchResult {
     }
 }
 
-// A bare repository has no `.git` entry anywhere — the directory *is* the
-// repository, with `HEAD`, `objects`, and `refs` directly inside it. Real
-// git's own discovery recognizes being invoked directly inside one of
-// these (that's how `cd some.git && git log` works on a bare clone
-// without GIT_DIR ever being set), so a `.git`-entry-only check
-// incorrectly treats a session whose directory is a bare repo the same
-// as a plain, non-git folder — silently omitting a key for a directory
-// that genuinely has a git identity. Checked at every level of the walk
-// in `hasGitEntryAtOrAbove`, alongside the `.git`-entry check right next
-// to it, for the same reason the rest of this walk mirrors git's own
-// discovery rather than a narrower approximation of it.
+// Deliberately does NOT detect a bare repository (a session directory
+// that IS a repository — `HEAD`/`objects`/`refs` directly inside it, no
+// `.git` entry anywhere) as a distinct candidate shape. An earlier
+// version of this file did, with its own structural pre-scan and a
+// second git-based semantic validation step alongside this one's. Removed
+// on review: unlike the ceiling mechanism below (load-bearing against two
+// separately repro'd escapes — a nested checkout with a dangling `.git`
+// symlink or a `.git` directory missing `HEAD`, both of which git's own
+// discovery nonfatal-skips past rather than failing on) and the
+// `commondir`-redirect validation in `resolveWithoutCeiling` (which
+// guards its own separately repro'd wrong-key case), bare-repo detection
+// guarded no wrong-key escape of its own — its absence costs a
+// capability (a bare-repo session directory now omits the key, same as
+// any other unresolved directory) rather than correctness. Omission on
+// that outcome is the safe, truthful answer this mechanism already
+// prefers everywhere else; it was disproportionate machinery for a case
+// the rest of the mechanism already degrades safely for.
 //
-// Existence alone isn't enough: an ordinary checkout subdirectory that
-// happens to contain its own files or folders literally named `HEAD`,
-// `objects`, and `refs` would pass a bare-existence check — and once
-// treated as a bare-repo candidate, this walk's caller fences discovery
-// there, confirmed by direct repro to make git refuse to find the REAL
-// enclosing checkout it should have resolved to instead (losing a valid
-// key, not persisting a wrong one — still a regression this check must
-// not cause). Checking each entry's *type* (`HEAD` a file, `objects` and
-// `refs` directories — the shape every real bare repo and non-bare
-// `.git` directory share) is enough to reject that false positive and
-// let the walk continue upward to the real repository, without needing
-// to parse `HEAD`'s content or validate the object store itself.
-//
-// A bare repository can ALSO carry its own `commondir` file redirecting
-// its shared object store elsewhere — the same legitimate redirect
-// `resolveWithoutCeiling` validates for a `.git` *directory* candidate,
-// just without a `.git` wrapper around it. When that's the layout,
-// `objects`/`refs` genuinely don't exist directly under `dir` at all —
-// they live at the redirected location — so requiring them unconditionally
-// loses the key before git is ever invoked, not merely before the
-// semantic validation step below runs. A `commondir` *file* present
-// alongside `HEAD` is accepted as an alternative structural signature for
-// exactly this reason; `bareRepoCandidateIsValid` still does the real
-// semantic check against git itself afterward, so accepting this shape
-// here doesn't weaken the false-positive protection above — an unrelated
-// subdirectory that happens to contain files literally named `HEAD` and
-// `commondir` still gets caught there, the same way a garbage `HEAD`
-// content candidate already is.
-function bareRepoSignatureAt(dir: string): 'found' | 'not-found' | 'indeterminate' {
-    const head = entryIsExpectedType(join(dir, 'HEAD'), 'file');
-    if (head !== 'found') return head;
-    const commondir = entryIsExpectedType(join(dir, 'commondir'), 'file');
-    if (commondir === 'indeterminate') return 'indeterminate';
-    if (commondir === 'found') return 'found';
-    for (const name of ['objects', 'refs']) {
-        const entry = entryIsExpectedType(join(dir, name), 'directory');
-        if (entry !== 'found') return entry;
-    }
-    return 'found';
-}
-
-// Structurally plausible isn't semantically valid: HEAD existing as a
-// file doesn't mean its *content* is a valid ref or SHA. Confirmed by
-// direct repro: git correctly skips a candidate with garbage HEAD
-// content and resolves the enclosing repository's identity on its own,
-// unfenced, no ceiling involved at all — so trusting bareRepoSignatureAt's
-// structural "found" and fencing discovery there (as every other 'found'
-// case in this file does) would block that correct behavior instead of
-// helping it. Validated here against git itself, unfenced, scoped to
-// exactly this directory: only if git's own unconstrained answer agrees
-// the candidate IS the repository (not an ancestor it fell through to)
-// does the caller trust 'found' and go on to fence the real probe there.
-//
-// Same two-probe shape as `resolveWithoutCeiling`'s directory-candidate
-// validation, for the same reason: `--git-common-dir`'s correct answer
-// for a bare repo carrying its own `commondir` redirect is that
-// redirected location, not `dir` itself, so comparing it directly against
-// `realDir` would reject a legitimate redirect exactly like it would
-// reject a genuine upward escape — the two can't be told apart from
-// `--git-common-dir` alone. `--absolute-git-dir` answers "is `dir` itself
-// the administrative directory git is using" independently of where its
-// shared store lives, so it's what confirms no escape happened;
-// `--git-common-dir` is the value actually trusted as the key once that's
-// confirmed, even when the two differ.
-function bareRepoCandidateIsValid(dir: string): 'valid' | 'not-valid' | 'indeterminate' {
-    const result = runCanonicalKeyProbe(['rev-parse', '--git-common-dir'], dir, minimalGitEnv(), 'bare-repo-candidate-validation');
-    if (!result) return 'indeterminate';
-    let resolved: string;
-    let realDir: string;
-    try {
-        resolved = normalizePath(result, dir);
-        realDir = realpathSync(dir);
-    } catch {
-        return 'indeterminate';
-    }
-    const absoluteGitDir = runCanonicalKeyProbe(['rev-parse', '--absolute-git-dir'], dir, minimalGitEnv(), 'bare-repo-absolute-git-dir-validation');
-    if (!absoluteGitDir) return 'indeterminate';
-    let resolvedAbsoluteGitDir: string;
-    try {
-        resolvedAbsoluteGitDir = normalizePath(absoluteGitDir, dir);
-    } catch {
-        return 'indeterminate';
-    }
-    return resolvedAbsoluteGitDir === realDir ? 'valid' : 'not-valid';
-}
-
-// Follows symlinks deliberately (statSync, not lstatSync): a bare repo's
-// HEAD/objects/refs being symlinks to the expected type is still a
-// plausible layout, and what matters here is the effective type git
-// itself would see, not whether a layer of indirection is involved.
-function entryIsExpectedType(path: string, expected: 'file' | 'directory'): 'found' | 'not-found' | 'indeterminate' {
-    let stat;
-    try {
-        stat = statSync(path);
-    } catch (error) {
-        const code = typeof error === 'object' && error !== null && 'code' in error ? (error as { code?: unknown }).code : undefined;
-        return code === 'ENOENT' ? 'not-found' : 'indeterminate';
-    }
-    const matches = expected === 'file' ? stat.isFile() : stat.isDirectory();
-    return matches ? 'found' : 'not-found';
-}
-
 // `lstatSync` rather than `existsSync`: does not follow a symlink, so a
 // `.git` symlink with a currently-missing target still reports as
 // "exists" here — see hasGitEntryAtOrAbove's doc comment above.

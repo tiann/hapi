@@ -348,91 +348,23 @@ describe('discoverGitCommonDir', () => {
         }
     });
 
-    it('resolves a bare repository — no .git entry anywhere, but the directory is itself the repository', () => {
+    it('omits the key for a bare repository — no .git entry anywhere, and bare-repository detection is deliberately out of scope', () => {
         // A bare repo (`git init --bare`) has no working tree and no `.git`
         // entry at all: HEAD, objects, and refs sit directly inside it.
-        // Confirmed directly: `git rev-parse --git-common-dir` run from
-        // inside one returns `.`, and real git recognizes this without
-        // GIT_DIR ever being set — a `.git`-entry-only filesystem check
-        // would otherwise treat this the same as a plain, non-git folder.
+        // An earlier version of this mechanism detected this shape
+        // explicitly (its own structural pre-scan plus a second
+        // git-based semantic validation step). Removed on review: that
+        // detection guarded no wrong-key escape of its own — unlike the
+        // ceiling mechanism and the `commondir`-redirect validation,
+        // which each guard a separately repro'd case where discovery
+        // resolves *confidently to the wrong repository* — so its
+        // absence costs a capability, not correctness. A bare-repo
+        // session directory now takes the same safe, truthful omission
+        // path as any other unresolved directory.
         const bareDir = tempDir('hapi-worktreeEnv-bare-');
         git(bareDir, ['init', '--bare', '-q', '-b', 'main']);
 
-        expect(discoverGitCommonDir(bareDir)).toBe(realpathSync(bareDir));
-    });
-
-    it('resolves a bare repository whose own commondir file redirects to a separate common directory', () => {
-        // The same legitimate redirect `resolveWithoutCeiling` validates
-        // for a `.git` *directory* candidate (see the colon-bearing-parent
-        // test below) can exist for a bare repository too — its own
-        // top-level directory carrying a `commondir` file instead of
-        // local `objects`/`refs`. Two separate defects had to be fixed
-        // together for this to resolve correctly, confirmed by direct
-        // repro before trusting either fix alone:
-        //
-        // 1. `bareRepoSignatureAt`'s structural pre-scan required
-        //    `objects`/`refs` directly under the candidate — which don't
-        //    exist here at all, since the real object store lives at the
-        //    redirected location — so the candidate was never even
-        //    recognized as bare-shaped, let alone handed to git.
-        // 2. `bareRepoCandidateIsValid` compared `--git-common-dir`'s
-        //    result directly against the candidate's own realpath — which
-        //    legitimately differs here, the same mismatch the directory
-        //    case was fixed for, just never carried over to this sibling
-        //    function.
-        //
-        // No colon-bearing parent needed here: this exercises the main,
-        // non-delimiter path (`hasGitEntryAtOrAbove` finding and
-        // validating the bare candidate, then the ceiling-fenced probe
-        // trusting its — possibly redirected — result directly), not
-        // `resolveWithoutCeiling`.
-        const sharedStore = tempDir('hapi-worktreeEnv-barecommondir-shared-');
-        git(sharedStore, ['init', '-q', '--bare']);
-        const bareDir = tempDir('hapi-worktreeEnv-barecommondir-bare-');
-        writeFileSync(join(bareDir, 'HEAD'), 'ref: refs/heads/main\n');
-        writeFileSync(join(bareDir, 'commondir'), `${sharedStore}\n`);
-
-        expect(discoverGitCommonDir(bareDir)).toBe(realpathSync(sharedStore));
-    });
-
-    it('does not mistake ordinary files named HEAD/objects/refs for a bare repository, and still resolves the real enclosing checkout', () => {
-        // Existence alone can't distinguish a real bare repo from an
-        // ordinary subdirectory that happens to contain its own files or
-        // folders named the same way a bare repo's internals are named.
-        // Confirmed by direct repro before trusting it: without this
-        // check, the false "bare repo" candidate fences discovery at its
-        // own parent, and git then refuses to find the REAL enclosing
-        // checkout it should have resolved to instead — a lost key, not
-        // a wrong one, but still a regression the type check exists to
-        // prevent. HEAD is a directory (not a file) here specifically to
-        // fail the type check, not just the content.
-        const checkoutRoot = tempDir('hapi-worktreeEnv-falsebare-checkout-');
-        initGitRepo(checkoutRoot);
-        const subdir = join(checkoutRoot, 'subdir');
-        mkdirSync(join(subdir, 'HEAD'), { recursive: true });
-        mkdirSync(join(subdir, 'objects'));
-        mkdirSync(join(subdir, 'refs'));
-
-        expect(discoverGitCommonDir(subdir)).toBe(realpathSync(join(checkoutRoot, '.git')));
-    });
-
-    it('does not fence discovery at a structurally plausible but semantically invalid bare-repo candidate, and still resolves the real enclosing checkout', () => {
-        // A sharper version of the false-positive above: HEAD is a plain
-        // file (passes the type check from that test's fix) and objects/
-        // refs are real directories, but HEAD's *content* is garbage, not
-        // a valid ref or SHA. Confirmed by direct repro before trusting
-        // it: git itself already skips a candidate like this correctly
-        // and resolves the enclosing repository on its own, unfenced — so
-        // this exercises bareRepoCandidateIsValid specifically, not the
-        // structural type check (which this candidate passes).
-        const checkoutRoot = tempDir('hapi-worktreeEnv-invalidbarehead-checkout-');
-        initGitRepo(checkoutRoot);
-        const subdir = join(checkoutRoot, 'subdir');
-        mkdirSync(join(subdir, 'objects'), { recursive: true });
-        mkdirSync(join(subdir, 'refs'));
-        writeFileSync(join(subdir, 'HEAD'), 'this is not a valid ref\n');
-
-        expect(discoverGitCommonDir(subdir)).toBe(realpathSync(join(checkoutRoot, '.git')));
+        expect(discoverGitCommonDir(bareDir)).toBeNull();
     });
 
     it.skipIf(process.platform === 'win32')('resolves through a symlink into a repo subdirectory, re-anchoring git\'s relative output against the real directory', () => {
@@ -823,11 +755,11 @@ describe('discoverGitCommonDir', () => {
 
     it.skipIf(process.platform === 'win32')('still resolves a linked worktree under a colon-bearing primary checkout, rather than omitting a present key for no reason', () => {
         // The `.git` entry here is a *file* (a worktree pointer), not a
-        // directory or bare candidate — this shape was never at risk from
+        // directory candidate — this shape was never at risk from
         // the escape the ceiling guards against (an invalid worktree
         // pointer fails loudly on its own), so the fallback trusts its
         // unfenced result directly rather than attempting the
-        // directory/bare validation that wouldn't apply to it anyway.
+        // directory validation that wouldn't apply to it anyway.
         // gitEntry.at for a worktree session is the *worktree* directory
         // itself (where its own .git file lives), not the primary
         // checkout — so the colon has to sit in the worktree's own
@@ -847,8 +779,7 @@ describe('discoverGitCommonDir', () => {
         // the shared object store elsewhere — not only the
         // `.git/worktrees/<name>/commondir` shape a linked worktree uses
         // internally, but one sitting directly at a checkout's top-level
-        // `.git` (or, equivalently, inside a bare repository's own
-        // directory). When that happens, `--git-common-dir`'s CORRECT
+        // `.git`. When that happens, `--git-common-dir`'s CORRECT
         // answer is the redirected location, not `gitEntry.at/.git` —
         // confirmed by direct repro before trusting it. Comparing
         // `--git-common-dir`'s result directly against `gitEntry.at/.git`
