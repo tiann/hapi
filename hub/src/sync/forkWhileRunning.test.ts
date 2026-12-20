@@ -159,6 +159,68 @@ describe('opencode fork-at-message exclusive boundary', () => {
     })
 })
 
+describe('fork prefix copies a backfilled pair whole or not at all', () => {
+    it('drops a pair straddling the fork boundary and copies a pair wholly before it whole', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        const source = engine.getOrCreateSession('source', {
+            path: '/tmp/work', host: 'test', machineId: 'machine', flavor: 'opencode',
+            capabilities: { conversationHistory: { forkCurrent: true, forkAtMessage: true, rewindToMessage: true } },
+            opencodeHistoryCheckpoint: { sessionId: 'acp-1', messageIds: ['n_first', 'n_second'], userMessageIds: ['n_first', 'n_second'], localMessageIds: [] }
+        }, { controlledByUser: false }, 'default')
+        engine.handleSessionAlive({ sid: source.id, time: Date.now(), mode: 'remote' })
+        const at = Date.now() - 10_000
+        const keptLifetime = 'shell:0#11111111-1111-4111-8111-111111111111'
+        const straddledLifetime = 'shell:0#22222222-2222-4222-8222-222222222222'
+        const backfillRow = (lifetime: string, kind: 'call' | 'result', text: string, createdAt: number) => ({
+            content: { role: 'agent', content: { type: 'text', text } },
+            localId: `opencode-backfill:${lifetime}:${kind}`,
+            createdAt
+        })
+        store.messages.addMessage(source.id, { role: 'user', content: { type: 'text', text: 'first' } }, 'first', null, at + 50)
+        store.messages.markMessagesInvoked(source.id, ['first'], at + 50)
+        store.messages.addBackfilledToolCallPair(source.id,
+            backfillRow(keptLifetime, 'call', 'keptcall', at + 100),
+            backfillRow(keptLifetime, 'result', 'keptresult', at + 200))
+        store.messages.addBackfilledToolCallPair(source.id,
+            backfillRow(straddledLifetime, 'call', 'straddledcall', at + 300),
+            backfillRow(straddledLifetime, 'result', 'straddledresult', at + 500))
+        store.messages.addMessage(source.id, { role: 'user', content: { type: 'text', text: 'second' } }, 'second', null, at + 400)
+        store.messages.markMessagesInvoked(source.id, ['second'], at + 400)
+        const rpc = (engine as unknown as { rpcGateway: RpcGateway }).rpcGateway
+        try {
+            rpc.forkConversation = async (_id, payload) => {
+                expect(payload).toEqual({ messageLocalId: 'second' })
+                return { nativeSessionId: 'child-native',
+                    opencodeHistoryCheckpoint: { sessionId: 'child-native', messageIds: ['n_first'], userMessageIds: ['n_first'], localMessageIds: [] } }
+            }
+            rpc.spawnSession = async (...args) => {
+                const childId = args[12]!
+                const resumeNative = args[8]!
+                const current = store.sessions.getSession(childId)!
+                store.sessions.updateSessionMetadata(childId,
+                    { ...current.metadata as Record<string, unknown>, opencodeSessionId: resumeNative },
+                    current.metadataVersion, 'default', { touchUpdatedAt: false })
+                ;(engine as unknown as { sessionCache: { refreshSession(id: string): void } }).sessionCache.refreshSession(childId)
+                engine.handleSessionAlive({ sid: childId, time: Date.now(), mode: 'remote' })
+                engine.handleSessionReady({ sid: childId, time: Date.now() })
+                return { type: 'success', sessionId: childId }
+            }
+            const result = await engine.forkConversation(source.id, 'default', 'second')
+            expect(result.type).toBe('success')
+            if (result.type !== 'success') throw new Error(result.message)
+            // The straddled pair's call sits before the boundary but its
+            // result after it: the child copies neither row, while the plain
+            // row and the pair wholly before the boundary are copied as is.
+            expect(store.messages.getAllMessages(result.sessionId).map(row => row.localId)).toEqual([
+                'first',
+                `opencode-backfill:${keptLifetime}:call`,
+                `opencode-backfill:${keptLifetime}:result`
+            ])
+        } finally { engine.stop() }
+    })
+})
+
 describe('latest completed mode admission', () => {
     it('fails closed for old Runner capabilities and non-Codex sessions', async () => {
         const { engine, source, rpc } = fixture();

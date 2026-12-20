@@ -55,6 +55,7 @@ import { createTitleSuggestionService, type TitleSuggestionService } from './tit
 import { createInputTranslationService, type InputTranslationService } from './inputTranslation'
 import { createPromptTitle } from './promptTitle'
 import { resolveForkBoundary, resolveRewindBoundary, invokedTailSeq, type ResolvedBoundary } from './forkBoundary'
+import { backfillPartnerLocalId } from '../store/messages'
 import { buildForkSessionSummary } from './forkSessionSummary'
 import { isMachineSpawnPreallocatedStub } from '../store/sessions'
 import {
@@ -241,6 +242,19 @@ type DerivedNotifyState = {
 }
 function positionAtOrBefore(a: NotifyPosition, b: NotifyPosition): boolean {
     return a[0] < b[0] || (a[0] === b[0] && a[1] <= b[1])
+}
+
+/** Drops each backfill row the prefix holds without its partner row. The two
+ *  rows of a backfilled pair are stored at separate runner-clock positions,
+ *  so a positional prefix can end between them; a pair must be copied whole
+ *  or not at all. Rows without a partner local id (every non-backfill row)
+ *  are untouched. */
+function dropBackfillRowsWithoutPartner<T extends { localId: string | null }>(prefix: T[]): T[] {
+    const localIds = new Set(prefix.flatMap((row) => (row.localId ? [row.localId] : [])))
+    return prefix.filter((row) => {
+        const partnerLocalId = row.localId ? backfillPartnerLocalId(row.localId) : null
+        return partnerLocalId === null || localIds.has(partnerLocalId)
+    })
 }
 
 function normalizeUserMessageText(value: string): string | undefined {
@@ -4375,6 +4389,11 @@ export class SyncEngine {
         } catch (error) {
             return { type: 'error', message: error instanceof Error ? error.message : String(error) }
         }
+        // A backfilled tool call and its result are stored at separate
+        // runner-clock positions, so the positional prefix can end between
+        // them: a backfill row whose partner row the prefix does not also
+        // hold is dropped, so a pair is copied whole or not at all.
+        prefix = dropBackfillRowsWithoutPartner(prefix)
         const copiedLocalIds = new Set(
             prefix.flatMap((message) => (message.localId ? [message.localId] : []))
         )

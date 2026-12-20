@@ -2172,7 +2172,7 @@ const BACKFILL_LOCAL_ID_PREFIX = 'opencode-backfill:'
 const BACKFILL_CALL_SUFFIX = ':call'
 const BACKFILL_RESULT_SUFFIX = ':result'
 
-function backfillPartnerLocalId(localId: string): string | null {
+export function backfillPartnerLocalId(localId: string): string | null {
     if (!localId.startsWith(BACKFILL_LOCAL_ID_PREFIX)) return null
     if (localId.endsWith(BACKFILL_CALL_SUFFIX) && localId.length > BACKFILL_LOCAL_ID_PREFIX.length + BACKFILL_CALL_SUFFIX.length) {
         return `${localId.slice(0, -BACKFILL_CALL_SUFFIX.length)}${BACKFILL_RESULT_SUFFIX}`
