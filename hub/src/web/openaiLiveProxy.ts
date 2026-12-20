@@ -24,7 +24,22 @@ export function createOpenAILiveSetup(data: Omit<LiveConnectionData, 'apiKey'>) 
                     model: OPENAI_LIVE_RESPONSES_MODEL,
                     instructions,
                     parallel_tool_calls: false,
-                    tools: VOICE_TOOL_DEFINITIONS.map(tool => ({ type: 'function', strict: false, ...tool }))
+                    tools: VOICE_TOOL_DEFINITIONS.map(tool => {
+                        const common = { type: 'function', strict: false, ...tool }
+                        if (tool.name !== 'processPermissionRequest') return common
+                        return {
+                            ...common,
+                            description: 'Apply an explicit user decision to the announced permission request they identified. Ask which request they mean if unsure.',
+                            parameters: {
+                                ...tool.parameters,
+                                required: [...(tool.parameters.required ?? []), 'request_id'],
+                                properties: {
+                                    ...tool.parameters.properties,
+                                    request_id: { type: 'string', description: 'The exact <request_id> of the permission the user approved or denied.' },
+                                },
+                            },
+                        }
+                    })
                 }
             }
         }

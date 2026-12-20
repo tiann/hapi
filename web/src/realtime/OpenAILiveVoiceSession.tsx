@@ -42,6 +42,7 @@ type ToolCall = { call_id: string; name: string; arguments: string }
 type PendingSpokenUpdate = {
     eventIds: Set<string>
     label: string
+    permissionId?: string
     timeout: ReturnType<typeof setTimeout>
 }
 type LiveEvent = {
@@ -65,6 +66,8 @@ class OpenAILiveSession implements VoiceSession {
     private readonly pendingSpokenUpdates = new Map<string, PendingSpokenUpdate>()
     private deferredAnnouncements: string[] | null = null
     private readonly deferredPermissions = new Map<string, string>()
+    private readonly permissionByCommentary = new Map<string, string>()
+    private readonly announcedPermissions = new Set<string>()
     onStatusChange?: StatusCallback
     onMissedAnnouncement?: () => void
     delegationSetupError?: string
@@ -83,6 +86,8 @@ class OpenAILiveSession implements VoiceSession {
         this.pendingSpokenUpdates.clear()
         this.deferredAnnouncements = null
         this.deferredPermissions.clear()
+        this.permissionByCommentary.clear()
+        this.announcedPermissions.clear()
         this.pendingMicrophone?.getTracks().forEach(track => track.stop())
         this.pendingMicrophone = null
         this.recorder?.dispose()
@@ -162,10 +167,19 @@ class OpenAILiveSession implements VoiceSession {
                             const padding = audio.match(/=+$/)?.[0] ?? ''
                             const payload = this.muted ? 'A'.repeat(audio.length - padding.length) + padding : audio
                             this.send({ type: 'session.input_audio.append', audio: payload }, socket)
-                        }, error => { if (connected) fail(error) }, microphone)
+                        }, error => {
+                            if (connected) fail(error)
+                            else {
+                                clearTimeout(timeout)
+                                reject(error)
+                            }
+                        }, microphone)
                         if (this.socket !== socket) {
                             recorder.dispose()
                             return
+                        }
+                        if (!microphone.getAudioTracks().some(track => track.readyState === 'live')) {
+                            throw new Error('Microphone disconnected')
                         }
                         recorder.setMuted(this.muted)
                         connected = true
@@ -180,11 +194,12 @@ class OpenAILiveSession implements VoiceSession {
                             }
                         })
                         if (socket === this.socket) {
-                            const pending = getPendingPermissionAnnouncements(config.sessionId) ?? this.deferredPermissions
-                            const announcements = [...pending.values(), ...(this.deferredAnnouncements ?? [])]
+                            const pending = getPendingPermissionAnnouncements(config.sessionId) ?? new Map(this.deferredPermissions)
+                            const announcements = this.deferredAnnouncements ?? []
                             this.deferredPermissions.clear()
                             this.deferredAnnouncements = null
-                            if (announcements.length) {
+                            if (pending.size || announcements.length) {
+                                for (const [id, message] of pending) this.sendSpokenUpdate(message, id)
                                 for (const announcement of announcements) this.sendTextMessage(announcement)
                             } else {
                                 this.sendTextMessage(isVoiceProactiveSummaryEnabled()
@@ -201,9 +216,17 @@ class OpenAILiveSession implements VoiceSession {
                             update.eventIds.delete(event.client_event_id)
                             if (update.eventIds.size === 0) {
                                 clearTimeout(update.timeout)
-                                this.appendContext('session.commentary.append',
-                                    `Tell the user about ${update.label}, including the relevant details and any decision requested.`)
+                                this.appendCommentary(
+                                    `Tell the user about ${update.label}, including the relevant details and any decision requested.`,
+                                    update.permissionId
+                                )
                             }
+                        }
+                    } else if (event.type === 'session.commentary.appended' && event.client_event_id) {
+                        const permissionId = this.permissionByCommentary.get(event.client_event_id)
+                        if (permissionId) {
+                            this.permissionByCommentary.delete(event.client_event_id)
+                            this.announcedPermissions.add(permissionId)
                         }
                     } else if (event.type === 'response.event') {
                         const response = event.event
@@ -247,6 +270,7 @@ class OpenAILiveSession implements VoiceSession {
                         }
                         if (!connected) throw new Error(event.error?.message || 'OpenAI Live API error')
                         const clientEventId = event.error?.client_event_id
+                        if (clientEventId) this.permissionByCommentary.delete(clientEventId)
                         const update = clientEventId ? this.pendingSpokenUpdates.get(clientEventId) : undefined
                         if (update) this.discardSpokenUpdate(update)
                         else if (clientEventId?.startsWith(COMMENTARY_EVENT_PREFIX)) this.onMissedAnnouncement?.()
@@ -289,7 +313,17 @@ class OpenAILiveSession implements VoiceSession {
         try {
             const args = JSON.parse(call.arguments)
             if (call.name === 'messageCodingAgent') output = await realtimeClientTools.messageCodingAgent(args)
-            else if (call.name === 'processPermissionRequest') output = await realtimeClientTools.processPermissionRequest(args)
+            else if (call.name === 'processPermissionRequest') {
+                const requestId = args?.request_id
+                if (typeof requestId !== 'string' || !this.announcedPermissions.has(requestId)) {
+                    output = 'Ask the user to clarify which announced permission request they want to handle.'
+                } else if (args.decision !== 'allow' && args.decision !== 'deny') {
+                    output = 'Ask the user to explicitly allow or deny this permission request.'
+                } else {
+                    this.announcedPermissions.delete(requestId)
+                    output = await realtimeClientTools.processPermissionRequest({ decision: args.decision, request_id: requestId })
+                }
+            }
             else output = 'Unknown HAPI voice tool'
         } catch {
             output = 'The HAPI voice tool could not complete the request.'
@@ -322,14 +356,24 @@ class OpenAILiveSession implements VoiceSession {
         this.send({ type, event_id: eventId, delegation_id: null, content })
     }
 
+    private appendCommentary(content: string, permissionId?: string): void {
+        const eventId = COMMENTARY_EVENT_PREFIX + ++this.appendSequence
+        if (permissionId) this.permissionByCommentary.set(eventId, permissionId)
+        this.appendContext('session.commentary.append', content, eventId)
+    }
+
     sendTextMessage(message: string): void {
-        if (!message.trim() || this.socket?.readyState !== WebSocket.OPEN) return
         if (this.deferredAnnouncements) {
             this.deferredAnnouncements.push(message)
             return
         }
+        this.sendSpokenUpdate(message)
+    }
+
+    private sendSpokenUpdate(message: string, permissionId?: string): void {
+        if (!message.trim() || this.socket?.readyState !== WebSocket.OPEN) return
         if (new TextEncoder().encode(message).length <= MAX_APPEND_BYTES) {
-            this.appendContext('session.commentary.append', message)
+            this.appendCommentary(message, permissionId)
             return
         }
         const label = `HAPI voice update ${this.appendSequence + 1}`
@@ -339,6 +383,7 @@ class OpenAILiveSession implements VoiceSession {
         }))
         const update: PendingSpokenUpdate = {
             label,
+            permissionId,
             eventIds: new Set(chunks.map(chunk => chunk.eventId)),
             timeout: setTimeout(() => this.discardSpokenUpdate(update), SPOKEN_CONTEXT_TIMEOUT_MS),
         }
@@ -350,7 +395,7 @@ class OpenAILiveSession implements VoiceSession {
 
     sendPermissionRequest(requestId: string, message: string): void {
         if (this.deferredAnnouncements) this.deferredPermissions.set(requestId, message)
-        else this.sendTextMessage(message)
+        else this.sendSpokenUpdate(message, requestId)
     }
 
     sendContextualUpdate(update: string): void {

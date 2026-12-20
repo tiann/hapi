@@ -49,6 +49,8 @@ describe('OpenAI Live proxy protocol', () => {
         })
         expect(setup.session.delegation.responses.tools.map(tool => tool.name))
             .toEqual(['messageCodingAgent', 'processPermissionRequest'])
+        expect(setup.session.delegation.responses.tools.find(tool => tool.name === 'processPermissionRequest')
+            ?.parameters.required).toContain('request_id')
     })
 
     test('accepts audio and tool output and strips caller-controlled configuration', () => {

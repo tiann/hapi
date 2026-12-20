@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
     enqueueAudio: vi.fn(),
     clearAudio: vi.fn(),
     tool: vi.fn(),
+    permissionTool: vi.fn(),
     getMicrophone: vi.fn(),
 }))
 
@@ -35,7 +36,7 @@ vi.mock('./gemini/audioPlayer', () => ({
 }))
 
 vi.mock('./realtimeClientTools', () => ({
-    realtimeClientTools: { messageCodingAgent: mocks.tool },
+    realtimeClientTools: { messageCodingAgent: mocks.tool, processPermissionRequest: mocks.permissionTool },
     registerSessionStore: vi.fn(),
 }))
 
@@ -68,11 +69,15 @@ function ToastProbe() {
     return <div>{toasts.map(toast => <p key={toast.id}>{toast.body}</p>)}</div>
 }
 
+function liveMicrophone() {
+    return { getTracks: () => [], getAudioTracks: () => [{ readyState: 'live' }] } as unknown as MediaStream
+}
+
 function setup(micMuted = false) {
     vi.clearAllMocks()
     Socket.instances = []
     vi.stubGlobal('WebSocket', Socket)
-    mocks.getMicrophone.mockResolvedValue({ getTracks: () => [] })
+    mocks.getMicrophone.mockResolvedValue(liveMicrophone())
     vi.stubGlobal('navigator', {
         language: 'en',
         languages: ['en'],
@@ -146,7 +151,7 @@ it('starts the setup timeout only after a slow microphone grant', async () => {
     current = { ...current, agentState: { requests: {
         'already-pending': { tool: 'Read', arguments: { path: 'current.txt' } },
     } } }
-    const microphone = { getTracks: () => [] } as unknown as MediaStream
+    const microphone = liveMicrophone()
     await act(async () => { grant(microphone) })
     const [socket] = Socket.instances
     await socket.receive({ type: 'session.started' })
@@ -156,6 +161,58 @@ it('starts the setup timeout only after a slow microphone grant', async () => {
     const spoken = socket.sentEvents().filter(event => event.type === 'session.commentary.append')
     expect(spoken).toEqual([expect.objectContaining({ content: expect.stringContaining('current.txt') })])
     expect(spoken[0].content).not.toMatch(/resolved\.txt|previous\.txt/)
+})
+
+it('rejects setup if the microphone ends while the recorder is initializing', async () => {
+    const { status } = setup()
+    let finishRecorder!: () => void
+    mocks.startRecorder.mockReturnValueOnce(new Promise<void>(resolve => { finishRecorder = resolve }))
+    const started = startRealtimeSession('coding-session', '')
+    await waitFor(() => expect(Socket.instances).toHaveLength(1))
+    const [socket] = Socket.instances
+    const receiving = socket.receive({ type: 'session.started' })
+    const [, disconnect] = mocks.startRecorder.mock.calls[0]
+    disconnect(new Error('Microphone disconnected'))
+    await started
+    expect(status).toHaveBeenLastCalledWith('error', 'Microphone disconnected')
+    expect(socket.close).toHaveBeenCalledOnce()
+    finishRecorder()
+    await receiving
+    expect(status).not.toHaveBeenCalledWith('connected')
+})
+
+it('dispatches a permission decision only for an identified and acknowledged request', async () => {
+    setup()
+    mocks.permissionTool.mockResolvedValue('done')
+    const started = startRealtimeSession('coding-session', '')
+    await waitFor(() => expect(Socket.instances).toHaveLength(1))
+    const [socket] = Socket.instances
+    await socket.receive({ type: 'session.started' })
+    await started
+    socket.send.mockClear()
+    voiceHooks.onPermissionRequested('coding-session', 'first', 'Read', { path: 'first.txt' })
+    voiceHooks.onPermissionRequested('coding-session', 'second', 'Read', { path: 'second.txt' })
+    const announcements = socket.sentEvents().filter(event => event.type === 'session.commentary.append')
+    for (const announcement of announcements) {
+        await socket.receive({ type: 'session.commentary.appended', client_event_id: announcement.event_id })
+    }
+    for (const [id, args] of [
+        ['identified', { decision: 'allow', request_id: 'second' }],
+        ['ambiguous', { decision: 'allow' }],
+        ['repeat', { decision: 'allow', request_id: 'second' }],
+    ] as const) {
+        await socket.response(id, { type: 'response.created', response: { id } })
+        await socket.response(id, {
+            type: 'response.output_item.done',
+            item: { type: 'function_call', call_id: id, name: 'processPermissionRequest', arguments: JSON.stringify(args) },
+        })
+        await socket.response(id, { type: 'response.completed', response: { id } })
+    }
+    expect(mocks.permissionTool).toHaveBeenCalledOnce()
+    expect(mocks.permissionTool).toHaveBeenCalledWith({ decision: 'allow', request_id: 'second' })
+    expect(socket.sentEvents()).toContainEqual(expect.objectContaining({
+        type: 'response.item.create', item: expect.objectContaining({ call_id: 'ambiguous', output: expect.stringContaining('clarify') }),
+    }))
 })
 
 it('stops a microphone granted after the user has stopped the connection', async () => {

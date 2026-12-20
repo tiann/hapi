@@ -64,4 +64,22 @@ describe('realtimeClientTools', () => {
         expect(result).toContain('done')
         expect(approvePermission).toHaveBeenCalledWith('session-A', 'req-123')
     })
+
+    it('never substitutes another pending permission for the decision’s explicit target', async () => {
+        const approvePermission = vi.fn(async () => {})
+        registerSessionStore({
+            getSession: () => ({ agentState: { requests: { first: {}, second: {} } } }),
+            sendMessage: async () => {},
+            approvePermission,
+            denyPermission: async () => {},
+        })
+        updateCurrentSessionId('session-A')
+
+        expect(await realtimeClientTools.processPermissionRequest({ decision: 'allow', request_id: 'resolved' }))
+            .toContain('no longer pending')
+        expect(approvePermission).not.toHaveBeenCalled()
+        expect(await realtimeClientTools.processPermissionRequest({ decision: 'allow', request_id: 'second' }))
+            .toContain('done')
+        expect(approvePermission).toHaveBeenCalledExactlyOnceWith('session-A', 'second')
+    })
 })
