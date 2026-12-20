@@ -1419,7 +1419,12 @@ export function HappyThread(props: {
                 clientHeight: viewport.clientHeight,
                 previousScrollTop: lastScrollTopRef.current
             })
-            lastScrollTopRef.current = viewport.scrollTop
+            // Keep the high-water mark across sub-epsilon (<=1px) upward steps so
+            // gentle 120Hz trackpad or fractional Retina scrolls accumulate until
+            // they exceed MANUAL_SCROLL_EPSILON_PX.
+            if (viewport.scrollTop >= lastScrollTopRef.current || intent.isScrollingUp) {
+                lastScrollTopRef.current = viewport.scrollTop
+            }
 
             // A slow older-page request must not restore the position from
             // when it started after the user has already scrolled elsewhere.
@@ -1513,6 +1518,7 @@ export function HappyThread(props: {
                 autoScrollEnabledRef.current
                 && !searchTargetHistoryLockRef.current
                 && !intent.isScrollingUp
+                && viewport.scrollTop >= lastScrollTopRef.current
                 && !tailScrollInProgressRef.current
                 && !hasBlockingScrollRestore()
             ) {
