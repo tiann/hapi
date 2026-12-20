@@ -42,7 +42,12 @@ export function parseOpenAILiveFrame(raw: string) {
             case 'session.thinking.append':
             case 'session.commentary.append':
                 return typeof frame.content === 'string' && frame.content.length <= 1500
-                    ? { type: frame.type, content: frame.content, delegation_id: null } : null
+                    ? {
+                        type: frame.type,
+                        content: frame.content,
+                        delegation_id: null,
+                        ...(typeof frame.event_id === 'string' && frame.event_id.length <= 512 ? { event_id: frame.event_id } : {}),
+                    } : null
             case 'response.item.create':
                 return frame.item?.type === 'function_call_output' && typeof frame.item.call_id === 'string'
                     && typeof frame.item.output === 'string'

@@ -11,12 +11,33 @@ import { GeminiAudioPlayer } from './gemini/audioPlayer'
 import { GeminiAudioRecorder } from './gemini/audioRecorder'
 import type { StatusCallback, VoiceSession, VoiceSessionConfig } from './types'
 
+// A byte budget is a conservative upper bound for the provider's 500-token append limit.
+const MAX_APPEND_BYTES = 480
+const APPEND_EVENT_PREFIX = 'hapi-voice-context-'
+
+function* liveAppendChunks(text: string): Generator<string> {
+    const encoder = new TextEncoder()
+    let chunk = ''
+    let bytes = 0
+    for (const character of text) {
+        const size = encoder.encode(character).length
+        if (bytes + size > MAX_APPEND_BYTES) {
+            yield chunk
+            chunk = ''
+            bytes = 0
+        }
+        chunk += character
+        bytes += size
+    }
+    if (chunk) yield chunk
+}
+
 type ToolCall = { call_id: string; name: string; arguments: string }
 type LiveEvent = {
     type: string
     delta?: string
     delegation_id?: string | null
-    error?: { message?: string }
+    error?: { message?: string; code?: string; client_event_id?: string }
     event?: { type: string; response_id?: string; response?: { id: string }; item?: ToolCall & { type: string } }
 }
 
@@ -26,6 +47,7 @@ class OpenAILiveSession implements VoiceSession {
     private recorder: GeminiAudioRecorder | null = null
     private context: AudioContext | null = null
     private muted = false
+    private appendSequence = 0
     onStatusChange?: StatusCallback
 
     constructor(private readonly api: ApiClient) {}
@@ -102,7 +124,10 @@ class OpenAILiveSession implements VoiceSession {
                         this.recorder = recorder
                         this.player = new GeminiAudioPlayer(context)
                         await recorder.start(audio => {
-                            if (!this.muted) this.send({ type: 'session.input_audio.append', audio }, socket)
+                            // GPT-Live needs continuous input, including while listening muted.
+                            const padding = audio.match(/=+$/)?.[0] ?? ''
+                            const payload = this.muted ? 'A'.repeat(audio.length - padding.length) + padding : audio
+                            this.send({ type: 'session.input_audio.append', audio: payload }, socket)
                         }, error => { if (connected) fail(error) })
                         if (this.socket !== socket) {
                             recorder.dispose()
@@ -156,6 +181,10 @@ class OpenAILiveSession implements VoiceSession {
                             this.send({ type: 'response.create' }, socket)
                         }
                     } else if (event.type === 'error') {
+                        if (event.error?.client_event_id?.startsWith(APPEND_EVENT_PREFIX)) {
+                            console.warn('[GPT-Live] Context update rejected', event.error.code)
+                            return
+                        }
                         throw new Error(event.error?.message || 'OpenAI Live API error')
                     }
                 } catch (error) {
@@ -209,14 +238,18 @@ class OpenAILiveSession implements VoiceSession {
         this.onStatusChange?.('disconnected')
     }
 
+    private appendContext(type: 'session.commentary.append' | 'session.thinking.append', content: string): void {
+        if (!content.trim()) return
+        this.send({ type, event_id: APPEND_EVENT_PREFIX + ++this.appendSequence, delegation_id: null, content })
+    }
+
     sendTextMessage(message: string): void {
-        this.send({ type: 'session.commentary.append', delegation_id: null, content: message.slice(0, 1500) })
+        const { value } = liveAppendChunks(message).next()
+        if (value) this.appendContext('session.commentary.append', value)
     }
 
     sendContextualUpdate(update: string): void {
-        for (let offset = 0; offset < update.length; offset += 800) {
-            this.send({ type: 'session.thinking.append', delegation_id: null, content: update.slice(offset, offset + 800) })
-        }
+        for (const chunk of liveAppendChunks(update)) this.appendContext('session.thinking.append', chunk)
     }
 }
 
@@ -226,7 +259,6 @@ export function OpenAILiveVoiceSession({
     const session = useMemo(() => new OpenAILiveSession(api), [api])
     useEffect(() => {
         session.onStatusChange = onStatusChange
-        return () => { session.onStatusChange = undefined }
     }, [session, onStatusChange])
     useEffect(() => { session.setMuted(micMuted) }, [session, micMuted])
     useEffect(() => {
@@ -243,7 +275,10 @@ export function OpenAILiveVoiceSession({
     useEffect(() => {
         registerVoiceSession(session)
         onRegistered?.()
-        return () => { void session.endSession() }
+        return () => {
+            void session.endSession()
+            session.onStatusChange = undefined
+        }
     }, [session, onRegistered])
     return null
 }

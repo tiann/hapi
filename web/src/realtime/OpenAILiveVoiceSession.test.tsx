@@ -2,17 +2,18 @@ import { act, cleanup, render, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
 import { OpenAILiveVoiceSession } from './OpenAILiveVoiceSession'
-import { getCurrentRealtimeSessionId, isVoiceSessionStarted, startRealtimeSession, stopRealtimeSession } from './RealtimeSession'
+import { getCurrentRealtimeSessionId, getVoiceSession, isVoiceSessionStarted, startRealtimeSession, stopRealtimeSession } from './RealtimeSession'
 
 const mocks = vi.hoisted(() => ({
     disposeRecorder: vi.fn(),
+    startRecorder: vi.fn(),
     enqueueAudio: vi.fn(),
     tool: vi.fn(),
 }))
 
 vi.mock('./gemini/audioRecorder', () => ({
     GeminiAudioRecorder: class {
-        start = vi.fn().mockResolvedValue(undefined)
+        start = mocks.startRecorder
         dispose = mocks.disposeRecorder
         setMuted = vi.fn()
     },
@@ -53,7 +54,7 @@ class Socket {
     }
 }
 
-function setup() {
+function setup(micMuted = false) {
     vi.clearAllMocks()
     Socket.instances = []
     vi.stubGlobal('WebSocket', Socket)
@@ -67,8 +68,8 @@ function setup() {
         getAuthToken: () => 'test-token',
     } as unknown as ApiClient
     const status = vi.fn()
-    render(<OpenAILiveVoiceSession api={api} onStatusChange={status} />)
-    return status
+    const view = render(<OpenAILiveVoiceSession api={api} micMuted={micMuted} onStatusChange={status} />)
+    return { status, ...view }
 }
 
 afterEach(() => {
@@ -106,7 +107,7 @@ it('handles provider tool events without item response IDs and continues on the 
 })
 
 it('stops audio capture and clears shared state on a provider error', async () => {
-    const status = setup()
+    const { status } = setup()
     const started = startRealtimeSession('coding-session', '')
     await waitFor(() => expect(Socket.instances).toHaveLength(1))
     const [socket] = Socket.instances
@@ -138,4 +139,43 @@ it('preserves the new coding session if a stopped setup receives its close event
 
     expect(getCurrentRealtimeSessionId()).toBe('new-session')
     expect(isVoiceSessionStarted()).toBe(true)
+})
+
+
+it('bounds Unicode context appends and keeps listening after a rejected append', async () => {
+    const { status } = setup()
+    const started = startRealtimeSession('coding-session', '')
+    await waitFor(() => expect(Socket.instances).toHaveLength(1))
+    const [socket] = Socket.instances
+    await socket.receive({ type: 'session.started' })
+    await started
+    socket.send.mockClear()
+    const text = '界🎙'.repeat(260)
+    getVoiceSession()!.sendContextualUpdate(text)
+    getVoiceSession()!.sendTextMessage(text)
+
+    const events = socket.sentEvents()
+    expect(events.filter(e => e.type === 'session.thinking.append').map(e => e.content).join('')).toBe(text)
+    expect(events.filter(e => e.type === 'session.commentary.append')).toHaveLength(1)
+    expect(events.every(e => new TextEncoder().encode(e.content).length <= 480)).toBe(true)
+    await socket.receive({ type: 'error', error: { client_event_id: events[0].event_id, code: 'invalid_value' } })
+    expect(socket.close).not.toHaveBeenCalled()
+    expect(status).toHaveBeenLastCalledWith('connected')
+})
+
+it('sends only silence when muted and reports disconnection before clearing the callback on unmount', async () => {
+    const { status, unmount } = setup(true)
+    const started = startRealtimeSession('coding-session', '')
+    await waitFor(() => expect(Socket.instances).toHaveLength(1))
+    const [socket] = Socket.instances
+    await socket.receive({ type: 'session.started' })
+    await started
+
+    const [record] = mocks.startRecorder.mock.calls[0]
+    record('AQI=')
+    expect(socket.sentEvents()).toContainEqual({ type: 'session.input_audio.append', audio: 'AAA=' })
+
+    unmount()
+    expect(socket.close).toHaveBeenCalledOnce()
+    expect(status).toHaveBeenLastCalledWith('disconnected')
 })
