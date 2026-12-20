@@ -348,7 +348,7 @@ export class RpcGateway {
             agent?: AgentFlavor
             /** Explicit false = no OS child; stub safe to delete (#1911 B3). */
             childStarted?: boolean
-            /** True = runner observed the OS process's own exit before its startup webhook - confirmed, unlike childStarted (which this is NOT the same claim as: the child did run). */
+            /** True = runner observed the OS process's own exit before its startup webhook - confirmed, but a different claim from childStarted (the child DID run here). */
             childExited?: boolean
         }
     > {
