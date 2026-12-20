@@ -470,26 +470,115 @@ describe('OpencodeToolCallReconciler', () => {
     });
 
     it('backfills only the later occurrence of a reused call id when the first was shown live', async () => {
-        const emitted = await reconcile({
-            sessions: [['ses_root', null]],
-            parts: [
-                toolPart({ callId: 'shell:0', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 }),
-                toolPart({ callId: 'shell:0', timeCreated: IN_WINDOW + 200, timeUpdated: IN_WINDOW + 300 })
-            ]
-        }, {
-            // The ACP path showed exactly one occurrence of shell:0: one
-            // lifetime id is one occurrence (later status ticks of the same
-            // occurrence reuse it).
-            markSeen: ['shell:0#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b']
+        // The live occurrence is first seen while the first call runs (its
+        // own time window); the pass runs later, once both parts are
+        // terminal and aged.
+        let now = IN_WINDOW + 50;
+        const emitted: Emitted[] = [];
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isRuntimeBusy: () => false,
+            onMessage: (message, createdAt, localId) => { emitted.push({ message, createdAt, localId }); return 'stored'; },
+            databasePath: '/unused/opencode.db',
+            openDatabase: async () => fakeDb({
+                sessions: [['ses_root', null]],
+                parts: [
+                    toolPart({ callId: 'shell:0', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 }),
+                    toolPart({ callId: 'shell:0', timeCreated: IN_WINDOW + 200, timeUpdated: IN_WINDOW + 300 })
+                ]
+            }),
+            now: () => now
         });
-        // The first stored occurrence is the one the live path showed (time-
-        // order attribution); only the later one is a backfill candidate.
+        // The ACP path showed exactly one occurrence of shell:0: one
+        // lifetime id is one occurrence (later status ticks of the same
+        // occurrence reuse it).
+        reconciler.markSeen('shell:0#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b');
+        now = NOW;
+        // The first stored occurrence is the one the live path showed (its
+        // time window holds the first-seen time); only the later one is a
+        // backfill candidate.
+        await reconciler.runOnce();
         expect(emitted).toHaveLength(2);
         const call = emitted[0].message as ToolCallMessage;
         expect(call.id).toMatch(/^shell:0#/);
         expect(emitted[0].createdAt).toBe(IN_WINDOW + 200);
         expect((emitted[1].message as ToolResultMessage).id).toBe(call.id);
         expect(emitted[1].createdAt).toBe(IN_WINDOW + 300);
+    });
+
+    it('does not show a reused call id twice when the earlier occurrence was already backfilled', async () => {
+        // The other process runs shell:0 first and the reconciler backfills
+        // it. Later HAPI's own prompt reuses shell:0 and the live path shows
+        // it: the next pass must not backfill HAPI's own call — its live
+        // occurrence matches the later stored row by time, and the earlier
+        // backfilled row stays in the backfilled set.
+        const emitted: Emitted[] = [];
+        const fixture: DbFixture = {
+            sessions: [['ses_root', null]],
+            parts: [
+                toolPart({ callId: 'shell:0', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 })
+            ]
+        };
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isRuntimeBusy: () => false,
+            onMessage: (message, createdAt, localId) => { emitted.push({ message, createdAt, localId }); return 'stored'; },
+            databasePath: '/unused/opencode.db',
+            openDatabase: async () => fakeDb(fixture),
+            now: () => NOW
+        });
+        // Pass 1: the other process's occurrence is the only row: backfilled.
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(2);
+        // HAPI's own prompt later runs shell:0 in a second message: the live
+        // path shows it (one occurrence) and the part is stored.
+        fixture.parts.push(toolPart({ callId: 'shell:0', timeCreated: IN_WINDOW + 200, timeUpdated: IN_WINDOW + 300 }));
+        reconciler.markSeen('shell:0#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b');
+        // Pass 2: HAPI's own call is already shown live — no second emission.
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(2);
+        // And the backfilled earlier occurrence is not re-emitted either.
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(2);
+    });
+
+    it('backfills the other process occurrence stored during a prompt and skips the shown live one', async () => {
+        // While a HAPI prompt runs (the reconciler idle), the other process
+        // stores shell:0 in the first message; HAPI's own shell:0 runs in
+        // the second message and is shown live. After the prompt, the live
+        // occurrence matches the stored row of its own time window, so the
+        // never-shown first row is backfilled and the shown one is not.
+        let now = IN_WINDOW + 250;
+        const emitted: Emitted[] = [];
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isRuntimeBusy: () => false,
+            onMessage: (message, createdAt, localId) => { emitted.push({ message, createdAt, localId }); return 'stored'; },
+            databasePath: '/unused/opencode.db',
+            openDatabase: async () => fakeDb({
+                sessions: [['ses_root', null]],
+                parts: [
+                    toolPart({ callId: 'shell:0', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 }),
+                    toolPart({ callId: 'shell:0', timeCreated: IN_WINDOW + 200, timeUpdated: IN_WINDOW + 300 })
+                ]
+            }),
+            now: () => now
+        });
+        // HAPI's own occurrence is shown while its own call runs.
+        reconciler.markSeen('shell:0#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b');
+        now = NOW;
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(2);
+        const call = emitted[0].message as ToolCallMessage;
+        expect(call.id).toMatch(/^shell:0#/);
+        // The first stored row — the other process's, never shown — is the
+        // backfilled one; the shown live row stays untouched.
+        expect(emitted[0].createdAt).toBe(IN_WINDOW);
+        expect((emitted[1].message as ToolResultMessage).id).toBe(call.id);
+        expect(emitted[1].createdAt).toBe(IN_WINDOW + 100);
     });
 
     it('does not backfill a descendant session tool part even when it is terminal and in the window', async () => {

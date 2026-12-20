@@ -31,13 +31,16 @@ import { normalizeAcpToolContent, resolveToolResultOutput } from '@/agent/backen
  * - only terminal parts (`state.status` completed/error) whose
  *   `time_updated` is at least TERMINAL_AGE_MS old, so HAPI's own in-flight
  *   ACP delivery always wins the race for a call it is about to show;
- * - calls the ACP path already showed in this run are skipped by occurrence
- *   counting (`markSeen`, fed by the launcher for every tool event it
- *   emits): an assistant message can reuse a provider call id (`shell:0`),
- *   and the live path shows each occurrence under its own lifetime id, so
- *   the first N stored parts of a call id — N = occurrences shown live, in
- *   `(time_created, ordinal)` order — are the shown ones and later parts are
- *   backfill candidates.
+ * - calls the ACP path already showed in this run are skipped by matching
+ *   those shown occurrences to the stored parts they belong to (`markSeen`,
+ *   fed by the launcher for every tool event it emits): an assistant message
+ *   can reuse a provider call id (`shell:0`), and the live path shows each
+ *   occurrence under its own lifetime id at its own time, so each shown
+ *   occurrence is matched to the stored part of that call id whose
+ *   `time_created` is nearest its first-seen time. Matched parts are the
+ *   shown ones; the remaining terminal parts are backfill candidates. Parts
+ *   this run already backfilled (or is retrying) are the other process's
+ *   and never match a live occurrence.
  *
  * Emitted messages are marked backfill messages carrying a stable local id
  * derived from the call's lifetime id: the hub fences them while an OpenCode
@@ -327,24 +330,28 @@ export class OpencodeToolCallReconciler {
     private missingRootLogged = false;
 
     /**
-     * Distinct lifetime ids the ACP path showed per native call id — filled
-     * from every tool event the ACP path emits (see `markSeen`). The live
-     * path mints one lifetime id `<nativeCallId>#<uuid>` per occurrence of a
-     * call id an assistant message reused, and every status tick of one
-     * occurrence repeats its lifetime id, so the set size per native id is
-     * the number of occurrences HAPI already showed.
+     * The lifetime ids the ACP path showed per native call id, mapped to the
+     * time each was first seen — filled from every tool event the ACP path
+     * emits (see `markSeen`). The live path mints one lifetime id
+     * `<nativeCallId>#<uuid>` per occurrence of a call id an assistant
+     * message reused, and every status tick of one occurrence repeats its
+     * lifetime id, so the inner map is the set of occurrences HAPI already
+     * showed, each timed to when the live path first reported it.
      *
-     * Residual limit of counting: when HAPI's own ACP path and the other
-     * OpenCode process reuse the same call id and interleave, attribution
-     * follows time order — the first N stored occurrences of the id are the
-     * N the live path is assumed to have shown.
+     * Residual limit of time matching: when two processes start the same
+     * call id at nearly the same instant, an occurrence may be matched to
+     * the wrong stored row (the two can swap); every occurrence still
+     * matches at most one distinct row, so nothing is duplicated or lost in
+     * count.
      */
-    private readonly shownOccurrences = new Map<string, Set<string>>();
+    private readonly shownOccurrences = new Map<string, Map<string, number>>();
 
     /**
      * Parts whose backfill sends the hub confirmed stored, keyed by the
-     * part's exact identity: the reconciler's own dedupe, independent of the
-     * live path's occurrence counting.
+     * part's exact identity: the reconciler's own dedupe, independent of
+     * the live path's time matching. Such rows are the other process's
+     * calls, so later passes skip them and never offer them as match
+     * candidates for a live occurrence.
      */
     private readonly backfilledParts = new Set<string>();
 
@@ -365,22 +372,24 @@ export class OpencodeToolCallReconciler {
     }
 
     /**
-     * Records that the ACP path showed the tool event `agentMessageId`. The
-     * ACP path stores lifetime ids `<agentToolCallId>#<uuid>`; the native id
-     * is recovered with `parseToolCallLifetimeId`, with the bare id kept for
-     * pre-lifetime shapes. Each distinct lifetime id is one occurrence of
-     * the native call id: an assistant message that reuses the id makes the
-     * live path mint a new lifetime id for the new call, while status ticks
-     * of one occurrence repeat the same id and add no occurrence.
+     * Records that the ACP path showed the tool event `agentMessageId` at
+     * the current time. The ACP path stores lifetime ids
+     * `<agentToolCallId>#<uuid>`; the native id is recovered with
+     * `parseToolCallLifetimeId`, with the bare id kept for pre-lifetime
+     * shapes. Each distinct lifetime id is one occurrence of the native call
+     * id: an assistant message that reuses the id makes the live path mint a
+     * new lifetime id for the new call, while status ticks of one occurrence
+     * repeat the same id and keep their first-seen time — the stored-row
+     * match is the row nearest the moment the call was first shown.
      */
     markSeen(agentMessageId: string): void {
         const nativeCallId = parseToolCallLifetimeId(agentMessageId) ?? agentMessageId;
         let occurrences = this.shownOccurrences.get(nativeCallId);
         if (!occurrences) {
-            occurrences = new Set();
+            occurrences = new Map();
             this.shownOccurrences.set(nativeCallId, occurrences);
         }
-        occurrences.add(agentMessageId);
+        if (!occurrences.has(agentMessageId)) occurrences.set(agentMessageId, (this.options.now ?? Date.now)());
     }
 
     /** Opens the database read-only and arms the poll timer. */
@@ -440,19 +449,11 @@ export class OpencodeToolCallReconciler {
             // earlier runs' cards), and re-emitting it would duplicate one.
             const windowStart = this.options.attachedAtMs;
             const rows = this.readToolParts(db, this.options.rootSessionId, windowStart);
-            // Occurrence positions per native call id, in the query's
-            // (time_created, ordinal) order — the attribution order of the
-            // occurrence counting (see `shownOccurrences`).
-            const rowsByCallId = new Map<string, number[]>();
+            // Row indexes the live path's shown occurrences match by time:
+            // those rows are already shown and must not be backfilled.
+            const liveMatchedRows = this.matchLiveOccurrences(rows);
             for (let index = 0; index < rows.length; index++) {
-                const callId = asString(rows[index]!.call_id);
-                if (callId === null) continue;
-                const indexes = rowsByCallId.get(callId);
-                if (indexes) indexes.push(index);
-                else rowsByCallId.set(callId, [index]);
-            }
-            for (let index = 0; index < rows.length; index++) {
-                if (await this.emitPart(db, rows[index]!, index, rowsByCallId, windowStart, nowMs)) emitted++;
+                if (await this.emitPart(db, rows[index]!, index, liveMatchedRows, windowStart, nowMs)) emitted++;
                 // The gate can close while a send was awaiting its ack (a
                 // prompt starting, a rewind reserving the transcript):
                 // stop the pass and leave the remaining calls for the next
@@ -576,8 +577,8 @@ export class OpencodeToolCallReconciler {
      * The attach-window filter lives in the query, and the payload column is
      * left out: a pass reads ids and timestamps only, and fetches each
      * survivor's `data` (which embeds full tool output) individually through
-     * `readToolPartPayload` — after the window, terminal-age and occurrence
-     * filters have rejected everything else.
+     * `readToolPartPayload` — after the window, terminal-age, live-match
+     * and own-backfill filters have rejected everything else.
      */
     private readToolParts(db: ReconcilerDatabase, sessionId: string, windowStart: number): ToolPartRow[] {
         try {
@@ -624,43 +625,77 @@ export class OpencodeToolCallReconciler {
         }
     }
 
-    /** How many occurrences of `nativeCallId` the ACP path showed this run. */
-    private shownOccurrenceCount(nativeCallId: string): number {
-        return this.shownOccurrences.get(nativeCallId)?.size ?? 0;
-    }
-
     /**
-     * The position of the row `rowIndex` among the window rows carrying the
-     * native call id `callId`, in the pass's (time_created, ordinal) order.
-     * A row whose own `call_id` column differs from `callId` (or carries no
-     * column value) occupies no position under it, so it is never suppressed
-     * by occurrences of another id; OpenCode's storage always keeps the
+     * The window row indexes that the live path's shown occurrences match,
+     * by time. Per native call id, the candidate rows are the window rows
+     * carrying that id that are neither already backfilled nor tracked for
+     * backfill — those are known to be the other process's calls. The live
+     * occurrences are processed in first-seen order; each takes the
+     * unmatched candidate row whose `time_created` is nearest its first-seen
+     * time (ties: the earlier `(time_created, ordinal)` row — the query's
+     * order makes that the smaller candidate, so only a strictly nearer row
+     * replaces the current best). Matched rows are skipped by the pass;
+     * every other terminal row remains a backfill candidate. A row whose own
+     * `call_id` column differs from the matched id (or carries no column
+     * value) never joins a match pool; OpenCode's storage always keeps the
      * column and the stored part id equal, so this is a defensive path.
      */
-    private occurrenceIndexOf(rowIndex: number, callId: string, rowsByCallId: Map<string, number[]>): number {
-        const indexes = rowsByCallId.get(callId);
-        if (!indexes) return 0;
-        let position = 0;
-        while (position < indexes.length && indexes[position]! < rowIndex) position++;
-        return position;
+    private matchLiveOccurrences(rows: ToolPartRow[]): Set<number> {
+        const matched = new Set<number>();
+        if (this.shownOccurrences.size === 0) return matched;
+        const rowsByCallId = new Map<string, number[]>();
+        for (let index = 0; index < rows.length; index++) {
+            const callId = asString(rows[index]!.call_id);
+            if (callId === null) continue;
+            const indexes = rowsByCallId.get(callId);
+            if (indexes) indexes.push(index);
+            else rowsByCallId.set(callId, [index]);
+        }
+        for (const [callId, indexes] of rowsByCallId) {
+            const occurrences = this.shownOccurrences.get(callId);
+            if (!occurrences || occurrences.size === 0) continue;
+            const pool: Array<{ index: number; timeCreated: number }> = [];
+            for (const index of indexes) {
+                const row = rows[index]!;
+                const messageId = asString(row.message_id);
+                const ordinal = typeof row.ordinal === 'number' ? row.ordinal : null;
+                if (messageId !== null && ordinal !== null) {
+                    const key = partIdentityKey(messageId, ordinal);
+                    if (this.backfilledParts.has(key) || this.backfillCalls.has(key)) continue;
+                }
+                if (typeof row.time_created !== 'number') continue;
+                pool.push({ index, timeCreated: row.time_created });
+            }
+            const firstSeenTimes = [...occurrences.values()].sort((a, b) => a - b);
+            for (const firstSeenMs of firstSeenTimes) {
+                if (pool.length === 0) break;
+                let best = 0;
+                for (let k = 1; k < pool.length; k++) {
+                    if (Math.abs(pool[k]!.timeCreated - firstSeenMs) < Math.abs(pool[best]!.timeCreated - firstSeenMs)) best = k;
+                }
+                matched.add(pool[best]!.index);
+                pool.splice(best, 1);
+            }
+        }
+        return matched;
     }
 
     /** Emits one eligible part; returns whether the hub confirmed it stored. */
-    private async emitPart(db: ReconcilerDatabase, row: ToolPartRow, rowIndex: number, rowsByCallId: Map<string, number[]>, windowStart: number, nowMs: number): Promise<boolean> {
+    private async emitPart(db: ReconcilerDatabase, row: ToolPartRow, rowIndex: number, liveMatchedRows: Set<number>, windowStart: number, nowMs: number): Promise<boolean> {
         const timeCreated = typeof row.time_created === 'number' ? row.time_created : null;
         const timeUpdated = typeof row.time_updated === 'number' ? row.time_updated : null;
         if (timeCreated === null || timeUpdated === null) return false;
         if (timeCreated < windowStart) return false;
-        // Age, occurrence and own-backfill filters run before the payload
+        // Age, live-match and own-backfill filters run before the payload
         // read: after the first pass nearly every in-window row is already
         // accounted for, and reading plus parsing those payloads every tick
         // is the pass's dominant cost. Rows with a null call_id fall through
         // to the parsed `part.id` below, after their payload has been
         // fetched.
         if (timeUpdated > nowMs - this.terminalAgeMs) return false;
-        const storedCallId = asString(row.call_id);
-        if (storedCallId !== null
-            && this.occurrenceIndexOf(rowIndex, storedCallId, rowsByCallId) < this.shownOccurrenceCount(storedCallId)) return false;
+        // The live path showed this row's call: its occurrence matched this
+        // row by time (see `matchLiveOccurrences`).
+        if (liveMatchedRows.has(rowIndex)) return false;
         const rowMessageId = asString(row.message_id);
         const rowOrdinal = typeof row.ordinal === 'number' ? row.ordinal : null;
         if (rowMessageId !== null && rowOrdinal !== null
@@ -678,20 +713,16 @@ export class OpencodeToolCallReconciler {
         const state = isObject(part.state) ? part.state : null;
         if (!state) return false;
         if (!TERMINAL_PART_STATUSES.has(asString(state.status) ?? '')) return false;
-        // Re-check the window, terminal age and occurrence count against
-        // the payload row's own version: the metadata row read above and
-        // this fetch can straddle the second OpenCode process completing
-        // the call, and emitting on the older version would judge
-        // eligibility by a row that no longer exists and stamp it with
-        // stale timestamps.
+        // Re-check the window and terminal age against the payload row's
+        // own version: the metadata row read above and this fetch can
+        // straddle the second OpenCode process completing the call, and
+        // emitting on the older version would judge eligibility by a row
+        // that no longer exists and stamp it with stale timestamps.
         if (payload.timeCreated < windowStart) return false;
         if (payload.timeUpdated > nowMs - this.terminalAgeMs) return false;
         // Empty strings count as absent, same as null.
         const nativeCallId = asString(part.id) || payload.callId;
         if (!nativeCallId) return false;
-        // Re-check the occurrence count against the payload row's version:
-        // a live event for this call id can land while the pass is running.
-        if (this.occurrenceIndexOf(rowIndex, nativeCallId, rowsByCallId) < this.shownOccurrenceCount(nativeCallId)) return false;
         const name = asString(part.name);
         if (!name) return false;
 
