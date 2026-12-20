@@ -31,6 +31,7 @@ import { getAppGlobalSseSubscription, getAppSessionSseSubscription } from '@/lib
 import { canUseAppBadging, useAppBadge } from '@/hooks/useAppBadge'
 import { useAppBadgePreference } from '@/hooks/useAppBadgePreference'
 import { reconcileQueuedStateAfterConnect } from '@/lib/queued-state-reconciliation'
+import { AUTH_PROXY_REDIRECT_MESSAGE } from '@/api/authProxy'
 import { LoginPrompt } from '@/components/LoginPrompt'
 import { InstallPrompt } from '@/components/InstallPrompt'
 import { OfflineBanner } from '@/components/OfflineBanner'
@@ -555,7 +556,7 @@ function AppInner() {
     // Auth error
     if (authError || !token || !api) {
         // If using an access token or passkey and auth failed, show login again
-        if (authSource.type === 'accessToken' || authSource.type === 'passkey') {
+        if (authSource.type === 'accessToken' || authSource.type === 'passkey' || authSource.type === 'cloudflareAccess') {
             return withPwaBanner(
                 <LoginPrompt
                     onLogin={setAccessToken}
@@ -565,7 +566,7 @@ function AppInner() {
                     setServerUrl={setServerUrl}
                     clearServerUrl={clearServerUrl}
                     requireServerUrl={REQUIRE_SERVER_URL}
-                    error={authError ?? t('login.error.authFailed')}
+                    error={authSource.type === 'cloudflareAccess' && authError !== AUTH_PROXY_REDIRECT_MESSAGE ? undefined : authError ?? t('login.error.authFailed')}
                 />,
             )
         }
