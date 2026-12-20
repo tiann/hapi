@@ -296,4 +296,48 @@ describe('handleSessionChildExited owner guard', () => {
             engine.stop()
         }
     })
+
+    it('lets a resume archive-rollback treat a generation-matched exit notice as confirmed', async () => {
+        // A Claude wrapper can send its startup webhook (spawn succeeds)
+        // and exit before the hub's own activity poll ever observes it -
+        // the owner guard above still drops the notice as a no-op (nothing
+        // active to end), but it must not drop the FACT that this exact
+        // process exited, or a resumed archived session's becameActive
+        // timeout has no way to tell this apart from a launch that might
+        // still complete.
+        const { engine } = createEngine()
+        try {
+            registerMachine(engine)
+            const session = createOwnedSession(engine, 'child-exit-before-activity-archived', {
+                lifecycleState: 'archived', archivedBy: 'user', archiveReason: 'manual'
+            })
+            expect(engine.getSession(session.id)?.active).toBe(false)
+
+            ;(engine as any).rpcGateway.spawnSession = async () => ({ type: 'success', sessionId: session.id })
+            ;(engine as any).waitForSessionActive = async () => {
+                // Simulate the runner's exit notice racing ahead of the
+                // hub's own activity signal, for this exact attempt.
+                const handled = engine.handleSessionChildExited({
+                    machineId: MACHINE,
+                    namespace: NAMESPACE,
+                    sid: session.id,
+                    pid: PID,
+                    processStartMarker: START_MARKER,
+                    time: Date.now()
+                })
+                expect(handled).toBe(false) // nothing active to end, but recorded
+                return false
+            }
+
+            const result = await engine.resumeSession(session.id, NAMESPACE)
+
+            expect(result.type).toBe('error')
+            const after = engine.getSession(session.id)
+            expect(after?.metadata?.lifecycleState).toBe('archived')
+            expect(after?.metadata?.archivedBy).toBe('user')
+            expect(after?.metadata?.archiveReason).toBe('manual')
+        } finally {
+            engine.stop()
+        }
+    })
 })

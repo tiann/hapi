@@ -290,4 +290,44 @@ describe('runner intentional-stop marker cleanup', () => {
         const result = await spawnPromise
         expect(result).toMatchObject({ type: 'error', childExited: true })
     })
+
+    it('reports childExited:true when webhook-timeout cleanup verifies the process is dead', async () => {
+        // The webhook-timeout handler kills the tree and then rechecks
+        // isProcessAlive directly - a confirmed fact, unlike the timeout
+        // itself (which says nothing about whether the process is gone).
+        // Set the env var directly rather than via vi.stubEnv, since
+        // vi.unstubAllEnvs() in a finally here would also clobber the
+        // shared beforeAll stubs this whole file's runner instance relies on.
+        const previous = process.env.HAPI_RUNNER_WEBHOOK_TIMEOUT_MS
+        process.env.HAPI_RUNNER_WEBHOOK_TIMEOUT_MS = '50'
+        try {
+            const child = makeFakeChild(7300)
+            mocks.spawnHappyCLI.mockImplementation(() => child)
+            mocks.isProcessAlive.mockImplementation(() => false)
+            const result = await handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: 'sess-webhook-timeout-dead' })
+            expect(result).toMatchObject({ type: 'error', childExited: true })
+            expect((result as { errorMessage?: string }).errorMessage).toMatch(/timeout/i)
+        } finally {
+            if (previous === undefined) delete process.env.HAPI_RUNNER_WEBHOOK_TIMEOUT_MS
+            else process.env.HAPI_RUNNER_WEBHOOK_TIMEOUT_MS = previous
+        }
+    })
+
+    it('does not report childExited when webhook-timeout cleanup cannot confirm the process is dead', async () => {
+        // The still-alive case must stay ambiguous - no childExited field
+        // at all, same as before this round's fix.
+        const previous = process.env.HAPI_RUNNER_WEBHOOK_TIMEOUT_MS
+        process.env.HAPI_RUNNER_WEBHOOK_TIMEOUT_MS = '50'
+        try {
+            const child = makeFakeChild(7301)
+            mocks.spawnHappyCLI.mockImplementation(() => child)
+            mocks.isProcessAlive.mockImplementation(() => true)
+            const result = await handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: 'sess-webhook-timeout-alive' })
+            expect(result.type).toBe('error')
+            expect((result as { childExited?: boolean }).childExited).toBeUndefined()
+        } finally {
+            if (previous === undefined) delete process.env.HAPI_RUNNER_WEBHOOK_TIMEOUT_MS
+            else process.env.HAPI_RUNNER_WEBHOOK_TIMEOUT_MS = previous
+        }
+    })
 })

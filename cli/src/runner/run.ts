@@ -1163,7 +1163,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               logStderrTail();
               resolve({
                 type: 'error',
-                errorMessage: buildWebhookFailureMessage('timeout')
+                errorMessage: buildWebhookFailureMessage('timeout'),
+                // isProcessAlive was just rechecked above (not merely a kill
+                // call's own success flag) - a confirmed fact, unlike the
+                // timeout itself which says nothing about whether the
+                // process is actually gone.
+                ...(!isProcessAlive(pid) ? { childExited: true } : {})
               });
             })();
           }, webhookTimeoutMs);

@@ -386,6 +386,17 @@ export class SyncEngine {
     private readonly piResumeQuarantinedIds = new Set<string>()
     /** Unexpected version-skew temp child -> original row whose retry is blocked until child ends. */
     private readonly piUnexpectedTempOriginalIds = new Map<string, string>()
+    /**
+     * A runner's generation-matched child-exit notice can arrive for a
+     * session that never got marked active (the wrapper sent its startup
+     * webhook, then exited before the hub's own activity signal landed) -
+     * handleSessionChildExited's active/thinking guard otherwise drops
+     * that notice as a no-op. Record it here so a resume's becameActive
+     * timeout fallback can read it as a confirmed exit rather than
+     * guessing ambiguous. Consumed (deleted) on read; a stale unconsumed
+     * entry is harmless, just a few bytes per sessionId.
+     */
+    private readonly childExitedBeforeActivity = new Map<string, number>()
     /** Serialize scratchlist uploads per session so disk-byte caps cannot race. */
     private readonly scratchlistUploadTails = new Map<string, Promise<unknown>>()
     private readonly recoverNativeIdFromMessages: Record<
@@ -2275,7 +2286,14 @@ export class SyncEngine {
             const ownerRegisteredAt = session.metadata?.lifecycleStateSince
             if (ownerRegisteredAt === undefined || payload.time < ownerRegisteredAt) return false
         }
-        if (!session.active && !session.thinking) return false
+        if (!session.active && !session.thinking) {
+            // Nothing to end, but this is still a confirmed fact: the
+            // generation-matched owner checks above already passed, so this
+            // exact process genuinely exited. A resume attempt racing the
+            // hub's own activity signal needs this to avoid guessing.
+            this.childExitedBeforeActivity.set(session.id, payload.time)
+            return false
+        }
 
         this.handleSessionEnd({ sid: session.id, time: payload.time, reason: 'error' })
         return true
@@ -6964,6 +6982,11 @@ export class SyncEngine {
                 this.sessionReadyIds.delete(access.sessionId)
                 this.writeCodexResumePending(access.sessionId, namespace, { machineId: targetMachine.id, nativeSessionId: resumeToken })
             }
+            // Clear any stale notice from an earlier attempt on this same
+            // row before dispatching this one, so only an exit reported
+            // during THIS attempt's own window can confirm it below.
+            this.childExitedBeforeActivity.delete(access.sessionId)
+            const spawnAttemptStartedAt = Date.now()
             const spawnResult = await this.rpcGateway.spawnSession(
                 targetMachine.id,
                 directory,
@@ -7072,8 +7095,14 @@ export class SyncEngine {
                 // Claude/Codex/Cursor resume just taking longer than the
                 // poll window) must not let the caller's archive-metadata
                 // restore fire on the strength of a launch that may still
-                // complete.
-                let confirmedNotRunning = false
+                // complete - UNLESS the runner's own exit notice for this
+                // exact attempt already raced ahead of the activity signal
+                // (handleSessionChildExited records that case instead of
+                // silently dropping it).
+                const exitedBeforeActivityAt = this.childExitedBeforeActivity.get(access.sessionId)
+                let confirmedNotRunning = exitedBeforeActivityAt !== undefined
+                    && exitedBeforeActivityAt >= spawnAttemptStartedAt
+                if (confirmedNotRunning) this.childExitedBeforeActivity.delete(access.sessionId)
                 if (resumedStartingMode === 'pty') {
                     const current = this.sessionCache.getSessionByNamespace(access.sessionId, namespace)
                     const stopped = current
