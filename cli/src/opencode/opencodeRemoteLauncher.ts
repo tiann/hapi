@@ -595,7 +595,12 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             this.toolCallReconciler = new OpencodeToolCallReconciler({
                 rootSessionId: acpSessionId,
                 attachedAtMs: Date.now(),
-                isTurnRunning: () => this.promptInFlight,
+                // The tick gate is "the runtime is not free": a prompt owns
+                // the turn, or the runtime gate is blocked (a rewind owns
+                // the transcript, or a post-rewind reconnect is pending).
+                // Emitting mid-rewind would make the hub reject the applied
+                // report — the transcript hash and max seq moved.
+                isRuntimeBusy: () => this.promptInFlight || this.runtimeGate.isBlocked(),
                 onMessage: (message, createdAt) => this.handleAgentMessage(message, { createdAt })
             });
             void this.toolCallReconciler.start();

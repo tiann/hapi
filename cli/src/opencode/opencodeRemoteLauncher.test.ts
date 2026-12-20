@@ -8614,10 +8614,10 @@ describe('opencodeRemoteLauncher v2 flavor wiring', () => {
         expect(reconcilerHarness.markSeen).toHaveBeenCalledWith('acp-call#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b');
         expect(reconcilerHarness.markSeen).toHaveBeenCalledWith('child-ses:acp-child-call#9b1c2d3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e');
         expect(reconcilerHarness.tickAfterPrompt).toHaveBeenCalled();
-        // The tick gate is the launcher's own prompt-in-flight flag: false
-        // once the turn settled.
-        const options = reconcilerHarness.instances[0]!.options as { isTurnRunning: () => boolean };
-        expect(options.isTurnRunning()).toBe(false);
+        // The tick gate is the launcher's own: false once the turn settled
+        // and the runtime gate is free.
+        const options = reconcilerHarness.instances[0]!.options as { isRuntimeBusy: () => boolean };
+        expect(options.isRuntimeBusy()).toBe(false);
     });
 
     it('reports the running prompt through the reconciler tick gate', async () => {
@@ -8633,14 +8633,42 @@ describe('opencodeRemoteLauncher v2 flavor wiring', () => {
         const launcherPromise = opencodeRemoteLauncher(session as never);
         try {
             await vi.waitFor(() => expect(reconcilerHarness.instances).toHaveLength(1));
-            const options = reconcilerHarness.instances[0]!.options as { isTurnRunning: () => boolean };
-            await vi.waitFor(() => expect(options.isTurnRunning()).toBe(true));
+            const options = reconcilerHarness.instances[0]!.options as { isRuntimeBusy: () => boolean };
+            await vi.waitFor(() => expect(options.isRuntimeBusy()).toBe(true));
             resolvePrompt!();
         } finally {
             await launcherPromise;
         }
-        const options = reconcilerHarness.instances[0]!.options as { isTurnRunning: () => boolean };
-        expect(options.isTurnRunning()).toBe(false);
+        const options = reconcilerHarness.instances[0]!.options as { isRuntimeBusy: () => boolean };
+        expect(options.isRuntimeBusy()).toBe(false);
+    });
+
+    it('holds the backfill tick gate while a rewind owns the runtime', async () => {
+        harness.detectedVersion = 'v2';
+        harness.discoveredPort = 41234;
+        harness.discoveredPassword = 'fixture-password';
+        const gate = new OpenCodeRuntimeGate();
+        const { session } = createSessionStub([], { keepOpen: true });
+
+        const launcherPromise = opencodeRemoteLauncher({ ...session, runtimeGate: gate } as never);
+        try {
+            await vi.waitFor(() => expect(reconcilerHarness.instances).toHaveLength(1));
+            const options = reconcilerHarness.instances[0]!.options as { isRuntimeBusy: () => boolean };
+            // The initial entry fence opens once the first reconciliation
+            // settles; from there the gate is free until a rewind reserves
+            // it — emitting mid-rewind would make the hub reject the
+            // applied report (the transcript hash and max seq moved).
+            await vi.waitFor(() => expect(gate.isBlocked()).toBe(false));
+            expect(options.isRuntimeBusy()).toBe(false);
+            gate.reserve();
+            expect(options.isRuntimeBusy()).toBe(true);
+            gate.release();
+            expect(options.isRuntimeBusy()).toBe(false);
+        } finally {
+            gate.release();
+            session.queue.close();
+            await launcherPromise;
+        }
     });
 
     it('does not start the reconciler for v1 storage', async () => {

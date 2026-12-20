@@ -37,9 +37,6 @@ import { normalizeAcpToolContent, resolveToolResultOutput } from '@/agent/backen
 /** How often the reconciler polls OpenCode storage while attached. */
 const TICK_INTERVAL_MS = 5_000;
 
-/** Slack subtracted from the attach moment when filtering parts by age. */
-const ATTACH_WINDOW_MARGIN_MS = 2_000;
-
 /** A terminal part must be at least this old so a live ACP card wins the race. */
 const TERMINAL_AGE_MS = 3_000;
 
@@ -95,8 +92,12 @@ export type OpencodeToolCallReconcilerOptions = {
     rootSessionId: string;
     /** Epoch ms of the moment this launcher run attached to the session. */
     attachedAtMs: number;
-    /** True while a HAPI prompt turn is running; ticks are skipped then. */
-    isTurnRunning: () => boolean;
+    /**
+     * True while the runtime is not free: a prompt turn is running, or the
+     * runtime gate is blocked (a rewind owns the transcript, or a
+     * post-rewind reconnect is pending). Ticks and passes are skipped then.
+     */
+    isRuntimeBusy: () => boolean;
     /**
      * Emitter for each backfilled message: a `tool_call` followed by its
      * `tool_result`, shaped exactly like the ACP path's agent messages.
@@ -109,8 +110,6 @@ export type OpencodeToolCallReconcilerOptions = {
     openDatabase?: OpencodeSqliteOpener;
     /** Defaults to 5 s. */
     intervalMs?: number;
-    /** Defaults to 2 s. */
-    attachWindowMarginMs?: number;
     /** Defaults to 3 s. */
     terminalAgeMs?: number;
     /** Epoch-ms clock; defaults to `Date.now`. */
@@ -123,10 +122,11 @@ type SessionRow = {
 };
 
 type ToolPartRow = {
+    message_id?: unknown;
+    ordinal?: unknown;
     call_id?: unknown;
     time_created?: unknown;
     time_updated?: unknown;
-    data?: unknown;
 };
 
 /**
@@ -166,7 +166,6 @@ export class OpencodeToolCallReconciler {
     /** Null when `OPENCODE_DB=:memory:` — there is no file to reconcile. */
     private readonly databasePath: string | null;
     private readonly intervalMs: number;
-    private readonly attachWindowMarginMs: number;
     private readonly terminalAgeMs: number;
 
     private db: ReconcilerDatabase | null = null;
@@ -191,7 +190,6 @@ export class OpencodeToolCallReconciler {
         this.options = options;
         this.databasePath = options.databasePath ?? resolveOpencodeDatabasePath();
         this.intervalMs = options.intervalMs ?? TICK_INTERVAL_MS;
-        this.attachWindowMarginMs = options.attachWindowMarginMs ?? ATTACH_WINDOW_MARGIN_MS;
         this.terminalAgeMs = options.terminalAgeMs ?? TERMINAL_AGE_MS;
     }
 
@@ -212,7 +210,7 @@ export class OpencodeToolCallReconciler {
         if (this.stopped || this.disabled) return;
         this.timer = setInterval(() => {
             if (this.stopped || this.disabled || this.running) return;
-            if (this.options.isTurnRunning()) return;
+            if (this.options.isRuntimeBusy()) return;
             void this.runOnce();
         }, this.intervalMs);
         // A pending tick must never hold the process open during teardown.
@@ -232,7 +230,7 @@ export class OpencodeToolCallReconciler {
     /** Runs one pass right after a prompt completes (never mid-turn). */
     async tickAfterPrompt(): Promise<void> {
         if (this.stopped || this.disabled || this.running) return;
-        if (this.options.isTurnRunning()) return;
+        if (this.options.isRuntimeBusy()) return;
         await this.runOnce();
     }
 
@@ -248,16 +246,23 @@ export class OpencodeToolCallReconciler {
         try {
             if (!this.db && !await this.openAndProbe()) return 0;
             if (this.stopped) return 0;
+            // A rewind can reserve the runtime while the database open above
+            // was awaiting; recheck before publishing so a pass never appends
+            // into a transcript the hub will compare against the reservation.
+            if (this.options.isRuntimeBusy()) return 0;
             const db = this.db;
             if (!db) return 0;
             const scope = this.collectScope(this.readSessions(db));
             if (scope === null) return 0;
             let emitted = 0;
             const nowMs = (this.options.now ?? Date.now)();
-            const windowStart = this.options.attachedAtMs - this.attachWindowMarginMs;
+            // The window starts exactly at the attach moment: a part created
+            // before this run attached may already be shown (the hub holds
+            // earlier runs' cards), and re-emitting it would duplicate one.
+            const windowStart = this.options.attachedAtMs;
             for (const sessionId of scope) {
                 for (const row of this.readToolParts(db, sessionId, windowStart)) {
-                    if (this.emitPart(sessionId, row, windowStart, nowMs)) emitted++;
+                    if (this.emitPart(db, sessionId, row, windowStart, nowMs)) emitted++;
                 }
             }
             return emitted;
@@ -397,14 +402,16 @@ export class OpencodeToolCallReconciler {
     }
 
     /**
-     * The attach-window filter lives in the query so ticks never copy the
-     * history's `data` payloads (which embed full tool output) just to
-     * discard them.
+     * The attach-window filter lives in the query, and the payload column is
+     * left out: a pass reads ids and timestamps only, and fetches each
+     * survivor's `data` (which embeds full tool output) individually through
+     * `readToolPartData` — after the window, terminal-age and seen filters
+     * have rejected everything else.
      */
     private readToolParts(db: ReconcilerDatabase, sessionId: string, windowStart: number): ToolPartRow[] {
         try {
             return db.prepare(`
-                SELECT call_id, time_created, time_updated, data
+                SELECT message_id, ordinal, call_id, time_created, time_updated
                 FROM session_part
                 WHERE session_id = ? AND type = 'tool' AND time_created >= ?
                 ORDER BY time_created ASC, ordinal ASC
@@ -412,6 +419,29 @@ export class OpencodeToolCallReconciler {
         } catch (error) {
             logger.debug(`[opencode-tool-call-reconciler] session_part read failed for ${sessionId}`, error);
             return [];
+        }
+    }
+
+    /**
+     * Fetches one row's stored payload by its primary key. Null when the row
+     * has no usable key, vanished between the two queries, or the read
+     * failed — every case skips the row like any other ineligible one.
+     */
+    private readToolPartData(db: ReconcilerDatabase, row: ToolPartRow): string | null {
+        // Empty strings count as absent, same as null.
+        const messageId = asString(row.message_id) || null;
+        const ordinal = typeof row.ordinal === 'number' ? row.ordinal : null;
+        if (messageId === null || ordinal === null) {
+            logger.debug('[opencode-tool-call-reconciler] tool part row without a fetchable key skipped');
+            return null;
+        }
+        try {
+            const fetched = db.prepare('SELECT data FROM session_part WHERE message_id = ? AND ordinal = ?')
+                .get(messageId, ordinal) as { data?: unknown } | undefined;
+            return typeof fetched?.data === 'string' ? fetched.data : null;
+        } catch (error) {
+            logger.debug('[opencode-tool-call-reconciler] tool part payload read failed', error);
+            return null;
         }
     }
 
@@ -431,21 +461,24 @@ export class OpencodeToolCallReconciler {
     }
 
     /** Emits one eligible part; returns whether anything was emitted. */
-    private emitPart(sessionId: string, row: ToolPartRow, windowStart: number, nowMs: number): boolean {
+    private emitPart(db: ReconcilerDatabase, sessionId: string, row: ToolPartRow, windowStart: number, nowMs: number): boolean {
         const timeCreated = typeof row.time_created === 'number' ? row.time_created : null;
         const timeUpdated = typeof row.time_updated === 'number' ? row.time_updated : null;
         if (timeCreated === null || timeUpdated === null) return false;
         if (timeCreated < windowStart) return false;
+        // Age and seen filters run before the payload read: after the first
+        // pass nearly every in-window row is already seen, and reading plus
+        // parsing those payloads every tick is the pass's dominant cost.
+        // Rows with a null call_id fall through to the parsed `part.id`
+        // below, after their payload has been fetched.
         if (timeUpdated > nowMs - this.terminalAgeMs) return false;
-        // Dedupe on the row's own call_id before parsing: after the first
-        // pass nearly every in-window row is already seen, and parsing its
-        // payload every tick is the pass's dominant cost. Rows with a null
-        // call_id fall through to the parsed `part.id` below.
         const storedCallId = asString(row.call_id);
         if (storedCallId !== null && this.isSeen(sessionId, storedCallId)) return false;
+        const data = this.readToolPartData(db, row);
+        if (data === null) return false;
         let part: unknown;
         try {
-            part = JSON.parse(typeof row.data === 'string' ? row.data : '');
+            part = JSON.parse(data);
         } catch (error) {
             logger.debug('[opencode-tool-call-reconciler] malformed tool part skipped', error);
             return false;

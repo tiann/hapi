@@ -29,6 +29,15 @@ type DbFixture = {
 
 type RecordedQuery = { sql: string; params: unknown[] };
 
+/**
+ * Synthetic single-row key for fixture part `index`: the reconciler fetches
+ * a payload by `(message_id, ordinal)` only after a row survives the cheap
+ * filters, so the fakes hand out stable keys here.
+ */
+function partKey(index: number): { message_id: string; ordinal: number } {
+    return { message_id: `part-${index}`, ordinal: index };
+}
+
 function toolPart(overrides: {
     callId: string;
     name?: string;
@@ -82,14 +91,32 @@ function fakeDb(fixture: DbFixture, recorded?: RecordedQuery[]): ReconcilerDatab
                     get: () => fixture.sessions[0] ?? undefined
                 };
             }
+            if (trimmed.startsWith('SELECT data FROM session_part')) {
+                return {
+                    all: () => [],
+                    get: (messageId: unknown, ordinal: unknown) => {
+                        recorded?.push({ sql: trimmed, params: [messageId, ordinal] });
+                        const index = fixture.parts.findIndex((part, partIndex) =>
+                            partKey(partIndex).message_id === messageId
+                            && partKey(partIndex).ordinal === Number(ordinal));
+                        if (index < 0) return undefined;
+                        return { data: JSON.stringify(fixture.parts[index]!.data) };
+                    }
+                };
+            }
             if (trimmed.includes('FROM session_part')) {
                 return {
                     all: (...params: unknown[]) => {
                         recorded?.push({ sql: trimmed, params });
                         const sessionId = params[0];
+                        // Superset of the columns either query shape selects:
+                        // the row query ignores `data`, the payload fetch
+                        // reads it through the `get` branch above.
                         return fixture.parts
-                            .filter(part => part.sessionId === sessionId)
-                            .map(part => ({
+                            .map((part, index) => ({ part, index }))
+                            .filter(({ part }) => part.sessionId === sessionId)
+                            .map(({ part, index }) => ({
+                                ...partKey(index),
                                 call_id: part.callId,
                                 time_created: part.timeCreated,
                                 time_updated: part.timeUpdated,
@@ -105,12 +132,30 @@ function fakeDb(fixture: DbFixture, recorded?: RecordedQuery[]): ReconcilerDatab
     };
 }
 
+type RawPartRow = {
+    message_id: string;
+    ordinal: number;
+    call_id: string | null;
+    time_created: number;
+    time_updated: number;
+    data: string;
+};
+
 /** A db fake serving one root session and fixed raw tool-part rows. */
-function singleRootDb(rows: Array<{ call_id: string | null; time_created: number; time_updated: number; data: string }>): ReconcilerDatabase {
+function singleRootDb(rows: RawPartRow[], fetched?: Array<{ message_id: string; ordinal: number }>): ReconcilerDatabase {
     return {
         prepare: (sql: string) => {
             if (sql.includes('sqlite_master')) return { all: () => [], get: () => ({ name: 'session_part' }) };
             if (sql.includes('FROM session_v2')) return { all: () => [{ id: 'ses_root', parent_id: null }], get: () => undefined };
+            if (sql.startsWith('SELECT data FROM session_part')) {
+                return {
+                    all: () => [],
+                    get: (messageId: unknown, ordinal: unknown) => {
+                        fetched?.push({ message_id: String(messageId), ordinal: Number(ordinal) });
+                        return rows.find(row => row.message_id === messageId && row.ordinal === Number(ordinal));
+                    }
+                };
+            }
             if (sql.includes('FROM session_part')) return { all: () => rows, get: () => undefined };
             throw new Error(`unexpected statement: ${sql}`);
         },
@@ -136,7 +181,7 @@ async function reconcile(fixture: DbFixture, options?: {
     const reconciler = new OpencodeToolCallReconciler({
         rootSessionId: 'ses_root',
         attachedAtMs: ATTACHED_AT,
-        isTurnRunning: () => false,
+        isRuntimeBusy: () => false,
         onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
         databasePath: '/unused/opencode.db',
         openDatabase: async () => fakeDb(fixture, options?.recorded),
@@ -291,10 +336,22 @@ describe('OpencodeToolCallReconciler', () => {
         expect(emitted).toEqual([]);
     });
 
-    it('keeps a part at the window margin (attach time minus the fixed slack)', async () => {
+    it('skips a part created a moment before attach even though it is terminal and aged', async () => {
+        // The window starts exactly at the attach moment: a part created
+        // before this run attached may already have been shown by an earlier
+        // run (the hub holds its card under that run's lifetime ids), so
+        // re-emitting it under a fresh lifetime id would duplicate the card.
         const emitted = await reconcile({
             sessions: [['ses_root', null]],
-            parts: [toolPart({ callId: 'call-edge', timeCreated: ATTACHED_AT - 2_000, timeUpdated: IN_WINDOW })]
+            parts: [toolPart({ callId: 'call-pre-attach', timeCreated: ATTACHED_AT - 1, timeUpdated: IN_WINDOW })]
+        });
+        expect(emitted).toEqual([]);
+    });
+
+    it('keeps a part created exactly at the attach moment', async () => {
+        const emitted = await reconcile({
+            sessions: [['ses_root', null]],
+            parts: [toolPart({ callId: 'call-edge', timeCreated: ATTACHED_AT, timeUpdated: IN_WINDOW })]
         });
         expect(emitted).toHaveLength(2);
     });
@@ -318,7 +375,7 @@ describe('OpencodeToolCallReconciler', () => {
         const reconciler = new OpencodeToolCallReconciler({
             rootSessionId: 'ses_root',
             attachedAtMs: ATTACHED_AT,
-            isTurnRunning: () => false,
+            isRuntimeBusy: () => false,
             onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
             databasePath: '/unused/opencode.db',
             openDatabase: async () => fakeDb({
@@ -386,7 +443,7 @@ describe('OpencodeToolCallReconciler', () => {
         const reconciler = new OpencodeToolCallReconciler({
             rootSessionId: 'ses_root',
             attachedAtMs: ATTACHED_AT,
-            isTurnRunning: () => false,
+            isRuntimeBusy: () => false,
             onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
             databasePath: '/unused/opencode.db',
             openDatabase: async () => fakeDb(fixture),
@@ -412,7 +469,7 @@ describe('OpencodeToolCallReconciler', () => {
         const reconciler = new OpencodeToolCallReconciler({
             rootSessionId: 'ses_root',
             attachedAtMs: ATTACHED_AT,
-            isTurnRunning: () => false,
+            isRuntimeBusy: () => false,
             // Mirrors the launcher wiring: every emitted tool event feeds back
             // through markSeen (handleAgentMessage), so a backfilled call's
             // own lifetime id re-enters the dedupe set.
@@ -451,35 +508,61 @@ describe('OpencodeToolCallReconciler', () => {
             sessions: [['ses_root', null], ['ses_child1', 'ses_root']],
             parts: [toolPart({ callId: 'call-win', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 })]
         }, { recorded });
-        const queries = recorded.filter(entry => entry.sql.includes('FROM session_part'));
+        const queries = recorded.filter(entry => entry.sql.includes('time_created >= ?'));
         expect(queries).toHaveLength(2);
         for (const query of queries) {
-            expect(query.sql).toContain('time_created >= ?');
-            expect(query.params[1]).toBe(ATTACHED_AT - 2_000);
+            // The window starts exactly at the attach moment.
+            expect(query.params[1]).toBe(ATTACHED_AT);
         }
+    });
+
+    it('reads payloads only for aged, unseen rows', async () => {
+        const recorded: RecordedQuery[] = [];
+        const emitted = await reconcile({
+            sessions: [['ses_root', null]],
+            parts: [
+                // Shown over ACP: skipped on the row call_id.
+                { ...toolPart({ callId: 'call-seen', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 }) },
+                // Younger than the ACP race margin: not read yet.
+                { ...toolPart({ callId: 'call-fresh', timeCreated: IN_WINDOW + 200, timeUpdated: NOW - 500 }) },
+                // In window, aged and unseen: the only payload worth reading.
+                { ...toolPart({ callId: 'call-new', timeCreated: IN_WINDOW + 400, timeUpdated: IN_WINDOW + 500 }) }
+            ]
+        }, { recorded, markSeen: ['call-seen#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b'] });
+        expect(emitted).toHaveLength(2);
+        expect(emitted[0].message).toMatchObject({ type: 'tool_call', name: 'shell' });
+        // The window query materializes ids and timestamps only; the payload
+        // is fetched once per surviving row — here just the eligible one.
+        const payloadReads = recorded.filter(entry => entry.sql.startsWith('SELECT data FROM session_part'));
+        expect(payloadReads).toHaveLength(1);
+        expect(payloadReads[0]!.params).toEqual([partKey(2).message_id, partKey(2).ordinal]);
     });
 
     it('skips a seen call on its row call_id without parsing the part payload', async () => {
         const emitted: Emitted[] = [];
+        const fetched: Array<{ message_id: string; ordinal: number }> = [];
         const reconciler = new OpencodeToolCallReconciler({
             rootSessionId: 'ses_root',
             attachedAtMs: ATTACHED_AT,
-            isTurnRunning: () => false,
+            isRuntimeBusy: () => false,
             onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
             databasePath: '/unused/opencode.db',
             openDatabase: async () => singleRootDb([{
+                ...partKey(0),
                 call_id: 'call-seen',
                 time_created: IN_WINDOW,
                 time_updated: IN_WINDOW + 100,
                 data: '{{{ malformed'
-            }]),
+            }], fetched),
             now: () => NOW
         });
         reconciler.markSeen('call-seen#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b');
         await reconciler.runOnce();
         expect(emitted).toEqual([]);
-        // The seen check runs on the row's call_id, before any JSON.parse of
-        // the payload — a malformed payload must never even be looked at.
+        // The seen check runs on the row's call_id, before the payload is
+        // even read — a malformed payload must never reach the database's
+        // payload branch, let alone JSON.parse.
+        expect(fetched).toEqual([]);
         const malformedLogs = vi.mocked(logger.debug).mock.calls
             .filter(call => typeof call[0] === 'string' && call[0].includes('malformed'));
         expect(malformedLogs).toEqual([]);
@@ -490,10 +573,11 @@ describe('OpencodeToolCallReconciler', () => {
         const reconciler = new OpencodeToolCallReconciler({
             rootSessionId: 'ses_root',
             attachedAtMs: ATTACHED_AT,
-            isTurnRunning: () => false,
+            isRuntimeBusy: () => false,
             onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
             databasePath: '/unused/opencode.db',
             openDatabase: async () => singleRootDb([{
+                ...partKey(0),
                 call_id: null,
                 time_created: IN_WINDOW,
                 time_updated: IN_WINDOW + 100,
@@ -516,10 +600,11 @@ describe('OpencodeToolCallReconciler', () => {
         const reconciler = new OpencodeToolCallReconciler({
             rootSessionId: 'ses_root',
             attachedAtMs: ATTACHED_AT,
-            isTurnRunning: () => false,
+            isRuntimeBusy: () => false,
             onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
             databasePath: '/unused/opencode.db',
             openDatabase: async () => singleRootDb([{
+                ...partKey(0),
                 call_id: 'call-from-row',
                 time_created: IN_WINDOW,
                 time_updated: IN_WINDOW + 100,
@@ -547,7 +632,7 @@ describe('OpencodeToolCallReconciler', () => {
         const reconciler = new OpencodeToolCallReconciler({
             rootSessionId: 'ses_root',
             attachedAtMs: ATTACHED_AT,
-            isTurnRunning: () => false,
+            isRuntimeBusy: () => false,
             onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
             databasePath: '/unused/opencode.db',
             openDatabase,
@@ -594,7 +679,7 @@ describe('OpencodeToolCallReconciler', () => {
             const reconciler = new OpencodeToolCallReconciler({
                 rootSessionId: 'ses_root',
                 attachedAtMs: ATTACHED_AT,
-                isTurnRunning: () => turnRunning,
+                isRuntimeBusy: () => turnRunning,
                 onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
                 databasePath: '/unused/opencode.db',
                 openDatabase: async () => fakeDb({
@@ -625,7 +710,7 @@ describe('OpencodeToolCallReconciler', () => {
         const reconciler = new OpencodeToolCallReconciler({
             rootSessionId: 'ses_root',
             attachedAtMs: ATTACHED_AT,
-            isTurnRunning: () => turnRunning,
+            isRuntimeBusy: () => turnRunning,
             onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
             databasePath: '/unused/opencode.db',
             openDatabase: async () => fakeDb({
@@ -644,6 +729,36 @@ describe('OpencodeToolCallReconciler', () => {
         expect(emitted).toHaveLength(2);
         // Idempotent: the next prompt end emits nothing new.
         await reconciler.tickAfterPrompt();
+        expect(emitted).toHaveLength(2);
+        reconciler.stop();
+    });
+
+    it('emits nothing when the runtime becomes busy while a pass opens the database, and emits after it frees', async () => {
+        const emitted: Emitted[] = [];
+        let busy = false;
+        let resolveOpen!: (db: ReconcilerDatabase) => void;
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isRuntimeBusy: () => busy,
+            onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
+            databasePath: '/unused/opencode.db',
+            openDatabase: () => new Promise<ReconcilerDatabase>(resolve => { resolveOpen = resolve; }),
+            now: () => NOW
+        });
+        const passing = reconciler.runOnce();
+        // A rewind reserves the runtime while the database open is awaiting.
+        // The pass must recheck before publishing and stay silent.
+        busy = true;
+        resolveOpen(fakeDb({
+            sessions: [['ses_root', null]],
+            parts: [toolPart({ callId: 'call-rewound', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 })]
+        }));
+        expect(await passing).toBe(0);
+        expect(emitted).toEqual([]);
+        // After the runtime frees, the same eligible part is emitted.
+        busy = false;
+        await reconciler.runOnce();
         expect(emitted).toHaveLength(2);
         reconciler.stop();
     });
@@ -667,7 +782,7 @@ describe('OpencodeToolCallReconciler', () => {
         const reconciler = new OpencodeToolCallReconciler({
             rootSessionId: 'ses_root',
             attachedAtMs: ATTACHED_AT,
-            isTurnRunning: () => false,
+            isRuntimeBusy: () => false,
             onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
             databasePath: '/unused/opencode.db',
             openDatabase: async () => failing,
@@ -698,7 +813,7 @@ describe('OpencodeToolCallReconciler', () => {
         const reconciler = new OpencodeToolCallReconciler({
             rootSessionId: 'ses_root',
             attachedAtMs: ATTACHED_AT,
-            isTurnRunning: () => false,
+            isRuntimeBusy: () => false,
             onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
             databasePath: '/unused/opencode.db',
             openDatabase,
@@ -727,7 +842,7 @@ describe('OpencodeToolCallReconciler', () => {
         const reconciler = new OpencodeToolCallReconciler({
             rootSessionId: 'ses_root',
             attachedAtMs: ATTACHED_AT,
-            isTurnRunning: () => false,
+            isRuntimeBusy: () => false,
             onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
             databasePath: '/unused/opencode.db',
             openDatabase,
@@ -791,7 +906,7 @@ describe('OpencodeToolCallReconciler', () => {
             const reconciler = new OpencodeToolCallReconciler({
                 rootSessionId: 'ses_root',
                 attachedAtMs: ATTACHED_AT,
-                isTurnRunning: () => false,
+                isRuntimeBusy: () => false,
                 onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
                 openDatabase,
                 now: () => NOW
@@ -866,7 +981,7 @@ describe('OpencodeToolCallReconciler against a real sqlite file', () => {
         const reconciler = new OpencodeToolCallReconciler({
             rootSessionId: 'ses_root',
             attachedAtMs: attachedAt,
-            isTurnRunning: () => false,
+            isRuntimeBusy: () => false,
             onMessage: (message, createdAt) => emitted.push({ type: message.type, id: message.id, createdAt }),
             databasePath: ${JSON.stringify(databasePath)},
             now: () => now
