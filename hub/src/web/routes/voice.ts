@@ -631,8 +631,8 @@ export function createVoiceRoutes(options: { dataDir?: string; publicUrl?: strin
         if (!getProviderEnvironment().OPENAI_API_KEY?.trim()) {
             return c.json({ error: 'OpenAI API key not configured' }, 400)
         }
-        const publicUrl = options.publicUrl ?? new URL(c.req.url).origin
-        return c.json({ wsUrl: buildVoiceWsUrl(publicUrl, '/api/voice/openai-live-ws') })
+        const proxyPath = '/api/voice/openai-live-ws'
+        return c.json({ wsUrl: options.publicUrl ? buildVoiceWsUrl(options.publicUrl, proxyPath) : proxyPath })
     })
 
     // Check Qwen (DashScope) availability for Qwen Realtime voice sessions

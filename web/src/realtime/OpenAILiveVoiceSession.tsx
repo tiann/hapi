@@ -68,6 +68,7 @@ class OpenAILiveSession implements VoiceSession {
     private readonly deferredPermissions = new Map<string, string>()
     private readonly permissionByCommentary = new Map<string, string>()
     private readonly announcedPermissions = new Set<string>()
+    private readonly submittingPermissions = new Set<string>()
     onStatusChange?: StatusCallback
     onMissedAnnouncement?: () => void
     delegationSetupError?: string
@@ -88,6 +89,7 @@ class OpenAILiveSession implements VoiceSession {
         this.deferredPermissions.clear()
         this.permissionByCommentary.clear()
         this.announcedPermissions.clear()
+        this.submittingPermissions.clear()
         this.pendingMicrophone?.getTracks().forEach(track => track.stop())
         this.pendingMicrophone = null
         this.recorder?.dispose()
@@ -319,9 +321,18 @@ class OpenAILiveSession implements VoiceSession {
                     output = 'Ask the user to clarify which announced permission request they want to handle.'
                 } else if (args.decision !== 'allow' && args.decision !== 'deny') {
                     output = 'Ask the user to explicitly allow or deny this permission request.'
+                } else if (this.submittingPermissions.has(requestId)) {
+                    output = 'This permission decision is still being submitted. Wait for the result.'
                 } else {
-                    this.announcedPermissions.delete(requestId)
-                    output = await realtimeClientTools.processPermissionRequest({ decision: args.decision, request_id: requestId })
+                    this.submittingPermissions.add(requestId)
+                    try {
+                        output = await realtimeClientTools.processPermissionRequest({ decision: args.decision, request_id: requestId })
+                        if (this.socket === socket && typeof output === 'string' && output.startsWith('done ')) {
+                            this.announcedPermissions.delete(requestId)
+                        }
+                    } finally {
+                        if (this.socket === socket) this.submittingPermissions.delete(requestId)
+                    }
                 }
             }
             else output = 'Unknown HAPI voice tool'

@@ -2009,7 +2009,11 @@ export class ApiClient {
     }
 
     async fetchOpenAILiveConnection(): Promise<{ wsUrl: string }> {
-        return this.request('/api/voice/openai-live-connection', { method: 'POST' })
+        const { wsUrl } = await this.request<{ wsUrl: string }>('/api/voice/openai-live-connection', { method: 'POST' })
+        const url = new URL(wsUrl, this.baseUrl ?? window.location.origin)
+        if (url.protocol === 'https:') url.protocol = 'wss:'
+        if (url.protocol === 'http:') url.protocol = 'ws:'
+        return { wsUrl: url.toString() }
     }
 
     async fetchQwenToken(): Promise<{

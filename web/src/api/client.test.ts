@@ -12,6 +12,18 @@ describe('ApiClient error mapping', () => {
         globalThis.fetch = fetchMock as unknown as typeof globalThis.fetch
     })
 
+    it('resolves a GPT-Live proxy path against the HTTPS relay used by the web client', async () => {
+        fetchMock.mockResolvedValueOnce(Response.json({ wsUrl: '/api/voice/openai-live-ws' }))
+        const client = new ApiClient('fixture', { baseUrl: 'https://relay.example.test' })
+        await expect(client.fetchOpenAILiveConnection()).resolves.toEqual({
+            wsUrl: 'wss://relay.example.test/api/voice/openai-live-ws',
+        })
+        expect(fetchMock).toHaveBeenCalledWith(
+            'https://relay.example.test/api/voice/openai-live-connection',
+            expect.objectContaining({ method: 'POST' })
+        )
+    })
+
     it.each([400, 401, 403])('propagates an aborted HTTP %s body instead of treating it as rejected credentials', async status => {
         const controller = new AbortController()
         const body = new ReadableStream({ start(stream) {

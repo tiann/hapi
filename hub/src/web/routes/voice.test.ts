@@ -41,7 +41,7 @@ test('OpenAI Live connection requires auth and returns only the Hub proxy URL', 
         expect(response.status).toBe(200)
         const body = await response.json() as { wsUrl: string }
         expect(Object.keys(body)).toEqual(['wsUrl'])
-        expect(new URL(body.wsUrl).pathname).toBe('/api/voice/openai-live-ws')
+        expect(body.wsUrl).toBe('/api/voice/openai-live-ws')
         expect(body.wsUrl).not.toContain('server-only-openai-key')
     } finally {
         if (previous === undefined) delete process.env.OPENAI_API_KEY

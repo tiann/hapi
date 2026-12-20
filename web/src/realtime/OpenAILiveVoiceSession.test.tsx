@@ -183,7 +183,7 @@ it('rejects setup if the microphone ends while the recorder is initializing', as
 
 it('dispatches a permission decision only for an identified and acknowledged request', async () => {
     setup()
-    mocks.permissionTool.mockResolvedValue('done')
+    mocks.permissionTool.mockResolvedValueOnce('error (failed to allow permission)').mockResolvedValue('done [confirmed]')
     const started = startRealtimeSession('coding-session', '')
     await waitFor(() => expect(Socket.instances).toHaveLength(1))
     const [socket] = Socket.instances
@@ -197,6 +197,7 @@ it('dispatches a permission decision only for an identified and acknowledged req
         await socket.receive({ type: 'session.commentary.appended', client_event_id: announcement.event_id })
     }
     for (const [id, args] of [
+        ['first-attempt', { decision: 'allow', request_id: 'second' }],
         ['identified', { decision: 'allow', request_id: 'second' }],
         ['ambiguous', { decision: 'allow' }],
         ['repeat', { decision: 'allow', request_id: 'second' }],
@@ -208,8 +209,10 @@ it('dispatches a permission decision only for an identified and acknowledged req
         })
         await socket.response(id, { type: 'response.completed', response: { id } })
     }
-    expect(mocks.permissionTool).toHaveBeenCalledOnce()
-    expect(mocks.permissionTool).toHaveBeenCalledWith({ decision: 'allow', request_id: 'second' })
+    expect(mocks.permissionTool.mock.calls).toEqual([
+        [{ decision: 'allow', request_id: 'second' }],
+        [{ decision: 'allow', request_id: 'second' }],
+    ])
     expect(socket.sentEvents()).toContainEqual(expect.objectContaining({
         type: 'response.item.create', item: expect.objectContaining({ call_id: 'ambiguous', output: expect.stringContaining('clarify') }),
     }))
