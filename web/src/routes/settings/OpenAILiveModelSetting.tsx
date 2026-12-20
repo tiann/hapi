@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { BUILTIN_OPENAI_LIVE_MODELS, isOpenAILiveModelId } from '@hapi/protocol/voice'
 import type { ApiClient } from '@/api/client'
@@ -12,9 +12,14 @@ export function OpenAILiveModelSetting({ api }: { api: ApiClient }) {
     const inputId = useId()
     const [model, setModel] = useState(readStoredOpenAILiveModel)
     const [draft, setDraft] = useState<string | null>(null)
+    const refreshRequested = useRef(false)
     const discovery = useQuery({
         queryKey: ['openai-live-models'],
-        queryFn: ({ signal }) => api.fetchOpenAILiveModels(signal),
+        queryFn: ({ signal }) => {
+            const refresh = refreshRequested.current
+            refreshRequested.current = false
+            return api.fetchOpenAILiveModels(signal, refresh)
+        },
         staleTime: 60_000,
         retry: false
     })
@@ -28,7 +33,7 @@ export function OpenAILiveModelSetting({ api }: { api: ApiClient }) {
     }
 
     return (
-        <div className="space-y-2 py-3">
+        <div className="space-y-2 px-3 py-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
                 <label htmlFor={inputId} className="text-sm font-medium">{t('settings.voice.openaiLive.model')}</label>
                 <div className="flex max-w-full items-center gap-2">
@@ -44,7 +49,10 @@ export function OpenAILiveModelSetting({ api }: { api: ApiClient }) {
                         {models.map((id) => <option key={id} value={id}>{id}</option>)}
                         <option value="">{t('settings.voice.openaiLive.customModel')}</option>
                     </SelectControl>
-                    <Button type="button" variant="outline" size="sm" disabled={discovery.isFetching} onClick={() => void discovery.refetch()}>
+                    <Button type="button" variant="outline" size="sm" disabled={discovery.isFetching} onClick={() => {
+                        refreshRequested.current = true
+                        void discovery.refetch()
+                    }}>
                         {t('settings.voice.openaiLive.refreshModels')}
                     </Button>
                 </div>

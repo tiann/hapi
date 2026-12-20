@@ -27,7 +27,7 @@ function createApp(dataDir?: string) {
     return app
 }
 
-test('GPT-Live model discovery filters the project catalog and caches it by credential', async () => {
+test('GPT-Live model discovery filters, caches, and refreshes the project catalog', async () => {
     const app = createApp()
     const path = '/api/voice/openai-live-models'
     const previous = process.env.OPENAI_API_KEY
@@ -55,12 +55,21 @@ test('GPT-Live model discovery filters the project catalog and caches it by cred
             headers: { Authorization: 'Bearer test-live-key' }
         }))
 
+        upstream.mockResolvedValueOnce(Response.json({ data: [{ id: 'gpt-live-1.11' }] }))
+        const updated = await app.request(path + '?refresh=1', { headers })
+        expect(await updated.json()).toEqual({ models: ['gpt-live-1.11'] })
+        expect(await (await app.request(path, { headers })).json()).toEqual({ models: ['gpt-live-1.11'] })
+        expect(upstream).toHaveBeenCalledTimes(2)
+
         process.env.OPENAI_API_KEY = 'new-live-key'
-        upstream.mockResolvedValue(new Response('private provider error', { status: 403 }))
+        upstream.mockResolvedValueOnce(new Response('private provider error', { status: 503 }))
         const failed = await app.request(path, { headers })
         expect(failed.status).toBe(502)
         expect(await failed.json()).toEqual({ error: 'OpenAI model discovery failed' })
-        expect(upstream).toHaveBeenCalledTimes(2)
+        upstream.mockResolvedValueOnce(Response.json({ data: [{ id: 'gpt-live-1.12' }] }))
+        const recovered = await app.request(path, { headers })
+        expect(await recovered.json()).toEqual({ models: ['gpt-live-1.12'] })
+        expect(upstream).toHaveBeenCalledTimes(4)
     } finally {
         upstream.mockRestore()
         if (previous === undefined) delete process.env.OPENAI_API_KEY

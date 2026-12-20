@@ -2008,8 +2008,9 @@ export class ApiClient {
         })
     }
 
-    async fetchOpenAILiveModels(signal?: AbortSignal): Promise<{ models: string[] }> {
-        return await this.request('/api/voice/openai-live-models', { signal })
+    async fetchOpenAILiveModels(signal?: AbortSignal, refresh = false): Promise<{ models: string[] }> {
+        const path = refresh ? '/api/voice/openai-live-models?refresh=1' : '/api/voice/openai-live-models'
+        return await this.request(path, { signal })
     }
 
     async fetchOpenAILiveConnection(): Promise<{ wsUrl: string }> {

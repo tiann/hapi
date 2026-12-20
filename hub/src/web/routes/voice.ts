@@ -73,6 +73,7 @@ const OPENAI_LIVE_MODELS_CACHE_MS = 60_000
 const openAILiveModelsSchema = z.object({
     data: z.array(z.object({ id: z.string(), shutdown_date: z.string().nullish() }))
 })
+type OpenAILiveModelsCache = { apiKey: string; expiresAt: number | null; models: Promise<string[]> }
 
 async function fetchOpenAILiveModels(apiKey: string): Promise<string[]> {
     const response = await fetch('https://api.openai.com/v1/models', {
@@ -532,7 +533,7 @@ const transcriptionCredentialsUpdateSchema = z.object({
 export function createVoiceRoutes(options: { dataDir?: string } = {}): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
     const resolveDataDir = () => options.dataDir ?? getConfiguration().dataDir
-    let openAILiveModelsCache: { apiKey: string; expiresAt: number; models: Promise<string[]> } | undefined
+    let openAILiveModelsCache: OpenAILiveModelsCache | undefined
 
     // Hub default backend + all backends with credentials configured
     app.get('/voice/backend', (c) => {
@@ -655,12 +656,22 @@ export function createVoiceRoutes(options: { dataDir?: string } = {}): Hono<WebA
             return c.json({ error: 'OpenAI API key not configured' }, 400)
         }
 
-        const now = Date.now()
-        if (openAILiveModelsCache?.apiKey !== apiKey || openAILiveModelsCache.expiresAt <= now) {
-            openAILiveModelsCache = { apiKey, expiresAt: now + OPENAI_LIVE_MODELS_CACHE_MS, models: fetchOpenAILiveModels(apiKey) }
+        const refresh = c.req.query('refresh') === '1'
+        let cached = openAILiveModelsCache
+        if (cached?.apiKey !== apiKey || (cached.expiresAt !== null && (refresh || cached.expiresAt <= Date.now()))) {
+            const entry: OpenAILiveModelsCache = {
+                apiKey, expiresAt: null, models: fetchOpenAILiveModels(apiKey)
+            }
+            cached = entry
+            openAILiveModelsCache = entry
+            void entry.models.then(() => {
+                entry.expiresAt = Date.now() + OPENAI_LIVE_MODELS_CACHE_MS
+            }, () => {
+                if (openAILiveModelsCache === entry) openAILiveModelsCache = undefined
+            })
         }
         try {
-            return c.json({ models: await openAILiveModelsCache.models })
+            return c.json({ models: await cached.models })
         } catch {
             return c.json({ error: 'OpenAI model discovery failed' }, 502)
         }
