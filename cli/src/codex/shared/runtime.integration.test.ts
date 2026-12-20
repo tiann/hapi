@@ -125,6 +125,54 @@ describe.skipIf(process.env.HAPI_RUN_SHARED_CODEX_TESTS !== '1')('installed Code
             await rm(home, { recursive: true, force: true, maxRetries: 3 });
         }
     }, 60_000);
+    it('reports a queued prompt blocked by a UserPromptSubmit hook with its reason', async () => {
+        const home = await mkdtemp('/tmp/hapi-shared-hook-'); state.home = home;
+        const ch = join(home, 'codex'); const cwd = join(home, 'work'); await mkdir(ch); await mkdir(cwd);
+        const modelRequests: unknown[] = [];
+        const http = createServer((request, response) => {
+            const chunks: Buffer[] = [];
+            request.on('data', chunk => chunks.push(Buffer.from(chunk)));
+            request.on('end', () => {
+                if (!request.url?.endsWith('/responses')) { response.writeHead(404).end(); return; }
+                modelRequests.push(JSON.parse(Buffer.concat(chunks).toString()));
+                const id = randomUUID();
+                const events = [{ type: 'response.created', response: { id } },
+                    { type: 'response.output_item.done', item: { type: 'message', role: 'assistant', id: `msg_${id}`, content: [{ type: 'output_text', text: 'MOCK ANSWER' }] } },
+                    { type: 'response.completed', response: { id, usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } }];
+                response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+                response.end(events.map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''));
+            });
+        });
+        await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
+        const port = (http.address() as { port: number }).port;
+        // Blocks only prompts containing BLOCK ME, like a quota guard returning {"decision":"block"}.
+        // Codex trusts a hook by a content hash, which does not include the hooks.json path.
+        const command = `/bin/sh -c 'if grep -q "BLOCK ME"; then printf "%s\\n" "{\\"decision\\":\\"block\\",\\"reason\\":\\"HAPI test hook: wait for reset.\\"}"; fi'`;
+        await writeFile(join(ch, 'hooks.json'), JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command, timeout: 10 }] }] } }));
+        await writeFile(join(ch, 'config.toml'), `model = "mock-model"\nmodel_provider = "mock_provider"\napproval_policy = "never"\nsandbox_mode = "read-only"\ncheck_for_update_on_startup = false\n[model_providers.mock_provider]\nname = "Isolated mock"\nbase_url = "http://127.0.0.1:${port}/v1"\nwire_api = "responses"\nrequires_openai_auth = false\nsupports_websockets = false\nrequest_max_retries = 0\nstream_max_retries = 0\n[analytics]\nenabled = false\n[feedback]\nenabled = false\n[projects."${cwd}"]\ntrust_level = "trusted"\n[hooks.state."${join(ch, 'hooks.json')}:user_prompt_submit:0:0"]\ntrusted_hash = "sha256:d6f0ce2c65eca4ecf8adb360f7b397f3dbbbc056ef16dd12568b17cc581c519b"\n`);
+        vi.stubEnv('CODEX_HOME', ch); vi.stubEnv('HOME', home);
+        const { runSharedRuntime } = await import('./runtime');
+        let ready!: (value: import('./runtime').RuntimeReady) => void;
+        const readiness = new Promise<import('./runtime').RuntimeReady>(resolve => { ready = resolve; });
+        const abort = new AbortController();
+        const running = runSharedRuntime({ workingDirectory: cwd }, ready, abort.signal);
+        try {
+            const { sessionId } = await Promise.race([readiness, running.then(() => { throw new Error('Runtime stopped before ready'); })]);
+            const web = state.sessions.get(sessionId)!;
+            web.user?.({ content: { text: 'BLOCK ME please' } }, 'blocked-1');
+            await vi.waitFor(() => expect(web.messages).toContainEqual({ type: 'message', message: 'A prompt hook blocked a Codex turn: HAPI test hook: wait for reset.' }), { timeout: 15_000 });
+            expect(web.consumed).not.toContain('blocked-1');
+            expect(modelRequests).toHaveLength(0);
+            web.user?.({ content: { text: 'HELLO AFTER BLOCK' } }, 'allowed-1');
+            await vi.waitFor(() => expect(web.consumed).toContain('allowed-1'), { timeout: 15_000 });
+            await vi.waitFor(() => expect(web.messages).toContainEqual(expect.objectContaining({ type: 'message', message: 'MOCK ANSWER' })), { timeout: 15_000 });
+            expect(web.consumed).not.toContain('blocked-1');
+        } finally {
+            abort.abort(); await running.catch(() => {});
+            await new Promise<void>(resolve => http.close(() => resolve()));
+            await rm(home, { recursive: true, force: true, maxRetries: 3 });
+        }
+    }, 60_000);
     it('seeds the generated fork title before binding child history', async () => {
         const home = await mkdtemp('/tmp/hapi-shared-fork-summary-'); state.home = home;
         const ch = join(home, 'codex'); const cwd = join(home, 'work'); await mkdir(ch); await mkdir(cwd);

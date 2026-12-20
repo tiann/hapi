@@ -37,6 +37,8 @@ export function HoverTooltip(props: {
     className?: string
     /** Parent-focus reveal classes (e.g. SESSION_ROW_TOOLTIP_FOCUS_CLASS). */
     revealOnParentFocusClass?: string
+    /** When false, the bubble does not open on local hover (keyboard combined tip). */
+    revealOnHover?: boolean
     /** Optional classes for the tooltip panel (e.g. wider popover). */
     tooltipClassName?: string
     open?: boolean
@@ -47,6 +49,7 @@ export function HoverTooltip(props: {
     const align = props.align ?? 'center'
     const spansRow = align === 'row'
     const isHelpGroup = props.hoverGroup === 'help'
+    const revealOnHover = props.revealOnHover !== false
 
     const alignClasses = spansRow
         ? 'left-1 right-1 w-auto'
@@ -65,7 +68,7 @@ export function HoverTooltip(props: {
                 props.className
             )}
         >
-            <span className="inline-flex">
+            <span className="inline-flex min-w-0 max-w-full">
                 {props.target}
             </span>
             <span
@@ -79,9 +82,11 @@ export function HoverTooltip(props: {
                     side === 'top' ? 'bottom-full mb-1' : 'top-full mt-1',
                     alignClasses,
                     'opacity-0 invisible',
-                    isHelpGroup
-                        ? 'group-hover/help-tooltip:opacity-100 group-hover/help-tooltip:visible group-focus-within/help-tooltip:opacity-100 group-focus-within/help-tooltip:visible'
-                        : 'group-hover/hover-tooltip:opacity-100 group-hover/hover-tooltip:visible',
+                    !revealOnHover
+                        ? ''
+                        : isHelpGroup
+                            ? 'group-hover/help-tooltip:opacity-100 group-hover/help-tooltip:visible group-focus-within/help-tooltip:opacity-100 group-focus-within/help-tooltip:visible'
+                            : 'group-hover/hover-tooltip:opacity-100 group-hover/hover-tooltip:visible',
                     props.revealOnParentFocusClass,
                     props.open && 'opacity-100 visible',
                     props.tooltipClassName,

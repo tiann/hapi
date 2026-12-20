@@ -1,4 +1,5 @@
 import type { ApiSessionClient } from '@/api/apiSession'
+import type { AgentState } from '@/api/types'
 import type { AgentBackend, PermissionRequest, PermissionResponse } from '@/agent/types'
 import type { PermissionMode } from '@hapi/protocol/types'
 import { deriveToolInput, deriveToolName, sanitizePermissionToolInput } from '@/agent/utils'
@@ -48,6 +49,42 @@ function mapDecisionToOutcome(
     }
     const optionId = pickOptionId(request, ['reject_once', 'reject_always'])
     return optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' }
+}
+
+type CompletedRequests = NonNullable<AgentState['completedRequests']>
+
+/**
+ * Automatic approvals kept in agent state. They used to stay forever, each with
+ * the tool's full input, and the whole agent state goes to the hub on every
+ * change: one long always-proceed session reached 9,102 of them (14.8 MB), which
+ * the hub validated, stored and broadcast again for every tool call. The tool
+ * call's own message already carries its input. Requests the user answered are
+ * all kept.
+ */
+export const AUTO_APPROVAL_HISTORY_LIMIT = 200
+
+// An automatic approval completes the moment it is created; a request the user
+// answered completes later.
+function isAutoApproval(entry: CompletedRequests[string]): boolean {
+    return entry.status === 'approved'
+        && entry.answers === undefined
+        && entry.createdAt != null
+        && entry.createdAt === entry.completedAt
+}
+
+export function withAutoApproval(
+    completed: AgentState['completedRequests'],
+    id: string,
+    entry: CompletedRequests[string]
+): CompletedRequests {
+    const next: CompletedRequests = { ...completed, [id]: entry }
+    const automatic = Object.keys(next)
+        .filter((key) => isAutoApproval(next[key]!))
+        .sort((a, b) => (next[a]!.completedAt ?? 0) - (next[b]!.completedAt ?? 0))
+    for (const key of automatic.slice(0, Math.max(0, automatic.length - AUTO_APPROVAL_HISTORY_LIMIT))) {
+        delete next[key]
+    }
+    return next
 }
 
 /** Shared HAPI permission bridge for ACP agents with one-shot choices. */
@@ -116,7 +153,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             const decision = this.options.autoApproveOnce && autoDecision === 'approved_for_session'
                 ? 'approved'
                 : autoDecision
-            void this.autoApprove(request, toolName, toolInput, decision)
+            void this.autoApprove(request, toolName, decision)
             return
         }
 
@@ -133,25 +170,22 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
     private async autoApprove(
         request: PermissionRequest,
         toolName: string,
-        toolInput: unknown,
         decision: AutoApprovalDecision
     ): Promise<void> {
         await this.backend.respondToPermission(request.sessionId, request, mapDecisionToOutcome(request, decision))
         const timestamp = Date.now()
         this.client.updateAgentState((currentState) => ({
             ...currentState,
-            completedRequests: {
-                ...currentState.completedRequests,
-                [request.id]: {
-                    tool: toolName,
-                    toolCallId: request.toolCallId,
-                    arguments: toolInput,
-                    createdAt: timestamp,
-                    completedAt: timestamp,
-                    status: 'approved',
-                    decision
-                }
-            }
+            completedRequests: withAutoApproval(currentState.completedRequests, request.id, {
+                tool: toolName,
+                toolCallId: request.toolCallId,
+                // The schema requires the key; the tool call's message has the input.
+                arguments: null,
+                createdAt: timestamp,
+                completedAt: timestamp,
+                status: 'approved',
+                decision
+            })
         }))
     }
 
