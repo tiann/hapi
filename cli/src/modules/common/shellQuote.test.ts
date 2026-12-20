@@ -51,11 +51,17 @@ describe('Windows workspace path quoting (tiann/hapi#3011 review follow-up)', ()
     // performs on the raw command line BEFORE that tokenization, quotes or
     // not; the two layers are independent, and nothing at this layer can
     // defeat the first one (see windowsCommandQuote's own comment above).
-    // This repo's only Windows CI job runs one unrelated file (see
-    // .github/workflows/test.yml's windows-codex-mcp), so this can only be
-    // answered for real with `it.runIf(win32)` — run it by hand on Windows
-    // to reconfirm. A %VAR%-shaped substring round-tripping unchanged here
-    // would mean cmd.exe no longer expands it; a mismatch confirms the risk.
+    // NOT A GATE — DOES NOT RUN IN THIS REPO'S CI. Every job here besides
+    // windows-codex-mcp runs on ubuntu-latest, so `it.runIf(win32)` always
+    // evaluates false and this is always skipped; windows-codex-mcp itself
+    // runs exactly one unrelated file (see .github/workflows/test.yml), so
+    // this specific assertion has never executed anywhere (confirmed:
+    // tiann/hapi#3015, which widens the question — 29 test files in this
+    // repo gate on win32 the same way). A skip here reads as "covered" in a
+    // green run; it is a message for a human who runs it by hand on real
+    // Windows, not evidence. A %VAR%-shaped substring round-tripping
+    // unchanged would mean cmd.exe no longer expands it; a mismatch
+    // confirms the risk.
     it.runIf(process.platform === 'win32')('a %ENVVAR%-shaped path segment round-trips through cmd.exe unchanged, or this is a live injection risk', () => {
         const script = 'process.stdout.write(JSON.stringify(process.argv.slice(1)))';
         const literalPath = 'C:\\Users\\hapi\\%HAPI_SHELLQUOTE_PROBE_3011%\\project';
