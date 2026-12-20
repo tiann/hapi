@@ -45,6 +45,7 @@ type PendingSpokenUpdate = {
     permissionId?: string
     timeout: ReturnType<typeof setTimeout>
 }
+type PendingCommentary = { permissionId?: string; timeout: ReturnType<typeof setTimeout> }
 type LiveEvent = {
     type: string
     delta?: string
@@ -66,7 +67,8 @@ class OpenAILiveSession implements VoiceSession {
     private readonly pendingSpokenUpdates = new Map<string, PendingSpokenUpdate>()
     private deferredAnnouncements: string[] | null = null
     private readonly deferredPermissions = new Map<string, string>()
-    private readonly permissionByCommentary = new Map<string, string>()
+    private readonly pendingCommentary = new Map<string, PendingCommentary>()
+    private briefingRequested = false
     private readonly announcedPermissions = new Set<string>()
     private readonly submittingPermissions = new Set<string>()
     onStatusChange?: StatusCallback
@@ -87,7 +89,9 @@ class OpenAILiveSession implements VoiceSession {
         this.pendingSpokenUpdates.clear()
         this.deferredAnnouncements = null
         this.deferredPermissions.clear()
-        this.permissionByCommentary.clear()
+        for (const commentary of this.pendingCommentary.values()) clearTimeout(commentary.timeout)
+        this.pendingCommentary.clear()
+        this.briefingRequested = false
         this.announcedPermissions.clear()
         this.submittingPermissions.clear()
         this.pendingMicrophone?.getTracks().forEach(track => track.stop())
@@ -109,9 +113,10 @@ class OpenAILiveSession implements VoiceSession {
         this.dispose()
         this.deferredAnnouncements = []
         this.onStatusChange?.('connecting')
-        const context = new AudioContext({ sampleRate: 24000 })
-        this.context = context
+        let context: AudioContext | null = null
         try {
+            context = new AudioContext({ sampleRate: 24000 })
+            this.context = context
             await context.resume()
             const { wsUrl } = await this.api.fetchOpenAILiveConnection()
             if (this.context !== context) return
@@ -200,11 +205,14 @@ class OpenAILiveSession implements VoiceSession {
                             const announcements = this.deferredAnnouncements ?? []
                             this.deferredPermissions.clear()
                             this.deferredAnnouncements = null
+                            const wantsBriefing = isVoiceProactiveSummaryEnabled()
                             if (pending.size || announcements.length) {
+                                this.briefingRequested = wantsBriefing
                                 for (const [id, message] of pending) this.sendSpokenUpdate(message, id)
                                 for (const announcement of announcements) this.sendTextMessage(announcement)
+                                this.sendBriefingWhenReady()
                             } else {
-                                this.sendTextMessage(isVoiceProactiveSummaryEnabled()
+                                this.sendTextMessage(wantsBriefing
                                     ? 'Give a brief spoken summary of the connected coding session.'
                                     : 'Greet the user and invite them to speak.')
                             }
@@ -225,11 +233,7 @@ class OpenAILiveSession implements VoiceSession {
                             }
                         }
                     } else if (event.type === 'session.commentary.appended' && event.client_event_id) {
-                        const permissionId = this.permissionByCommentary.get(event.client_event_id)
-                        if (permissionId) {
-                            this.permissionByCommentary.delete(event.client_event_id)
-                            this.announcedPermissions.add(permissionId)
-                        }
+                        this.settleCommentary(event.client_event_id, true)
                     } else if (event.type === 'response.event') {
                         const response = event.event
                         const delegationId = event.delegation_id ?? null
@@ -272,10 +276,9 @@ class OpenAILiveSession implements VoiceSession {
                         }
                         if (!connected) throw new Error(event.error?.message || 'OpenAI Live API error')
                         const clientEventId = event.error?.client_event_id
-                        if (clientEventId) this.permissionByCommentary.delete(clientEventId)
                         const update = clientEventId ? this.pendingSpokenUpdates.get(clientEventId) : undefined
                         if (update) this.discardSpokenUpdate(update)
-                        else if (clientEventId?.startsWith(COMMENTARY_EVENT_PREFIX)) this.onMissedAnnouncement?.()
+                        else if (clientEventId) this.settleCommentary(clientEventId, false)
                         // Errors without a client command can interrupt current speech.
                         // The close event or transport determines when the session ends.
                         if (!clientEventId) this.player?.clearQueue()
@@ -357,19 +360,39 @@ class OpenAILiveSession implements VoiceSession {
         clearTimeout(update.timeout)
         for (const id of update.eventIds) this.pendingSpokenUpdates.delete(id)
         this.onMissedAnnouncement?.()
+        this.sendBriefingWhenReady()
+    }
+
+    private settleCommentary(eventId: string, accepted: boolean): void {
+        const commentary = this.pendingCommentary.get(eventId)
+        if (!commentary) return
+        clearTimeout(commentary.timeout)
+        this.pendingCommentary.delete(eventId)
+        if (!accepted) this.onMissedAnnouncement?.()
+        else if (commentary.permissionId) this.announcedPermissions.add(commentary.permissionId)
+        this.sendBriefingWhenReady()
+    }
+
+    private sendBriefingWhenReady(): void {
+        if (!this.briefingRequested || this.pendingCommentary.size || this.pendingSpokenUpdates.size) return
+        this.briefingRequested = false
+        this.sendTextMessage('Give a brief spoken summary of the connected coding session.')
     }
 
     private appendContext(
         type: 'session.commentary.append' | 'session.thinking.append',
         content: string,
-        eventId = (type === 'session.commentary.append' ? COMMENTARY_EVENT_PREFIX : APPEND_EVENT_PREFIX) + ++this.appendSequence
+        eventId = APPEND_EVENT_PREFIX + ++this.appendSequence
     ): void {
         this.send({ type, event_id: eventId, delegation_id: null, content })
     }
 
     private appendCommentary(content: string, permissionId?: string): void {
         const eventId = COMMENTARY_EVENT_PREFIX + ++this.appendSequence
-        if (permissionId) this.permissionByCommentary.set(eventId, permissionId)
+        this.pendingCommentary.set(eventId, {
+            permissionId,
+            timeout: setTimeout(() => this.settleCommentary(eventId, false), SPOKEN_CONTEXT_TIMEOUT_MS),
+        })
         this.appendContext('session.commentary.append', content, eventId)
     }
 

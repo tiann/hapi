@@ -106,8 +106,59 @@ function setup(micMuted = false) {
 afterEach(() => {
     cleanup()
     registerVoiceHooksStore(() => null, () => [])
+    localStorage.removeItem('hapi-voice-proactive')
     vi.useRealTimers()
     vi.unstubAllGlobals()
+})
+
+it('reports a synchronous audio initialization failure in the voice status', async () => {
+    const { status } = setup()
+    vi.stubGlobal('AudioContext', class {
+        constructor() { throw new Error('Audio unavailable') }
+    })
+    await startRealtimeSession('coding-session', '')
+    expect(status).toHaveBeenLastCalledWith('error', 'Audio unavailable')
+    expect(isVoiceSessionStarted()).toBe(false)
+    expect(Socket.instances).toHaveLength(0)
+})
+
+it('announces a pending permission before giving the requested opening briefing', async () => {
+    const session = { id: 'coding-session', agentState: { requests: {
+        permission: { tool: 'Read', arguments: { path: 'notes.md' } },
+    } } } as unknown as Session
+    registerVoiceHooksStore(() => session, () => [])
+    setup()
+    localStorage.setItem('hapi-voice-proactive', 'true')
+    const started = startRealtimeSession(session.id, '')
+    await waitFor(() => expect(Socket.instances).toHaveLength(1))
+    const [socket] = Socket.instances
+    await socket.receive({ type: 'session.started' })
+    await started
+    const [permission] = socket.sentEvents()
+    expect(socket.sentEvents()).toHaveLength(1)
+    expect(permission.content).toContain('notes.md')
+    await socket.receive({ type: 'session.commentary.appended', client_event_id: permission.event_id })
+    expect(socket.sentEvents()[1]).toMatchObject({
+        type: 'session.commentary.append', content: expect.stringContaining('brief spoken summary'),
+    })
+})
+
+it('notifies the user when a short permission announcement is never acknowledged', async () => {
+    const { status } = setup()
+    const started = startRealtimeSession('coding-session', '')
+    await waitFor(() => expect(Socket.instances).toHaveLength(1))
+    const [socket] = Socket.instances
+    await socket.receive({ type: 'session.started' })
+    await started
+    const [greeting] = socket.sentEvents()
+    await socket.receive({ type: 'session.commentary.appended', client_event_id: greeting.event_id })
+    vi.useFakeTimers()
+    voiceHooks.onPermissionRequested('coding-session', 'missing-ack', 'Read', { path: 'notes.md' })
+    act(() => vi.advanceTimersByTime(60_000))
+
+    expect(screen.getByText(/review any pending permissions/)).toBeVisible()
+    expect(status).toHaveBeenLastCalledWith('connected')
+    expect(socket.close).not.toHaveBeenCalled()
 })
 
 it('sends the persona after upgrade and queues permission speech during history delivery', async () => {
