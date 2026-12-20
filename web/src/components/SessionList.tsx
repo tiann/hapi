@@ -26,7 +26,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ArchiveSessionDialog } from '@/components/ArchiveSessionDialog'
 import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
 import { ProjectGroupRow } from '@/components/ProjectGroupRow'
-import { ArchiveIcon, CheckIcon, CopyIcon, InfoIcon, LoaderIcon, MarkAllReadIcon, PinOffIcon } from '@/components/icons'
+import { ArchiveIcon, CheckIcon, CopyIcon, InfoIcon, LoaderIcon, MarkAllReadIcon, MinusCircleIcon, PinOffIcon } from '@/components/icons'
 import { useFue } from '@/lib/use-fue'
 import { FueCallout, FueDot } from '@/components/Fue'
 import { safeCopyToClipboard } from '@/lib/clipboard'
@@ -1634,22 +1634,39 @@ export function SessionListSearch(props: {
         </>
     ) : null
 
+    // Exclude mode is used in a tiny fraction of searches (tiann/hapi#3008),
+    // so the control carries no label — and no row width — until it's
+    // actually doing something non-default.
+    const isSearchMatchModeActive = searchMatchMode !== 'default'
+
     const renderSearchMatchMode = () => canChangeSearchMatchMode && searchMode === 'metadata' ? (
         <div className="relative shrink-0">
             <button
                 type="button"
+                data-testid="session-list-search-match-mode"
                 aria-label={t('sessions.search.scope.toggle')}
                 aria-expanded={searchMatchModeOpen}
+                title={isSearchMatchModeActive ? t(`sessions.search.scope.${searchMatchMode}`) : t('sessions.search.scope.toggle')}
                 onClick={() => setSearchMatchModeOpen(open => !open)}
-                className="flex h-full w-auto items-center gap-0.5 border-r border-[var(--app-border)] px-1.5 text-xs leading-none text-[var(--app-hint)] transition-colors hover:text-[var(--app-fg)]"
+                className={cn(
+                    'flex h-full items-center gap-0.5 border-r border-[var(--app-border)] text-xs leading-none transition-colors',
+                    isSearchMatchModeActive
+                        ? 'w-auto bg-[var(--app-subtle-bg)] px-1.5 text-[var(--app-link)]'
+                        : 'w-10 shrink-0 justify-center text-[var(--app-hint)] hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)]'
+                )}
             >
-                <span className="shrink-0 whitespace-nowrap leading-none">
-                    {t(`sessions.search.scope.${searchMatchMode}`)}
-                </span>
-                <ChevronDownIcon className={cn(
-                    'h-3.5 w-3.5 shrink-0 transition-transform duration-200',
-                    searchMatchModeOpen && 'rotate-180'
-                )} />
+                <MinusCircleIcon className="h-4 w-4 shrink-0" />
+                {isSearchMatchModeActive ? (
+                    <>
+                        <span className="shrink-0 whitespace-nowrap leading-none">
+                            {t(`sessions.search.scope.${searchMatchMode}`)}
+                        </span>
+                        <ChevronDownIcon className={cn(
+                            'h-3.5 w-3.5 shrink-0 transition-transform duration-200',
+                            searchMatchModeOpen && 'rotate-180'
+                        )} />
+                    </>
+                ) : null}
             </button>
             {searchMatchModeOpen ? (
                 <div className="absolute left-0 top-full z-30 mt-1 flex w-max min-w-full flex-col gap-0.5 overflow-hidden rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-0.5 shadow-lg">
