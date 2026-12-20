@@ -69,6 +69,14 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi.push.subscriptionChanged',
     'hapi.sessionReadState.changed',
     'hapi:codex-imported-sessions-updated',
+    // Not storage keys: CSS class names in ShareTurnDialog.tsx, swept up
+    // because the scanner matches any hapi-prefixed literal in a file that
+    // also mentions localStorage/STORAGE_KEY anywhere (the file's real
+    // setting, hapi-share-preview-fullscreen, is what triggers the scan).
+    'hapi-share-hidden-content-spacer',
+    'hapi-share-export-root',
+    'hapi-share-preview-scroll',
+    'hapi-share-preview-root',
 ])
 
 function sourceFiles(dir: string): string[] {
