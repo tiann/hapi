@@ -69,6 +69,12 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi.push.subscriptionChanged',
     'hapi.sessionReadState.changed',
     'hapi:codex-imported-sessions-updated',
+    // Share preview DOM classes, not storage keys.
+    'hapi-share-preview-fullscreen',
+    'hapi-share-hidden-content-spacer',
+    'hapi-share-export-root',
+    'hapi-share-preview-scroll',
+    'hapi-share-preview-root',
 ])
 
 function sourceFiles(dir: string): string[] {
