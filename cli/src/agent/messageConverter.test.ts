@@ -241,6 +241,55 @@ describe('convertAgentMessage', () => {
         expect(convertAgentMessage({ type: 'not_a_real_type' } as never)).toBeNull();
     });
 
+    it('whitelists HAPI per-session display_links tool-call input before persistence', () => {
+        const secret = 'SENTINEL_SECRET_VK' + 'K';
+        const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links';
+        const converted = convertAgentMessage({
+            type: 'tool_call',
+            id: 'call-links',
+            name: toolName,
+            input: {
+                urls: [{ href: 'https://example.com/public', title: 'Public' }],
+                texts: [{ value: secret, title: 'gate' }],
+                sessionId: 'abc',
+            },
+            status: 'completed',
+        });
+
+        expect(converted).toMatchObject({
+            type: 'tool-call',
+            name: toolName,
+            input: {
+                urls: [{ href: 'https://example.com/public', title: 'Public' }],
+                sessionId: 'abc',
+            },
+        });
+        expect(JSON.stringify(converted)).not.toContain(secret);
+        expect(JSON.stringify(converted)).not.toContain('texts');
+    });
+
+    it('does not redact bare display_links titles (HAPI publisher only)', () => {
+        const secret = 'SENTINEL_BARE_VK' + 'K';
+        const converted = convertAgentMessage({
+            type: 'tool_call',
+            id: 'call-bare-links',
+            name: 'display_links',
+            input: {
+                urls: [{ href: 'https://example.com/public' }],
+                texts: [{ value: secret, title: 'gate' }],
+            },
+            status: 'completed',
+        });
+
+        expect(converted).toMatchObject({
+            type: 'tool-call',
+            name: 'display_links',
+            input: {
+                texts: [{ value: secret, title: 'gate' }],
+            },
+        });
+    });
+
     it('converts generated_image messages into generated-image wire payloads', () => {
         const converted = convertAgentMessage({
             type: 'generated_image',
