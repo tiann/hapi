@@ -28,6 +28,7 @@ export async function kimiLocalLauncher(
     // wire.jsonl and Kimi's authoritative native title from state.json.
     const startupTimestampMs = Date.now();
     let shuttingDown = false;
+    let launchAborted = false;
     let scanner: KimiWireScanner | null = null;
     let titleWatcher: KimiSessionTitleWatcher | null = null;
     let pendingScannerSetup: Promise<void> | null = null;
@@ -92,7 +93,7 @@ export async function kimiLocalLauncher(
         startupTimestampMs,
         resumeSessionId: session.sessionId,
         onLocated: ({ sessionId, wirePath, statePath }) => {
-            if (shuttingDown) {
+            if (shuttingDown || launchAborted) {
                 return;
             }
             session.onSessionFound(sessionId);
@@ -112,15 +113,35 @@ export async function kimiLocalLauncher(
         startedBy: session.startedBy,
         startingMode: session.startingMode,
         launch: async (abortSignal) => {
-            const approval = mapApprovalMode(session.getPermissionMode() as PermissionMode | undefined);
-            await kimiLocal({
-                path: session.path,
-                sessionId: session.sessionId,
-                abort: abortSignal,
-                model: opts.model,
-                yolo: approval.yolo,
-                plan: approval.plan
-            });
+            launchAborted = abortSignal.aborted;
+            const onAbort = () => {
+                launchAborted = true;
+                locator.stop();
+            };
+            abortSignal.addEventListener('abort', onAbort, { once: true });
+            try {
+                await locator.prepare();
+                if (abortSignal.aborted) {
+                    return;
+                }
+                const approval = mapApprovalMode(session.getPermissionMode() as PermissionMode | undefined);
+                await kimiLocal({
+                    path: session.path,
+                    sessionId: session.sessionId,
+                    abort: abortSignal,
+                    model: opts.model,
+                    yolo: approval.yolo,
+                    plan: approval.plan,
+                    onSpawn: (pid) => {
+                        if (!shuttingDown && !launchAborted) {
+                            locator.start(pid);
+                        }
+                    }
+                });
+            } finally {
+                abortSignal.removeEventListener('abort', onAbort);
+                locator.stop();
+            }
         },
         sendFailureMessage: (message) => {
             session.sendSessionEvent({ type: 'message', message });
@@ -131,10 +152,6 @@ export async function kimiLocalLauncher(
     });
 
     try {
-        // Ensure the pre-existing-session snapshot completed before kimi
-        // spawns; otherwise the session dir created by this launch could be
-        // captured in the snapshot and permanently excluded from sync.
-        await locator.ready;
         return await launcher.run();
     } finally {
         shuttingDown = true;

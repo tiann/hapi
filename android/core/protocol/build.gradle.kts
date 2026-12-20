@@ -37,10 +37,7 @@ dependencies {
 }
 
 tasks.test {
-    // Golden fixtures live at the repo root, outside the Gradle root dir.
-    // They are a task input, so edits under shared/fixtures/ rerun these tests
-    // instead of being skipped as up-to-date or restored from the build cache.
-    val fixturesDir = rootDir.parentFile.resolve("shared/fixtures")
-    inputs.dir(fixturesDir).withPropertyName("hapiFixtures").withPathSensitivity(PathSensitivity.RELATIVE)
-    systemProperty("hapi.fixtures.dir", fixturesDir.absolutePath)
+    val fixtures = rootDir.parentFile.resolve("shared/fixtures")
+    inputs.dir(fixtures).withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty("hapi.fixtures.dir", fixtures.absolutePath)
 }

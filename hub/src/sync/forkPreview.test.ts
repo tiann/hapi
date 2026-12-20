@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import { Store } from '../store'
 import { RpcRegistry } from '../socket/rpcRegistry'
@@ -13,10 +13,25 @@ type FixtureOptions = {
     capabilities?: Record<string, unknown>
 }
 
+// Track SyncEngines so afterEach can stop() before store.close() — otherwise
+// the 5s inactivity tick hits a closed DB between tests (tiann/hapi#2970).
+const liveEngines: Array<{ engine: SyncEngine; store: Store }> = []
+afterEach(() => {
+    for (const { engine, store } of liveEngines.splice(0)) {
+        engine.stop()
+        store.close()
+    }
+})
+
+function trackEngine(store: Store, engine: SyncEngine): SyncEngine {
+    liveEngines.push({ engine, store })
+    return engine
+}
+
 function fixture(options: FixtureOptions = {}) {
     const flavor = options.flavor ?? 'codex'
     const store = new Store(':memory:')
-    const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+    const engine = trackEngine(store, new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never))
     const source = engine.getOrCreateSession('source', {
         path: '/tmp/work', host: 'test', machineId: 'machine', hostPid: 42, flavor,
         capabilities: options.capabilities ?? { conversationHistory: { forkCurrent: true, forkAtMessage: true, rewindToMessage: true } }
@@ -438,7 +453,7 @@ describe('preview-capable shared runtime', () => {
 
     it('refuses the preview of an inactive session the archived-fork confirm would refuse', async () => {
         const store = new Store(':memory:')
-        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        const engine = trackEngine(store, new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never))
         const source = engine.getOrCreateSession('source', {
             path: '/tmp/work', host: 'test', machineId: 'machine', hostPid: 42, flavor: 'claude',
             capabilities: { conversationHistory: { forkCurrent: true } }
@@ -454,7 +469,7 @@ describe('preview-capable shared runtime', () => {
 
     it('refuses the preview of an inactive attached Codex source for current and message intents', async () => {
         const store = new Store(':memory:')
-        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        const engine = trackEngine(store, new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never))
         engine.getOrCreateMachine('machine', { host: 'test', platform: 'win32', happyCliVersion: '1',
             capabilities: [MACHINE_CAPABILITIES.ForkArchivedCodex] }, null, 'default')
         engine.handleMachineAlive({ machineId: 'machine', time: Date.now() })
@@ -477,7 +492,7 @@ describe('preview-capable shared runtime', () => {
 
     it('answers the preview for an eligible archived Codex session', async () => {
         const store = new Store(':memory:')
-        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        const engine = trackEngine(store, new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never))
         engine.getOrCreateMachine('machine', { host: 'test', platform: 'win32', happyCliVersion: '1',
             capabilities: [MACHINE_CAPABILITIES.ForkArchivedCodex] }, null, 'default')
         engine.handleMachineAlive({ machineId: 'machine', time: Date.now() })
@@ -494,7 +509,7 @@ describe('preview-capable shared runtime', () => {
 
     it('refuses an archived message preview without a native history point', async () => {
         const store = new Store(':memory:')
-        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        const engine = trackEngine(store, new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never))
         engine.getOrCreateMachine('machine', { host: 'test', platform: 'win32', happyCliVersion: '1',
             capabilities: [MACHINE_CAPABILITIES.ForkArchivedCodex] }, null, 'default')
         engine.handleMachineAlive({ machineId: 'machine', time: Date.now() })
@@ -542,7 +557,7 @@ describe('preview-capable shared runtime', () => {
 
     it('mints archived tokens with sourceActive false and confirms them while still inactive', async () => {
         const store = new Store(':memory:')
-        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        const engine = trackEngine(store, new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never))
         engine.getOrCreateMachine('machine', { host: 'test', platform: 'win32', happyCliVersion: '1',
             capabilities: [MACHINE_CAPABILITIES.ForkArchivedCodex] }, null, 'default')
         engine.handleMachineAlive({ machineId: 'machine', time: Date.now() })
@@ -568,7 +583,7 @@ describe('preview-capable shared runtime', () => {
 
     it('rejects an archived-minted token once the source was reopened, with boundary_moved', async () => {
         const store = new Store(':memory:')
-        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        const engine = trackEngine(store, new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never))
         engine.getOrCreateMachine('machine', { host: 'test', platform: 'win32', happyCliVersion: '1',
             capabilities: [MACHINE_CAPABILITIES.ForkArchivedCodex] }, null, 'default')
         engine.handleMachineAlive({ machineId: 'machine', time: Date.now() })

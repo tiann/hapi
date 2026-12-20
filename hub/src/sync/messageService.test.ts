@@ -345,11 +345,11 @@ describe('MessageService message pagination', () => {
     it('returns the latest page with a composite cursor', () => {
         const store = makeStore()
         const session = makeSession(store, 'page-first')
-        const first = store.messages.addMessage(session.id, 'first', 'local-first')
-        const second = store.messages.addMessage(session.id, 'second', 'local-second')
-        const third = store.messages.addMessage(session.id, 'third', 'local-third')
+        const first = store.messages.addMessage(session.id, 'first', 'local-first', null, 999)
         store.messages.markMessagesInvoked(session.id, ['local-first'], 1_000)
+        const second = store.messages.addMessage(session.id, 'second', 'local-second', null, 1_999)
         store.messages.markMessagesInvoked(session.id, ['local-second'], 2_000)
+        const third = store.messages.addMessage(session.id, 'third', 'local-third', null, 2_999)
         store.messages.markMessagesInvoked(session.id, ['local-third'], 3_000)
 
         const page = makeService(store).getMessagesPage(session.id, { limit: 2, before: null })
@@ -395,7 +395,7 @@ describe('MessageService message pagination', () => {
         const store = makeStore()
         const session = makeSession(store, 'page-context')
         const messages = Array.from({ length: 105 }, (_, index) => {
-            const message = store.messages.addMessage(session.id, `message-${index}`, `local-${index}`)
+            const message = store.messages.addMessage(session.id, `message-${index}`, `local-${index}`, null, (index + 1) * 1_000 - 1)
             store.messages.markMessagesInvoked(session.id, [`local-${index}`], (index + 1) * 1_000)
             return message
         })
@@ -545,13 +545,13 @@ describe('MessageService message pagination', () => {
     it('pages forward to a fixed snapshot head', () => {
         const store = makeStore()
         const session = makeSession(store, 'page-after')
-        const first = store.messages.addMessage(session.id, 'first', 'local-first')
-        const second = store.messages.addMessage(session.id, 'second', 'local-second')
-        const third = store.messages.addMessage(session.id, 'third', 'local-third')
-        const fourth = store.messages.addMessage(session.id, 'fourth', 'local-fourth')
+        const first = store.messages.addMessage(session.id, 'first', 'local-first', null, 999)
         store.messages.markMessagesInvoked(session.id, ['local-first'], 1_000)
+        const second = store.messages.addMessage(session.id, 'second', 'local-second', null, 1_999)
         store.messages.markMessagesInvoked(session.id, ['local-second'], 2_000)
+        const third = store.messages.addMessage(session.id, 'third', 'local-third', null, 2_999)
         store.messages.markMessagesInvoked(session.id, ['local-third'], 3_000)
+        const fourth = store.messages.addMessage(session.id, 'fourth', 'local-fourth', null, 3_999)
         store.messages.markMessagesInvoked(session.id, ['local-fourth'], 4_000)
 
         const service = makeService(store)
@@ -572,7 +572,7 @@ describe('MessageService message pagination', () => {
             reset: false
         })
 
-        const fifth = store.messages.addMessage(session.id, 'fifth', 'local-fifth')
+        const fifth = store.messages.addMessage(session.id, 'fifth', 'local-fifth', null, 4_999)
         store.messages.markMessagesInvoked(session.id, ['local-fifth'], 5_000)
 
         const secondDelta = service.getMessagesPage(session.id, {
@@ -590,9 +590,9 @@ describe('MessageService message pagination', () => {
     it('completes a fixed snapshot when no raw row remains before its head', () => {
         const store = makeStore()
         const session = makeSession(store, 'page-after-empty-snapshot-gap')
-        const first = store.messages.addMessage(session.id, 'first', 'local-first')
-        const latest = store.messages.addMessage(session.id, 'latest', 'local-latest')
+        const first = store.messages.addMessage(session.id, 'first', 'local-first', null, 999)
         store.messages.markMessagesInvoked(session.id, ['local-first'], 1_000)
+        const latest = store.messages.addMessage(session.id, 'latest', 'local-latest', null, 3_999)
         store.messages.markMessagesInvoked(session.id, ['local-latest'], 4_000)
 
         const response = makeService(store).getMessagesPage(session.id, {
@@ -616,7 +616,7 @@ describe('MessageService message pagination', () => {
     it('returns a reset latest page when the structural epoch changed', () => {
         const store = makeStore()
         const session = makeSession(store, 'page-after-reset')
-        const first = store.messages.addMessage(session.id, 'first', 'local-first')
+        const first = store.messages.addMessage(session.id, 'first', 'local-first', null, 999)
         store.messages.markMessagesInvoked(session.id, ['local-first'], 1_000)
         const queued = store.messages.addMessage(session.id, 'queued', 'local-queued')
         store.messages.cancelQueuedMessage(session.id, queued.id)
@@ -2219,6 +2219,30 @@ describe('tool-call upsert write skip', () => {
         expect(repeat.updated).toBe(true)
         expect(repeat.message.id).toBe(first.message.id)
         expect(store.messages.getAllMessages(session.id)).toHaveLength(1)
+        store.close()
+    })
+
+    it('merges a background descriptor into the stored tool-call row', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'toolcall-background-stale')
+        const complete = {
+            moment: 'complete', terminal: { status: 'exited', exitCode: 0 }
+        }
+        const stale = { moment: 'start', terminal: { status: 'running' } }
+        const firstContent = toolCallContent('call-bg', { status: 'completed' }) as {
+            content: { data: Record<string, unknown> }
+        }
+        firstContent.content.data.background = complete
+        const staleContent = toolCallContent('call-bg', { status: 'completed' }) as {
+            content: { data: Record<string, unknown> }
+        }
+        staleContent.content.data.background = stale
+
+        store.messages.upsertToolCallMessage(session.id, firstContent, 'call-bg')
+        const merged = store.messages.upsertToolCallMessage(session.id, staleContent, 'call-bg')
+        const data = (merged.message.content as { content: { data: Record<string, unknown> } }).content.data
+
+        expect(data.background).toEqual(complete)
         store.close()
     })
 })
