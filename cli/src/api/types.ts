@@ -78,9 +78,11 @@ export const MessageMetaSchema = z.object({
     // Claude jsonl echoes the remote (web/telegram) prompt as a second user row.
     // Hub notify ingest skips these so they do not consume a work_ad cause slot.
     isTranscriptEcho: z.boolean().optional(),
-    // Marks a v2-storage backfilled tool-call/result message: the hub fences
-    // it while an OpenCode rewind is pending and acknowledges stored vs
-    // deferred. Declared like the other keys — Zod would strip undeclared ones.
+    // Marks a v2-storage backfilled tool-call/result row: the CLI sends
+    // these as `backfill-tool-call` pairs (the hub fences the pair while an
+    // OpenCode rewind is pending), and the marker stays on the stored rows
+    // as their provenance. Declared like the other keys — Zod would strip
+    // undeclared ones.
     isBackfilledToolCall: z.boolean().optional(),
     // Native Claude transcript chain ids for projected external user rows.
     // Zod object schemas strip unknown keys, so these must be declared or

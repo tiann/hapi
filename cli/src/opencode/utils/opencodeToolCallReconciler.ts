@@ -50,27 +50,30 @@ import { normalizeAcpToolContent, resolveToolResultOutput } from '@/agent/backen
  *   first and retires the ones that remain unbound and were first seen
  *   before the commit.
  *
- * Emitted messages are marked backfill messages carrying a stable local id
- * derived from the call's lifetime id: the hub fences them while an OpenCode
- * rewind is pending, acknowledges each send as stored or deferred, and stores
- * each (session, localId) pair once — so a resend of a send whose
- * acknowledgement was lost returns the row the hub already holds instead of
- * appending a duplicate. The reconciler's own backfilled set, retry state
- * and lifetime ids are keyed by the part's exact identity (`message_id`,
- * ordinal): two parts sharing a call id under different assistant messages
- * are independent calls and both can be backfilled. A part counts as
- * backfilled only once both of its sends are acked stored; a deferred send
- * leaves it out of that set so a later pass resends the pair under the same
- * lifetime id. An unconfirmed send is never fatal:
+ * Emitted calls are backfill messages carrying stable local ids derived from
+ * the call's lifetime id: the CLI sends each call and its result to the hub
+ * as ONE pair — the hub stores both rows in one transaction, so a socket drop
+ * or a launcher restart can no longer split the pair and leave a completed
+ * card without its output — fences the pair while an OpenCode rewind is
+ * pending, acknowledges it as stored or deferred, and stores each
+ * (session, localId) pair once, so a resend of a pair whose acknowledgement
+ * was lost returns the rows the hub already holds instead of appending
+ * duplicates. The reconciler's own backfilled set, retry state and lifetime
+ * ids are keyed by the part's exact identity (`message_id`, ordinal): two
+ * parts sharing a call id under different assistant messages are independent
+ * calls and both can be backfilled. A part counts as backfilled only once
+ * its pair is acked stored; a deferred send leaves it out of that set so a
+ * later pass resends the pair under the same lifetime id. An unconfirmed
+ * send is never fatal:
  * resends are idempotent on every hub that accepts localIds (the
- * `(session_id, local_id)` dedupe and the handler's early return for an
- * already-stored localId exist on current main), so the call stays eligible
- * for the run's lifetime and retries with exponential backoff (see
- * `countUnconfirmedSend`), costing one lookup per retry and never
- * duplicating. At the third consecutive unconfirmed outcome the sent local
- * ids go to `onAcknowledgeSentLocalIds` exactly once, so a hub without the
- * acknowledgement — which stored these rows un-invoked — still shows them;
- * on a current hub the `invoked_at IS NULL` guard makes it inert.
+ * `(session_id, local_id)` dedupe and the store's existing-row return for an
+ * already-stored localId), so the call stays eligible for the run's lifetime
+ * and retries with exponential backoff (see `countUnconfirmedSend`), costing
+ * one lookup per retry and never duplicating. At the third consecutive
+ * unconfirmed outcome the sent local ids go to `onAcknowledgeSentLocalIds`
+ * exactly once: a hub that stored the rows un-invoked still shows them; on a
+ * current hub the rows are stored invoked at insert, so the `invoked_at IS
+ * NULL` guard makes the acknowledgement inert.
  *
  * Every failure (locked database, malformed JSON, missing columns) is logged
  * at debug and skipped — nothing is ever thrown into the launcher.
@@ -97,8 +100,8 @@ const BACKFILL_RETRY_MAX_MS = 300_000;
 const BACKFILL_ACK_LOCAL_IDS_AT = 3;
 
 /**
- * What one backfilled send resolved to: 'stored' (the hub durably holds the
- * row), 'deferred' (nothing reached the hub — its rewind fence owns the
+ * What one backfilled pair send resolved to: 'stored' (the hub durably holds
+ * both rows), 'deferred' (nothing reached the hub — its rewind fence owns the
  * transcript, or the client had no connection; retry, never advance the
  * resend backoff) or 'unconfirmed' (the send went out on a connected socket
  * but its acknowledgement timed out or was malformed; backs the call off).
@@ -106,9 +109,29 @@ const BACKFILL_ACK_LOCAL_IDS_AT = 3;
 export type BackfillSendOutcome = 'stored' | 'deferred' | 'unconfirmed';
 
 /**
- * The stable hub local id of one backfilled send: derived from the call's
- * lifetime id, so every resend of the same send carries the same id and the
- * hub returns the row it already stored for the pair instead of appending a
+ * One backfilled tool call and its result, sent to the hub together: the
+ * two halves never travel separately, so the hub can store both rows in one
+ * transaction.
+ */
+export type BackfillCallPair = {
+    /** The `tool_call` message, shaped exactly like the ACP path's. */
+    call: AgentMessage;
+    /** Epoch ms the hub stamps the call row with (the part's creation). */
+    callCreatedAt: number;
+    /** The resend key the hub dedupes the call row on. */
+    callLocalId: string;
+    /** The `tool_result` message, shaped exactly like the ACP path's. */
+    result: AgentMessage;
+    /** Epoch ms the hub stamps the result row with (the part's completion). */
+    resultCreatedAt: number;
+    /** The resend key the hub dedupes the result row on. */
+    resultLocalId: string;
+};
+
+/**
+ * The stable hub local id of one backfilled row: derived from the call's
+ * lifetime id, so every resend of the same row carries the same id and the
+ * hub returns the row it already stored for that id instead of appending a
  * duplicate.
  */
 function backfillLocalId(lifetimeId: string, kind: 'call' | 'result'): string {
@@ -187,16 +210,15 @@ export type OpencodeToolCallReconcilerOptions = {
      */
     isRuntimeBusy: () => boolean;
     /**
-     * Emitter for each backfilled message: a `tool_call` followed by its
-     * `tool_result`, shaped exactly like the ACP path's agent messages.
-     * `createdAt` is the epoch ms the hub should stamp the row with and
-     * `localId` the resend key the hub dedupes on. The returned outcome says
-     * how the send resolved: 'deferred' or 'unconfirmed' keeps the call out
-     * of the backfilled set, so a later pass resends it under the same
-     * lifetime id and local id; 'unconfirmed' also pushes the call's resend
-     * backoff.
+     * Emitter for each backfilled call: its `tool_call` and `tool_result` in
+     * ONE send, shaped exactly like the ACP path's agent messages, each with
+     * the epoch ms the hub stamps the row with and the resend key the hub
+     * dedupes on. The returned outcome says how the pair resolved:
+     * 'deferred' or 'unconfirmed' keeps the call out of the backfilled set,
+     * so a later pass resends it under the same lifetime id and local ids;
+     * 'unconfirmed' also pushes the call's resend backoff.
      */
-    onMessage: (message: AgentMessage, createdAt: number, localId: string) => BackfillSendOutcome | Promise<BackfillSendOutcome>;
+    onPair: (pair: BackfillCallPair) => BackfillSendOutcome | Promise<BackfillSendOutcome>;
     /**
      * Called exactly once when a call's unconfirmed streak reaches
      * BACKFILL_ACK_LOCAL_IDS_AT: the local ids it sent (in send order) are
@@ -868,7 +890,7 @@ export class OpencodeToolCallReconciler {
         // deadline; the next pass resends it.
         if (nowMs < call.skipUntilMs) return false;
         const lifetimeId = call.lifetimeId;
-        // The resend keys of this call's two sends: stable across passes, so
+        // The resend keys of this call's two rows: stable across passes, so
         // the hub dedupes every resend against the row it already holds.
         const callLocalId = backfillLocalId(lifetimeId, 'call');
         const resultLocalId = backfillLocalId(lifetimeId, 'result');
@@ -876,49 +898,48 @@ export class OpencodeToolCallReconciler {
         const title = asString(state.title);
         // The gate can close between the pass's opening check and here (a
         // prompt starting, a rewind reserving the transcript): recheck it
-        // before each send so the pass never writes into a busy runtime.
-        // Stopping between the two sends leaves the pair half-stored; the
-        // next pass resends it under the same local ids.
+        // before the send so the pass never writes into a busy runtime. The
+        // pair is one send: a stop can no longer leave the call stored
+        // without its result.
         if (this.options.isRuntimeBusy()) return false;
-        const callOutcome = await this.options.onMessage({
-            type: 'tool_call',
-            id: lifetimeId,
-            // Live cards name the call after its title first
-            // (deriveToolNameWithSource); canonical diff shapes keep their
-            // Edit/Write name, as on the ACP path.
-            name: canonical ? canonical.name : (title || name),
-            input: canonical ? canonical.input : state.input,
-            status: state.status === 'completed' ? 'completed' : 'failed',
-            // The ACP kind a live OpenCode card carries for this tool: the
-            // web picks the renderer from it (the terminal view for shell
-            // commands), so a backfilled card must not lose it.
-            kind: acpKindForStoredToolName(name),
-            ...(title ? { title } : {})
-        }, payload.timeCreated, callLocalId);
+        const pairOutcome = await this.options.onPair({
+            call: {
+                type: 'tool_call',
+                id: lifetimeId,
+                // Live cards name the call after its title first
+                // (deriveToolNameWithSource); canonical diff shapes keep their
+                // Edit/Write name, as on the ACP path.
+                name: canonical ? canonical.name : (title || name),
+                input: canonical ? canonical.input : state.input,
+                status: state.status === 'completed' ? 'completed' : 'failed',
+                // The ACP kind a live OpenCode card carries for this tool: the
+                // web picks the renderer from it (the terminal view for shell
+                // commands), so a backfilled card must not lose it.
+                kind: acpKindForStoredToolName(name),
+                ...(title ? { title } : {})
+            },
+            callCreatedAt: payload.timeCreated,
+            callLocalId,
+            result: {
+                type: 'tool_result',
+                id: lifetimeId,
+                output: reconciledToolResultOutput(state),
+                status: state.status === 'completed' ? 'completed' : 'failed'
+            },
+            resultCreatedAt: payload.timeUpdated,
+            resultLocalId
+        });
         call.sentLocalIds.add(callLocalId);
-        if (callOutcome !== 'stored') {
-            // Deferred by the hub's rewind fence, or the acknowledgement was
-            // lost: leave the call out of the backfilled set (and skip its
-            // result, which would orphan a row referencing a call that never
-            // stored) so a later pass resends the pair under the same
-            // lifetime id. An unconfirmed outcome also pushes the call's
-            // resend backoff.
-            if (callOutcome === 'unconfirmed') this.countUnconfirmedSend(call, nowMs);
-            return false;
-        }
-        if (this.options.isRuntimeBusy()) return false;
-        const resultOutcome = await this.options.onMessage({
-            type: 'tool_result',
-            id: lifetimeId,
-            output: reconciledToolResultOutput(state),
-            status: state.status === 'completed' ? 'completed' : 'failed'
-        }, payload.timeUpdated, resultLocalId);
         call.sentLocalIds.add(resultLocalId);
-        if (resultOutcome !== 'stored') {
-            if (resultOutcome === 'unconfirmed') this.countUnconfirmedSend(call, nowMs);
+        if (pairOutcome !== 'stored') {
+            // Deferred by the hub's rewind fence, or the acknowledgement was
+            // lost: leave the call out of the backfilled set so a later pass
+            // resends the pair under the same lifetime id. An unconfirmed
+            // outcome also pushes the call's resend backoff.
+            if (pairOutcome === 'unconfirmed') this.countUnconfirmedSend(call, nowMs);
             return false;
         }
-        // Both sends confirmed stored: only now count the part as
+        // The pair is confirmed stored: only now count the part as
         // backfilled. A retry after a lost acknowledgement reuses the same
         // lifetime id and local ids, so the hub returns the earlier rows
         // instead of adding duplicates.

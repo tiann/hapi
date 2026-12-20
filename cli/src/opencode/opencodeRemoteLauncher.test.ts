@@ -651,7 +651,11 @@ function createSessionStub(
     });
     const pushKeepAlive = vi.fn();
     const emitMessagesConsumedCalls: Array<{ localIds: string[]; options?: { clearQueuedThinkingGrace?: boolean; steered?: boolean } }> = [];
-    const backfillSendCalls: Array<{ body: unknown; localId: string; createdAt?: number }> = [];
+    const backfillSendCalls: Array<{
+        call: unknown; result: unknown;
+        callLocalId: string; resultLocalId: string;
+        callCreatedAt: number; resultCreatedAt: number;
+    }> = [];
     const thinkingChangeCalls: boolean[] = [];
     const steerIndeterminateCalls: string[][] = [];
     const agentState: Record<string, unknown> = {};
@@ -699,8 +703,12 @@ function createSessionStub(
         emitMessagesConsumed(localIds: string[], options?: { clearQueuedThinkingGrace?: boolean; steered?: boolean }) {
             emitMessagesConsumedCalls.push({ localIds, options });
         },
-        sendBackfilledAgentMessage(body: unknown, localId: string, createdAt?: number) {
-            backfillSendCalls.push({ body, localId, createdAt });
+        sendBackfilledToolCallPair(pair: {
+            call: unknown; result: unknown;
+            callLocalId: string; resultLocalId: string;
+            callCreatedAt: number; resultCreatedAt: number;
+        }) {
+            backfillSendCalls.push(pair);
             return harness.backfillSendResult;
         },
         isActive() {
@@ -8715,7 +8723,7 @@ describe('opencodeRemoteLauncher v2 flavor wiring', () => {
         }
     });
 
-    it('routes backfill sends through the acknowledged client path and acknowledges sent local ids through messages-consumed', async () => {
+    it('routes backfill pair sends through the acknowledged client path and acknowledges sent local ids through messages-consumed', async () => {
         harness.detectedVersion = 'v2';
         harness.discoveredPort = 41234;
         harness.discoveredPassword = 'fixture-password';
@@ -8727,33 +8735,46 @@ describe('opencodeRemoteLauncher v2 flavor wiring', () => {
 
         expect(reconcilerHarness.instances).toHaveLength(1);
         const options = reconcilerHarness.instances[0]!.options as {
-            onMessage: (message: unknown, createdAt: number, localId: string) => Promise<unknown>;
+            onPair: (pair: {
+                call: unknown; callCreatedAt: number; callLocalId: string;
+                result: unknown; resultCreatedAt: number; resultLocalId: string;
+            }) => Promise<unknown>;
             onAcknowledgeSentLocalIds: (localIds: string[]) => void;
         };
 
-        // A backfilled send goes through the acknowledged path under the
-        // reconciler's stable local id, converted like any agent message, and
-        // the hub outcome flows back to the reconciler.
-        await expect(options.onMessage(
-            { type: 'tool_call', id: 'call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b', name: 'shell', input: { command: 'echo hi' }, status: 'completed' },
-            1234,
-            'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:call'
-        )).resolves.toBe('stored');
+        // A backfilled send goes through the acknowledged pair path under
+        // the reconciler's stable local ids — the call and its result travel
+        // together in one send — converted like any agent message, and the
+        // hub outcome flows back to the reconciler.
+        await expect(options.onPair({
+            call: { type: 'tool_call', id: 'call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b', name: 'shell', input: { command: 'echo hi' }, status: 'completed' },
+            callCreatedAt: 1234,
+            callLocalId: 'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:call',
+            result: { type: 'tool_result', id: 'call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b', output: 'done', status: 'completed' },
+            resultCreatedAt: 1334,
+            resultLocalId: 'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:result'
+        })).resolves.toBe('stored');
         expect(backfillSendCalls).toEqual([{
-            body: { type: 'tool-call', callId: 'call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b', name: 'shell', input: { command: 'echo hi' }, status: 'completed' },
-            localId: 'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:call',
-            createdAt: 1234
+            call: { type: 'tool-call', name: 'shell', callId: 'call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b', input: { command: 'echo hi' }, status: 'completed' },
+            result: { type: 'tool-call-result', callId: 'call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b', output: 'done', is_error: false },
+            callLocalId: 'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:call',
+            resultLocalId: 'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:result',
+            callCreatedAt: 1234,
+            resultCreatedAt: 1334
         }]);
 
         // A client that is not active never reaches the hub: the pass is
         // deferred (not an ack timeout), so it does not advance the
         // reconciler's resend backoff for a hub that never acks.
         harness.backfillClientActive = false;
-        await expect(options.onMessage(
-            { type: 'tool_call', id: 'call-2#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b', name: 'shell', input: {}, status: 'completed' },
-            5678,
-            'opencode-backfill:call-2#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:call'
-        )).resolves.toBe('deferred');
+        await expect(options.onPair({
+            call: { type: 'tool_call', id: 'call-2#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b', name: 'shell', input: {}, status: 'completed' },
+            callCreatedAt: 5678,
+            callLocalId: 'opencode-backfill:call-2#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:call',
+            result: { type: 'tool_result', id: 'call-2#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b', output: 'done', status: 'completed' },
+            resultCreatedAt: 5778,
+            resultLocalId: 'opencode-backfill:call-2#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:result'
+        })).resolves.toBe('deferred');
         expect(backfillSendCalls).toHaveLength(1);
 
         // After an unconfirmed streak, the call's sent local ids are

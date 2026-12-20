@@ -47,6 +47,9 @@ import {
     copyMessageToSession as copyStoredMessageToSession,
     copyMessagesToSession as copyStoredMessagesToSession,
     addMessageSweepingLiveSnapshots,
+    addBackfilledToolCallPair,
+    type BackfillPairRowInput,
+    type AddBackfilledToolCallPairResult,
     deleteLiveTextSnapshots,
     getAllMessages,
     getInvokedMessages,
@@ -96,6 +99,14 @@ export class MessageStore {
         options?: AddMessageOptions
     ): AddMessageSweepResult {
         return addMessageSweepingLiveSnapshots(this.db, sessionId, content, localId, scheduledAt, createdAt, options)
+    }
+
+    addBackfilledToolCallPair(
+        sessionId: string,
+        call: BackfillPairRowInput,
+        result: BackfillPairRowInput
+    ): AddBackfilledToolCallPairResult {
+        return addBackfilledToolCallPair(this.db, sessionId, call, result)
     }
 
     deleteLiveTextSnapshots(sessionId: string, streamId: string, keepMessageId?: string): number {

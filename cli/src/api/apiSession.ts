@@ -12,7 +12,7 @@ import type { RawJSONLines } from '@/claude/types'
 import { configuration } from '@/configuration'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from "@hapi/protocol"
 import type { SessionEndReason } from '@hapi/protocol'
-import type { ClientToServerEvents, MessageSendAck, ServerToClientEvents, TerminalOutputPayload, Update } from '@hapi/protocol'
+import type { BackfillToolCallSend, ClientToServerEvents, MessageSendAck, ServerToClientEvents, TerminalOutputPayload, Update } from '@hapi/protocol'
 import {
     AgentTerminalInputPayloadSchema,
     AgentTerminalRefreshPayloadSchema,
@@ -50,10 +50,11 @@ export { isExternalUserMessage } from '@/claude/utils/transcriptEntry'
 // hub's scrollback ring). The tail always holds the latest full-screen redraw.
 const AGENT_TERMINAL_LOCAL_BUFFER_BYTES = 256 * 1024
 
-// How long the hub gets to acknowledge a marked backfill message. The hub
-// stores synchronously inside its `message` handler, so anything beyond this
-// is a fenced deferral that never answered, a lost acknowledgement or a dead
-// socket — the caller (the tool-call reconciler) resends the call instead.
+// How long the hub gets to acknowledge a backfilled call/result pair. The
+// hub stores synchronously inside its `backfill-tool-call` handler, so
+// anything beyond this is a fenced deferral that never answered, a lost
+// acknowledgement, a hub without the event, or a dead socket — the caller
+// (the tool-call reconciler) resends the pair instead.
 const BACKFILL_MESSAGE_ACK_TIMEOUT_MS = 5_000
 
 /**
@@ -1280,25 +1281,30 @@ if (isReconnect) {
     }
 
     /**
-     * Sends a v2-storage backfilled agent message marked for the hub's
-     * rewind fence and waits for its acknowledgement. Unlike
-     * `sendAgentMessage` this never queues and never emits
-     * `messages-consumed`: a backfill that cannot be confirmed right now
-     * must be retried by the caller under the same lifetime id, not replayed
-     * from an offline buffer. `localId` is the resend key — the hub stores
-     * each (session, localId) pair once, so a resend of a send whose
-     * acknowledgement was lost returns the row the hub already holds instead
-     * of appending a duplicate. Resolves 'stored' when the hub durably holds
-     * the row, 'deferred' when the send cannot reach the hub right now — its
-     * rewind fence owns the transcript, or the client is not active or has no
-     * connection, in which case nothing was emitted and the caller retries
-     * without counting the attempt toward its retry budget — and
-     * 'unconfirmed' only when an acknowledgement was actually sent on a
-     * connected socket and never arrived (a timed-out or malformed ack).
+     * Sends one v2-storage backfilled tool call and its result TOGETHER for
+     * the hub's rewind fence and waits for the pair's acknowledgement. The
+     * two halves never travel separately: the hub stores them in one
+     * transaction, so a socket drop or a launcher restart can no longer
+     * leave a completed card without its output. Unlike `sendAgentMessage`
+     * this never queues and never emits `messages-consumed`: a backfill that
+     * cannot be confirmed right now must be retried by the caller under the
+     * same lifetime ids, not replayed from an offline buffer. The local ids
+     * are the resend keys — the hub stores each (session, localId) pair
+     * once, so a resend of a pair whose acknowledgement was lost returns the
+     * rows the hub already holds instead of appending duplicates. Resolves
+     * 'stored' when the hub durably holds both rows, 'deferred' when the
+     * send cannot reach the hub right now — its rewind fence owns the
+     * transcript, or the client is not active or has no connection, in which
+     * case nothing was emitted and the caller retries without counting the
+     * attempt toward its retry budget — and 'unconfirmed' only when an
+     * acknowledgement was actually sent on a connected socket and never
+     * arrived (a timed-out or malformed ack). A hub predating the pair event
+     * never acks: the pair stays unconfirmed and nothing is stored (no half
+     * card), and the caller retries it under the same local ids.
      */
-    sendBackfilledAgentMessage(body: unknown, localId: string, createdAt?: number): Promise<'stored' | 'deferred' | 'unconfirmed'> {
+    sendBackfilledToolCallPair(pair: Omit<BackfillToolCallSend, 'sid'>): Promise<'stored' | 'deferred' | 'unconfirmed'> {
         if (this.state !== 'active' || !this.socket?.connected) return Promise.resolve('deferred')
-        const content = {
+        const envelope = (body: unknown) => ({
             role: 'agent',
             content: {
                 type: AGENT_MESSAGE_PAYLOAD_TYPE,
@@ -1306,23 +1312,26 @@ if (isReconnect) {
             },
             meta: {
                 sentFrom: 'cli',
-                // The marker the hub's message handler fences on while an
-                // OpenCode rewind is reserved/prepared/unknown.
+                // Provenance marker for the stored rows: they came from the
+                // v2-storage backfill, not from a live ACP delivery.
                 isBackfilledToolCall: true
             }
-        }
+        })
         return this.socket.timeout(BACKFILL_MESSAGE_ACK_TIMEOUT_MS)
-            .emitWithAck('message', {
+            .emitWithAck('backfill-tool-call', {
                 sid: this.sessionId,
-                message: content,
-                localId,
-                ...(createdAt !== undefined ? { createdAt } : {})
+                call: envelope(pair.call),
+                result: envelope(pair.result),
+                callLocalId: pair.callLocalId,
+                resultLocalId: pair.resultLocalId,
+                callCreatedAt: pair.callCreatedAt,
+                resultCreatedAt: pair.resultCreatedAt
             })
             .then((response: MessageSendAck | undefined) => response?.result === 'stored'
                 ? 'stored'
                 : response?.result === 'deferred' ? 'deferred' : 'unconfirmed')
             .catch(error => {
-                logger.debug('[API] Backfill message acknowledgement failed', error)
+                logger.debug('[API] Backfill pair acknowledgement failed', error)
                 return 'unconfirmed' as const
             })
     }

@@ -54,7 +54,7 @@ import {
 } from './utils/opencodeEventStream';
 import { OpencodePermissionHandler } from './utils/permissionHandler';
 import { presentQuestionToolCall } from './utils/opencodeQuestion';
-import { OpencodeToolCallReconciler, type BackfillSendOutcome } from './utils/opencodeToolCallReconciler';
+import { OpencodeToolCallReconciler, type BackfillCallPair, type BackfillSendOutcome } from './utils/opencodeToolCallReconciler';
 import { getOpencodeNativeToolInstruction, PLAN_MODE_INSTRUCTION } from './utils/systemPrompt';
 import { resolveThoughtLevelEffort } from './thoughtLevelEffort';
 import { OpencodeConversationHistory } from './conversationHistory';
@@ -601,14 +601,14 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 // Emitting mid-rewind would make the hub reject the applied
                 // report — the transcript hash and max seq moved.
                 isRuntimeBusy: () => this.promptInFlight || this.runtimeGate.isBlocked(),
-                // Backfilled messages go through the acknowledged path, not
+                // Backfilled calls go through the acknowledged pair path, not
                 // the normal emitter: the hub fences them while a rewind is
                 // pending and acks stored vs deferred, which is what decides
                 // whether the call counts as seen. After an unconfirmed
                 // streak the call's sent local ids are acknowledged as
                 // consumed once, so a hub that stored them without acking
                 // still shows them invoked.
-                onMessage: (message, createdAt, localId) => this.sendBackfilledAgentMessage(message, createdAt, localId),
+                onPair: pair => this.sendBackfilledToolCallPair(pair),
                 onAcknowledgeSentLocalIds: localIds => this.session.client.emitMessagesConsumed(localIds)
             });
             void this.toolCallReconciler.start();
@@ -3142,24 +3142,33 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     }
 
     /**
-     * Sends one backfilled tool-call/result message through the hub's
-     * acknowledged path under its stable local id and reports how the send
-     * resolved. The reconciler keeps the call unseen until both of its sends
-     * are confirmed stored, so a deferred send (the hub's rewind fence or a
-     * missing hub connection) or a lost acknowledgement is retried on a later
-     * pass under the same lifetime id and local id. A pass while the client
-     * is not active, or the hub connection is missing, never reaches the hub:
-     * it is reported deferred — not an ack timeout — so it does not advance
-     * the reconciler's resend backoff for a hub that never acks. Unlike the
-     * live path this does not feed `markSeen`: the reconciler owns the dedupe
+     * Sends one backfilled tool-call/result pair through the hub's
+     * acknowledged path under its stable local ids and reports how the send
+     * resolved. The two halves travel together: the hub stores them in one
+     * transaction, so a restart can no longer split the pair. The reconciler
+     * keeps the call unseen until the pair is confirmed stored, so a
+     * deferred send (the hub's rewind fence or a missing hub connection) or
+     * a lost acknowledgement is retried on a later pass under the same
+     * lifetime id and local ids. A pass while the client is not active, or
+     * the hub connection is missing, never reaches the hub: it is reported
+     * deferred — not an ack timeout — so it does not advance the
+     * reconciler's resend backoff for a hub that never acks. Unlike the live
+     * path this does not feed `markSeen`: the reconciler owns the dedupe
      * state of its own emissions.
      */
-    private async sendBackfilledAgentMessage(message: AgentMessage, createdAt: number, localId: string): Promise<BackfillSendOutcome> {
+    private async sendBackfilledToolCallPair(pair: BackfillCallPair): Promise<BackfillSendOutcome> {
         if (!this.session.client.isActive()) return 'deferred';
-        const presented = presentQuestionToolCall(message);
-        const converted = convertAgentMessage(presented, this.currentBackendModel);
-        if (!converted) return 'unconfirmed';
-        return this.session.client.sendBackfilledAgentMessage(converted, localId, createdAt);
+        const convertedCall = convertAgentMessage(presentQuestionToolCall(pair.call), this.currentBackendModel);
+        const convertedResult = convertAgentMessage(presentQuestionToolCall(pair.result), this.currentBackendModel);
+        if (!convertedCall || !convertedResult) return 'unconfirmed';
+        return this.session.client.sendBackfilledToolCallPair({
+            call: convertedCall,
+            result: convertedResult,
+            callLocalId: pair.callLocalId,
+            resultLocalId: pair.resultLocalId,
+            callCreatedAt: pair.callCreatedAt,
+            resultCreatedAt: pair.resultCreatedAt
+        });
     }
 
     private handleAgentMessage(rawMessage: AgentMessage, origin?: { createdAt?: number }): void {

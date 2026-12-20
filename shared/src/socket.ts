@@ -253,20 +253,38 @@ export interface ServerToClientEvents {
 }
 
 /**
- * Hub answer to an acknowledged `message` emit. Only messages marked as
- * backfilled tool calls (`meta.isBackfilledToolCall`) get one: the hub
- * fences them while an OpenCode rewind is pending, so the CLI needs to know
- * whether the row was stored or must be resent. Unmarked messages keep the
- * fire-and-forget path.
+ * Hub answer to an acknowledged `backfill-tool-call` emit. The hub fences
+ * the pair while an OpenCode rewind is pending, so the CLI needs to know
+ * whether both rows were stored or must be resent together.
  */
 export type MessageSendAck = { result: 'stored' } | { result: 'deferred' }
+
+/**
+ * One backfilled OpenCode tool call and its result, sent together so the
+ * hub stores both rows in one transaction: a socket drop or a launcher
+ * restart can no longer split the pair and leave a card without its output.
+ * `call`/`result` are the full agent-message envelopes the hub stores as the
+ * rows' content; the local ids are the stable resend keys the hub dedupes
+ * on; the createdAt values are the part's own timestamps, and the hub stores
+ * both rows already invoked at them.
+ */
+export type BackfillToolCallSend = {
+    sid: string
+    call: unknown
+    result: unknown
+    callLocalId: string
+    resultLocalId: string
+    callCreatedAt: number
+    resultCreatedAt: number
+}
 
 export interface ClientToServerEvents {
     // createdAt: optional client-provided timestamp (epoch ms) for the entry's
     // own origin time (e.g. a Claude transcript entry's timestamp). Currently
     // only honored by the hub for agent messages (no localId) — see
     // messages.ts addMessage. Absent -> hub falls back to Date.now().
-    message: (data: { sid: string; message: unknown; localId?: string; createdAt?: number }, ack?: (response: MessageSendAck) => void) => void
+    message: (data: { sid: string; message: unknown; localId?: string; createdAt?: number }) => void
+    'backfill-tool-call': (data: BackfillToolCallSend, ack?: (response: MessageSendAck) => void) => void
     'session-alive': (data: {
         sid: string
         time: number

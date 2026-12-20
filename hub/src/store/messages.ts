@@ -1278,6 +1278,53 @@ export function addMessageSweepingLiveSnapshots(
     })()
 }
 
+export type BackfillPairRowInput = {
+    /** Full agent-message envelope stored as the row's content. */
+    content: unknown
+    /** Stable resend key: the (session, localId) pair stores once. */
+    localId: string
+    /** Epoch ms the row is stored invoked at (the part's own timestamp). */
+    createdAt: number
+}
+
+export type AddBackfilledToolCallPairResult = {
+    call: StoredMessage
+    result: StoredMessage
+    /** True when this transaction inserted the row; false when the local id
+     *  already held one, returned untouched. */
+    callInserted: boolean
+    resultInserted: boolean
+}
+
+/** Store one backfilled tool call and its result in ONE transaction.
+ *
+ *  The two rows are one unit of work: a call without its result leaves a
+ *  completed card with no output, and the CLI retries the pair under the
+ *  same local ids, so the insert is deduplicated by them (an existing row is
+ *  returned untouched — a resend of a pair whose acknowledgement was lost
+ *  stores nothing new) and both rows land already invoked at their stamped
+ *  createdAt, like a localId-less insert (the CLI never emits the
+ *  messages-consumed ack for these). A failure while inserting either row
+ *  rolls the transaction back, leaving neither half behind. */
+export function addBackfilledToolCallPair(
+    db: Database,
+    sessionId: string,
+    call: BackfillPairRowInput,
+    result: BackfillPairRowInput
+): AddBackfilledToolCallPairResult {
+    return db.transaction(() => {
+        const callExisted = Boolean(prepareCached(db,
+            'SELECT 1 FROM messages WHERE session_id = ? AND local_id = ? LIMIT 1'
+        ).get(sessionId, call.localId))
+        const callRow = addMessage(db, sessionId, call.content, call.localId, undefined, call.createdAt, undefined, { invokedAtInsert: true })
+        const resultExisted = Boolean(prepareCached(db,
+            'SELECT 1 FROM messages WHERE session_id = ? AND local_id = ? LIMIT 1'
+        ).get(sessionId, result.localId))
+        const resultRow = addMessage(db, sessionId, result.content, result.localId, undefined, result.createdAt, undefined, { invokedAtInsert: true })
+        return { call: callRow, result: resultRow, callInserted: !callExisted, resultInserted: !resultExisted }
+    })()
+}
+
 /** Paginate messages by COALESCE(invoked_at, created_at) DESC, seq DESC.
  *  Results are returned in ascending display order. */
 export function getMessagesByPosition(

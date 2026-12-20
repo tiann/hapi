@@ -119,17 +119,15 @@ function preserveHubOwnedMetadata(incoming: unknown, current: unknown): unknown 
     return next
 }
 
-/**
- * True for the CLI's v2-storage backfill messages: the reconciler sends
- * them through the acknowledged path so the hub can fence them while an
- * OpenCode rewind is pending (see the `message` handler below).
- */
-function isBackfillMarkedMessage(content: unknown): boolean {
-    if (!content || typeof content !== 'object' || Array.isArray(content)) return false
-    const meta = (content as { meta?: unknown }).meta
-    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return false
-    return (meta as { isBackfilledToolCall?: unknown }).isBackfilledToolCall === true
-}
+const backfillToolCallSchema = z.object({
+    sid: z.string(),
+    call: z.unknown(),
+    result: z.unknown(),
+    callLocalId: z.string().min(1),
+    resultLocalId: z.string().min(1),
+    callCreatedAt: z.number(),
+    resultCreatedAt: z.number()
+})
 
 export type SessionHandlersDeps = {
     store: Store
@@ -181,11 +179,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         }
     })
 
-    socket.on('message', (data: unknown, ack?: (response: MessageSendAck) => void) => {
-        // The acknowledgement is the client's to send; one that is not a
-        // function must not throw inside the handler in either the deferral
-        // or the stored branch (same guard as the metadata handler below).
-        const reply = typeof ack === 'function' ? ack : undefined
+    socket.on('message', (data: unknown) => {
         const parsed = messageSchema.safeParse(data)
         if (!parsed.success) {
             return
@@ -204,28 +198,12 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             })()
             : raw
 
-        // Backfill fence: a marked backfill message must not be stored while
-        // an OpenCode rewind owns the transcript — the changed transcript
-        // fails the reservation's source-hash check at preparation. Resolve
-        // fresh (the access memo can be ≤1s stale, which would miss a
-        // reservation made just now) and keep the check and the store inside
-        // this synchronous handler step so a reservation cannot slip between
-        // them. Unmarked messages keep the memoized resolve and the
-        // fire-and-forget path.
-        const backfillMarked = isBackfillMarkedMessage(content)
-        const sessionAccess = resolveSessionAccess(sid, backfillMarked ? { fresh: true } : undefined)
+        const sessionAccess = resolveSessionAccess(sid)
         if (!sessionAccess.ok) {
             emitAccessError('session', sid, sessionAccess.reason)
             return
         }
         const session = sessionAccess.value
-
-        if (backfillMarked && isOpenCodeRewindPending(session.metadata)) {
-            // Acknowledge the deferral so the CLI keeps the call unseen and
-            // resends it once the rewind settles.
-            reply?.({ result: 'deferred' })
-            return
-        }
 
         if (isRedundantGoalStatusEventContent(content)) {
             return
@@ -240,14 +218,6 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         }
 
         const wasStored = Boolean(localId && store.messages.lookupQueuedMessage(sid, localId).status !== 'absent')
-        // A marked backfill message carries its localId purely for resend
-        // idempotency: the CLI never emits the messages-consumed ack that
-        // flips invoked_at for a localId row, so store it already invoked at
-        // its stamped createdAt (like a localId-less insert) instead of
-        // leaving it queued and uninvoked. The option is inert on a resend:
-        // the store returns the row it already holds for the (session,
-        // localId) pair and acknowledges it stored.
-        const backfillStoreOptions = backfillMarked ? { invokedAtInsert: true } : undefined
         // ACP agents re-emit one tool call under a stable callId for every
         // state tick. When that callId is still live in the session tail, fold
         // the tick into the call's existing row instead of appending another
@@ -257,12 +227,9 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         // consumer there (onUserMessage), agent rows do not.
         const callId = getToolCallId(content)
         const stored = callId !== null && !wasStored
-            ? store.messages.upsertToolCallMessage(sid, content, callId, localId, createdAt, backfillStoreOptions)
-            : store.messages.addMessageSweepingLiveSnapshots(sid, content, localId, undefined, createdAt, backfillStoreOptions)
+            ? store.messages.upsertToolCallMessage(sid, content, callId, localId, createdAt)
+            : store.messages.addMessageSweepingLiveSnapshots(sid, content, localId, undefined, createdAt)
         const msg = stored.message
-        // The marked backfill message is durably stored (or merged into its
-        // existing card); acknowledge so the CLI stops retrying it.
-        if (backfillMarked) reply?.({ result: 'stored' })
         // A merged row keeps its first snapshot's createdAt for stable
         // ordering, but derived todo/team versions must strictly advance
         // (setSessionTodos/setSessionTeamState gate on *_updated_at < candidate),
@@ -377,6 +344,103 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
                 ...(msg.contentRevision ? { contentRevision: msg.contentRevision } : {})
             }
         })
+    })
+
+    // The CLI's v2-storage backfill sends one call/result pair per stored
+    // part through this acknowledged event, never the two halves separately:
+    // the pair stores in one transaction, so a socket drop or a launcher
+    // restart between the two can no longer leave a completed card without
+    // its output.
+    socket.on('backfill-tool-call', (data: unknown, ack?: (response: MessageSendAck) => void) => {
+        // The acknowledgement is the client's to send; one that is not a
+        // function must not throw inside the handler in either the deferral
+        // or the stored branch (same guard as the metadata handler below).
+        const reply = typeof ack === 'function' ? ack : undefined
+        const parsed = backfillToolCallSchema.safeParse(data)
+        if (!parsed.success) {
+            return
+        }
+        const { sid, call, result, callLocalId, resultLocalId, callCreatedAt, resultCreatedAt } = parsed.data
+        // Backfill fence: the pair must not be stored while an OpenCode
+        // rewind owns the transcript — the changed transcript fails the
+        // reservation's source-hash check at preparation. Resolve fresh (the
+        // access memo can be ≤1s stale, which would miss a reservation made
+        // just now) and keep the check and the store inside this synchronous
+        // handler step, so no await runs between the fence and the
+        // transaction and a reservation cannot slip between them.
+        const sessionAccess = resolveSessionAccess(sid, { fresh: true })
+        if (!sessionAccess.ok) {
+            emitAccessError('session', sid, sessionAccess.reason)
+            return
+        }
+        if (isOpenCodeRewindPending(sessionAccess.value.metadata)) {
+            // Acknowledge the deferral so the CLI keeps the pair unseen and
+            // resends it once the rewind settles.
+            reply?.({ result: 'deferred' })
+            return
+        }
+        // Both rows store in ONE transaction, already invoked at their
+        // stamped createdAt and deduplicated by their stable local ids: a
+        // resend whose acknowledgement was lost returns the rows the hub
+        // already holds (both existing: ack stored; only the call existing:
+        // the result inserts alongside it), and a failure on either insert
+        // leaves neither behind. A hub predating this event never acks: the
+        // pair stays unconfirmed and nothing is stored (no half card), and
+        // the CLI retries it under the same local ids.
+        try {
+            const stored = store.messages.addBackfilledToolCallPair(sid, {
+                content: call,
+                localId: callLocalId,
+                createdAt: callCreatedAt
+            }, {
+                content: result,
+                localId: resultLocalId,
+                createdAt: resultCreatedAt
+            })
+            // Publish the newly stored rows only after the commit, then ack;
+            // a resend that stored nothing new publishes nothing.
+            for (const row of [
+                ...(stored.callInserted ? [stored.call] : []),
+                ...(stored.resultInserted ? [stored.result] : [])
+            ]) {
+                onAgentProgress?.(sid, row.createdAt)
+                socket.to(`session:${sid}`).emit('update', {
+                    id: randomUUID(),
+                    seq: row.seq,
+                    createdAt: Date.now(),
+                    body: {
+                        t: 'new-message' as const,
+                        sid,
+                        message: {
+                            id: row.id,
+                            seq: row.seq,
+                            createdAt: row.createdAt,
+                            localId: row.localId,
+                            content: row.content
+                        }
+                    }
+                })
+                onWebappEvent?.({
+                    type: 'message-received',
+                    sessionId: sid,
+                    message: {
+                        id: row.id,
+                        seq: row.seq,
+                        localId: row.localId,
+                        content: row.content,
+                        createdAt: row.createdAt,
+                        receivedAt: row.receivedAt,
+                        invokedAt: row.invokedAt,
+                        ...(row.contentRevision ? { contentRevision: row.contentRevision } : {})
+                    }
+                })
+            }
+            reply?.({ result: 'stored' })
+        } catch (error) {
+            // Nothing is acked: the CLI's pair stays unconfirmed and the
+            // next pass resends it under the same local ids.
+            console.error('addBackfilledToolCallPair failed', error)
+        }
     })
 
     const handleUpdateMetadata: UpdateMetadataHandler = (data, cb) => {
