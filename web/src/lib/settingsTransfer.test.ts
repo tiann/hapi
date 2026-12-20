@@ -49,6 +49,15 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi-mention-inactive-collapsed',
     'hapi-session-list-machine-filter',
     'hapi.scratchlist-collapsed.v1.',
+    // Share-preview chrome: fullscreen is a browser-local dialog preference,
+    // same class as sidebar width. The other four strings are CSS class names
+    // in ShareTurnDialog; the scanner sees them only because that file also
+    // mentions STORAGE_KEY / localStorage.
+    'hapi-share-preview-fullscreen',
+    'hapi-share-hidden-content-spacer',
+    'hapi-share-export-root',
+    'hapi-share-preview-scroll',
+    'hapi-share-preview-root',
     // Onboarding and dismissals
     'hapi.nativeAppPromo.v1',
     'hapi.fue.v1.',
