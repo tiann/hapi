@@ -140,6 +140,13 @@ vi.mock('./utils/startOpencodeHookServer', () => ({
     }))
 }));
 
+vi.mock('@/claude/utils/startHappyServer', () => ({
+    startDisplayLinksLoopback: vi.fn(async () => ({
+        url: 'http://127.0.0.1:9/',
+        stop: vi.fn(),
+    })),
+}));
+
 vi.mock('@/ui/logger', () => ({
     logger: {
         debug: vi.fn(),

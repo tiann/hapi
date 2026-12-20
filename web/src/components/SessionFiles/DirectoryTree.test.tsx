@@ -13,8 +13,8 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@/hooks/queries/useSessionDirectory', () => ({
-    useSessionDirectory: () => ({
-        entries: mocks.entries,
+    useSessionDirectory: (_api: unknown, _sessionId: string, path: string) => ({
+        entries: path === 'src' ? [{ name: 'lib', type: 'directory' }] : mocks.entries,
         error: null,
         isLoading: false,
         refetch: vi.fn(),
@@ -58,7 +58,39 @@ beforeEach(() => {
 
 afterEach(() => cleanup())
 
-describe('DirectoryTree file context menu', () => {
+describe('DirectoryTree context menu', () => {
+    it('opens the menu for a nested folder without toggling it and keeps normal clicks working', () => {
+        const { onRequestFileMenu } = renderTree()
+        const folder = screen.getByRole('button', { name: 'src' })
+
+        fireEvent.click(folder)
+        const nested = screen.getByRole('button', { name: 'lib' })
+        fireEvent.contextMenu(nested, { clientX: 32, clientY: 12 })
+
+        expect(onRequestFileMenu).toHaveBeenCalledWith('src/lib', { x: 32, y: 12 })
+        expect(nested).toHaveAttribute('aria-expanded', 'false')
+        fireEvent.click(folder)
+        expect(nested).not.toBeInTheDocument()
+    })
+
+    it('ignores the compatibility click after a folder long-press', () => {
+        vi.useFakeTimers()
+        try {
+            const { onRequestFileMenu } = renderTree()
+            const folder = screen.getByRole('button', { name: 'src' })
+
+            fireEvent.touchStart(folder, { touches: [{ clientX: 44, clientY: 55 }] })
+            act(() => { vi.advanceTimersByTime(600) })
+            fireEvent.touchEnd(folder)
+            fireEvent.click(folder, { detail: 1 })
+
+            expect(onRequestFileMenu).toHaveBeenCalledWith('src', { x: 44, y: 55 })
+            expect(folder).toHaveAttribute('aria-expanded', 'false')
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
     it('requests the menu on right-click with the entry path and pointer', () => {
         const { onRequestFileMenu } = renderTree()
 

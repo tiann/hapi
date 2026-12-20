@@ -68,6 +68,14 @@ describe('selectComposerQuotaBuckets', () => {
             .toEqual(['codex-primary'])
     })
 
+    it('picks the Cursor billing-cycle pool', () => {
+        const included = bucket({ id: 'included', window: 'billing' })
+        const cursor: AgentQuotasResponse = { fetchedAt: 1, accounts: [
+            { agent: 'cursor', available: true, status: 'ok', updatedAt: 1, buckets: [bucket({ id: 'api' }), included] }
+        ] }
+        expect(selectComposerQuotaBuckets(cursor, 'cursor')).toEqual([included])
+    })
+
     it('returns nothing for agents without an ok account', () => {
         expect(selectComposerQuotaBuckets(response, 'agy')).toEqual([])
         expect(selectComposerQuotaBuckets(response, 'pi')).toEqual([])

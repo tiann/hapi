@@ -170,6 +170,32 @@ export class SessionReceiptStore {
         return rows.map(toStoredSessionReceipt)
     }
 
+    /** Receipts already delivered for this child, created since `since`: a later turn may have more to say. */
+    listDeliveredForChild(childSessionId: string, since: number): StoredSessionReceipt[] {
+        const rows = prepareCached(this.db,
+            `SELECT ${RECEIPT_COLUMNS} FROM session_receipts
+             WHERE child_session_id = ? AND state = 'delivered' AND created_at >= ? ORDER BY created_at ASC`
+        ).all(childSessionId, since) as DbReceiptRow[]
+        return rows.map(toStoredSessionReceipt)
+    }
+
+    /** Every receipt already delivered and created since `since`. */
+    listDelivered(since: number): StoredSessionReceipt[] {
+        const rows = prepareCached(this.db,
+            `SELECT ${RECEIPT_COLUMNS} FROM session_receipts
+             WHERE state = 'delivered' AND created_at >= ? ORDER BY created_at ASC`
+        ).all(since) as DbReceiptRow[]
+        return rows.map(toStoredSessionReceipt)
+    }
+
+    /** The reply a delivered receipt last reported, replaced once a follow-up with a newer one went out. */
+    updateDeliveredOutcome(id: string, outcome: SessionReceiptOutcome): boolean {
+        const result = prepareCached(this.db,
+            `UPDATE session_receipts SET outcome_json = ? WHERE id = ? AND state = 'delivered'`
+        ).run(JSON.stringify(outcome), id)
+        return result.changes > 0
+    }
+
     listPendingForParent(parentSessionId: string): StoredSessionReceipt[] {
         const rows = prepareCached(this.db,
             `SELECT ${RECEIPT_COLUMNS} FROM session_receipts
