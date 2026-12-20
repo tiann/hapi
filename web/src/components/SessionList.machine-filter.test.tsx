@@ -751,10 +751,11 @@ describe('session search keyboard navigation', () => {
     it('dismisses a result menu before closing the search dialog on Escape', async () => {
         const session = makeSession({ id: 'menu', active: true, metadata: { path: '/work/a', name: 'Project menu' } })
         const onClose = vi.fn()
+        const onSelect = vi.fn()
         renderWithProviders(
             <SessionList
                 sessions={[session]} searchDialog={{ shortcut: 'mod+k', onClose, onCloseAutoFocus: vi.fn() }}
-                onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+                onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
             />
         )
         const dialog = within(screen.getByRole('dialog'))
@@ -768,7 +769,22 @@ describe('session search keyboard navigation', () => {
         expect(onClose).not.toHaveBeenCalled()
         expect(input).toHaveValue('project')
         await waitFor(() => expect(row).toHaveFocus())
-        fireEvent.keyDown(row, { key: 'Escape' })
+
+        input.focus()
+        fireEvent.keyDown(input, { key: 'ArrowDown' })
+        fireEvent.keyDown(input, { key: 'Enter' })
+        fireEvent.keyUp(input, { key: 'Enter' })
+        expect(onSelect).toHaveBeenCalledWith('menu', undefined, undefined)
+
+        const project = dialog.getByTitle('/work/a')
+        project.focus()
+        fireEvent.keyDown(project, { key: 'F10', shiftKey: true })
+        fireEvent.keyDown(dialog.getByRole('menu'), { key: 'Escape' })
+        expect(dialog.queryByRole('menu')).toBeNull()
+        expect(onClose).not.toHaveBeenCalled()
+        expect(input).toHaveValue('project')
+        await waitFor(() => expect(project).toHaveFocus())
+        fireEvent.keyDown(project, { key: 'Escape' })
         expect(onClose).toHaveBeenCalledOnce()
     })
 

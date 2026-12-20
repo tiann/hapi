@@ -434,6 +434,7 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
             <div
                 id={resolvedMenuId}
                 role="menu"
+                data-session-list-action-menu
                 aria-labelledby={headingId}
                 className="flex flex-col gap-1"
             >

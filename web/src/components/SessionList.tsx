@@ -1,5 +1,5 @@
 import { isLiveLifecycleState } from '@hapi/protocol/sessionLifecycle'
-import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { createContext, Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 import type { SessionContentSearchResponse, SessionSummary } from '@/types/api'
@@ -2139,6 +2139,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     } = props
     const { haptic, isTouch } = usePlatform()
     const [menuOpen, setMenuOpen] = useState(false)
+    const actionMenuId = useId()
     const [menuAnchorPoint, setMenuAnchorPoint] = useState<{ x: number; y: number }>({ x: 0, y: 0 })
     const [renameOpen, setRenameOpen] = useState(false)
     const [linkPrOpen, setLinkPrOpen] = useState(false)
@@ -2500,6 +2501,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     )}
                     style={{ WebkitTouchCallout: 'none' }}
                     aria-current={selected ? 'page' : undefined}
+                    aria-controls={menuOpen ? actionMenuId : undefined}
                     aria-describedby={describedBy}
                 >
                     <SessionRowSummary
@@ -2580,6 +2582,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
             </div>
 
             <SessionActionMenu
+                menuId={actionMenuId}
                 isOpen={menuOpen}
                 onClose={() => setMenuOpen(false)}
                 sessionId={s.id}
@@ -4781,7 +4784,12 @@ export function SessionList(props: {
 
         // Move focus only when Enter is released, after key repeats have stopped.
         event.preventDefault()
-        getSearchRows().find(row => row.dataset.searchResultKey === key)?.click()
+        const row = getSearchRows().find(candidate => candidate.dataset.searchResultKey === key)
+        const sessionId = row?.dataset.sessionId
+        if (sessionId) {
+            props.onSelect(sessionId, contentTargetMessageIdBySessionId.get(sessionId),
+                contentSearchActive ? normalizedQuery : undefined)
+        }
     }
     useTransientScrollbar(scrollContainerRef, 'left')
     const [pullState, setPullState] = useState<PullToRefreshState>('idle')
@@ -5792,15 +5800,14 @@ export function SessionList(props: {
                         event.preventDefault()
                         return
                     }
-                    const menu = searchDialogRef.current?.querySelector('[data-session-id] > [role="menu"]')
-                    const sessionId = menu?.parentElement?.dataset.sessionId
-                    if (!sessionId) return
+                    const menu = searchDialogRef.current?.querySelector('[data-session-list-action-menu]')
+                    if (!menu?.id) return
                     event.preventDefault()
                     // The menu's document listener dismisses it on this same keydown.
-                    const row = searchDialogRef.current?.querySelector<HTMLElement>(
-                        `button.session-list-item[data-session-id="${CSS.escape(sessionId)}"]`
+                    const trigger = searchDialogRef.current?.querySelector<HTMLElement>(
+                        `[aria-controls="${CSS.escape(menu.id)}"]`
                     )
-                    queueMicrotask(() => row?.focus({ preventScroll: true }))
+                    queueMicrotask(() => trigger?.focus({ preventScroll: true }))
                 }}
             >
                 <DialogTitle className="sr-only">{t('settings.shortcuts.action.sessionSearch')}</DialogTitle>
