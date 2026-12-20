@@ -12,21 +12,26 @@ import { mkdtempSync, rmSync, writeFileSync, existsSync, mkdirSync } from 'node:
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
-import { AcpVerifyProbe, tryAcquireAcpActiveLock, windowsCommandQuote } from './acpVerifyProbe'
+import { AcpVerifyProbe, tryAcquireAcpActiveLock, windowsWorkspacePathQuote } from './acpVerifyProbe'
 
-describe('windowsCommandQuote (tiann/hapi#3011 Major: cmd.exe shell:true has no per-arg quoting)', () => {
+describe('windowsWorkspacePathQuote (tiann/hapi#3011 Major: cmd.exe shell:true has no per-arg quoting)', () => {
     it('quotes a workspace path containing a space', () => {
-        expect(windowsCommandQuote('C:\\Program Files\\Cursor\\project')).toBe(
+        expect(windowsWorkspacePathQuote('C:\\Program Files\\Cursor\\project')).toBe(
             '"C:\\Program Files\\Cursor\\project"'
         )
     })
 
     it('leaves a plain path unquoted', () => {
-        expect(windowsCommandQuote('C:\\Users\\hapi\\project')).toBe('C:\\Users\\hapi\\project')
+        expect(windowsWorkspacePathQuote('C:\\Users\\hapi\\project')).toBe('C:\\Users\\hapi\\project')
     })
 
-    it('rejects cmd.exe expansion characters rather than silently launching a different command', () => {
-        expect(() => windowsCommandQuote('C:\\Users\\%USERNAME%\\project')).toThrow()
+    it('allows % and ! — ordinary in real Windows directory names, unlike the hook-command quoter', () => {
+        expect(windowsWorkspacePathQuote('C:\\Users\\hapi\\100% done')).toBe('"C:\\Users\\hapi\\100% done"')
+        expect(windowsWorkspacePathQuote('C:\\Users\\hapi\\cool!app')).toBe('C:\\Users\\hapi\\cool!app')
+    })
+
+    it('still rejects CR/LF, which are not valid in real Windows paths', () => {
+        expect(() => windowsWorkspacePathQuote('C:\\Users\\hapi\\proj\r\nect')).toThrow()
     })
 })
 

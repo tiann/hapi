@@ -19,18 +19,24 @@ import { tmpdir } from 'node:os'
 
 /**
  * Quote one argv element using the CommandLineToArgvW escaping convention.
- * Duplicated from cli/src/modules/common/shellQuote.ts's windowsCommandQuote
- * (hub cannot import cli's path-aliased internals; this file is already
- * duplicated byte-for-byte between cli and hub per the file-level comment
- * above). Needed because this probe spawns with `shell: true` on win32,
- * where Node joins [command, ...args] into one string with no per-argument
- * quoting — an untrusted cwd containing a space would otherwise split into
- * multiple argv tokens and truncate --workspace's value. If this algorithm
- * changes, update shellQuote.ts's copy too (and vice versa).
+ * Duplicated from cli/src/modules/common/shellQuote.ts's
+ * windowsWorkspacePathQuote (hub cannot import cli's path-aliased internals;
+ * this file is already duplicated byte-for-byte between cli and hub per the
+ * file-level comment above). Needed because this probe spawns with
+ * `shell: true` on win32, where Node joins [command, ...args] into one
+ * string with no per-argument quoting — a cwd containing a space would
+ * otherwise split into multiple argv tokens and truncate --workspace's
+ * value. % and ! are permitted (ordinary in real Windows directory names,
+ * e.g. "100% done"), unlike shellQuote.ts's windowsCommandQuote, which
+ * rejects them for its different use case (arbitrary hook command text,
+ * where cmd.exe's %VAR%/delayed-expansion is a real injection risk). CR/LF
+ * are still rejected — not valid in real Windows paths, and worth closing
+ * as an injection vector for free. If this algorithm changes, update
+ * shellQuote.ts's copy too (and vice versa).
  */
-export function windowsCommandQuote(value: string): string {
-    if (/[%!\r\n]/.test(value)) {
-        throw new Error('Windows ACP probe workspace path cannot contain %, !, CR, or LF')
+export function windowsWorkspacePathQuote(value: string): string {
+    if (/[\r\n]/.test(value)) {
+        throw new Error('Windows ACP probe workspace path cannot contain CR or LF')
     }
     if (value.length > 0 && !/[\s"&|<>^()]/.test(value)) return value
     let result = '"'
@@ -335,7 +341,7 @@ export class AcpVerifyProbe {
         // --workspace must equal the `cwd` the caller will pass to
         // loadSession()/prompt() — the CLI checks ACP request `cwd` params
         // against --workspace, not this spawn's own process cwd.
-        const workspaceArg = this.options.cwd && isWin ? windowsCommandQuote(this.options.cwd) : this.options.cwd
+        const workspaceArg = this.options.cwd && isWin ? windowsWorkspacePathQuote(this.options.cwd) : this.options.cwd
         const acpArgs = workspaceArg ? ['--trust', '--workspace', workspaceArg, 'acp'] : ['acp']
         const proc = spawn(this.options.agentBinary ?? 'agent', acpArgs, {
             stdio: ['pipe', 'pipe', 'pipe'],

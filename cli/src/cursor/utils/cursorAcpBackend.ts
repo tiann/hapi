@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { cursorSpawnModelId } from '@hapi/protocol';
 import { AcpSdkBackend } from '@/agent/backends/acp';
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
-import { windowsCommandQuote } from '@/modules/common/shellQuote';
+import { windowsWorkspacePathQuote } from '@/modules/common/shellQuote';
 
 function filterEnv(env: NodeJS.ProcessEnv): Record<string, string> {
     const result: Record<string, string> = {};
@@ -50,12 +50,14 @@ export function buildCursorAcpArgs(opts: CursorAcpBackendOptions): string[] {
     // buildAcpStdioSpawnOptions), where Node joins [command, ...args] into one
     // string with NO per-argument quoting — a cwd containing a space (common:
     // "C:\Users\John Doe\...") would otherwise split into multiple argv
-    // tokens and truncate --workspace's value. Quote it the same way
-    // shellQuote.ts's windowsCommandQuote already does for other cmd.exe
-    // command lines in this repo.
+    // tokens and truncate --workspace's value. windowsWorkspacePathQuote is
+    // the plain-filesystem-path variant of shellQuote.ts's windowsCommandQuote
+    // — cwd is a real directory, where % and ! are ordinary characters, not
+    // the arbitrary command text windowsCommandQuote is right to reject them
+    // from.
     const args: string[] = [];
     if (opts.trustWorkspace !== false) {
-        const workspaceArg = process.platform === 'win32' ? windowsCommandQuote(opts.cwd) : opts.cwd;
+        const workspaceArg = process.platform === 'win32' ? windowsWorkspacePathQuote(opts.cwd) : opts.cwd;
         args.push('--trust', '--workspace', workspaceArg);
     }
 

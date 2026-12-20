@@ -136,6 +136,27 @@ describe('createCursorAcpBackend', () => {
             Object.defineProperty(process, 'platform', original!);
         }
     });
+
+    it('allows % and ! in a win32 --workspace value — ordinary Windows path characters, not arbitrary command text', () => {
+        const original = Object.getOwnPropertyDescriptor(process, 'platform');
+        Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+        try {
+            expect(buildCursorAcpArgs({ cwd: 'C:\\Users\\hapi\\100% done' })).toEqual([
+                '--trust',
+                '--workspace',
+                '"C:\\Users\\hapi\\100% done"',
+                'acp'
+            ]);
+            expect(buildCursorAcpArgs({ cwd: 'C:\\Users\\hapi\\cool!app' })).toEqual([
+                '--trust',
+                '--workspace',
+                'C:\\Users\\hapi\\cool!app',
+                'acp'
+            ]);
+        } finally {
+            Object.defineProperty(process, 'platform', original!);
+        }
+    });
 });
 
 describe('resolveCursorNativeWorktreePath', () => {

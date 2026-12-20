@@ -19,22 +19,8 @@ export function shellQuote(value: string): string {
     return '"' + value.replace(/(["\\$`])/g, '\\$1') + '"';
 }
 
-/**
- * Quote one argv element using the CommandLineToArgvW escaping convention.
- *
- * Duplicated (not imported) at cli/src/cursor/acpVerifyProbe.ts, which hub
- * also carries byte-for-byte at hub/src/cursor/acpVerifyProbe.ts — hub has
- * no existing import channel to this package. If this algorithm changes,
- * update those two copies too.
- */
-export function windowsCommandQuote(value: string): string {
-    // cmd.exe expands %VAR% even inside quotes, and may expand !VAR! when its
-    // caller enables delayed expansion. There is no context-free escaping that
-    // survives every cmd /c mode, so reject those uncommon path characters
-    // instead of silently launching a different command.
-    if (/[%!\r\n]/.test(value)) {
-        throw new Error('Windows hook command paths and arguments cannot contain %, !, CR, or LF');
-    }
+/** Core CommandLineToArgvW-style escaping, shared by both quote variants below. */
+function quoteWindowsArgv(value: string): string {
     if (value.length > 0 && !/[\s"&|<>^()]/.test(value)) return value;
     let result = '"';
     let backslashes = 0;
@@ -50,6 +36,48 @@ export function windowsCommandQuote(value: string): string {
         }
     }
     return result + '\\'.repeat(backslashes * 2) + '"';
+}
+
+/**
+ * Quote one argv element using the CommandLineToArgvW escaping convention.
+ *
+ * Duplicated (not imported) at cli/src/cursor/acpVerifyProbe.ts, which hub
+ * also carries byte-for-byte at hub/src/cursor/acpVerifyProbe.ts — hub has
+ * no existing import channel to this package. If this algorithm changes,
+ * update those two copies too.
+ */
+export function windowsCommandQuote(value: string): string {
+    // cmd.exe expands %VAR% even inside quotes, and may expand !VAR! when its
+    // caller enables delayed expansion. There is no context-free escaping that
+    // survives every cmd /c mode, so reject those uncommon path characters
+    // instead of silently launching a different command. Appropriate here
+    // because callers embed arbitrary hook COMMAND text; see
+    // windowsWorkspacePathQuote for plain filesystem paths, where % and !
+    // are ordinary and must not hard-fail the launch.
+    if (/[%!\r\n]/.test(value)) {
+        throw new Error('Windows hook command paths and arguments cannot contain %, !, CR, or LF');
+    }
+    return quoteWindowsArgv(value);
+}
+
+/**
+ * Same escaping as windowsCommandQuote, but permits % and ! — valid in
+ * ordinary Windows directory names (e.g. "100% done", "cool!app"). Rejecting
+ * them, as windowsCommandQuote does for hook command text, would hard-fail
+ * every Cursor ACP launch whose project lives under such a path; that is
+ * strictly worse than the unchanged, pre-existing residual risk that cmd.exe
+ * expands a genuinely paired %VAR% inside the path. CR/LF are still
+ * rejected: not valid in real Windows paths, and worth closing as an
+ * injection vector for free.
+ *
+ * Duplicated (not imported) at cli/src/cursor/acpVerifyProbe.ts / hub's
+ * byte-identical copy — see windowsCommandQuote's doc comment above.
+ */
+export function windowsWorkspacePathQuote(value: string): string {
+    if (/[\r\n]/.test(value)) {
+        throw new Error('Windows workspace path cannot contain CR or LF');
+    }
+    return quoteWindowsArgv(value);
 }
 
 /** Quote each part for AGY's documented `sh -c` / `cmd /c` hook runner. */

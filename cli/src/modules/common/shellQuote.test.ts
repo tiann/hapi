@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
-import { shellJoin, windowsCommandQuote } from './shellQuote';
+import { shellJoin, windowsCommandQuote, windowsWorkspacePathQuote } from './shellQuote';
 
 describe('Windows hook command quoting', () => {
     it('quotes executable paths with spaces for cmd /c', () => {
@@ -26,5 +26,22 @@ describe('Windows hook command quoting', () => {
             encoding: 'utf8'
         });
         expect(JSON.parse(output)).toEqual(expected);
+    });
+});
+
+describe('Windows workspace path quoting (tiann/hapi#3011 review follow-up)', () => {
+    it('quotes paths with spaces, like windowsCommandQuote', () => {
+        expect(windowsWorkspacePathQuote('C:\\path with space\\')).toBe('"C:\\path with space\\\\"');
+    });
+
+    it('allows % and ! — ordinary in real Windows directory names, unlike windowsCommandQuote', () => {
+        expect(windowsWorkspacePathQuote('C:\\Users\\%USERNAME%\\project')).toBe(
+            'C:\\Users\\%USERNAME%\\project'
+        );
+        expect(windowsWorkspacePathQuote('C:\\Users\\name!\\project')).toBe('C:\\Users\\name!\\project');
+    });
+
+    it('still rejects CR/LF', () => {
+        expect(() => windowsWorkspacePathQuote('C:\\Users\\proj\r\nect')).toThrow();
     });
 });
