@@ -383,6 +383,13 @@ export class OpencodeToolCallReconciler {
      */
     private readonly backfillCalls = new Map<string, BackfillCallState>();
 
+    /**
+     * The operation id whose committed rewind already moved the window.
+     * Consumption of a committed operation can be retried, and the retry
+     * must not advance the cutoff a second time past calls made since.
+     */
+    private rewoundOperationId: string | undefined;
+
     constructor(options: OpencodeToolCallReconcilerOptions) {
         this.options = options;
         this.databasePath = options.databasePath ?? resolveOpencodeDatabasePath();
@@ -409,13 +416,20 @@ export class OpencodeToolCallReconciler {
     }
 
     /**
-     * Restarts matching at a committed rewind by treating the commit time as
-     * a fresh attach: clears live occurrences, moves the window start forward,
-     * and drops retry state for pre-commit parts while keeping
-     * already-acknowledged parts recorded.
+     * Restarts matching at a committed rewind by treating the native commit
+     * time as a fresh attach: clears live occurrences, moves the window start
+     * forward, and drops retry state for pre-commit parts while keeping
+     * already-acknowledged parts recorded. Idempotent per operation id: a
+     * retried consumption of the same operation leaves the window unchanged.
+     * A commit time that is not a finite number only records the operation id:
+     * a journal without a recorded time comes from an older build and is
+     * recovered by a freshly started launcher, which has shown nothing yet and
+     * whose window already starts at attach, so nothing needs to move.
      */
-    noteRewindCommitted(): void {
-        const commitMs = (this.options.now ?? Date.now)();
+    noteRewindCommitted(operationId: string, commitMs: number | undefined): void {
+        if (this.rewoundOperationId === operationId) return;
+        this.rewoundOperationId = operationId;
+        if (commitMs === undefined || !Number.isFinite(commitMs)) return;
         this.windowStartMs = Math.max(this.windowStartMs, commitMs);
         this.shownOccurrences.clear();
         for (const [key, call] of this.backfillCalls) {

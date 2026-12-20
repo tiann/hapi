@@ -804,13 +804,14 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     nativeSessionId: acpSessionId, baseUrl: this.v2RestInfo.baseUrl,
                     headers: { authorization: 'Basic ' + Buffer.from(`opencode:${this.v2RestInfo.password}`).toString('base64') },
                     nativeProcess: this.nativeProcess,
-                    consumeCommitted: async () => {
+                    consumeCommitted: async ({ operationId, rewindIssuedAtMs }) => {
                         // The rewind committed: OpenCode deleted the rewound
                         // parts from v2 storage. The reconciler re-attaches at
-                        // the commit time and forgets the shown occurrences, so
-                        // a later call reusing a rewound call id is backfilled
-                        // instead of matched to a call that no longer exists.
-                        this.toolCallReconciler?.noteRewindCommitted();
+                        // the recorded rewind time and forgets the shown
+                        // occurrences, so a later call reusing a rewound call
+                        // id is backfilled instead of matched to a call that
+                        // no longer exists.
+                        this.toolCallReconciler?.noteRewindCommitted(operationId, rewindIssuedAtMs);
                         const snapshot = await session.client.readRewindMetadata();
                         if (!snapshot || this.rewindStopped) throw new Error('Cannot refresh OpenCode rewind metadata');
                         const metadata = snapshot.metadata;

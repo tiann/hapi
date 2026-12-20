@@ -615,7 +615,7 @@ describe('OpencodeToolCallReconciler', () => {
         // The committed rewind deletes the part and advances the cutoff.
         fixture.parts = [];
         now = NOW + 1_000;
-        reconciler.noteRewindCommitted();
+        reconciler.noteRewindCommitted('rewind-op', now);
         await reconciler.runOnce();
         expect(emitted).toHaveLength(0);
         // Another process stores shell:0 after the commit: backfilled.
@@ -667,7 +667,7 @@ describe('OpencodeToolCallReconciler', () => {
         partQueryFails = false;
         const commitAt = NOW + 1_000;
         now = commitAt;
-        reconciler.noteRewindCommitted();
+        reconciler.noteRewindCommitted('rewind-op', commitAt);
         await reconciler.runOnce();
         // The pre-commit external call is excluded by the moved cutoff.
         expect(emitted).toHaveLength(0);
@@ -679,6 +679,98 @@ describe('OpencodeToolCallReconciler', () => {
         await reconciler.runOnce();
         expect(emitted).toHaveLength(2);
         expect(emitted[0].createdAt).toBe(commitAt + 1_000);
+    });
+
+    it('does not exclude a call created after the first consumption when the same operation is consumed again', async () => {
+        let now = 1_000_000;
+        const fixture: DbFixture = { sessions: [['ses_root', null]], parts: [] };
+        const emitted: Emitted[] = [];
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: 900_000,
+            isRuntimeBusy: () => false,
+            onPair: pair => { recordPair(emitted, pair); return 'stored'; },
+            databasePath: '/unused/opencode.db',
+            openDatabase: async () => fakeDb(fixture),
+            now: () => now
+        });
+        reconciler.noteRewindCommitted('rewind-op', 1_000_000);
+        // Another process completes a call after the commit while a retry
+        // reports the same committed operation later.
+        fixture.parts.push(toolPart({ callId: 'shell:0', timeCreated: 1_010_000, timeUpdated: 1_010_500 }));
+        now = 1_100_000;
+        reconciler.noteRewindCommitted('rewind-op', 1_100_000);
+        now = 1_200_000;
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(2);
+        expect(emitted[0].createdAt).toBe(1_010_000);
+    });
+
+    it('uses the recorded commit time, not the consumption time, as the rewind window start', async () => {
+        const commitAt = 1_000_000;
+        const consumedAt = 1_100_000;
+        const fixture: DbFixture = {
+            sessions: [['ses_root', null]],
+            parts: [toolPart({ callId: 'shell:0', timeCreated: commitAt + 10_000, timeUpdated: commitAt + 10_500 })]
+        };
+        const emitted: Emitted[] = [];
+        const recorded: RecordedQuery[] = [];
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: 900_000,
+            isRuntimeBusy: () => false,
+            onPair: pair => { recordPair(emitted, pair); return 'stored'; },
+            databasePath: '/unused/opencode.db',
+            openDatabase: async () => fakeDb(fixture, recorded),
+            now: () => consumedAt
+        });
+        reconciler.noteRewindCommitted('rewind-op', commitAt);
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(2);
+        expect(emitted[0].createdAt).toBe(commitAt + 10_000);
+        const windowQueries = recorded.filter(entry => entry.sql.includes('time_created >= ?'));
+        expect(windowQueries.at(-1)?.params[1]).toBe(commitAt);
+    });
+
+    it('keeps the window and retry state unchanged when a committed rewind has no recorded time', async () => {
+        // A journal written by an older build carries no commit time: nothing
+        // needs to move, so an unconfirmed call keeps its resend state and a
+        // call created after attach is still backfilled.
+        let now = 1_000_000;
+        const fixture: DbFixture = {
+            sessions: [['ses_root', null]],
+            parts: [toolPart({ callId: 'shell:0', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 })]
+        };
+        const emitted: Emitted[] = [];
+        let outcome: BackfillSendOutcome = 'unconfirmed';
+        const recorded: RecordedQuery[] = [];
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isRuntimeBusy: () => false,
+            onPair: pair => { recordPair(emitted, pair); return outcome; },
+            databasePath: '/unused/opencode.db',
+            openDatabase: async () => fakeDb(fixture, recorded),
+            now: () => now
+        });
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(2);
+        reconciler.noteRewindCommitted('rewind-op', undefined);
+        // The unconfirmed call is retried under the same lifetime id inside
+        // the unchanged window, and a call created after attach backfills too.
+        outcome = 'stored';
+        now += 10_000;
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(4);
+        expect((emitted[2].message as ToolCallMessage).id).toBe((emitted[0].message as ToolCallMessage).id);
+        expect(emitted[2].createdAt).toBe(IN_WINDOW);
+        fixture.parts.push(toolPart({ callId: 'call-later', timeCreated: now + 1_000, timeUpdated: now + 1_100 }));
+        now += 10_000;
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(6);
+        expect(emitted[4].createdAt).toBe(1_011_000);
+        const windowQueries = recorded.filter(entry => entry.sql.includes('time_created >= ?'));
+        expect(windowQueries.at(-1)?.params[1]).toBe(ATTACHED_AT);
     });
 
     it('keeps surviving pre-commit calls un-duplicated after a rewind and backfills a later reused call id', async () => {
@@ -704,7 +796,7 @@ describe('OpencodeToolCallReconciler', () => {
         await reconciler.runOnce();
         expect(emitted).toHaveLength(2);
         now = NOW + 1_000;
-        reconciler.noteRewindCommitted();
+        reconciler.noteRewindCommitted('rewind-op', now);
         await reconciler.runOnce();
         expect(emitted).toHaveLength(2);
         fixture.parts.push(toolPart({ callId: 'shell:0', timeCreated: NOW + 2_000, timeUpdated: NOW + 2_100 }));
@@ -733,7 +825,7 @@ describe('OpencodeToolCallReconciler', () => {
         reconciler.markSeen('shell:0#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b');
         now = 2_000;
         fixture.parts = [];
-        reconciler.noteRewindCommitted();
+        reconciler.noteRewindCommitted('rewind-op', now);
         now = 3_000;
         fixture.parts.push(toolPart({ callId: 'shell:0', timeCreated: 3_000, timeUpdated: 3_500 }));
         reconciler.markSeen('shell:0#8a1c2d3e-4f5a-6b7c-8d9e-0f1a2b3c4d5e');
@@ -787,7 +879,7 @@ describe('OpencodeToolCallReconciler', () => {
 
         // Rewind commits at commitAt: pre-commit retry state is dropped, while
         // call-acked remains in the acknowledged set even though it stays in window.
-        reconciler.noteRewindCommitted();
+        reconciler.noteRewindCommitted('rewind-op', commitAt);
         now = commitAt + 10_000;
         await reconciler.runOnce();
         expect(emitted).toHaveLength(4);

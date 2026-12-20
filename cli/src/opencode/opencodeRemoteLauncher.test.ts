@@ -2272,6 +2272,7 @@ describe('opencodeRemoteLauncher inline model switch', () => {
             // its next pass retires the shown occurrences the rewind
             // orphaned (and binds the surviving ones first).
             expect(reconcilerHarness.noteRewindCommitted).toHaveBeenCalledTimes(1);
+            expect(reconcilerHarness.noteRewindCommitted).toHaveBeenCalledWith('same-wrapper-operation', expect.any(Number));
             await rpcHandlers.get('switch')!({ to: 'local' });
             expect(await pending).toBe('switch');
             expect(gate.isBlocked()).toBe(false);
