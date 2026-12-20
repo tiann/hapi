@@ -1008,6 +1008,52 @@ describe('OpencodeToolCallReconciler', () => {
         expect((emitted[0].message as ToolCallMessage).id).toMatch(/^call-from-part#/);
     });
 
+    it('skips a null-call_id row whose part id was already shown over ACP, and still backfills an unseen one', async () => {
+        const emitted: Emitted[] = [];
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isRuntimeBusy: () => false,
+            onPair: pair => { recordPair(emitted, pair); return 'stored'; },
+            databasePath: '/unused/opencode.db',
+            openDatabase: async () => singleRootDb([
+                {
+                    ...partKey(0),
+                    call_id: null,
+                    time_created: IN_WINDOW,
+                    time_updated: IN_WINDOW + 100,
+                    data: JSON.stringify({
+                        type: 'tool',
+                        id: 'call-shown',
+                        name: 'shell',
+                        state: { status: 'completed', input: { command: 'echo one' } }
+                    })
+                },
+                {
+                    ...partKey(1),
+                    call_id: null,
+                    time_created: IN_WINDOW + 200,
+                    time_updated: IN_WINDOW + 300,
+                    data: JSON.stringify({
+                        type: 'tool',
+                        id: 'call-unseen',
+                        name: 'shell',
+                        state: { status: 'completed', input: { command: 'echo two' } }
+                    })
+                }
+            ]),
+            now: () => NOW
+        });
+        reconciler.markSeen('call-shown');
+        await reconciler.runOnce();
+        // The live match keys stored rows by their call id, so a null-call_id
+        // row is never matched against a shown occurrence: the emission
+        // fallback must not re-send the shown part id as a second card,
+        // while the unseen part still backfills.
+        expect(emitted).toHaveLength(2);
+        expect((emitted[0].message as ToolCallMessage).id).toMatch(/^call-unseen#/);
+    });
+
     it('falls back to the row call_id when the stored part id is empty', async () => {
         const emitted: Emitted[] = [];
         const reconciler = new OpencodeToolCallReconciler({

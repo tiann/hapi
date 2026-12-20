@@ -765,8 +765,14 @@ export class OpencodeToolCallReconciler {
         if (payload.timeCreated < this.windowStartMs) return false;
         if (payload.timeUpdated > nowMs - this.terminalAgeMs) return false;
         // Empty strings count as absent, same as null.
-        const nativeCallId = asString(part.id) || payload.callId;
+        const partId = asString(part.id);
+        const nativeCallId = partId || payload.callId;
         if (!nativeCallId) return false;
+        // The live-occurrence match keys stored rows by their call id, so a
+        // row stored without one is never matched: when this id comes from
+        // the part and was already shown over ACP, backfilling it would add
+        // a second card for the shown call.
+        if (!payload.callId && partId !== null && this.shownOccurrences.get(nativeCallId)?.size) return false;
         const name = asString(part.name);
         if (!name) return false;
 
