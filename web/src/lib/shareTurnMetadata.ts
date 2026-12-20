@@ -9,6 +9,8 @@ export type ShareTurnMetadataItem = {
     flavor?: string | null
     showIcon?: boolean
     showText?: boolean
+    /** Absolute datetime for relative `lastActive` (and similar) hover labels. */
+    title?: string | null
 }
 
 export function getShareTurnReasoningLabel(
