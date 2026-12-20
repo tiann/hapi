@@ -663,7 +663,8 @@ export type DecryptedMessage = z.infer<typeof DecryptedMessageSchema>
 export const BackgroundTaskSchema = z.object({
     id: z.string(),
     type: z.string(),
-    description: z.string()
+    description: z.string(),
+    callId: z.string().optional()
 })
 
 export type BackgroundTask = z.infer<typeof BackgroundTaskSchema>

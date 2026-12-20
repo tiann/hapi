@@ -8,6 +8,7 @@
     "exports": {
         ".": "./src/index.ts",
         "./passkey": "./src/passkey.ts",
+        "./backgroundWork": "./src/backgroundWork.ts",
         "./apiTypes": "./src/apiTypes.ts",
 "./forkBoundary": "./src/forkBoundary.ts",
         "./localTranscript": "./src/localTranscript.ts",

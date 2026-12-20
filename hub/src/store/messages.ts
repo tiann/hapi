@@ -7,6 +7,7 @@ import { z } from 'zod'
 
 import { hasUnreadMessageContent, getLiveReasoningStreamId, getReasoningStreamId, getTextLiveStreamId, getTextStreamId, getToolCallId, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
+import { mergeBackgroundWorkRef } from '@hapi/protocol/backgroundWork'
 
 import type { StoredMessage } from './types'
 import { decodeMessageContent, encodeMessageContent, TRUNCATE_MARKER, truncateOversizedMessageContent } from './contentCodec'
@@ -493,8 +494,9 @@ function updateLiveTailAfterAppend(
  *  independently; a null/absent one keeps the stored value, so a later
  *  status-only tick cannot erase the input or title an earlier tick carried.
  *  `status` merges by progression rank so a re-emitted pending never regresses
- *  a running or terminal call. `progress` follows the web's latest-wins
- *  rendering of that transient (reducerTools.ensureToolBlock). */
+ *  a running or terminal call. `background` follows the shared descriptor
+ *  rank so a re-emitted start never hides a completion. `progress` follows the
+ *  web's latest-wins rendering of that transient (reducerTools.ensureToolBlock). */
 function mergeToolCallContent(stored: unknown, incoming: unknown): unknown {
     const envelope = unwrapRoleWrappedRecordEnvelope(stored)
     const incomingEnvelope = unwrapRoleWrappedRecordEnvelope(incoming)
@@ -510,6 +512,8 @@ function mergeToolCallContent(stored: unknown, incoming: unknown): unknown {
     }
     const mergedStatus = mergeToolCallStatus(storedData.status, incomingData.status)
     if (mergedStatus !== null && mergedStatus !== undefined) mergedData.status = mergedStatus
+    const mergedBackground = mergeBackgroundWorkRef(storedData.background, incomingData.background)
+    if (mergedBackground !== undefined) mergedData.background = mergedBackground
     if (incomingData.progress !== null && incomingData.progress !== undefined) {
         mergedData.progress = incomingData.progress
     }

@@ -1,4 +1,5 @@
 import type { AgentFlavor } from '@hapi/protocol';
+import type { BackgroundWorkRef } from '@hapi/protocol/backgroundWork';
 import type { InlineMediaSource } from '@/modules/common/inlineMediaSource';
 
 export type McpEnvVar = {
@@ -78,7 +79,7 @@ export type AgentMessage =
         nativeName?: string;
         nativeArgs?: unknown;
     }
-    | { type: 'tool_result'; id: string; output: unknown; status: 'completed' | 'failed' }
+    | { type: 'tool_result'; id: string; output: unknown; status: 'completed' | 'failed'; background?: BackgroundWorkRef }
     | {
         type: 'usage';
         inputTokens: number;

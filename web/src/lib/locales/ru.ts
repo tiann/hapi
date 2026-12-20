@@ -739,6 +739,7 @@ export default {
   'tool.trace.callsSuffix': 'вызовов',
   'tool.result': 'Результат',
   'tool.duration': 'Длительность',
+  'tool.exitCode': 'Код выхода',
   'tool.startedAt': 'Начато',
   'tool.completedAt': 'Завершено',
   'tool.semanticTitle.readFile': 'Чтение файла',

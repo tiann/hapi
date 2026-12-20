@@ -2221,4 +2221,28 @@ describe('tool-call upsert write skip', () => {
         expect(store.messages.getAllMessages(session.id)).toHaveLength(1)
         store.close()
     })
+
+    it('merges a background descriptor into the stored tool-call row', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'toolcall-background-stale')
+        const complete = {
+            moment: 'complete', terminal: { status: 'exited', exitCode: 0 }
+        }
+        const stale = { moment: 'start', terminal: { status: 'running' } }
+        const firstContent = toolCallContent('call-bg', { status: 'completed' }) as {
+            content: { data: Record<string, unknown> }
+        }
+        firstContent.content.data.background = complete
+        const staleContent = toolCallContent('call-bg', { status: 'completed' }) as {
+            content: { data: Record<string, unknown> }
+        }
+        staleContent.content.data.background = stale
+
+        store.messages.upsertToolCallMessage(session.id, firstContent, 'call-bg')
+        const merged = store.messages.upsertToolCallMessage(session.id, staleContent, 'call-bg')
+        const data = (merged.message.content as { content: { data: Record<string, unknown> } }).content.data
+
+        expect(data.background).toEqual(complete)
+        store.close()
+    })
 })

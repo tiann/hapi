@@ -887,6 +887,7 @@ export default {
   'tool.trace.callsSuffix': 'calls',
   'tool.result': 'Result',
   'tool.duration': 'Duration',
+  'tool.exitCode': 'Exit code',
   'tool.startedAt': 'Started',
   'tool.completedAt': 'Finished',
   'tool.semanticTitle.readFile': 'Read file',
