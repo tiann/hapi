@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { cursorSpawnModelId } from '@hapi/protocol';
 import { AcpSdkBackend } from '@/agent/backends/acp';
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
+import { windowsCommandQuote } from '@/modules/common/shellQuote';
 
 function filterEnv(env: NodeJS.ProcessEnv): Record<string, string> {
     const result: Record<string, string> = {};
@@ -26,6 +27,14 @@ export type CursorAcpBackendOptions = {
     worktree?: boolean | string;
     /** Extra workspace roots (`--add-dir`, repeatable). */
     addDirs?: readonly string[];
+    /**
+     * Grant Cursor workspace trust for `cwd` via `--trust --workspace`.
+     * Defaults to true. Set false when `cwd` is a synthetic fallback (e.g. the
+     * runner's own `process.cwd()`, not a real session workspace) — `--trust`
+     * is a standing grant Cursor persists to disk, so a background probe must
+     * not silently trust a directory the caller never chose.
+     */
+    trustWorkspace?: boolean;
 };
 
 /** Build `agent … acp` argv (global flags before the `acp` subcommand). */
@@ -36,7 +45,19 @@ export function buildCursorAcpArgs(opts: CursorAcpBackendOptions): string[] {
     // on this backend (the CLI checks those ACP params against --workspace,
     // not the spawned process's own cwd). See cursorLegacyRemoteLauncher's
     // buildAgentArgs() for the same --trust --workspace pattern on the -p path.
-    const args: string[] = ['--trust', '--workspace', opts.cwd];
+    //
+    // AcpSdkBackend spawns this argv with `shell: true` on win32 (see
+    // buildAcpStdioSpawnOptions), where Node joins [command, ...args] into one
+    // string with NO per-argument quoting — a cwd containing a space (common:
+    // "C:\Users\John Doe\...") would otherwise split into multiple argv
+    // tokens and truncate --workspace's value. Quote it the same way
+    // shellQuote.ts's windowsCommandQuote already does for other cmd.exe
+    // command lines in this repo.
+    const args: string[] = [];
+    if (opts.trustWorkspace !== false) {
+        const workspaceArg = process.platform === 'win32' ? windowsCommandQuote(opts.cwd) : opts.cwd;
+        args.push('--trust', '--workspace', workspaceArg);
+    }
 
     if (opts.autoReview) {
         args.push('--auto-review');

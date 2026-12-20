@@ -17,6 +17,37 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join, delimiter as pathDelimiter } from 'node:path'
 import { tmpdir } from 'node:os'
 
+/**
+ * Quote one argv element using the CommandLineToArgvW escaping convention.
+ * Duplicated from cli/src/modules/common/shellQuote.ts's windowsCommandQuote
+ * (hub cannot import cli's path-aliased internals; this file is already
+ * duplicated byte-for-byte between cli and hub per the file-level comment
+ * above). Needed because this probe spawns with `shell: true` on win32,
+ * where Node joins [command, ...args] into one string with no per-argument
+ * quoting — an untrusted cwd containing a space would otherwise split into
+ * multiple argv tokens and truncate --workspace's value.
+ */
+export function windowsCommandQuote(value: string): string {
+    if (/[%!\r\n]/.test(value)) {
+        throw new Error('Windows ACP probe workspace path cannot contain %, !, CR, or LF')
+    }
+    if (value.length > 0 && !/[\s"&|<>^()]/.test(value)) return value
+    let result = '"'
+    let backslashes = 0
+    for (const char of value) {
+        if (char === '\\') {
+            backslashes += 1
+        } else if (char === '"') {
+            result += '\\'.repeat(backslashes * 2 + 1) + '"'
+            backslashes = 0
+        } else {
+            result += '\\'.repeat(backslashes) + char
+            backslashes = 0
+        }
+    }
+    return result + '\\'.repeat(backslashes * 2) + '"'
+}
+
 export interface AcpProbeOptions {
     /** Path to the `agent` binary. Default 'agent'. */
     agentBinary?: string
@@ -303,7 +334,8 @@ export class AcpVerifyProbe {
         // --workspace must equal the `cwd` the caller will pass to
         // loadSession()/prompt() — the CLI checks ACP request `cwd` params
         // against --workspace, not this spawn's own process cwd.
-        const acpArgs = this.options.cwd ? ['--trust', '--workspace', this.options.cwd, 'acp'] : ['acp']
+        const workspaceArg = this.options.cwd && isWin ? windowsCommandQuote(this.options.cwd) : this.options.cwd
+        const acpArgs = workspaceArg ? ['--trust', '--workspace', workspaceArg, 'acp'] : ['acp']
         const proc = spawn(this.options.agentBinary ?? 'agent', acpArgs, {
             stdio: ['pipe', 'pipe', 'pipe'],
             env: spawnEnv,

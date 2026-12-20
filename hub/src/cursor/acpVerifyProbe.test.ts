@@ -12,7 +12,23 @@ import { mkdtempSync, rmSync, writeFileSync, existsSync, mkdirSync } from 'node:
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
-import { AcpVerifyProbe, tryAcquireAcpActiveLock } from './acpVerifyProbe'
+import { AcpVerifyProbe, tryAcquireAcpActiveLock, windowsCommandQuote } from './acpVerifyProbe'
+
+describe('windowsCommandQuote (tiann/hapi#3011 Major: cmd.exe shell:true has no per-arg quoting)', () => {
+    it('quotes a workspace path containing a space', () => {
+        expect(windowsCommandQuote('C:\\Program Files\\Cursor\\project')).toBe(
+            '"C:\\Program Files\\Cursor\\project"'
+        )
+    })
+
+    it('leaves a plain path unquoted', () => {
+        expect(windowsCommandQuote('C:\\Users\\hapi\\project')).toBe('C:\\Users\\hapi\\project')
+    })
+
+    it('rejects cmd.exe expansion characters rather than silently launching a different command', () => {
+        expect(() => windowsCommandQuote('C:\\Users\\%USERNAME%\\project')).toThrow()
+    })
+})
 
 describe('AcpVerifyProbe — agent-acp-active lock acquisition (Codex #34 P2 v2)', () => {
     let hapiHome: string

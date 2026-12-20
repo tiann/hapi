@@ -97,6 +97,45 @@ describe('createCursorAcpBackend', () => {
         expect(buildCursorAcpArgs({ cwd: '/tmp', worktree: true })).toEqual(['--trust', '--workspace', '/tmp', '--worktree', 'acp']);
         expect(buildCursorAcpArgs({ cwd: '/tmp', worktree: '' })).toEqual(['--trust', '--workspace', '/tmp', '--worktree', 'acp']);
     });
+
+    it('omits --trust/--workspace when trustWorkspace is false', () => {
+        expect(buildCursorAcpArgs({ cwd: '/tmp', trustWorkspace: false })).toEqual(['acp']);
+        expect(buildCursorAcpArgs({ cwd: '/tmp', trustWorkspace: false, model: 'composer-2.5' })).toEqual([
+            '--model',
+            'composer-2.5',
+            'acp'
+        ]);
+    });
+
+    it('quotes a --workspace value containing a space on win32 (shell:true cmd.exe join has no per-arg quoting)', () => {
+        const original = Object.getOwnPropertyDescriptor(process, 'platform');
+        Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+        try {
+            expect(buildCursorAcpArgs({ cwd: 'C:\\Program Files\\Cursor\\project' })).toEqual([
+                '--trust',
+                '--workspace',
+                '"C:\\Program Files\\Cursor\\project"',
+                'acp'
+            ]);
+        } finally {
+            Object.defineProperty(process, 'platform', original!);
+        }
+    });
+
+    it('leaves --workspace unquoted on win32 when the path has no special characters', () => {
+        const original = Object.getOwnPropertyDescriptor(process, 'platform');
+        Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+        try {
+            expect(buildCursorAcpArgs({ cwd: 'C:\\Users\\hapi\\project' })).toEqual([
+                '--trust',
+                '--workspace',
+                'C:\\Users\\hapi\\project',
+                'acp'
+            ]);
+        } finally {
+            Object.defineProperty(process, 'platform', original!);
+        }
+    });
 });
 
 describe('resolveCursorNativeWorktreePath', () => {

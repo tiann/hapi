@@ -82,4 +82,19 @@ describe('runCursorAcpModelProbe', () => {
         expect(result.success).toBe(false);
         expect(result.error).toContain('agent acp unavailable');
     });
+
+    test('does not grant workspace trust to the runner cwd fallback when no cwd is given', async () => {
+        await runCursorAcpModelProbe();
+
+        expect(createCursorAcpBackend).toHaveBeenCalledWith({
+            cwd: process.cwd(),
+            trustWorkspace: false
+        });
+    });
+
+    test('grants workspace trust when an explicit cwd is given', async () => {
+        await runCursorAcpModelProbe('/tmp/project');
+
+        expect(createCursorAcpBackend).toHaveBeenCalledWith({ cwd: '/tmp/project' });
+    });
 });
