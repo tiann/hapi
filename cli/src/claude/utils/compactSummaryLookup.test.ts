@@ -99,11 +99,13 @@ describe('findLatestCompactSummary', () => {
             const pending = findLatestCompactSummary(filePath, {
                 attempts: 5,
                 intervalMs: 7,
-                sleep: async (ms) => { sleeps.push(ms); }
+                sleep: async (ms) => {
+                    sleeps.push(ms);
+                    await writeFile(filePath, entry('late summary') + '\n');
+                }
             });
-            await writeFile(filePath, entry('late summary') + '\n');
             await expect(pending).resolves.toBe('late summary');
-            expect(sleeps.length).toBeGreaterThan(0);
+            expect(sleeps).toEqual([7]);
         } finally {
             await rm(dir, { recursive: true, force: true });
         }
