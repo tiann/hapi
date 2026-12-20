@@ -108,4 +108,121 @@ describe('truncateOpenCodeRewind invocation position', () => {
             expect(store.messages.getMessageEpoch(session.id)).toBe(epoch)
         } finally { store.close() }
     })
+
+    it('deletes a backfilled pair together when the cut falls between call and result, and keeps a pair fully before it', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('backfill-pair-rewind', { path: '/tmp' }, null, 'default')
+        const otherSession = store.sessions.getOrCreateSession('backfill-pair-other', { path: '/tmp' }, null, 'other')
+        const at = Date.now() - 10_000
+        try {
+            const keptLifetime = 'shell:0#11111111-1111-4111-8111-111111111111'
+            const straddledLifetime = 'shell:0#22222222-2222-4222-8222-222222222222'
+            const keptPair = store.messages.addBackfilledToolCallPair(
+                session.id,
+                {
+                    content: { role: 'agent', content: { type: 'text', text: 'keptpaircall' } },
+                    localId: `opencode-backfill:${keptLifetime}:call`,
+                    createdAt: at + 100
+                },
+                {
+                    content: { role: 'agent', content: { type: 'text', text: 'keptpairresult' } },
+                    localId: `opencode-backfill:${keptLifetime}:result`,
+                    createdAt: at + 200
+                }
+            )
+            const plainBefore = store.messages.addMessage(
+                session.id,
+                { role: 'agent', content: { type: 'text', text: 'plainbefore' } },
+                'plain-local-before',
+                at + 250,
+                at + 250
+            )
+            const straddledPair = store.messages.addBackfilledToolCallPair(
+                session.id,
+                {
+                    content: { role: 'agent', content: { type: 'text', text: 'straddledcall' } },
+                    localId: `opencode-backfill:${straddledLifetime}:call`,
+                    createdAt: at + 300
+                },
+                {
+                    content: { role: 'agent', content: { type: 'text', text: 'straddledresult' } },
+                    localId: `opencode-backfill:${straddledLifetime}:result`,
+                    createdAt: at + 500
+                }
+            )
+            const otherSessionPair = store.messages.addBackfilledToolCallPair(
+                otherSession.id,
+                {
+                    content: { role: 'agent', content: { type: 'text', text: 'othercall' } },
+                    localId: `opencode-backfill:${straddledLifetime}:call`,
+                    createdAt: at + 100
+                },
+                {
+                    content: { role: 'agent', content: { type: 'text', text: 'otherresult' } },
+                    localId: `opencode-backfill:${straddledLifetime}:result`,
+                    createdAt: at + 200
+                }
+            )
+            const boundary = store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'rewindboundary' } },
+                'user-boundary',
+                at + 400,
+                at + 400
+            )
+            store.messages.markMessagesInvoked(session.id, ['user-boundary'], at + 400)
+
+            const beforeEpoch = store.messages.getMessageEpoch(session.id)
+            expect(store.messages.truncateOpenCodeRewind(session.id, boundary.seq, boundary.id)).toBe(beforeEpoch + 1)
+
+            expect(store.messages.getAllMessages(session.id).map(message => message.id)).toEqual([
+                keptPair.call.id,
+                keptPair.result.id,
+                plainBefore.id
+            ])
+            expect(store.messages.searchContent('straddledcall', 'default')).toEqual([])
+            expect(store.messages.searchContent('straddledresult', 'default')).toEqual([])
+            expect(store.messages.searchContentInSession('keptpaircall', 'default', session.id).matches.map(match => match.messageId)).toEqual([keptPair.call.id])
+            expect(store.messages.getAllMessages(otherSession.id).map(message => message.id)).toEqual([
+                otherSessionPair.call.id,
+                otherSessionPair.result.id
+            ])
+            expect(straddledPair.call.id).not.toBe(straddledPair.result.id)
+        } finally { store.close() }
+    })
+
+    it('deletes a backfilled call when its partner result sits before the boundary', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('backfill-reverse-rewind', { path: '/tmp' }, null, 'default')
+        const at = Date.now() - 10_000
+        try {
+            const lifetime = 'shell:0#33333333-3333-4333-8333-333333333333'
+            store.messages.addBackfilledToolCallPair(
+                session.id,
+                {
+                    content: { role: 'agent', content: { type: 'text', text: 'reversecall' } },
+                    localId: `opencode-backfill:${lifetime}:call`,
+                    createdAt: at + 500
+                },
+                {
+                    content: { role: 'agent', content: { type: 'text', text: 'reverseresult' } },
+                    localId: `opencode-backfill:${lifetime}:result`,
+                    createdAt: at + 100
+                }
+            )
+            const boundary = store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'reverseboundary' } },
+                'user-reverse-boundary',
+                at + 300,
+                at + 300
+            )
+            store.messages.markMessagesInvoked(session.id, ['user-reverse-boundary'], at + 300)
+
+            store.messages.truncateOpenCodeRewind(session.id, boundary.seq, boundary.id)
+            expect(store.messages.getAllMessages(session.id)).toEqual([])
+            expect(store.messages.searchContent('reversecall', 'default')).toEqual([])
+            expect(store.messages.searchContent('reverseresult', 'default')).toEqual([])
+        } finally { store.close() }
+    })
 })

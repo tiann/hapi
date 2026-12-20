@@ -2168,9 +2168,25 @@ export function mergeSessionMessages(
     })()
 }
 
+const BACKFILL_LOCAL_ID_PREFIX = 'opencode-backfill:'
+const BACKFILL_CALL_SUFFIX = ':call'
+const BACKFILL_RESULT_SUFFIX = ':result'
+
+function backfillPartnerLocalId(localId: string): string | null {
+    if (!localId.startsWith(BACKFILL_LOCAL_ID_PREFIX)) return null
+    if (localId.endsWith(BACKFILL_CALL_SUFFIX) && localId.length > BACKFILL_LOCAL_ID_PREFIX.length + BACKFILL_CALL_SUFFIX.length) {
+        return `${localId.slice(0, -BACKFILL_CALL_SUFFIX.length)}${BACKFILL_RESULT_SUFFIX}`
+    }
+    if (localId.endsWith(BACKFILL_RESULT_SUFFIX) && localId.length > BACKFILL_LOCAL_ID_PREFIX.length + BACKFILL_RESULT_SUFFIX.length) {
+        return `${localId.slice(0, -BACKFILL_RESULT_SUFFIX.length)}${BACKFILL_CALL_SUFFIX}`
+    }
+    return null
+}
+
 /**
  * Truncate the invocation-ordered suffix at the boundary identified by seq.
- * Bumps message epoch so web clients reset their window.
+ * Deletes both halves of any backfilled tool-call pair touched by the cut,
+ * and bumps message epoch so web clients reset their window.
  */
 export function truncateOpenCodeRewind(db: Database, sessionId: string, cutoffSeq: number, boundaryId: string): number {
     return db.transaction(() => {
@@ -2180,19 +2196,38 @@ export function truncateOpenCodeRewind(db: Database, sessionId: string, cutoffSe
         `).get(sessionId, boundaryId, cutoffSeq) as { seq: number; position_at: number } | undefined
         if (!target) throw new Error('Rewind boundary not found')
         const deletedRows = prepareCached(db, `
-            SELECT id FROM messages WHERE session_id = ? AND (
+            SELECT id, local_id FROM messages WHERE session_id = ? AND (
                 COALESCE(invoked_at, created_at) > ?
                 OR (COALESCE(invoked_at, created_at) = ? AND seq >= ?)
             )
-        `).all(sessionId, target.position_at, target.position_at, target.seq) as Array<{ id: string }>
+        `).all(sessionId, target.position_at, target.position_at, target.seq) as Array<{ id: string; local_id: string | null }>
+        const deletedIds = new Set(deletedRows.map(row => row.id))
+        const partnerIds: string[] = []
+        if (deletedRows.length > 0) {
+            const selectPartner = prepareCached(db, 'SELECT id FROM messages WHERE session_id = ? AND local_id = ? LIMIT 1')
+            for (const row of deletedRows) {
+                if (!row.local_id) continue
+                const partnerLocalId = backfillPartnerLocalId(row.local_id)
+                if (!partnerLocalId) continue
+                const partner = selectPartner.get(sessionId, partnerLocalId) as { id: string } | undefined
+                if (partner && !deletedIds.has(partner.id)) {
+                    deletedIds.add(partner.id)
+                    partnerIds.push(partner.id)
+                }
+            }
+        }
         prepareCached(db, `
             DELETE FROM messages WHERE session_id = ? AND (
                 COALESCE(invoked_at, created_at) > ?
                 OR (COALESCE(invoked_at, created_at) = ? AND seq >= ?)
             )
         `).run(sessionId, target.position_at, target.position_at, target.seq)
+        if (partnerIds.length > 0) {
+            const deleteById = prepareCached(db, 'DELETE FROM messages WHERE session_id = ? AND id = ?')
+            for (const id of partnerIds) deleteById.run(sessionId, id)
+        }
         invalidateMessageContentSearchInjectedTurnCache(db, [sessionId])
-        for (const row of deletedRows) removeMessageContentSearchIndex(db, row.id)
+        for (const id of deletedIds) removeMessageContentSearchIndex(db, id)
         prepareCached(db, `UPDATE sessions SET read_revision = content_revision, read_state_version = read_state_version + 1
             WHERE id = ? AND read_revision < content_revision AND NOT EXISTS (
                 SELECT 1 FROM messages WHERE session_id = sessions.id AND content_revision > sessions.read_revision
