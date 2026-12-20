@@ -604,11 +604,12 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 // Backfilled messages go through the acknowledged path, not
                 // the normal emitter: the hub fences them while a rewind is
                 // pending and acks stored vs deferred, which is what decides
-                // whether the call counts as seen. A call abandoned after
-                // unconfirmed sends gets its local ids acknowledged, so a hub
-                // that stored them without acking still shows them.
+                // whether the call counts as seen. After an unconfirmed
+                // streak the call's sent local ids are acknowledged as
+                // consumed once, so a hub that stored them without acking
+                // still shows them invoked.
                 onMessage: (message, createdAt, localId) => this.sendBackfilledAgentMessage(message, createdAt, localId),
-                onAbandon: localIds => this.session.client.emitMessagesConsumed(localIds)
+                onAcknowledgeSentLocalIds: localIds => this.session.client.emitMessagesConsumed(localIds)
             });
             void this.toolCallReconciler.start();
         }
@@ -3141,9 +3142,9 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
      * missing hub connection) or a lost acknowledgement is retried on a later
      * pass under the same lifetime id and local id. A pass while the client
      * is not active, or the hub connection is missing, never reaches the hub:
-     * it is reported deferred — not an ack timeout — so it does not burn the
-     * reconciler's retry budget for a hub that never acks. Unlike the live
-     * path this does not feed `markSeen`: the reconciler owns the dedupe
+     * it is reported deferred — not an ack timeout — so it does not advance
+     * the reconciler's resend backoff for a hub that never acks. Unlike the
+     * live path this does not feed `markSeen`: the reconciler owns the dedupe
      * state of its own emissions.
      */
     private async sendBackfilledAgentMessage(message: AgentMessage, createdAt: number, localId: string): Promise<BackfillSendOutcome> {

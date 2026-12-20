@@ -182,6 +182,10 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
     })
 
     socket.on('message', (data: unknown, ack?: (response: MessageSendAck) => void) => {
+        // The acknowledgement is the client's to send; one that is not a
+        // function must not throw inside the handler in either the deferral
+        // or the stored branch (same guard as the metadata handler below).
+        const reply = typeof ack === 'function' ? ack : undefined
         const parsed = messageSchema.safeParse(data)
         if (!parsed.success) {
             return
@@ -219,7 +223,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         if (backfillMarked && isOpenCodeRewindPending(session.metadata)) {
             // Acknowledge the deferral so the CLI keeps the call unseen and
             // resends it once the rewind settles.
-            ack?.({ result: 'deferred' })
+            reply?.({ result: 'deferred' })
             return
         }
 
@@ -258,7 +262,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         const msg = stored.message
         // The marked backfill message is durably stored (or merged into its
         // existing card); acknowledge so the CLI stops retrying it.
-        if (backfillMarked) ack?.({ result: 'stored' })
+        if (backfillMarked) reply?.({ result: 'stored' })
         // A merged row keeps its first snapshot's createdAt for stable
         // ordering, but derived todo/team versions must strictly advance
         // (setSessionTodos/setSessionTeamState gate on *_updated_at < candidate),

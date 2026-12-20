@@ -95,8 +95,9 @@ const harness = vi.hoisted(() => ({
     deferSteerState: null as Promise<void> | null,
     steerStateCalls: [] as Array<{ localIds: string[]; state: string }>,
     steerStateResult: true as boolean,
-    // Backfill send wiring controls: the reconciler's onMessage/onAbandon
-    // route through the session client (acknowledged send + consumed ack).
+    // Backfill send wiring controls: the reconciler's onMessage/
+    // onAcknowledgeSentLocalIds route through the session client
+    // (acknowledged send + consumed ack).
     backfillClientActive: true as boolean,
     backfillSendResult: 'stored' as 'stored' | 'deferred' | 'unconfirmed',
     promptGeneration: 1,
@@ -8707,7 +8708,7 @@ describe('opencodeRemoteLauncher v2 flavor wiring', () => {
         }
     });
 
-    it('routes backfill sends through the acknowledged client path and abandons through messages-consumed', async () => {
+    it('routes backfill sends through the acknowledged client path and acknowledges sent local ids through messages-consumed', async () => {
         harness.detectedVersion = 'v2';
         harness.discoveredPort = 41234;
         harness.discoveredPassword = 'fixture-password';
@@ -8720,7 +8721,7 @@ describe('opencodeRemoteLauncher v2 flavor wiring', () => {
         expect(reconcilerHarness.instances).toHaveLength(1);
         const options = reconcilerHarness.instances[0]!.options as {
             onMessage: (message: unknown, createdAt: number, localId: string) => Promise<unknown>;
-            onAbandon: (localIds: string[]) => void;
+            onAcknowledgeSentLocalIds: (localIds: string[]) => void;
         };
 
         // A backfilled send goes through the acknowledged path under the
@@ -8738,8 +8739,8 @@ describe('opencodeRemoteLauncher v2 flavor wiring', () => {
         }]);
 
         // A client that is not active never reaches the hub: the pass is
-        // deferred (not an ack timeout), so it does not burn the reconciler's
-        // retry budget for a hub that never acks.
+        // deferred (not an ack timeout), so it does not advance the
+        // reconciler's resend backoff for a hub that never acks.
         harness.backfillClientActive = false;
         await expect(options.onMessage(
             { type: 'tool_call', id: 'call-2#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b', name: 'shell', input: {}, status: 'completed' },
@@ -8748,9 +8749,10 @@ describe('opencodeRemoteLauncher v2 flavor wiring', () => {
         )).resolves.toBe('deferred');
         expect(backfillSendCalls).toHaveLength(1);
 
-        // An abandoned call's sent local ids are acknowledged as consumed, so
-        // a hub that stored them without acking still shows them.
-        options.onAbandon([
+        // After an unconfirmed streak, the call's sent local ids are
+        // acknowledged as consumed once, so a hub that stored them without
+        // acking still shows them invoked.
+        options.onAcknowledgeSentLocalIds([
             'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:call',
             'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:result'
         ]);

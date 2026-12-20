@@ -1341,6 +1341,90 @@ describe('backfill fence while an OpenCode rewind is pending', () => {
     })
 })
 
+describe('a marked backfill message whose acknowledgement is not a function', () => {
+    function rewindOperation(phase: string) {
+        return {
+            operationId: 'op-1',
+            nativeSessionId: 'native-1',
+            workerId: 'worker-1',
+            requestedLocalId: 'boundary-1',
+            nativeMessageId: 'native-msg-1',
+            cutoffSeq: 1,
+            sourceEpoch: 0,
+            sourceMaxSeq: 4,
+            reservationVersion: 1,
+            sourceTranscriptHash: 'a'.repeat(64),
+            phase
+        }
+    }
+
+    // The resolve stub reads the live row on every call, like the production
+    // fresh resolve: the fence must see a reservation written after the
+    // session was created.
+    function harness(tag: string, phase?: string) {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession(tag, {}, null, 'default')
+        if (phase !== undefined) {
+            const current = store.sessions.getSessionByNamespace(session.id, 'default')!
+            store.sessions.updateSessionMetadata(session.id, { opencodeRewind: rewindOperation(phase) }, current.metadataVersion, 'default')
+        }
+        const socket = new FakeSocket()
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: store.sessions.getSessionByNamespace(session.id, 'default') as StoredSession }),
+            emitAccessError: () => { throw new Error('unexpected access error') }
+        })
+        return { store, session, socket }
+    }
+
+    function markedBackfillContent(callId: string): unknown {
+        return {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: { type: 'tool-call', callId, name: 'shell', input: { command: 'echo hi' }, status: 'completed' }
+            },
+            meta: { sentFrom: 'cli', isBackfilledToolCall: true }
+        }
+    }
+
+    // The acknowledgement is the client's to send; a non-function second
+    // argument must not throw inside the handler in either branch (same
+    // guard as the metadata handler), it must not take the hub down.
+    const notAFunction = 'not-a-function' as unknown as (response: unknown) => void
+
+    it('is stored and broadcast normally on the stored branch', () => {
+        const { store, session, socket } = harness('backfill-ack-stored-not-function')
+
+        expect(() => socket.trigger('message', {
+            sid: session.id,
+            message: markedBackfillContent('call-1')
+        }, notAFunction)).not.toThrow()
+
+        expect(store.messages.getAllMessages(session.id)).toHaveLength(1)
+        // The broadcast still goes out: the invalid ack must not stop the
+        // live update after the row is stored.
+        expect(socket.roomEvents).toHaveLength(1)
+        store.close()
+    })
+
+    it('is dropped without throwing on the deferred branch', () => {
+        const { store, session, socket } = harness('backfill-ack-deferred-not-function', 'reserved')
+
+        expect(() => socket.trigger('message', {
+            sid: session.id,
+            message: markedBackfillContent('call-1'),
+            createdAt: Date.now() - 1000
+        }, notAFunction)).not.toThrow()
+
+        // The fence still drops the marked message: never stored, never
+        // broadcast.
+        expect(store.messages.getAllMessages(session.id)).toHaveLength(0)
+        expect(socket.roomEvents).toHaveLength(0)
+        store.close()
+    })
+})
+
 describe('backfill resend idempotency', () => {
     function harness(tag: string) {
         const store = new Store(':memory:')

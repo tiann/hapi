@@ -341,6 +341,33 @@ describe('OpencodeToolCallReconciler', () => {
         expect(call.input).toEqual({ file_path: 'a.ts', old_string: 'a', new_string: 'b' });
     });
 
+    it('carries the ACP kind a live OpenCode card would, so a titled shell card keeps the terminal view', async () => {
+        const emitted = await reconcile({
+            sessions: [['ses_root', null]],
+            parts: [
+                toolPart({ callId: 'call-bash', name: 'bash', title: 'echo X', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 }),
+                toolPart({ callId: 'call-edit', name: 'edit', timeCreated: IN_WINDOW + 200, timeUpdated: IN_WINDOW + 300 }),
+                toolPart({ callId: 'call-read', name: 'read', timeCreated: IN_WINDOW + 400, timeUpdated: IN_WINDOW + 500 }),
+                toolPart({ callId: 'call-list', name: 'list', timeCreated: IN_WINDOW + 600, timeUpdated: IN_WINDOW + 700 }),
+                toolPart({ callId: 'call-grep', name: 'grep', timeCreated: IN_WINDOW + 800, timeUpdated: IN_WINDOW + 900 }),
+                toolPart({ callId: 'call-glob', name: 'glob', timeCreated: IN_WINDOW + 1000, timeUpdated: IN_WINDOW + 1100 }),
+                toolPart({ callId: 'call-webfetch', name: 'webfetch', timeCreated: IN_WINDOW + 1200, timeUpdated: IN_WINDOW + 1300 }),
+                toolPart({ callId: 'call-task', name: 'task', timeCreated: IN_WINDOW + 1400, timeUpdated: IN_WINDOW + 1500 })
+            ]
+        });
+        // Live ACP tool cards carry OpenCode's ACP kind (e.g. `execute` for
+        // shell commands) and the web picks the renderer from it; the
+        // backfilled cards must map the stored tool name the same way.
+        const calls = emitted.filter(entry => entry.message.type === 'tool_call');
+        expect(calls.map(entry => (entry.message as ToolCallMessage).kind)).toEqual([
+            'execute', 'edit', 'read', 'read', 'search', 'search', 'fetch', 'other'
+        ]);
+        // The titled shell call keeps its title AND its execute kind: the web
+        // picks the terminal view from the kind, not the name.
+        const bashCall = calls[0]!.message as ToolCallMessage;
+        expect(bashCall).toMatchObject({ name: 'echo X', title: 'echo X', kind: 'execute' });
+    });
+
     it('skips parts created before the attach window', async () => {
         const emitted = await reconcile({
             sessions: [['ses_root', null]],
@@ -773,6 +800,55 @@ describe('OpencodeToolCallReconciler', () => {
         reconciler.stop();
     });
 
+    it('stops the pass when the runtime becomes busy while a send is awaiting its ack', async () => {
+        const emitted: Emitted[] = [];
+        let busy = false;
+        let busyFlipped = false;
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isRuntimeBusy: () => busy,
+            onMessage: (message, createdAt, localId) => {
+                emitted.push({ message, createdAt, localId });
+                // A prompt starts while the first call's acknowledgement is
+                // awaited: the gate is busy by the time the send resolves.
+                if (!busyFlipped && message.type === 'tool_call') {
+                    busy = true;
+                    busyFlipped = true;
+                }
+                return 'stored';
+            },
+            databasePath: '/unused/opencode.db',
+            openDatabase: async () => fakeDb({
+                sessions: [['ses_root', null]],
+                parts: [
+                    toolPart({ callId: 'call-first', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 }),
+                    toolPart({ callId: 'call-second', timeCreated: IN_WINDOW + 200, timeUpdated: IN_WINDOW + 300 })
+                ]
+            }),
+            now: () => NOW
+        });
+        // Pass 1: the call stores, but the runtime is busy by the time its
+        // ack resolves: the result is not sent, the pass stops, and the
+        // second call is left unseen for the next pass.
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(1);
+        expect(emitted[0].message).toMatchObject({ type: 'tool_call' });
+
+        // Pass 2 on the freed runtime: the half-stored pair is resent under
+        // the same lifetime id (the hub returns the stored call row), then
+        // its result and the second call's pair follow.
+        busy = false;
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(5);
+        const lifetimeId = (emitted[0].message as ToolCallMessage).id;
+        expect(emitted[1].message).toMatchObject({ type: 'tool_call', id: lifetimeId });
+        expect(emitted[1].localId).toBe(emitted[0].localId);
+        expect(emitted[2].message).toMatchObject({ type: 'tool_result', id: lifetimeId });
+        expect(emitted[3].message).toMatchObject({ type: 'tool_call' });
+        expect(emitted[4].message).toMatchObject({ type: 'tool_result' });
+    });
+
     it('closes the database handle on stop and survives a lock error quietly', async () => {
         let closed = 0;
         const failing: ReconcilerDatabase = {
@@ -981,6 +1057,7 @@ describe('OpencodeToolCallReconciler', () => {
     });
 
     it('resends a result whose acknowledgement was lost under the same local ids and stops once stored', async () => {
+        let now = NOW;
         const emitted: Emitted[] = [];
         let resultAckLost = true;
         const reconciler = new OpencodeToolCallReconciler({
@@ -1000,7 +1077,7 @@ describe('OpencodeToolCallReconciler', () => {
                 sessions: [['ses_root', null]],
                 parts: [toolPart({ callId: 'call-lost-ack', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 })]
             }),
-            now: () => NOW
+            now: () => now
         });
         // Pass 1: the call is stored; the result's acknowledgement is lost.
         // The call stays unseen, so the next pass resends the pair.
@@ -1011,8 +1088,10 @@ describe('OpencodeToolCallReconciler', () => {
         expect(emitted[0].localId).toBe(`opencode-backfill:${lifetimeId}:call`);
         expect(emitted[1].localId).toBe(`opencode-backfill:${lifetimeId}:result`);
 
-        // Pass 2: both sends carry the SAME lifetime id and local ids, so the
-        // hub returns the rows it already holds instead of duplicating them.
+        // Pass 2: after the unconfirmed result's backoff expires, both sends
+        // carry the SAME lifetime id and local ids, so the hub returns the
+        // rows it already holds instead of duplicating them.
+        now += 5_000;
         await reconciler.runOnce();
         expect(emitted).toHaveLength(4);
         expect((emitted[2].message as ToolCallMessage).id).toBe(lifetimeId);
@@ -1024,9 +1103,10 @@ describe('OpencodeToolCallReconciler', () => {
         expect(emitted).toHaveLength(4);
     });
 
-    it('gives up after three unconfirmed sends, acknowledges the sent local ids once and stops resending', async () => {
+    it('backs an unconfirmed call off exponentially, acknowledges the sent local ids once, and never abandons it', async () => {
+        let now = NOW;
         const emitted: Emitted[] = [];
-        const abandoned: string[][] = [];
+        const acknowledged: string[][] = [];
         const reconciler = new OpencodeToolCallReconciler({
             rootSessionId: 'ses_root',
             attachedAtMs: ATTACHED_AT,
@@ -1037,82 +1117,120 @@ describe('OpencodeToolCallReconciler', () => {
                 emitted.push({ message, createdAt, localId });
                 return 'unconfirmed';
             },
-            onAbandon: localIds => { abandoned.push(localIds); },
+            onAcknowledgeSentLocalIds: localIds => { acknowledged.push(localIds); },
             databasePath: '/unused/opencode.db',
             openDatabase: async () => fakeDb({
                 sessions: [['ses_root', null]],
                 parts: [toolPart({ callId: 'call-no-ack', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 })]
             }),
-            now: () => NOW
+            now: () => now
         });
-        // Passes 1-3: one unconfirmed send each (the result waits for its
-        // call, so only the call is ever sent). The third exhausts the
-        // budget and abandons the call.
+        // Pass 1: the call send is unconfirmed (#1) — the call backs off 5 s
+        // and its result is not sent (that would orphan a result row).
         await reconciler.runOnce();
         expect(emitted).toHaveLength(1);
+        expect(acknowledged).toHaveLength(0);
+        const lifetimeId = (emitted[0].message as ToolCallMessage).id;
+
+        // Inside the backoff window: nothing is sent.
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(1);
+
+        // After 5 s: resent under the same local ids (#2), backoff grows to
+        // 10 s.
+        now += 5_000;
         await reconciler.runOnce();
         expect(emitted).toHaveLength(2);
+        expect(emitted[1].localId).toBe(emitted[0].localId);
+
+        // After 10 s more: #3 — the sent local ids are acknowledged as
+        // consumed exactly once (a hub without the acknowledgement stored
+        // them un-invoked); the call itself stays unseen.
+        now += 10_000;
         await reconciler.runOnce();
         expect(emitted).toHaveLength(3);
-        // Pass 4: the call is marked seen — nothing more is sent.
+        expect(acknowledged).toEqual([[`opencode-backfill:${lifetimeId}:call`]]);
+
+        // Still eligible for the run's lifetime: the 20 s backoff expires
+        // and the call is resent (#4) without a second acknowledgement.
+        now += 20_000;
         await reconciler.runOnce();
-        expect(emitted).toHaveLength(3);
-        expect(abandoned).toHaveLength(1);
-        const lifetimeId = (emitted[0].message as ToolCallMessage).id;
-        // Only the call's local id was ever sent, so only it is acknowledged.
-        expect(abandoned[0]).toEqual([`opencode-backfill:${lifetimeId}:call`]);
-        expect(vi.mocked(logger.debug).mock.calls
-            .some(call => typeof call[0] === 'string' && call[0].includes('gave up'))).toBe(true);
+        expect(emitted).toHaveLength(4);
+        expect(acknowledged).toHaveLength(1);
+
+        // And again after the 40 s backoff (#5): never marked seen.
+        now += 40_000;
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(5);
+        expect(acknowledged).toHaveLength(1);
     });
 
-    it('acknowledges both local ids when the result sends exhaust the per-call budget', async () => {
+    it('acknowledges both local ids when repeated unconfirmed results hit the third streak outcome and keeps resending', async () => {
+        let now = NOW;
         const emitted: Emitted[] = [];
-        const abandoned: string[][] = [];
+        const acknowledged: string[][] = [];
         const reconciler = new OpencodeToolCallReconciler({
             rootSessionId: 'ses_root',
             attachedAtMs: ATTACHED_AT,
             isRuntimeBusy: () => false,
             // The call is stored; every result send is unconfirmed. The
-            // budget is per call, not per send.
+            // streak is per call, not per send.
             onMessage: (message, createdAt, localId) => {
                 emitted.push({ message, createdAt, localId });
                 return message.type === 'tool_call' ? 'stored' : 'unconfirmed';
             },
-            onAbandon: localIds => { abandoned.push(localIds); },
+            onAcknowledgeSentLocalIds: localIds => { acknowledged.push(localIds); },
             databasePath: '/unused/opencode.db',
             openDatabase: async () => fakeDb({
                 sessions: [['ses_root', null]],
                 parts: [toolPart({ callId: 'call-result-lost', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 })]
             }),
-            now: () => NOW
+            now: () => now
         });
-        // Pass 1: call stored, result unconfirmed (#1).
+        // Pass 1: call stored, result unconfirmed (#1) → 5 s backoff.
         await reconciler.runOnce();
         expect(emitted).toHaveLength(2);
-        // Passes 2-3: both are resent; the result's second and third
-        // unconfirmed sends exhaust the budget.
-        await reconciler.runOnce();
-        await reconciler.runOnce();
-        expect(emitted).toHaveLength(6);
-        // Pass 4: abandoned — marked seen, nothing more sent.
-        await reconciler.runOnce();
-        expect(emitted).toHaveLength(6);
-        expect(abandoned).toHaveLength(1);
         const lifetimeId = (emitted[0].message as ToolCallMessage).id;
-        expect(abandoned[0]).toEqual([
+
+        // Inside the window: nothing is sent.
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(2);
+
+        // After 5 s: both are resent under the same local ids; the result's
+        // second unconfirmed send grows the backoff to 10 s.
+        now += 5_000;
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(4);
+
+        // After 10 s more: the result's third unconfirmed send acknowledges
+        // both local ids once (the call row was sent too) — and the call is
+        // NOT marked seen.
+        now += 10_000;
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(6);
+        expect(acknowledged).toEqual([[
             `opencode-backfill:${lifetimeId}:call`,
             `opencode-backfill:${lifetimeId}:result`
-        ]);
+        ]]);
+
+        // Still eligible: after the 20 s backoff the pair is sent again (the
+        // stored call returns its existing row under the same local id).
+        now += 20_000;
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(8);
+        expect(acknowledged).toHaveLength(1);
     });
 
-    it('does not count deferred sends toward the unconfirmed budget', async () => {
+    it('does not advance the backoff on deferred sends', async () => {
+        let now = NOW;
         const emitted: Emitted[] = [];
-        const abandoned: string[][] = [];
-        // Three deferred sends (the hub's rewind fence), then three
-        // unconfirmed ones: the budget survives the deferrals.
+        const acknowledged: string[][] = [];
+        // Three deferred sends (the hub's rewind fence), then four
+        // unconfirmed ones: the backoff survives the deferrals untouched and
+        // the call is never abandoned.
         const outcomes: BackfillSendOutcome[] = [
             'deferred', 'deferred', 'deferred',
-            'unconfirmed', 'unconfirmed', 'unconfirmed'
+            'unconfirmed', 'unconfirmed', 'unconfirmed', 'unconfirmed'
         ];
         let index = 0;
         const reconciler = new OpencodeToolCallReconciler({
@@ -1123,34 +1241,46 @@ describe('OpencodeToolCallReconciler', () => {
                 emitted.push({ message, createdAt, localId });
                 return outcomes[index++] ?? 'stored';
             },
-            onAbandon: localIds => { abandoned.push(localIds); },
+            onAcknowledgeSentLocalIds: localIds => { acknowledged.push(localIds); },
             databasePath: '/unused/opencode.db',
             openDatabase: async () => fakeDb({
                 sessions: [['ses_root', null]],
                 parts: [toolPart({ callId: 'call-deferred', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 })]
             }),
-            now: () => NOW
+            now: () => now
         });
-        // The deferrals leave the call unseen and the budget empty.
+        // The deferrals leave the call unseen with no backoff pending: every
+        // pass resends it right away.
         for (let pass = 0; pass < 3; pass++) await reconciler.runOnce();
         expect(emitted).toHaveLength(3);
-        expect(abandoned).toHaveLength(0);
-        // Three unconfirmed sends on top of them exhaust the budget.
+        expect(acknowledged).toHaveLength(0);
+        // The first unconfirmed send backs off 5 s from NOW.
         await reconciler.runOnce();
+        expect(emitted).toHaveLength(4);
+        // Inside the window: nothing is sent.
         await reconciler.runOnce();
+        expect(emitted).toHaveLength(4);
+        // After 5 s: #2 → 10 s. After 10 s more: #3 — acknowledged once.
+        now += 5_000;
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(5);
+        now += 10_000;
         await reconciler.runOnce();
         expect(emitted).toHaveLength(6);
+        expect(acknowledged).toHaveLength(1);
+        // Still eligible after the 20 s backoff: never abandoned.
+        now += 20_000;
         await reconciler.runOnce();
-        expect(emitted).toHaveLength(6);
-        expect(abandoned).toHaveLength(1);
+        expect(emitted).toHaveLength(7);
+        expect(acknowledged).toHaveLength(1);
     });
 
-    it('does not abandon a call whose sends were deferred by a disconnected client and stores it once the connection returns', async () => {
+    it('stores a call whose sends were deferred by a disconnected client once the connection returns', async () => {
         const emitted: Emitted[] = [];
-        const abandoned: string[][] = [];
+        const acknowledged: string[][] = [];
         // Hub restart: every send during the outage is reported deferred
-        // (the client never reached the hub), so none of them count toward
-        // the abandon budget. The first pass after the connection returns
+        // (the client never reached the hub), so none of them advance the
+        // resend backoff. The first pass after the connection returns
         // stores the pair.
         let disconnected = true;
         const reconciler = new OpencodeToolCallReconciler({
@@ -1161,7 +1291,7 @@ describe('OpencodeToolCallReconciler', () => {
                 emitted.push({ message, createdAt, localId });
                 return disconnected ? 'deferred' : 'stored';
             },
-            onAbandon: localIds => { abandoned.push(localIds); },
+            onAcknowledgeSentLocalIds: localIds => { acknowledged.push(localIds); },
             databasePath: '/unused/opencode.db',
             openDatabase: async () => fakeDb({
                 sessions: [['ses_root', null]],
@@ -1171,10 +1301,10 @@ describe('OpencodeToolCallReconciler', () => {
         });
         // Passes 1-3: the outage defers each send of the call (its result is
         // never sent — that would orphan a row referencing a call that never
-        // stored). Nothing is abandoned and the call stays unseen.
+        // stored). Nothing is acknowledged and the call stays unseen.
         for (let pass = 0; pass < 3; pass++) await reconciler.runOnce();
         expect(emitted).toHaveLength(3);
-        expect(abandoned).toHaveLength(0);
+        expect(acknowledged).toHaveLength(0);
         // The connection is back: the resend carries the same lifetime id and
         // local ids, stores the call and then its result, and the call counts
         // as seen.
