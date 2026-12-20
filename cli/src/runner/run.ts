@@ -17,7 +17,7 @@ import { isBunCompiled } from '@/projectPath';
 import { describeChildFatalContext } from './childFatalDiagnostics';
 import { writeRunnerState, RunnerLocallyPersistedState, readRunnerState, acquireRunnerLock, releaseRunnerLock } from '@/persistence';
 import { getCliArgs } from '@/utils/cliArgs';
-import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, normalizeBootId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid } from '@/utils/process';
+import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, normalizeBootId, isProcessAlive, probeProcessLiveness, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid } from '@/utils/process';
 import { findStopSessionOrphanTargets, listWindowsProcessesWithCommandLine, reapRunnerSpawnedOrphans } from '@/runner/orphanReap';
 import { decideUntrackedRunnerWebhook } from '@/runner/lateRunnerWebhook';
 import { cleanupFailedStartupAfterExit, sessionStartupTimeout, waitForRecoverableStartup } from './sessionStartup';
@@ -1164,11 +1164,13 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               resolve({
                 type: 'error',
                 errorMessage: buildWebhookFailureMessage('timeout'),
-                // isProcessAlive was just rechecked above (not merely a kill
-                // call's own success flag) - a confirmed fact, unlike the
-                // timeout itself which says nothing about whether the
-                // process is actually gone.
-                ...(!isProcessAlive(pid) ? { childExited: true } : {})
+                // isProcessAlive collapses probeProcessLiveness's 'unknown'
+                // (Windows: tasklist failed AND the signal-0 fallback also
+                // failed/is unreliable there) into the same falsy value as
+                // a confirmed 'exited' - only 'exited' is an actual
+                // confirmed fact. 'unknown' must stay ambiguous, same as
+                // the timeout itself.
+                ...(probeProcessLiveness(pid) === 'exited' ? { childExited: true } : {})
               });
             })();
           }, webhookTimeoutMs);

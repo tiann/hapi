@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     reapOrphans: vi.fn<typeof import('./orphanReap')['reapRunnerSpawnedOrphans']>(),
     kill: vi.fn(),
     isProcessAlive: vi.fn<(pid: number) => boolean>(() => true),
+    probeProcessLiveness: vi.fn<(pid: number) => 'alive' | 'exited' | 'unknown'>(() => 'alive'),
     spawnHappyCLI: vi.fn(),
     reportChildExit: vi.fn(),
 }))
@@ -59,6 +60,7 @@ vi.mock('@/utils/process', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/process')>(),
     isWindows: () => false,
     isProcessAlive: mocks.isProcessAlive,
+    probeProcessLiveness: mocks.probeProcessLiveness,
     getProcessStartMarker: () => 'generation',
     // The probe reads /proc/<pid>/status on Linux: a busy shared host can have
     // an unrelated non-leader task owning PID_GONE's TID, which would classify
@@ -142,6 +144,7 @@ describe('runner intentional-stop marker cleanup', () => {
         mocks.reapOrphans.mockResolvedValue(null)
         mocks.kill.mockResolvedValue(true)
         mocks.isProcessAlive.mockImplementation(() => true)
+        mocks.probeProcessLiveness.mockImplementation(() => 'alive')
         mocks.spawnHappyCLI.mockImplementation(() => { throw new Error('no child queued for spawn') })
     })
 
@@ -293,7 +296,7 @@ describe('runner intentional-stop marker cleanup', () => {
 
     it('reports childExited:true when webhook-timeout cleanup verifies the process is dead', async () => {
         // The webhook-timeout handler kills the tree and then rechecks
-        // isProcessAlive directly - a confirmed fact, unlike the timeout
+        // process liveness directly - a confirmed fact, unlike the timeout
         // itself (which says nothing about whether the process is gone).
         // Set the env var directly rather than via vi.stubEnv, since
         // vi.unstubAllEnvs() in a finally here would also clobber the
@@ -304,6 +307,7 @@ describe('runner intentional-stop marker cleanup', () => {
             const child = makeFakeChild(7300)
             mocks.spawnHappyCLI.mockImplementation(() => child)
             mocks.isProcessAlive.mockImplementation(() => false)
+            mocks.probeProcessLiveness.mockImplementation(() => 'exited')
             const result = await handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: 'sess-webhook-timeout-dead' })
             expect(result).toMatchObject({ type: 'error', childExited: true })
             expect((result as { errorMessage?: string }).errorMessage).toMatch(/timeout/i)
@@ -322,7 +326,29 @@ describe('runner intentional-stop marker cleanup', () => {
             const child = makeFakeChild(7301)
             mocks.spawnHappyCLI.mockImplementation(() => child)
             mocks.isProcessAlive.mockImplementation(() => true)
+            mocks.probeProcessLiveness.mockImplementation(() => 'alive')
             const result = await handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: 'sess-webhook-timeout-alive' })
+            expect(result.type).toBe('error')
+            expect((result as { childExited?: boolean }).childExited).toBeUndefined()
+        } finally {
+            if (previous === undefined) delete process.env.HAPI_RUNNER_WEBHOOK_TIMEOUT_MS
+            else process.env.HAPI_RUNNER_WEBHOOK_TIMEOUT_MS = previous
+        }
+    })
+
+    it('does not report childExited when Windows liveness is unknown after webhook-timeout cleanup', async () => {
+        // probeProcessLiveness returns 'unknown' on Windows when tasklist
+        // fails AND the signal-0 fallback is also unreliable there - that
+        // is NOT a confirmed exit, even though isProcessAlive's own lossy
+        // boolean view collapses it the same way as a confirmed 'exited'.
+        const previous = process.env.HAPI_RUNNER_WEBHOOK_TIMEOUT_MS
+        process.env.HAPI_RUNNER_WEBHOOK_TIMEOUT_MS = '50'
+        try {
+            const child = makeFakeChild(7302)
+            mocks.spawnHappyCLI.mockImplementation(() => child)
+            mocks.isProcessAlive.mockImplementation(() => false)
+            mocks.probeProcessLiveness.mockImplementation(() => 'unknown')
+            const result = await handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: 'sess-webhook-timeout-unknown' })
             expect(result.type).toBe('error')
             expect((result as { childExited?: boolean }).childExited).toBeUndefined()
         } finally {

@@ -2291,7 +2291,12 @@ export class SyncEngine {
             // generation-matched owner checks above already passed, so this
             // exact process genuinely exited. A resume attempt racing the
             // hub's own activity signal needs this to avoid guessing.
-            this.childExitedBeforeActivity.set(session.id, payload.time)
+            // Record hub-local receipt time, not payload.time (the
+            // runner's own clock) - the freshness check below compares
+            // against a hub-local timestamp too, and a remote runner's
+            // clock running behind the hub must never make a genuinely
+            // current notice look stale.
+            this.childExitedBeforeActivity.set(session.id, Date.now())
             return false
         }
 
