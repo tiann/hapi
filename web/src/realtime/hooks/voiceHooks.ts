@@ -196,7 +196,9 @@ export const voiceHooks = {
         const update = formatReadyEvent(sessionId, lastAssistantText)
         const proactive = localStorage.getItem('hapi-voice-proactive') === 'true'
         if (proactive) {
-            reportTextUpdate(update)
+            const voice = getVoiceSession()
+            if (voice?.sendReadyUpdate && getCurrentRealtimeSessionId() === sessionId) voice.sendReadyUpdate(update)
+            else reportTextUpdate(update)
         } else {
             reportContextualUpdate(update)
         }

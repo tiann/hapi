@@ -20,6 +20,7 @@ export interface VoiceSession {
     sendTextMessage(message: string): void
     sendPermissionRequest?(requestId: string, message: string): void
     sendChatUpdate?(update: string): void
+    sendReadyUpdate?(update: string): void
     sendContextualUpdate(update: string): void
 }
 

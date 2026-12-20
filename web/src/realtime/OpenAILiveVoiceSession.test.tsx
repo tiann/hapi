@@ -122,11 +122,35 @@ it('reports a synchronous audio initialization failure in the voice status', asy
     expect(Socket.instances).toHaveLength(0)
 })
 
-it('announces a pending permission before giving the requested opening briefing', async () => {
+it.each([false, true])('announces a pending permission before a single opening briefing, ready=%s', async (agentFinishes) => {
     const session = { id: 'coding-session', agentState: { requests: {
         permission: { tool: 'Read', arguments: { path: 'notes.md' } },
     } } } as unknown as Session
     registerVoiceHooksStore(() => session, () => [])
+    setup()
+    localStorage.setItem('hapi-voice-proactive', 'true')
+    const started = startRealtimeSession(session.id, { bootstrap: '', streamChunks: ['older context'] })
+    await waitFor(() => expect(Socket.instances).toHaveLength(1))
+    const [socket] = Socket.instances
+    const deliveringHistory = socket.receive({ type: 'session.started' })
+    await started
+    if (agentFinishes) voiceHooks.onReady(session.id)
+    await deliveringHistory
+    const commentary = () => socket.sentEvents().filter(event => event.type === 'session.commentary.append')
+    const [permission] = commentary()
+    expect(commentary()).toHaveLength(1)
+    expect(permission.content).toContain('notes.md')
+    await socket.receive({ type: 'session.commentary.appended', client_event_id: permission.event_id })
+    const expected = agentFinishes ? 'The coding agent finished' : 'brief spoken summary'
+    expect(commentary().slice(1)).toEqual([expect.objectContaining({ content: expect.stringContaining(expected) })])
+})
+
+it('briefs the user without announcing a permission resolved while its context was in flight', async () => {
+    const session = { id: 'coding-session', agentState: { requests: {
+        permission: { tool: 'Read', arguments: { path: 'a'.repeat(600) } },
+    } } } as unknown as Session
+    let current = session
+    registerVoiceHooksStore(() => current, () => [])
     setup()
     localStorage.setItem('hapi-voice-proactive', 'true')
     const started = startRealtimeSession(session.id, '')
@@ -134,13 +158,15 @@ it('announces a pending permission before giving the requested opening briefing'
     const [socket] = Socket.instances
     await socket.receive({ type: 'session.started' })
     await started
-    const [permission] = socket.sentEvents()
-    expect(socket.sentEvents()).toHaveLength(1)
-    expect(permission.content).toContain('notes.md')
-    await socket.receive({ type: 'session.commentary.appended', client_event_id: permission.event_id })
-    expect(socket.sentEvents()[1]).toMatchObject({
-        type: 'session.commentary.append', content: expect.stringContaining('brief spoken summary'),
-    })
+    const chunks = socket.sentEvents()
+    expect(chunks.length).toBeGreaterThan(1)
+    expect(chunks.every(event => event.type === 'session.thinking.append')).toBe(true)
+    current = { ...session, agentState: { ...session.agentState, requests: {} } } as Session
+    for (const chunk of chunks) await socket.receive({ type: 'session.thinking.appended', client_event_id: chunk.event_id })
+
+    expect(socket.sentEvents().slice(chunks.length)).toEqual([
+        expect.objectContaining({ type: 'session.commentary.append', content: expect.stringContaining('brief spoken summary') }),
+    ])
 })
 
 it('notifies the user when a short permission announcement is never acknowledged', async () => {
