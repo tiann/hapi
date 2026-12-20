@@ -1784,6 +1784,7 @@ export function markMessagesInvoked(
 ): number {
     if (localIds.length === 0) return 0
     return runInTransaction(db, () => {
+        const previousHead = getNewestMessagePosition(db, sessionId)
         const placeholders = localIds.map(() => '?').join(', ')
         const changes = prepareCached(db,
             `UPDATE messages
@@ -1805,6 +1806,14 @@ export function markMessagesInvoked(
                 FROM messages
                 WHERE session_id = ? AND local_id IN (${placeholders}) AND invoked_at IS NOT NULL
             `).all(sessionId, ...localIds) as DbMessageRow[]
+            // A confirmation can place a row below the head: an agy steer is
+            // stamped with its send time, behind later rows. Full (position,
+            // seq) order decides ties, and a row confirmed in place is no move.
+            if (previousHead && rows.some((row) => row.invoked_at === invokedAt
+                && (invokedAt < previousHead.at
+                    || (invokedAt === previousHead.at && row.seq < previousHead.seq)))) {
+                bumpMessageEpoch(db, sessionId)
+            }
             for (const row of rows) {
                 indexMessageContent(db, {
                     id: row.id,

@@ -188,14 +188,17 @@ export class Store {
      * the persisted session activity timestamp. A duplicate or sibling-stamped
      * acknowledgement leaves the session untouched while returning its existing
      * timestamp for replay-safe in-memory cache synchronization.
+     * `activityAt` defaults to `invokedAt`; it advances session activity at
+     * the acknowledgement time, whatever the row's transcript position.
      */
     recordMessagesConsumed(
         sessionId: string,
         localIds: string[],
         invokedAt: number,
         namespace: string,
-        options?: { agentDelivered?: boolean }
+        options?: { agentDelivered?: boolean; activityAt?: number }
     ): { updatedAt: number; consumed: number } {
+        const activityAt = options?.activityAt ?? invokedAt
         return this.db.transaction(() => {
             // Which of these rows are actually the operator's prompts? Agent
             // OUTPUT also carries local ids and emits `messages-consumed`
@@ -214,14 +217,14 @@ export class Store {
             ).length
             const changes = this.messages.markMessagesInvoked(sessionId, localIds, invokedAt, options)
             if (changes > 0) {
-                this.sessions.touchSessionUpdatedAt(sessionId, invokedAt, namespace)
+                this.sessions.touchSessionUpdatedAt(sessionId, activityAt, namespace)
             }
 
             const session = this.sessions.getSessionByNamespace(sessionId, namespace)
             if (!session) {
                 throw new Error('session not found after messages-consumed transition')
             }
-            if (changes > 0 && session.updatedAt < invokedAt) {
+            if (changes > 0 && session.updatedAt < activityAt) {
                 throw new Error('session activity was not persisted after messages-consumed transition')
             }
 
