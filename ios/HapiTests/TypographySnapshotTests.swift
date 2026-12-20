@@ -148,7 +148,7 @@ final class TypographySnapshotTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(250))
             func find(_ view: UIView) -> UIScrollView? {
                 if let scroll = view as? UIScrollView { return scroll }
-                return view.subviews.lazy.compactMap(find).first
+                return view.subviews.firstMatchResult(find)
             }
             let scroll = try XCTUnwrap(find(host.view))
             let format = UIGraphicsImageRendererFormat()

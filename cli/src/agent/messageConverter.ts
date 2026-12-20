@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { BackgroundWorkRef } from '@hapi/protocol/backgroundWork';
 import { INCLUSIVE_INPUT_TOKEN_USAGE_MARKER, type InclusiveInputTokenUsageMarker } from '@hapi/protocol/usage';
 import { redactDisplayLinksToolInput, shouldRedactDisplayLinksToolInput } from '@hapi/protocol';
 import type { AgentMessage, PlanItem } from './types';
@@ -40,6 +41,7 @@ export type CodexMessage =
         callId: string;
         output: unknown;
         is_error?: boolean;
+        background?: BackgroundWorkRef;
     }
     | { type: 'plan'; entries: PlanItem[] }
     | { type: 'error'; message: string }
@@ -129,7 +131,8 @@ export function convertAgentMessage(message: AgentMessage, model?: string | null
                 type: 'tool-call-result',
                 callId: message.id,
                 output: message.output,
-                is_error: message.status === 'failed'
+                is_error: message.status === 'failed',
+                ...(message.background !== undefined ? { background: message.background } : {})
             };
         case 'plan':
             return {
