@@ -1,4 +1,4 @@
-import { stripVTControlCharacters } from 'node:util'
+import { stripTerminalControls } from '@hapi/protocol/peerDisplayTitle'
 
 /**
  * Job fields can carry agent- or repo-supplied text. Strip VT/ANSI and remaining
@@ -6,8 +6,7 @@ import { stripVTControlCharacters } from 'node:util'
  * OSC clipboard / title escapes into agent or operator terminals.
  */
 export function terminalText(value: string): string {
-    // stripVT removes ESC-based VT; also scrub C0 + DEL + C1 (incl. 8-bit OSC/ST).
-    return stripVTControlCharacters(value).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    return stripTerminalControls(value)
 }
 
 export type FormatJobLineJob = {

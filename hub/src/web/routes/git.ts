@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { isWildcardSearch, matchesSearchQuery, toSearchGlob } from '@hapi/protocol'
 import { z } from 'zod'
 import type { SyncEngine } from '../../sync/syncEngine'
+import { RpcTargetMissingError } from '../../sync/rpcGateway'
 import type { WebAppEnv } from '../middleware/auth'
 import { requireSessionFromParam, requireSyncEngine } from './guards'
 
@@ -175,6 +176,22 @@ async function runRpc<T>(fn: () => Promise<T>): Promise<T | { success: false; er
     }
 }
 
+// A missing RPC target means neither the session CLI nor a fallback Runner could serve the
+// read. Surface that as a reason so clients can explain *why* the file is unavailable
+// instead of showing a generic read failure.
+async function runFileReadRpc<T>(
+    fn: () => Promise<T>
+): Promise<T | { success: false; error: string; reason?: 'session-unavailable' }> {
+    try {
+        return await fn()
+    } catch (error) {
+        if (error instanceof RpcTargetMissingError) {
+            return { success: false, error: error.message, reason: 'session-unavailable' }
+        }
+        return { success: false, error: error instanceof Error ? error.message : String(error) }
+    }
+}
+
 // Generated-image bytes for a given id never change, so they are cached for a year as immutable.
 const GENERATED_IMAGE_CACHE_CONTROL = 'private, max-age=31536000, immutable'
 
@@ -277,7 +294,7 @@ export function createGitRoutes(getSyncEngine: () => SyncEngine | null): Hono<We
 
         const sessionPath = sessionResult.session.metadata?.path
         if (!sessionPath) {
-            return c.json({ success: false, error: 'Session path not available' })
+            return c.json({ success: false, error: 'Session path not available', reason: 'session-unavailable' })
         }
 
         const parsed = boundedFileReadSchema.safeParse(c.req.query())
@@ -285,7 +302,7 @@ export function createGitRoutes(getSyncEngine: () => SyncEngine | null): Hono<We
             return c.json({ error: 'Invalid file path' }, 400)
         }
 
-        const result = await runRpc(() => engine.readSessionFile(
+        const result = await runFileReadRpc(() => engine.readSessionFile(
             sessionResult.sessionId,
             parsed.data.path,
             parsed.data.maxBytes === undefined ? undefined : { maxBytes: parsed.data.maxBytes }
@@ -380,7 +397,8 @@ export function createGitRoutes(getSyncEngine: () => SyncEngine | null): Hono<We
             if (directorySearchPath) {
                 const directoryMetadataResult = await runRpc(() => engine.statFiles(
                     sessionResult.sessionId,
-                    [directorySearchPath]
+                    [directorySearchPath],
+                    c.req.raw.signal
                 ))
                 if (!directoryMetadataResult.success) {
                     return c.json({
@@ -406,7 +424,8 @@ export function createGitRoutes(getSyncEngine: () => SyncEngine | null): Hono<We
                 sessionResult.sessionId,
                 directoryArgs,
                 sessionPath,
-                { query: '', limit }
+                { query: '', limit },
+                c.req.raw.signal
             ))
             if (!directoryResult.success) {
                 return c.json({
@@ -425,7 +444,7 @@ export function createGitRoutes(getSyncEngine: () => SyncEngine | null): Hono<We
                 .filter((line) => line.length > 0)
                 .map(normalizePath)
                 .slice(0, limit)
-            const metadataResult = await runRpc(() => engine.statFiles(sessionResult.sessionId, directoryPaths))
+            const metadataResult = await runRpc(() => engine.statFiles(sessionResult.sessionId, directoryPaths, c.req.raw.signal))
             const metadataByPath = new Map(
                 metadataResult.success
                     ? (metadataResult.entries ?? []).map((entry) => [entry.path, entry] as const)
@@ -445,7 +464,7 @@ export function createGitRoutes(getSyncEngine: () => SyncEngine | null): Hono<We
                 return c.json({ success: true, files: [], pathSearch: true })
             }
 
-            const metadataResult = await runRpc(() => engine.statFiles(sessionResult.sessionId, [exactFileSearchPath]))
+            const metadataResult = await runRpc(() => engine.statFiles(sessionResult.sessionId, [exactFileSearchPath], c.req.raw.signal))
             if (!metadataResult.success) {
                 return c.json({
                     success: false,
@@ -473,7 +492,8 @@ export function createGitRoutes(getSyncEngine: () => SyncEngine | null): Hono<We
             sessionResult.sessionId,
             args,
             sessionPath,
-            { query: normalizedQuery, limit }
+            { query: normalizedQuery, limit },
+            c.req.raw.signal
         ))
         if (!result.success) {
             return c.json({ success: false, error: result.error ?? 'Failed to list files' })
@@ -491,7 +511,7 @@ export function createGitRoutes(getSyncEngine: () => SyncEngine | null): Hono<We
             .filter((path) => !normalizedQuery || matchesSearchQuery(path, normalizedQuery))
             .slice(0, limit)
 
-        const metadataResult = await runRpc(() => engine.statFiles(sessionResult.sessionId, paths))
+        const metadataResult = await runRpc(() => engine.statFiles(sessionResult.sessionId, paths, c.req.raw.signal))
         const metadataByPath = new Map(
             metadataResult.success
                 ? (metadataResult.entries ?? []).map((entry) => [entry.path, entry] as const)

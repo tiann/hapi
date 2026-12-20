@@ -382,6 +382,26 @@ describe('PermissionHandler — tool call tracking', () => {
         expect(Object.keys(getAgentState().requests ?? {})).toEqual(['tc-2']);
     });
 
+    it('marks a request whose input was resolved from the transcript', async () => {
+        const { session, getAgentState, deliverRpcResponse } = createFakeSession();
+        const handler = new PermissionHandler(session);
+        const input = {
+            file_path: '/tmp/example.txt',
+            old_string: 'before',
+            new_string: 'after'
+        };
+
+        handler.onMessage(toolUse('tc-edit', 'Edit', input));
+        const result = requestPermission(handler, 'Edit', input);
+        await Promise.resolve();
+
+        expect(getAgentState().requests?.['tc-edit']).toMatchObject({ inputInTranscript: true });
+
+        await deliverRpcResponse({ id: 'tc-edit', approved: true });
+        await expect(result).resolves.toMatchObject({ behavior: 'allow' });
+        expect(getAgentState().completedRequests?.['tc-edit']).toMatchObject({ inputInTranscript: true });
+    });
+
     it('does not resolve a request to a call that already finished', async () => {
         vi.useFakeTimers();
         try {

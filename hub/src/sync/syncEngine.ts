@@ -7,7 +7,7 @@
  * - No E2E encryption; data is stored as JSON in SQLite
  */
 
-import { BLOCKED_NOTIFY_STALE_MS, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, NativeIdRecovery, type NativeIdRecoverySource, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, isSameNativeIdDedupIdentity, matchesClaudeSessionId, resolveNativeIdDedupIdentity, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
+import { BLOCKED_NOTIFY_STALE_MS, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, getRewindHistoryRestore, getRewindProtocol, getRewindStopPreparation, NativeIdRecovery, type NativeIdRecoverySource, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, isSameNativeIdDedupIdentity, matchesClaudeSessionId, resolveNativeIdDedupIdentity, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
@@ -45,6 +45,7 @@ import {
 } from './sessionJobWake'
 import { SessionReceiptService } from './sessionReceiptService'
 import { isOpenCodeRewindPending } from './opencodeRewindPolicy'
+import { forgetSessionSteerSentAt, rememberSteerSentAt } from './steerSentAt'
 
 import { isUserInputMessage } from '../store/sessionUserActivity'
 import { EventPublisher, type SyncEventListener } from './eventPublisher'
@@ -349,6 +350,11 @@ function sessionWork(session: Session): { blocked: boolean; background: boolean 
         blocked: Object.keys(session.agentState?.requests ?? {}).length > 0 || session.derivedToolWork === true,
         background: (session.backgroundTasks?.length ?? 0) > 0
     }
+}
+
+/** One CLI worker confirms these steers. Codex and Cursor keep a separate delivery owner. */
+function ownsSingleWorkerSteerDelivery(flavor: string | null | undefined): boolean {
+    return flavor === 'opencode' || flavor === 'claude' || flavor === 'grok'
 }
 
 export class SyncEngine {
@@ -2146,8 +2152,8 @@ export class SyncEngine {
 
     private reconcileSteerDeliveryOwner(before: Session['metadata'], after: Session | undefined): void {
         const current = after?.metadata
-        if ((before?.flavor !== 'opencode' && before?.flavor !== 'claude')
-            || current?.flavor !== before.flavor) return
+        if (!before || !current || !ownsSingleWorkerSteerDelivery(before.flavor)
+            || current.flavor !== before.flavor) return
         // Steer admission closes before an existing request finishes draining.
         // Only replacement of the owning worker ends its confirmation lease.
         if (before.machineId !== current.machineId || before.hostPid !== current.hostPid
@@ -2159,7 +2165,7 @@ export class SyncEngine {
     private markSteerDispatchesUncertain(session: Session | undefined): void {
         // These launchers own confirmation through a single worker. Shared-client
         // runtimes have separate delivery ownership and are not fenced here.
-        if (session?.metadata?.flavor !== 'opencode' && session?.metadata?.flavor !== 'claude') return
+        if (!session || !ownsSingleWorkerSteerDelivery(session.metadata?.flavor)) return
         const localIds = this.store.messages.markDispatchingMessagesIndeterminate(session.id)
         if (localIds.length > 0) {
             this.eventPublisher.emit({ type: 'messages-indeterminate', sessionId: session.id, localIds })
@@ -2167,6 +2173,8 @@ export class SyncEngine {
     }
 
     handleSessionEnd(payload: { sid: string; time: number; reason?: SessionEndReason }): void {
+        // A session's unanswered steers die with it; nothing can confirm them.
+        forgetSessionSteerSentAt(payload.sid)
         const before = this.sessionCache.getSession(payload.sid)
         if (before?.metadata?.opencodeClearOperation?.state === 'reserved' && payload.reason !== 'cleared') {
             const operation = before.metadata.opencodeClearOperation
@@ -3382,6 +3390,13 @@ export class SyncEngine {
             const settled = this.store.messages.lookupQueuedMessage(sessionId, messageId)
             if (settled.status === 'invoked') return { status: 'invoked', message: settled.message }
             if (result.steered) {
+                // The CLI answered after writing the steer request: the earliest
+                // hub-observable send moment. agy never echoes steers, so its
+                // confirmation only arrives at turn end; remembering the send
+                // moment stamps `invoked_at` above the reply it caused.
+                if (session.metadata?.flavor === 'agy') {
+                    rememberSteerSentAt(sessionId, localId)
+                }
                 return { status: 'steered', localId }
             }
             failure = result.error ?? 'Steer failed'
@@ -4651,8 +4666,8 @@ export class SyncEngine {
         const hasUninvokedMessages = discardedThroughSeq === undefined
             ? uninvokedMessages.length > 0
             : uninvokedMessages.some((message) => message.seq <= discardedThroughSeq)
-        const isClaudeSession = session.metadata?.flavor === undefined || session.metadata.flavor === 'claude'
-        if (!isClaudeSession || targetState?.invokedAt == null || hasUninvokedMessages) {
+        const canRestoreRewindHistory = getRewindHistoryRestore(session.metadata?.flavor) === 'pending-intent'
+        if (!canRestoreRewindHistory || targetState?.invokedAt == null || hasUninvokedMessages) {
             this.markConversationHistoryDiverged(session.id, session.namespace)
             return
         }
@@ -4810,7 +4825,7 @@ export class SyncEngine {
             return { type: 'error', message: error instanceof Error ? error.message : String(error) }
         }
 
-        if (session.metadata?.flavor === 'opencode') return await this.rewindOpenCode(session, namespace, messageLocalId)
+        if (getRewindProtocol(session.metadata?.flavor) === 'opencode-reconciled') return await this.rewindOpenCode(session, namespace, messageLocalId)
 
         this.claudeRewindRpcsInFlight.set(sessionId, messageLocalId)
         // The CLI persists this bound with its intent, so recovery after a
@@ -5025,7 +5040,7 @@ export class SyncEngine {
         if (this.openCodeRewindPending(sessionId)) throw new Error('OpenCode rewind requires reconciliation')
         const metadata = this.sessionCache.getSession(sessionId)?.metadata
         if (metadata?.machineId !== machineId) throw new Error('Session machine does not match runner')
-        if (metadata?.flavor !== 'opencode') return 'not_required'
+        if (getRewindStopPreparation(metadata?.flavor) !== 'prepare-lease') return 'not_required'
         // Only request the session RPC here. Calling archiveSession would
         // recurse into the runner's StopSession handler that is awaiting us.
         const requestPreparation = async () => this.rpcGateway.killSession(sessionId, {
@@ -7964,12 +7979,12 @@ export class SyncEngine {
         }
     }
 
-    async statFiles(sessionId: string, paths: string[]): Promise<RpcStatFilesResponse> {
+    async statFiles(sessionId: string, paths: string[], signal?: AbortSignal): Promise<RpcStatFilesResponse> {
         try {
-            return await this.rpcGateway.statFiles(sessionId, paths)
+            return await this.rpcGateway.statFiles(sessionId, paths, signal)
         } catch (error) {
             return await this.withInactiveWorkspaceFallback(sessionId, error, ({ machineId, cwd }) =>
-                this.rpcGateway.statWorkspaceFiles(machineId, { cwd, paths })
+                this.rpcGateway.statWorkspaceFiles(machineId, { cwd, paths }, signal)
             )
         }
     }
@@ -7998,12 +8013,12 @@ export class SyncEngine {
         return await this.rpcGateway.deleteUploadFile(sessionId, path)
     }
 
-    async runRipgrep(sessionId: string, args: string[], cwd?: string, fileSearch?: FileSearchOptions): Promise<RpcCommandResponse> {
+    async runRipgrep(sessionId: string, args: string[], cwd?: string, fileSearch?: FileSearchOptions, signal?: AbortSignal): Promise<RpcCommandResponse> {
         try {
-            return await this.rpcGateway.runRipgrep(sessionId, args, cwd, fileSearch)
+            return await this.rpcGateway.runRipgrep(sessionId, args, cwd, fileSearch, signal)
         } catch (error) {
             return await this.withInactiveWorkspaceFallback(sessionId, error, ({ machineId, cwd: fallbackCwd }) =>
-                this.rpcGateway.runWorkspaceRipgrep(machineId, { args, cwd: fallbackCwd, fileSearch })
+                this.rpcGateway.runWorkspaceRipgrep(machineId, { args, cwd: fallbackCwd, fileSearch }, signal)
             )
         }
     }

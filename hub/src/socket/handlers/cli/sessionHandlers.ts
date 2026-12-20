@@ -7,6 +7,7 @@ import { getToolCallId, isRedundantGoalStatusEventContent } from '@hapi/protocol
 import type { Store, StoredSession } from '../../../store'
 import type { SyncEvent } from '../../../sync/syncEngine'
 import { isOpenCodeRewindPending } from '../../../sync/opencodeRewindPolicy'
+import { forgetSteerSentAt, takeSteerSentAt } from '../../../sync/steerSentAt'
 import { extractTodoWriteTodosFromMessageContent } from '../../../sync/todos'
 import { extractTeamStateFromMessageContent, applyTeamStateDelta } from '../../../sync/teams'
 import { extractBackgroundTasks } from '../../../sync/backgroundTasks'
@@ -488,7 +489,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
                     t: 'update-session' as const,
                     sid,
                     metadata: null,
-                    agentState: { version: result.version, value: agentState }
+                    agentState: { version: result.version, value: result.value }
                 }
             }
             socket.to(`session:${sid}`).emit('update', update)
@@ -496,7 +497,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
                 type: 'session-updated',
                 sessionId: sid,
                 data: {
-                    agentState: { version: result.version, value: agentState as AgentState | null },
+                    agentState: { version: result.version, value: result.value as AgentState | null },
                     updatedAt: stored?.updatedAt ?? Date.now()
                 }
             })
@@ -542,7 +543,15 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             emitAccessError('session', data.sid, sessionAccess.reason)
             return
         }
-        const invokedAt = Date.now()
+        // A steered agy row is stamped with its remembered send time (see
+        // steerSentAt); a lost entry falls back to the confirmation time.
+        const confirmedAt = Date.now()
+        const steerSentAt = data.steered === true
+            ? localIds
+                .map((localId) => takeSteerSentAt(data.sid, localId))
+                .filter((at): at is number => typeof at === 'number')
+            : []
+        const invokedAt = steerSentAt.length > 0 ? Math.min(...steerSentAt) : confirmedAt
         let sessionUpdatedAt: number
         // Only rows that were still uninvoked count as newly delivered. A
         // replayed acknowledgement after the turn already finished blocked,
@@ -560,7 +569,12 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
                 // answered?" from the transcript long afterwards, and
                 // `invoked_at` alone reads a locally handled command as an
                 // answer the agent never received (#1717).
-                { agentDelivered: data.clearQueuedThinkingGrace !== true && data.maintenance !== true }
+                // Session activity follows the acknowledgement, not the row's
+                // transcript position, so a send-time stamp cannot backdate it.
+                {
+                    agentDelivered: data.clearQueuedThinkingGrace !== true && data.maintenance !== true,
+                    activityAt: confirmedAt
+                }
             )
             sessionUpdatedAt = consumedResult.updatedAt
             newlyDelivered = consumedResult.consumed > 0
@@ -611,7 +625,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             && data.clearQueuedThinkingGrace !== true
             && data.maintenance !== true) {
             try {
-                onPromptDelivered?.(data.sid, invokedAt)
+                onPromptDelivered?.(data.sid, confirmedAt)
             } catch (err) {
                 console.error('onPromptDelivered failed', err)
             }
@@ -649,6 +663,8 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             console.error('recordMessagesIndeterminate failed', err)
             return
         }
+        // The row is held for Retry/Cancel; nothing can confirm the steer anymore.
+        forgetSteerSentAt(data.sid, localIds)
         onWebappEvent?.({ type: 'messages-indeterminate', sessionId: data.sid, localIds })
     })
 
@@ -682,6 +698,9 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             )
             reply({ ok })
             if (ok) {
+                // A requeued steer was never delivered; its send time must not
+                // stamp a later confirmation (e.g. after an explicit Retry).
+                if (data.state === 'queued') forgetSteerSentAt(data.sid, localIds)
                 onWebappEvent?.(data.state === 'queued'
                     ? { type: 'messages-requeued', sessionId: data.sid, localIds }
                     : { type: 'messages-indeterminate', sessionId: data.sid, localIds, dispatching: true })
