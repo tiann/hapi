@@ -63,11 +63,22 @@ describe('Windows workspace path quoting (tiann/hapi#3011 review follow-up)', ()
     // unchanged would mean cmd.exe no longer expands it; a mismatch
     // confirms the risk.
     it.runIf(process.platform === 'win32')('a %ENVVAR%-shaped path segment round-trips through cmd.exe unchanged, or this is a live injection risk', () => {
+        // DEFINE the probe variable, not leave it unset: at the cmd.exe
+        // COMMAND-LINE parsing stage (this spawn's layer — as opposed to
+        // inside a running .bat/.cmd file's own body), an UNDEFINED %VAR%
+        // is left as literal text and never substituted — proven by
+        // spawning with it unset silently tests nothing, since that
+        // no-op outcome round-trips correctly regardless of whether this
+        // quoting is safe. A path segment that happens to match a REAL,
+        // DEFINED variable name is the actual risk: it substitutes to that
+        // variable's value, silently corrupting the workspace path.
         const script = 'process.stdout.write(JSON.stringify(process.argv.slice(1)))';
-        const literalPath = 'C:\\Users\\hapi\\%HAPI_SHELLQUOTE_PROBE_3011%\\project';
+        const probeVar = 'HAPI_SHELLQUOTE_PROBE_3011';
+        const literalPath = `C:\\Users\\hapi\\%${probeVar}%\\project`;
         const command = `${shellJoin([process.execPath, '-e', script], 'win32')} ${windowsWorkspacePathQuote(literalPath)}`;
         const output = execFileSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', command], {
-            encoding: 'utf8'
+            encoding: 'utf8',
+            env: { ...process.env, [probeVar]: 'SUBSTITUTED' }
         });
         expect(JSON.parse(output)).toEqual([literalPath]);
     });
