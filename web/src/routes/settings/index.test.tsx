@@ -443,6 +443,16 @@ describe('responsive settings pages', () => {
         expect(screen.getByText('选择是否让受支持的智能体输出状态摘要，以及是否在聊天中显示。')).toBeInTheDocument()
     })
 
+    it('selects and persists Ukrainian in General settings', () => {
+        renderPage(<SettingsGeneralPage />)
+
+        fireEvent.click(screen.getByRole('radio', { name: 'Українська' }))
+
+        expect(localStorage.getItem('hapi-lang')).toBe('uk')
+        expect(document.documentElement.lang).toBe('uk')
+        expect(screen.getByRole('radiogroup', { name: 'Мова' })).toBeInTheDocument()
+    })
+
     it('explains and keeps summary generation separate from chat display', async () => {
         updateHubSettings.mockImplementation(async (patch: { sessionSummaryContract?: boolean; sessionSummaryInChat?: boolean }) => ({
             sessionSummaryContract: patch.sessionSummaryContract ?? false,

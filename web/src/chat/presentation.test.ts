@@ -54,6 +54,13 @@ describe('formatOutlineTimestamp', () => {
         )
     })
 
+    it('uses day-month order and a 24-hour clock in Ukrainian', () => {
+        const now = new Date(2026, 6, 21, 12, 0)
+
+        expect(formatOutlineTimestamp(new Date(2026, 8, 4, 16, 31), 'uk', now)).toBe('04.09 16:31')
+        expect(formatOutlineTimestamp(new Date(2025, 9, 4, 16, 31), 'uk', now)).toBe('04.10.2025 16:31')
+    })
+
     it('includes the year for older years in both locales', () => {
         const date = new Date(2025, 8, 9, 10, 31)
         const now = new Date(2026, 6, 21, 12, 0)
