@@ -271,6 +271,11 @@ function SessionsPage() {
         focusQuestion?: boolean
     ) => {
         if (pendingRequestId) {
+            const queryKey = queryKeys.session(sessionId)
+            const cachedSession = queryClient.getQueryData<{ session: Session }>(queryKey)?.session
+            if (focusQuestion && cachedSession && !cachedSession.agentState?.requests?.[pendingRequestId]) {
+                void queryClient.invalidateQueries({ queryKey, exact: true })
+            }
             navigate({
                 to: '/sessions/$sessionId',
                 params: { sessionId },
@@ -304,7 +309,7 @@ function SessionsPage() {
             sessionId,
             isSessionSidebarHidden(sidebarSearch) ? { sidebar: 'hidden' } : undefined,
         ))
-    }, [navigate, selectedSessionId, sidebarSearch])
+    }, [navigate, queryClient, selectedSessionId, sidebarSearch])
     const runAfterSearchDialogCloses = useCallback((dialog: SessionSearchDialog, action: () => void) => {
         if (dialog.released) {
             action()

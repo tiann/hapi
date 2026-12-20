@@ -5800,7 +5800,11 @@ export function SessionList(props: {
                         event.preventDefault()
                         return
                     }
-                    const menu = searchDialogRef.current?.querySelector('[data-session-list-action-menu]')
+                    const selector = '[data-session-list-action-menu]'
+                    const focusedMenu = (event.target instanceof Element ? event.target.closest(selector) : null)
+                        ?? document.activeElement?.closest(selector)
+                    const menu = focusedMenu && searchDialogRef.current?.contains(focusedMenu)
+                        ? focusedMenu : searchDialogRef.current?.querySelector(selector)
                     if (!menu?.id) return
                     event.preventDefault()
                     // The menu's document listener dismisses it on this same keydown.

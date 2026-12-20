@@ -113,11 +113,12 @@ it('reveals the chat and focuses the answer for a shortcut target while the term
     } as unknown as Session
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
-    const chat = (requestId?: string) => (
+    const consumed = vi.fn()
+    const chat = (requestId?: string, current = session, checkingSession = false) => (
         <QueryClientProvider client={client}>
             <I18nProvider><ToastProvider><SessionChat
                 {...cachedTailFirstFrameProps}
-                api={api} session={session}
+                api={api} session={current} checkingSession={checkingSession}
                 messages={[]} messagesWarning={null} hasMoreMessages={false}
                 isSyncingTail={false} isCatchingUpFromCache={false}
                 isLoadingMoreMessages={false} isSending={false} viewMode="tail"
@@ -127,6 +128,7 @@ it('reveals the chat and focuses the answer for a shortcut target while the term
                 onCancelLoadMore={() => {}} onSend={async () => false}
                 onViewModeChange={() => {}} onJumpToTail={() => {}}
                 initialPendingRequestId={requestId} focusInitialQuestion={Boolean(requestId)}
+                onInitialPendingRequestConsumed={consumed}
             /></ToastProvider></I18nProvider>
         </QueryClientProvider>
     )
@@ -139,6 +141,8 @@ it('reveals the chat and focuses the answer for a shortcut target while the term
     expect(toggle).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByTestId('agent-terminal')).toBeVisible()
 
+    view.rerender(chat('question', { ...session, agentState: null }, true))
+    expect(consumed).not.toHaveBeenCalled()
     view.rerender(chat('question'))
 
     await waitFor(() => expect(view.container.querySelector('[data-pending-request-id="question"] textarea')).toHaveFocus())

@@ -924,6 +924,7 @@ function SessionChatInner(props: SessionChatProps) {
         if (!pendingRequestNavigation) return
         const request = props.session.agentState?.requests?.[pendingRequestNavigation.requestId]
         if (!request) {
+            if (pendingRequestNavigation.focusAnswer && props.checkingSession) return
             setLivePendingRequestId(null)
             consumePendingRequestNavigation(pendingRequestNavigation.fromRoute)
             return
@@ -949,7 +950,7 @@ function SessionChatInner(props: SessionChatProps) {
             fromRoute: pendingRequestNavigation.fromRoute,
             questionFocusId: pendingRequestNavigation.focusAnswer ? pendingRequestNavigation.requestId : undefined,
         })
-    }, [consumePendingRequestNavigation, pendingRequestNavigation, props.session.agentState?.requests])
+    }, [consumePendingRequestNavigation, pendingRequestNavigation, props.checkingSession, props.session.agentState?.requests])
     useEffect(() => {
         if (livePendingRequestId && !props.session.agentState?.requests?.[livePendingRequestId]) {
             setLivePendingRequestId(null)
