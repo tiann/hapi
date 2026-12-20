@@ -93,7 +93,7 @@ vi.mock('@/components/AgentTerminal/AgentTerminalView', () => ({
     AgentTerminalView: ({ visible }: { visible: boolean }) => visible ? <div data-testid="agent-terminal" /> : null,
 }))
 
-it.each([false, true])('focuses a refreshed question while the terminal is open, blocking=%s', async (isBlocking) => {
+it.each([false, true])('focuses a refreshed question and preserves its draft when switching, blocking=%s', async (isBlocking) => {
     vi.stubGlobal('ResizeObserver', class {
         observe() {}
         unobserve() {}
@@ -106,10 +106,16 @@ it.each([false, true])('focuses a refreshed question while the terminal is open,
     const session = {
         id: 'terminal-session', active: true, thinking: false,
         metadata: { flavor: 'dsh', path: '/work', host: 'test', startingMode: 'pty' },
-        agentState: { requests: { question: {
-            tool: 'request_user_input', createdAt: 1,
-            arguments: { isBlocking, questions: [{ id: 'answer', question: 'What next?', options: [] }] },
-        } } },
+        agentState: { requests: {
+            question: {
+                tool: 'request_user_input', createdAt: 1,
+                arguments: { isBlocking, questions: [{ id: 'answer', question: 'What next?', options: [] }] },
+            },
+            second: {
+                tool: 'request_user_input', createdAt: 2,
+                arguments: { isBlocking, questions: [{ id: 'answer', question: 'When?', options: [] }] },
+            },
+        } },
     } as unknown as Session
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const messages: DecryptedMessage[] = [{
@@ -151,9 +157,18 @@ it.each([false, true])('focuses a refreshed question while the terminal is open,
     expect(consumed).not.toHaveBeenCalled()
     view.rerender(chat('question'))
 
-    const answer = isBlocking ? '[data-question-request-id="question"]' : '[data-pending-request-id="question"]'
-    await waitFor(() => expect(view.container.querySelector(`${answer} textarea`)).toHaveFocus())
+    const answer = (id: string) => view.container.querySelector<HTMLTextAreaElement>(
+        `[${isBlocking ? 'data-question-request-id' : 'data-pending-request-id'}="${id}"] textarea`
+    )
+    await waitFor(() => expect(answer('question')).toHaveFocus())
     expect(toggle).toHaveAttribute('aria-pressed', 'false')
     expect(outline).toHaveAttribute('aria-pressed', 'false')
     expect(screen.queryByTestId('agent-terminal')).toBeNull()
+
+    fireEvent.change(answer('question')!, { target: { value: 'Keep this draft' } })
+    view.rerender(chat('second'))
+    await waitFor(() => expect(answer('second')).toHaveFocus())
+    view.rerender(chat('question'))
+    await waitFor(() => expect(answer('question')).toHaveFocus())
+    expect(answer('question')).toHaveValue('Keep this draft')
 })
