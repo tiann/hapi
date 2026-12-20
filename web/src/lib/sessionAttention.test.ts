@@ -170,7 +170,7 @@ describe('session shortcut navigation', () => {
     })
 
     it('includes a recent archived session even if sidebar deduplication keeps the older selected row', () => {
-        const metadata = { lifecycleState: 'archived' as const, machineId: 'test', codexSessionId: 'shared-id' }
+        const metadata = { path: '/work', lifecycleState: 'archived' as const, machineId: 'test', codexSessionId: 'shared-id' }
         const older = makeSummary({ id: 'older', active: false, metadata, lastUserMessageAt: 10, readState })
         const newer = makeSummary({ id: 'newer', active: false, metadata, lastUserMessageAt: 20, readState })
         expect(getSessionShortcutTarget([older], older.id, null, undefined, undefined, [older, newer]))
