@@ -82,6 +82,8 @@ export const VOICE_CONTEXT_STREAM_CHUNK_MAX_BYTES = 8_000
 
 /** Budget for composed system prompt in agent overrides (+ tools JSON uses the rest). */
 export const ELEVENLABS_WEBRTC_PROMPT_MAX_BYTES = 12_000
+/** 12,000 characters in the base64url proxy query parameter. */
+export const VOICE_PROXY_PROMPT_MAX_BYTES = 9_000
 
 /** Trim UTF-8 text to a byte budget (for WebRTC / query-param limits). */
 export function truncateUtf8ByteLength(text: string, maxBytes: number): string {
@@ -91,7 +93,8 @@ export function truncateUtf8ByteLength(text: string, maxBytes: number): string {
 
     const suffix = '\n\n[…truncated for voice transport…]'
     const suffixBytes = encoder.encode(suffix).length
-    const budget = Math.max(0, maxBytes - suffixBytes)
+    if (maxBytes < suffixBytes) return ''
+    const budget = maxBytes - suffixBytes
 
     let lo = 0
     let hi = text.length
@@ -100,6 +103,8 @@ export function truncateUtf8ByteLength(text: string, maxBytes: number): string {
         if (encoder.encode(text.slice(0, mid)).length <= budget) lo = mid
         else hi = mid - 1
     }
+    const lastUnit = text.charCodeAt(lo - 1)
+    if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) lo -= 1
     return text.slice(0, lo) + suffix
 }
 
@@ -165,18 +170,22 @@ export function resolveComposedVoiceSystemPrompt(
 ): VoicePromptComposeResult {
     const lang = options?.language
     const isElevenLabs = options?.backend === 'elevenlabs'
-    // ElevenLabs has its own language field; Gemini/Qwen need the block in the prompt.
-    // For Gemini/Qwen, always include it: undefined → auto-detect block, code → explicit block.
-    let prompt = composeVoiceAgentPrompt(voicePromptLayersFromPrefs(prefs))
-        + (isElevenLabs ? (lang ? buildVoiceLanguageBlock(lang) : '') : buildVoiceLanguageBlock(lang))
-    prompt += getResponseLengthInstruction(prefs.responseLength ?? 'balanced')
+    const isOpenAILive = options?.backend === 'openai-live'
+    // ElevenLabs has its own language field. The other backends need the prompt block.
+    const delivery = (isElevenLabs && !lang ? '' : buildVoiceLanguageBlock(lang))
+        + getResponseLengthInstruction(prefs.responseLength ?? 'balanced')
+    const persona = composeVoiceAgentPrompt(voicePromptLayersFromPrefs(prefs))
+    let prompt = persona + delivery
 
     const maxBytes = options?.maxWireBytes
-        ?? (options?.backend === 'elevenlabs' ? ELEVENLABS_WEBRTC_PROMPT_MAX_BYTES : undefined)
+        ?? (isElevenLabs ? ELEVENLABS_WEBRTC_PROMPT_MAX_BYTES : isOpenAILive ? VOICE_PROXY_PROMPT_MAX_BYTES : undefined)
 
     let truncated = false
     if (maxBytes && utf8ByteLength(prompt) > maxBytes) {
-        prompt = truncateUtf8ByteLength(prompt, maxBytes)
+        const deliveryBytes = utf8ByteLength(delivery)
+        prompt = isOpenAILive && deliveryBytes < maxBytes
+            ? truncateUtf8ByteLength(persona, maxBytes - deliveryBytes) + delivery
+            : truncateUtf8ByteLength(prompt, maxBytes)
         truncated = true
     }
 

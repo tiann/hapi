@@ -1,11 +1,13 @@
 import { useEffect, useMemo } from 'react'
 import { resolveOpenAILiveVoice } from '@hapi/protocol/voicePickerCatalog'
-import { buildResolvedVoiceSystemPrompt, encodeVoiceSystemPromptForProxy, truncatePromptForProxy } from '@/lib/voicePersonalitySession'
+import { buildResolvedVoiceSystemPrompt, encodeVoiceSystemPromptForProxy } from '@/lib/voicePersonalitySession'
 import { deliverVoiceSessionContextAfterConnect, isVoiceProactiveSummaryEnabled } from '@/lib/voiceContextStream'
 import { readStoredVoiceSelection } from '@/lib/voicePickerPreferences'
+import { useOptionalAddToast } from '@/lib/toast-context'
+import { useTranslation } from '@/lib/use-translation'
 import type { ApiClient } from '@/api/client'
 import type { RealtimeVoiceSessionProps } from './RealtimeVoiceSession'
-import { registerVoiceSession, resetRealtimeSessionState } from './RealtimeSession'
+import { getCurrentRealtimeSessionId, registerVoiceSession, resetRealtimeSessionState } from './RealtimeSession'
 import { registerSessionStore, realtimeClientTools } from './realtimeClientTools'
 import { GeminiAudioPlayer } from './gemini/audioPlayer'
 import { GeminiAudioRecorder } from './gemini/audioRecorder'
@@ -14,6 +16,7 @@ import type { StatusCallback, VoiceSession, VoiceSessionConfig } from './types'
 // A byte budget is a conservative upper bound for the provider's 500-token append limit.
 const MAX_APPEND_BYTES = 480
 const APPEND_EVENT_PREFIX = 'hapi-voice-context-'
+const COMMENTARY_EVENT_PREFIX = 'hapi-voice-commentary-'
 const SPOKEN_CONTEXT_TIMEOUT_MS = 60000
 
 function* liveAppendChunks(text: string): Generator<string> {
@@ -58,6 +61,8 @@ class OpenAILiveSession implements VoiceSession {
     private appendSequence = 0
     private readonly pendingSpokenUpdates = new Map<string, PendingSpokenUpdate>()
     onStatusChange?: StatusCallback
+    onMissedAnnouncement?: () => void
+    delegationSetupError?: string
 
     constructor(private readonly api: ApiClient) {}
 
@@ -98,7 +103,7 @@ class OpenAILiveSession implements VoiceSession {
             url.searchParams.set('voice', resolveOpenAILiveVoice(config.voiceName ?? readStoredVoiceSelection('openai-live')))
             if (config.language) url.searchParams.set('language', config.language)
             const prompt = buildResolvedVoiceSystemPrompt({ language: config.language, backend: 'openai-live' })
-            url.searchParams.set('systemPrompt', encodeVoiceSystemPromptForProxy(truncatePromptForProxy(prompt)))
+            url.searchParams.set('systemPrompt', encodeVoiceSystemPromptForProxy(prompt))
             const socket = new WebSocket(url)
             this.socket = socket
             await this.connect(socket, context, config)
@@ -211,10 +216,14 @@ class OpenAILiveSession implements VoiceSession {
                             this.onStatusChange?.('disconnected')
                         }
                     } else if (event.type === 'error') {
+                        if (event.error?.code === 'responses_validation_failed') {
+                            throw new Error(this.delegationSetupError || 'GPT-Live could not configure the coding agent.')
+                        }
                         if (!connected) throw new Error(event.error?.message || 'OpenAI Live API error')
                         const clientEventId = event.error?.client_event_id
                         const update = clientEventId ? this.pendingSpokenUpdates.get(clientEventId) : undefined
                         if (update) this.discardSpokenUpdate(update)
+                        else if (clientEventId?.startsWith(COMMENTARY_EVENT_PREFIX)) this.onMissedAnnouncement?.()
                         // Errors without a client command can interrupt current speech.
                         // The close event or transport determines when the session ends.
                         if (!clientEventId) this.player?.clearQueue()
@@ -276,12 +285,13 @@ class OpenAILiveSession implements VoiceSession {
     private discardSpokenUpdate(update: PendingSpokenUpdate): void {
         clearTimeout(update.timeout)
         for (const id of update.eventIds) this.pendingSpokenUpdates.delete(id)
+        this.onMissedAnnouncement?.()
     }
 
     private appendContext(
         type: 'session.commentary.append' | 'session.thinking.append',
         content: string,
-        eventId = APPEND_EVENT_PREFIX + ++this.appendSequence
+        eventId = (type === 'session.commentary.append' ? COMMENTARY_EVENT_PREFIX : APPEND_EVENT_PREFIX) + ++this.appendSequence
     ): void {
         this.send({ type, event_id: eventId, delegation_id: null, content })
     }
@@ -318,9 +328,20 @@ export function OpenAILiveVoiceSession({
     api, micMuted = false, onStatusChange, onRegistered, getSession, sendMessage, approvePermission, denyPermission
 }: RealtimeVoiceSessionProps) {
     const session = useMemo(() => new OpenAILiveSession(api), [api])
+    const addToast = useOptionalAddToast()
+    const { t } = useTranslation()
     useEffect(() => {
         session.onStatusChange = onStatusChange
     }, [session, onStatusChange])
+    useEffect(() => {
+        session.delegationSetupError = t('settings.voice.openaiLive.delegationError')
+        session.onMissedAnnouncement = () => addToast?.({
+            title: t('settings.voice.openaiLive.announcementTitle'),
+            body: t('settings.voice.openaiLive.announcementMissed'),
+            sessionId: getCurrentRealtimeSessionId() ?? '',
+            url: '',
+        })
+    }, [session, addToast, t])
     useEffect(() => { session.setMuted(micMuted) }, [session, micMuted])
     useEffect(() => {
         if (getSession && sendMessage && approvePermission && denyPermission) {

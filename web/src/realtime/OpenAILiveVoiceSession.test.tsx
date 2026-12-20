@@ -1,6 +1,8 @@
-import { act, cleanup, render, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
+import { I18nProvider } from '@/lib/i18n-context'
+import { ToastProvider, useToast } from '@/lib/toast-context'
 import { formatPermissionRequest } from './hooks/contextFormatters'
 import { OpenAILiveVoiceSession } from './OpenAILiveVoiceSession'
 import { getCurrentRealtimeSessionId, getVoiceSession, isVoiceSessionStarted, startRealtimeSession, stopRealtimeSession } from './RealtimeSession'
@@ -57,6 +59,11 @@ class Socket {
     }
 }
 
+function ToastProbe() {
+    const { toasts } = useToast()
+    return <div>{toasts.map(toast => <p key={toast.id}>{toast.body}</p>)}</div>
+}
+
 function setup(micMuted = false) {
     vi.clearAllMocks()
     Socket.instances = []
@@ -71,13 +78,38 @@ function setup(micMuted = false) {
         getAuthToken: () => 'test-token',
     } as unknown as ApiClient
     const status = vi.fn()
-    const view = render(<OpenAILiveVoiceSession api={api} micMuted={micMuted} onStatusChange={status} />)
+    localStorage.setItem('hapi-lang', 'en')
+    const view = render(
+        <I18nProvider><ToastProvider>
+            <OpenAILiveVoiceSession api={api} micMuted={micMuted} onStatusChange={status} />
+            <ToastProbe />
+        </ToastProvider></I18nProvider>
+    )
     return { status, ...view }
 }
 
 afterEach(() => {
     cleanup()
+    vi.useRealTimers()
     vi.unstubAllGlobals()
+})
+
+it('reports a late Responses configuration error and releases the microphone', async () => {
+    const { status } = setup()
+    const started = startRealtimeSession('coding-session', '')
+    await waitFor(() => expect(Socket.instances).toHaveLength(1))
+    const [socket] = Socket.instances
+    await socket.receive({ type: 'session.started' })
+    await started
+    expect(status).toHaveBeenLastCalledWith('connected')
+
+    await act(async () => {
+        await socket.receive({ type: 'error', error: { code: 'responses_validation_failed' } })
+    })
+    expect(status).toHaveBeenLastCalledWith('error', expect.stringContaining('OpenAI project access'))
+    expect(socket.close).toHaveBeenCalledOnce()
+    expect(mocks.disposeRecorder).toHaveBeenCalledOnce()
+    expect(isVoiceSessionStarted()).toBe(false)
 })
 
 it('handles provider tool events without item response IDs and continues on the same voice connection', async () => {
@@ -202,11 +234,34 @@ it('bounds Unicode context appends and waits for the complete permission request
     socket.send.mockClear()
     getVoiceSession()!.sendTextMessage(request)
     const rejected = socket.sentEvents()
-    await socket.receive({ type: 'error', error: { client_event_id: rejected[0].event_id, code: 'invalid_value' } })
+    await act(async () => {
+        await socket.receive({ type: 'error', error: { client_event_id: rejected[0].event_id, code: 'invalid_value' } })
+    })
     for (const chunk of rejected) {
         await socket.receive({ type: 'session.thinking.appended', client_event_id: chunk.event_id })
     }
     expect(socket.sentEvents()).toEqual(rejected)
+    expect(screen.getByText(/review any pending permissions/)).toBeVisible()
+    expect(socket.close).not.toHaveBeenCalled()
+})
+
+it('reports a permission announcement that never receives a context acknowledgment', async () => {
+    const { status } = setup()
+    const started = startRealtimeSession('coding-session', '')
+    await waitFor(() => expect(Socket.instances).toHaveLength(1))
+    const [socket] = Socket.instances
+    await socket.receive({ type: 'session.started' })
+    await started
+    socket.send.mockClear()
+
+    vi.useFakeTimers()
+    getVoiceSession()!.sendTextMessage('Read ' + 'x'.repeat(800))
+    act(() => vi.advanceTimersByTime(60_000))
+
+    expect(screen.getByText(/review any pending permissions/)).toBeVisible()
+    expect(socket.sentEvents().every(event => event.type === 'session.thinking.append')).toBe(true)
+    expect(status).toHaveBeenLastCalledWith('connected')
+    expect(socket.close).not.toHaveBeenCalled()
 })
 
 it('sends only silence when muted and reports disconnection before clearing the callback on unmount', async () => {

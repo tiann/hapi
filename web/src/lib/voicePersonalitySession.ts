@@ -2,6 +2,7 @@ import { buildVoiceAgentConfig, VOICE_TOOLS } from '@hapi/protocol/voice'
 import {
     DEFAULT_ELEVENLABS_VOICE_SETTINGS,
     ELEVENLABS_WEBRTC_CONTEXT_MAX_BYTES,
+    VOICE_PROXY_PROMPT_MAX_BYTES,
     isDefaultVoicePersonality,
     resolveComposedVoiceSystemPrompt,
     resolveElevenLabsVoiceSettings,
@@ -133,17 +134,14 @@ export function encodeVoiceSystemPromptForProxy(prompt: string): string {
     return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
-// base64url: 3 raw bytes → 4 encoded chars, so 12 000 encoded chars ≈ 9 000 raw bytes.
-const PROXY_PROMPT_MAX_RAW_BYTES = Math.floor(12_000 * 3 / 4)
-
 /**
  * Truncate a string so that its UTF-8 byte length does not exceed the proxy
  * query-param cap. Truncates on a byte boundary (safe for multi-byte chars).
  */
 export function truncatePromptForProxy(prompt: string): string {
     const bytes = new TextEncoder().encode(prompt)
-    if (bytes.length <= PROXY_PROMPT_MAX_RAW_BYTES) return prompt
-    return new TextDecoder().decode(bytes.slice(0, PROXY_PROMPT_MAX_RAW_BYTES))
+    if (bytes.length <= VOICE_PROXY_PROMPT_MAX_BYTES) return prompt
+    return new TextDecoder().decode(bytes.slice(0, VOICE_PROXY_PROMPT_MAX_BYTES))
 }
 
 export function buildResolvedVoiceSystemPrompt(options?: {
