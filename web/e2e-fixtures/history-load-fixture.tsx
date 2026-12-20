@@ -35,7 +35,7 @@ type Probe = {
     requests: { sessionId?: string; direction: string; beforeSeq: number | null; limit: number | undefined; at: number }[]
     loadMore: () => Promise<unknown>
     refetch: () => Promise<void>
-    appendChatMessage: (text?: string) => void
+    appendChatMessage: (text?: string, streamId?: string) => void
     releaseLatest: () => void
     holdBefore: () => void
     releaseBefore: () => void
@@ -64,10 +64,10 @@ window.__probe = {
     requests: [],
     loadMore: async () => {},
     refetch: async () => {},
-    appendChatMessage: (text = 'New fixture message after wrap') => {
+    appendChatMessage: (text = 'New fixture message after wrap', streamId?: string) => {
         const message = createFixtureMessage(allMessages.length + 1, {
             role: 'agent',
-            content: { type: 'codex', data: { type: 'message', message: text } },
+            content: { type: 'codex', data: { type: 'message', message: text, id: streamId } },
         })
         allMessages.push(message)
         ingestIncomingMessages(currentActiveSessionId, [message])
@@ -279,10 +279,18 @@ const allMessages: DecryptedMessage[] = Array.from({ length: TOTAL_MESSAGES }, (
             content: { type: 'output', data: { type: 'assistant', message: { content } } }
         })
     }
-    if (codexStream && seq > TOTAL_MESSAGES - 25) {
+    if (fixtureParams.has('reasoningPrepend') && (seq === 1176 || seq === 1181
+        || (seq === 1180 && fixtureParams.get('reasoningPrepend') === 'adjacent'))) {
         return createFixtureMessage(seq, {
             role: 'agent',
-            content: { type: 'codex', data: { type: 'message', message: `Codex output ${seq} ${'test '.repeat(35)}` } }
+            content: { type: 'codex', data: { type: 'reasoning', message: 'Thought ' + seq } }
+        })
+    }
+    if (codexStream && seq > TOTAL_MESSAGES - 25) {
+        const id = fixtureParams.has('splitStream') && (seq === 1179 || seq === 1181) ? 'split' : undefined
+        return createFixtureMessage(seq, {
+            role: 'agent',
+            content: { type: 'codex', data: { type: 'message', id, message: `Codex output ${seq} ${'test '.repeat(35)}` } }
         })
     }
     if (codeWrap === 'reasoning-tail-paused' && seq === TOTAL_MESSAGES - 3) {

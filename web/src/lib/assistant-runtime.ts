@@ -63,9 +63,13 @@ export type HappyChatMessageMetadata = {
     sourceMessageIds?: string[]
 }
 
+// Part components are indexed inside a joined card. Keep only the presentation
+// state of surviving blocks, including when their first raw source changes.
+export type FragmentState = { displayedText?: string; reasoningOpen?: boolean }
+
 export type HappyRuntimeExtras = Readonly<{
     cardKeys?: ReadonlyMap<string, string>
-    shiftedSourceIds?: ReadonlySet<string>
+    fragments?: ReadonlyMap<string, FragmentState>
     messagesVersion: number
     historyVersion: number
 }>
@@ -410,16 +414,14 @@ export function assignThreadMessageIds(
 
 type AssistantCards = {
     cardKeys: Map<string, string>
-    positions: Map<string, { key: string; index: number }>
-    shiftedSourceIds: Set<string>
+    fragments: Map<string, FragmentState>
 }
 
 // assistant-ui joins adjacent assistant blocks and keys parts by index. Either
 // end of the window can move, so inherit from the first surviving block.
 export function reconcileAssistantCards(rows: readonly BlockWithThreadMessageId[], previous: AssistantCards | null): AssistantCards {
     const cardKeys = new Map<string, string>()
-    const positions: AssistantCards['positions'] = new Map()
-    const shiftedSourceIds = new Set<string>()
+    const fragments = new Map<string, FragmentState>()
     const used = new Set<string>()
     let start = 0
     while (start < rows.length) {
@@ -431,28 +433,23 @@ export function reconcileAssistantCards(rows: readonly BlockWithThreadMessageId[
         let end = start
         let inherited: string | undefined
         while (end < rows.length && visibleBlockRole(rows[end]!.block) === 'assistant') {
-            inherited ??= previous?.positions.get(rows[end]!.threadMessageId)?.key
+            inherited ??= previous?.cardKeys.get(rows[end]!.threadMessageId)
             end++
         }
         // After a split only the first group may reuse the old card.
         let key = inherited && !used.has(inherited) ? inherited : first.threadMessageId
         while (used.has(key)) key = `split:${key}`
         used.add(key)
-        cardKeys.set(first.threadMessageId, key)
         for (let i = start; i < end; i++) {
             const { block, threadMessageId } = rows[i]!
-            const index = i - start
-            const old = previous?.positions.get(threadMessageId)
-            positions.set(threadMessageId, { key, index })
-            if (!old || block.kind !== 'agent-text') continue
-            const source = getSourceMessageIdsForBlock(block)[0]
-            if (source && (old.index !== index || old.key !== key || previous?.shiftedSourceIds.has(source))) {
-                shiftedSourceIds.add(source)
+            cardKeys.set(threadMessageId, key)
+            if (block.kind === 'agent-text' || block.kind === 'agent-reasoning') {
+                fragments.set(threadMessageId, previous?.fragments.get(threadMessageId) ?? {})
             }
         }
         start = end
     }
-    return { cardKeys, positions, shiftedSourceIds }
+    return { cardKeys, fragments }
 }
 
 function getSourceMessageIdsForBlock(block: VisibleChatBlock): string[] {
@@ -487,6 +484,7 @@ function getSourceMessageIdsForBlock(block: VisibleChatBlock): string[] {
 }
 
 type SourceAwareTextMessagePart = {
+    fragmentId?: string
     type: 'text'
     text: string
     sourceMessageId?: string
@@ -494,6 +492,7 @@ type SourceAwareTextMessagePart = {
 }
 
 type SourceAwareReasoningMessagePart = {
+    fragmentId: string
     type: 'reasoning'
     text: string
     sourceMessageId?: string
@@ -504,23 +503,25 @@ type SourceAwareReasoningMessagePart = {
 // ids. Exposing only the first leaves a search hit on any later id to fall
 // back to the group-wide marker, which then matches the first occurrence
 // anywhere in the joined reply (tiann/hapi#1598 review).
-function createTextMessagePart(block: VisibleChatBlock, text: string): SourceAwareTextMessagePart {
+function createTextMessagePart(block: VisibleChatBlock, text: string, fragmentId?: string): SourceAwareTextMessagePart {
     const sourceMessageIds = getSourceMessageIdsForBlock(block)
     const sourceMessageId = sourceMessageIds[0]
     return {
         type: 'text',
         text,
+        ...(fragmentId ? { fragmentId } : {}),
         ...(sourceMessageId ? { sourceMessageId } : {}),
         ...(sourceMessageIds.length > 0 ? { sourceMessageIds } : {})
     }
 }
 
-function createReasoningMessagePart(block: VisibleChatBlock, text: string): SourceAwareReasoningMessagePart {
+function createReasoningMessagePart(block: VisibleChatBlock, text: string, fragmentId: string): SourceAwareReasoningMessagePart {
     const sourceMessageIds = getSourceMessageIdsForBlock(block)
     const sourceMessageId = sourceMessageIds[0]
     return {
         type: 'reasoning',
         text,
+        fragmentId,
         ...(sourceMessageId ? { sourceMessageId } : {}),
         ...(sourceMessageIds.length > 0 ? { sourceMessageIds } : {})
     }
@@ -706,7 +707,7 @@ function toThreadMessageLike(
             role: 'assistant',
             id: threadMessageId,
             createdAt: new Date(timestamp),
-            content: [createTextMessagePart(block, block.text)],
+            content: [createTextMessagePart(block, block.text, threadMessageId)],
             metadata: {
                 custom: {
                     kind: 'assistant',
@@ -746,7 +747,7 @@ function toThreadMessageLike(
             role: 'assistant',
             id: threadMessageId,
             createdAt: new Date(timestamp),
-            content: [createReasoningMessagePart(block, block.text)],
+            content: [createReasoningMessagePart(block, block.text, threadMessageId)],
             metadata: {
                 custom: {
                     kind: 'assistant',
@@ -1172,7 +1173,7 @@ export function useHappyRuntime(props: {
 
     const extras = useMemo<HappyRuntimeExtras>(() => ({
         cardKeys: cards.cardKeys,
-        shiftedSourceIds: cards.shiftedSourceIds,
+        fragments: cards.fragments,
         messagesVersion: props.messagesVersion,
         historyVersion: props.historyVersion
     }), [cards, props.messagesVersion, props.historyVersion])

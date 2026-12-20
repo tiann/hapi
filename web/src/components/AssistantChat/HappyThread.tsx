@@ -206,12 +206,15 @@ export function getScrollIntent(params: {
     hasExplicitUpwardIntent?: boolean
 }): ScrollIntent {
     const upward = params.previousScrollTop - params.scrollTop
+    // Accept half-pixel gesture steps, but ignore floating-point drift while
+    // the wheel or pointer intent window is still armed.
+    const gestureUp = params.hasExplicitUpwardIntent === true && upward >= 0.5
     const thresholdPx = params.thresholdPx ?? AUTO_SCROLL_RESUME_THRESHOLD_PX
     const distanceFromBottom = params.scrollHeight - params.scrollTop - params.clientHeight
     return {
         distanceFromBottom,
         isNearBottom: distanceFromBottom <= thresholdPx,
-        isScrollingUp: upward > MANUAL_SCROLL_EPSILON_PX || (upward > 0 && !!params.hasExplicitUpwardIntent),
+        isScrollingUp: upward > MANUAL_SCROLL_EPSILON_PX || gestureUp,
         isScrollingDown: -upward > MANUAL_SCROLL_EPSILON_PX
     }
 }
@@ -238,9 +241,7 @@ export function shouldCancelInitialScrollSettling(
     intent: ScrollIntent,
     hasExplicitUpwardIntent: boolean
 ): boolean {
-    return hasExplicitUpwardIntent
-        && intent.isScrollingUp
-        && intent.distanceFromBottom > AUTO_SCROLL_RESUME_THRESHOLD_PX
+    return hasExplicitUpwardIntent && intent.isScrollingUp
 }
 
 /**
@@ -299,8 +300,10 @@ export function captureScrollAnchor(viewport: HTMLElement, preferredId?: string 
 }
 
 function sourceParts(viewport: HTMLElement, sourceId: string) {
+    // An earlier snapshot may become primary while this raw row survives.
+    const id = CSS.escape(sourceId)
     return viewport.querySelectorAll<HTMLElement>(
-        `[data-hapi-source-message-id="${CSS.escape(sourceId)}"]:not([${SEARCH_TARGET_MATCH_ATTRIBUTE}])`
+        `:is([data-hapi-source-message-id="${id}"], [data-hapi-source-part-message-ids~="${id}"]):not([${SEARCH_TARGET_MATCH_ATTRIBUTE}])`
     )
 }
 
@@ -1520,7 +1523,7 @@ export function HappyThread(props: {
                 return
             }
 
-            if (intent.isScrollingUp && intent.distanceFromBottom > AUTO_SCROLL_RESUME_THRESHOLD_PX) {
+            if (hadExplicitUpwardIntent || (intent.isScrollingUp && !intent.isNearBottom)) {
                 if (pending && historyLoaderRef.current.runId === pending.runId) {
                     pending.preserveTail = false
                 }

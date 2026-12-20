@@ -1,12 +1,12 @@
-import { useRef } from 'react'
-import { useAuiState, type TextMessagePartComponent, type TextMessagePartProps } from '@assistant-ui/react'
+import { useLayoutEffect, useRef, useState } from 'react'
+import { useAuiState, useMessagePartText, useSmooth, type TextMessagePartComponent, type TextMessagePartProps } from '@assistant-ui/react'
 import type { ReactNode } from 'react'
 import { splitNotifySummary, stripNotifySummaryFooter, type NotifySummary } from '@hapi/protocol/messages'
 import { MarkdownRenderer } from '@/components/MarkdownRenderer'
 import { MarkdownText } from '@/components/assistant-ui/markdown-text'
 import { CheckIcon } from '@/components/icons'
 import { useSessionSummaryInChat } from '@/hooks/useSessionSummaryInChat'
-import type { HappyRuntimeExtras } from '@/lib/assistant-runtime'
+import type { FragmentState, HappyRuntimeExtras } from '@/lib/assistant-runtime'
 import { useTranslation } from '@/lib/use-translation'
 
 type SummaryStatusPresentation = {
@@ -104,6 +104,7 @@ export function NotifySummaryFooter({ summary }: { summary: NotifySummary }) {
 }
 
 type SourceAwareTextMessagePartProps = TextMessagePartProps & {
+    fragmentId?: string
     sourceMessageId?: string
     sourceMessageIds?: string[]
 }
@@ -125,6 +126,18 @@ function withSearchSourceMarker(source: SearchSourceMarker, content: ReactNode):
             {content}
         </div>
     )
+}
+
+// Seed a remounted part with what was actually painted. Smooth only the
+// suffix, keeping the full Markdown document together for parsing.
+function FragmentMarkdown({ fragment, smooth }: { fragment: FragmentState; smooth: boolean }) {
+    const part = useMessagePartText()
+    const [prefix] = useState(() => fragment.displayedText ?? '')
+    const retained = part.text.startsWith(prefix) ? prefix : ''
+    const suffix = useSmooth({ ...part, text: part.text.slice(retained.length) }, smooth)
+    const text = retained + suffix.text
+    useLayoutEffect(() => { fragment.displayedText = text }, [fragment, text])
+    return <MarkdownText smooth={false} text={text} />
 }
 
 /** Render the machine footer as a compact row when display is on; otherwise strip it. */
@@ -152,10 +165,15 @@ export const NotifySummaryText: TextMessagePartComponent = (props) => {
     ) {
         hasTextChangedDuringRunRef.current = true
     }
-    const shifted = useAuiState(s => sourceMessageId
-        && (s.thread.extras as HappyRuntimeExtras | undefined)?.shiftedSourceIds?.has(sourceMessageId))
-    const smooth = status.type === 'running' && !shifted
+    const { fragmentId } = props as SourceAwareTextMessagePartProps
+    const fragment = useAuiState(s => fragmentId
+        ? (s.thread.extras as HappyRuntimeExtras | undefined)?.fragments?.get(fragmentId)
+        : undefined)
+    const smooth = status.type === 'running'
         && (runStartedWithRunningRef.current || hasTextChangedDuringRunRef.current)
+    const markdown = fragment
+        ? <FragmentMarkdown key={fragmentId} fragment={fragment} smooth={smooth} />
+        : <MarkdownText smooth={smooth} />
 
     previousTextRef.current = text
 
@@ -171,19 +189,19 @@ export const NotifySummaryText: TextMessagePartComponent = (props) => {
     if (!showInChat) {
         const stripped = stripNotifySummaryFooter(text)
         if (!stripped) return null
-        if (stripped === text) return withSearchSourceMarker(searchSource, <MarkdownText smooth={smooth} />)
+        if (stripped === text) return withSearchSourceMarker(searchSource, markdown)
         return withSearchSourceMarker(searchSource, <MarkdownRenderer content={stripped} />)
     }
 
     if (status.type !== 'complete' && !(status.type === 'running' && completedTextRef.current === text)) {
-        return withSearchSourceMarker(searchSource, <MarkdownText smooth={smooth} />)
+        return withSearchSourceMarker(searchSource, markdown)
     }
 
     const display = splitNotifySummary(text)
     if (!display) {
         // No summary to show, but a near-miss footer still has to be hidden.
         const stripped = stripNotifySummaryFooter(text)
-        if (stripped === text) return withSearchSourceMarker(searchSource, <MarkdownText smooth={smooth} />)
+        if (stripped === text) return withSearchSourceMarker(searchSource, markdown)
         if (!stripped) return null
         return withSearchSourceMarker(searchSource, <MarkdownRenderer content={stripped} />)
     }

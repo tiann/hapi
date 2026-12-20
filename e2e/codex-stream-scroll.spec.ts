@@ -58,33 +58,41 @@ test('a streaming Codex reply stays anchored while an older page joins it', asyn
     expect(await fresh.evaluate(stop => stop()[0])).toBe(0)
 })
 
-test('small upward wheel steps release the tail before the next Codex message', async ({ page }) => {
-    await page.goto('/e2e-fixtures/history-load-fixture.html?coldInitial=1&codexStream=1')
-    const viewport = page.locator('.chat-scroll-y')
-    await expect(page.locator('.happy-message').last()).toContainText('Codex output 1200')
-    await viewport.hover()
-    const top = () => viewport.evaluate(v => v.scrollTop)
-    const start = await top()
-    for (let i = 0; i < 6; i++) {
-        // Ignore pending scroll events from initial positioning or the previous step.
-        const moved = await viewport.evaluateHandle(v => {
-            const done = new Promise<void>(resolve => {
-                v.addEventListener('wheel', () => {
-                    v.addEventListener('scroll', () => requestAnimationFrame(() => resolve()), { once: true })
-                }, { once: true, passive: true })
+for (const phase of ['initial', 'settled']) {
+    test(`a 1px upward step releases the tail with output between steps (${phase})`, async ({ page }) => {
+        await page.goto('/e2e-fixtures/history-load-fixture.html?coldInitial=1&codexStream=1')
+        const viewport = page.locator('.chat-scroll-y')
+        await expect(page.locator('.happy-message').last()).toContainText('Codex output 1200')
+        // Exercise the regular scroll handler as well as the 1800ms initial settling window.
+        if (phase === 'settled') await page.waitForTimeout(1900)
+        await viewport.hover()
+        const top = () => viewport.evaluate(v => v.scrollTop)
+        const start = await top()
+        for (let i = 0; i < 2; i++) {
+            // Ignore pending scroll events from initial positioning or the previous step.
+            const moved = await viewport.evaluateHandle(v => {
+                const done = new Promise<void>(resolve => {
+                    v.addEventListener('wheel', () => {
+                        v.addEventListener('scroll', () => requestAnimationFrame(() => resolve()), { once: true })
+                    }, { once: true, passive: true })
+                })
+                return () => done
             })
-            return () => done
-        })
-        await page.mouse.wheel(0, -1)
-        await moved.evaluate(wait => wait())
-    }
-    const reading = await top()
-    await page.evaluate(() => window.__probe.appendChatMessage('NEXT BLOCK'))
-    await expect(page.locator('.happy-message').last()).toContainText('NEXT BLOCK')
-    const after = await top()
-    expect(reading).toBeLessThan(start - 1)
-    expect(after).toBe(reading)
-})
+            await page.mouse.wheel(0, -1)
+            await moved.evaluate(wait => wait())
+            const reading = await top()
+            expect(reading).toBe(start - i - 1)
+            await page.evaluate(i => window.__probe.appendChatMessage('NEXT BLOCK ' + i), i)
+            await expect(page.locator('.happy-message').last()).toContainText('NEXT BLOCK ' + i)
+            expect(await top()).toBe(reading)
+        }
+        await page.mouse.wheel(0, 500)
+        await expect.poll(() => viewport.evaluate(v => v.scrollHeight - v.clientHeight - v.scrollTop)).toBeLessThanOrEqual(1)
+        await page.evaluate(() => window.__probe.appendChatMessage('TAIL AGAIN'))
+        await expect(page.locator('.happy-message').last()).toContainText('TAIL AGAIN')
+        await expect.poll(() => viewport.evaluate(v => v.scrollHeight - v.clientHeight - v.scrollTop)).toBeLessThanOrEqual(1)
+    })
+}
 
 test('trimming the oldest Codex rows keeps the running card and its visible text', async ({ page }) => {
     await page.goto('/e2e-fixtures/history-load-fixture.html?coldInitial=1&codexStream=1')
@@ -126,4 +134,57 @@ test('a prepend anchors the second text part of a multipart message', async ({ p
     await page.evaluate(() => window.__probe.releaseBefore())
     await expect(page.locator('.happy-message').last()).toContainText('Codex output 1176')
     expect(Math.abs(await second.evaluate(el => el.getBoundingClientRect().top) - before)).toBeLessThanOrEqual(1)
+})
+
+test('a snapshot keeps its anchor when an earlier row becomes its primary source', async ({ page }) => {
+    await page.goto('/e2e-fixtures/history-load-fixture.html?coldInitial=1&codexStream=1&splitStream=1')
+    const part = page.locator('[data-hapi-source-part-message-ids~="m-1181"]')
+    await expect(part).toHaveAttribute('data-hapi-source-message-id', 'm-1181')
+    await page.evaluate(() => window.__probe.holdBefore())
+    await page.locator('.chat-scroll-y').hover()
+    await page.mouse.wheel(0, -1000)
+    await expect.poll(() => page.evaluate(() => window.__probe.windowState().isLoadingMore)).toBe(true)
+    const top = () => part.evaluate(el => el.getBoundingClientRect().top)
+    const before = await top()
+    await page.evaluate(() => window.__probe.appendChatMessage('tail '.repeat(120) + 'END'))
+    await expect(page.locator('.happy-message').last()).toContainText('END')
+    await page.evaluate(() => window.__probe.releaseBefore())
+    await expect(part).toHaveAttribute('data-hapi-source-message-id', 'm-1179')
+    expect(Math.abs(await top() - before)).toBeLessThanOrEqual(1)
+})
+
+for (const prepend of ['separate', 'adjacent']) {
+    test(`reasoning expansion follows its fragment after prepending ${prepend} reasoning`, async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem('hapi-reasoning-collapsed', 'true'))
+        await page.goto(`/e2e-fixtures/history-load-fixture.html?coldInitial=1&codexStream=1&reasoningPrepend=${prepend}`)
+        const group = (seq: number) => page.locator('.aui-reasoning-group').filter({ hasText: 'Thought ' + seq })
+        await page.evaluate(() => window.__probe.holdBefore())
+        await group(1181).getByRole('button').click()
+        await expect(group(1181).locator('.aui-reasoning-scroll')).toHaveAttribute('tabindex', '0')
+        await page.locator('.chat-scroll-y').hover()
+        await page.mouse.wheel(0, -1000)
+        await expect.poll(() => page.evaluate(() => window.__probe.windowState().isLoadingMore)).toBe(true)
+        await page.evaluate(() => window.__probe.releaseBefore())
+        if (prepend === 'adjacent') await expect(group(1181)).toContainText('Thought 1180')
+        await expect(group(1176).locator('.aui-reasoning-scroll')).toHaveAttribute('tabindex', '-1')
+        await expect(group(1181).locator('.aui-reasoning-scroll')).toHaveAttribute('tabindex', '0')
+    })
+}
+
+test('a shifted stream animates only the new suffix', async ({ page }) => {
+    await page.goto('/e2e-fixtures/history-load-fixture.html?coldInitial=1&codexStream=1')
+    await expect(page.locator('.happy-message').last()).toContainText('Codex output 1200')
+    await page.evaluate(() => window.__probe.appendChatMessage('Existing reply', 'same'))
+    const part = page.locator('[data-hapi-source-message-id="m-1201"]')
+    await expect(part).toHaveText('Existing reply')
+    await page.locator('.chat-scroll-y').hover()
+    await page.mouse.wheel(0, -650)
+    await expect(page.locator('.happy-message').last()).toContainText('Codex output 1176')
+    const history = await observePart(page, 1201)
+    const text = 'Existing reply' + ' more'.repeat(100)
+    await page.evaluate(text => window.__probe.appendChatMessage(text, 'same'), text)
+    await expect(part).toHaveText(text)
+    const lengths = await history.evaluate(stop => stop())
+    expect(Math.min(...lengths)).toBeGreaterThanOrEqual('Existing reply'.length)
+    expect(lengths.some(n => n > 'Existing reply'.length && n < text.length)).toBe(true)
 })

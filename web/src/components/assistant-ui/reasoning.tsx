@@ -7,6 +7,7 @@ import {
 import { MarkdownTextPrimitive } from '@assistant-ui/react-markdown'
 import { cn } from '@/lib/utils'
 import { consumeCodeWrapScroll } from '@/lib/code-wrap-scroll'
+import type { FragmentState, HappyRuntimeExtras } from '@/lib/assistant-runtime'
 import { useReasoningCollapse } from '@/hooks/useReasoningCollapse'
 import { useOptionalHappyChatContext } from '@/components/AssistantChat/context'
 import {
@@ -95,7 +96,21 @@ export const ReasoningGroup: FC<HappyReasoningGroupProps> = ({
     endIndex,
 }) => {
     const { reasoningCollapsed } = useReasoningCollapse()
-    const [isOpen, setIsOpen] = useState(() => !reasoningCollapsed)
+    const fragment = useAuiState(s => {
+        // A prepend can extend this group at the front. Keep the reader's
+        // explicit choice on any surviving fragment, including a closed one.
+        let first: FragmentState | undefined
+        for (let i = startIndex; i <= (endIndex ?? startIndex); i++) {
+            const part = s.message.content[i] as { fragmentId?: string } | undefined
+            if (!part?.fragmentId) continue
+            const state = (s.thread.extras as HappyRuntimeExtras | undefined)?.fragments?.get(part.fragmentId)
+            if (state?.reasoningOpen !== undefined) return state
+            first ??= state
+        }
+        return first
+    })
+    const [isOpen, setIsOpen] = useState(() => fragment?.reasoningOpen ?? !reasoningCollapsed)
+    const lastPreference = useRef(reasoningCollapsed)
     const scrollRef = useRef<HTMLDivElement | null>(null)
     const followLatestRef = useRef(true)
     const pointerActiveRef = useRef(false)
@@ -108,13 +123,15 @@ export const ReasoningGroup: FC<HappyReasoningGroupProps> = ({
     })
     const chatContext = useOptionalHappyChatContext()
 
-    useEffect(() => {
-        const nextOpen = !reasoningCollapsed
+    useLayoutEffect(() => {
+        if (fragment && lastPreference.current !== reasoningCollapsed) delete fragment.reasoningOpen
+        lastPreference.current = reasoningCollapsed
+        const nextOpen = fragment?.reasoningOpen ?? !reasoningCollapsed
         if (nextOpen) {
             followLatestRef.current = true
         }
         setIsOpen(nextOpen)
-    }, [reasoningCollapsed])
+    }, [fragment, reasoningCollapsed])
 
     useEffect(() => {
         if (isOpen || followLatestRef.current) return
@@ -130,6 +147,7 @@ export const ReasoningGroup: FC<HappyReasoningGroupProps> = ({
 
     const handleToggle = () => {
         const nextOpen = !isOpen
+        if (fragment) fragment.reasoningOpen = nextOpen
         if (nextOpen && isStreaming) {
             followLatestRef.current = true
         }

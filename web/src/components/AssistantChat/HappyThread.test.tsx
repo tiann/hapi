@@ -515,6 +515,15 @@ describe('scroll anchor helpers', () => {
         expect(shouldCancelInitialScrollSettling(intent, false)).toBe(false)
     })
 
+    it('releases the tail on a deliberate pixel but ignores fractional layout jitter', () => {
+        const bottom = { scrollHeight: 1232, clientHeight: 530, previousScrollTop: 702 }
+        const step = getScrollIntent({ ...bottom, scrollTop: 701, hasExplicitUpwardIntent: true })
+        expect(shouldCancelInitialScrollSettling(step, true)).toBe(true)
+        const jitter = getScrollIntent({ ...bottom, scrollTop: 701.9999999, hasExplicitUpwardIntent: true })
+        expect(shouldCancelInitialScrollSettling(jitter, true)).toBe(false)
+        expect(getScrollIntent({ ...bottom, scrollTop: 701 }).isScrollingUp).toBe(false)
+    })
+
     it('keeps initial scroll settling for negligible movement at the bottom', () => {
         const intent = getScrollIntent({
             scrollTop: 702,
