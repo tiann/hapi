@@ -737,11 +737,39 @@ describe('session search keyboard navigation', () => {
         expect(within(dialog).getByTestId('search-result-announcement')).toHaveTextContent(rows[1].dataset.searchResultLabel!)
         expect(input).toHaveFocus()
         fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+        fireEvent.keyUp(input, { key: 'Enter' })
         expect(onSelect).not.toHaveBeenCalled()
         fireEvent.keyDown(input, { key: 'Enter' })
+        fireEvent.keyDown(input, { key: 'Enter', repeat: true })
+        expect(onSelect).not.toHaveBeenCalled()
+        fireEvent.keyUp(input, { key: 'Enter' })
         expect(onSelect).toHaveBeenCalledWith(rows[1].closest('[data-session-row-id]')?.getAttribute('data-session-row-id'), undefined, undefined)
         fireEvent.keyDown(input, { key: 'Escape' })
         expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
+    it('dismisses a result menu before closing the search dialog on Escape', async () => {
+        const session = makeSession({ id: 'menu', active: true, metadata: { path: '/work/a', name: 'Project menu' } })
+        const onClose = vi.fn()
+        renderWithProviders(
+            <SessionList
+                sessions={[session]} searchDialog={{ shortcut: 'mod+k', onClose, onCloseAutoFocus: vi.fn() }}
+                onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+            />
+        )
+        const dialog = within(screen.getByRole('dialog'))
+        const input = dialog.getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'project' } })
+        const row = dialog.getByRole('button', { name: /^Project menu\b/ })
+        fireEvent.contextMenu(row)
+        const menu = dialog.getByRole('menu')
+        fireEvent.keyDown(menu, { key: 'Escape' })
+        expect(dialog.queryByRole('menu')).toBeNull()
+        expect(onClose).not.toHaveBeenCalled()
+        expect(input).toHaveValue('project')
+        await waitFor(() => expect(row).toHaveFocus())
+        fireEvent.keyDown(row, { key: 'Escape' })
+        expect(onClose).toHaveBeenCalledOnce()
     })
 
     it('keeps the highlighted message identity across refreshes and refuses to open a replacement', async () => {
@@ -791,6 +819,7 @@ describe('session search keyboard navigation', () => {
         await waitFor(() => expect(searchSessionContent).toHaveBeenCalledTimes(2))
         await waitFor(() => expect(dialog.querySelector('[data-search-highlighted]')).toHaveAttribute('data-session-id', selectedId))
         fireEvent.keyDown(input, { key: 'Enter' })
+        fireEvent.keyUp(input, { key: 'Enter' })
         expect(onSelect).toHaveBeenCalledWith(selectedId, 'match-' + selectedId, 'text')
 
         searchSessionContent.mockResolvedValue({
@@ -801,6 +830,7 @@ describe('session search keyboard navigation', () => {
         await waitFor(() => expect(within(dialog).getAllByRole('button', { name: /Same title.*Same text/ })).toHaveLength(1))
         expect(status).toBeEmptyDOMElement()
         fireEvent.keyDown(input, { key: 'Enter' })
+        fireEvent.keyUp(input, { key: 'Enter' })
         expect(onSelect).toHaveBeenCalledTimes(1)
     })
 
@@ -836,13 +866,16 @@ describe('session search keyboard navigation', () => {
         expect(within(dialog).getByTestId('search-result-announcement')).toBeEmptyDOMElement()
         expect(dialog.querySelector('[data-search-highlighted]')).toBeNull()
         fireEvent.keyDown(input, { key: 'Enter' })
+        fireEvent.keyUp(input, { key: 'Enter' })
         expect(onSelect).not.toHaveBeenCalled()
         act(() => update([first, second]))
         expect(dialog.querySelector('[data-search-highlighted]')).toBeNull()
         fireEvent.keyDown(input, { key: 'Enter' })
+        fireEvent.keyUp(input, { key: 'Enter' })
         expect(onSelect).not.toHaveBeenCalled()
         fireEvent.keyDown(input, { key: 'ArrowDown' })
         fireEvent.keyDown(input, { key: 'Enter' })
+        fireEvent.keyUp(input, { key: 'Enter' })
         expect(onSelect).toHaveBeenCalledOnce()
     })
 
@@ -875,6 +908,7 @@ describe('session search keyboard navigation', () => {
         expect(match).toHaveAttribute('data-search-highlighted')
         expect(within(dialog).getByTestId('search-result-announcement')).toHaveTextContent('1/1')
         fireEvent.keyDown(input, { key: 'Enter' })
+        fireEvent.keyUp(input, { key: 'Enter' })
         expect(onSelect).toHaveBeenCalledWith('member', 'worker-match', 'budget')
     })
 
@@ -905,6 +939,7 @@ describe('session search keyboard navigation', () => {
         expect(dialog.getByRole('button', { name: /Project worker/i })).toHaveAttribute('data-search-highlighted')
         expect(dialog.getByTestId('search-result-announcement')).toHaveTextContent('1/1')
         fireEvent.keyDown(input, { key: 'Enter' })
+        fireEvent.keyUp(input, { key: 'Enter' })
         expect(onSelect).toHaveBeenCalledWith('member', undefined, undefined)
 
         fireEvent.click(within(machineBar).getByRole('button', { name: /All/ }))
@@ -1065,6 +1100,7 @@ describe('session search keyboard navigation', () => {
             fireEvent.keyDown(input, { key: 'ArrowDown' })
             expect(within(screen.getByRole('dialog')).getByTestId('search-result-announcement')).toHaveTextContent('Developer: Update the budget')
             fireEvent.keyDown(input, { key: 'Enter' })
+            fireEvent.keyUp(input, { key: 'Enter' })
         } else fireEvent.click(result)
         expect(onSelect).toHaveBeenCalledWith('dev', 'message-1', 'budget')
     })

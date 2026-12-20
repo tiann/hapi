@@ -1451,6 +1451,7 @@ export function SessionListSearch(props: {
     onExpandedChange: (expanded: boolean) => void
     keepExpandedOnBlur?: boolean
     onSearchKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void
+    onSearchKeyUp?: (event: KeyboardEvent<HTMLInputElement>) => void
     showDateFilter?: boolean
     hideScopeTip?: boolean
     searchMode?: 'metadata' | 'content'
@@ -1832,6 +1833,7 @@ export function SessionListSearch(props: {
                     value={props.value}
                     onChange={(event) => props.onChange(event.target.value)}
                     onKeyDown={props.onSearchKeyDown}
+                    onKeyUp={props.onSearchKeyUp}
                     placeholder={searchMode === 'content'
                         ? t('sessions.search.content.placeholder')
                         : t('sessions.search.placeholder')}
@@ -4696,6 +4698,7 @@ export function SessionList(props: {
     const searchResultRef = useRef<HTMLButtonElement | null>(null)
     // undefined is untouched; null marks a selection that disappeared.
     const searchResultKey = useRef<string | null | undefined>(undefined)
+    const enterResultKey = useRef<string | null>(null)
     const [searchResultAnnouncement, setSearchResultAnnouncement] = useState('')
     // Group leaders may be rendered solely to show where a match belongs.
     const keyboardMatchIds = useMemo(() => {
@@ -4723,6 +4726,7 @@ export function SessionList(props: {
 
     useLayoutEffect(() => {
         searchResultKey.current = undefined
+        enterResultKey.current = null
         showSearchResult([], -1)
     }, [searchExpanded, searchQuery, searchMode, searchDialogOpen, showSearchResult])
 
@@ -4752,9 +4756,10 @@ export function SessionList(props: {
         event.preventDefault()
         const index = rows.findIndex(row => row.dataset.searchResultKey === searchResultKey.current)
         if (event.key === 'Enter') {
+            if (event.repeat) return
             // A vanished match must not silently activate a different result.
             if (index < 0 && searchResultKey.current !== undefined) return
-            rows[index < 0 ? 0 : index].click()
+            enterResultKey.current = rows[index < 0 ? 0 : index].dataset.searchResultKey ?? null
             return
         }
 
@@ -4765,6 +4770,18 @@ export function SessionList(props: {
         searchResultKey.current = row.dataset.searchResultKey ?? null
         showSearchResult(rows, next)
         row.scrollIntoView?.({ block: 'nearest' })
+    }
+    const handleSearchKeyUp = (event: KeyboardEvent<HTMLInputElement>) => {
+        if (event.key !== 'Enter') return
+        const key = enterResultKey.current
+        enterResultKey.current = null
+        if (!key || searchResultKey.current === null || event.defaultPrevented || event.nativeEvent.isComposing
+            || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+        if (contentSearchActive && (!contentSearchReady || contentSearchLoading || !contentSearchResponse)) return
+
+        // Move focus only when Enter is released, after key repeats have stopped.
+        event.preventDefault()
+        getSearchRows().find(row => row.dataset.searchResultKey === key)?.click()
     }
     useTransientScrollbar(scrollContainerRef, 'left')
     const [pullState, setPullState] = useState<PullToRefreshState>('idle')
@@ -5195,6 +5212,7 @@ export function SessionList(props: {
                             keepExpandedOnBlur={props.keepSearchExpanded}
                             hideScopeTip={searchDialogOpen}
                             onSearchKeyDown={searchDialogOpen ? handleSearchKeyDown : undefined}
+                            onSearchKeyUp={searchDialogOpen ? handleSearchKeyUp : undefined}
                             customStart={customStart}
                             customEnd={customEnd}
                             sessionActivityDates={sessionActivityDates}
@@ -5770,7 +5788,19 @@ export function SessionList(props: {
                     dialog.onCloseAutoFocus()
                 }}
                 onEscapeKeyDown={(event) => {
-                    if (event.isComposing || event.keyCode === 229) event.preventDefault()
+                    if (event.isComposing || event.keyCode === 229) {
+                        event.preventDefault()
+                        return
+                    }
+                    const menu = searchDialogRef.current?.querySelector('[data-session-id] > [role="menu"]')
+                    const sessionId = menu?.parentElement?.dataset.sessionId
+                    if (!sessionId) return
+                    event.preventDefault()
+                    // The menu's document listener dismisses it on this same keydown.
+                    const row = searchDialogRef.current?.querySelector<HTMLElement>(
+                        `button.session-list-item[data-session-id="${CSS.escape(sessionId)}"]`
+                    )
+                    queueMicrotask(() => row?.focus({ preventScroll: true }))
                 }}
             >
                 <DialogTitle className="sr-only">{t('settings.shortcuts.action.sessionSearch')}</DialogTitle>
