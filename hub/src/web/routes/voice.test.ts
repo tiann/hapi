@@ -31,7 +31,7 @@ test('GPT-Live model discovery filters the project catalog and caches it by cred
     const app = createApp()
     const path = '/api/voice/openai-live-models'
     const previous = process.env.OPENAI_API_KEY
-    const upstream = spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ data: [
+    const upstream = spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ data: [
         { id: 'gpt-live-1.9' },
         { id: 'gpt-live-1.10' },
         { id: 'gpt-live-1.10' },
