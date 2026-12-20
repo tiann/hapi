@@ -44,4 +44,25 @@ describe('Windows workspace path quoting (tiann/hapi#3011 review follow-up)', ()
     it('still rejects CR/LF', () => {
         expect(() => windowsWorkspacePathQuote('C:\\Users\\proj\r\nect')).toThrow();
     });
+
+    // windowsWorkspacePathQuote's escaping handles backslashes/embedded
+    // quotes per CommandLineToArgvW — how the final process's argv gets
+    // tokenized. It does nothing about %VAR% substitution, which cmd.exe
+    // performs on the raw command line BEFORE that tokenization, quotes or
+    // not; the two layers are independent, and nothing at this layer can
+    // defeat the first one (see windowsCommandQuote's own comment above).
+    // This repo's only Windows CI job runs one unrelated file (see
+    // .github/workflows/test.yml's windows-codex-mcp), so this can only be
+    // answered for real with `it.runIf(win32)` — run it by hand on Windows
+    // to reconfirm. A %VAR%-shaped substring round-tripping unchanged here
+    // would mean cmd.exe no longer expands it; a mismatch confirms the risk.
+    it.runIf(process.platform === 'win32')('a %ENVVAR%-shaped path segment round-trips through cmd.exe unchanged, or this is a live injection risk', () => {
+        const script = 'process.stdout.write(JSON.stringify(process.argv.slice(1)))';
+        const literalPath = 'C:\\Users\\hapi\\%HAPI_SHELLQUOTE_PROBE_3011%\\project';
+        const command = `${shellJoin([process.execPath, '-e', script], 'win32')} ${windowsWorkspacePathQuote(literalPath)}`;
+        const output = execFileSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', command], {
+            encoding: 'utf8'
+        });
+        expect(JSON.parse(output)).toEqual([literalPath]);
+    });
 });

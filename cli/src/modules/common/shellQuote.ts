@@ -66,9 +66,12 @@ export function windowsCommandQuote(value: string): string {
  * them, as windowsCommandQuote does for hook command text, would hard-fail
  * every Cursor ACP launch whose project lives under such a path; that is
  * strictly worse than the unchanged, pre-existing residual risk that cmd.exe
- * expands a genuinely paired %VAR% inside the path. CR/LF are still
- * rejected: not valid in real Windows paths, and worth closing as an
- * injection vector for free.
+ * expands a genuinely paired %VAR% inside the path (that expansion happens
+ * on the raw command line before this function's quoting is even relevant —
+ * no escaping at this layer can defeat it; see shellQuote.test.ts's
+ * win32-only round-trip test for a reproducible check of that risk, not
+ * run in this repo's CI). CR/LF are still rejected: not valid in real
+ * Windows paths, and worth closing as an injection vector for free.
  *
  * Duplicated (not imported) at cli/src/cursor/acpVerifyProbe.ts / hub's
  * byte-identical copy — see windowsCommandQuote's doc comment above.
