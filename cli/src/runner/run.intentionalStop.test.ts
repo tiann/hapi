@@ -253,4 +253,17 @@ describe('runner intentional-stop marker cleanup', () => {
         expect(result).toMatchObject({ type: 'error', childStarted: false })
         expect((result as { errorMessage?: string }).errorMessage).toMatch(/no PID returned/i)
     })
+
+    it('reports childStarted:false when the launcher throws synchronously before a PID exists', async () => {
+        // A throw from spawnHappyCLI itself (as opposed to the child it
+        // returns never getting a PID) also means no OS process exists -
+        // the outer catch wraps the whole spawn+webhook-wait flow, so it
+        // must only claim childStarted:false when nothing has been
+        // assigned a pid yet, not for a later throw against an already-
+        // running child.
+        mocks.spawnHappyCLI.mockImplementation(() => { throw new Error('launcher threw synchronously') })
+        const result = await handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: 'sess-launcher-throw' })
+        expect(result).toMatchObject({ type: 'error', childStarted: false })
+        expect((result as { errorMessage?: string }).errorMessage).toMatch(/launcher threw synchronously/i)
+    })
 })

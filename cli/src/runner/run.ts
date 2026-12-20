@@ -1215,9 +1215,16 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             message: errorMessage
           }
         });
+        // happyProcess only gets a real pid once the OS process check above
+        // (the no-PID branch) has already passed and returned separately -
+        // so if we land here with no pid, this throw fired before that
+        // point and no child could have started. A throw AFTER the child
+        // has a pid (e.g. a later file operation failing) must stay
+        // ambiguous: the child may still be running.
         return {
           type: 'error',
-          errorMessage
+          errorMessage,
+          ...(happyProcess?.pid ? {} : { childStarted: false })
         };
       }
     };
