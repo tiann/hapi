@@ -5805,11 +5805,12 @@ export function SessionList(props: {
                         ?? document.activeElement?.closest(selector)
                     const menu = focusedMenu && searchDialogRef.current?.contains(focusedMenu)
                         ? focusedMenu : searchDialogRef.current?.querySelector(selector)
-                    if (!menu?.id) return
+                    const menuId = menu?.getAttribute('data-session-list-action-menu')
+                    if (!menuId) return
                     event.preventDefault()
                     // The menu's document listener dismisses it on this same keydown.
                     const trigger = searchDialogRef.current?.querySelector<HTMLElement>(
-                        `[aria-controls="${CSS.escape(menu.id)}"]`
+                        `[aria-controls="${CSS.escape(menuId)}"]`
                     )
                     queueMicrotask(() => trigger?.focus({ preventScroll: true }))
                 }}

@@ -399,6 +399,7 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
             // check keyed on the row button alone misses focus that moves
             // in here (#1717 cold-review round 36).
             data-session-id={sessionId}
+            data-session-list-action-menu={resolvedMenuId}
             className="fixed z-50 box-border w-max max-w-[calc(100vw-16px)] max-h-[calc(100dvh-env(safe-area-inset-top)-env(safe-area-inset-bottom)-16px)] overflow-y-auto rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-1 shadow-lg animate-menu-pop"
             style={menuStyle}
         >
@@ -434,7 +435,6 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
             <div
                 id={resolvedMenuId}
                 role="menu"
-                data-session-list-action-menu
                 aria-labelledby={headingId}
                 className="flex flex-col gap-1"
             >

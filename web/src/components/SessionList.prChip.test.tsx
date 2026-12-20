@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@/types/api'
@@ -49,6 +49,37 @@ function makeSession(overrides: Partial<SessionSummary> & { id: string }): Sessi
 }
 
 describe('SessionList PR chip', () => {
+    it('restores focus to the search result when Escape is pressed on its menu PR link', async () => {
+        const onClose = vi.fn()
+        render(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider><I18nProvider><SessionList
+                    sessions={[makeSession({ id: 'linked', active: true, metadata: {
+                        path: '/tmp/demo', name: 'Linked session', externalRefs: [{
+                            kind: 'github_pr', repo: 'tiann/hapi', number: 2963,
+                            url: 'https://github.com/tiann/hapi/pull/2963', role: 'primary', source: 'user', linkedAt: 1,
+                        }],
+                    } })]}
+                    searchDialog={{ shortcut: 'mod+k', onClose, onCloseAutoFocus: vi.fn() }}
+                    onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+                /></I18nProvider></ToastProvider>
+            </QueryClientProvider>
+        )
+        const dialog = within(screen.getByRole('dialog'))
+        const project = dialog.getByTitle('/tmp/demo')
+        const row = dialog.getByRole('button', { name: /^Linked session\b/ })
+        fireEvent.keyDown(project, { key: 'F10', shiftKey: true })
+        fireEvent.contextMenu(row)
+        expect(dialog.getAllByRole('menu')).toHaveLength(2)
+
+        const link = within(dialog.getByTestId('session-action-menu-linked-pr')).getByRole('link')
+        link.focus()
+        fireEvent.keyDown(link, { key: 'Escape' })
+
+        await waitFor(() => expect(row).toHaveFocus())
+        expect(onClose).not.toHaveBeenCalled()
+    })
+
     it('renders an interactive PR chip beside the row button that opens the PR', async () => {
         const onSelect = vi.fn()
         render(

@@ -952,10 +952,12 @@ function SessionChatInner(props: SessionChatProps) {
         })
     }, [consumePendingRequestNavigation, pendingRequestNavigation, props.checkingSession, props.session.agentState?.requests])
     useEffect(() => {
+        if (props.checkingSession && pendingRequestNavigation?.focusAnswer
+            && pendingRequestNavigation.requestId === livePendingRequestId) return
         if (livePendingRequestId && !props.session.agentState?.requests?.[livePendingRequestId]) {
             setLivePendingRequestId(null)
         }
-    }, [livePendingRequestId, props.session.agentState?.requests])
+    }, [livePendingRequestId, pendingRequestNavigation, props.checkingSession, props.session.agentState?.requests])
     const [cursorSelectedBase, setCursorSelectedBase] = useState('auto')
     // Serialize Cursor setModel RPCs so drill-down default apply cannot finish
     // after a later explicit variant click and overwrite it.

@@ -134,7 +134,7 @@ export function ProjectGroupRow(props: {
                     ref={menuRef}
                     id={menuId}
                     role="menu"
-                    data-session-list-action-menu
+                    data-session-list-action-menu={menuId}
                     aria-label={displayName}
                     className="fixed z-50 box-border w-max max-w-[calc(100vw-16px)] rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-1 shadow-lg animate-menu-pop"
                     style={menuStyle}

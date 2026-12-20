@@ -7,7 +7,7 @@ import { setChatShortcuts } from '@/hooks/useChatShortcuts'
 import { DEFAULT_CHAT_SHORTCUTS } from '@/lib/chatShortcuts'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider } from '@/lib/toast-context'
-import type { Session } from '@/types/api'
+import type { DecryptedMessage, Session } from '@/types/api'
 import { SessionChat } from './SessionChat'
 
 const cachedTailFirstFrameProps = { cachedTailFirstFrame: false }
@@ -93,7 +93,7 @@ vi.mock('@/components/AgentTerminal/AgentTerminalView', () => ({
     AgentTerminalView: ({ visible }: { visible: boolean }) => visible ? <div data-testid="agent-terminal" /> : null,
 }))
 
-it('reveals the chat and focuses the answer for a shortcut target while the terminal is open', async () => {
+it.each([false, true])('focuses a refreshed question while the terminal is open, blocking=%s', async (isBlocking) => {
     vi.stubGlobal('ResizeObserver', class {
         observe() {}
         unobserve() {}
@@ -108,18 +108,23 @@ it('reveals the chat and focuses the answer for a shortcut target while the term
         metadata: { flavor: 'dsh', path: '/work', host: 'test', startingMode: 'pty' },
         agentState: { requests: { question: {
             tool: 'request_user_input', createdAt: 1,
-            arguments: { isBlocking: false, questions: [{ id: 'answer', question: 'What next?', options: [] }] },
+            arguments: { isBlocking, questions: [{ id: 'answer', question: 'What next?', options: [] }] },
         } } },
     } as unknown as Session
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const messages: DecryptedMessage[] = [{
+        id: 'newer-message', seq: 1, localId: null, createdAt: 200,
+        content: { role: 'user', content: { type: 'text', text: 'Newer message' } },
+    }]
 
     const consumed = vi.fn()
+    const loadMessageContext = vi.fn(async () => false)
     const chat = (requestId?: string, current = session, checkingSession = false) => (
         <QueryClientProvider client={client}>
             <I18nProvider><ToastProvider><SessionChat
                 {...cachedTailFirstFrameProps}
                 api={api} session={current} checkingSession={checkingSession}
-                messages={[]} messagesWarning={null} hasMoreMessages={false}
+                messages={messages} messagesWarning={null} hasMoreMessages={false}
                 isSyncingTail={false} isCatchingUpFromCache={false}
                 isLoadingMoreMessages={false} isSending={false} viewMode="tail"
                 messagesVersion={0} historyVersion={0} tailRevision={0}
@@ -127,6 +132,7 @@ it('reveals the chat and focuses the answer for a shortcut target while the term
                 onLoadMore={async () => ({ kind: 'stopped', reason: 'unavailable' } as const)}
                 onCancelLoadMore={() => {}} onSend={async () => false}
                 onViewModeChange={() => {}} onJumpToTail={() => {}}
+                onLoadMessageContext={loadMessageContext}
                 initialPendingRequestId={requestId} focusInitialQuestion={Boolean(requestId)}
                 onInitialPendingRequestConsumed={consumed}
             /></ToastProvider></I18nProvider>
@@ -145,7 +151,8 @@ it('reveals the chat and focuses the answer for a shortcut target while the term
     expect(consumed).not.toHaveBeenCalled()
     view.rerender(chat('question'))
 
-    await waitFor(() => expect(view.container.querySelector('[data-pending-request-id="question"] textarea')).toHaveFocus())
+    const answer = isBlocking ? '[data-question-request-id="question"]' : '[data-pending-request-id="question"]'
+    await waitFor(() => expect(view.container.querySelector(`${answer} textarea`)).toHaveFocus())
     expect(toggle).toHaveAttribute('aria-pressed', 'false')
     expect(outline).toHaveAttribute('aria-pressed', 'false')
     expect(screen.queryByTestId('agent-terminal')).toBeNull()
