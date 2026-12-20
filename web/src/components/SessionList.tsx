@@ -4710,12 +4710,17 @@ export function SessionList(props: {
         const matches = machineFilteredSessions.filter(session => !queryMatchIds || queryMatchIds.has(session.id))
         return new Set(matches.map(session => session.id))
     }, [searchDialogOpen, normalizedQuery, visibleSessions, machineFilteredSessions])
-    const getSearchRows = useCallback((includeContext = false) => Array.from(scrollContainerRef.current?.querySelectorAll<HTMLButtonElement>(
-        '[data-session-row-id] > button.session-list-item'
-    ) ?? []).filter((row) => !row.disabled
-        && (includeContext || !keyboardMatchIds || keyboardMatchIds.has(row.dataset.sessionId ?? ''))
-        && !row.closest('.collapsible-panel:not([data-open]), [hidden], [inert], [aria-hidden="true"]')
-    ), [keyboardMatchIds])
+    const getSearchRows = useCallback((includeContext = false) => {
+        const container = scrollContainerRef.current
+        if (!container) return []
+        return Array.from(container.querySelectorAll<HTMLButtonElement>('[data-session-row-id] > button.session-list-item'))
+            .filter(row => {
+                if (row.disabled || (!includeContext && keyboardMatchIds && !keyboardMatchIds.has(row.dataset.sessionId ?? ''))) return false
+                const hiddenAncestor = row.closest('.collapsible-panel:not([data-open]), [hidden], [inert], [aria-hidden="true"]')
+                // A nested dialog temporarily hides the search dialog from assistive technology.
+                return !hiddenAncestor || !container.contains(hiddenAncestor)
+            })
+    }, [keyboardMatchIds])
 
     const showSearchResult = useCallback((rows: HTMLButtonElement[], index: number) => {
         const row = rows[index] ?? null

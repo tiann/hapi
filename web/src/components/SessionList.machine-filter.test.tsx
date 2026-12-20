@@ -884,10 +884,11 @@ describe('session search keyboard navigation', () => {
         expect(onSelect).toHaveBeenCalledTimes(1)
     })
 
-    it('reconciles the selection when live session-details results move or disappear', () => {
+    it('reconciles results across Rename, live updates, and disappearing matches', () => {
         const first = makeSession({ id: 'first', updatedAt: 200, metadata: { path: '/work/a', name: 'Project alpha' } })
         const second = makeSession({ id: 'second', updatedAt: 100, metadata: { path: '/work/b', name: 'Project beta' } })
         const onSelect = vi.fn()
+        const api = { renameSession: vi.fn().mockResolvedValue(undefined) } as unknown as ApiClient
         let update: (sessions: SessionSummary[]) => void = () => {}
         function Search() {
             const [sessions, setSessions] = useState([first, second])
@@ -895,7 +896,7 @@ describe('session search keyboard navigation', () => {
             return <SessionList
                 sessions={sessions} searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
                 onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()}
-                isLoading={false} api={null}
+                isLoading={false} api={api}
             />
         }
         renderWithProviders(<Search />)
@@ -903,7 +904,16 @@ describe('session search keyboard navigation', () => {
         const input = within(dialog).getByRole('searchbox')
         fireEvent.change(input, { target: { value: 'project' } })
         fireEvent.keyDown(input, { key: 'ArrowDown' })
-        const firstKey = dialog.querySelector<HTMLButtonElement>('[data-search-highlighted]')!.dataset.searchResultKey
+        const highlighted = dialog.querySelector<HTMLButtonElement>('[data-search-highlighted]')!
+        const firstKey = highlighted.dataset.searchResultKey
+        fireEvent.contextMenu(highlighted)
+        fireEvent.click(within(dialog).getByRole('menuitem', { name: 'Rename' }))
+        expect(dialog).toHaveAttribute('aria-hidden', 'true')
+
+        act(() => update([first, second].map(session => session.id === highlighted.dataset.sessionId
+            ? session : { ...session, updatedAt: session.updatedAt + 1 })))
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+        expect(dialog.querySelector('[data-search-highlighted]')).toHaveAttribute('data-search-result-key', firstKey)
 
         act(() => update([{ ...first, metadata: { ...first.metadata!, path: '/work/c' } }, second]))
         expect(dialog.querySelector('[data-search-highlighted]')).toHaveAttribute('data-search-result-key', firstKey)
