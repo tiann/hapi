@@ -1,7 +1,7 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { Machine, SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
@@ -742,6 +742,66 @@ describe('session search keyboard navigation', () => {
         expect(onSelect).toHaveBeenCalledWith(rows[1].closest('[data-session-row-id]')?.getAttribute('data-session-row-id'), undefined, undefined)
         fireEvent.keyDown(input, { key: 'Escape' })
         expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps the highlighted message identity across refreshes and refuses to open a replacement', async () => {
+        const sessions = ['first', 'second'].map(id => makeSession({
+            id, active: true, metadata: { path: '/work/project', name: 'Same title' }
+        }))
+        const matches = sessions.map(session => ({
+            session, match: { messageId: 'match-' + session.id, snippet: 'Same text', truncated: false }
+        }))
+        const searchSessionContent = vi.fn().mockResolvedValue({
+            results: matches, hasPotentiallyIncompleteResults: false,
+        })
+        const api = {
+            searchSessionContent,
+            getFeatures: vi.fn().mockResolvedValue({ githubPrAwareness: { enabled: false, source: 'default' } }),
+        } as unknown as ApiClient
+        const onSelect = vi.fn()
+        let refresh: () => void = () => {}
+        function Search() {
+            const [revision, setRevision] = useState(1)
+            refresh = () => setRevision(previous => previous + 1)
+            return <SessionList
+                sessions={sessions.map(session => ({ ...session, contentRevision: revision }))}
+                searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()}
+                isLoading={false} api={api}
+            />
+        }
+        renderWithProviders(<Search />)
+        const input = screen.getByRole('searchbox')
+        fireEvent.keyDown(input, { key: 'k', ctrlKey: true })
+        fireEvent.change(input, { target: { value: 'text' } })
+        await screen.findAllByRole('button', { name: /Same title.*Same text/ })
+        const dialog = screen.getByRole('dialog')
+        const status = within(dialog).getByTestId('search-result-announcement')
+        fireEvent.keyDown(input, { key: 'ArrowDown' })
+        expect(status).toHaveTextContent('1/2')
+        fireEvent.keyDown(input, { key: 'ArrowDown' })
+        expect(status).toHaveTextContent('2/2')
+        const highlighted = dialog.querySelector<HTMLButtonElement>('[data-search-highlighted]')!
+        const selectedId = highlighted.dataset.sessionId
+
+        searchSessionContent.mockResolvedValue({
+            results: [...matches].reverse(), hasPotentiallyIncompleteResults: false,
+        })
+        act(refresh)
+        await waitFor(() => expect(searchSessionContent).toHaveBeenCalledTimes(2))
+        await waitFor(() => expect(dialog.querySelector('[data-search-highlighted]')).toHaveAttribute('data-session-id', selectedId))
+        fireEvent.keyDown(input, { key: 'Enter' })
+        expect(onSelect).toHaveBeenCalledWith(selectedId, 'match-' + selectedId, 'text')
+
+        searchSessionContent.mockResolvedValue({
+            results: matches.filter(entry => entry.session.id !== selectedId), hasPotentiallyIncompleteResults: false,
+        })
+        act(refresh)
+        await waitFor(() => expect(searchSessionContent).toHaveBeenCalledTimes(3))
+        await waitFor(() => expect(within(dialog).getAllByRole('button', { name: /Same title.*Same text/ })).toHaveLength(1))
+        expect(status).toBeEmptyDOMElement()
+        fireEvent.keyDown(input, { key: 'Enter' })
+        expect(onSelect).toHaveBeenCalledTimes(1)
     })
 
     it('keeps the sidebar query when a result is clicked', () => {

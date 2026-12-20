@@ -2473,6 +2473,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     }}
                     data-session-scroll-anchor
                     data-session-id={s.id}
+                    data-search-result-key={JSON.stringify([s.id, targetMessageId ?? null])}
                     data-search-result-label={contentSnippet ? `${sessionName}: ${contentSnippet}` : sessionName}
                     data-session-blocked={blocked ? (blocked.stale ? 'stale' : 'active') : undefined}
                     className={cn(
@@ -4688,15 +4689,38 @@ export function SessionList(props: {
     // bounce to make a wheel pull feel right, so it stays on live updates.
     const scrollContainerRef = useRef<HTMLDivElement>(null)
     const searchResultRef = useRef<HTMLButtonElement | null>(null)
+    const searchResultKey = useRef<string | null>(null)
     const [searchResultAnnouncement, setSearchResultAnnouncement] = useState('')
-    const clearSearchResult = useCallback(() => {
-        searchResultRef.current?.removeAttribute('data-search-highlighted')
-        searchResultRef.current = null
+    const getSearchRows = useCallback(() => Array.from(scrollContainerRef.current?.querySelectorAll<HTMLButtonElement>(
+        '[data-session-row-id] > button.session-list-item'
+    ) ?? []).filter((row) => !row.disabled && !row.closest(
+        '.collapsible-panel:not([data-open]), [hidden], [inert], [aria-hidden="true"]'
+    )), [])
+
+    const showSearchResult = useCallback((rows: HTMLButtonElement[], index: number) => {
+        const row = rows[index] ?? null
+        if (searchResultRef.current !== row) {
+            searchResultRef.current?.removeAttribute('data-search-highlighted')
+            searchResultRef.current = row
+        }
+        row?.setAttribute('data-search-highlighted', '')
+        setSearchResultAnnouncement(row ? `${index + 1}/${rows.length} — ${row.dataset.searchResultLabel ?? ''}` : '')
     }, [])
-    useEffect(() => {
-        clearSearchResult()
-        setSearchResultAnnouncement('')
-    }, [clearSearchResult, searchExpanded, searchQuery, searchMode, searchDialogOpen])
+
+    useLayoutEffect(() => {
+        searchResultKey.current = null
+        showSearchResult([], -1)
+    }, [searchExpanded, searchQuery, searchMode, searchDialogOpen, showSearchResult])
+
+    useLayoutEffect(() => {
+        if (!searchDialogOpen || searchResultKey.current === null) return
+        if (contentSearchActive && (!contentSearchReady || contentSearchLoading || !contentSearchResponse)) {
+            showSearchResult([], -1)
+            return
+        }
+        const rows = getSearchRows()
+        showSearchResult(rows, rows.findIndex(row => row.dataset.searchResultKey === searchResultKey.current))
+    }, [contentSearchActive, contentSearchLoading, contentSearchReady, contentSearchResponse, getSearchRows, searchDialogOpen, showSearchResult])
 
     const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229
@@ -4705,29 +4729,24 @@ export function SessionList(props: {
         if (contentSearchActive && (!contentSearchReady || contentSearchLoading || !contentSearchResponse)) return
 
         // Use the same visible order and click behavior as the regular sidebar.
-        const rows = Array.from(scrollContainerRef.current?.querySelectorAll<HTMLButtonElement>(
-            '[data-session-row-id] > button.session-list-item'
-        ) ?? []).filter((row) => !row.disabled && !row.closest(
-            '.collapsible-panel:not([data-open]), [hidden], [inert], [aria-hidden="true"]'
-        ))
+        const rows = getSearchRows()
         if (rows.length === 0) return
 
         event.preventDefault()
-        const index = searchResultRef.current ? rows.indexOf(searchResultRef.current) : -1
+        const index = rows.findIndex(row => row.dataset.searchResultKey === searchResultKey.current)
         if (event.key === 'Enter') {
-            const row = rows[index < 0 ? 0 : index]
-            row.click()
+            // A vanished match must not silently activate a different result.
+            if (index < 0 && searchResultKey.current !== null) return
+            rows[index < 0 ? 0 : index].click()
             return
         }
 
         const next = event.key === 'ArrowDown'
             ? (index + 1) % rows.length
             : (index < 0 ? rows.length - 1 : (index + rows.length - 1) % rows.length)
-        clearSearchResult()
         const row = rows[next]
-        searchResultRef.current = row
-        row.setAttribute('data-search-highlighted', '')
-        setSearchResultAnnouncement(row.dataset.searchResultLabel ?? '')
+        searchResultKey.current = row.dataset.searchResultKey ?? null
+        showSearchResult(rows, next)
         row.scrollIntoView?.({ block: 'nearest' })
     }
     useTransientScrollbar(scrollContainerRef, 'left')

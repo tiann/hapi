@@ -326,13 +326,12 @@ function SessionsPage() {
 
     useEffect(() => {
         if ((!sessionSearchShortcut && !nextUnreadSessionShortcut) || sessions.length === 0) return
-        const onKeyDown = (event: globalThis.KeyboardEvent) => {
+        const handleKeyDown = (event: globalThis.KeyboardEvent, fromAgentTerminal: boolean) => {
             if (!isChatShortcutEvent(event) || !isGlobalChatShortcutInScope(event)) return
             const dialog = event.target instanceof Element ? event.target.closest('[role="dialog"]') : null
             if (dialog && !dialog.hasAttribute('data-session-search-dialog')) return
 
             if (matchesChatShortcut(event, nextUnreadSessionShortcut)) {
-                event.preventDefault()
                 const orderedSessions = prepareSidebarSessions(sessions, selectedSessionId)
                     .sort(createSessionComparator(sessionListView))
                 const focusedQuestionId = event.target instanceof Element
@@ -341,7 +340,10 @@ function SessionsPage() {
                 const target = getSessionShortcutTarget(
                     orderedSessions, selectedSessionId, sessionShortcutTarget.current, focusedQuestionId
                 )
+                if (fromAgentTerminal && !target?.questionId) return
+                event.preventDefault()
                 if (!target) return
+                if (fromAgentTerminal) event.stopPropagation()
                 sessionShortcutTarget.current = target
                 const select = () => handleSelectSession(target.sessionId, undefined, undefined, target.questionId, true)
                 if (searchDialogTrigger) runAfterSearchDialogCloses(select)
@@ -349,14 +351,25 @@ function SessionsPage() {
                 return
             }
 
-            if (dialog || !matchesChatShortcut(event, sessionSearchShortcut)) return
+            if (fromAgentTerminal || dialog || !matchesChatShortcut(event, sessionSearchShortcut)) return
 
             event.preventDefault()
             const focused = document.activeElement
             setSearchDialogTrigger({ element: focused instanceof HTMLElement ? focused : null })
         }
+        const onKeyDown = (event: globalThis.KeyboardEvent) => {
+            if (event.target instanceof Element && event.target.closest('[data-agent-terminal]')) return
+            handleKeyDown(event, false)
+        }
+        const onTerminalKeyDown = (event: globalThis.KeyboardEvent) => {
+            if (event.target instanceof Element && event.target.closest('[data-agent-terminal]')) handleKeyDown(event, true)
+        }
         window.addEventListener('keydown', onKeyDown)
-        return () => window.removeEventListener('keydown', onKeyDown)
+        window.addEventListener('keydown', onTerminalKeyDown, true)
+        return () => {
+            window.removeEventListener('keydown', onKeyDown)
+            window.removeEventListener('keydown', onTerminalKeyDown, true)
+        }
     }, [handleSelectSession, nextUnreadSessionShortcut, runAfterSearchDialogCloses, searchDialogTrigger,
         selectedSessionId, sessionListView, sessionSearchShortcut, sessions])
 
@@ -529,7 +542,11 @@ function SessionPage() {
         consume: consumeMessageTarget,
         clear: clearConsumedMessageTarget,
     } = useConsumedMessageTarget(sessionId, messageId, messageQuery)
-    const hasCompleteInitialMessageTarget = Boolean(
+    const questionJumpActive = Boolean(pendingRequestId && focusQuestion)
+    useEffect(() => {
+        if (questionJumpActive) clearConsumedMessageTarget()
+    }, [questionJumpActive, clearConsumedMessageTarget])
+    const hasCompleteInitialMessageTarget = !questionJumpActive && Boolean(
         effectiveInitialMessageId?.trim() && effectiveInitialMessageQuery?.trim()
     )
     const {

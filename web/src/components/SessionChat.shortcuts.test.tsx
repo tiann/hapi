@@ -132,6 +132,9 @@ it('reveals the chat and focuses the answer for a shortcut target while the term
     )
     const view = render(chat())
     const toggle = screen.getByRole('button', { name: 'Terminal', pressed: false })
+    const outline = screen.getByRole('button', { name: 'Conversation outline', pressed: false })
+    fireEvent.click(outline)
+    expect(outline).toHaveAttribute('aria-pressed', 'true')
     fireEvent.click(toggle)
     expect(toggle).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByTestId('agent-terminal')).toBeVisible()
@@ -140,5 +143,6 @@ it('reveals the chat and focuses the answer for a shortcut target while the term
 
     await waitFor(() => expect(view.container.querySelector('[data-pending-request-id="question"] textarea')).toHaveFocus())
     expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    expect(outline).toHaveAttribute('aria-pressed', 'false')
     expect(screen.queryByTestId('agent-terminal')).toBeNull()
 })
