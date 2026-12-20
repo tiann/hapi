@@ -201,10 +201,7 @@ final class ScratchlistPresentationTests: XCTestCase {
         func hasFirstResponder(_ view: UIView) -> Bool {
             view.isFirstResponder || view.subviews.contains(where: hasFirstResponder)
         }
-        for _ in 0..<50 {
-            if hasFirstResponder(window) { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await waitAtLeast("scratchlist-focus", .zero, timeout: .seconds(3)) { hasFirstResponder(window) }
         XCTAssertTrue(hasFirstResponder(window))
         hasPreview = hasAccessibilityIdentifier("scratchlist.recent", in: window)
         for _ in 0..<50 {
@@ -268,7 +265,7 @@ extension ScratchlistPresentationTests {
         try await Task.sleep(for: .milliseconds(250))
         func find(_ view: UIView) -> UICollectionView? {
             if let collection = view as? UICollectionView { return collection }
-            return view.subviews.lazy.compactMap(find).first
+            return view.subviews.firstMatchResult(find)
         }
         let list = try XCTUnwrap(find(host.view))
         list.delegate?.scrollViewWillBeginDragging?(list)

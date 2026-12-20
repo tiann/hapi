@@ -61,7 +61,7 @@ final class ToolInspectionPresentationTests: XCTestCase {
             // Transcript screenshots live in ToolTranscriptPresentationTests,
             // which exercises the actual recycled ChatTranscriptView rows.
             inspection.open(tools[0], owner: "chat")
-            try await Task.sleep(for: .milliseconds(600))
+            try await waitAtLeast("tool-inspection-sheet", .milliseconds(600)) { host.presentedViewController != nil }
             let presented = try XCTUnwrap(host.presentedViewController)
             XCTAssertTrue(presented.presentationController is UISheetPresentationController)
             try capture(window, name: "\(name)-detail")
@@ -149,6 +149,14 @@ final class ToolInspectionPresentationTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(400))
                 try capture(window, name: "group-tool-detail")
             }
+            // The group path holds one detail; moving to a sibling replaces
+            // its content instead of pushing another screen.
+            let detail = navigation.topViewController
+            inspection.move(by: 1)
+            try await eventually { inspection.selection?.block.id == tools[readIndex + 1].id }
+            try await Task.sleep(for: .milliseconds(150))
+            XCTAssertEqual(navigation.viewControllers.count, 2)
+            XCTAssertTrue(navigation.topViewController === detail, "A sibling move must not push another detail")
             navigation.popViewController(animated: true)
             try await eventually { inspection.selection == nil && navigation.viewControllers.count == 1 }
             try await Task.sleep(for: .milliseconds(400))
@@ -187,12 +195,12 @@ final class ToolInspectionPresentationTests: XCTestCase {
 
     private func findCollection(_ view: UIView) -> UICollectionView? {
         if let list = view as? UICollectionView { return list }
-        return view.subviews.lazy.compactMap(findCollection).first
+        return view.subviews.firstMatchResult(findCollection)
     }
 
     private func findNavigation(_ controller: UIViewController) -> UINavigationController? {
         if let navigation = controller as? UINavigationController { return navigation }
-        return controller.children.lazy.compactMap(findNavigation).first
+        return controller.children.firstMatchResult(findNavigation)
     }
 
     private func tool(_ id: String, name: String, input: [String: JSONValue], result: String) -> ToolCallBlock {
