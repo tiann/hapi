@@ -433,6 +433,65 @@ describe('OpencodeToolCallReconciler', () => {
         expect(callIds[0]).toMatch(/^call-new#/);
     });
 
+    it('backfills every stored occurrence of a call id an assistant message reused when none was shown live', async () => {
+        // OpenCode copies the provider call id into every stored part, so two
+        // assistant messages that both ran shell:0 leave two rows sharing the
+        // call id under different messages. Neither occurrence reached HAPI
+        // over ACP: both are backfill candidates, each under its own lifetime
+        // id and local ids.
+        const emitted = await reconcile({
+            sessions: [['ses_root', null]],
+            parts: [
+                toolPart({ callId: 'shell:0', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 }),
+                toolPart({ callId: 'shell:0', timeCreated: IN_WINDOW + 200, timeUpdated: IN_WINDOW + 300 })
+            ]
+        });
+        expect(emitted).toHaveLength(4);
+        const firstCall = emitted[0].message as ToolCallMessage;
+        const secondCall = emitted[2].message as ToolCallMessage;
+        expect(firstCall.id).toMatch(/^shell:0#[0-9a-f-]{36}$/);
+        expect(secondCall.id).toMatch(/^shell:0#[0-9a-f-]{36}$/);
+        // Two parts with the same call id in different messages get different
+        // lifetime ids …
+        expect(secondCall.id).not.toBe(firstCall.id);
+        // … and their results follow their own call.
+        expect((emitted[1].message as ToolResultMessage).id).toBe(firstCall.id);
+        expect((emitted[3].message as ToolResultMessage).id).toBe(secondCall.id);
+        // Attribution follows time order: the earlier stored part is the
+        // first card.
+        expect(emitted.map(entry => entry.createdAt)).toEqual([IN_WINDOW, IN_WINDOW + 100, IN_WINDOW + 200, IN_WINDOW + 300]);
+        // Every send keeps its own stable local id.
+        expect(emitted.map(entry => entry.localId)).toEqual([
+            `opencode-backfill:${firstCall.id}:call`,
+            `opencode-backfill:${firstCall.id}:result`,
+            `opencode-backfill:${secondCall.id}:call`,
+            `opencode-backfill:${secondCall.id}:result`
+        ]);
+    });
+
+    it('backfills only the later occurrence of a reused call id when the first was shown live', async () => {
+        const emitted = await reconcile({
+            sessions: [['ses_root', null]],
+            parts: [
+                toolPart({ callId: 'shell:0', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 }),
+                toolPart({ callId: 'shell:0', timeCreated: IN_WINDOW + 200, timeUpdated: IN_WINDOW + 300 })
+            ]
+        }, {
+            // The ACP path showed exactly one occurrence of shell:0: one
+            // lifetime id is one occurrence (later status ticks of the same
+            // occurrence reuse it).
+            markSeen: ['shell:0#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b']
+        });
+        // The first stored occurrence is the one the live path showed (time-
+        // order attribution); only the later one is a backfill candidate.
+        expect(emitted).toHaveLength(2);
+        const call = emitted[0].message as ToolCallMessage;
+        expect(call.id).toMatch(/^shell:0#/);
+        expect(emitted[0].createdAt).toBe(IN_WINDOW + 200);
+        expect((emitted[1].message as ToolResultMessage).id).toBe(call.id);
+        expect(emitted[1].createdAt).toBe(IN_WINDOW + 300);
+    });
+
     it('does not backfill a descendant session tool part even when it is terminal and in the window', async () => {
         // OpenCode's committed rewind deletes the rewound session's own
         // messages but leaves descendant sessions and their parts in

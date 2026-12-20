@@ -31,18 +31,26 @@ import { normalizeAcpToolContent, resolveToolResultOutput } from '@/agent/backen
  * - only terminal parts (`state.status` completed/error) whose
  *   `time_updated` is at least TERMINAL_AGE_MS old, so HAPI's own in-flight
  *   ACP delivery always wins the race for a call it is about to show;
- * - calls whose id the ACP path already showed in this run are skipped via an
- *   in-memory dedupe set (`markSeen`, fed by the launcher for every tool
- *   event it emits).
+ * - calls the ACP path already showed in this run are skipped by occurrence
+ *   counting (`markSeen`, fed by the launcher for every tool event it
+ *   emits): an assistant message can reuse a provider call id (`shell:0`),
+ *   and the live path shows each occurrence under its own lifetime id, so
+ *   the first N stored parts of a call id — N = occurrences shown live, in
+ *   `(time_created, ordinal)` order — are the shown ones and later parts are
+ *   backfill candidates.
  *
  * Emitted messages are marked backfill messages carrying a stable local id
  * derived from the call's lifetime id: the hub fences them while an OpenCode
  * rewind is pending, acknowledges each send as stored or deferred, and stores
  * each (session, localId) pair once — so a resend of a send whose
  * acknowledgement was lost returns the row the hub already holds instead of
- * appending a duplicate. A call counts as seen only once both of its sends
- * are acked stored; a deferred send leaves it unseen so a later pass resends
- * the pair under the same lifetime id. An unconfirmed send is never fatal:
+ * appending a duplicate. The reconciler's own backfilled set, retry state
+ * and lifetime ids are keyed by the part's exact identity (`message_id`,
+ * ordinal): two parts sharing a call id under different assistant messages
+ * are independent calls and both can be backfilled. A part counts as
+ * backfilled only once both of its sends are acked stored; a deferred send
+ * leaves it out of that set so a later pass resends the pair under the same
+ * lifetime id. An unconfirmed send is never fatal:
  * resends are idempotent on every hub that accepts localIds (the
  * `(session_id, local_id)` dedupe and the handler's early return for an
  * already-stored localId exist on current main), so the call stays eligible
@@ -94,6 +102,16 @@ export type BackfillSendOutcome = 'stored' | 'deferred' | 'unconfirmed';
  */
 function backfillLocalId(lifetimeId: string, kind: 'call' | 'result'): string {
     return `opencode-backfill:${lifetimeId}:${kind}`;
+}
+
+/**
+ * The dedupe key of one stored part: its exact identity `(message_id,
+ * ordinal)`. OpenCode stores one part row per call occurrence, so two parts
+ * sharing a native call id under different assistant messages are different
+ * keys — and independent backfillable calls.
+ */
+function partIdentityKey(messageId: string, ordinal: number): string {
+    return `${messageId}\u0000${ordinal}`;
 }
 
 /** A terminal part must be at least this old so a live ACP card wins the race. */
@@ -162,9 +180,10 @@ export type OpencodeToolCallReconcilerOptions = {
      * `tool_result`, shaped exactly like the ACP path's agent messages.
      * `createdAt` is the epoch ms the hub should stamp the row with and
      * `localId` the resend key the hub dedupes on. The returned outcome says
-     * how the send resolved: 'deferred' or 'unconfirmed' keeps the call
-     * unseen so a later pass resends it under the same lifetime id and local
-     * id; 'unconfirmed' also pushes the call's resend backoff.
+     * how the send resolved: 'deferred' or 'unconfirmed' keeps the call out
+     * of the backfilled set, so a later pass resends it under the same
+     * lifetime id and local id; 'unconfirmed' also pushes the call's resend
+     * backoff.
      */
     onMessage: (message: AgentMessage, createdAt: number, localId: string) => BackfillSendOutcome | Promise<BackfillSendOutcome>;
     /**
@@ -174,7 +193,8 @@ export type OpencodeToolCallReconcilerOptions = {
      * a hub without the acknowledgement stored them un-invoked and still
      * shows them, while a hub that acks them stored ignores the
      * acknowledgement for rows it already holds invoked. The call itself is
-     * NOT marked seen: it stays eligible for resend for the run's lifetime.
+     * NOT marked backfilled: it stays eligible for resend for the run's
+     * lifetime.
      */
     onAcknowledgeSentLocalIds?: (localIds: string[]) => void;
     /** Defaults to `resolveOpencodeDatabasePath()`. */
@@ -207,10 +227,13 @@ type ToolPartPayload = {
     timeCreated: number;
     timeUpdated: number;
     callId: string | null;
+    /** The row's primary key: the part's exact identity. */
+    messageId: string;
+    ordinal: number;
 };
 
 /** Retry state of one backfilled call, kept across passes until it is
- *  confirmed seen. */
+ *  confirmed backfilled. */
 type BackfillCallState = {
     /** Stable id of the call's lifetime: every resend reuses it. */
     lifetimeId: string;
@@ -304,17 +327,33 @@ export class OpencodeToolCallReconciler {
     private missingRootLogged = false;
 
     /**
-     * Native tool call ids HAPI has already shown in this run — filled from
-     * every tool event the ACP path emits (see `markSeen`) and from every
-     * call whose sends the hub acked as stored.
+     * Distinct lifetime ids the ACP path showed per native call id — filled
+     * from every tool event the ACP path emits (see `markSeen`). The live
+     * path mints one lifetime id `<nativeCallId>#<uuid>` per occurrence of a
+     * call id an assistant message reused, and every status tick of one
+     * occurrence repeats its lifetime id, so the set size per native id is
+     * the number of occurrences HAPI already showed.
+     *
+     * Residual limit of counting: when HAPI's own ACP path and the other
+     * OpenCode process reuse the same call id and interleave, attribution
+     * follows time order — the first N stored occurrences of the id are the
+     * N the live path is assumed to have shown.
      */
-    private readonly seenNativeCallIds = new Set<string>();
+    private readonly shownOccurrences = new Map<string, Set<string>>();
 
     /**
-     * Retry state of each emitted call, keyed like `seenNativeCallIds`. A
-     * retry after a deferred or unconfirmed send reuses the same lifetime id
-     * and local ids, so the hub returns the rows it already holds instead of
-     * adding a second card; removed when the call is confirmed seen.
+     * Parts whose backfill sends the hub confirmed stored, keyed by the
+     * part's exact identity: the reconciler's own dedupe, independent of the
+     * live path's occurrence counting.
+     */
+    private readonly backfilledParts = new Set<string>();
+
+    /**
+     * Retry state of each emitted call, keyed by the part identity key of
+     * its stored part. A retry after a deferred or unconfirmed send reuses
+     * the same lifetime id and local ids, so the hub returns the rows it
+     * already holds instead of adding a second card; removed when the part
+     * is confirmed backfilled.
      */
     private readonly backfillCalls = new Map<string, BackfillCallState>();
 
@@ -329,10 +368,19 @@ export class OpencodeToolCallReconciler {
      * Records that the ACP path showed the tool event `agentMessageId`. The
      * ACP path stores lifetime ids `<agentToolCallId>#<uuid>`; the native id
      * is recovered with `parseToolCallLifetimeId`, with the bare id kept for
-     * pre-lifetime shapes.
+     * pre-lifetime shapes. Each distinct lifetime id is one occurrence of
+     * the native call id: an assistant message that reuses the id makes the
+     * live path mint a new lifetime id for the new call, while status ticks
+     * of one occurrence repeat the same id and add no occurrence.
      */
     markSeen(agentMessageId: string): void {
-        this.seenNativeCallIds.add(parseToolCallLifetimeId(agentMessageId) ?? agentMessageId);
+        const nativeCallId = parseToolCallLifetimeId(agentMessageId) ?? agentMessageId;
+        let occurrences = this.shownOccurrences.get(nativeCallId);
+        if (!occurrences) {
+            occurrences = new Set();
+            this.shownOccurrences.set(nativeCallId, occurrences);
+        }
+        occurrences.add(agentMessageId);
     }
 
     /** Opens the database read-only and arms the poll timer. */
@@ -373,7 +421,7 @@ export class OpencodeToolCallReconciler {
     async runOnce(): Promise<number> {
         if (this.stopped || this.disabled || this.running) return 0;
         // Held across the database open too: two overlapping passes could
-        // otherwise both emit the same unseen parts.
+        // otherwise both emit the same eligible parts.
         this.running = true;
         try {
             if (!this.db && !await this.openAndProbe()) return 0;
@@ -391,12 +439,24 @@ export class OpencodeToolCallReconciler {
             // before this run attached may already be shown (the hub holds
             // earlier runs' cards), and re-emitting it would duplicate one.
             const windowStart = this.options.attachedAtMs;
-            for (const row of this.readToolParts(db, this.options.rootSessionId, windowStart)) {
-                if (await this.emitPart(db, row, windowStart, nowMs)) emitted++;
+            const rows = this.readToolParts(db, this.options.rootSessionId, windowStart);
+            // Occurrence positions per native call id, in the query's
+            // (time_created, ordinal) order — the attribution order of the
+            // occurrence counting (see `shownOccurrences`).
+            const rowsByCallId = new Map<string, number[]>();
+            for (let index = 0; index < rows.length; index++) {
+                const callId = asString(rows[index]!.call_id);
+                if (callId === null) continue;
+                const indexes = rowsByCallId.get(callId);
+                if (indexes) indexes.push(index);
+                else rowsByCallId.set(callId, [index]);
+            }
+            for (let index = 0; index < rows.length; index++) {
+                if (await this.emitPart(db, rows[index]!, index, rowsByCallId, windowStart, nowMs)) emitted++;
                 // The gate can close while a send was awaiting its ack (a
                 // prompt starting, a rewind reserving the transcript):
-                // stop the pass and leave the remaining calls unseen for
-                // the next one.
+                // stop the pass and leave the remaining calls for the next
+                // one.
                 if (this.options.isRuntimeBusy()) return emitted;
             }
             return emitted;
@@ -516,8 +576,8 @@ export class OpencodeToolCallReconciler {
      * The attach-window filter lives in the query, and the payload column is
      * left out: a pass reads ids and timestamps only, and fetches each
      * survivor's `data` (which embeds full tool output) individually through
-     * `readToolPartData` — after the window, terminal-age and seen filters
-     * have rejected everything else.
+     * `readToolPartPayload` — after the window, terminal-age and occurrence
+     * filters have rejected everything else.
      */
     private readToolParts(db: ReconcilerDatabase, sessionId: string, windowStart: number): ToolPartRow[] {
         try {
@@ -557,31 +617,54 @@ export class OpencodeToolCallReconciler {
             const timeCreated = typeof fetched.time_created === 'number' ? fetched.time_created : null;
             const timeUpdated = typeof fetched.time_updated === 'number' ? fetched.time_updated : null;
             if (timeCreated === null || timeUpdated === null) return null;
-            return { data: fetched.data, timeCreated, timeUpdated, callId: asString(fetched.call_id) };
+            return { data: fetched.data, timeCreated, timeUpdated, callId: asString(fetched.call_id), messageId, ordinal };
         } catch (error) {
             logger.debug('[opencode-tool-call-reconciler] tool part payload read failed', error);
             return null;
         }
     }
 
-    private isSeen(nativeCallId: string): boolean {
-        return this.seenNativeCallIds.has(nativeCallId);
+    /** How many occurrences of `nativeCallId` the ACP path showed this run. */
+    private shownOccurrenceCount(nativeCallId: string): number {
+        return this.shownOccurrences.get(nativeCallId)?.size ?? 0;
+    }
+
+    /**
+     * The position of the row `rowIndex` among the window rows carrying the
+     * native call id `callId`, in the pass's (time_created, ordinal) order.
+     * A row whose own `call_id` column differs from `callId` (or carries no
+     * column value) occupies no position under it, so it is never suppressed
+     * by occurrences of another id; OpenCode's storage always keeps the
+     * column and the stored part id equal, so this is a defensive path.
+     */
+    private occurrenceIndexOf(rowIndex: number, callId: string, rowsByCallId: Map<string, number[]>): number {
+        const indexes = rowsByCallId.get(callId);
+        if (!indexes) return 0;
+        let position = 0;
+        while (position < indexes.length && indexes[position]! < rowIndex) position++;
+        return position;
     }
 
     /** Emits one eligible part; returns whether the hub confirmed it stored. */
-    private async emitPart(db: ReconcilerDatabase, row: ToolPartRow, windowStart: number, nowMs: number): Promise<boolean> {
+    private async emitPart(db: ReconcilerDatabase, row: ToolPartRow, rowIndex: number, rowsByCallId: Map<string, number[]>, windowStart: number, nowMs: number): Promise<boolean> {
         const timeCreated = typeof row.time_created === 'number' ? row.time_created : null;
         const timeUpdated = typeof row.time_updated === 'number' ? row.time_updated : null;
         if (timeCreated === null || timeUpdated === null) return false;
         if (timeCreated < windowStart) return false;
-        // Age and seen filters run before the payload read: after the first
-        // pass nearly every in-window row is already seen, and reading plus
-        // parsing those payloads every tick is the pass's dominant cost.
-        // Rows with a null call_id fall through to the parsed `part.id`
-        // below, after their payload has been fetched.
+        // Age, occurrence and own-backfill filters run before the payload
+        // read: after the first pass nearly every in-window row is already
+        // accounted for, and reading plus parsing those payloads every tick
+        // is the pass's dominant cost. Rows with a null call_id fall through
+        // to the parsed `part.id` below, after their payload has been
+        // fetched.
         if (timeUpdated > nowMs - this.terminalAgeMs) return false;
         const storedCallId = asString(row.call_id);
-        if (storedCallId !== null && this.isSeen(storedCallId)) return false;
+        if (storedCallId !== null
+            && this.occurrenceIndexOf(rowIndex, storedCallId, rowsByCallId) < this.shownOccurrenceCount(storedCallId)) return false;
+        const rowMessageId = asString(row.message_id);
+        const rowOrdinal = typeof row.ordinal === 'number' ? row.ordinal : null;
+        if (rowMessageId !== null && rowOrdinal !== null
+            && this.backfilledParts.has(partIdentityKey(rowMessageId, rowOrdinal))) return false;
         const payload = this.readToolPartPayload(db, row);
         if (payload === null) return false;
         let part: unknown;
@@ -595,27 +678,34 @@ export class OpencodeToolCallReconciler {
         const state = isObject(part.state) ? part.state : null;
         if (!state) return false;
         if (!TERMINAL_PART_STATUSES.has(asString(state.status) ?? '')) return false;
-        // Re-check the window, terminal age and seen set against the payload
-        // row's own version: the metadata row read above and this fetch can
-        // straddle the second OpenCode process completing the call, and
-        // emitting on the older version would judge eligibility by a row
-        // that no longer exists and stamp it with stale timestamps.
+        // Re-check the window, terminal age and occurrence count against
+        // the payload row's own version: the metadata row read above and
+        // this fetch can straddle the second OpenCode process completing
+        // the call, and emitting on the older version would judge
+        // eligibility by a row that no longer exists and stamp it with
+        // stale timestamps.
         if (payload.timeCreated < windowStart) return false;
         if (payload.timeUpdated > nowMs - this.terminalAgeMs) return false;
         // Empty strings count as absent, same as null.
         const nativeCallId = asString(part.id) || payload.callId;
-        if (!nativeCallId || this.isSeen(nativeCallId)) return false;
+        if (!nativeCallId) return false;
+        // Re-check the occurrence count against the payload row's version:
+        // a live event for this call id can land while the pass is running.
+        if (this.occurrenceIndexOf(rowIndex, nativeCallId, rowsByCallId) < this.shownOccurrenceCount(nativeCallId)) return false;
         const name = asString(part.name);
         if (!name) return false;
 
-        const key = nativeCallId;
+        // Keyed by the part's exact identity: two parts sharing the call id
+        // under different assistant messages are independent calls, each
+        // with its own lifetime id and resend state.
+        const key = partIdentityKey(payload.messageId, payload.ordinal);
         let call = this.backfillCalls.get(key);
         if (call === undefined) {
-            call = { lifetimeId: formatToolCallLifetimeId(key), unconfirmedAttempts: 0, skipUntilMs: 0, sentLocalIds: new Set() };
+            call = { lifetimeId: formatToolCallLifetimeId(nativeCallId), unconfirmedAttempts: 0, skipUntilMs: 0, sentLocalIds: new Set() };
             this.backfillCalls.set(key, call);
         }
         // An unconfirmed streak backs this call off: skip it until its
-        // deadline and leave it unseen for the next pass.
+        // deadline; the next pass resends it.
         if (nowMs < call.skipUntilMs) return false;
         const lifetimeId = call.lifetimeId;
         // The resend keys of this call's two sends: stable across passes, so
@@ -648,10 +738,11 @@ export class OpencodeToolCallReconciler {
         call.sentLocalIds.add(callLocalId);
         if (callOutcome !== 'stored') {
             // Deferred by the hub's rewind fence, or the acknowledgement was
-            // lost: keep the call unseen (and skip its result, which would
-            // orphan a row referencing a call that never stored) so a later
-            // pass resends the pair under the same lifetime id. An
-            // unconfirmed outcome also pushes the call's resend backoff.
+            // lost: leave the call out of the backfilled set (and skip its
+            // result, which would orphan a row referencing a call that never
+            // stored) so a later pass resends the pair under the same
+            // lifetime id. An unconfirmed outcome also pushes the call's
+            // resend backoff.
             if (callOutcome === 'unconfirmed') this.countUnconfirmedSend(call, nowMs);
             return false;
         }
@@ -667,11 +758,11 @@ export class OpencodeToolCallReconciler {
             if (resultOutcome === 'unconfirmed') this.countUnconfirmedSend(call, nowMs);
             return false;
         }
-        // Both sends confirmed stored: only now count the call as seen. A
-        // retry after a lost acknowledgement reuses the same lifetime id and
-        // local ids, so the hub returns the earlier rows instead of adding
-        // duplicates.
-        this.seenNativeCallIds.add(key);
+        // Both sends confirmed stored: only now count the part as
+        // backfilled. A retry after a lost acknowledgement reuses the same
+        // lifetime id and local ids, so the hub returns the earlier rows
+        // instead of adding duplicates.
+        this.backfilledParts.add(key);
         this.backfillCalls.delete(key);
         return true;
     }
@@ -698,7 +789,8 @@ export class OpencodeToolCallReconciler {
             // messages-consumed — a hub without the acknowledgement stored
             // these rows un-invoked, and on a current hub the
             // `invoked_at IS NULL` guard makes the acknowledgement inert.
-            // The call itself stays unseen: the sends may still land.
+            // The call itself stays out of the backfilled set: the sends may
+            // still land.
             logger.debug(`[opencode-tool-call-reconciler] acknowledging ${call.sentLocalIds.size} local id(s) after ${call.unconfirmedAttempts} unconfirmed sends for ${call.lifetimeId}; the call stays eligible for resend`);
             this.options.onAcknowledgeSentLocalIds?.([...call.sentLocalIds]);
         }

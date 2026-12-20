@@ -3157,10 +3157,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
 
     private handleAgentMessage(rawMessage: AgentMessage, origin?: { createdAt?: number }): void {
         const message = presentQuestionToolCall(rawMessage);
-        // Every tool event this run shows feeds the reconciler's dedupe set.
-        // The ACP path stores lifetime ids `<agentToolCallId>#<uuid>` (child
-        // calls keep OpenCode's `<childSessionId>:<callId>` prefix inside the
-        // agent id); the reconciler recovers the native id from either.
+        // Every tool event this run shows feeds the reconciler's occurrence
+        // counting: each distinct lifetime id is one shown occurrence of the
+        // native call id it recovers from the event id (child calls keep
+        // OpenCode's `<childSessionId>:<callId>` prefix inside the agent id).
         if (message.type === 'tool_call' || message.type === 'tool_result') {
             this.toolCallReconciler?.markSeen(message.id);
         }
