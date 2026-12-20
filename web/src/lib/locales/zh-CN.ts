@@ -825,7 +825,7 @@ export default {
   'files.sort.largest': '最大优先',
 
   // 文件右键菜单
-  'file.menu.title': '文件操作',
+  'file.menu.title': '路径操作',
   'file.menu.copyPath': '复制路径',
   'file.menu.copyAbsolutePath': '复制绝对路径',
   'file.menu.addToComposer': '添加到对话框',

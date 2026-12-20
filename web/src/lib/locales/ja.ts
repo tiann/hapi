@@ -758,7 +758,7 @@ export default {
   'files.sort.largest': '大きい順',
 
   // ファイルのコンテキストメニュー
-  'file.menu.title': 'ファイル操作',
+  'file.menu.title': 'パス操作',
   'file.menu.copyPath': 'パスをコピー',
   'file.menu.copyAbsolutePath': '絶対パスをコピー',
   'file.menu.addToComposer': '入力欄に追加',
