@@ -70,6 +70,38 @@ describe('session shortcut navigation', () => {
             .toMatchObject({ sessionId: questions.id, questionId: 'second' })
     })
 
+    it('uses the full open session to reach questions outside the sidebar summary', () => {
+        const allQuestions = Array.from({ length: 200 }, (_, index) => ({
+            id: `question-${index}`, tool: 'request_user_input', arguments: { isBlocking: false }, createdAt: index + 1,
+        }))
+        const busy = makeSummary({
+            id: 'busy',
+            agentStateVersion: 1,
+            pendingRequestKinds: ['permission', 'input'],
+            pendingRequestRefs: [
+                { id: 'permission', kind: 'permission', since: 0 },
+                ...allQuestions.slice(0, 199).map(question => ({
+                    id: question.id, kind: 'input' as const, tool: question.tool, since: question.createdAt,
+                })),
+            ],
+        })
+        const openSession = {
+            id: busy.id,
+            active: true,
+            agentStateVersion: busy.agentStateVersion,
+            agentState: { requests: {
+                permission: { tool: 'Read', arguments: {}, createdAt: 0 },
+                ...Object.fromEntries(allQuestions.map(({ id, ...request }) => [id, request])),
+            } },
+        }
+        expect(getSessionShortcutTarget([busy], busy.id, null, 'question-198', openSession))
+            .toEqual({ sessionId: busy.id, questionId: 'question-199' })
+        expect(getSessionShortcutTarget([busy], busy.id, null, 'question-199', openSession))
+            .toEqual({ sessionId: busy.id, questionId: 'question-0' })
+        expect(getSessionShortcutTarget([busy], busy.id, null, 'question-198', { ...openSession, agentStateVersion: 0 }))
+            .toEqual({ sessionId: busy.id, questionId: 'question-0' })
+    })
+
     it('refocuses the only pending question instead of switching chats', () => {
         const single = { ...questions, pendingRequestRefs: questions.pendingRequestRefs!.slice(0, 1) }
         expect(getSessionShortcutTarget([single, unread], single.id, null, 'second'))

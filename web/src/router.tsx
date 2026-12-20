@@ -58,6 +58,7 @@ import type { Suggestion, SuggestionRequestContext } from '@/hooks/useActiveSugg
 import { useSendMessage, type SendErrorInfo } from '@/hooks/mutations/useSendMessage'
 import type { ComposerSendError } from '@/components/AssistantChat/HappyComposer'
 import { ApiError } from '@/api/client'
+import type { Session } from '@/types/api'
 import type { MessageDeliveryMode } from '@hapi/protocol'
 import { queryKeys } from '@/lib/query-keys'
 import { useAddToast } from '@/lib/toast-context'
@@ -159,6 +160,7 @@ function SettingsIcon(props: { className?: string }) {
 
 function SessionsPage() {
     const { api, baseUrl, titleSuggestionAvailable = false } = useAppContext()
+    const queryClient = useQueryClient()
     const navigate = useNavigate()
     const router = useRouter()
     const pathname = useLocation({ select: location => location.pathname })
@@ -337,8 +339,11 @@ function SessionsPage() {
                 const focusedQuestionId = event.target instanceof Element
                     ? event.target.closest<HTMLElement>('[data-question-request-id]')?.dataset.questionRequestId
                     : undefined
+                const currentSession = selectedSessionId
+                    ? queryClient.getQueryData<{ session: Session }>(queryKeys.session(selectedSessionId))?.session
+                    : undefined
                 const target = getSessionShortcutTarget(
-                    orderedSessions, selectedSessionId, sessionShortcutTarget.current, focusedQuestionId
+                    orderedSessions, selectedSessionId, sessionShortcutTarget.current, focusedQuestionId, currentSession
                 )
                 if (fromAgentTerminal && !target?.questionId) return
                 event.preventDefault()
@@ -370,7 +375,7 @@ function SessionsPage() {
             window.removeEventListener('keydown', onKeyDown)
             window.removeEventListener('keydown', onTerminalKeyDown, true)
         }
-    }, [handleSelectSession, nextUnreadSessionShortcut, runAfterSearchDialogCloses, searchDialogTrigger,
+    }, [handleSelectSession, nextUnreadSessionShortcut, queryClient, runAfterSearchDialogCloses, searchDialogTrigger,
         selectedSessionId, sessionListView, sessionSearchShortcut, sessions])
 
     return (

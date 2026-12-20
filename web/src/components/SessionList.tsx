@@ -5741,7 +5741,9 @@ export function SessionList(props: {
             <DialogContent
                 ref={searchDialogRef}
                 data-session-search-dialog
-                className="flex h-[min(32rem,80dvh)] max-w-2xl flex-col overflow-hidden p-1"
+                className="flex h-[min(32rem,80dvh)] max-w-2xl flex-col p-1"
+                // Row menus are fixed to viewport coordinates even inside the dialog.
+                style={{ inset: 0, margin: 'auto', transform: 'none', translate: 'none' }}
                 aria-describedby={undefined}
                 onOpenAutoFocus={(event) => {
                     const input = searchDialogRef.current?.querySelector<HTMLInputElement>('input[type="search"]')
