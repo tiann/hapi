@@ -48,7 +48,10 @@ describe('sessionJobMcp', () => {
         expect(SESSION_JOB_GATE).toMatch(/operator would reopen the chat/)
         expect(SESSION_JOB_GATE).toMatch(/tests, builds, installs, typechecks, git/)
         expect(SESSION_JOB_GATE).toMatch(/If unsure, do not attach/)
-        expect(SESSION_JOB_GATE).toMatch(/--wake-on-terminal unless the operator asked/)
+        expect(SESSION_JOB_GATE).toContain('meter-only by default')
+        expect(SESSION_JOB_GATE).toMatch(/--wake-on-terminal/)
+        expect(SESSION_JOB_GATE).toMatch(/\bno (operator )?approval\b/i)
+        expect(SESSION_JOB_GATE).not.toMatch(/operator asked|asked to be woken|unless the operator/i)
     })
 
     it('hard-refuses action=set and never calls setSessionJob', async () => {
