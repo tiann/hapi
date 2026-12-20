@@ -24,6 +24,13 @@ type SSEConnection = SSESubscription & {
      * their original order. `drainPending` flushes and clears it.
      */
     pending: Array<{ event: SyncEvent; eventId: string; serialized: string }> | null
+    /**
+     * Opted in to `hold`: the hub ends this connection once its page has
+     * been hidden for `HOLD_CLOSE_MS` (see `noteVisibility`).
+     */
+    hold: boolean
+    /** When its page last went hidden, 0 while the page is visible. Only read for a `hold` connection. */
+    hiddenSince: number
 }
 
 export type SSEResumeResult = {
@@ -40,6 +47,22 @@ const EVENT_BUFFER_CAPACITY = 256
  * cursors resync via REST like they always did.
  */
 const EVENT_BUFFER_MAX_BYTES = 2 * 1024 * 1024
+
+/**
+ * How long a `hold` connection's page stays hidden before the hub ends the
+ * connection (checked when a heartbeat is due, so it happens somewhere in
+ * the heartbeat interval after that).
+ *
+ * A phone that has put its browser away keeps the page hidden for minutes
+ * before it suspends and stops acknowledging what is sent to it. Whatever
+ * the hub writes to it after that waits in the socket, unacknowledged, and
+ * the page's first request on waking queues behind it. Ending the connection
+ * while the phone still acknowledges leaves nothing waiting: the page
+ * reconnects when it is visible again, as after any drop. Short enough to
+ * come well before that; long enough that a page hidden for a moment is
+ * never bothered.
+ */
+const HOLD_CLOSE_MS = 10_000
 
 export class SSEManager {
     private readonly connections: Map<string, SSEConnection> = new Map()
@@ -60,10 +83,16 @@ export class SSEManager {
     private readonly eventBuffer: Array<{ seq: number; event: SyncEvent; serialized: string; bytes: number }> = []
     private eventBufferBytes = 0
     private readonly namespaceTags = new Map<string, string>()
+    private readonly holdCloseMs: number
 
-    constructor(heartbeatMs = 30_000, visibilityTracker: VisibilityTracker) {
+    constructor(
+        heartbeatMs = 30_000,
+        visibilityTracker: VisibilityTracker,
+        options: { holdCloseMs?: number } = {}
+    ) {
         this.heartbeatMs = heartbeatMs
         this.visibilityTracker = visibilityTracker
+        this.holdCloseMs = options.holdCloseMs ?? HOLD_CLOSE_MS
     }
 
     subscribe(options: {
@@ -73,6 +102,15 @@ export class SSEManager {
         sessionId?: string | null
         machineId?: string | null
         visibility?: VisibilityState
+        /**
+         * Ask the hub to end this connection once the page has been hidden
+         * for a while (`HOLD_CLOSE_MS`) instead of keeping on writing to a
+         * page nobody is looking at. The page reconnects when it is visible
+         * again, as after any drop. The client has to report its visibility
+         * (`POST /api/events/visibility`) and must not reconnect while it is
+         * hidden.
+         */
+        hold?: boolean
         /** Last event id the client saw; enables replay instead of resync. */
         resumeFrom?: string | null
         send: (event: SyncEvent, eventId?: string, serializedEvent?: string) => void | Promise<void>
@@ -91,7 +129,9 @@ export class SSEManager {
             inflight: 0,
             inflightBytes: 0,
             pendingBytes: 0,
-            pending: null
+            pending: null,
+            hold: Boolean(options.hold),
+            hiddenSince: (options.visibility ?? 'hidden') === 'hidden' ? Date.now() : 0
         }
 
         const { resume, replay } = this.resolveResume(subscription, options.resumeFrom ?? null)
@@ -228,6 +268,26 @@ export class SSEManager {
         return this.connections.has(id)
     }
 
+    /**
+     * A `hold` connection's page reported its visibility. Hidden: the count
+     * towards ending the connection starts (see `HOLD_CLOSE_MS`). Visible
+     * again before it is ended: the count stops and nothing else happens.
+     * Any other connection is left alone.
+     */
+    noteVisibility(id: string, state: VisibilityState): void {
+        const connection = this.connections.get(id)
+        if (!connection || !connection.hold) {
+            return
+        }
+        if (state === 'hidden') {
+            if (connection.hiddenSince === 0) {
+                connection.hiddenSince = Date.now()
+            }
+            return
+        }
+        connection.hiddenSince = 0
+    }
+
     async sendToast(namespace: string, event: Extract<SyncEvent, { type: 'toast' }>): Promise<number> {
         let serialized: string | undefined
         const deliveries: Array<Promise<{ id: string; ok: boolean }>> = []
@@ -324,6 +384,19 @@ export class SSEManager {
 
         this.heartbeatTimer = setInterval(() => {
             for (const connection of this.connections.values()) {
+                if (connection.hold && !this.visibilityTracker.isVisibleConnection(connection.id)) {
+                    if (connection.hiddenSince === 0) {
+                        // Hidden without the hub having been told: count from now.
+                        connection.hiddenSince = Date.now()
+                    }
+                    if (Date.now() - connection.hiddenSince >= this.holdCloseMs) {
+                        // Nobody is looking at this page, and a phone that has
+                        // put its browser away soon stops reading it too.
+                        this.unsubscribe(connection.id)
+                        connection.close?.()
+                        continue
+                    }
+                }
                 void Promise.resolve(connection.sendHeartbeat()).catch(() => {
                     this.unsubscribe(connection.id)
                 })
