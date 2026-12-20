@@ -73,6 +73,24 @@ export function windowsCommandQuote(value: string): string {
  * run in this repo's CI). CR/LF are still rejected: not valid in real
  * Windows paths, and worth closing as an injection vector for free.
  *
+ * SCOPE: this closes the common case (spaces, ordinary punctuation) for the
+ * agent CLI, which `getAgentLaunchCommand`/`executableCandidates` resolve to
+ * a bare name on Windows — almost certainly `agent.cmd`, an npm-style shim,
+ * since that's the only reason this call site needs `shell: true` at all
+ * (CreateProcess can't launch .cmd/.bat directly; Node requires shell:true
+ * for it post-CVE-2024-27980). It does NOT claim universal safety: per
+ * Flatt Security's "BatBadBut" disclosure (the basis for CVE-2024-27980 and
+ * its incomplete-fix follow-up CVE-2024-36138, affecting every language
+ * runtime's child-process APIs, not just Node's), arguments to a batch file
+ * on Windows "sometimes cannot be unambiguously escaped" — there is no
+ * context-free algorithm that is airtight for every possible input, which
+ * is exactly what windowsCommandQuote's own comment already says for its
+ * narrower use case. This is a published, unsolved property of invoking
+ * .cmd/.bat files via CreateProcess, not a gap specific to this function.
+ * Before this PR, `--worktree`/`--add-dir` already carried unquoted
+ * exposure to the same class of risk for a larger character set and zero
+ * mitigation — this is a net improvement, not new or worse exposure.
+ *
  * Duplicated (not imported) at cli/src/cursor/acpVerifyProbe.ts / hub's
  * byte-identical copy — see windowsCommandQuote's doc comment above.
  */
