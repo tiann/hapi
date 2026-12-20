@@ -119,6 +119,11 @@ describe('session shortcut navigation', () => {
             .toEqual({ sessionId: unread.id })
     })
 
+    it('includes a session counted as unread even when sidebar deduplication hides its row', () => {
+        expect(getSessionShortcutTarget([current], current.id, null, undefined, undefined, [current, unread]))
+            .toEqual({ sessionId: unread.id })
+    })
+
     it('finds a pending question on another session even if hidden by its capped references', () => {
         const waiting = makeSummary({
             id: 'waiting',

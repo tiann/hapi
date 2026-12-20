@@ -30,7 +30,8 @@ export function getSessionShortcutTarget(
     currentId: string | null,
     previous: SessionShortcutTarget | null,
     focusedQuestionId?: string,
-    currentSession?: Pick<Session, 'id' | 'active' | 'agentState' | 'agentStateVersion' | 'updatedAt'>
+    currentSession?: Pick<Session, 'id' | 'active' | 'agentState' | 'agentStateVersion' | 'updatedAt'>,
+    readableSessions: readonly SessionSummary[] = sessions
 ): SessionShortcutTarget | null {
     const continuing = previous?.sessionId === currentId ? previous : null
     const currentSummary = sessions.find(session => session.id === currentId)
@@ -59,9 +60,9 @@ export function getSessionShortcutTarget(
         }
     }
 
-    const currentIndex = sessions.findIndex(session => session.id === currentId)
-    const unread = sessions.slice(currentIndex + 1).find(isSessionUnreadInList)
-        ?? sessions.slice(0, Math.max(0, currentIndex)).find(isSessionUnreadInList)
+    const currentIndex = readableSessions.findIndex(session => session.id === currentId)
+    const unread = readableSessions.slice(currentIndex + 1).find(isSessionUnreadInList)
+        ?? readableSessions.slice(0, Math.max(0, currentIndex)).find(isSessionUnreadInList)
     if (unread) return { sessionId: unread.id }
 
     const recent = [...sessions]

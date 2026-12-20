@@ -23,7 +23,7 @@ import {
 } from '@/lib/sessionNavigation'
 import { App } from '@/App'
 import { SessionChat } from '@/components/SessionChat'
-import { prepareSidebarSessions, SessionList } from '@/components/SessionList'
+import { prepareSidebarSessions, SessionList, shouldShowSessionInSidebar } from '@/components/SessionList'
 import { SidebarShowButton } from '@/components/SidebarToggle'
 import { NewSession } from '@/components/NewSession'
 import { WorkspaceBrowser } from '@/components/WorkspaceBrowser'
@@ -244,6 +244,7 @@ function SessionsPage() {
         setSearchDialogTrigger(current => current === dialog ? null : current)
     }, [])
     const sessionShortcutTarget = useRef<SessionShortcutTarget | null>(null)
+    const heldTerminalQuestionKey = useRef<string | null>(null)
     const { sessionSearch: sessionSearchShortcut, nextUnreadSession: nextUnreadSessionShortcut } = useChatShortcuts()
     const { view: sessionListView } = useSessionListView()
     const sidebarHidden = !isSidebarVisible
@@ -350,8 +351,11 @@ function SessionsPage() {
             if (dialog && !dialog.hasAttribute('data-session-search-dialog')) return
 
             if (matchesChatShortcut(event, nextUnreadSessionShortcut)) {
+                const compareSessions = createSessionComparator(sessionListView)
                 const orderedSessions = prepareSidebarSessions(sessions, selectedSessionId)
-                    .sort(createSessionComparator(sessionListView))
+                    .sort(compareSessions)
+                const readableSessions = sessions.filter(session => shouldShowSessionInSidebar(session, selectedSessionId))
+                    .sort(compareSessions)
                 const focusedQuestionId = event.target instanceof Element
                     ? event.target.closest<HTMLElement>('[data-question-request-id]')?.dataset.questionRequestId
                     : undefined
@@ -359,12 +363,15 @@ function SessionsPage() {
                     ? queryClient.getQueryData<{ session: Session }>(queryKeys.session(selectedSessionId))?.session
                     : undefined
                 const target = getSessionShortcutTarget(
-                    orderedSessions, selectedSessionId, sessionShortcutTarget.current, focusedQuestionId, currentSession
+                    orderedSessions, selectedSessionId, sessionShortcutTarget.current, focusedQuestionId, currentSession, readableSessions
                 )
                 if (fromAgentTerminal && !target?.questionId) return
                 event.preventDefault()
                 if (!target) return
-                if (fromAgentTerminal) event.stopPropagation()
+                if (fromAgentTerminal) {
+                    heldTerminalQuestionKey.current = event.code || event.key.toLowerCase()
+                    event.stopPropagation()
+                }
                 sessionShortcutTarget.current = target
                 const select = () => handleSelectSession(target.sessionId, undefined, undefined, target.questionId, true)
                 if (searchDialogTrigger) runAfterSearchDialogCloses(searchDialogTrigger, select)
@@ -383,13 +390,26 @@ function SessionsPage() {
             handleKeyDown(event, false)
         }
         const onTerminalKeyDown = (event: globalThis.KeyboardEvent) => {
+            if (event.repeat && heldTerminalQuestionKey.current === (event.code || event.key.toLowerCase())) {
+                event.preventDefault()
+                event.stopPropagation()
+                return
+            }
             if (event.target instanceof Element && event.target.closest('[data-agent-terminal]')) handleKeyDown(event, true)
         }
+        const releaseTerminalKey = (event: globalThis.KeyboardEvent) => {
+            if (heldTerminalQuestionKey.current === (event.code || event.key.toLowerCase())) heldTerminalQuestionKey.current = null
+        }
+        const clearTerminalKey = () => { heldTerminalQuestionKey.current = null }
         window.addEventListener('keydown', onKeyDown)
         window.addEventListener('keydown', onTerminalKeyDown, true)
+        window.addEventListener('keyup', releaseTerminalKey, true)
+        window.addEventListener('blur', clearTerminalKey)
         return () => {
             window.removeEventListener('keydown', onKeyDown)
             window.removeEventListener('keydown', onTerminalKeyDown, true)
+            window.removeEventListener('keyup', releaseTerminalKey, true)
+            window.removeEventListener('blur', clearTerminalKey)
         }
     }, [handleSelectSession, nextUnreadSessionShortcut, queryClient, runAfterSearchDialogCloses, searchDialogTrigger,
         selectedSessionId, sessionListView, sessionSearchShortcut, sessions])
