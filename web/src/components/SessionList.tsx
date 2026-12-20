@@ -31,7 +31,7 @@ import { ArchiveIcon, CheckIcon, CopyIcon, InfoIcon, LoaderIcon, MarkAllReadIcon
 import { useFue } from '@/lib/use-fue'
 import { FueCallout, FueDot } from '@/components/Fue'
 import { safeCopyToClipboard } from '@/lib/clipboard'
-import { isChatShortcutEvent, isGlobalChatShortcutInScope, matchesChatShortcut } from '@/lib/chatShortcuts'
+import { isChatShortcutEvent, isGlobalChatShortcutInScope, matchesSessionSearchShortcut } from '@/lib/chatShortcuts'
 
 function PinnedSectionIcon(props: { className?: string }) {
     return (
@@ -5806,7 +5806,7 @@ export function SessionList(props: {
                         && target.closest('[role="dialog"]') === event.currentTarget) handleSearchKeyUp(event)
                 }}
                 onKeyDown={(event) => {
-                    if (!matchesChatShortcut(event, dialog.shortcut)
+                    if (!matchesSessionSearchShortcut(event, dialog.shortcut)
                         || !isGlobalChatShortcutInScope(event.nativeEvent)
                         || !(event.target instanceof Element)
                         || event.target.closest('[role="dialog"]') !== event.currentTarget) return

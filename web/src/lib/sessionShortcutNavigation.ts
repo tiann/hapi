@@ -65,7 +65,7 @@ export function getSessionShortcutTarget(
         ?? readableSessions.slice(0, Math.max(0, currentIndex)).find(isSessionUnreadInList)
     if (unread) return { sessionId: unread.id }
 
-    const recent = [...sessions]
+    const recent = [...readableSessions]
         .sort(createSessionComparator({ sort: 'last-message', activeFirst: false }))
         .slice(0, RECENT_SESSION_LIMIT)
     if (recent.length === 0) return null

@@ -169,6 +169,14 @@ describe('session shortcut navigation', () => {
             .toEqual({ sessionId: unread.id })
     })
 
+    it('includes a recent archived session even if sidebar deduplication keeps the older selected row', () => {
+        const metadata = { lifecycleState: 'archived' as const, machineId: 'test', codexSessionId: 'shared-id' }
+        const older = makeSummary({ id: 'older', active: false, metadata, lastUserMessageAt: 10, readState })
+        const newer = makeSummary({ id: 'newer', active: false, metadata, lastUserMessageAt: 20, readState })
+        expect(getSessionShortcutTarget([older], older.id, null, undefined, undefined, [older, newer]))
+            .toEqual({ sessionId: newer.id })
+    })
+
     it('cycles at most ten recent sessions and ignores archived requests', () => {
         const recent = Array.from({ length: 11 }, (_, index) => makeSummary({
             id: `recent-${index}`, readState, lastUserMessageAt: 100 - index

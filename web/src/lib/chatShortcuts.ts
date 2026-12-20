@@ -1,3 +1,5 @@
+import { detectStorePlatform } from './nativeAppPromo'
+
 export const CHAT_SHORTCUTS_STORAGE_KEY = 'hapi-chat-shortcuts'
 
 export const DEFAULT_CHAT_SHORTCUTS = {
@@ -42,6 +44,13 @@ export function isAssignableChatShortcut(shortcut: string): boolean {
 
 export function matchesChatShortcut(event: ShortcutKeyEvent, shortcut: string | null): boolean {
     return shortcut !== null && getChatShortcut(event) === shortcut
+}
+
+export function matchesSessionSearchShortcut(event: ShortcutKeyEvent, shortcut: string | null): boolean {
+    if (!matchesChatShortcut(event, shortcut)) return false
+    if (shortcut !== DEFAULT_CHAT_SHORTCUTS.sessionSearch) return true
+    const platform = detectStorePlatform(typeof navigator === 'undefined' ? undefined : navigator)
+    return platform === 'mac' || platform === 'ios' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
 }
 
 export function isChatShortcutEvent(event: KeyboardEvent): boolean {

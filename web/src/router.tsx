@@ -34,7 +34,7 @@ import { isTelegramApp } from '@/hooks/useTelegram'
 import { useSidebarResize } from '@/hooks/useSidebarResize'
 import { useChatShortcuts } from '@/hooks/useChatShortcuts'
 import { useSessionListView } from '@/hooks/useSessionListView'
-import { isChatShortcutEvent, isGlobalChatShortcutInScope, matchesChatShortcut } from '@/lib/chatShortcuts'
+import { isChatShortcutEvent, isGlobalChatShortcutInScope, matchesChatShortcut, matchesSessionSearchShortcut } from '@/lib/chatShortcuts'
 import { getSessionShortcutTarget, type SessionShortcutTarget } from '@/lib/sessionShortcutNavigation'
 import { createSessionComparator } from '@/lib/sessionListOrder'
 import {
@@ -380,7 +380,7 @@ function SessionsPage() {
                 return
             }
 
-            if (fromAgentTerminal || dialog || !matchesChatShortcut(event, sessionSearchShortcut)) return
+            if (fromAgentTerminal || dialog || !matchesSessionSearchShortcut(event, sessionSearchShortcut)) return
 
             event.preventDefault()
             const focused = document.activeElement
