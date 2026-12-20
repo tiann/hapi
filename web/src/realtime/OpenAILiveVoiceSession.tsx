@@ -14,6 +14,7 @@ import type { StatusCallback, VoiceSession, VoiceSessionConfig } from './types'
 // A byte budget is a conservative upper bound for the provider's 500-token append limit.
 const MAX_APPEND_BYTES = 480
 const APPEND_EVENT_PREFIX = 'hapi-voice-context-'
+const SPOKEN_CONTEXT_TIMEOUT_MS = 60000
 
 function* liveAppendChunks(text: string): Generator<string> {
     const encoder = new TextEncoder()
@@ -33,10 +34,17 @@ function* liveAppendChunks(text: string): Generator<string> {
 }
 
 type ToolCall = { call_id: string; name: string; arguments: string }
+type PendingSpokenUpdate = {
+    eventIds: Set<string>
+    label: string
+    timeout: ReturnType<typeof setTimeout>
+}
 type LiveEvent = {
     type: string
     delta?: string
     delegation_id?: string | null
+    client_event_id?: string
+    reason?: string
     error?: { message?: string; code?: string; client_event_id?: string }
     event?: { type: string; response_id?: string; response?: { id: string }; item?: ToolCall & { type: string } }
 }
@@ -48,6 +56,7 @@ class OpenAILiveSession implements VoiceSession {
     private context: AudioContext | null = null
     private muted = false
     private appendSequence = 0
+    private readonly pendingSpokenUpdates = new Map<string, PendingSpokenUpdate>()
     onStatusChange?: StatusCallback
 
     constructor(private readonly api: ApiClient) {}
@@ -60,6 +69,8 @@ class OpenAILiveSession implements VoiceSession {
     private dispose(): void {
         const socket = this.socket
         this.socket = null
+        for (const update of new Set(this.pendingSpokenUpdates.values())) clearTimeout(update.timeout)
+        this.pendingSpokenUpdates.clear()
         this.recorder?.dispose()
         this.recorder = null
         this.player?.dispose()
@@ -152,6 +163,17 @@ class OpenAILiveSession implements VoiceSession {
                         resolve()
                     } else if (event.type === 'session.output_audio.delta' && event.delta) {
                         this.player?.enqueue(event.delta)
+                    } else if (event.type === 'session.thinking.appended' && event.client_event_id) {
+                        const update = this.pendingSpokenUpdates.get(event.client_event_id)
+                        if (update) {
+                            this.pendingSpokenUpdates.delete(event.client_event_id)
+                            update.eventIds.delete(event.client_event_id)
+                            if (update.eventIds.size === 0) {
+                                clearTimeout(update.timeout)
+                                this.appendContext('session.commentary.append',
+                                    `Tell the user about ${update.label}, including the relevant details and any decision requested.`)
+                            }
+                        }
                     } else if (event.type === 'response.event') {
                         const response = event.event
                         const delegationId = event.delegation_id ?? null
@@ -180,12 +202,23 @@ class OpenAILiveSession implements VoiceSession {
                             }
                             this.send({ type: 'response.create' }, socket)
                         }
-                    } else if (event.type === 'error') {
-                        if (event.error?.client_event_id?.startsWith(APPEND_EVENT_PREFIX)) {
-                            console.warn('[GPT-Live] Context update rejected', event.error.code)
-                            return
+                    } else if (event.type === 'session.closed' && connected) {
+                        if (event.reason === 'connection_lost') {
+                            fail(new Error('OpenAI Live connection lost'))
+                        } else {
+                            this.dispose()
+                            resetRealtimeSessionState()
+                            this.onStatusChange?.('disconnected')
                         }
-                        throw new Error(event.error?.message || 'OpenAI Live API error')
+                    } else if (event.type === 'error') {
+                        if (!connected) throw new Error(event.error?.message || 'OpenAI Live API error')
+                        const clientEventId = event.error?.client_event_id
+                        const update = clientEventId ? this.pendingSpokenUpdates.get(clientEventId) : undefined
+                        if (update) this.discardSpokenUpdate(update)
+                        // Errors without a client command can interrupt current speech.
+                        // The close event or transport determines when the session ends.
+                        if (!clientEventId) this.player?.clearQueue()
+                        console.warn('[GPT-Live] Provider error', event.error?.code)
                     }
                 } catch (error) {
                     if (connected) fail(error instanceof Error ? error : new Error('OpenAI Live error'))
@@ -197,7 +230,9 @@ class OpenAILiveSession implements VoiceSession {
             }
 
             socket.onerror = () => {
-                if (!connected) {
+                if (connected) {
+                    fail(new Error('OpenAI Live connection failed'))
+                } else {
                     clearTimeout(timeout)
                     reject(new Error('OpenAI Live connection failed'))
                 }
@@ -238,17 +273,43 @@ class OpenAILiveSession implements VoiceSession {
         this.onStatusChange?.('disconnected')
     }
 
-    private appendContext(type: 'session.commentary.append' | 'session.thinking.append', content: string): void {
-        if (!content.trim()) return
-        this.send({ type, event_id: APPEND_EVENT_PREFIX + ++this.appendSequence, delegation_id: null, content })
+    private discardSpokenUpdate(update: PendingSpokenUpdate): void {
+        clearTimeout(update.timeout)
+        for (const id of update.eventIds) this.pendingSpokenUpdates.delete(id)
+    }
+
+    private appendContext(
+        type: 'session.commentary.append' | 'session.thinking.append',
+        content: string,
+        eventId = APPEND_EVENT_PREFIX + ++this.appendSequence
+    ): void {
+        this.send({ type, event_id: eventId, delegation_id: null, content })
     }
 
     sendTextMessage(message: string): void {
-        const { value } = liveAppendChunks(message).next()
-        if (value) this.appendContext('session.commentary.append', value)
+        if (!message.trim() || this.socket?.readyState !== WebSocket.OPEN) return
+        if (new TextEncoder().encode(message).length <= MAX_APPEND_BYTES) {
+            this.appendContext('session.commentary.append', message)
+            return
+        }
+        const label = `HAPI voice update ${this.appendSequence + 1}`
+        const chunks = Array.from(liveAppendChunks(`${label}:\n${message}`), content => ({
+            content,
+            eventId: APPEND_EVENT_PREFIX + ++this.appendSequence,
+        }))
+        const update: PendingSpokenUpdate = {
+            label,
+            eventIds: new Set(chunks.map(chunk => chunk.eventId)),
+            timeout: setTimeout(() => this.discardSpokenUpdate(update), SPOKEN_CONTEXT_TIMEOUT_MS),
+        }
+        for (const { content, eventId } of chunks) {
+            this.pendingSpokenUpdates.set(eventId, update)
+            this.appendContext('session.thinking.append', content, eventId)
+        }
     }
 
     sendContextualUpdate(update: string): void {
+        if (!update.trim()) return
         for (const chunk of liveAppendChunks(update)) this.appendContext('session.thinking.append', chunk)
     }
 }

@@ -94,6 +94,7 @@ export function createOpenAILiveProxy() {
                         clearTimeout(state.timeout)
                     }
                     if (event.type === 'session.closed') {
+                        if (client.readyState === 1) client.send(JSON.stringify({ type: event.type, reason: event.reason }))
                         upstream.close()
                     } else if (client.readyState === 1) {
                         client.send(raw)

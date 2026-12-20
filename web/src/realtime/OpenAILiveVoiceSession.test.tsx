@@ -1,6 +1,7 @@
 import { act, cleanup, render, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
+import { formatPermissionRequest } from './hooks/contextFormatters'
 import { OpenAILiveVoiceSession } from './OpenAILiveVoiceSession'
 import { getCurrentRealtimeSessionId, getVoiceSession, isVoiceSessionStarted, startRealtimeSession, stopRealtimeSession } from './RealtimeSession'
 
@@ -8,6 +9,7 @@ const mocks = vi.hoisted(() => ({
     disposeRecorder: vi.fn(),
     startRecorder: vi.fn(),
     enqueueAudio: vi.fn(),
+    clearAudio: vi.fn(),
     tool: vi.fn(),
 }))
 
@@ -22,6 +24,7 @@ vi.mock('./gemini/audioRecorder', () => ({
 vi.mock('./gemini/audioPlayer', () => ({
     GeminiAudioPlayer: class {
         enqueue = mocks.enqueueAudio
+        clearQueue = mocks.clearAudio
         dispose = vi.fn()
     },
 }))
@@ -106,7 +109,7 @@ it('handles provider tool events without item response IDs and continues on the 
     expect(isVoiceSessionStarted()).toBe(true)
 })
 
-it('stops audio capture and clears shared state on a provider error', async () => {
+it('keeps recording when the provider interrupts speech and tears down on session closure', async () => {
     const { status } = setup()
     const started = startRealtimeSession('coding-session', '')
     await waitFor(() => expect(Socket.instances).toHaveLength(1))
@@ -114,11 +117,24 @@ it('stops audio capture and clears shared state on a provider error', async () =
     await socket.receive({ type: 'session.started' })
     await started
 
-    await act(async () => { await socket.receive({ type: 'error', error: { message: 'Provider rejected the request' } }) })
+    await socket.receive({ type: 'session.output_audio.delta', delta: 'first' })
+    await act(async () => { await socket.receive({ type: 'error', error: { message: 'Speech interrupted' } }) })
+    expect(mocks.clearAudio).toHaveBeenCalledOnce()
+    expect(socket.close).not.toHaveBeenCalled()
+    expect(mocks.disposeRecorder).not.toHaveBeenCalled()
+    expect(status).toHaveBeenLastCalledWith('connected')
+
+    const [record] = mocks.startRecorder.mock.calls[0]
+    record('AQI=')
+    expect(socket.sentEvents()).toContainEqual({ type: 'session.input_audio.append', audio: 'AQI=' })
+    await socket.receive({ type: 'session.output_audio.delta', delta: 'second' })
+    expect(mocks.enqueueAudio.mock.calls).toEqual([['first'], ['second']])
+
+    await act(async () => { await socket.receive({ type: 'session.closed', reason: 'content' }) })
 
     expect(socket.close).toHaveBeenCalledOnce()
     expect(mocks.disposeRecorder).toHaveBeenCalledOnce()
-    expect(status).toHaveBeenLastCalledWith('error', 'Provider rejected the request')
+    expect(status).toHaveBeenLastCalledWith('disconnected')
     expect(isVoiceSessionStarted()).toBe(false)
     expect(getCurrentRealtimeSessionId()).toBeNull()
 })
@@ -142,7 +158,7 @@ it('preserves the new coding session if a stopped setup receives its close event
 })
 
 
-it('bounds Unicode context appends and keeps listening after a rejected append', async () => {
+it('bounds Unicode context appends and waits for the complete permission request before asking for speech', async () => {
     const { status } = setup()
     const started = startRealtimeSession('coding-session', '')
     await waitFor(() => expect(Socket.instances).toHaveLength(1))
@@ -152,15 +168,45 @@ it('bounds Unicode context appends and keeps listening after a rejected append',
     socket.send.mockClear()
     const text = '界🎙'.repeat(260)
     getVoiceSession()!.sendContextualUpdate(text)
-    getVoiceSession()!.sendTextMessage(text)
 
     const events = socket.sentEvents()
     expect(events.filter(e => e.type === 'session.thinking.append').map(e => e.content).join('')).toBe(text)
-    expect(events.filter(e => e.type === 'session.commentary.append')).toHaveLength(1)
     expect(events.every(e => new TextEncoder().encode(e.content).length <= 480)).toBe(true)
     await socket.receive({ type: 'error', error: { client_event_id: events[0].event_id, code: 'invalid_value' } })
     expect(socket.close).not.toHaveBeenCalled()
     expect(status).toHaveBeenLastCalledWith('connected')
+    expect(mocks.clearAudio).not.toHaveBeenCalled()
+
+    socket.send.mockClear()
+    const request = formatPermissionRequest('coding-session', 'request-1', 'Read', {
+        explanation: text,
+        path: '/project/final-target.txt',
+    }, 'Codex')
+    getVoiceSession()!.sendTextMessage(request)
+    const chunks = socket.sentEvents()
+    const complete = chunks.map(event => event.content).join('')
+    expect(complete.split('\n').slice(1).join('\n')).toBe(request)
+    expect(chunks[0].content).not.toContain('/project/final-target.txt')
+    expect(chunks.every(event => event.type === 'session.thinking.append' &&
+        new TextEncoder().encode(event.content).length <= 480)).toBe(true)
+
+    for (const chunk of chunks.slice(1)) {
+        await socket.receive({ type: 'session.thinking.appended', client_event_id: chunk.event_id })
+    }
+    expect(socket.sentEvents()).toEqual(chunks)
+    await socket.receive({ type: 'session.thinking.appended', client_event_id: chunks[0].event_id })
+    expect(socket.sentEvents().slice(chunks.length)).toEqual([
+        expect.objectContaining({ type: 'session.commentary.append', content: expect.stringContaining('HAPI voice update') }),
+    ])
+
+    socket.send.mockClear()
+    getVoiceSession()!.sendTextMessage(request)
+    const rejected = socket.sentEvents()
+    await socket.receive({ type: 'error', error: { client_event_id: rejected[0].event_id, code: 'invalid_value' } })
+    for (const chunk of rejected) {
+        await socket.receive({ type: 'session.thinking.appended', client_event_id: chunk.event_id })
+    }
+    expect(socket.sentEvents()).toEqual(rejected)
 })
 
 it('sends only silence when muted and reports disconnection before clearing the callback on unmount', async () => {
