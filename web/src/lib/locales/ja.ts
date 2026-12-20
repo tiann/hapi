@@ -1308,6 +1308,8 @@ export default {
   'settings.voice.credentials.baseUrl': 'ベース URL',
   'settings.voice.credentials.model': 'モデル',
   'settings.voice.credentials.save': 'hub に保存',
+  'settings.voice.credentials.sharedOpenAIKey': 'GPT-Live と音声入力で共有する OpenAI API キー',
+  'settings.voice.credentials.clearSharedOpenAIKey': 'GPT-Live と OpenAI 音声入力のキーを消去',
   'settings.voice.credentials.clear': 'クリア',
   'settings.voice.credentials.saved': '保存しました。プロバイダー一覧を更新しました。',
   'settings.voice.credentials.cleared': 'hub の設定から削除しました。',

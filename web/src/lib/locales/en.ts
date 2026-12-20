@@ -1410,6 +1410,8 @@ export default {
   'settings.voice.credentials.baseUrl': 'Base URL',
   'settings.voice.credentials.model': 'Model',
   'settings.voice.credentials.save': 'Save on hub',
+  'settings.voice.credentials.sharedOpenAIKey': 'OpenAI API key for GPT-Live and dictation',
+  'settings.voice.credentials.clearSharedOpenAIKey': 'Clear key for GPT-Live and OpenAI dictation',
   'settings.voice.credentials.clear': 'Clear',
   'settings.voice.credentials.saved': 'Saved. Provider list updated.',
   'settings.voice.credentials.cleared': 'Cleared from hub settings.',

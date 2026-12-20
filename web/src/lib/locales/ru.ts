@@ -1202,6 +1202,8 @@ export default {
   'settings.voice.credentials.baseUrl': 'Базовый URL',
   'settings.voice.credentials.model': 'Модель',
   'settings.voice.credentials.save': 'Сохранить на хабе',
+  'settings.voice.credentials.sharedOpenAIKey': 'Общий API-ключ OpenAI для GPT-Live и диктовки',
+  'settings.voice.credentials.clearSharedOpenAIKey': 'Очистить ключ для GPT-Live и диктовки OpenAI',
   'settings.voice.credentials.clear': 'Очистить',
   'settings.voice.credentials.saved': 'Сохранено. Список провайдеров обновлён.',
   'settings.voice.credentials.cleared': 'Удалено из настроек хаба.',

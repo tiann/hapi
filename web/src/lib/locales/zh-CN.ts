@@ -1408,6 +1408,8 @@ export default {
   'settings.voice.credentials.baseUrl': 'Base URL',
   'settings.voice.credentials.model': '模型',
   'settings.voice.credentials.save': '保存到 Hub',
+  'settings.voice.credentials.sharedOpenAIKey': 'GPT-Live 和听写共用的 OpenAI API 密钥',
+  'settings.voice.credentials.clearSharedOpenAIKey': '清除 GPT-Live 和 OpenAI 听写的密钥',
   'settings.voice.credentials.clear': '清除',
   'settings.voice.credentials.saved': '已保存。提供商列表已更新。',
   'settings.voice.credentials.cleared': '已从 Hub 设置中清除。',

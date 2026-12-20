@@ -15,6 +15,7 @@ type ToolCall = { call_id: string; name: string; arguments: string }
 type LiveEvent = {
     type: string
     delta?: string
+    delegation_id?: string | null
     error?: { message?: string }
     event?: { type: string; response_id?: string; response?: { id: string }; item?: ToolCall & { type: string } }
 }
@@ -80,9 +81,17 @@ class OpenAILiveSession implements VoiceSession {
     private connect(socket: WebSocket, context: AudioContext, config: VoiceSessionConfig): Promise<void> {
         return new Promise((resolve, reject) => {
             let connected = false
+            const activeResponseByDelegation = new Map<string | null, string>()
             const calls = new Map<string, Map<string, ToolCall>>()
             const handled = new Set<string>()
             const timeout = setTimeout(() => reject(new Error('OpenAI Live setup timed out')), 20000)
+
+            const fail = (error: Error) => {
+                if (this.socket !== socket) return
+                this.dispose()
+                resetRealtimeSessionState()
+                this.onStatusChange?.('error', error.message)
+            }
 
             socket.onmessage = async ({ data }) => {
                 if (this.socket !== socket || typeof data !== 'string') return
@@ -94,7 +103,7 @@ class OpenAILiveSession implements VoiceSession {
                         this.player = new GeminiAudioPlayer(context)
                         await recorder.start(audio => {
                             if (!this.muted) this.send({ type: 'session.input_audio.append', audio }, socket)
-                        }, error => this.onStatusChange?.('error', error.message))
+                        }, error => { if (connected) fail(error) })
                         if (this.socket !== socket) {
                             recorder.dispose()
                             return
@@ -120,14 +129,22 @@ class OpenAILiveSession implements VoiceSession {
                         this.player?.enqueue(event.delta)
                     } else if (event.type === 'response.event') {
                         const response = event.event
-                        if (response?.type === 'response.output_item.done' && response.response_id
+                        const delegationId = event.delegation_id ?? null
+                        if (response?.type === 'response.created' && response.response?.id) {
+                            activeResponseByDelegation.set(delegationId, response.response.id)
+                        }
+                        if (response?.type === 'response.output_item.done'
                             && response.item?.type === 'function_call' && !handled.has(response.item.call_id)) {
-                            const batch = calls.get(response.response_id) ?? new Map<string, ToolCall>()
+                            // Completed item events carry the delegation on the envelope.
+                            const id = response.response_id ?? activeResponseByDelegation.get(delegationId)
+                            if (!id) return
+                            const batch = calls.get(id) ?? new Map<string, ToolCall>()
                             batch.set(response.item.call_id, response.item)
-                            calls.set(response.response_id, batch)
+                            calls.set(id, batch)
                         }
                         if (response?.type === 'response.completed' && response.response?.id) {
                             const id = response.response.id
+                            if (activeResponseByDelegation.get(delegationId) === id) activeResponseByDelegation.delete(delegationId)
                             const batch = [...(calls.get(id)?.values() ?? [])].filter(call => !handled.has(call.call_id))
                             calls.delete(id)
                             if (!batch.length) return
@@ -142,7 +159,7 @@ class OpenAILiveSession implements VoiceSession {
                         throw new Error(event.error?.message || 'OpenAI Live API error')
                     }
                 } catch (error) {
-                    if (connected) this.onStatusChange?.('error', error instanceof Error ? error.message : 'OpenAI Live error')
+                    if (connected) fail(error instanceof Error ? error : new Error('OpenAI Live error'))
                     else {
                         clearTimeout(timeout)
                         reject(error)

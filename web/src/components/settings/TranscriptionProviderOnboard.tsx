@@ -151,6 +151,7 @@ export function TranscriptionProviderOnboard(props: {
         void reload()
     }, [reload])
 
+    const sharesOpenAIKey = provider === 'openai' || provider === 'openai-live'
     const selected = statusForProvider(status, provider)
     const compatible = status?.openaiCompatible
     const baseUrlEditable = compatible?.baseUrlEditable !== false
@@ -361,7 +362,7 @@ export function TranscriptionProviderOnboard(props: {
             ) : null}
 
             <label className="block space-y-1">
-                <span className="text-sm font-medium text-[var(--app-fg)]">{t('settings.voice.credentials.apiKey')}</span>
+                <span className="text-sm font-medium text-[var(--app-fg)]">{t(sharesOpenAIKey ? 'settings.voice.credentials.sharedOpenAIKey' : 'settings.voice.credentials.apiKey')}</span>
                 <input
                     type="password"
                     autoComplete="off"
@@ -437,7 +438,7 @@ export function TranscriptionProviderOnboard(props: {
                     )
                     return canClear ? (
                         <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void clear()}>
-                            {t('settings.voice.credentials.clear')}
+                            {t(sharesOpenAIKey ? 'settings.voice.credentials.clearSharedOpenAIKey' : 'settings.voice.credentials.clear')}
                         </Button>
                     ) : null
                 })()}
