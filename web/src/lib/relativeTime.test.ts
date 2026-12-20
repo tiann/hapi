@@ -77,20 +77,46 @@ describe('formatRelativeTime', () => {
         }) as TFunc)).toBe('session.time.hoursAgo:3')
     })
 
-    it('returns days bucket for sub-week deltas', () => {
-        expect(formatRelativeTime(NOW - 4 * 24 * 60 * 60_000, ((key, params) => {
-            return `${key}:${params?.n ?? ''}`
-        }) as TFunc)).toBe('session.time.daysAgo:4')
+    it('returns days bucket through 13 days', () => {
+        const keyed: TFunc = (key, params) => `${key}:${params?.n ?? ''}`
+        expect(formatRelativeTime(NOW - 4 * 24 * 60 * 60_000, keyed)).toBe('session.time.daysAgo:4')
+        expect(formatRelativeTime(NOW - 13 * 24 * 60 * 60_000, keyed)).toBe('session.time.daysAgo:13')
     })
 
-    it('falls back to the padded session-list date for >= 1 week', () => {
-        const tenDaysAgo = NOW - 10 * 24 * 60 * 60_000
-        const out = formatRelativeTime(tenDaysAgo, t)
-        expect(out).toBe(formatSessionListDate(new Date(tenDaysAgo)))
+    it('returns weeks bucket between 2 weeks and under 2 months', () => {
+        const keyed: TFunc = (key, params) => `${key}:${params?.n ?? ''}`
+        expect(formatRelativeTime(NOW - 15 * 24 * 60 * 60_000, keyed)).toBe('session.time.weeksAgo:2')
+        expect(formatRelativeTime(NOW - 45 * 24 * 60 * 60_000, keyed)).toBe('session.time.weeksAgo:6')
     })
 
-    it('uses the padded date after the relative-time window', () => {
-        vi.setSystemTime(new Date(2026, 6, 21, 12, 0))
+    it('returns months bucket from ~2 months until almost a year', () => {
+        const keyed: TFunc = (key, params) => `${key}:${params?.n ?? ''}`
+        expect(formatRelativeTime(NOW - 70 * 24 * 60 * 60_000, keyed)).toBe('session.time.monthsAgo:2')
+        expect(formatRelativeTime(NOW - 300 * 24 * 60 * 60_000, keyed)).toBe('session.time.monthsAgo:10')
+    })
+
+    it('returns almost-one-year for the final stretch under 365 days', () => {
+        expect(formatRelativeTime(NOW - 340 * 24 * 60 * 60_000, t)).toBe('session.time.almostOneYearAgo')
+        expect(formatRelativeTime(NOW - 364 * 24 * 60 * 60_000, t)).toBe('session.time.almostOneYearAgo')
+    })
+
+    it('falls back to the padded session-list date at >= 1 year', () => {
+        const yearAgo = NOW - 400 * 24 * 60 * 60_000
+        const out = formatRelativeTime(yearAgo, t)
+        expect(out).toBe(formatSessionListDate(new Date(yearAgo)))
+    })
+
+    it('lands on the correct bucket at each exact threshold', () => {
+        const keyed: TFunc = (key, params) => `${key}:${params?.n ?? ''}`
+        expect(formatRelativeTime(NOW - 14 * 24 * 60 * 60_000, keyed)).toBe('session.time.weeksAgo:2')
+        expect(formatRelativeTime(NOW - 60 * 24 * 60 * 60_000, keyed)).toBe('session.time.monthsAgo:2')
+        expect(formatRelativeTime(NOW - 330 * 24 * 60 * 60_000, t)).toBe('session.time.almostOneYearAgo')
+        const exactlyOneYearAgo = NOW - 365 * 24 * 60 * 60_000
+        expect(formatRelativeTime(exactlyOneYearAgo, t)).toBe(formatSessionListDate(new Date(exactlyOneYearAgo)))
+    })
+
+    it('uses the padded date once a full year has passed', () => {
+        vi.setSystemTime(new Date(2027, 6, 21, 12, 0))
         expect(formatRelativeTime(new Date(2026, 6, 7, 9, 0).getTime(), t)).toBe('2026/07/07')
     })
 
