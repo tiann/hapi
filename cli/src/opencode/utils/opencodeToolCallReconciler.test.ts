@@ -92,9 +92,9 @@ function fakeDb(fixture: DbFixture, recorded?: RecordedQuery[]): ReconcilerDatab
                     get: () => (fixture.withPartTable === false ? undefined : { name: 'session_part' })
                 };
             }
-            if (trimmed.startsWith('SELECT id, parent_id FROM session_v2')) {
+            if (trimmed.startsWith('SELECT id FROM session_v2')) {
                 return {
-                    all: () => fixture.sessions.map(([id, parentId]) => ({ id, parent_id: parentId })),
+                    all: () => fixture.sessions.map(([id]) => ({ id })),
                     get: () => fixture.sessions[0] ?? undefined
                 };
             }
@@ -159,7 +159,7 @@ function singleRootDb(rows: RawPartRow[], fetched?: Array<{ message_id: string; 
     return {
         prepare: (sql: string) => {
             if (sql.includes('sqlite_master')) return { all: () => [], get: () => ({ name: 'session_part' }) };
-            if (sql.includes('FROM session_v2')) return { all: () => [{ id: 'ses_root', parent_id: null }], get: () => undefined };
+            if (sql.includes('FROM session_v2')) return { all: () => [{ id: 'ses_root' }], get: () => undefined };
             if (sql.startsWith('SELECT data')) {
                 return {
                     all: () => [],
@@ -212,44 +212,30 @@ describe('OpencodeToolCallReconciler', () => {
         vi.mocked(logger.warn).mockClear();
     });
 
-    it('emits root and child tool parts as tool-call + tool-result pairs and leaves other sessions alone', async () => {
+    it('emits the root session tool part as a tool-call + tool-result pair and leaves other sessions alone', async () => {
         const emitted = await reconcile({
-            sessions: [['ses_root', null], ['ses_child1', 'ses_root'], ['ses_child2', 'ses_root'], ['ses_other', null]],
+            sessions: [['ses_root', null], ['ses_other', null]],
             parts: [
                 {
                     ...toolPart({
                         callId: 'call-root',
                         timeCreated: IN_WINDOW,
                         timeUpdated: IN_WINDOW + 500,
+                        metadata: { exit: 0 },
                         content: [{ type: 'text', text: 'file list' }, { type: 'text', text: 'done' }]
                     }),
                     sessionId: 'ses_root'
                 },
-                {
-                    ...toolPart({
-                        callId: 'call-child',
-                        name: 'edit',
-                        input: { path: 'a.ts', oldString: 'a', newString: 'b' },
-                        timeCreated: IN_WINDOW + 1000,
-                        timeUpdated: IN_WINDOW + 1500,
-                        metadata: { exit: 0 },
-                        content: [{ type: 'text', text: 'patched' }]
-                    }),
-                    sessionId: 'ses_child1'
-                },
-                { ...toolPart({ callId: 'call-child2', timeCreated: IN_WINDOW + 2000, timeUpdated: IN_WINDOW + 2500 }), sessionId: 'ses_child2' },
                 { ...toolPart({ callId: 'call-other', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 }), sessionId: 'ses_other' }
             ]
         });
 
         // The unrelated session's call is not part of this session's scope.
-        expect(emitted).toHaveLength(6);
+        expect(emitted).toHaveLength(2);
 
-        const [rootCall, rootResult, childCall, childResult] = emitted;
+        const [rootCall, rootResult] = emitted;
         const rootCallMessage = rootCall.message as ToolCallMessage;
         const rootResultMessage = rootResult.message as ToolResultMessage;
-        const childCallMessage = childCall.message as ToolCallMessage;
-        const childResultMessage = childResult.message as ToolResultMessage;
         // Same message family the ACP path emits, under the same lifetime-id
         // spelling: <native call id>#<uuid>.
         expect(rootCallMessage).toMatchObject({
@@ -259,20 +245,18 @@ describe('OpencodeToolCallReconciler', () => {
             status: 'completed'
         });
         expect(rootCallMessage.id).toMatch(/^call-root#[0-9a-f-]{36}$/);
+        // Content blocks resolve to the output text; stored metadata rides
+        // alongside it, like the ACP adapter's rawOutput.
         expect(rootResultMessage).toEqual({
             type: 'tool_result',
             id: rootCallMessage.id,
-            output: 'file listdone',
+            output: { output: 'file listdone', metadata: { exit: 0 } },
             status: 'completed'
         });
         // createdAt: the call card is placed at the part's creation, the
         // result at its completion.
         expect(rootCall.createdAt).toBe(IN_WINDOW);
         expect(rootResult.createdAt).toBe(IN_WINDOW + 500);
-        // call and result of one call share the lifetime id.
-        expect(childResultMessage.id).toBe(childCallMessage.id);
-        expect(childResultMessage).toMatchObject({ type: 'tool_result', status: 'completed', output: { output: 'patched', metadata: { exit: 0 } } });
-        expect(childCallMessage).toMatchObject({ type: 'tool_call', status: 'completed' });
     });
 
     it('reports a failed call with the stored error, like the ACP failed update does', async () => {
@@ -433,102 +417,35 @@ describe('OpencodeToolCallReconciler', () => {
         expect(emitted).toHaveLength(2);
     });
 
-    it('skips ids already shown over ACP, from lifetime ids and child-prefixed ids', async () => {
+    it('skips ids already shown over ACP, from lifetime ids', async () => {
         const emitted = await reconcile({
-            sessions: [['ses_root', null], ['ses_child1', 'ses_root']],
+            sessions: [['ses_root', null]],
             parts: [
                 { ...toolPart({ callId: 'call-shown', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 }), sessionId: 'ses_root' },
-                { ...toolPart({ callId: 'call-child-shown', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 200 }), sessionId: 'ses_child1' },
                 { ...toolPart({ callId: 'call-new', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 300 }), sessionId: 'ses_root' }
             ]
         }, {
-            // The ACP path's ids: root lifetime id, child lifetime id (the
-            // native id keeps OpenCode's <childSessionId>:<callId> prefix).
-            markSeen: [
-                'call-shown#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b',
-                'ses_child1:call-child-shown#9b1c2d3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e'
-            ]
+            // The ACP path's id for the shown root call: its lifetime id.
+            markSeen: ['call-shown#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b']
         });
         const callIds = emitted.filter(entry => entry.message.type === 'tool_call').map(entry => (entry.message as { id: string }).id);
         expect(callIds).toHaveLength(1);
         expect(callIds[0]).toMatch(/^call-new#/);
     });
 
-    it('backfills a child-session call whose id the root session already showed', async () => {
+    it('does not backfill a descendant session tool part even when it is terminal and in the window', async () => {
+        // OpenCode's committed rewind deletes the rewound session's own
+        // messages but leaves descendant sessions and their parts in
+        // storage; a scope walk over parent_id would re-insert a
+        // subagent's call into the rewound transcript. Only the attached
+        // root session is read.
         const emitted = await reconcile({
             sessions: [['ses_root', null], ['ses_child1', 'ses_root']],
             parts: [
-                { ...toolPart({ callId: 'call-X', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 }), sessionId: 'ses_root' },
-                { ...toolPart({ callId: 'call-X', timeCreated: IN_WINDOW + 200, timeUpdated: IN_WINDOW + 300 }), sessionId: 'ses_child1' }
+                { ...toolPart({ callId: 'call-child', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 }), sessionId: 'ses_child1' }
             ]
-        }, {
-            // The ACP path showed the root call whose native id is call-X.
-            markSeen: ['call-X#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b']
         });
-        // Call ids are per-session vocabulary: the root part stays skipped,
-        // but the child's same-id call was never shown and must be backfilled
-        // under the child's session-scoped id.
-        expect(emitted).toHaveLength(2);
-        expect((emitted[0].message as ToolCallMessage).id).toMatch(/^ses_child1:call-X#/);
-    });
-
-    it('backfills a root call whose id a child-session backfill already used', async () => {
-        const fixture: DbFixture = {
-            sessions: [['ses_root', null], ['ses_child1', 'ses_root']],
-            parts: [
-                { ...toolPart({ callId: 'call-shared', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 }), sessionId: 'ses_child1' }
-            ]
-        };
-        const emitted: Emitted[] = [];
-        const reconciler = new OpencodeToolCallReconciler({
-            rootSessionId: 'ses_root',
-            attachedAtMs: ATTACHED_AT,
-            isRuntimeBusy: () => false,
-            onMessage: (message, createdAt, localId) => { emitted.push({ message, createdAt, localId }); return 'stored'; },
-            databasePath: '/unused/opencode.db',
-            openDatabase: async () => fakeDb(fixture),
-            now: () => NOW
-        });
-        // The child's call is backfilled first…
-        await reconciler.runOnce();
-        expect(emitted).toHaveLength(2);
-        // …then a root part with the same session-scoped id turns terminal.
-        fixture.parts.push({ ...toolPart({ callId: 'call-shared', timeCreated: IN_WINDOW + 200, timeUpdated: IN_WINDOW + 300 }), sessionId: 'ses_root' });
-        await reconciler.runOnce();
-        expect(emitted).toHaveLength(4);
-    });
-
-    it('backfills a root call after a child backfill marked its own session-scoped key', async () => {
-        const emitted: Emitted[] = [];
-        const fixture: DbFixture = {
-            sessions: [['ses_root', null], ['ses_child1', 'ses_root']],
-            parts: [
-                { ...toolPart({ callId: 'call-shared', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 }), sessionId: 'ses_child1' }
-            ]
-        };
-        const reconciler = new OpencodeToolCallReconciler({
-            rootSessionId: 'ses_root',
-            attachedAtMs: ATTACHED_AT,
-            isRuntimeBusy: () => false,
-            // The launcher no longer loops backfill emissions through
-            // markSeen: the reconciler marks each confirmed call itself,
-            // under the session-scoped key of its own emission.
-            onMessage: (message, createdAt, localId) => { emitted.push({ message, createdAt, localId }); return 'stored'; },
-            databasePath: '/unused/opencode.db',
-            openDatabase: async () => fakeDb(fixture),
-            now: () => NOW
-        });
-        // Pass 1 backfills the child's call; its confirmed mark must land
-        // on the child's session-scoped key, never the bare id.
-        await reconciler.runOnce();
-        expect(emitted).toHaveLength(2);
-        expect((emitted[0].message as ToolCallMessage).id).toMatch(/^ses_child1:call-shared#[0-9a-f-]{36}$/);
-        // Pass 2: the root part with the same native id is a different call
-        // (per-session id vocabulary) and must still be backfilled.
-        fixture.parts.push({ ...toolPart({ callId: 'call-shared', timeCreated: IN_WINDOW + 200, timeUpdated: IN_WINDOW + 300 }), sessionId: 'ses_root' });
-        await reconciler.runOnce();
-        expect(emitted).toHaveLength(4);
-        expect((emitted[2].message as ToolCallMessage).id).toMatch(/^call-shared#/);
+        expect(emitted).toEqual([]);
     });
 
     it('emits each call at most once: the second pass is a no-op', async () => {
@@ -546,11 +463,12 @@ describe('OpencodeToolCallReconciler', () => {
             parts: [toolPart({ callId: 'call-win', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 })]
         }, { recorded });
         const queries = recorded.filter(entry => entry.sql.includes('time_created >= ?'));
-        expect(queries).toHaveLength(2);
-        for (const query of queries) {
-            // The window starts exactly at the attach moment.
-            expect(query.params[1]).toBe(ATTACHED_AT);
-        }
+        // Only the attached root session is read — the descendant session's
+        // parts are never queried.
+        expect(queries).toHaveLength(1);
+        expect(queries[0]!.params[0]).toBe('ses_root');
+        // The window starts exactly at the attach moment.
+        expect(queries[0]!.params[1]).toBe(ATTACHED_AT);
     });
 
     it('reads payloads only for aged, unseen rows', async () => {
@@ -695,17 +613,6 @@ describe('OpencodeToolCallReconciler', () => {
         expect(logger.debug).toHaveBeenCalledWith(
             expect.stringContaining('ses_root not found in session_v2')
         );
-    });
-
-    it('terminates the scope walk on a parent_id cycle reachable from the root', async () => {
-        // Corrupt storage: the root and one child name each other as parent.
-        // The walk must skip ids already in scope instead of looping forever.
-        const emitted = await reconcile({
-            sessions: [['ses_root', 'ses_a'], ['ses_a', 'ses_root']],
-            parts: [{ ...toolPart({ callId: 'call-cycle', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 }), sessionId: 'ses_a' }]
-        });
-        expect(emitted).toHaveLength(2);
-        expect((emitted[0].message as ToolCallMessage).id).toMatch(/^ses_a:call-cycle#/);
     });
 
     it('never ticks while a prompt turn is running', async () => {
@@ -1375,7 +1282,7 @@ describe('OpencodeToolCallReconciler', () => {
  * migration.
  */
 describe('OpencodeToolCallReconciler against a real sqlite file', () => {
-    it('reads root + child parts with the real schema and skips out-of-scope rows', () => {
+    it('reads root parts with the real schema and skips descendant and out-of-scope rows', () => {
         const dir = mkdtempSync(join(tmpdir(), 'opencode-tool-reconciler-'));
         const databasePath = join(dir, 'opencode.db');
         writeFileSync(databasePath, '');
@@ -1439,14 +1346,14 @@ describe('OpencodeToolCallReconciler against a real sqlite file', () => {
             second: number;
             emitted: Array<{ type: string; id: string; createdAt: number }>;
         };
-        // Root + child calls emitted, each as call + result; the unrelated
-        // session, the pre-attach part and the non-terminal part are skipped.
-        expect(output.first).toBe(2);
+        // The root call is emitted as call + result; the descendant session's
+        // call, the unrelated session's call, the pre-attach part and the
+        // non-terminal part are all skipped.
+        expect(output.first).toBe(1);
         // Idempotent: the second pass re-reads the same rows and emits nothing.
         expect(output.second).toBe(0);
-        expect(output.emitted.map(entry => entry.type)).toEqual(['tool_call', 'tool_result', 'tool_call', 'tool_result']);
+        expect(output.emitted.map(entry => entry.type)).toEqual(['tool_call', 'tool_result']);
         expect(output.emitted[0].id).toMatch(/^call-root#[0-9a-f-]{36}$/);
-        expect(output.emitted[2].id).toMatch(/^ses_child1:call-child#/);
         expect(output.emitted[0].createdAt).toBe(110000);
         expect(output.emitted[1].createdAt).toBe(110010);
     });

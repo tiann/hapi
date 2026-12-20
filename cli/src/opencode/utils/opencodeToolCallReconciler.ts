@@ -20,6 +20,11 @@ import { normalizeAcpToolContent, resolveToolResultOutput } from '@/agent/backen
  * Scope is deliberately narrow:
  * - only the v2 sqlite layout (`session_v2` / `session_part`); v1 storage is
  *   out of scope, and a missing `session_part` table disables the reconciler;
+ * - only the attached root session's own parts — never a descendant
+ *   (subagent) session: OpenCode's committed rewind deletes the rewound
+ *   session's messages but leaves descendant sessions and their parts in
+ *   storage, so a pass that walked `parent_id` would re-insert a
+ *   subagent's call into a transcript the rewind already removed it from;
  * - only parts created at or after the moment this launcher run attached to
  *   the native session (older parts predate this run — the hub may already
  *   hold them);
@@ -186,7 +191,6 @@ export type OpencodeToolCallReconcilerOptions = {
 
 type SessionRow = {
     id?: unknown;
-    parent_id?: unknown;
 };
 
 type ToolPartRow = {
@@ -302,8 +306,7 @@ export class OpencodeToolCallReconciler {
     /**
      * Native tool call ids HAPI has already shown in this run — filled from
      * every tool event the ACP path emits (see `markSeen`) and from every
-     * call whose sends the hub acked as stored, under the session-scoped
-     * spelling `seenKey` produces.
+     * call whose sends the hub acked as stored.
      */
     private readonly seenNativeCallIds = new Set<string>();
 
@@ -381,23 +384,20 @@ export class OpencodeToolCallReconciler {
             if (this.options.isRuntimeBusy()) return 0;
             const db = this.db;
             if (!db) return 0;
-            const scope = this.collectScope(this.readSessions(db));
-            if (scope === null) return 0;
+            if (!this.rootSessionPresent(this.readSessions(db))) return 0;
             let emitted = 0;
             const nowMs = (this.options.now ?? Date.now)();
             // The window starts exactly at the attach moment: a part created
             // before this run attached may already be shown (the hub holds
             // earlier runs' cards), and re-emitting it would duplicate one.
             const windowStart = this.options.attachedAtMs;
-            for (const sessionId of scope) {
-                for (const row of this.readToolParts(db, sessionId, windowStart)) {
-                    if (await this.emitPart(db, sessionId, row, windowStart, nowMs)) emitted++;
-                    // The gate can close while a send was awaiting its ack (a
-                    // prompt starting, a rewind reserving the transcript):
-                    // stop the pass and leave the remaining calls unseen for
-                    // the next one.
-                    if (this.options.isRuntimeBusy()) return emitted;
-                }
+            for (const row of this.readToolParts(db, this.options.rootSessionId, windowStart)) {
+                if (await this.emitPart(db, row, windowStart, nowMs)) emitted++;
+                // The gate can close while a send was awaiting its ack (a
+                // prompt starting, a rewind reserving the transcript):
+                // stop the pass and leave the remaining calls unseen for
+                // the next one.
+                if (this.options.isRuntimeBusy()) return emitted;
             }
             return emitted;
         } catch (error) {
@@ -488,7 +488,7 @@ export class OpencodeToolCallReconciler {
 
     private readSessions(db: ReconcilerDatabase): SessionRow[] | null {
         try {
-            return db.prepare('SELECT id, parent_id FROM session_v2').all() as SessionRow[];
+            return db.prepare('SELECT id FROM session_v2').all() as SessionRow[];
         } catch (error) {
             logger.debug('[opencode-tool-call-reconciler] session_v2 read failed', error);
             return null;
@@ -496,43 +496,20 @@ export class OpencodeToolCallReconciler {
     }
 
     /**
-     * The root session plus all descendants via `parent_id`, or null when the
-     * launcher's native session id is not a `session_v2.id` (nothing in this
-     * storage corresponds to the attached session).
+     * Whether the launcher's native session id exists as a `session_v2` row
+     * (when it does not, nothing in this storage corresponds to the attached
+     * session and the pass is skipped). Only the attached root session is
+     * ever read — descendant sessions are deliberately out of scope (see the
+     * module comment).
      */
-    private collectScope(rows: SessionRow[] | null): string[] | null {
-        if (rows === null) return null;
-        const childrenOf = new Map<string, string[]>();
-        let rootFound = false;
-        for (const row of rows) {
-            const id = asString(row.id);
-            if (!id) continue;
-            if (id === this.options.rootSessionId) rootFound = true;
-            const parentId = asString(row.parent_id);
-            if (!parentId) continue;
-            const siblings = childrenOf.get(parentId);
-            if (siblings) siblings.push(id);
-            else childrenOf.set(parentId, [id]);
+    private rootSessionPresent(rows: SessionRow[] | null): boolean {
+        if (rows === null) return false;
+        if (rows.some(row => asString(row.id) === this.options.rootSessionId)) return true;
+        if (!this.missingRootLogged) {
+            this.missingRootLogged = true;
+            logger.debug(`[opencode-tool-call-reconciler] native session ${this.options.rootSessionId} not found in session_v2; skipping`);
         }
-        if (!rootFound) {
-            if (!this.missingRootLogged) {
-                this.missingRootLogged = true;
-                logger.debug(`[opencode-tool-call-reconciler] native session ${this.options.rootSessionId} not found in session_v2; skipping`);
-            }
-            return null;
-        }
-        const scope = [this.options.rootSessionId];
-        const inScope = new Set(scope);
-        for (let index = 0; index < scope.length; index++) {
-            for (const childId of childrenOf.get(scope[index]) ?? []) {
-                // Corrupt parentage can cycle within the tree; skip ids
-                // already in scope so the walk always terminates.
-                if (inScope.has(childId)) continue;
-                inScope.add(childId);
-                scope.push(childId);
-            }
-        }
-        return scope;
+        return false;
     }
 
     /**
@@ -587,23 +564,12 @@ export class OpencodeToolCallReconciler {
         }
     }
 
-    /**
-     * The dedupe-set spelling of one call id. Call ids are per-session
-     * vocabulary, so the key is scoped to the session that owns the id: root
-     * calls keep the bare id (what the ACP path emits for them), child calls
-     * use OpenCode's `<childSessionId>:<callId>` prefix. A bare id seen in
-     * one session must never suppress the same id in another.
-     */
-    private seenKey(sessionId: string, nativeCallId: string): string {
-        return sessionId === this.options.rootSessionId ? nativeCallId : `${sessionId}:${nativeCallId}`;
-    }
-
-    private isSeen(sessionId: string, nativeCallId: string): boolean {
-        return this.seenNativeCallIds.has(this.seenKey(sessionId, nativeCallId));
+    private isSeen(nativeCallId: string): boolean {
+        return this.seenNativeCallIds.has(nativeCallId);
     }
 
     /** Emits one eligible part; returns whether the hub confirmed it stored. */
-    private async emitPart(db: ReconcilerDatabase, sessionId: string, row: ToolPartRow, windowStart: number, nowMs: number): Promise<boolean> {
+    private async emitPart(db: ReconcilerDatabase, row: ToolPartRow, windowStart: number, nowMs: number): Promise<boolean> {
         const timeCreated = typeof row.time_created === 'number' ? row.time_created : null;
         const timeUpdated = typeof row.time_updated === 'number' ? row.time_updated : null;
         if (timeCreated === null || timeUpdated === null) return false;
@@ -615,7 +581,7 @@ export class OpencodeToolCallReconciler {
         // below, after their payload has been fetched.
         if (timeUpdated > nowMs - this.terminalAgeMs) return false;
         const storedCallId = asString(row.call_id);
-        if (storedCallId !== null && this.isSeen(sessionId, storedCallId)) return false;
+        if (storedCallId !== null && this.isSeen(storedCallId)) return false;
         const payload = this.readToolPartPayload(db, row);
         if (payload === null) return false;
         let part: unknown;
@@ -638,15 +604,11 @@ export class OpencodeToolCallReconciler {
         if (payload.timeUpdated > nowMs - this.terminalAgeMs) return false;
         // Empty strings count as absent, same as null.
         const nativeCallId = asString(part.id) || payload.callId;
-        if (!nativeCallId || this.isSeen(sessionId, nativeCallId)) return false;
+        if (!nativeCallId || this.isSeen(nativeCallId)) return false;
         const name = asString(part.name);
         if (!name) return false;
 
-        // Built from the session-scoped native id: a child card carries the
-        // same `<childSessionId>:<callId>#<uuid>` spelling the live ACP path
-        // emits, and the dedupe key stays scoped to the session that owns
-        // the call id.
-        const key = this.seenKey(sessionId, nativeCallId);
+        const key = nativeCallId;
         let call = this.backfillCalls.get(key);
         if (call === undefined) {
             call = { lifetimeId: formatToolCallLifetimeId(key), unconfirmedAttempts: 0, skipUntilMs: 0, sentLocalIds: new Set() };

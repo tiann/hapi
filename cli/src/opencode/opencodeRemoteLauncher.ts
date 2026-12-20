@@ -588,8 +588,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
 
         // The ACP session id is OpenCode's own session id (it is what the REST
         // transcript/compact bridges address and what rewind journals verify),
-        // so the reconciler can look it up in v2 storage and walk its child
-        // sessions. v1 storage has no session_part table; the reconciler is
+        // so the reconciler can look it up in v2 storage as the attached root
+        // session. v1 storage has no session_part table; the reconciler is
         // v2-only.
         if (isV2) {
             this.toolCallReconciler = new OpencodeToolCallReconciler({
