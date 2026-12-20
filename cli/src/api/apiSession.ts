@@ -1321,7 +1321,8 @@ if (isReconnect) {
                 callLocalId: pair.callLocalId,
                 resultLocalId: pair.resultLocalId,
                 callCreatedAt: pair.callCreatedAt,
-                resultCreatedAt: pair.resultCreatedAt
+                resultCreatedAt: pair.resultCreatedAt,
+                nativeMessageId: pair.nativeMessageId
             })
             .then((response: MessageSendAck | undefined) => response?.result === 'stored'
                 ? 'stored'

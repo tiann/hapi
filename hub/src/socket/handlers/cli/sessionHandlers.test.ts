@@ -1296,6 +1296,7 @@ describe('backfilled tool-call pair storage', () => {
         resultLocalId: string
         callCreatedAt: number
         resultCreatedAt: number
+        nativeMessageId?: string
     } {
         return {
             sid,
@@ -1304,7 +1305,8 @@ describe('backfilled tool-call pair storage', () => {
             callLocalId: `opencode-backfill:${callId}:call`,
             resultLocalId: `opencode-backfill:${callId}:result`,
             callCreatedAt,
-            resultCreatedAt
+            resultCreatedAt,
+            nativeMessageId: 'native-msg-1'
         }
     }
 
@@ -1344,7 +1346,8 @@ describe('backfilled tool-call pair storage', () => {
         expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(0)
         // The marker is part of the stored content, not stripped on the way
         // in: the rows stay self-describing as backfill provenance.
-        expect(rows[0]!.content).toMatchObject({ meta: { isBackfilledToolCall: true } })
+        expect(rows[0]!.content).toMatchObject({ meta: { isBackfilledToolCall: true, nativeMessageId: 'native-msg-1' } })
+        expect(rows[1]!.content).toMatchObject({ meta: { isBackfilledToolCall: true, nativeMessageId: 'native-msg-1' } })
         // Both rows were published after the commit: one room update and one
         // webapp message-received event each.
         expect(socket.roomEvents.filter(event => event.event === 'update')).toHaveLength(2)
@@ -1472,7 +1475,7 @@ describe('a backfill pair whose acknowledgement is not a function', () => {
     // guard as the metadata handler), it must not take the hub down.
     const notAFunction = 'not-a-function' as unknown as (response: unknown) => void
 
-    function pairFor(sid: string): { sid: string; call: unknown; result: unknown; callLocalId: string; resultLocalId: string; callCreatedAt: number; resultCreatedAt: number } {
+    function pairFor(sid: string): { sid: string; call: unknown; result: unknown; callLocalId: string; resultLocalId: string; callCreatedAt: number; resultCreatedAt: number; nativeMessageId: string } {
         const callId = 'call-1'
         return {
             sid,
@@ -1495,7 +1498,8 @@ describe('a backfill pair whose acknowledgement is not a function', () => {
             callLocalId: `opencode-backfill:${callId}:call`,
             resultLocalId: `opencode-backfill:${callId}:result`,
             callCreatedAt: Date.now() - 1000,
-            resultCreatedAt: Date.now() - 900
+            resultCreatedAt: Date.now() - 900,
+            nativeMessageId: 'native-msg-1'
         }
     }
 

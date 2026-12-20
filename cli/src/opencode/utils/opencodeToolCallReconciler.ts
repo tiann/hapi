@@ -118,6 +118,9 @@ export type BackfillCallPair = {
     resultCreatedAt: number;
     /** The resend key the hub dedupes the result row on. */
     resultLocalId: string;
+    /** The native part's message id, stored on both hub rows so a rewind can
+     *  keep or drop the pair with the native message it came from. */
+    nativeMessageId: string;
 };
 
 /**
@@ -823,7 +826,8 @@ export class OpencodeToolCallReconciler {
                 status: state.status === 'completed' ? 'completed' : 'failed'
             },
             resultCreatedAt: payload.timeUpdated,
-            resultLocalId
+            resultLocalId,
+            nativeMessageId: payload.messageId
         });
         call.sentLocalIds.add(callLocalId);
         call.sentLocalIds.add(resultLocalId);

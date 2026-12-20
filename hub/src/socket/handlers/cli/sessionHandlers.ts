@@ -126,8 +126,21 @@ const backfillToolCallSchema = z.object({
     callLocalId: z.string().min(1),
     resultLocalId: z.string().min(1),
     callCreatedAt: z.number(),
-    resultCreatedAt: z.number()
+    resultCreatedAt: z.number(),
+    nativeMessageId: z.string().min(1)
 })
+
+/** Record the native message id in the stored content's meta, alongside the
+ *  other backfill provenance, on both halves alike. The rewind cut reads it
+ *  back to keep or drop the pair with the native message it came from. */
+function withBackfillNativeMessageId(content: unknown, nativeMessageId: string): unknown {
+    if (!content || typeof content !== 'object' || Array.isArray(content)) return content
+    const envelope = content as Record<string, unknown>
+    const existing = envelope.meta && typeof envelope.meta === 'object' && !Array.isArray(envelope.meta)
+        ? envelope.meta as Record<string, unknown>
+        : {}
+    return { ...envelope, meta: { ...existing, nativeMessageId } }
+}
 
 export type SessionHandlersDeps = {
     store: Store
@@ -360,7 +373,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         if (!parsed.success) {
             return
         }
-        const { sid, call, result, callLocalId, resultLocalId, callCreatedAt, resultCreatedAt } = parsed.data
+        const { sid, call, result, callLocalId, resultLocalId, callCreatedAt, resultCreatedAt, nativeMessageId } = parsed.data
         // Backfill fence: the pair must not be stored while an OpenCode
         // rewind owns the transcript — the changed transcript fails the
         // reservation's source-hash check at preparation. Resolve fresh (the
@@ -389,11 +402,11 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         // the CLI retries it under the same local ids.
         try {
             const stored = store.messages.addBackfilledToolCallPair(sid, {
-                content: call,
+                content: withBackfillNativeMessageId(call, nativeMessageId),
                 localId: callLocalId,
                 createdAt: callCreatedAt
             }, {
-                content: result,
+                content: withBackfillNativeMessageId(result, nativeMessageId),
                 localId: resultLocalId,
                 createdAt: resultCreatedAt
             })

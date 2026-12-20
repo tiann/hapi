@@ -5009,7 +5009,7 @@ export class SyncEngine {
                         if (nextIndex >= 0) indexes[local] = nextIndex
                     }
                     if (JSON.stringify(Object.entries(indexes).sort()) !== JSON.stringify(Object.entries(report.indexes ?? {}).sort())) throw new Error('Retained locator mismatch')
-                    this.store.messages.truncateOpenCodeRewind(sessionId, op.cutoffSeq, hubBoundary.id)
+                    this.store.messages.truncateOpenCodeRewind(sessionId, op.cutoffSeq, hubBoundary.id, new Set(checkpoint.messageIds))
                     next = { ...op, phase: 'committed' }
                     nextMetadata = { ...metadata, opencodeHistoryCheckpoint: checkpoint, conversationHistoryIndexes: indexes,
                         conversationHistoryPoints: Object.fromEntries(Object.keys(indexes).map(key => [key, true as const])) }

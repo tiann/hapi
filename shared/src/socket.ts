@@ -266,7 +266,9 @@ export type MessageSendAck = { result: 'stored' } | { result: 'deferred' }
  * `call`/`result` are the full agent-message envelopes the hub stores as the
  * rows' content; the local ids are the stable resend keys the hub dedupes
  * on; the createdAt values are the part's own timestamps, and the hub stores
- * both rows already invoked at them.
+ * both rows already invoked at them. nativeMessageId is the native part's
+ * message id, stored on both rows so a rewind can keep or drop the pair with
+ * the native message it came from.
  */
 export type BackfillToolCallSend = {
     sid: string
@@ -276,6 +278,7 @@ export type BackfillToolCallSend = {
     resultLocalId: string
     callCreatedAt: number
     resultCreatedAt: number
+    nativeMessageId: string
 }
 
 export interface ClientToServerEvents {

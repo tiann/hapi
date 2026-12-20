@@ -505,6 +505,48 @@ describe('OpenCode durable Hub rewind commit', () => {
         } finally { f.engine.stop() }
     })
 
+    it('commits a backfilled pair with its native message: retained pair kept whole, dropped pair deleted whole', async () => {
+        const f = fixture()
+        let operation!: OpenCodeRewindOperation
+        const hashes = { sourceHash: 'a'.repeat(64), prefixHash: 'b'.repeat(64) }
+        const backfillContent = (kind: 'call' | 'result', nativeMessageId: string) => ({
+            role: 'agent',
+            content: { type: 'backfill', kind, nativeMessageId },
+            meta: { sentFrom: 'cli', isBackfilledToolCall: true, nativeMessageId }
+        })
+        try {
+            // The boundary row is the `two` user message; its invoked time is
+            // the positional cut. The dropped pair sits wholly before it and
+            // the retained pair wholly after it, so only the native message id
+            // can decide each pair's fate.
+            const boundaryRow = f.store.messages.getAllMessages(f.id).find(message => message.localId === 'two')!
+            const boundaryAt = boundaryRow.invokedAt!
+            const dropped = f.store.messages.addBackfilledToolCallPair(
+                f.id,
+                { content: backfillContent('call', 'a2'), localId: 'opencode-backfill:bounce-dropped:call', createdAt: boundaryAt - 2_000 },
+                { content: backfillContent('result', 'a2'), localId: 'opencode-backfill:bounce-dropped:result', createdAt: boundaryAt - 1_000 }
+            )
+            const retained = f.store.messages.addBackfilledToolCallPair(
+                f.id,
+                { content: backfillContent('call', 'a1'), localId: 'opencode-backfill:bounce-retained:call', createdAt: boundaryAt + 1_000 },
+                { content: backfillContent('result', 'a1'), localId: 'opencode-backfill:bounce-retained:result', createdAt: boundaryAt + 2_000 }
+            )
+            ;(f.engine as any).rpcGateway.rewindConversation = async (_id: string, request: { opencodeRewind: OpenCodeRewindOperation }) => {
+                operation = request.opencodeRewind
+                const clearedCheckpoint = { sessionId: 'native', messageIds: ['u1', 'a1'], userMessageIds: ['u1'], localMessageIds: [] }
+                f.engine.reportOpenCodeRewind(f.id, 'default', { operation, phase: 'prepared', ...hashes }, f.version())
+                f.engine.reportOpenCodeRewind(f.id, 'default', { operation, phase: 'applied', ...hashes, checkpoint: clearedCheckpoint, indexes: { one: 0 } }, f.version())
+                return { success: true, truncateFromLocalId: 'two' }
+            }
+            expect(await f.engine.rewindConversation(f.id, 'default', 'two')).toEqual({ type: 'success' })
+            const remaining = new Set(f.store.messages.getAllMessages(f.id).map(message => message.id))
+            expect(remaining.has(dropped.call.id)).toBe(false)
+            expect(remaining.has(dropped.result.id)).toBe(false)
+            expect(remaining.has(retained.call.id)).toBe(true)
+            expect(remaining.has(retained.result.id)).toBe(true)
+        } finally { f.engine.stop(); f.store.close() }
+    })
+
     it('preserves both histories on output/epoch change instead of applying a stale cutoff', async () => {
         const f = fixture()
         try {

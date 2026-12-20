@@ -707,6 +707,7 @@ function createSessionStub(
             call: unknown; result: unknown;
             callLocalId: string; resultLocalId: string;
             callCreatedAt: number; resultCreatedAt: number;
+            nativeMessageId: string;
         }) {
             backfillSendCalls.push(pair);
             return harness.backfillSendResult;
@@ -8739,6 +8740,7 @@ describe('opencodeRemoteLauncher v2 flavor wiring', () => {
             onPair: (pair: {
                 call: unknown; callCreatedAt: number; callLocalId: string;
                 result: unknown; resultCreatedAt: number; resultLocalId: string;
+                nativeMessageId: string;
             }) => Promise<unknown>;
             onAcknowledgeSentLocalIds: (localIds: string[]) => void;
         };
@@ -8753,7 +8755,8 @@ describe('opencodeRemoteLauncher v2 flavor wiring', () => {
             callLocalId: 'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:call',
             result: { type: 'tool_result', id: 'call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b', output: 'done', status: 'completed' },
             resultCreatedAt: 1334,
-            resultLocalId: 'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:result'
+            resultLocalId: 'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:result',
+            nativeMessageId: 'native-msg-1'
         })).resolves.toBe('stored');
         expect(backfillSendCalls).toEqual([{
             call: { type: 'tool-call', name: 'shell', callId: 'call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b', input: { command: 'echo hi' }, status: 'completed' },
@@ -8761,7 +8764,8 @@ describe('opencodeRemoteLauncher v2 flavor wiring', () => {
             callLocalId: 'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:call',
             resultLocalId: 'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:result',
             callCreatedAt: 1234,
-            resultCreatedAt: 1334
+            resultCreatedAt: 1334,
+            nativeMessageId: 'native-msg-1'
         }]);
 
         // A client that is not active never reaches the hub: the pass is
@@ -8774,7 +8778,8 @@ describe('opencodeRemoteLauncher v2 flavor wiring', () => {
             callLocalId: 'opencode-backfill:call-2#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:call',
             result: { type: 'tool_result', id: 'call-2#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b', output: 'done', status: 'completed' },
             resultCreatedAt: 5778,
-            resultLocalId: 'opencode-backfill:call-2#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:result'
+            resultLocalId: 'opencode-backfill:call-2#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:result',
+            nativeMessageId: 'native-msg-2'
         })).resolves.toBe('deferred');
         expect(backfillSendCalls).toHaveLength(1);
 

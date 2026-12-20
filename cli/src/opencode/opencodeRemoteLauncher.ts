@@ -3167,7 +3167,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             callLocalId: pair.callLocalId,
             resultLocalId: pair.resultLocalId,
             callCreatedAt: pair.callCreatedAt,
-            resultCreatedAt: pair.resultCreatedAt
+            resultCreatedAt: pair.resultCreatedAt,
+            nativeMessageId: pair.nativeMessageId
         });
     }
 

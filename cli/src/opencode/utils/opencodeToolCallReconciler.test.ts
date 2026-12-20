@@ -180,7 +180,7 @@ const ATTACHED_AT = 100_000;
 const IN_WINDOW = ATTACHED_AT + 10_000;
 const NOW = IN_WINDOW + 60_000;
 
-type Emitted = { message: AgentMessage; createdAt: number; localId: string };
+type Emitted = { message: AgentMessage; createdAt: number; localId: string; nativeMessageId?: string };
 type ToolCallMessage = Extract<AgentMessage, { type: 'tool_call' }>;
 type ToolResultMessage = Extract<AgentMessage, { type: 'tool_result' }>;
 
@@ -188,9 +188,10 @@ type ToolResultMessage = Extract<AgentMessage, { type: 'tool_result' }>;
 function recordPair(emitted: Emitted[], pair: {
     call: AgentMessage; callCreatedAt: number; callLocalId: string;
     result: AgentMessage; resultCreatedAt: number; resultLocalId: string;
+    nativeMessageId: string;
 }): void {
-    emitted.push({ message: pair.call, createdAt: pair.callCreatedAt, localId: pair.callLocalId });
-    emitted.push({ message: pair.result, createdAt: pair.resultCreatedAt, localId: pair.resultLocalId });
+    emitted.push({ message: pair.call, createdAt: pair.callCreatedAt, localId: pair.callLocalId, nativeMessageId: pair.nativeMessageId });
+    emitted.push({ message: pair.result, createdAt: pair.resultCreatedAt, localId: pair.resultLocalId, nativeMessageId: pair.nativeMessageId });
 }
 
 async function reconcile(fixture: DbFixture, options?: {
@@ -266,6 +267,10 @@ describe('OpencodeToolCallReconciler', () => {
         // result at its completion.
         expect(rootCall.createdAt).toBe(IN_WINDOW);
         expect(rootResult.createdAt).toBe(IN_WINDOW + 500);
+        // Both halves carry the native part's message id: the hub records it
+        // on each row so a rewind keeps or drops the pair together.
+        expect(rootCall.nativeMessageId).toBe('part-0');
+        expect(rootResult.nativeMessageId).toBe('part-0');
     });
 
     it('reports a failed call with the stored error, like the ACP failed update does', async () => {

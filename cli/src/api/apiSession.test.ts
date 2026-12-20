@@ -2554,6 +2554,7 @@ describe('ApiSessionClient backfilled tool-call pairs', () => {
     const result = { type: 'tool-call-result', callId: 'call-1#3f0e8b9a', output: 'done' }
     const callLocalId = 'opencode-backfill:call-1#3f0e8b9a:call'
     const resultLocalId = 'opencode-backfill:call-1#3f0e8b9a:result'
+    const nativeMessageId = 'native-msg-1'
 
     function connectedClient() {
         socketHarness.sockets.length = 0
@@ -2574,7 +2575,7 @@ describe('ApiSessionClient backfilled tool-call pairs', () => {
         const resultCreatedAt = Date.now() - 1000
 
         await expect(client.sendBackfilledToolCallPair({
-            call, result, callLocalId, resultLocalId, callCreatedAt, resultCreatedAt
+            call, result, callLocalId, resultLocalId, callCreatedAt, resultCreatedAt, nativeMessageId
         })).resolves.toBe('stored')
 
         // One event carries the whole pair: the two halves never travel
@@ -2589,14 +2590,16 @@ describe('ApiSessionClient backfilled tool-call pairs', () => {
             resultLocalId: string
             callCreatedAt: number
             resultCreatedAt: number
+            nativeMessageId: string
         }
-        // The payload carries both resend keys and the part's own
-        // timestamps, under the envelopes the hub stores as the rows.
+        // The payload carries both resend keys, the part's own timestamps and
+        // its native message id, under the envelopes the hub stores as rows.
         expect(payload.sid).toBe(client.sessionId)
         expect(payload.callLocalId).toBe(callLocalId)
         expect(payload.resultLocalId).toBe(resultLocalId)
         expect(payload.callCreatedAt).toBe(callCreatedAt)
         expect(payload.resultCreatedAt).toBe(resultCreatedAt)
+        expect(payload.nativeMessageId).toBe(nativeMessageId)
         expect(payload.call.content).toMatchObject({ type: AGENT_MESSAGE_PAYLOAD_TYPE, data: call })
         expect(payload.result.content).toMatchObject({ type: AGENT_MESSAGE_PAYLOAD_TYPE, data: result })
         expect(payload.call.meta).toMatchObject({ sentFrom: 'cli', isBackfilledToolCall: true })
@@ -2611,7 +2614,7 @@ describe('ApiSessionClient backfilled tool-call pairs', () => {
         const { client, socket } = connectedClient()
         socket.emitWithAckImpl = async () => ({ result: 'deferred' })
         await expect(client.sendBackfilledToolCallPair({
-            call, result, callLocalId, resultLocalId, callCreatedAt: 1, resultCreatedAt: 2
+            call, result, callLocalId, resultLocalId, callCreatedAt: 1, resultCreatedAt: 2, nativeMessageId
         })).resolves.toBe('deferred')
         client.close()
     })
@@ -2626,7 +2629,7 @@ describe('ApiSessionClient backfilled tool-call pairs', () => {
         vi.useFakeTimers()
         try {
             const sending = client.sendBackfilledToolCallPair({
-                call, result, callLocalId, resultLocalId, callCreatedAt: 1, resultCreatedAt: 2
+                call, result, callLocalId, resultLocalId, callCreatedAt: 1, resultCreatedAt: 2, nativeMessageId
             })
             await vi.advanceTimersByTimeAsync(5_000)
             await expect(sending).resolves.toBe('unconfirmed')
@@ -2651,7 +2654,7 @@ describe('ApiSessionClient backfilled tool-call pairs', () => {
         socket.connected = false
 
         await expect(client.sendBackfilledToolCallPair({
-            call, result, callLocalId, resultLocalId, callCreatedAt: 1, resultCreatedAt: 2
+            call, result, callLocalId, resultLocalId, callCreatedAt: 1, resultCreatedAt: 2, nativeMessageId
         })).resolves.toBe('deferred')
         expect(pairEmits).toBe(0)
         expect(socket.timeoutEmits.some(entry => entry.event === 'backfill-tool-call')).toBe(false)

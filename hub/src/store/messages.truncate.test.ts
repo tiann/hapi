@@ -225,4 +225,101 @@ describe('truncateOpenCodeRewind invocation position', () => {
             expect(store.messages.searchContent('reverseresult', 'default')).toEqual([])
         } finally { store.close() }
     })
+
+    it('keeps a pair whole whose native message is retained, and drops one whose native message is not, by the native id not the clock', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('backfill-native-rewind', { path: '/tmp' }, null, 'default')
+        const at = Date.now() - 10_000
+        const backfillContent = (text: string, nativeMessageId: string) => ({
+            role: 'agent',
+            content: { type: 'text', text },
+            meta: { sentFrom: 'cli', isBackfilledToolCall: true, nativeMessageId }
+        })
+        const addPair = (name: string, nativeMessageId: string, callAt: number, resultAt: number) => {
+            const lifetime = `shell:0#${name}`
+            return store.messages.addBackfilledToolCallPair(
+                session.id,
+                { content: backfillContent(`${name}call`, nativeMessageId), localId: `opencode-backfill:${lifetime}:call`, createdAt: at + callAt },
+                { content: backfillContent(`${name}result`, nativeMessageId), localId: `opencode-backfill:${lifetime}:result`, createdAt: at + resultAt }
+            )
+        }
+        try {
+            // Clock behind: wholly before the boundary, native message dropped.
+            const droppedBehind = addPair('dropped-behind', 'native-dropped-1', 100, 200)
+            // Clock ahead: wholly after the boundary, native message retained.
+            const keptAhead = addPair('kept-ahead', 'native-kept-1', 500, 600)
+            // Straddles the boundary: follows its native message.
+            const straddledDropped = addPair('straddled-dropped', 'native-dropped-2', 300, 500)
+            const straddledKept = addPair('straddled-kept', 'native-kept-2', 300, 500)
+            const boundary = store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'nativeboundary' } },
+                'native-boundary',
+                at + 400,
+                at + 400
+            )
+            store.messages.markMessagesInvoked(session.id, ['native-boundary'], at + 400)
+            const beforeEpoch = store.messages.getMessageEpoch(session.id)
+            expect(store.messages.truncateOpenCodeRewind(
+                session.id, boundary.seq, boundary.id, new Set(['native-kept-1', 'native-kept-2'])
+            )).toBe(beforeEpoch + 1)
+            const remaining = new Set(store.messages.getAllMessages(session.id).map(message => message.id))
+            expect(remaining.has(droppedBehind.call.id)).toBe(false)
+            expect(remaining.has(droppedBehind.result.id)).toBe(false)
+            expect(remaining.has(straddledDropped.call.id)).toBe(false)
+            expect(remaining.has(straddledDropped.result.id)).toBe(false)
+            expect(remaining.has(keptAhead.call.id)).toBe(true)
+            expect(remaining.has(keptAhead.result.id)).toBe(true)
+            expect(remaining.has(straddledKept.call.id)).toBe(true)
+            expect(remaining.has(straddledKept.result.id)).toBe(true)
+            expect(store.messages.searchContent('dropped-behindcall', 'default')).toEqual([])
+            expect(store.messages.searchContent('dropped-behindresult', 'default')).toEqual([])
+            expect(store.messages.searchContent('straddled-droppedcall', 'default')).toEqual([])
+            expect(store.messages.searchContent('kept-aheadcall', 'default').length).toBeGreaterThan(0)
+            expect(store.messages.searchContent('straddled-keptresult', 'default').length).toBeGreaterThan(0)
+        } finally { store.close() }
+    })
+
+    it('cuts rows without a native id positionally and drops a half-cut pair with its partner', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('backfill-no-native-rewind', { path: '/tmp' }, null, 'default')
+        const at = Date.now() - 10_000
+        const noNative = (kind: 'call' | 'result') => ({
+            role: 'agent',
+            content: { type: 'backfill', kind },
+            meta: { sentFrom: 'cli', isBackfilledToolCall: true }
+        })
+        try {
+            const behind = store.messages.addBackfilledToolCallPair(
+                session.id,
+                { content: noNative('call'), localId: 'opencode-backfill:legacy-behind:call', createdAt: at + 100 },
+                { content: noNative('result'), localId: 'opencode-backfill:legacy-behind:result', createdAt: at + 200 }
+            )
+            const straddled = store.messages.addBackfilledToolCallPair(
+                session.id,
+                { content: noNative('call'), localId: 'opencode-backfill:legacy-straddled:call', createdAt: at + 300 },
+                { content: noNative('result'), localId: 'opencode-backfill:legacy-straddled:result', createdAt: at + 500 }
+            )
+            const ahead = store.messages.addBackfilledToolCallPair(
+                session.id,
+                { content: noNative('call'), localId: 'opencode-backfill:legacy-ahead:call', createdAt: at + 500 },
+                { content: noNative('result'), localId: 'opencode-backfill:legacy-ahead:result', createdAt: at + 600 }
+            )
+            const boundary = store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'legacyboundary' } },
+                'legacy-boundary',
+                at + 400,
+                at + 400
+            )
+            store.messages.markMessagesInvoked(session.id, ['legacy-boundary'], at + 400)
+            store.messages.truncateOpenCodeRewind(session.id, boundary.seq, boundary.id, new Set(['native-kept']))
+            expect(store.messages.getAllMessages(session.id).map(message => message.id)).toEqual([
+                behind.call.id,
+                behind.result.id
+            ])
+            expect(straddled.call.id).not.toBe(straddled.result.id)
+            expect(ahead.call.id).not.toBe(ahead.result.id)
+        } finally { store.close() }
+    })
 })

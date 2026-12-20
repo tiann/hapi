@@ -2183,25 +2183,81 @@ function backfillPartnerLocalId(localId: string): string | null {
     return null
 }
 
+/** The native message id a backfill row records in its content meta, or
+ *  undefined when the row predates native ids or its content is not an
+ *  envelope. Read from the decoded content instead of a SQL json_extract:
+ *  compressed rows store content as a zstd BLOB, which SQLite's JSON
+ *  functions reject. */
+function backfillNativeMessageId(content: string | Uint8Array): string | undefined {
+    const decoded = decodeMessageContent(content)
+    if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) return undefined
+    const meta = (decoded as Record<string, unknown>).meta
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return undefined
+    const nativeMessageId = (meta as Record<string, unknown>).nativeMessageId
+    return typeof nativeMessageId === 'string' && nativeMessageId.length > 0 ? nativeMessageId : undefined
+}
+
 /**
- * Truncate the invocation-ordered suffix at the boundary identified by seq.
- * Deletes both halves of any backfilled tool-call pair touched by the cut,
- * and bumps message epoch so web clients reset their window.
+ * Truncate the invocation-ordered suffix at the boundary identified by seq,
+ * and bump message epoch so web clients reset their window.
+ *
+ * The positional cut is one SQL DELETE. When the verified retained native
+ * message ids are supplied, a backfilled tool-call pair travels with its
+ * native message instead of its runner-clock position: a pair whose native
+ * message is retained is kept whole, and a pair whose native message is not
+ * retained is deleted whole, wherever its timestamps fall. Only backfill rows
+ * are read and decoded; rows without a native message id keep the positional
+ * behavior, where a half-cut pair takes its partner with it.
  */
-export function truncateOpenCodeRewind(db: Database, sessionId: string, cutoffSeq: number, boundaryId: string): number {
+export function truncateOpenCodeRewind(
+    db: Database,
+    sessionId: string,
+    cutoffSeq: number,
+    boundaryId: string,
+    retainedNativeMessageIds?: ReadonlySet<string>
+): number {
     return db.transaction(() => {
         const target = prepareCached(db, `
             SELECT seq, COALESCE(invoked_at, created_at) AS position_at
             FROM messages WHERE session_id = ? AND id = ? AND seq = ?
         `).get(sessionId, boundaryId, cutoffSeq) as { seq: number; position_at: number } | undefined
         if (!target) throw new Error('Rewind boundary not found')
+
+        const deleteById = prepareCached(db, 'DELETE FROM messages WHERE session_id = ? AND id = ?')
+        const deletedIds = new Set<string>()
+        const keptIds: string[] = []
+        if (retainedNativeMessageIds !== undefined) {
+            // Only backfill rows are read and decoded. A pair travels with its
+            // native message: a retained message keeps its rows wherever they
+            // sit, a dropped message takes its rows even from beyond the cut.
+            const backfillRows = prepareCached(db, `
+                SELECT id, content FROM messages
+                WHERE session_id = ? AND local_id LIKE 'opencode-backfill:%'
+            `).all(sessionId) as Array<{ id: string; content: string | Uint8Array }>
+            for (const row of backfillRows) {
+                const nativeId = backfillNativeMessageId(row.content)
+                if (nativeId === undefined) continue
+                if (retainedNativeMessageIds.has(nativeId)) {
+                    keptIds.push(row.id)
+                } else {
+                    deleteById.run(sessionId, row.id)
+                    deletedIds.add(row.id)
+                }
+            }
+        }
+
+        // Positional cut: one DELETE keeps long sessions cheap. Kept backfill
+        // rows are excluded from it because runner-clock position cannot decide
+        // their fate; a half-cut row's partner outside the cut is found below.
+        const keptJson = JSON.stringify(keptIds)
         const deletedRows = prepareCached(db, `
             SELECT id, local_id FROM messages WHERE session_id = ? AND (
                 COALESCE(invoked_at, created_at) > ?
                 OR (COALESCE(invoked_at, created_at) = ? AND seq >= ?)
-            )
-        `).all(sessionId, target.position_at, target.position_at, target.seq) as Array<{ id: string; local_id: string | null }>
-        const deletedIds = new Set(deletedRows.map(row => row.id))
+            ) AND id NOT IN (SELECT value FROM json_each(?))
+        `).all(sessionId, target.position_at, target.position_at, target.seq, keptJson) as Array<{ id: string; local_id: string | null }>
+        const kept = new Set(keptIds)
+        const positionalIds = new Set(deletedRows.map(row => row.id))
         const partnerIds: string[] = []
         if (deletedRows.length > 0) {
             const selectPartner = prepareCached(db, 'SELECT id FROM messages WHERE session_id = ? AND local_id = ? LIMIT 1')
@@ -2210,7 +2266,7 @@ export function truncateOpenCodeRewind(db: Database, sessionId: string, cutoffSe
                 const partnerLocalId = backfillPartnerLocalId(row.local_id)
                 if (!partnerLocalId) continue
                 const partner = selectPartner.get(sessionId, partnerLocalId) as { id: string } | undefined
-                if (partner && !deletedIds.has(partner.id)) {
+                if (partner && !positionalIds.has(partner.id) && !kept.has(partner.id) && !deletedIds.has(partner.id)) {
                     deletedIds.add(partner.id)
                     partnerIds.push(partner.id)
                 }
@@ -2220,12 +2276,10 @@ export function truncateOpenCodeRewind(db: Database, sessionId: string, cutoffSe
             DELETE FROM messages WHERE session_id = ? AND (
                 COALESCE(invoked_at, created_at) > ?
                 OR (COALESCE(invoked_at, created_at) = ? AND seq >= ?)
-            )
-        `).run(sessionId, target.position_at, target.position_at, target.seq)
-        if (partnerIds.length > 0) {
-            const deleteById = prepareCached(db, 'DELETE FROM messages WHERE session_id = ? AND id = ?')
-            for (const id of partnerIds) deleteById.run(sessionId, id)
-        }
+            ) AND id NOT IN (SELECT value FROM json_each(?))
+        `).run(sessionId, target.position_at, target.position_at, target.seq, keptJson)
+        for (const row of deletedRows) deletedIds.add(row.id)
+        for (const id of partnerIds) deleteById.run(sessionId, id)
         invalidateMessageContentSearchInjectedTurnCache(db, [sessionId])
         for (const id of deletedIds) removeMessageContentSearchIndex(db, id)
         prepareCached(db, `UPDATE sessions SET read_revision = content_revision, read_state_version = read_state_version + 1

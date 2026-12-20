@@ -83,8 +83,8 @@ export class MessageStore {
         this.db = db
     }
 
-    truncateOpenCodeRewind(sessionId: string, cutoffSeq: number, boundaryId: string): number {
-        return truncateOpenCodeRewind(this.db, sessionId, cutoffSeq, boundaryId)
+    truncateOpenCodeRewind(sessionId: string, cutoffSeq: number, boundaryId: string, retainedNativeMessageIds?: ReadonlySet<string>): number {
+        return truncateOpenCodeRewind(this.db, sessionId, cutoffSeq, boundaryId, retainedNativeMessageIds)
     }
 
     addMessage(sessionId: string, content: unknown, localId?: string, scheduledAt?: number | null, createdAt?: number, receivedAt?: number, options?: AddMessageOptions): StoredMessage {
