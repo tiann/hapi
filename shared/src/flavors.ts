@@ -422,7 +422,8 @@ const grok = defineFlavor({
     ownPermissionFormState: true,
     migratesYoloToggle: false,
     creatable: true,
-    steering: null,
+    // `_x.ai/interject` folds text into the in-flight `session/prompt`. An idle call starts a new turn, so the launcher only sends one while that prompt is outstanding.
+    steering: { activeTurnState: 'steeringActive' },
 })
 
 const kimi = defineFlavor({
