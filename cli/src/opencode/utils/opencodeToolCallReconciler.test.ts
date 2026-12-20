@@ -581,6 +581,142 @@ describe('OpencodeToolCallReconciler', () => {
         expect(emitted[1].createdAt).toBe(IN_WINDOW + 100);
     });
 
+    it('backfills a later external call that reuses the call id a rewind removed', async () => {
+        // HAPI showed shell:0 live and the pass bound the shown occurrence to
+        // its stored part. The user rewound that turn: OpenCode deleted the
+        // part. Another process runs shell:0 later — the retired occurrence
+        // must not claim the new row, so the external call is backfilled.
+        let now = NOW;
+        const fixture: DbFixture = {
+            sessions: [['ses_root', null]],
+            parts: [toolPart({ callId: 'shell:0', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 })]
+        };
+        const emitted: Emitted[] = [];
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isRuntimeBusy: () => false,
+            onMessage: (message, createdAt, localId) => { emitted.push({ message, createdAt, localId }); return 'stored'; },
+            databasePath: '/unused/opencode.db',
+            openDatabase: async () => fakeDb(fixture),
+            now: () => now
+        });
+        reconciler.markSeen('shell:0#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b');
+        // Pass 1: the shown occurrence binds to its stored part; nothing emits.
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(0);
+        // The committed rewind deletes the part.
+        fixture.parts = [];
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(0);
+        // Another process stores shell:0 later: with the stale occurrence
+        // retired, the new row is a backfill candidate.
+        fixture.parts.push(toolPart({ callId: 'shell:0', timeCreated: NOW + 1_000, timeUpdated: NOW + 1_100 }));
+        now = NOW + 5_000;
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(2);
+        expect(emitted[0].message).toMatchObject({ type: 'tool_call' });
+        expect(emitted[0].createdAt).toBe(NOW + 1_000);
+    });
+
+    it('retires a shown occurrence a committed rewind removed before it ever matched a row', async () => {
+        // The occurrence was shown while the database could not be read, so
+        // it never bound to a row; the committed rewind then deleted its
+        // part. The notice-driven pass retires the stale occurrence (nothing
+        // bound to it), so the later external call is backfilled.
+        let now = NOW;
+        let partQueryFails = true;
+        const fixture: DbFixture = {
+            sessions: [['ses_root', null]],
+            parts: [toolPart({ callId: 'shell:0', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 })]
+        };
+        const emitted: Emitted[] = [];
+        const inner = fakeDb(fixture);
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isRuntimeBusy: () => false,
+            onMessage: (message, createdAt, localId) => { emitted.push({ message, createdAt, localId }); return 'stored'; },
+            databasePath: '/unused/opencode.db',
+            openDatabase: async () => ({
+                prepare: (sql: string) => {
+                    const statement = inner.prepare(sql);
+                    // Fail the window-row query once, like a locked database.
+                    if (partQueryFails && sql.includes('FROM session_part') && !sql.startsWith('SELECT data')) {
+                        return { all: () => { throw new Error('database is locked'); }, get: statement.get };
+                    }
+                    return statement;
+                },
+                close: () => inner.close()
+            }),
+            now: () => now
+        });
+        reconciler.markSeen('shell:0#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b');
+        // Pass 1: the read fails; the occurrence stays unbound.
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(0);
+        partQueryFails = false;
+        // The committed rewind deletes the part and reports the commit.
+        fixture.parts = [];
+        now = NOW + 1_000;
+        reconciler.noteRewindCommitted();
+        // Pass 2: the notice-driven pass retires the unbound, pre-commit
+        // occurrence.
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(0);
+        // Another process stores shell:0 later: backfilled.
+        fixture.parts.push(toolPart({ callId: 'shell:0', timeCreated: NOW + 2_000, timeUpdated: NOW + 2_100 }));
+        now = NOW + 6_000;
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(2);
+        expect(emitted[0].createdAt).toBe(NOW + 2_000);
+    });
+
+    it('keeps the shown occurrence on its bound row when a later call reuses the call id after a rewind', async () => {
+        // The occurrence's part survives the rewind (an earlier turn is
+        // retained): it stays bound and matched, its row is never
+        // backfilled twice — and when a later external call reuses the same
+        // call id, the bound occurrence keeps its own row instead of re-
+        // matching the newer one.
+        let now = NOW;
+        const fixture: DbFixture = {
+            sessions: [['ses_root', null]],
+            parts: [
+                toolPart({ callId: 'shell:0', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 }),
+                toolPart({ callId: 'call-kept', timeCreated: IN_WINDOW + 200, timeUpdated: IN_WINDOW + 300 })
+            ]
+        };
+        const emitted: Emitted[] = [];
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isRuntimeBusy: () => false,
+            onMessage: (message, createdAt, localId) => { emitted.push({ message, createdAt, localId }); return 'stored'; },
+            databasePath: '/unused/opencode.db',
+            openDatabase: async () => fakeDb(fixture),
+            now: () => now
+        });
+        reconciler.markSeen('shell:0#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b');
+        // Pass 1: the occurrence binds to shell:0's row; call-kept backfills.
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(2);
+        // The committed rewind happens elsewhere; shell:0's part (an earlier
+        // turn) survives it.
+        now = NOW + 1_000;
+        reconciler.noteRewindCommitted();
+        await reconciler.runOnce();
+        // No duplicate backfill for the surviving, still-shown row.
+        expect(emitted).toHaveLength(2);
+        // A later external call reuses shell:0: the bound occurrence keeps
+        // its own row (it is nearer its first-seen time), and the newer row
+        // is backfilled.
+        fixture.parts.push(toolPart({ callId: 'shell:0', timeCreated: NOW + 2_000, timeUpdated: NOW + 2_100 }));
+        now = NOW + 6_000;
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(4);
+        expect(emitted[2].createdAt).toBe(NOW + 2_000);
+    });
+
     it('does not backfill a descendant session tool part even when it is terminal and in the window', async () => {
         // OpenCode's committed rewind deletes the rewound session's own
         // messages but leaves descendant sessions and their parts in

@@ -481,7 +481,8 @@ const reconcilerHarness = vi.hoisted(() => ({
     markSeen: vi.fn(),
     start: vi.fn(async () => {}),
     stop: vi.fn(),
-    tickAfterPrompt: vi.fn(async () => {})
+    tickAfterPrompt: vi.fn(async () => {}),
+    noteRewindCommitted: vi.fn()
 }));
 
 vi.mock('./utils/opencodeToolCallReconciler', () => ({
@@ -495,6 +496,7 @@ vi.mock('./utils/opencodeToolCallReconciler', () => ({
         start = reconcilerHarness.start;
         stop = reconcilerHarness.stop;
         tickAfterPrompt = reconcilerHarness.tickAfterPrompt;
+        noteRewindCommitted = reconcilerHarness.noteRewindCommitted;
     }
 }));
 
@@ -777,6 +779,7 @@ afterEach(async () => {
     reconcilerHarness.start.mockClear();
     reconcilerHarness.stop.mockClear();
     reconcilerHarness.tickAfterPrompt.mockClear();
+    reconcilerHarness.noteRewindCommitted.mockClear();
     harness.transcriptFetchImpl = null;
     harness.setModelArgs = [];
     harness.setConfigOptionArgs = [];
@@ -2257,6 +2260,10 @@ describe('opencodeRemoteLauncher inline model switch', () => {
                 reservationVersion: 1, sourceTranscriptHash: 'a'.repeat(64), phase: 'reserved' };
             harness.clientMetadata!.opencodeRewind = operation;
             expect(await rpcHandlers.get('rewind-conversation')!({ messageLocalId: 'two', opencodeRewind: operation })).toMatchObject({ success: true });
+            // The committed rewind is reported to the tool-call reconciler:
+            // its next pass retires the shown occurrences the rewind
+            // orphaned (and binds the surviving ones first).
+            expect(reconcilerHarness.noteRewindCommitted).toHaveBeenCalledTimes(1);
             await rpcHandlers.get('switch')!({ to: 'local' });
             expect(await pending).toBe('switch');
             expect(gate.isBlocked()).toBe(false);
