@@ -20,10 +20,10 @@ async function authHeaders() {
     return { authorization: `Bearer ${token}` }
 }
 
-function createApp(dataDir?: string, publicUrl?: string) {
+function createApp(dataDir?: string) {
     const app = new Hono<WebAppEnv>()
     app.use('*', createAuthMiddleware(JWT_SECRET))
-    app.route('/api', createVoiceRoutes({ dataDir, publicUrl }))
+    app.route('/api', createVoiceRoutes({ dataDir }))
     return app
 }
 
@@ -49,20 +49,24 @@ test('OpenAI Live connection requires auth and returns only the Hub proxy URL', 
     }
 })
 
-test('OpenAI Live uses the resolved public URL behind an HTTPS proxy', async () => {
-    const app = createApp(undefined, 'https://voice.example.test:54443')
+test('OpenAI Live returns a Hub path with a separately hosted web frontend', async () => {
+    const app = createApp()
     const previous = process.env.OPENAI_API_KEY
+    const previousPublicUrl = process.env.HAPI_PUBLIC_URL
     try {
         process.env.OPENAI_API_KEY = 'test-provider-key'
+        process.env.HAPI_PUBLIC_URL = 'https://frontend.example.test'
         const response = await app.request('http://internal.test/api/voice/openai-live-connection', {
             method: 'POST',
             headers: await authHeaders(),
         })
         expect(response.status).toBe(200)
-        expect(await response.json()).toEqual({ wsUrl: 'wss://voice.example.test:54443/api/voice/openai-live-ws' })
+        expect(await response.json()).toEqual({ wsUrl: '/api/voice/openai-live-ws' })
     } finally {
         if (previous === undefined) delete process.env.OPENAI_API_KEY
         else process.env.OPENAI_API_KEY = previous
+        if (previousPublicUrl === undefined) delete process.env.HAPI_PUBLIC_URL
+        else process.env.HAPI_PUBLIC_URL = previousPublicUrl
     }
 })
 

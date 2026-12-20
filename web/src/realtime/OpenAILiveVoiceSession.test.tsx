@@ -319,6 +319,30 @@ it('stops a microphone granted after the user has stopped the connection', async
     expect(status).toHaveBeenLastCalledWith('disconnected')
 })
 
+it('includes messages from the microphone prompt before the opening briefing', async () => {
+    setup()
+    localStorage.setItem('hapi-voice-proactive', 'true')
+    let grant!: (microphone: MediaStream) => void
+    mocks.getMicrophone.mockReturnValueOnce(new Promise<MediaStream>(resolve => { grant = resolve }))
+    const started = startRealtimeSession('coding-session', { bootstrap: 'starting context', streamChunks: ['older context'] })
+    await waitFor(() => expect(mocks.getMicrophone).toHaveBeenCalledOnce())
+    voiceHooks.onMessages('coding-session', [{
+        id: 'new-reply', seq: 1, localId: null, createdAt: 1,
+        content: { role: 'agent', content: { type: 'codex', data: { type: 'message', message: 'The tests passed.' } } },
+    }])
+    expect(Socket.instances).toHaveLength(0)
+    grant(liveMicrophone())
+    await waitFor(() => expect(Socket.instances).toHaveLength(1))
+    const [socket] = Socket.instances
+    await socket.receive({ type: 'session.started' })
+    await started
+
+    expect(socket.sentEvents().map(event => event.content)).toEqual([
+        'older context', 'starting context', expect.stringContaining('The tests passed.'),
+        expect.stringContaining('brief spoken summary'),
+    ])
+})
+
 it('reports a late Responses configuration error and releases the microphone', async () => {
     const { status } = setup()
     const started = startRealtimeSession('coding-session', '')

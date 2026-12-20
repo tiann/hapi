@@ -153,7 +153,14 @@ export const voiceHooks = {
 
         const session = sessionGetter?.(sessionId) ?? null
         reportSession(sessionId)
-        reportContextualUpdate(formatNewMessages(sessionId, messages, getAgentLabel(session)))
+        const update = formatNewMessages(sessionId, messages, getAgentLabel(session))
+        if (!update) return
+        const voice = getVoiceSession()
+        if (voice?.sendChatUpdate && getCurrentRealtimeSessionId() === sessionId) {
+            voice.sendChatUpdate(update)
+            return
+        }
+        reportContextualUpdate(update)
     },
 
     /**

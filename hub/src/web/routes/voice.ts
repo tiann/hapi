@@ -510,7 +510,7 @@ const transcriptionCredentialsUpdateSchema = z.object({
     elevenLabsMaxDurationSeconds: z.number().int().nullable().optional(),
 }).strict()
 
-export function createVoiceRoutes(options: { dataDir?: string; publicUrl?: string } = {}): Hono<WebAppEnv> {
+export function createVoiceRoutes(options: { dataDir?: string } = {}): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
     const resolveDataDir = () => options.dataDir ?? getConfiguration().dataDir
 
@@ -631,8 +631,7 @@ export function createVoiceRoutes(options: { dataDir?: string; publicUrl?: strin
         if (!getProviderEnvironment().OPENAI_API_KEY?.trim()) {
             return c.json({ error: 'OpenAI API key not configured' }, 400)
         }
-        const proxyPath = '/api/voice/openai-live-ws'
-        return c.json({ wsUrl: options.publicUrl ? buildVoiceWsUrl(options.publicUrl, proxyPath) : proxyPath })
+        return c.json({ wsUrl: '/api/voice/openai-live-ws' })
     })
 
     // Check Qwen (DashScope) availability for Qwen Realtime voice sessions

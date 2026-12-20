@@ -66,6 +66,7 @@ class OpenAILiveSession implements VoiceSession {
     private appendSequence = 0
     private readonly pendingSpokenUpdates = new Map<string, PendingSpokenUpdate>()
     private deferredAnnouncements: string[] | null = null
+    private deferredChatUpdates: string[] | null = null
     private readonly deferredPermissions = new Map<string, string>()
     private readonly pendingCommentary = new Map<string, PendingCommentary>()
     private readonly latePermissionCommentary = new Map<string, string>()
@@ -89,6 +90,7 @@ class OpenAILiveSession implements VoiceSession {
         for (const update of new Set(this.pendingSpokenUpdates.values())) clearTimeout(update.timeout)
         this.pendingSpokenUpdates.clear()
         this.deferredAnnouncements = null
+        this.deferredChatUpdates = null
         this.deferredPermissions.clear()
         for (const commentary of this.pendingCommentary.values()) clearTimeout(commentary.timeout)
         this.pendingCommentary.clear()
@@ -114,6 +116,7 @@ class OpenAILiveSession implements VoiceSession {
     async startSession(config: VoiceSessionConfig): Promise<void> {
         this.dispose()
         this.deferredAnnouncements = []
+        this.deferredChatUpdates = []
         this.onStatusChange?.('connecting')
         let context: AudioContext | null = null
         try {
@@ -203,6 +206,9 @@ class OpenAILiveSession implements VoiceSession {
                             }
                         })
                         if (socket === this.socket) {
+                            const chatUpdates = this.deferredChatUpdates ?? []
+                            this.deferredChatUpdates = null
+                            for (const update of chatUpdates) this.sendContextualUpdate(update)
                             const pending = getPendingPermissionAnnouncements(config.sessionId) ?? new Map(this.deferredPermissions)
                             const announcements = this.deferredAnnouncements ?? []
                             this.deferredPermissions.clear()
@@ -453,6 +459,11 @@ class OpenAILiveSession implements VoiceSession {
     sendPermissionRequest(requestId: string, message: string): void {
         if (this.deferredAnnouncements) this.deferredPermissions.set(requestId, message)
         else this.sendSpokenUpdate(message, requestId)
+    }
+
+    sendChatUpdate(update: string): void {
+        if (this.deferredChatUpdates) this.deferredChatUpdates.push(update)
+        else this.sendContextualUpdate(update)
     }
 
     sendContextualUpdate(update: string): void {
