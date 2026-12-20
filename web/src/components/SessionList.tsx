@@ -4690,13 +4690,16 @@ export function SessionList(props: {
     // bounce to make a wheel pull feel right, so it stays on live updates.
     const scrollContainerRef = useRef<HTMLDivElement>(null)
     const searchResultRef = useRef<HTMLButtonElement | null>(null)
-    const searchResultKey = useRef<string | null>(null)
+    // undefined is untouched; null marks a selection that disappeared.
+    const searchResultKey = useRef<string | null | undefined>(undefined)
     const [searchResultAnnouncement, setSearchResultAnnouncement] = useState('')
     // Group leaders may be rendered solely to show where a match belongs.
-    const keyboardMatchIds = useMemo(
-        () => searchDialogOpen && normalizedQuery ? new Set(visibleSessions.map(session => session.id)) : null,
-        [searchDialogOpen, normalizedQuery, visibleSessions]
-    )
+    const keyboardMatchIds = useMemo(() => {
+        if (!searchDialogOpen) return null
+        const queryMatchIds = normalizedQuery ? new Set(visibleSessions.map(session => session.id)) : null
+        const matches = machineFilteredSessions.filter(session => !queryMatchIds || queryMatchIds.has(session.id))
+        return new Set(matches.map(session => session.id))
+    }, [searchDialogOpen, normalizedQuery, visibleSessions, machineFilteredSessions])
     const getSearchRows = useCallback(() => Array.from(scrollContainerRef.current?.querySelectorAll<HTMLButtonElement>(
         '[data-session-row-id] > button.session-list-item'
     ) ?? []).filter((row) => !row.disabled
@@ -4715,19 +4718,21 @@ export function SessionList(props: {
     }, [])
 
     useLayoutEffect(() => {
-        searchResultKey.current = null
+        searchResultKey.current = undefined
         showSearchResult([], -1)
     }, [searchExpanded, searchQuery, searchMode, searchDialogOpen, showSearchResult])
 
     // Reconcile after either scope renders new rows, including live metadata changes.
     useLayoutEffect(() => {
-        if (!searchDialogOpen || searchResultKey.current === null) return
+        if (!searchDialogOpen || typeof searchResultKey.current !== 'string') return
         if (contentSearchActive && (!contentSearchReady || contentSearchLoading || !contentSearchResponse)) {
             showSearchResult([], -1)
             return
         }
         const rows = getSearchRows()
-        showSearchResult(rows, rows.findIndex(row => row.dataset.searchResultKey === searchResultKey.current))
+        const index = rows.findIndex(row => row.dataset.searchResultKey === searchResultKey.current)
+        if (index < 0) searchResultKey.current = null
+        showSearchResult(rows, index)
     })
 
     const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -4744,7 +4749,7 @@ export function SessionList(props: {
         const index = rows.findIndex(row => row.dataset.searchResultKey === searchResultKey.current)
         if (event.key === 'Enter') {
             // A vanished match must not silently activate a different result.
-            if (index < 0 && searchResultKey.current !== null) return
+            if (index < 0 && searchResultKey.current !== undefined) return
             rows[index < 0 ? 0 : index].click()
             return
         }
@@ -5433,6 +5438,7 @@ export function SessionList(props: {
                     totalCount={allSessions.length}
                     value={activeMachineFilter}
                     onChange={setMachineFilter}
+                    showOnSmallScreens={searchDialogOpen}
                 />
             ) : singleMachineItem ? (
                 <MachineSummaryRow machine={singleMachineItem} />

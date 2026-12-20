@@ -837,6 +837,10 @@ describe('session search keyboard navigation', () => {
         expect(dialog.querySelector('[data-search-highlighted]')).toBeNull()
         fireEvent.keyDown(input, { key: 'Enter' })
         expect(onSelect).not.toHaveBeenCalled()
+        act(() => update([first, second]))
+        expect(dialog.querySelector('[data-search-highlighted]')).toBeNull()
+        fireEvent.keyDown(input, { key: 'Enter' })
+        expect(onSelect).not.toHaveBeenCalled()
         fireEvent.keyDown(input, { key: 'ArrowDown' })
         fireEvent.keyDown(input, { key: 'Enter' })
         expect(onSelect).toHaveBeenCalledOnce()
@@ -872,6 +876,41 @@ describe('session search keyboard navigation', () => {
         expect(within(dialog).getByTestId('search-result-announcement')).toHaveTextContent('1/1')
         fireEvent.keyDown(input, { key: 'Enter' })
         expect(onSelect).toHaveBeenCalledWith('member', 'worker-match', 'budget')
+    })
+
+    it('keeps machine selection within the dialog and skips a leader from a filtered machine', () => {
+        const filterKey = 'hapi-session-list-machine-filter'
+        window.localStorage.setItem(filterKey, 'machine-2')
+        const leader = makeSession({
+            id: 'leader', active: true, metadata: { path: '/work/a', name: 'Project lead', machineId: 'machine-1' },
+        })
+        const member = makeSession({
+            id: 'member', active: true,
+            metadata: { path: '/work/a', name: 'Project worker', machineId: 'machine-2', groupLeaderId: leader.id },
+        })
+        const onSelect = vi.fn()
+        renderWithProviders(
+            <SessionList
+                sessions={[leader, member]} searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+            />
+        )
+        const dialog = within(screen.getByRole('dialog'))
+        const machineBar = dialog.getByRole('group', { name: 'Filter sessions by machine' })
+        expect(machineBar.classList.contains('max-md:hidden')).toBe(false)
+        const input = dialog.getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'project' } })
+        expect(dialog.getByRole('button', { name: /Project lead/i })).toBeVisible()
+        fireEvent.keyDown(input, { key: 'ArrowDown' })
+        expect(dialog.getByRole('button', { name: /Project worker/i })).toHaveAttribute('data-search-highlighted')
+        expect(dialog.getByTestId('search-result-announcement')).toHaveTextContent('1/1')
+        fireEvent.keyDown(input, { key: 'Enter' })
+        expect(onSelect).toHaveBeenCalledWith('member', undefined, undefined)
+
+        fireEvent.click(within(machineBar).getByRole('button', { name: /All/ }))
+        expect(input).toHaveValue('project')
+        expect(window.localStorage.getItem(filterKey)).toBe('machine-2')
+        expect(dialog.getByTestId('search-result-announcement')).toHaveTextContent(/\/2/)
     })
 
     it('keeps the sidebar query when a result is clicked', () => {
