@@ -37,18 +37,22 @@ import { normalizeAcpToolContent, resolveToolResultOutput } from '@/agent/backen
  *   can reuse a provider call id (`shell:0`), and the live path shows each
  *   occurrence under its own lifetime id at its own time, so each shown
  *   occurrence is matched to the stored part of that call id whose
- *   `time_created` is nearest its first-seen time. Matched parts are the
- *   shown ones; the remaining terminal parts are backfill candidates. Parts
- *   this run already backfilled (or is retrying) are the other process's
- *   and never match a live occurrence. A match binds the occurrence to the
- *   part's exact identity: the occurrence keeps that row on later passes
- *   instead of re-matching, and when the row leaves the window — a committed
- *   rewind deleted the part — the occurrence is retired, so a later call
- *   reusing the native call id is backfilled instead of being swallowed by a
- *   stale occurrence. The launcher reports committed rewinds
+ *   `time_created` is nearest its first-seen time among the rows created at
+ *   most `BIND_SKEW_MS` after that time — a row created later than the skew
+ *   belongs to a different call and never joins the occurrence's candidates.
+ *   Matched parts are the shown ones; the remaining terminal parts are
+ *   backfill candidates. Parts this run already backfilled (or is retrying)
+ *   are the other process's and never match a live occurrence. A match binds
+ *   the occurrence to the part's exact identity: the occurrence keeps that
+ *   row on later passes instead of re-matching, and when the row leaves the
+ *   window — a committed rewind deleted the part — the occurrence is retired,
+ *   so a later call reusing the native call id is backfilled instead of being
+ *   swallowed by a stale occurrence. The launcher reports committed rewinds
  *   (`noteRewindCommitted`); the next pass binds still-unbound occurrences
- *   first and retires the ones that remain unbound and were first seen
- *   before the commit.
+ *   first — an occurrence first seen before the commit may bind only rows
+ *   created before the commit, so it cannot take a post-rewind row — and
+ *   retires the ones that remain unbound and were first seen before the
+ *   commit.
  *
  * Emitted calls are backfill messages carrying stable local ids derived from
  * the call's lifetime id: the CLI sends each call and its result to the hub
@@ -147,6 +151,22 @@ function backfillLocalId(lifetimeId: string, kind: 'call' | 'result'): string {
 function partIdentityKey(messageId: string, ordinal: number): string {
     return `${messageId}\u0000${ordinal}`;
 }
+
+/**
+ * The newest a bind candidate's `time_created` may be relative to an
+ * occurrence's first-seen time: an occurrence may bind only a row whose
+ * `time_created` is at most `firstSeenMs + BIND_SKEW_MS`. OpenCode creates the
+ * stored part when the tool input starts and the live ACP event for that call
+ * arrives after it on the same host clock, so the occurrence's own part is
+ * always created at or before its first-seen time (the skew leaves room for
+ * clock and delivery jitter). A row created beyond the skew belongs to a
+ * different call — most importantly one stored after a committed rewind (a
+ * retry turn reusing the call id, or a later external call) — and must stay
+ * available for backfill instead of being swallowed. Rows outside the bound
+ * are never candidates for that occurrence; the nearest-time choice among
+ * the remaining candidates (and its earlier-row tie rule) is unchanged.
+ */
+const BIND_SKEW_MS = 2_000;
 
 /** A terminal part must be at least this old so a live ACP card wins the race. */
 const TERMINAL_AGE_MS = 3_000;
@@ -385,18 +405,21 @@ export class OpencodeToolCallReconciler {
      *
      * Residual limit of time matching: when two processes start the same
      * call id at nearly the same instant, an occurrence may be matched to
-     * the wrong stored row (the two can swap); every occurrence still
-     * matches at most one distinct row, so nothing is duplicated or lost in
-     * count.
+     * the wrong stored row (the two can swap); the bind skew keeps rows
+     * created later than the skew out of every match, so a swap stays
+     * confined to rows within that window of the first-seen time. Every
+     * occurrence still matches at most one distinct row, so nothing is
+     * duplicated or lost in count.
      */
     private readonly shownOccurrences = new Map<string, Map<string, ShownOccurrence>>();
 
     /**
      * Epoch ms of the most recent committed OpenCode rewind the launcher
      * reported (`noteRewindCommitted`), pending until a pass consumes it:
-     * that pass binds still-unbound occurrences to the current rows first,
-     * then retires the occurrences that remain unbound and were first seen
-     * before the commit.
+     * that pass binds still-unbound occurrences to the current rows first —
+     * an occurrence first seen before the commit may bind only rows created
+     * before the commit — then retires the occurrences that remain unbound
+     * and were first seen before the commit.
      */
     private pendingRewindCommitMs: number | undefined;
 
@@ -453,7 +476,9 @@ export class OpencodeToolCallReconciler {
      * parts from its v2 storage, so this run's shown occurrences may include
      * ones whose part is gone. The next successful pass binds still-unbound
      * occurrences to the current rows first — an occurrence whose part
-     * survived binds and keeps matching — then retires the occurrences that
+     * survived binds and keeps matching, and an occurrence first seen before
+     * the commit may bind only rows created before the commit, so it cannot
+     * take a row stored after the rewind — then retires the occurrences that
      * remain unbound and were first seen before the commit: their part no
      * longer exists, and keeping them would let a later call reusing the
      * native call id be swallowed by a stale occurrence instead of
@@ -714,7 +739,10 @@ export class OpencodeToolCallReconciler {
      * backfill — those are known to be the other process's calls — nor bound
      * to a shown occurrence. The unbound occurrences are processed in
      * first-seen order; each takes the unmatched candidate row whose
-     * `time_created` is nearest its first-seen time (ties: the earlier
+     * `time_created` is nearest its first-seen time among the candidates
+     * created at most `BIND_SKEW_MS` after the occurrence's first-seen time
+     * — a row created later than the skew belongs to a different call and is
+     * never a candidate for that occurrence — (ties: the earlier
      * `(time_created, ordinal)` row — the query's order makes that the
      * smaller candidate, so only a strictly nearer row replaces the current
      * best), and the match binds the occurrence to that row's part identity:
@@ -731,10 +759,13 @@ export class OpencodeToolCallReconciler {
      * call reusing that id would be matched to the stale occurrence instead
      * of backfilled. When `rewindCommitMs` is set (a committed rewind the
      * launcher reported since the last pass), the binding above runs first
-     * so an occurrence whose part survived the rewind stays matched, and the
-     * occurrences that remain unbound and were first seen before the commit
-     * are retired: their part was deleted, and a surviving part would have
-     * bound them.
+     * so an occurrence whose part survived the rewind stays matched — an
+     * occurrence first seen before the commit may bind only rows created
+     * before the commit, so it cannot take a post-rewind row and escape the
+     * retirement below, leaving the post-rewind call swallowed by a stale
+     * occurrence — and the occurrences that remain unbound and were first
+     * seen before the commit are retired: their part was deleted, and a
+     * surviving part would have bound them.
      */
     private matchLiveOccurrences(rows: ToolPartRow[], rewindCommitMs: number | undefined): Set<number> {
         const matched = new Set<number>();
@@ -799,10 +830,28 @@ export class OpencodeToolCallReconciler {
                 .sort((a, b) => a[1].firstSeenMs - b[1].firstSeenMs);
             for (const [, occurrence] of unbound) {
                 if (pool.length === 0) break;
-                let best = 0;
-                for (let k = 1; k < pool.length; k++) {
-                    if (Math.abs(pool[k]!.timeCreated - occurrence.firstSeenMs) < Math.abs(pool[best]!.timeCreated - occurrence.firstSeenMs)) best = k;
+                // Candidates for this occurrence: rows created within
+                // BIND_SKEW_MS of its first-seen time (a row created later
+                // belongs to a different call), and on a rewind-notice pass
+                // for an occurrence first seen before the commit, only rows
+                // created before the commit — a post-rewind row must stay
+                // unbound so the occurrence retires and the row remains a
+                // backfill candidate. Nearest-time choice and the earlier-row
+                // tie rule are unchanged among the remaining candidates.
+                let best = -1;
+                let bestDistance = 0;
+                for (let k = 0; k < pool.length; k++) {
+                    const candidate = pool[k]!;
+                    if (candidate.timeCreated > occurrence.firstSeenMs + BIND_SKEW_MS) continue;
+                    if (rewindCommitMs !== undefined && occurrence.firstSeenMs < rewindCommitMs
+                        && candidate.timeCreated >= rewindCommitMs) continue;
+                    const distance = Math.abs(candidate.timeCreated - occurrence.firstSeenMs);
+                    if (best === -1 || distance < bestDistance) {
+                        best = k;
+                        bestDistance = distance;
+                    }
                 }
+                if (best === -1) continue;
                 const bestIndex = pool[best]!.index;
                 matched.add(bestIndex);
                 // Bind the occurrence to the matched row's part identity:
