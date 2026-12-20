@@ -23,6 +23,7 @@ import {
     addAgyUsage,
     agyAcpModeForPermission,
     agyRoundSummary,
+    isAgyQuestionRequest,
     resolveAgyAcpModelId,
     resolveAgyHapiMcpAutoApproval
 } from './agyAcpRemoteLauncher';
@@ -2312,6 +2313,26 @@ describe('AgyAcpRemoteLauncher delivery and recovery', () => {
         expect(requested).toBe(true);
     });
 
+    it('auto-approves a run_command whose title merely contains ask_question in always-proceed', async () => {
+        const { session, queue } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.promptScripts.push(async () => {
+            backend.permissionHandler!({
+                id: 'p2', sessionId: 'agy-conv-new', toolCallId: 'call_p2',
+                title: 'grep -rn "ask_question" src', kind: 'execute',
+                rawInput: { CommandLine: 'grep -rn "ask_question" src' },
+                options: [{ optionId: 'once', name: 'Allow', kind: 'allow_once' }]
+            });
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+        queue.push('search it', { permissionMode: 'always-proceed' }, 'a');
+        queue.close();
+
+        await launch(session, [backend]).run;
+
+        expect(backend.permissionResponses).toEqual([{ outcome: 'selected', optionId: 'once' }]);
+    });
+
     it('matches a steer echo split across chunks and spacing', async () => {
         const backend = new FakeAgyBackend();
         const { queue, client, run, release } = await heldTurn(backend);
@@ -3490,6 +3511,32 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         expect(broken.newSessionConfigs[0]?.meta).toBeUndefined();
         expect(mcpBridgeHarness.stop).toHaveBeenCalledTimes(1);
         queue.close();
+    });
+
+    it('classifies agy question requests and excludes run_command by kind or command line', () => {
+        const options = [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' as const }];
+        // A genuine question request: agy titles its question tool "Run ask_question".
+        expect(isAgyQuestionRequest({
+            id: 'q1', sessionId: 'agy-conv-new', toolCallId: 'call_q1',
+            title: 'Run ask_question', kind: 'other', rawInput: {}, options
+        })).toBe(true);
+        expect(isAgyQuestionRequest({
+            id: 'q2', sessionId: 'agy-conv-new', toolCallId: 'call_q2',
+            title: 'Ask the user', kind: 'other',
+            rawInput: { questions: [{ question: 'Proceed?', options: [] }] }, options
+        })).toBe(true);
+        // run_command must not read as a question, by kind or by command line.
+        expect(isAgyQuestionRequest({
+            id: 'cmd1', sessionId: 'agy-conv-new', toolCallId: 'call_cmd1',
+            title: 'grep -rn "ask_question" src', kind: 'execute',
+            rawInput: { CommandLine: 'grep -rn "ask_question" src' }, options
+        })).toBe(false);
+        // ACP kind is optional on permission requests; rawInput.CommandLine still identifies run_command.
+        expect(isAgyQuestionRequest({
+            id: 'cmd2', sessionId: 'agy-conv-new', toolCallId: 'call_cmd2',
+            title: 'grep -rn "ask_question" src',
+            rawInput: { CommandLine: 'grep -rn "ask_question" src' }, options
+        })).toBe(false);
     });
 
     it('auto-approves only verified safe HAPI MCP tools in request-review while gating sensitive peer/mutation/shell tools', async () => {

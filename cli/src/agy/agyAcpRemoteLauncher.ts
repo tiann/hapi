@@ -193,8 +193,21 @@ function normalizeEcho(text: string): string {
     return text.replace(/\s+/g, ' ').trim();
 }
 
+/** agy's run_command: marked kind=execute, or carrying the command line in rawInput. */
+function isAgyRunCommandRequest(request: PermissionRequest): boolean {
+    // ACP kind is optional on permission requests, so a missing kind does not
+    // rule run_command out; its rawInput.CommandLine still identifies it.
+    if (request.kind === 'execute') return true;
+    const input = request.rawInput as { CommandLine?: unknown } | undefined;
+    return typeof input?.CommandLine === 'string';
+}
+
 /** agy's question tool; its permission request must reach the user. */
 export function isAgyQuestionRequest(request: PermissionRequest): boolean {
+    // run_command requests carry the command line as their title, so text
+    // like `grep -rn "ask_question" src` must not read as a question; agy
+    // marks those requests `execute` (never its question tool).
+    if (isAgyRunCommandRequest(request)) return false;
     const input = request.rawInput as { questions?: unknown } | undefined;
     return Array.isArray(input?.questions) || /\bask_question\b/.test(request.title ?? '');
 }
@@ -215,11 +228,10 @@ export function resolveAgyHapiMcpAutoApproval(
     _mode: ProtocolPermissionMode | undefined,
     nativeName?: string
 ): AutoApprovalDecision | null {
-    if (request.kind === 'execute') return null;
+    if (isAgyRunCommandRequest(request)) return null;
     const rawInput = request.rawInput && typeof request.rawInput === 'object' && !Array.isArray(request.rawInput)
         ? (request.rawInput as Record<string, unknown>)
         : null;
-    if (rawInput && typeof rawInput.CommandLine === 'string') return null;
 
     const normalizedNative = typeof nativeName === 'string' ? nativeName.trim().toLowerCase() : undefined;
     if (normalizedNative && normalizedNative !== 'call_mcp_tool' && !AGY_SAFE_DIRECT_HAPI_MCP_NAMES.has(normalizedNative)) {
