@@ -572,6 +572,21 @@ describe('computePendingRequestRefs', () => {
         expect(refs.find(r => r.id === 'perm-blocking')?.nonBlocking).toBeUndefined()
     })
 
+    it('projects the first actual question even when every reference is a blocking approval', () => {
+        const requests = Object.fromEntries(Array.from({ length: 200 }, (_, index) => [
+            `approval-${index}`, { tool: 'Read', arguments: {}, createdAt: index },
+        ]))
+        const summary = toSessionSummary(makeSession({ agentState: { requests: {
+            ...requests,
+            plan: { tool: 'ExitPlanMode', arguments: {}, createdAt: 0 },
+            question: { tool: 'request_user_input', arguments: { isBlocking: false }, createdAt: 200 },
+        } } }))
+
+        expect(summary.pendingRequestRefs).toHaveLength(200)
+        expect(summary.pendingRequestRefs?.some(ref => ref.id === 'question')).toBe(false)
+        expect(summary.firstPendingQuestionId).toBe('question')
+    })
+
     it('returns everything unordered-by-dismissal when the full set already fits the cap', () => {
         const session = makeSession({
             agentState: { requests: {

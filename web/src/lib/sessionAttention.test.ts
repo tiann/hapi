@@ -89,6 +89,7 @@ describe('session shortcut navigation', () => {
             id: busy.id,
             active: true,
             agentStateVersion: busy.agentStateVersion,
+            updatedAt: busy.updatedAt,
             agentState: { requests: {
                 permission: { tool: 'Read', arguments: {}, createdAt: 0 },
                 ...Object.fromEntries(allQuestions.map(({ id, ...request }) => [id, request])),
@@ -116,6 +117,20 @@ describe('session shortcut navigation', () => {
         }
         expect(getSessionShortcutTarget([permissionOnly, unread], null, null))
             .toEqual({ sessionId: unread.id })
+    })
+
+    it('finds a pending question on another session even if hidden by its capped references', () => {
+        const waiting = makeSummary({
+            id: 'waiting',
+            firstPendingQuestionId: 'overflow-question',
+            pendingRequestRefs: Array.from({ length: 200 }, (_, since) => ({
+                id: `approval-${since}`, kind: 'permission' as const, since,
+            })),
+        })
+        expect(getSessionShortcutTarget([current, unread, waiting], current.id, null))
+            .toEqual({ sessionId: waiting.id, questionId: 'overflow-question' })
+        expect(getSessionShortcutTarget([current, unread, waiting], waiting.id, null))
+            .toEqual({ sessionId: waiting.id, questionId: 'overflow-question' })
     })
 
     it('skips plan approvals in the current session and in global question priority', () => {

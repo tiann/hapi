@@ -158,6 +158,12 @@ function SettingsIcon(props: { className?: string }) {
     )
 }
 
+type SessionSearchDialog = {
+    element: HTMLElement | null
+    released?: boolean
+    afterClose?: () => void
+}
+
 function SessionsPage() {
     const { api, baseUrl, titleSuggestionAvailable = false } = useAppContext()
     const queryClient = useQueryClient()
@@ -233,9 +239,10 @@ function SessionsPage() {
             setIsSidebarVisible(false)
         }
     }, [isSessionsIndex, pathname, sidebarSearch])
-    const [searchDialogTrigger, setSearchDialogTrigger] = useState<{ element: HTMLElement | null } | null>(null)
-    const closeSearchDialog = useCallback(() => setSearchDialogTrigger(null), [])
-    const afterSearchDialogClose = useRef<(() => void) | null>(null)
+    const [searchDialogTrigger, setSearchDialogTrigger] = useState<SessionSearchDialog | null>(null)
+    const closeSearchDialog = useCallback((dialog: SessionSearchDialog) => {
+        setSearchDialogTrigger(current => current === dialog ? null : current)
+    }, [])
     const sessionShortcutTarget = useRef<SessionShortcutTarget | null>(null)
     const { sessionSearch: sessionSearchShortcut, nextUnreadSession: nextUnreadSessionShortcut } = useChatShortcuts()
     const { view: sessionListView } = useSessionListView()
@@ -298,10 +305,14 @@ function SessionsPage() {
             isSessionSidebarHidden(sidebarSearch) ? { sidebar: 'hidden' } : undefined,
         ))
     }, [navigate, selectedSessionId, sidebarSearch])
-    const runAfterSearchDialogCloses = useCallback((action: () => void) => {
+    const runAfterSearchDialogCloses = useCallback((dialog: SessionSearchDialog, action: () => void) => {
+        if (dialog.released) {
+            action()
+            return
+        }
         // Let the dialog release its focus trap before the destination chat mounts.
-        afterSearchDialogClose.current = action
-        closeSearchDialog()
+        dialog.afterClose = action
+        closeSearchDialog(dialog)
     }, [closeSearchDialog])
     const handleNewSession = useCallback(() => {
         void navigate({ to: '/sessions/new', ...PRESERVE_SESSION_SIDEBAR_SCROLL })
@@ -351,7 +362,7 @@ function SessionsPage() {
                 if (fromAgentTerminal) event.stopPropagation()
                 sessionShortcutTarget.current = target
                 const select = () => handleSelectSession(target.sessionId, undefined, undefined, target.questionId, true)
-                if (searchDialogTrigger) runAfterSearchDialogCloses(select)
+                if (searchDialogTrigger) runAfterSearchDialogCloses(searchDialogTrigger, select)
                 else select()
                 return
             }
@@ -477,19 +488,20 @@ function SessionsPage() {
                     selectedSessionId={selectedSessionId}
                     searchDialog={{
                         shortcut: sessionSearchShortcut,
-                        onClose: closeSearchDialog,
+                        onClose: () => closeSearchDialog(searchDialogTrigger),
                         onCloseAutoFocus: () => {
-                            const action = afterSearchDialogClose.current
-                            afterSearchDialogClose.current = null
+                            const action = searchDialogTrigger.afterClose
+                            searchDialogTrigger.afterClose = undefined
+                            searchDialogTrigger.released = true
                             if (searchDialogTrigger.element?.isConnected) {
                                 searchDialogTrigger.element.focus({ preventScroll: true })
                             }
                             action?.()
                         },
                     }}
-                    onSelect={(...args) => runAfterSearchDialogCloses(() => handleSelectSession(...args))}
-                    onNewSession={() => runAfterSearchDialogCloses(handleNewSession)}
-                    onNewSessionInDirectory={args => runAfterSearchDialogCloses(() => handleNewSessionInDirectory(args))}
+                    onSelect={(...args) => runAfterSearchDialogCloses(searchDialogTrigger, () => handleSelectSession(...args))}
+                    onNewSession={() => runAfterSearchDialogCloses(searchDialogTrigger, handleNewSession)}
+                    onNewSessionInDirectory={args => runAfterSearchDialogCloses(searchDialogTrigger, () => handleNewSessionInDirectory(args))}
                     onRefresh={handleRefresh}
                     renderHeader={false}
                     isLoading={isLoading}
