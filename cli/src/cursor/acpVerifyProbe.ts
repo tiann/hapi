@@ -55,6 +55,18 @@ export interface AcpProbeOptions {
      * isolation, not its binary lookup).
      */
     agentLookupHome?: string
+    /**
+     * Workspace directory to trust for this `agent acp` spawn. Cursor CLI
+     * >= 2026.12 refuses `session/new` AND `session/load` with a
+     * "Workspace Trust Required" error unless the workspace is pre-trusted
+     * via --trust/--workspace — this is enforced per-request against the
+     * `cwd` param of the ACP call, NOT against the spawned process's own
+     * cwd. Must match the `cwd` the caller later passes to loadSession()/
+     * prompt(). When omitted, the probe spawns without --trust/--workspace
+     * (matches pre-2026.12 behavior; existing lock-dance unit tests don't
+     * set this).
+     */
+    cwd?: string
 }
 
 /**
@@ -287,7 +299,12 @@ export class AcpVerifyProbe {
         const existingPath = baseEnv.PATH ?? ''
         const augmentedPath = [existingPath, ...cursorBins].filter(Boolean).join(pathDelimiter)
         const spawnEnv = { ...baseEnv, PATH: augmentedPath }
-        const proc = spawn(this.options.agentBinary ?? 'agent', ['acp'], {
+        // Cursor CLI >= 2026.12 workspace-trust gate (tiann/hapi#401):
+        // --workspace must equal the `cwd` the caller will pass to
+        // loadSession()/prompt() — the CLI checks ACP request `cwd` params
+        // against --workspace, not this spawn's own process cwd.
+        const acpArgs = this.options.cwd ? ['--trust', '--workspace', this.options.cwd, 'acp'] : ['acp']
+        const proc = spawn(this.options.agentBinary ?? 'agent', acpArgs, {
             stdio: ['pipe', 'pipe', 'pipe'],
             env: spawnEnv,
             shell: isWin,

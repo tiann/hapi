@@ -13,17 +13,30 @@ describe('createCursorAcpBackend', () => {
         const backend = createCursorAcpBackend({ cwd: '/tmp' });
         const internal = backend as unknown as { transport: null; options?: unknown };
         // Backend stores args on the transport after initialize; inspect via build helper.
-        expect(buildCursorAcpArgs({})).toEqual(['acp']);
+        expect(buildCursorAcpArgs({ cwd: '/tmp' })).toEqual(['--trust', '--workspace', '/tmp', 'acp']);
         expect(CURSOR_ACP_REQUIRED_MESSAGE).toContain('agent help acp');
         expect(internal).toBeTruthy();
+    });
+
+    it('passes --trust --workspace before any other flags, then acp last', () => {
+        expect(buildCursorAcpArgs({ cwd: '/tmp/proj' })).toEqual([
+            '--trust',
+            '--workspace',
+            '/tmp/proj',
+            'acp'
+        ]);
     });
 
     it('passes --model before acp when a concrete model is requested', () => {
         expect(
             buildCursorAcpArgs({
+                cwd: '/tmp',
                 model: 'composer-2.5[fast=true]'
             })
         ).toEqual([
+            '--trust',
+            '--workspace',
+            '/tmp',
             '--model',
             'composer-2.5[fast=true]',
             'acp'
@@ -31,24 +44,42 @@ describe('createCursorAcpBackend', () => {
     });
 
     it('pins CLI auto with --model auto', () => {
-        expect(buildCursorAcpArgs({ model: 'auto' })).toEqual(['--model', 'auto', 'acp']);
-        expect(buildCursorAcpArgs({ model: 'default[]' })).toEqual(['--model', 'auto', 'acp']);
+        expect(buildCursorAcpArgs({ cwd: '/tmp', model: 'auto' })).toEqual([
+            '--trust',
+            '--workspace',
+            '/tmp',
+            '--model',
+            'auto',
+            'acp'
+        ]);
+        expect(buildCursorAcpArgs({ cwd: '/tmp', model: 'default[]' })).toEqual([
+            '--trust',
+            '--workspace',
+            '/tmp',
+            '--model',
+            'auto',
+            'acp'
+        ]);
     });
 
     it('omits --model when spawn model is unset', () => {
-        expect(buildCursorAcpArgs({ model: null })).toEqual(['acp']);
-        expect(buildCursorAcpArgs({})).toEqual(['acp']);
+        expect(buildCursorAcpArgs({ cwd: '/tmp', model: null })).toEqual(['--trust', '--workspace', '/tmp', 'acp']);
+        expect(buildCursorAcpArgs({ cwd: '/tmp' })).toEqual(['--trust', '--workspace', '/tmp', 'acp']);
     });
 
-    it('adds --auto-review, --worktree, and --add-dir before acp', () => {
+    it('adds --auto-review, --worktree, and --add-dir after --trust/--workspace, before acp', () => {
         expect(
             buildCursorAcpArgs({
+                cwd: '/tmp',
                 autoReview: true,
                 worktree: 'feature-x',
                 addDirs: ['/tmp/a', ' /tmp/b '],
                 model: 'composer-2.5'
             })
         ).toEqual([
+            '--trust',
+            '--workspace',
+            '/tmp',
             '--auto-review',
             '--worktree',
             'feature-x',
@@ -63,8 +94,8 @@ describe('createCursorAcpBackend', () => {
     });
 
     it('emits bare --worktree when name is omitted', () => {
-        expect(buildCursorAcpArgs({ worktree: true })).toEqual(['--worktree', 'acp']);
-        expect(buildCursorAcpArgs({ worktree: '' })).toEqual(['--worktree', 'acp']);
+        expect(buildCursorAcpArgs({ cwd: '/tmp', worktree: true })).toEqual(['--trust', '--workspace', '/tmp', '--worktree', 'acp']);
+        expect(buildCursorAcpArgs({ cwd: '/tmp', worktree: '' })).toEqual(['--trust', '--workspace', '/tmp', '--worktree', 'acp']);
     });
 });
 

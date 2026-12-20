@@ -29,8 +29,14 @@ export type CursorAcpBackendOptions = {
 };
 
 /** Build `agent … acp` argv (global flags before the `acp` subcommand). */
-export function buildCursorAcpArgs(opts: Omit<CursorAcpBackendOptions, 'cwd'>): string[] {
-    const args: string[] = [];
+export function buildCursorAcpArgs(opts: CursorAcpBackendOptions): string[] {
+    // Cursor CLI >= 2026.12 refuses ACP session/new AND session/load with
+    // "Workspace Trust Required" unless the workspace is pre-trusted.
+    // --workspace must match the `cwd` passed to newSession()/loadSession()
+    // on this backend (the CLI checks those ACP params against --workspace,
+    // not the spawned process's own cwd). See cursorLegacyRemoteLauncher's
+    // buildAgentArgs() for the same --trust --workspace pattern on the -p path.
+    const args: string[] = ['--trust', '--workspace', opts.cwd];
 
     if (opts.autoReview) {
         args.push('--auto-review');
