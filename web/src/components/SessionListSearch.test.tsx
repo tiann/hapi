@@ -155,6 +155,10 @@ describe('SessionListSearch match mode (tiann/hapi#3008)', () => {
         expect(button).toHaveAttribute('title', 'Exclude')
     })
 
+    // Characterization, not a regression guard for #3008: this gating
+    // (`canChangeSearchMatchMode`) predates the icon-only change and passes
+    // identically before and after it. Kept so the gate doesn't silently
+    // regress, but it isn't evidence the footprint fix works.
     it('does not render the control at all when the caller has not wired a change handler', () => {
         renderSearch({ searchMatchMode: 'default', onSearchMatchModeChange: undefined })
 
