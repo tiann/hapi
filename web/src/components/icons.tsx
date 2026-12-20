@@ -1,4 +1,5 @@
 import type { ReactNode, Ref } from 'react'
+import { cn } from '@/lib/utils'
 
 type IconProps = {
     className?: string
@@ -10,7 +11,7 @@ function createIcon(paths: ReactNode, props: IconProps, strokeWidth = 1.5) {
     return (
         <svg
             ref={props.ref}
-            className={props.className ?? 'h-4 w-4'}
+            className={cn('h-4 w-4', props.className)}
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
