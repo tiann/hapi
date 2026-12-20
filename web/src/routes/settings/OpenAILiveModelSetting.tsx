@@ -7,6 +7,8 @@ import { SelectControl } from '@/components/ui/select-control'
 import { useTranslation } from '@/lib/use-translation'
 import { readStoredOpenAILiveModel, writeStoredOpenAILiveModel } from '@/lib/voicePickerPreferences'
 
+export const OPENAI_LIVE_MODELS_QUERY_KEY = ['openai-live-models'] as const
+
 export function OpenAILiveModelSetting({ api }: { api: ApiClient }) {
     const { t } = useTranslation()
     const inputId = useId()
@@ -14,7 +16,7 @@ export function OpenAILiveModelSetting({ api }: { api: ApiClient }) {
     const [draft, setDraft] = useState<string | null>(null)
     const refreshRequested = useRef(false)
     const discovery = useQuery({
-        queryKey: ['openai-live-models'],
+        queryKey: OPENAI_LIVE_MODELS_QUERY_KEY,
         queryFn: ({ signal }) => {
             const refresh = refreshRequested.current
             refreshRequested.current = false

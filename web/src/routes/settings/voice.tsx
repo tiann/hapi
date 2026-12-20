@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { VOICE_BACKEND_LABELS } from '@hapi/protocol/voicePickerCatalog'
 import { getLanguageDisplayName } from '@/lib/languages'
@@ -10,12 +11,13 @@ import { SettingsChoiceGroup, SettingsLinkRow, SettingsPageContent, SettingsSect
 import { SelectControl } from '@/components/ui/select-control'
 import { getNamespaceFromToken } from '@/components/settings/SettingsNav'
 import { useVoiceSettings } from './useVoiceSettings'
-import { OpenAILiveModelSetting } from './OpenAILiveModelSetting'
+import { OpenAILiveModelSetting, OPENAI_LIVE_MODELS_QUERY_KEY } from './OpenAILiveModelSetting'
 
 export default function SettingsVoicePage() {
     const { t } = useTranslation()
     const { api, token } = useAppContext()
     const navigate = useNavigate()
+    const queryClient = useQueryClient()
     const voice = useVoiceSettings()
     const [opening, setOpening] = useState<'greet' | 'brief'>(() => localStorage.getItem('hapi-voice-proactive') === 'true' ? 'brief' : 'greet')
     const [showCredentials, setShowCredentials] = useState(false)
@@ -34,6 +36,7 @@ export default function SettingsVoicePage() {
     }
 
     const onCredentialsConfigured = () => {
+        void queryClient.resetQueries({ queryKey: OPENAI_LIVE_MODELS_QUERY_KEY, exact: true })
         voice.refreshProviders()
         voice.refreshBackends()
         setShowCredentials(false)
