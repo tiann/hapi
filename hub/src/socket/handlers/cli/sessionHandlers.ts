@@ -236,6 +236,14 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         }
 
         const wasStored = Boolean(localId && store.messages.lookupQueuedMessage(sid, localId).status !== 'absent')
+        // A marked backfill message carries its localId purely for resend
+        // idempotency: the CLI never emits the messages-consumed ack that
+        // flips invoked_at for a localId row, so store it already invoked at
+        // its stamped createdAt (like a localId-less insert) instead of
+        // leaving it queued and uninvoked. The option is inert on a resend:
+        // the store returns the row it already holds for the (session,
+        // localId) pair and acknowledges it stored.
+        const backfillStoreOptions = backfillMarked ? { invokedAtInsert: true } : undefined
         // ACP agents re-emit one tool call under a stable callId for every
         // state tick. When that callId is still live in the session tail, fold
         // the tick into the call's existing row instead of appending another
@@ -245,8 +253,8 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         // consumer there (onUserMessage), agent rows do not.
         const callId = getToolCallId(content)
         const stored = callId !== null && !wasStored
-            ? store.messages.upsertToolCallMessage(sid, content, callId, localId, createdAt)
-            : store.messages.addMessageSweepingLiveSnapshots(sid, content, localId, undefined, createdAt)
+            ? store.messages.upsertToolCallMessage(sid, content, callId, localId, createdAt, backfillStoreOptions)
+            : store.messages.addMessageSweepingLiveSnapshots(sid, content, localId, undefined, createdAt, backfillStoreOptions)
         const msg = stored.message
         // The marked backfill message is durably stored (or merged into its
         // existing card); acknowledge so the CLI stops retrying it.

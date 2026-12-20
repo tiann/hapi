@@ -95,6 +95,10 @@ const harness = vi.hoisted(() => ({
     deferSteerState: null as Promise<void> | null,
     steerStateCalls: [] as Array<{ localIds: string[]; state: string }>,
     steerStateResult: true as boolean,
+    // Backfill send wiring controls: the reconciler's onMessage/onAbandon
+    // route through the session client (acknowledged send + consumed ack).
+    backfillClientActive: true as boolean,
+    backfillSendResult: 'stored' as 'stored' | 'deferred' | 'unconfirmed',
     promptGeneration: 1,
     abortSoftSteersCalls: 0,
     // Explicit override for isPromptRequestInFlight(); null keeps the
@@ -644,6 +648,7 @@ function createSessionStub(
     });
     const pushKeepAlive = vi.fn();
     const emitMessagesConsumedCalls: Array<{ localIds: string[]; options?: { clearQueuedThinkingGrace?: boolean; steered?: boolean } }> = [];
+    const backfillSendCalls: Array<{ body: unknown; localId: string; createdAt?: number }> = [];
     const thinkingChangeCalls: boolean[] = [];
     const steerIndeterminateCalls: string[][] = [];
     const agentState: Record<string, unknown> = {};
@@ -690,6 +695,13 @@ function createSessionStub(
         },
         emitMessagesConsumed(localIds: string[], options?: { clearQueuedThinkingGrace?: boolean; steered?: boolean }) {
             emitMessagesConsumedCalls.push({ localIds, options });
+        },
+        sendBackfilledAgentMessage(body: unknown, localId: string, createdAt?: number) {
+            backfillSendCalls.push({ body, localId, createdAt });
+            return harness.backfillSendResult;
+        },
+        isActive() {
+            return harness.backfillClientActive;
         },
         emitSteerIndeterminate(localIds: string[]) {
             steerIndeterminateCalls.push(localIds);
@@ -739,7 +751,7 @@ function createSessionStub(
         }
     };
 
-    return { killHandlers, session, sessionEvents, sentAgentMessages, deliveryEvents, agentMessages: sentAgentMessages, claudeSessionMessages, rpcHandlers, setModel, setModelReasoningEffort, pushKeepAlive, emitMessagesConsumedCalls, thinkingChangeCalls, steeringActiveCalls, steerIndeterminateCalls, steerStateImpl };
+    return { killHandlers, session, sessionEvents, sentAgentMessages, deliveryEvents, agentMessages: sentAgentMessages, claudeSessionMessages, rpcHandlers, setModel, setModelReasoningEffort, pushKeepAlive, emitMessagesConsumedCalls, backfillSendCalls, thinkingChangeCalls, steeringActiveCalls, steerIndeterminateCalls, steerStateImpl };
 
 }
 
@@ -8695,6 +8707,62 @@ describe('opencodeRemoteLauncher v2 flavor wiring', () => {
         }
     });
 
+    it('routes backfill sends through the acknowledged client path and abandons through messages-consumed', async () => {
+        harness.detectedVersion = 'v2';
+        harness.discoveredPort = 41234;
+        harness.discoveredPassword = 'fixture-password';
+        harness.backfillClientActive = true;
+        harness.backfillSendResult = 'stored';
+        const { session, emitMessagesConsumedCalls, backfillSendCalls } = createSessionStub([{ message: 'v2 backfill wiring', mode: createMode() }]);
+
+        await opencodeRemoteLauncher(session as never);
+
+        expect(reconcilerHarness.instances).toHaveLength(1);
+        const options = reconcilerHarness.instances[0]!.options as {
+            onMessage: (message: unknown, createdAt: number, localId: string) => Promise<unknown>;
+            onAbandon: (localIds: string[]) => void;
+        };
+
+        // A backfilled send goes through the acknowledged path under the
+        // reconciler's stable local id, converted like any agent message, and
+        // the hub outcome flows back to the reconciler.
+        await expect(options.onMessage(
+            { type: 'tool_call', id: 'call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b', name: 'shell', input: { command: 'echo hi' }, status: 'completed' },
+            1234,
+            'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:call'
+        )).resolves.toBe('stored');
+        expect(backfillSendCalls).toEqual([{
+            body: { type: 'tool-call', callId: 'call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b', name: 'shell', input: { command: 'echo hi' }, status: 'completed' },
+            localId: 'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:call',
+            createdAt: 1234
+        }]);
+
+        // A client that is not active never reaches the hub: the pass is
+        // deferred (not an ack timeout), so it does not burn the reconciler's
+        // retry budget for a hub that never acks.
+        harness.backfillClientActive = false;
+        await expect(options.onMessage(
+            { type: 'tool_call', id: 'call-2#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b', name: 'shell', input: {}, status: 'completed' },
+            5678,
+            'opencode-backfill:call-2#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:call'
+        )).resolves.toBe('deferred');
+        expect(backfillSendCalls).toHaveLength(1);
+
+        // An abandoned call's sent local ids are acknowledged as consumed, so
+        // a hub that stored them without acking still shows them.
+        options.onAbandon([
+            'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:call',
+            'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:result'
+        ]);
+        expect(emitMessagesConsumedCalls).toEqual([{
+            localIds: [
+                'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:call',
+                'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:result'
+            ],
+            options: undefined
+        }]);
+    });
+
     it('does not start the reconciler for v1 storage', async () => {
         const { session } = createSessionStub([{ message: 'v1 has no reconciler', mode: createMode() }]);
 
@@ -8711,6 +8779,8 @@ describe('opencodeRemoteLauncher v2 flavor wiring', () => {
 
     afterEach(async () => {
         harness.detectedVersion = null;
+        harness.backfillClientActive = true;
+        harness.backfillSendResult = 'stored';
         harness.loopbackListeners = [];
         harness.discoveredPort = null;
         harness.discoveredPassword = null;

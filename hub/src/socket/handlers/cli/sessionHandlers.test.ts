@@ -1340,3 +1340,110 @@ describe('backfill fence while an OpenCode rewind is pending', () => {
         store.close()
     })
 })
+
+describe('backfill resend idempotency', () => {
+    function harness(tag: string) {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession(tag, {}, null, 'default')
+        const socket = new FakeSocket()
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: store.sessions.getSessionByNamespace(session.id, 'default') as StoredSession }),
+            emitAccessError: () => { throw new Error('unexpected access error') }
+        })
+        return { store, session, socket }
+    }
+
+    function markedBackfillCall(callId: string): unknown {
+        return {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: { type: 'tool-call', callId, name: 'shell', input: { command: 'echo hi' }, status: 'completed' }
+            },
+            meta: { sentFrom: 'cli', isBackfilledToolCall: true }
+        }
+    }
+
+    function markedBackfillResult(callId: string): unknown {
+        return {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: { type: 'tool-call-result', callId, output: 'done' }
+            },
+            meta: { sentFrom: 'cli', isBackfilledToolCall: true }
+        }
+    }
+
+    it('stores a resent marked tool_result under its local id once and acks both sends stored', () => {
+        const { store, session, socket } = harness('backfill-resend-once')
+        // The CLI resends a send whose acknowledgement was lost under the
+        // SAME local id: the (session, localId) pair stores once, and both
+        // sends are acknowledged stored so the CLI stops retrying.
+        const localId = 'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:result'
+        const createdAt = Date.now() - 1000
+        const acks: unknown[] = []
+        socket.trigger('message', {
+            sid: session.id,
+            message: markedBackfillResult('call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b'),
+            localId,
+            createdAt
+        }, ack => acks.push(ack))
+        socket.trigger('message', {
+            sid: session.id,
+            message: markedBackfillResult('call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b'),
+            localId,
+            createdAt
+        }, ack => acks.push(ack))
+
+        expect(acks).toEqual([{ result: 'stored' }, { result: 'stored' }])
+        expect(store.messages.getAllMessages(session.id)).toHaveLength(1)
+        store.close()
+    })
+
+    it('stores a marked backfill row with a local id already invoked at its stamped createdAt', () => {
+        const { store, session, socket } = harness('backfill-invoked-insert')
+        const createdAt = Date.now() - 5000
+        socket.trigger('message', {
+            sid: session.id,
+            message: markedBackfillCall('call-9#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b'),
+            localId: 'opencode-backfill:call-9#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:call',
+            createdAt
+        }, () => {})
+        socket.trigger('message', {
+            sid: session.id,
+            message: markedBackfillResult('call-9#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b'),
+            localId: 'opencode-backfill:call-9#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:result',
+            createdAt: createdAt + 100
+        }, () => {})
+
+        // The localId is only a resend key: the CLI never emits the
+        // messages-consumed ack that flips invoked_at for a localId row, so
+        // both rows are stored already invoked at their stamped createdAt —
+        // like a localId-less insert — instead of sitting queued forever.
+        const rows = store.messages.getAllMessages(session.id)
+        expect(rows).toHaveLength(2)
+        expect(rows[0]!.invokedAt).toBe(createdAt)
+        expect(rows[1]!.invokedAt).toBe(createdAt + 100)
+        expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(0)
+        store.close()
+    })
+
+    it('leaves an unmarked local-id message on the queued ack path', () => {
+        const { store, session, socket } = harness('backfill-unmarked-invoked')
+        socket.trigger('message', {
+            sid: session.id,
+            message: toolCallResultContent('call-1', 'done'),
+            localId: 'opencode-backfill:call-1:result',
+            createdAt: Date.now() - 1000
+        }, () => {})
+
+        // The invoked-at-insert option is for marked backfill messages only:
+        // an unmarked row with a localId keeps the queued (uninvoked) state.
+        const rows = store.messages.getAllMessages(session.id)
+        expect(rows).toHaveLength(1)
+        expect(rows[0]!.invokedAt).toBeNull()
+        store.close()
+    })
+})

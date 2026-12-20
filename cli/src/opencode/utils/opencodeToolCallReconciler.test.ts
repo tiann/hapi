@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import {
     OpencodeToolCallReconciler,
     resolveOpencodeDatabasePath,
+    type BackfillSendOutcome,
     type ReconcilerDatabase
 } from './opencodeToolCallReconciler';
 import type { AgentMessage } from '@/agent/types';
@@ -179,7 +180,7 @@ const ATTACHED_AT = 100_000;
 const IN_WINDOW = ATTACHED_AT + 10_000;
 const NOW = IN_WINDOW + 60_000;
 
-type Emitted = { message: AgentMessage; createdAt: number };
+type Emitted = { message: AgentMessage; createdAt: number; localId: string };
 type ToolCallMessage = Extract<AgentMessage, { type: 'tool_call' }>;
 type ToolResultMessage = Extract<AgentMessage, { type: 'tool_result' }>;
 
@@ -194,7 +195,7 @@ async function reconcile(fixture: DbFixture, options?: {
         rootSessionId: 'ses_root',
         attachedAtMs: ATTACHED_AT,
         isRuntimeBusy: () => false,
-        onMessage: (message, createdAt) => { emitted.push({ message, createdAt }); return true; },
+        onMessage: (message, createdAt, localId) => { emitted.push({ message, createdAt, localId }); return 'stored'; },
         databasePath: '/unused/opencode.db',
         openDatabase: async () => fakeDb(fixture, options?.recorded),
         now: options?.now ?? (() => NOW)
@@ -388,7 +389,7 @@ describe('OpencodeToolCallReconciler', () => {
             rootSessionId: 'ses_root',
             attachedAtMs: ATTACHED_AT,
             isRuntimeBusy: () => false,
-            onMessage: (message, createdAt) => { emitted.push({ message, createdAt }); return true; },
+            onMessage: (message, createdAt, localId) => { emitted.push({ message, createdAt, localId }); return 'stored'; },
             databasePath: '/unused/opencode.db',
             openDatabase: async () => fakeDb({
                 sessions: [['ses_root', null]],
@@ -456,7 +457,7 @@ describe('OpencodeToolCallReconciler', () => {
             rootSessionId: 'ses_root',
             attachedAtMs: ATTACHED_AT,
             isRuntimeBusy: () => false,
-            onMessage: (message, createdAt) => { emitted.push({ message, createdAt }); return true; },
+            onMessage: (message, createdAt, localId) => { emitted.push({ message, createdAt, localId }); return 'stored'; },
             databasePath: '/unused/opencode.db',
             openDatabase: async () => fakeDb(fixture),
             now: () => NOW
@@ -485,7 +486,7 @@ describe('OpencodeToolCallReconciler', () => {
             // The launcher no longer loops backfill emissions through
             // markSeen: the reconciler marks each confirmed call itself,
             // under the session-scoped key of its own emission.
-            onMessage: (message, createdAt) => { emitted.push({ message, createdAt }); return true; },
+            onMessage: (message, createdAt, localId) => { emitted.push({ message, createdAt, localId }); return 'stored'; },
             databasePath: '/unused/opencode.db',
             openDatabase: async () => fakeDb(fixture),
             now: () => NOW
@@ -554,7 +555,7 @@ describe('OpencodeToolCallReconciler', () => {
             rootSessionId: 'ses_root',
             attachedAtMs: ATTACHED_AT,
             isRuntimeBusy: () => false,
-            onMessage: (message, createdAt) => { emitted.push({ message, createdAt }); return true; },
+            onMessage: (message, createdAt, localId) => { emitted.push({ message, createdAt, localId }); return 'stored'; },
             databasePath: '/unused/opencode.db',
             openDatabase: async () => singleRootDb([{
                 ...partKey(0),
@@ -583,7 +584,7 @@ describe('OpencodeToolCallReconciler', () => {
             rootSessionId: 'ses_root',
             attachedAtMs: ATTACHED_AT,
             isRuntimeBusy: () => false,
-            onMessage: (message, createdAt) => { emitted.push({ message, createdAt }); return true; },
+            onMessage: (message, createdAt, localId) => { emitted.push({ message, createdAt, localId }); return 'stored'; },
             databasePath: '/unused/opencode.db',
             openDatabase: async () => singleRootDb([{
                 ...partKey(0),
@@ -610,7 +611,7 @@ describe('OpencodeToolCallReconciler', () => {
             rootSessionId: 'ses_root',
             attachedAtMs: ATTACHED_AT,
             isRuntimeBusy: () => false,
-            onMessage: (message, createdAt) => { emitted.push({ message, createdAt }); return true; },
+            onMessage: (message, createdAt, localId) => { emitted.push({ message, createdAt, localId }); return 'stored'; },
             databasePath: '/unused/opencode.db',
             openDatabase: async () => singleRootDb([{
                 ...partKey(0),
@@ -642,7 +643,7 @@ describe('OpencodeToolCallReconciler', () => {
             rootSessionId: 'ses_root',
             attachedAtMs: ATTACHED_AT,
             isRuntimeBusy: () => false,
-            onMessage: (message, createdAt) => { emitted.push({ message, createdAt }); return true; },
+            onMessage: (message, createdAt, localId) => { emitted.push({ message, createdAt, localId }); return 'stored'; },
             databasePath: '/unused/opencode.db',
             openDatabase,
             now: () => NOW
@@ -689,7 +690,7 @@ describe('OpencodeToolCallReconciler', () => {
                 rootSessionId: 'ses_root',
                 attachedAtMs: ATTACHED_AT,
                 isRuntimeBusy: () => turnRunning,
-                onMessage: (message, createdAt) => { emitted.push({ message, createdAt }); return true; },
+                onMessage: (message, createdAt, localId) => { emitted.push({ message, createdAt, localId }); return 'stored'; },
                 databasePath: '/unused/opencode.db',
                 openDatabase: async () => fakeDb({
                     sessions: [['ses_root', null]],
@@ -720,7 +721,7 @@ describe('OpencodeToolCallReconciler', () => {
             rootSessionId: 'ses_root',
             attachedAtMs: ATTACHED_AT,
             isRuntimeBusy: () => turnRunning,
-            onMessage: (message, createdAt) => { emitted.push({ message, createdAt }); return true; },
+            onMessage: (message, createdAt, localId) => { emitted.push({ message, createdAt, localId }); return 'stored'; },
             databasePath: '/unused/opencode.db',
             openDatabase: async () => fakeDb({
                 sessions: [['ses_root', null]],
@@ -750,7 +751,7 @@ describe('OpencodeToolCallReconciler', () => {
             rootSessionId: 'ses_root',
             attachedAtMs: ATTACHED_AT,
             isRuntimeBusy: () => busy,
-            onMessage: (message, createdAt) => { emitted.push({ message, createdAt }); return true; },
+            onMessage: (message, createdAt, localId) => { emitted.push({ message, createdAt, localId }); return 'stored'; },
             databasePath: '/unused/opencode.db',
             openDatabase: () => new Promise<ReconcilerDatabase>(resolve => { resolveOpen = resolve; }),
             now: () => NOW
@@ -792,7 +793,7 @@ describe('OpencodeToolCallReconciler', () => {
             rootSessionId: 'ses_root',
             attachedAtMs: ATTACHED_AT,
             isRuntimeBusy: () => false,
-            onMessage: (message, createdAt) => { emitted.push({ message, createdAt }); return true; },
+            onMessage: (message, createdAt, localId) => { emitted.push({ message, createdAt, localId }); return 'stored'; },
             databasePath: '/unused/opencode.db',
             openDatabase: async () => failing,
             now: () => NOW
@@ -823,7 +824,7 @@ describe('OpencodeToolCallReconciler', () => {
             rootSessionId: 'ses_root',
             attachedAtMs: ATTACHED_AT,
             isRuntimeBusy: () => false,
-            onMessage: (message, createdAt) => { emitted.push({ message, createdAt }); return true; },
+            onMessage: (message, createdAt, localId) => { emitted.push({ message, createdAt, localId }); return 'stored'; },
             databasePath: '/unused/opencode.db',
             openDatabase,
             now: () => NOW
@@ -852,7 +853,7 @@ describe('OpencodeToolCallReconciler', () => {
             rootSessionId: 'ses_root',
             attachedAtMs: ATTACHED_AT,
             isRuntimeBusy: () => false,
-            onMessage: (message, createdAt) => { emitted.push({ message, createdAt }); return true; },
+            onMessage: (message, createdAt, localId) => { emitted.push({ message, createdAt, localId }); return 'stored'; },
             databasePath: '/unused/opencode.db',
             openDatabase,
             now: () => NOW
@@ -916,7 +917,7 @@ describe('OpencodeToolCallReconciler', () => {
                 rootSessionId: 'ses_root',
                 attachedAtMs: ATTACHED_AT,
                 isRuntimeBusy: () => false,
-                onMessage: (message, createdAt) => { emitted.push({ message, createdAt }); return true; },
+                onMessage: (message, createdAt, localId) => { emitted.push({ message, createdAt, localId }); return 'stored'; },
                 openDatabase,
                 now: () => NOW
             });
@@ -944,9 +945,9 @@ describe('OpencodeToolCallReconciler', () => {
             rootSessionId: 'ses_root',
             attachedAtMs: ATTACHED_AT,
             isRuntimeBusy: () => false,
-            onMessage: (message, createdAt) => {
-                emitted.push({ message, createdAt });
-                return hubStores;
+            onMessage: (message, createdAt, localId) => {
+                emitted.push({ message, createdAt, localId });
+                return hubStores ? 'stored' : 'deferred';
             },
             databasePath: '/unused/opencode.db',
             openDatabase: async () => fakeDb({
@@ -963,19 +964,185 @@ describe('OpencodeToolCallReconciler', () => {
         expect(emitted[0].message).toMatchObject({ type: 'tool_call' });
 
         // Pass 2: the rewind settled and the hub stores. The resend carries
-        // the SAME lifetime id, so the hub merges a copy that was stored
-        // anyway (its acknowledgement was lost) instead of adding a second
-        // card.
+        // the SAME lifetime id and local ids, so the hub returns the rows it
+        // already holds for a copy that was stored anyway (its acknowledgement
+        // was lost) instead of appending duplicates.
         hubStores = true;
         await reconciler.runOnce();
         expect(emitted).toHaveLength(3);
         const callId = (emitted[0].message as ToolCallMessage).id;
         expect(emitted[1].message).toMatchObject({ type: 'tool_call', id: callId });
         expect(emitted[2].message).toMatchObject({ type: 'tool_result', id: callId });
+        expect(emitted[1].localId).toBe(emitted[0].localId);
 
         // Pass 3: both sends confirmed stored — the call counts as seen.
         await reconciler.runOnce();
         expect(emitted).toHaveLength(3);
+    });
+
+    it('resends a result whose acknowledgement was lost under the same local ids and stops once stored', async () => {
+        const emitted: Emitted[] = [];
+        let resultAckLost = true;
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isRuntimeBusy: () => false,
+            onMessage: (message, createdAt, localId) => {
+                emitted.push({ message, createdAt, localId });
+                if (message.type === 'tool_result' && resultAckLost) {
+                    resultAckLost = false;
+                    return 'unconfirmed';
+                }
+                return 'stored';
+            },
+            databasePath: '/unused/opencode.db',
+            openDatabase: async () => fakeDb({
+                sessions: [['ses_root', null]],
+                parts: [toolPart({ callId: 'call-lost-ack', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 })]
+            }),
+            now: () => NOW
+        });
+        // Pass 1: the call is stored; the result's acknowledgement is lost.
+        // The call stays unseen, so the next pass resends the pair.
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(2);
+        const lifetimeId = (emitted[0].message as ToolCallMessage).id;
+        expect(lifetimeId).toMatch(/^call-lost-ack#/);
+        expect(emitted[0].localId).toBe(`opencode-backfill:${lifetimeId}:call`);
+        expect(emitted[1].localId).toBe(`opencode-backfill:${lifetimeId}:result`);
+
+        // Pass 2: both sends carry the SAME lifetime id and local ids, so the
+        // hub returns the rows it already holds instead of duplicating them.
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(4);
+        expect((emitted[2].message as ToolCallMessage).id).toBe(lifetimeId);
+        expect(emitted[2].localId).toBe(emitted[0].localId);
+        expect(emitted[3].localId).toBe(emitted[1].localId);
+
+        // Pass 3: both confirmed stored — the call counts as seen.
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(4);
+    });
+
+    it('gives up after three unconfirmed sends, acknowledges the sent local ids once and stops resending', async () => {
+        const emitted: Emitted[] = [];
+        const abandoned: string[][] = [];
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isRuntimeBusy: () => false,
+            // A hub predating the acknowledgement: every send reaches the
+            // socket but is never acknowledged.
+            onMessage: (message, createdAt, localId) => {
+                emitted.push({ message, createdAt, localId });
+                return 'unconfirmed';
+            },
+            onAbandon: localIds => { abandoned.push(localIds); },
+            databasePath: '/unused/opencode.db',
+            openDatabase: async () => fakeDb({
+                sessions: [['ses_root', null]],
+                parts: [toolPart({ callId: 'call-no-ack', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 })]
+            }),
+            now: () => NOW
+        });
+        // Passes 1-3: one unconfirmed send each (the result waits for its
+        // call, so only the call is ever sent). The third exhausts the
+        // budget and abandons the call.
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(1);
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(2);
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(3);
+        // Pass 4: the call is marked seen — nothing more is sent.
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(3);
+        expect(abandoned).toHaveLength(1);
+        const lifetimeId = (emitted[0].message as ToolCallMessage).id;
+        // Only the call's local id was ever sent, so only it is acknowledged.
+        expect(abandoned[0]).toEqual([`opencode-backfill:${lifetimeId}:call`]);
+        expect(vi.mocked(logger.debug).mock.calls
+            .some(call => typeof call[0] === 'string' && call[0].includes('gave up'))).toBe(true);
+    });
+
+    it('acknowledges both local ids when the result sends exhaust the per-call budget', async () => {
+        const emitted: Emitted[] = [];
+        const abandoned: string[][] = [];
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isRuntimeBusy: () => false,
+            // The call is stored; every result send is unconfirmed. The
+            // budget is per call, not per send.
+            onMessage: (message, createdAt, localId) => {
+                emitted.push({ message, createdAt, localId });
+                return message.type === 'tool_call' ? 'stored' : 'unconfirmed';
+            },
+            onAbandon: localIds => { abandoned.push(localIds); },
+            databasePath: '/unused/opencode.db',
+            openDatabase: async () => fakeDb({
+                sessions: [['ses_root', null]],
+                parts: [toolPart({ callId: 'call-result-lost', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 })]
+            }),
+            now: () => NOW
+        });
+        // Pass 1: call stored, result unconfirmed (#1).
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(2);
+        // Passes 2-3: both are resent; the result's second and third
+        // unconfirmed sends exhaust the budget.
+        await reconciler.runOnce();
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(6);
+        // Pass 4: abandoned — marked seen, nothing more sent.
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(6);
+        expect(abandoned).toHaveLength(1);
+        const lifetimeId = (emitted[0].message as ToolCallMessage).id;
+        expect(abandoned[0]).toEqual([
+            `opencode-backfill:${lifetimeId}:call`,
+            `opencode-backfill:${lifetimeId}:result`
+        ]);
+    });
+
+    it('does not count deferred sends toward the unconfirmed budget', async () => {
+        const emitted: Emitted[] = [];
+        const abandoned: string[][] = [];
+        // Three deferred sends (the hub's rewind fence), then three
+        // unconfirmed ones: the budget survives the deferrals.
+        const outcomes: BackfillSendOutcome[] = [
+            'deferred', 'deferred', 'deferred',
+            'unconfirmed', 'unconfirmed', 'unconfirmed'
+        ];
+        let index = 0;
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isRuntimeBusy: () => false,
+            onMessage: (message, createdAt, localId) => {
+                emitted.push({ message, createdAt, localId });
+                return outcomes[index++] ?? 'stored';
+            },
+            onAbandon: localIds => { abandoned.push(localIds); },
+            databasePath: '/unused/opencode.db',
+            openDatabase: async () => fakeDb({
+                sessions: [['ses_root', null]],
+                parts: [toolPart({ callId: 'call-deferred', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 })]
+            }),
+            now: () => NOW
+        });
+        // The deferrals leave the call unseen and the budget empty.
+        for (let pass = 0; pass < 3; pass++) await reconciler.runOnce();
+        expect(emitted).toHaveLength(3);
+        expect(abandoned).toHaveLength(0);
+        // Three unconfirmed sends on top of them exhaust the budget.
+        await reconciler.runOnce();
+        await reconciler.runOnce();
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(6);
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(6);
+        expect(abandoned).toHaveLength(1);
     });
 
     it('re-checks eligibility against the payload row version before emitting', async () => {
@@ -998,9 +1165,9 @@ describe('OpencodeToolCallReconciler', () => {
             rootSessionId: 'ses_root',
             attachedAtMs: ATTACHED_AT,
             isRuntimeBusy: () => false,
-            onMessage: (message, createdAt) => {
-                emitted.push({ message, createdAt });
-                return true;
+            onMessage: (message, createdAt, localId) => {
+                emitted.push({ message, createdAt, localId });
+                return 'stored';
             },
             databasePath: '/unused/opencode.db',
             openDatabase: async () => fakeDb(fixture),
@@ -1074,7 +1241,7 @@ describe('OpencodeToolCallReconciler against a real sqlite file', () => {
             rootSessionId: 'ses_root',
             attachedAtMs: attachedAt,
             isRuntimeBusy: () => false,
-            onMessage: (message, createdAt) => { emitted.push({ type: message.type, id: message.id, createdAt }); return true; },
+            onMessage: (message, createdAt) => { emitted.push({ type: message.type, id: message.id, createdAt }); return 'stored'; },
             databasePath: ${JSON.stringify(databasePath)},
             now: () => now
         });

@@ -7,6 +7,7 @@ import { prepareCached } from './statementCache'
 import type { StoredMessage } from './types'
 import {
     addMessage,
+    type AddMessageOptions,
     upsertToolCallMessage,
     getLiveToolWork,
     syncNativeQueuedMessage,
@@ -83,25 +84,26 @@ export class MessageStore {
         return truncateOpenCodeRewind(this.db, sessionId, cutoffSeq, boundaryId)
     }
 
-    addMessage(sessionId: string, content: unknown, localId?: string, scheduledAt?: number | null, createdAt?: number, receivedAt?: number): StoredMessage {
-        return addMessage(this.db, sessionId, content, localId, scheduledAt, createdAt, receivedAt)
+    addMessage(sessionId: string, content: unknown, localId?: string, scheduledAt?: number | null, createdAt?: number, receivedAt?: number, options?: AddMessageOptions): StoredMessage {
+        return addMessage(this.db, sessionId, content, localId, scheduledAt, createdAt, receivedAt, options)
     }
     addMessageSweepingLiveSnapshots(
         sessionId: string,
         content: unknown,
         localId?: string,
         scheduledAt?: number | null,
-        createdAt?: number
+        createdAt?: number,
+        options?: AddMessageOptions
     ): AddMessageSweepResult {
-        return addMessageSweepingLiveSnapshots(this.db, sessionId, content, localId, scheduledAt, createdAt)
+        return addMessageSweepingLiveSnapshots(this.db, sessionId, content, localId, scheduledAt, createdAt, options)
     }
 
     deleteLiveTextSnapshots(sessionId: string, streamId: string, keepMessageId?: string): number {
         return deleteLiveTextSnapshots(this.db, sessionId, streamId, keepMessageId)
     }
 
-    upsertToolCallMessage(sessionId: string, content: unknown, callId: string, localId?: string, createdAt?: number): UpsertToolCallResult {
-        return upsertToolCallMessage(this.db, sessionId, content, callId, localId, createdAt)
+    upsertToolCallMessage(sessionId: string, content: unknown, callId: string, localId?: string, createdAt?: number, options?: AddMessageOptions): UpsertToolCallResult {
+        return upsertToolCallMessage(this.db, sessionId, content, callId, localId, createdAt, options)
     }
 
     /** Whether the session tail still holds unsettled tool work (see

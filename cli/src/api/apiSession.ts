@@ -1281,14 +1281,20 @@ if (isReconnect) {
 
     /**
      * Sends a v2-storage backfilled agent message marked for the hub's
-     * rewind fence and waits for its stored/deferred acknowledgement. Unlike
-     * `sendAgentMessage` this never queues: a backfill that cannot be
-     * confirmed right now must be retried by the caller under the same
-     * lifetime id, not replayed from an offline buffer. Resolves false on a
-     * deferred ack, a timed-out ack or a missing connection.
+     * rewind fence and waits for its acknowledgement. Unlike
+     * `sendAgentMessage` this never queues and never emits
+     * `messages-consumed`: a backfill that cannot be confirmed right now
+     * must be retried by the caller under the same lifetime id, not replayed
+     * from an offline buffer. `localId` is the resend key — the hub stores
+     * each (session, localId) pair once, so a resend of a send whose
+     * acknowledgement was lost returns the row the hub already holds instead
+     * of appending a duplicate. Resolves 'stored' when the hub durably holds
+     * the row, 'deferred' while its rewind fence owns the transcript, and
+     * 'unconfirmed' when no acknowledgement arrived (a timed-out ack or a
+     * missing connection).
      */
-    sendBackfilledAgentMessage(body: unknown, createdAt?: number): Promise<boolean> {
-        if (this.state !== 'active' || !this.socket?.connected) return Promise.resolve(false)
+    sendBackfilledAgentMessage(body: unknown, localId: string, createdAt?: number): Promise<'stored' | 'deferred' | 'unconfirmed'> {
+        if (this.state !== 'active' || !this.socket?.connected) return Promise.resolve('unconfirmed')
         const content = {
             role: 'agent',
             content: {
@@ -1306,12 +1312,15 @@ if (isReconnect) {
             .emitWithAck('message', {
                 sid: this.sessionId,
                 message: content,
+                localId,
                 ...(createdAt !== undefined ? { createdAt } : {})
             })
-            .then((response: MessageSendAck | undefined) => response?.result === 'stored')
+            .then((response: MessageSendAck | undefined) => response?.result === 'stored'
+                ? 'stored'
+                : response?.result === 'deferred' ? 'deferred' : 'unconfirmed')
             .catch(error => {
                 logger.debug('[API] Backfill message acknowledgement failed', error)
-                return false
+                return 'unconfirmed' as const
             })
     }
 

@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import type { OpenCodeRewindOperation } from '@hapi/protocol/schemas'
 import type { OpenCodeRewindReport } from '@hapi/protocol/apiTypes'
 import { OpenCodeRewind, OpenCodeRuntimeGate } from '../opencode/rewind'
@@ -2545,5 +2546,78 @@ describe('ApiSessionClient after session-end', () => {
         } finally {
             client.close()
         }
+    })
+})
+
+describe('ApiSessionClient backfilled agent messages', () => {
+    const body = { type: 'tool-call', callId: 'call-1#3f0e8b9a', name: 'shell', input: { command: 'echo hi' }, status: 'completed' }
+    const localId = 'opencode-backfill:call-1#3f0e8b9a:call'
+
+    function connectedClient() {
+        socketHarness.sockets.length = 0
+        axiosHarness.get.mockResolvedValue({ data: { messages: [] } })
+        const client = new ApiSessionClient('token', createSession({ namespace: 'default' }))
+        const socket = socketHarness.sockets[0]!
+        return { client, socket }
+    }
+
+    it('sends the marked message under its local id and resolves a stored ack', async () => {
+        const { client, socket } = connectedClient()
+        let payload: unknown = null
+        socket.emitWithAckImpl = async (event, sent) => {
+            if (event === 'message') payload = sent
+            return { result: 'stored' }
+        }
+        const createdAt = Date.now() - 1000
+
+        await expect(client.sendBackfilledAgentMessage(body, localId, createdAt)).resolves.toBe('stored')
+
+        // The payload carries the resend key and the part's own creation
+        // time, under the marker the hub's rewind fence reads.
+        expect(payload).toMatchObject({ sid: client.sessionId, localId, createdAt })
+        const message = (payload as { message: { content: { type: string; data: unknown }; meta: Record<string, unknown> } }).message
+        expect(message.content).toMatchObject({ type: AGENT_MESSAGE_PAYLOAD_TYPE, data: body })
+        expect(message.meta).toMatchObject({ sentFrom: 'cli', isBackfilledToolCall: true })
+        // The success path never emits messages-consumed: the hub stores the
+        // row already invoked, and the ack alone stops the retries.
+        expect(socket.emitted.some(entry => entry.event === 'messages-consumed')).toBe(false)
+        client.close()
+    })
+
+    it('resolves a deferred ack as deferred', async () => {
+        const { client, socket } = connectedClient()
+        socket.emitWithAckImpl = async () => ({ result: 'deferred' })
+        await expect(client.sendBackfilledAgentMessage(body, localId)).resolves.toBe('deferred')
+        client.close()
+    })
+
+    it('resolves unconfirmed when the acknowledgement times out', async () => {
+        const { client, socket } = connectedClient()
+        // A hub that never acks (one predating the acknowledgement): the
+        // emit times out after the backfill ack timeout.
+        socket.emitWithAckImpl = () => new Promise(() => {})
+        vi.useFakeTimers()
+        try {
+            const sending = client.sendBackfilledAgentMessage(body, localId)
+            await vi.advanceTimersByTimeAsync(5_000)
+            await expect(sending).resolves.toBe('unconfirmed')
+        } finally {
+            vi.useRealTimers()
+            client.close()
+        }
+    })
+
+    it('resolves unconfirmed without emitting when the socket is not connected', async () => {
+        const { client, socket } = connectedClient()
+        let messageEmits = 0
+        socket.emitWithAckImpl = async (event) => {
+            if (event === 'message') messageEmits += 1
+            return { result: 'stored' }
+        }
+        socket.connected = false
+
+        await expect(client.sendBackfilledAgentMessage(body, localId)).resolves.toBe('unconfirmed')
+        expect(messageEmits).toBe(0)
+        client.close()
     })
 })

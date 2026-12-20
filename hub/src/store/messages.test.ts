@@ -1240,6 +1240,116 @@ describe('tool-call upsert', () => {
     })
 })
 
+describe('addMessage invokedAtInsert option (v2-storage backfill rows)', () => {
+    it('inserts a localId row already invoked at its stamped createdAt', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'backfill-insert-invoked')
+        const createdAt = Date.now() - 5000
+
+        const msg = store.messages.addMessage(
+            session.id,
+            toolCallResultContent('call-1', 'done'),
+            'opencode-backfill:call-1:result',
+            undefined,
+            createdAt,
+            undefined,
+            { invokedAtInsert: true }
+        )
+
+        // The localId is only a resend key here: the sender never emits the
+        // messages-consumed ack that flips invoked_at, so the row must not
+        // sit uninvoked (queued) — it lands invoked at its stamped createdAt.
+        expect(msg.localId).toBe('opencode-backfill:call-1:result')
+        expect(msg.createdAt).toBe(createdAt)
+        expect(msg.invokedAt).toBe(createdAt)
+        expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(0)
+        store.close()
+    })
+
+    it('defaults to the queued state for a localId row without the option', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'backfill-insert-default')
+
+        const msg = store.messages.addMessage(
+            session.id,
+            toolCallResultContent('call-1', 'done'),
+            'opencode-backfill:call-1:result',
+            undefined,
+            Date.now() - 5000
+        )
+
+        expect(msg.invokedAt).toBeNull()
+        store.close()
+    })
+
+    it('returns the existing row untouched when a localId resend repeats', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'backfill-resend-once')
+        const createdAt = Date.now() - 5000
+
+        const first = store.messages.addMessage(
+            session.id,
+            toolCallResultContent('call-1', 'done'),
+            'opencode-backfill:call-1:result',
+            undefined,
+            createdAt,
+            undefined,
+            { invokedAtInsert: true }
+        )
+        const second = store.messages.addMessage(
+            session.id,
+            toolCallResultContent('call-1', 'done'),
+            'opencode-backfill:call-1:result',
+            undefined,
+            createdAt,
+            undefined,
+            { invokedAtInsert: true }
+        )
+
+        expect(second.id).toBe(first.id)
+        expect(store.messages.getAllMessages(session.id)).toHaveLength(1)
+        store.close()
+    })
+
+    it('inserts a backfill tool-call row already invoked through the upsert insert path', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'backfill-upsert-invoked')
+        const createdAt = Date.now() - 5000
+
+        const stored = store.messages.upsertToolCallMessage(
+            session.id,
+            toolCallContent('call-1', { status: 'completed' }),
+            'call-1',
+            'opencode-backfill:call-1:call',
+            createdAt,
+            { invokedAtInsert: true }
+        )
+
+        expect(stored.updated).toBe(false)
+        expect(stored.message.invokedAt).toBe(createdAt)
+        store.close()
+    })
+
+    it('inserts an invoked backfill row through the sweeping path', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'backfill-sweep-invoked')
+        const createdAt = Date.now() - 5000
+
+        const stored = store.messages.addMessageSweepingLiveSnapshots(
+            session.id,
+            toolCallResultContent('call-1', 'done'),
+            'opencode-backfill:call-1:result',
+            undefined,
+            createdAt,
+            { invokedAtInsert: true }
+        )
+
+        expect(stored.updated).toBe(false)
+        expect(stored.message.invokedAt).toBe(createdAt)
+        store.close()
+    })
+})
+
 describe('text snapshot sweep', () => {
     function textMessage(streamId: string, text: string, live: boolean) {
         return {

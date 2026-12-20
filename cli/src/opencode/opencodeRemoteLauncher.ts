@@ -54,7 +54,7 @@ import {
 } from './utils/opencodeEventStream';
 import { OpencodePermissionHandler } from './utils/permissionHandler';
 import { presentQuestionToolCall } from './utils/opencodeQuestion';
-import { OpencodeToolCallReconciler } from './utils/opencodeToolCallReconciler';
+import { OpencodeToolCallReconciler, type BackfillSendOutcome } from './utils/opencodeToolCallReconciler';
 import { getOpencodeNativeToolInstruction, PLAN_MODE_INSTRUCTION } from './utils/systemPrompt';
 import { resolveThoughtLevelEffort } from './thoughtLevelEffort';
 import { OpencodeConversationHistory } from './conversationHistory';
@@ -604,8 +604,11 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 // Backfilled messages go through the acknowledged path, not
                 // the normal emitter: the hub fences them while a rewind is
                 // pending and acks stored vs deferred, which is what decides
-                // whether the call counts as seen.
-                onMessage: (message, createdAt) => this.sendBackfilledAgentMessage(message, createdAt)
+                // whether the call counts as seen. A call abandoned after
+                // unconfirmed sends gets its local ids acknowledged, so a hub
+                // that stored them without acking still shows them.
+                onMessage: (message, createdAt, localId) => this.sendBackfilledAgentMessage(message, createdAt, localId),
+                onAbandon: localIds => this.session.client.emitMessagesConsumed(localIds)
             });
             void this.toolCallReconciler.start();
         }
@@ -3132,18 +3135,22 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
 
     /**
      * Sends one backfilled tool-call/result message through the hub's
-     * acknowledged path and reports whether the hub stored it. The reconciler
-     * keeps the call unseen until both of its sends are confirmed, so a
-     * deferred send (the hub's rewind fence) or a lost acknowledgement is
-     * retried on a later pass under the same lifetime id. Unlike the live
-     * path this does not feed `markSeen`: the reconciler owns the dedupe
-     * state of its own emissions.
+     * acknowledged path under its stable local id and reports how the send
+     * resolved. The reconciler keeps the call unseen until both of its sends
+     * are confirmed stored, so a deferred send (the hub's rewind fence) or a
+     * lost acknowledgement is retried on a later pass under the same lifetime
+     * id and local id. A pass while the client is not active never reaches
+     * the hub: it is reported deferred — not an ack timeout — so it does not
+     * burn the reconciler's retry budget for a hub that never acks. Unlike
+     * the live path this does not feed `markSeen`: the reconciler owns the
+     * dedupe state of its own emissions.
      */
-    private async sendBackfilledAgentMessage(message: AgentMessage, createdAt: number): Promise<boolean> {
+    private async sendBackfilledAgentMessage(message: AgentMessage, createdAt: number, localId: string): Promise<BackfillSendOutcome> {
+        if (!this.session.client.isActive()) return 'deferred';
         const presented = presentQuestionToolCall(message);
         const converted = convertAgentMessage(presented, this.currentBackendModel);
-        if (!converted) return false;
-        return this.session.client.sendBackfilledAgentMessage(converted, createdAt);
+        if (!converted) return 'unconfirmed';
+        return this.session.client.sendBackfilledAgentMessage(converted, localId, createdAt);
     }
 
     private handleAgentMessage(rawMessage: AgentMessage, origin?: { createdAt?: number }): void {

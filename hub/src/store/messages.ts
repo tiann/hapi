@@ -147,6 +147,19 @@ export type CopyStoredMessageInput = Pick<
     'content' | 'createdAt' | 'localId' | 'invokedAt' | 'scheduledAt' | 'deliveryState'
 > & Partial<Pick<StoredMessage, 'receivedAt' | 'agentDelivered'>>
 
+export type AddMessageOptions = {
+    /**
+     * Insert the row already invoked at its stamped createdAt even though it
+     * carries a localId. The CLI's v2-storage backfill messages carry a local
+     * id purely so a resend of a lost acknowledgement returns the row the hub
+     * already holds instead of appending a duplicate — the CLI never emits
+     * the messages-consumed ack that flips invoked_at for a localId row, so
+     * without this the row would sit uninvoked (queued) forever. Inert on a
+     * resend: an existing (session_id, local_id) row is returned untouched.
+     */
+    invokedAtInsert?: boolean
+}
+
 export function addMessage(
     db: Database,
     sessionId: string,
@@ -154,7 +167,8 @@ export function addMessage(
     localId?: string,
     scheduledAt?: number | null,
     createdAt?: number,
-    receivedAt?: number
+    receivedAt?: number,
+    options?: AddMessageOptions
 ): StoredMessage {
     const now = Date.now()
     // Client-provided origin timestamp (e.g. a Claude transcript entry's own
@@ -196,8 +210,9 @@ export function addMessage(
     // of being stuck in the queued floating bar forever. Stamped with `stampedAt` (the
     // client-provided createdAt when present) rather than server-now so getMessagesByPosition's
     // COALESCE(invoked_at, created_at) sort reflects the transcript's own jsonl order instead of
-    // hub arrival order.
-    const invokedAt = localId ? null : stampedAt
+    // hub arrival order. `invokedAtInsert` is the same statement for a localId-carrying row
+    // whose ack path the sender never uses (v2-storage backfill rows): insert them invoked too.
+    const invokedAt = localId && !options?.invokedAtInsert ? null : stampedAt
 
     return db.transaction(() => {
         const previousHead = getNewestMessagePosition(db, sessionId)
@@ -740,12 +755,13 @@ export function upsertToolCallMessage(
     content: unknown,
     callId: string,
     localId?: string,
-    createdAt?: number
+    createdAt?: number,
+    options?: AddMessageOptions
 ): UpsertToolCallResult {
     return db.transaction(() => {
         const existing = findLiveToolCallRow(db, sessionId, callId)
         if (!existing) {
-            return { message: addMessage(db, sessionId, content, localId, undefined, createdAt), updated: false }
+            return { message: addMessage(db, sessionId, content, localId, undefined, createdAt, undefined, options), updated: false }
         }
         const storedContent = decodeMessageContent(existing.content)
         const mergedContent = truncateOversizedMessageContent(mergeToolCallContent(storedContent, content))
@@ -1236,10 +1252,11 @@ export function addMessageSweepingLiveSnapshots(
     content: unknown,
     localId?: string,
     scheduledAt?: number | null,
-    createdAt?: number
+    createdAt?: number,
+    options?: AddMessageOptions
 ): AddMessageSweepResult {
     return db.transaction(() => {
-        const message = addMessage(db, sessionId, content, localId, scheduledAt, createdAt)
+        const message = addMessage(db, sessionId, content, localId, scheduledAt, createdAt, undefined, options)
         let sweptSnapshots = 0
         const reasoningStreamId = getReasoningStreamId(content)
         const textStreamId = getTextStreamId(content)
