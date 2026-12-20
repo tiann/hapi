@@ -1,8 +1,9 @@
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { PropsWithChildren, ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
+import type { MessageWindowLoadStatus } from '@/lib/message-window-store'
 
 const searchTargetTestState = vi.hoisted(() => ({
     extras: undefined as unknown,
@@ -1810,7 +1811,14 @@ describe('session switch tail anchoring', () => {
 })
 
 describe('cached re-entry tail-sync indicator', () => {
-    function renderCatchUpThread(options: { isCatchingUpFromCache: boolean; rawMessagesCount: number }) {
+    function renderCatchUpThread(options: {
+        isCatchingUpFromCache: boolean
+        rawMessagesCount: number
+        isSyncingTail?: boolean
+        loadStatus?: MessageWindowLoadStatus
+        messagesWarning?: string | null
+        onRetryLoad?: () => void
+    }) {
         const queryClient = new QueryClient({
             defaultOptions: { queries: { retry: false } }
         })
@@ -1825,9 +1833,11 @@ describe('cached re-entry tail-sync indicator', () => {
                         disabled={false}
                         onRefresh={vi.fn()}
                         onViewModeChange={vi.fn()}
-                        isSyncingTail={options.isCatchingUpFromCache}
+                        isSyncingTail={options.isSyncingTail ?? options.isCatchingUpFromCache}
                         isCatchingUpFromCache={options.isCatchingUpFromCache}
-                        messagesWarning={null}
+                        loadStatus={options.loadStatus}
+                        onRetryLoad={options.onRetryLoad}
+                        messagesWarning={options.messagesWarning ?? null}
                         hasMoreMessages={false}
                         isLoadingMoreMessages={false}
                         onLoadMore={vi.fn().mockResolvedValue({ status: 'exhausted' })}
@@ -1875,5 +1885,104 @@ describe('cached re-entry tail-sync indicator', () => {
             vi.advanceTimersByTime(0)
         })
         expect(queryIndicator(container)).toBeNull()
+    })
+
+    // Three things the thread drew alike — a conversation still loading, one that failed to load and one
+    // that is empty — are told apart by the window's load status (getMessageWindowLoadStatus).
+    describe('what the load of the messages looks like', () => {
+        const notice = (container: HTMLElement) => container.querySelector<HTMLElement>('[data-testid="messages-load-failed"]')
+        const skeleton = (container: HTMLElement) => container.querySelector<HTMLElement>('.animate-pulse')
+        const chatContent = (container: HTMLElement) => container.querySelector<HTMLElement>('.chat-scroll-content')!
+
+        it('waits with the skeleton for the first page alone: an empty conversation is drawn as soon as its page has landed', () => {
+            const loading = renderCatchUpThread({ isCatchingUpFromCache: false, rawMessagesCount: 0, isSyncingTail: true, loadStatus: 'loading' })
+            expect(skeleton(loading.container)).not.toBeNull()
+
+            const empty = renderCatchUpThread({ isCatchingUpFromCache: false, rawMessagesCount: 0, isSyncingTail: true, loadStatus: 'empty' })
+            expect(skeleton(empty.container)).toBeNull()
+            expect(notice(empty.container)).toBeNull()
+        })
+
+        it('without the status, waits with the skeleton while the tail sync runs and nothing is drawn', () => {
+            const { container } = renderCatchUpThread({ isCatchingUpFromCache: false, rawMessagesCount: 0, isSyncingTail: true })
+            expect(skeleton(container)).not.toBeNull()
+        })
+
+        it('says a load that failed in the app\'s words with the way to try again, not as an empty conversation with the error\'s own line', () => {
+            const onRetryLoad = vi.fn()
+            const { container } = renderCatchUpThread({
+                isCatchingUpFromCache: false, rawMessagesCount: 0, isSyncingTail: false,
+                loadStatus: 'failed', messagesWarning: 'Failed to fetch', onRetryLoad
+            })
+            act(() => {
+                vi.advanceTimersByTime(0)
+            })
+
+            const card = notice(container)!
+            expect(card).not.toBeNull()
+            expect(card.getAttribute('role')).toBe('alert')
+            expect(card.textContent).toContain('Messages could not be loaded')
+            expect(container.textContent).not.toContain('Failed to fetch')
+            expect(skeleton(container)).toBeNull()
+
+            fireEvent.click(within(card).getByRole('button', { name: 'Retry' }))
+            expect(onRetryLoad).toHaveBeenCalledTimes(1)
+        })
+
+        it('keeps that notice while the next attempt is out, its button out of reach', () => {
+            const { container } = renderCatchUpThread({
+                isCatchingUpFromCache: false, rawMessagesCount: 0, isSyncingTail: true,
+                loadStatus: 'retrying', messagesWarning: 'Failed to fetch', onRetryLoad: vi.fn()
+            })
+
+            const button = within(notice(container)!).getByRole('button')
+            expect(button).toBeDisabled()
+            expect(button).toHaveTextContent('Retrying…')
+            expect(skeleton(container)).toBeNull()
+        })
+
+        it('says a failed load over the rows that are on screen, floating where the list cannot scroll it away, with the way to try again', () => {
+            const onRetryLoad = vi.fn()
+            const { container } = renderCatchUpThread({
+                isCatchingUpFromCache: false, rawMessagesCount: 3, isSyncingTail: false,
+                loadStatus: 'failed', messagesWarning: 'Failed to fetch', onRetryLoad
+            })
+            act(() => {
+                vi.advanceTimersByTime(0)
+            })
+
+            const pill = notice(container)!
+            expect(pill).not.toBeNull()
+            expect(pill.getAttribute('role')).toBe('status')
+            expect(pill.textContent).toContain('Latest messages could not be loaded')
+            // Over the list, not in it: the list scrolls, the pill stays.
+            expect(pill.closest('.chat-scroll-y')).toBeNull()
+            expect(pill.className).toContain('absolute')
+            expect(chatContent(container).textContent).not.toContain('Failed to fetch')
+
+            fireEvent.click(within(pill).getByRole('button', { name: 'Retry' }))
+            expect(onRetryLoad).toHaveBeenCalledTimes(1)
+        })
+
+        it('keeps the notice over the rows while the next attempt is out, without its button', () => {
+            const { container } = renderCatchUpThread({
+                isCatchingUpFromCache: false, rawMessagesCount: 3, isSyncingTail: true,
+                loadStatus: 'retrying', messagesWarning: 'Failed to fetch', onRetryLoad: vi.fn()
+            })
+
+            const pill = notice(container)!
+            expect(pill.textContent).toContain('Retrying…')
+            expect(within(pill).queryByRole('button')).toBeNull()
+        })
+
+        it('says nothing while a window that is current is synced again', () => {
+            const { container } = renderCatchUpThread({
+                isCatchingUpFromCache: false, rawMessagesCount: 8, isSyncingTail: true, loadStatus: 'ready'
+            })
+            act(() => {
+                vi.advanceTimersByTime(0)
+            })
+            expect(notice(container)).toBeNull()
+        })
     })
 })
