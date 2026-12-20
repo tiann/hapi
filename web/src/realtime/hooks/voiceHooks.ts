@@ -31,6 +31,15 @@ function getAgentLabel(session: Session | null): string {
     return isKnownFlavor(flavor) ? getFlavorLabel(flavor) : 'coding agent'
 }
 
+export function getPendingPermissionAnnouncements(session: Session): Map<string, string> {
+    if (VOICE_CONFIG.DISABLE_PERMISSION_REQUESTS) return new Map()
+    const agent = getAgentLabel(session)
+    return new Map(Object.entries(session.agentState?.requests ?? {}).map(([id, request]) => [
+        id,
+        formatPermissionRequest(session.id, id, request.tool, request.arguments, agent),
+    ]))
+}
+
 // Track which sessions have been reported
 const shownSessions = new Set<string>()
 let lastFocusSession: string | null = null
@@ -125,7 +134,13 @@ export const voiceHooks = {
 
         const session = sessionGetter?.(sessionId) ?? null
         reportSession(sessionId)
-        reportTextUpdate(formatPermissionRequest(sessionId, requestId, toolName, toolArgs, getAgentLabel(session)))
+        const message = formatPermissionRequest(sessionId, requestId, toolName, toolArgs, getAgentLabel(session))
+        const voice = getVoiceSession()
+        if (voice?.sendPermissionRequest) {
+            if (getCurrentRealtimeSessionId() === sessionId) voice.sendPermissionRequest(requestId, message)
+            return
+        }
+        reportTextUpdate(message)
     },
 
     /**

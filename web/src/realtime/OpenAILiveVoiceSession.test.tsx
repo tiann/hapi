@@ -1,6 +1,7 @@
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
+import type { Session } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider, useToast } from '@/lib/toast-context'
 import { formatPermissionRequest } from './hooks/contextFormatters'
@@ -67,7 +68,7 @@ function ToastProbe() {
     return <div>{toasts.map(toast => <p key={toast.id}>{toast.body}</p>)}</div>
 }
 
-function setup(micMuted = false) {
+function setup(micMuted = false, getSession?: (id: string) => Session | null) {
     vi.clearAllMocks()
     Socket.instances = []
     vi.stubGlobal('WebSocket', Socket)
@@ -90,7 +91,7 @@ function setup(micMuted = false) {
     localStorage.setItem('hapi-lang', 'en')
     const view = render(
         <I18nProvider><ToastProvider>
-            <OpenAILiveVoiceSession api={api} micMuted={micMuted} onStatusChange={status} />
+            <OpenAILiveVoiceSession api={api} micMuted={micMuted} onStatusChange={status} getSession={getSession} />
             <ToastProbe />
         </ToastProvider></I18nProvider>
     )
@@ -125,7 +126,8 @@ it('sends the persona after upgrade and queues permission speech during history 
 })
 
 it('starts the setup timeout only after a slow microphone grant', async () => {
-    const { status } = setup()
+    let current: Session | null = null
+    const { status } = setup(false, () => current)
     let grant!: (microphone: MediaStream) => void
     const permission = new Promise<MediaStream>(resolve => { grant = resolve })
     mocks.getMicrophone.mockReturnValueOnce(permission)
@@ -135,6 +137,10 @@ it('starts the setup timeout only after a slow microphone grant', async () => {
     await vi.advanceTimersByTimeAsync(21_000)
     expect(status).toHaveBeenLastCalledWith('connecting')
     expect(Socket.instances).toHaveLength(0)
+    voiceHooks.onPermissionRequested('coding-session', 'pending-before-grant', 'Read', { path: 'original.txt' })
+    current = { id: 'coding-session', agentState: { requests: {
+        'pending-before-grant': { tool: 'Read', arguments: { path: 'current.txt' } },
+    } } } as Session
     const microphone = { getTracks: () => [] } as unknown as MediaStream
     await act(async () => { grant(microphone) })
     const [socket] = Socket.instances
@@ -142,6 +148,9 @@ it('starts the setup timeout only after a slow microphone grant', async () => {
     await started
     expect(mocks.startRecorder).toHaveBeenCalledWith(expect.any(Function), expect.any(Function), microphone)
     expect(status).toHaveBeenLastCalledWith('connected')
+    const spoken = socket.sentEvents().filter(event => event.type === 'session.commentary.append')
+    expect(spoken).toEqual([expect.objectContaining({ content: expect.stringContaining('current.txt') })])
+    expect(spoken[0].content).not.toContain('original.txt')
 })
 
 it('stops a microphone granted after the user has stopped the connection', async () => {

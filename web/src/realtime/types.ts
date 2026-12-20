@@ -18,6 +18,7 @@ export interface VoiceSession {
     startSession(config: VoiceSessionConfig): Promise<void>
     endSession(): Promise<void>
     sendTextMessage(message: string): void
+    sendPermissionRequest?(requestId: string, message: string): void
     sendContextualUpdate(update: string): void
 }
 

@@ -11,6 +11,7 @@ import { getCurrentRealtimeSessionId, registerVoiceSession, resetRealtimeSession
 import { registerSessionStore, realtimeClientTools } from './realtimeClientTools'
 import { GeminiAudioPlayer } from './gemini/audioPlayer'
 import { GeminiAudioRecorder } from './gemini/audioRecorder'
+import { getPendingPermissionAnnouncements } from './hooks/voiceHooks'
 import type { StatusCallback, VoiceSession, VoiceSessionConfig } from './types'
 
 // A byte budget is a conservative upper bound for the provider's 500-token append limit.
@@ -62,6 +63,8 @@ class OpenAILiveSession implements VoiceSession {
     private appendSequence = 0
     private readonly pendingSpokenUpdates = new Map<string, PendingSpokenUpdate>()
     private deferredAnnouncements: string[] | null = null
+    private readonly deferredPermissions = new Map<string, string>()
+    readPendingPermissions?: (sessionId: string) => Map<string, string> | undefined
     onStatusChange?: StatusCallback
     onMissedAnnouncement?: () => void
     delegationSetupError?: string
@@ -79,6 +82,7 @@ class OpenAILiveSession implements VoiceSession {
         for (const update of new Set(this.pendingSpokenUpdates.values())) clearTimeout(update.timeout)
         this.pendingSpokenUpdates.clear()
         this.deferredAnnouncements = null
+        this.deferredPermissions.clear()
         this.pendingMicrophone?.getTracks().forEach(track => track.stop())
         this.pendingMicrophone = null
         this.recorder?.dispose()
@@ -96,6 +100,7 @@ class OpenAILiveSession implements VoiceSession {
 
     async startSession(config: VoiceSessionConfig): Promise<void> {
         this.dispose()
+        this.deferredAnnouncements = []
         this.onStatusChange?.('connecting')
         const context = new AudioContext({ sampleRate: 24000 })
         this.context = context
@@ -165,7 +170,6 @@ class OpenAILiveSession implements VoiceSession {
                         recorder.setMuted(this.muted)
                         connected = true
                         clearTimeout(timeout)
-                        this.deferredAnnouncements = []
                         this.onStatusChange?.('connected')
                         resolve()
                         await deliverVoiceSessionContextAfterConnect({
@@ -176,7 +180,9 @@ class OpenAILiveSession implements VoiceSession {
                             }
                         })
                         if (socket === this.socket) {
-                            const announcements = this.deferredAnnouncements ?? []
+                            const pending = this.readPendingPermissions?.(config.sessionId) ?? this.deferredPermissions
+                            const announcements = [...pending.values(), ...(this.deferredAnnouncements ?? [])]
+                            this.deferredPermissions.clear()
                             this.deferredAnnouncements = null
                             if (announcements.length) {
                                 for (const announcement of announcements) this.sendTextMessage(announcement)
@@ -342,6 +348,11 @@ class OpenAILiveSession implements VoiceSession {
         }
     }
 
+    sendPermissionRequest(requestId: string, message: string): void {
+        if (this.deferredAnnouncements) this.deferredPermissions.set(requestId, message)
+        else this.sendTextMessage(message)
+    }
+
     sendContextualUpdate(update: string): void {
         if (!update.trim()) return
         for (const chunk of liveAppendChunks(update)) this.appendContext('session.thinking.append', chunk)
@@ -366,6 +377,12 @@ export function OpenAILiveVoiceSession({
             url: '',
         })
     }, [session, addToast, t])
+    useEffect(() => {
+        session.readPendingPermissions = id => {
+            const current = getSession?.(id)
+            return current ? getPendingPermissionAnnouncements(current) : undefined
+        }
+    }, [session, getSession])
     useEffect(() => { session.setMuted(micMuted) }, [session, micMuted])
     useEffect(() => {
         if (getSession && sendMessage && approvePermission && denyPermission) {

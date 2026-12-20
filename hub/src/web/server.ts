@@ -528,7 +528,10 @@ export function createWebApp(options: {
     }))
     app.route('/api', createPushRoutes(options.store, options.vapidPublicKey))
     app.route('/api', createDevicesRoutes(options.store, options.hubId))
-    app.route('/api', createVoiceRoutes({ dataDir: configuration.dataDir }))
+    app.route('/api', createVoiceRoutes({
+        dataDir: configuration.dataDir,
+        publicUrl: configuration.sources.publicUrl === 'default' ? undefined : configuration.publicUrl,
+    }))
     app.route('/api', createGithubCredentialRoutes({ dataDir: configuration.dataDir }))
     // Path is intentionally NOT `/api/events` — that route is the SSE stream.
     app.route('/api', createWorkGraphRoutes(options.store))

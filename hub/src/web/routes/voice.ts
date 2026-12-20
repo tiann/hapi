@@ -510,7 +510,7 @@ const transcriptionCredentialsUpdateSchema = z.object({
     elevenLabsMaxDurationSeconds: z.number().int().nullable().optional(),
 }).strict()
 
-export function createVoiceRoutes(options: { dataDir?: string } = {}): Hono<WebAppEnv> {
+export function createVoiceRoutes(options: { dataDir?: string; publicUrl?: string } = {}): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
     const resolveDataDir = () => options.dataDir ?? getConfiguration().dataDir
 
@@ -631,7 +631,7 @@ export function createVoiceRoutes(options: { dataDir?: string } = {}): Hono<WebA
         if (!getProviderEnvironment().OPENAI_API_KEY?.trim()) {
             return c.json({ error: 'OpenAI API key not configured' }, 400)
         }
-        const publicUrl = process.env.HAPI_PUBLIC_URL || new URL(c.req.url).origin
+        const publicUrl = options.publicUrl ?? new URL(c.req.url).origin
         return c.json({ wsUrl: buildVoiceWsUrl(publicUrl, '/api/voice/openai-live-ws') })
     })
 
