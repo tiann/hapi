@@ -913,6 +913,38 @@ describe('session search keyboard navigation', () => {
         expect(dialog.getByTestId('search-result-announcement')).toHaveTextContent(/\/2/)
     })
 
+    it('searches archived and read sessions without changing the sidebar view', async () => {
+        localStorage.setItem('hapi-session-list-status', 'active')
+        localStorage.setItem('hapi-session-list-unread-only', 'true')
+        const session = makeSession({
+            id: 'old', active: false, metadata: { path: '/work/a', name: 'Archived project' },
+            contentRevision: 2, readState: { readRevision: 2, manualUnread: false, version: 1 },
+        })
+        const searchSessionContent = vi.fn().mockResolvedValue({
+            results: [{ session, match: { messageId: 'archived-match', snippet: 'older context', truncated: false } }],
+            hasPotentiallyIncompleteResults: false,
+        })
+        const api = {
+            searchSessionContent,
+            getFeatures: vi.fn().mockResolvedValue({ githubPrAwareness: { enabled: false, source: 'default' } }),
+        } as unknown as ApiClient
+        renderWithProviders(
+            <SessionList
+                sessions={[session]} searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={api}
+            />
+        )
+        const input = screen.getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'archived' } })
+        expect(screen.getByRole('button', { name: /Archived project/i })).toBeVisible()
+        fireEvent.keyDown(input, { key: 'k', ctrlKey: true })
+        fireEvent.change(input, { target: { value: 'older' } })
+        expect(await screen.findByRole('button', { name: /Archived project.*older context/i })).toBeVisible()
+        expect(searchSessionContent).toHaveBeenCalledWith('older', expect.any(Number), expect.any(AbortSignal), ['old'])
+        expect(localStorage.getItem('hapi-session-list-status')).toBe('active')
+        expect(localStorage.getItem('hapi-session-list-unread-only')).toBe('true')
+    })
+
     it('keeps the sidebar query when a result is clicked', () => {
         renderSessionList([
             makeSession({ id: 'dev', updatedAt: 200, metadata: { path: '/work/vela', name: 'Developer' } }),

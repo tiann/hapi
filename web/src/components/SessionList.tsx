@@ -2832,7 +2832,11 @@ export function SessionList(props: {
     )
     const { sessionPreviewLimit } = useSessionPreviewLimit()
     const { sessionListStatusMode } = useSessionListStatusMode()
-    const { view: listView, setView: setListView } = useSessionListView()
+    const { view: sidebarView, setView: setListView } = useSessionListView()
+    const listView = useMemo(
+        () => searchDialogOpen ? { ...sidebarView, status: DEFAULT_SESSION_LIST_VIEW.status, unreadOnly: false } : sidebarView,
+        [searchDialogOpen, sidebarView]
+    )
     const listComparator = useMemo(() => createSessionComparator(listView), [listView])
     // Pinned and Blocked pull sessions out of the regular active/stopped flow
     // for an operator-attention reason — a session disconnecting there must
