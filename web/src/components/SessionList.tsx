@@ -1452,6 +1452,7 @@ export function SessionListSearch(props: {
     keepExpandedOnBlur?: boolean
     onSearchKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void
     showDateFilter?: boolean
+    hideScopeTip?: boolean
     searchMode?: 'metadata' | 'content'
     onSearchModeChange?: (mode: 'metadata' | 'content') => void
     searchMatchMode?: SessionSearchMode
@@ -1601,7 +1602,7 @@ export function SessionListSearch(props: {
                 data-testid="session-list-search-scope"
                 data-search-scope={searchMode}
                 onClick={() => {
-                    scopeFue.engage()
+                    if (!props.hideScopeTip) scopeFue.engage()
                     props.onSearchModeChange?.(otherSearchMode)
                 }}
                 // Hit target matches the clear endcap so the scope is as tappable
@@ -1618,14 +1619,14 @@ export function SessionListSearch(props: {
                 aria-label={scopeHint}
             >
                 <ScopeIcon className="h-5 w-5 shrink-0" />
-                {scopeFue.status !== 'acknowledged' ? (
+                {!props.hideScopeTip && scopeFue.status !== 'acknowledged' ? (
                     <FueDot
                         pulsing={scopeFue.status === 'unseen'}
                         ariaLabel={t('fue.newFeatureDot')}
                     />
                 ) : null}
             </button>
-            {scopeFue.status === 'engaging' ? (
+            {!props.hideScopeTip && scopeFue.status === 'engaging' ? (
                 <FueCallout
                     title={t('sessions.search.scope.fueTitle')}
                     body={t('sessions.search.scope.fueBody')}
@@ -4691,11 +4692,17 @@ export function SessionList(props: {
     const searchResultRef = useRef<HTMLButtonElement | null>(null)
     const searchResultKey = useRef<string | null>(null)
     const [searchResultAnnouncement, setSearchResultAnnouncement] = useState('')
+    // Group leaders may be rendered solely to show where a match belongs.
+    const keyboardMatchIds = useMemo(
+        () => searchDialogOpen && normalizedQuery ? new Set(visibleSessions.map(session => session.id)) : null,
+        [searchDialogOpen, normalizedQuery, visibleSessions]
+    )
     const getSearchRows = useCallback(() => Array.from(scrollContainerRef.current?.querySelectorAll<HTMLButtonElement>(
         '[data-session-row-id] > button.session-list-item'
-    ) ?? []).filter((row) => !row.disabled && !row.closest(
-        '.collapsible-panel:not([data-open]), [hidden], [inert], [aria-hidden="true"]'
-    )), [])
+    ) ?? []).filter((row) => !row.disabled
+        && (!keyboardMatchIds || keyboardMatchIds.has(row.dataset.sessionId ?? ''))
+        && !row.closest('.collapsible-panel:not([data-open]), [hidden], [inert], [aria-hidden="true"]')
+    ), [keyboardMatchIds])
 
     const showSearchResult = useCallback((rows: HTMLButtonElement[], index: number) => {
         const row = rows[index] ?? null
@@ -5177,6 +5184,7 @@ export function SessionList(props: {
                             expanded={searchExpanded}
                             onExpandedChange={setSearchExpanded}
                             keepExpandedOnBlur={props.keepSearchExpanded}
+                            hideScopeTip={searchDialogOpen}
                             onSearchKeyDown={searchDialogOpen ? handleSearchKeyDown : undefined}
                             customStart={customStart}
                             customEnd={customEnd}

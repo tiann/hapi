@@ -842,6 +842,38 @@ describe('session search keyboard navigation', () => {
         expect(onSelect).toHaveBeenCalledOnce()
     })
 
+    it('skips a group leader that is visible only to give a message match context', async () => {
+        const leader = makeSession({ id: 'leader', active: true, metadata: { path: '/work/a', name: 'Project lead' } })
+        const member = makeSession({
+            id: 'member', active: true, metadata: { path: '/work/a', name: 'Worker', groupLeaderId: leader.id },
+        })
+        const onSelect = vi.fn()
+        const api = {
+            searchSessionContent: vi.fn().mockResolvedValue({
+                results: [{ session: member, match: { messageId: 'worker-match', snippet: 'budget report', truncated: false } }],
+                hasPotentiallyIncompleteResults: false,
+            }),
+            getFeatures: vi.fn().mockResolvedValue({ githubPrAwareness: { enabled: false, source: 'default' } }),
+        } as unknown as ApiClient
+        renderWithProviders(
+            <SessionList
+                sessions={[leader, member]} searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={api}
+            />
+        )
+        const dialog = screen.getByRole('dialog')
+        const input = within(dialog).getByRole('searchbox')
+        fireEvent.keyDown(input, { key: 'k', ctrlKey: true })
+        fireEvent.change(input, { target: { value: 'budget' } })
+        const match = await within(dialog).findByRole('button', { name: /Worker.*budget report/i })
+        expect(within(dialog).getByRole('button', { name: /Project lead/i })).toBeVisible()
+        fireEvent.keyDown(input, { key: 'ArrowDown' })
+        expect(match).toHaveAttribute('data-search-highlighted')
+        expect(within(dialog).getByTestId('search-result-announcement')).toHaveTextContent('1/1')
+        fireEvent.keyDown(input, { key: 'Enter' })
+        expect(onSelect).toHaveBeenCalledWith('member', 'worker-match', 'budget')
+    })
+
     it('keeps the sidebar query when a result is clicked', () => {
         renderSessionList([
             makeSession({ id: 'dev', updatedAt: 200, metadata: { path: '/work/vela', name: 'Developer' } }),
@@ -908,6 +940,26 @@ describe('session search keyboard navigation', () => {
         expect(scope).toHaveAttribute('data-search-scope', 'metadata')
         fireEvent.click(scope)
         expect(scope).toHaveAttribute('data-search-scope', 'content')
+    })
+
+    it('keeps the first-use scope tip in the sidebar and outside the modal flow', () => {
+        const session = makeSession({ id: 'dev', active: true, metadata: { path: '/work/vela' } })
+        const modal = renderWithProviders(
+            <SessionList
+                sessions={[session]} searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+            />
+        )
+        fireEvent.click(screen.getByTestId('session-list-search-scope'))
+        expect(screen.getByTestId('session-list-search-scope')).toHaveAttribute('data-search-scope', 'content')
+        expect(screen.queryByRole('button', { name: 'Got it' })).toBeNull()
+        expect(window.localStorage.getItem('hapi.fue.v1.session-list-search-scope')).toBeNull()
+        modal.unmount()
+
+        renderSessionList([session])
+        fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+        fireEvent.click(screen.getByTestId('session-list-search-scope'))
+        expect(screen.getByRole('button', { name: 'Got it' })).toBeVisible()
     })
 
     it.each(['sidebar', 'dialog'])('passes the matching message to session selection from the %s', async (surface) => {
