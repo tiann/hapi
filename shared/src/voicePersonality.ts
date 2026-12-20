@@ -84,6 +84,8 @@ export const VOICE_CONTEXT_STREAM_CHUNK_MAX_BYTES = 8_000
 export const ELEVENLABS_WEBRTC_PROMPT_MAX_BYTES = 12_000
 /** 12,000 characters in the base64url proxy query parameter. */
 export const VOICE_PROXY_PROMPT_MAX_BYTES = 9_000
+/** Maximum composed instructions accepted in the GPT-Live setup frame. */
+export const OPENAI_LIVE_PROMPT_MAX_BYTES = 9_000
 
 /** Trim UTF-8 text to a byte budget (for WebRTC / query-param limits). */
 export function truncateUtf8ByteLength(text: string, maxBytes: number): string {
@@ -178,7 +180,7 @@ export function resolveComposedVoiceSystemPrompt(
     let prompt = persona + delivery
 
     const maxBytes = options?.maxWireBytes
-        ?? (isElevenLabs ? ELEVENLABS_WEBRTC_PROMPT_MAX_BYTES : isOpenAILive ? VOICE_PROXY_PROMPT_MAX_BYTES : undefined)
+        ?? (isElevenLabs ? ELEVENLABS_WEBRTC_PROMPT_MAX_BYTES : isOpenAILive ? OPENAI_LIVE_PROMPT_MAX_BYTES : undefined)
 
     let truncated = false
     if (maxBytes && utf8ByteLength(prompt) > maxBytes) {

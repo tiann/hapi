@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, it, mock, spyOn } from 'bun:test'
 import { randomBytes } from 'node:crypto'
 import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -7,7 +7,8 @@ import zlib from 'node:zlib'
 import { createConfiguration } from '../configuration'
 import { Store } from '../store'
 import type { EmbeddedWebAsset } from './embeddedAssets'
-import { createWebApp } from './server'
+import { signPasskeySession, signWebJwt } from './authTokens'
+import { createWebApp, startWebServer } from './server'
 
 const JWT_SECRET = new Uint8Array(randomBytes(32))
 
@@ -102,6 +103,45 @@ function buildApp(mode: 'embeddedAssetMap' | 'distDir') {
         distDir: mode === 'distDir' ? distDir : undefined
     })
 }
+
+it('requires Web access claims before upgrading a GPT-Live connection', async () => {
+    let handleRequest!: (request: Request, server: { upgrade: ReturnType<typeof mock> }) => Promise<Response | undefined>
+    const upgrade = mock(() => true)
+    const serve = spyOn(Bun, 'serve').mockImplementation(((options: { fetch: typeof handleRequest }) => {
+        handleRequest = options.fetch
+        return { upgrade }
+    }) as unknown as typeof Bun.serve)
+    const oldKey = process.env.OPENAI_API_KEY
+    process.env.OPENAI_API_KEY = 'test-provider-key'
+    try {
+        await startWebServer({
+            getSyncEngine: () => null,
+            getSseManager: () => null,
+            getVisibilityTracker: () => null,
+            jwtSecret: JWT_SECRET,
+            store: newStore(),
+            vapidPublicKey: 'test-vapid-public-key',
+            socketEngine: { handler: () => ({ websocket: {}, idleTimeout: 0, maxRequestBodySize: 0 }) } as unknown as Parameters<typeof startWebServer>[0]['socketEngine'],
+        })
+        const request = async (token: string) => {
+            const url = new URL('http://localhost/api/voice/openai-live-ws')
+            url.searchParams.set('token', token)
+            return handleRequest(new Request(url.toString()), { upgrade })
+        }
+        const refresh = await signPasskeySession(JWT_SECRET, 'test-device', 'default')
+        const differentKey = new Uint8Array(randomBytes(32))
+        expect((await request(refresh))?.status).toBe(401)
+        expect((await request(await signWebJwt(differentKey, 1, 'default')))?.status).toBe(401)
+        expect(upgrade).not.toHaveBeenCalled()
+
+        expect(await request(await signWebJwt(JWT_SECRET, 1, 'default'))).toBeUndefined()
+        expect(upgrade).toHaveBeenCalledTimes(1)
+    } finally {
+        serve.mockRestore()
+        if (oldKey === undefined) delete process.env.OPENAI_API_KEY
+        else process.env.OPENAI_API_KEY = oldKey
+    }
+})
 
 describe.each(['embeddedAssetMap', 'distDir'] as const)('web static asset serving (%s)', (mode) => {
     it('gzips HTML, JS, CSS, manifest, sw.js, and SPA fallback when client accepts gzip', async () => {

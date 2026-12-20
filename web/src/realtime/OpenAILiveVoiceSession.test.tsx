@@ -4,6 +4,7 @@ import type { ApiClient } from '@/api/client'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider, useToast } from '@/lib/toast-context'
 import { formatPermissionRequest } from './hooks/contextFormatters'
+import { voiceHooks } from './hooks/voiceHooks'
 import { OpenAILiveVoiceSession } from './OpenAILiveVoiceSession'
 import { getCurrentRealtimeSessionId, getVoiceSession, isVoiceSessionStarted, startRealtimeSession, stopRealtimeSession } from './RealtimeSession'
 
@@ -41,11 +42,12 @@ class Socket {
     static readonly OPEN = 1
     static instances: Socket[] = []
     readyState = 1
+    onopen?: () => void
     onmessage?: (event: { data: string }) => Promise<void>
     onclose?: (event: { code: number; reason: string }) => void
     send = vi.fn()
     close = vi.fn(() => { this.readyState = 3 })
-    constructor() { Socket.instances.push(this) }
+    constructor(readonly url: URL) { Socket.instances.push(this) }
 
     receive(event: object) {
         return this.onmessage?.({ data: JSON.stringify(event) })
@@ -99,6 +101,27 @@ afterEach(() => {
     cleanup()
     vi.useRealTimers()
     vi.unstubAllGlobals()
+})
+
+it('sends the persona after upgrade and queues permission speech during history delivery', async () => {
+    setup()
+    const started = startRealtimeSession('coding-session', { bootstrap: 'recent context', streamChunks: ['older history'] })
+    await waitFor(() => expect(Socket.instances).toHaveLength(1))
+    const [socket] = Socket.instances
+    expect(socket.url.searchParams.has('systemPrompt')).toBe(false)
+    socket.onopen?.()
+    expect(socket.sentEvents()).toEqual([
+        expect.objectContaining({ type: 'hapi.openai-live.setup', instructions: expect.any(String) }),
+    ])
+
+    const deliveringHistory = socket.receive({ type: 'session.started' })
+    await started
+    voiceHooks.onPermissionRequested('coding-session', 'request-1', 'Read', { path: '/project/sample.txt' })
+    expect(socket.sentEvents().some(event => event.type === 'session.commentary.append')).toBe(false)
+    await deliveringHistory
+
+    const spoken = socket.sentEvents().filter(event => event.type === 'session.commentary.append')
+    expect(spoken).toEqual([expect.objectContaining({ content: expect.stringContaining('request-1') })])
 })
 
 it('starts the setup timeout only after a slow microphone grant', async () => {

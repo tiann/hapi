@@ -16,6 +16,7 @@ import { createQwenProxyWebSocketHandler } from './qwenProxyHandler'
 import { decodeVoiceSystemPromptParam } from '../voiceSystemPromptParam'
 import type { SyncEngine } from '../sync/syncEngine'
 import { createAuthMiddleware, type WebAppEnv } from './middleware/auth'
+import { verifyWebJwt } from './authTokens'
 import { createAuthRoutes } from './routes/auth'
 import { createBindRoutes } from './routes/bind'
 import {
@@ -782,7 +783,11 @@ export async function startWebServer(options: {
                     return new Response('Missing authorization token', { status: 401 })
                 }
                 try {
-                    await jwtVerify(token, options.jwtSecret, { algorithms: ['HS256'] })
+                    if (url.pathname === '/api/voice/openai-live-ws') {
+                        if (!await verifyWebJwt(options.jwtSecret, token)) return new Response('Invalid token payload', { status: 401 })
+                    } else {
+                        await jwtVerify(token, options.jwtSecret, { algorithms: ['HS256'] })
+                    }
                 } catch {
                     return new Response('Invalid token', { status: 401 })
                 }
@@ -796,7 +801,6 @@ export async function startWebServer(options: {
                         _openaiLive: true,
                         apiKey,
                         voice: url.searchParams.get('voice'),
-                        instructions: decodeVoiceSystemPromptParam(url.searchParams.get('systemPrompt')),
                         language: url.searchParams.get('language') ?? undefined
                     }
                 })

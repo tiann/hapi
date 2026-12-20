@@ -1,6 +1,7 @@
 import type { ServerWebSocket } from 'bun'
 import { VOICE_SYSTEM_PROMPT, VOICE_TOOL_DEFINITIONS, buildVoiceLanguageBlock } from '@hapi/protocol/voice'
 import { resolveOpenAILiveVoice } from '@hapi/protocol/voicePickerCatalog'
+import { OPENAI_LIVE_PROMPT_MAX_BYTES } from '@hapi/protocol/voice-personality'
 
 type LiveConnectionData = {
     apiKey: string
@@ -64,60 +65,90 @@ export function parseOpenAILiveFrame(raw: string) {
     }
 }
 
+export function parseOpenAILiveClientSetup(raw: string): string | null {
+    if (raw.length > 65536) return null
+    try {
+        const frame = JSON.parse(raw)
+        return frame?.type === 'hapi.openai-live.setup' && typeof frame.instructions === 'string'
+            && Buffer.byteLength(frame.instructions) <= OPENAI_LIVE_PROMPT_MAX_BYTES
+            ? frame.instructions
+            : null
+    } catch {
+        return null
+    }
+}
+
 export function createOpenAILiveProxy() {
-    const connections = new WeakMap<ServerWebSocket<unknown>, {
-        upstream: WebSocket
+    type Connection = {
+        upstream: WebSocket | null
         started: boolean
         closing: boolean
         timeout: ReturnType<typeof setTimeout>
-    }>()
+    }
+    const connections = new WeakMap<ServerWebSocket<unknown>, Connection>()
+
+    function connect(client: ServerWebSocket<unknown>, state: Connection, instructions: string): void {
+        const { apiKey, voice, language } = client.data as LiveConnectionData
+        const upstream = new WebSocket('wss://api.openai.com/v1/live/sessions', {
+            headers: { Authorization: `Bearer ${apiKey}` }
+        } as unknown as string[])
+        state.upstream = upstream
+        clearTimeout(state.timeout)
+        state.timeout = setTimeout(() => client.close(1011, 'OpenAI Live setup timed out'), 15000)
+        upstream.onopen = () => upstream.send(JSON.stringify(createOpenAILiveSetup({ voice, language, instructions })))
+        upstream.onmessage = ({ data: raw }) => {
+            if (typeof raw !== 'string') return
+            try {
+                const event = JSON.parse(raw)
+                if (event.type === 'session.started') {
+                    state.started = true
+                    clearTimeout(state.timeout)
+                }
+                if (event.type === 'session.closed') {
+                    if (client.readyState === 1) client.send(JSON.stringify({ type: event.type, reason: event.reason }))
+                    upstream.close()
+                } else if (client.readyState === 1) {
+                    client.send(raw)
+                }
+            } catch {
+                client.close(1011, 'Invalid OpenAI Live response')
+            }
+        }
+        upstream.onerror = () => client.close(1011, 'OpenAI Live connection failed')
+        upstream.onclose = ({ code }) => {
+            clearTimeout(state.timeout)
+            if (client.readyState === 1) client.close(code === 1000 ? 1000 : 1011, 'OpenAI Live disconnected')
+        }
+    }
+
     return {
         open(client: ServerWebSocket<unknown>) {
-            const data = client.data as LiveConnectionData
-            const upstream = new WebSocket('wss://api.openai.com/v1/live/sessions', {
-                headers: { Authorization: `Bearer ${data.apiKey}` }
-            } as unknown as string[])
-            const state = {
-                upstream,
+            connections.set(client, {
+                upstream: null,
                 started: false,
                 closing: false,
-                timeout: setTimeout(() => client.close(1011, 'OpenAI Live setup timed out'), 15000)
-            }
-            connections.set(client, state)
-            upstream.onopen = () => upstream.send(JSON.stringify(createOpenAILiveSetup(data)))
-            upstream.onmessage = ({ data: raw }) => {
-                if (typeof raw !== 'string') return
-                try {
-                    const event = JSON.parse(raw)
-                    if (event.type === 'session.started') {
-                        state.started = true
-                        clearTimeout(state.timeout)
-                    }
-                    if (event.type === 'session.closed') {
-                        if (client.readyState === 1) client.send(JSON.stringify({ type: event.type, reason: event.reason }))
-                        upstream.close()
-                    } else if (client.readyState === 1) {
-                        client.send(raw)
-                    }
-                } catch {
-                    client.close(1011, 'Invalid OpenAI Live response')
-                }
-            }
-            upstream.onerror = () => client.close(1011, 'OpenAI Live connection failed')
-            upstream.onclose = ({ code }) => {
-                clearTimeout(state.timeout)
-                if (client.readyState === 1) client.close(code === 1000 ? 1000 : 1011, 'OpenAI Live disconnected')
-            }
+                timeout: setTimeout(() => client.close(1008, 'Missing OpenAI Live client setup'), 5000)
+            })
         },
         message(client: ServerWebSocket<unknown>, raw: string | Buffer) {
             const state = connections.get(client)
-            if (!state?.started || state.upstream.readyState !== 1 || typeof raw !== 'string') return
+            if (!state || state.closing || typeof raw !== 'string') return
+            if (!state.upstream) {
+                const instructions = parseOpenAILiveClientSetup(raw)
+                if (instructions === null) {
+                    state.closing = true
+                    client.close(1008, 'Invalid OpenAI Live client setup')
+                    return
+                }
+                connect(client, state, instructions)
+                return
+            }
+            if (!state.started || state.upstream.readyState !== 1) return
             const frame = parseOpenAILiveFrame(raw)
             if (!frame) {
                 client.close(1008, 'Unsupported OpenAI Live event')
                 return
             }
-            if (state.closing) return
             state.closing = frame.type === 'session.close'
             state.upstream.send(JSON.stringify(frame))
         },
@@ -126,11 +157,13 @@ export function createOpenAILiveProxy() {
             if (!state) return
             connections.delete(client)
             clearTimeout(state.timeout)
-            if (state.started && state.upstream.readyState === 1) {
-                if (!state.closing) state.upstream.send(JSON.stringify({ type: 'session.close' }))
-                state.timeout = setTimeout(() => state.upstream.close(), 2000)
-            } else if (state.upstream.readyState < 2) {
-                state.upstream.close()
+            const upstream = state.upstream
+            if (!upstream) return
+            if (state.started && upstream.readyState === 1) {
+                if (!state.closing) upstream.send(JSON.stringify({ type: 'session.close' }))
+                state.timeout = setTimeout(() => upstream.close(), 2000)
+            } else if (upstream.readyState < 2) {
+                upstream.close()
             }
         }
     }

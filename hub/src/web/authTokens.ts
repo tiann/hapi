@@ -16,6 +16,18 @@ export async function signWebJwt(jwtSecret: Uint8Array, userId: number, namespac
         .sign(jwtSecret)
 }
 
+const webJwtPayloadSchema = z.object({
+    uid: z.number(),
+    ns: z.string()
+})
+
+/** Verify the signature and require the claims present only in a Web access token. */
+export async function verifyWebJwt(jwtSecret: Uint8Array, token: string) {
+    const verified = await jwtVerify(token, jwtSecret, { algorithms: ['HS256'] })
+    const parsed = webJwtPayloadSchema.safeParse(verified.payload)
+    return parsed.success ? parsed.data : null
+}
+
 /**
  * Long-lived refresh credential handed out after a passkey assertion. It has
  * no `uid` claim, so the web/terminal auth middleware never accepts it as a

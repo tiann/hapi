@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from 'react'
 import { resolveOpenAILiveVoice } from '@hapi/protocol/voicePickerCatalog'
-import { buildResolvedVoiceSystemPrompt, encodeVoiceSystemPromptForProxy } from '@/lib/voicePersonalitySession'
+import { buildResolvedVoiceSystemPrompt } from '@/lib/voicePersonalitySession'
 import { deliverVoiceSessionContextAfterConnect, isVoiceProactiveSummaryEnabled } from '@/lib/voiceContextStream'
 import { readStoredVoiceSelection } from '@/lib/voicePickerPreferences'
 import { useOptionalAddToast } from '@/lib/toast-context'
@@ -61,6 +61,7 @@ class OpenAILiveSession implements VoiceSession {
     private muted = false
     private appendSequence = 0
     private readonly pendingSpokenUpdates = new Map<string, PendingSpokenUpdate>()
+    private deferredAnnouncements: string[] | null = null
     onStatusChange?: StatusCallback
     onMissedAnnouncement?: () => void
     delegationSetupError?: string
@@ -77,6 +78,7 @@ class OpenAILiveSession implements VoiceSession {
         this.socket = null
         for (const update of new Set(this.pendingSpokenUpdates.values())) clearTimeout(update.timeout)
         this.pendingSpokenUpdates.clear()
+        this.deferredAnnouncements = null
         this.pendingMicrophone?.getTracks().forEach(track => track.stop())
         this.pendingMicrophone = null
         this.recorder?.dispose()
@@ -112,10 +114,9 @@ class OpenAILiveSession implements VoiceSession {
             url.searchParams.set('voice', resolveOpenAILiveVoice(config.voiceName ?? readStoredVoiceSelection('openai-live')))
             if (config.language) url.searchParams.set('language', config.language)
             const prompt = buildResolvedVoiceSystemPrompt({ language: config.language, backend: 'openai-live' })
-            url.searchParams.set('systemPrompt', encodeVoiceSystemPromptForProxy(prompt))
             const socket = new WebSocket(url)
             this.socket = socket
-            await this.connect(socket, context, config)
+            await this.connect(socket, context, config, prompt)
         } catch (error) {
             if (this.context === context) {
                 this.dispose()
@@ -125,7 +126,7 @@ class OpenAILiveSession implements VoiceSession {
         }
     }
 
-    private connect(socket: WebSocket, context: AudioContext, config: VoiceSessionConfig): Promise<void> {
+    private connect(socket: WebSocket, context: AudioContext, config: VoiceSessionConfig, prompt: string): Promise<void> {
         return new Promise((resolve, reject) => {
             let connected = false
             const activeResponseByDelegation = new Map<string | null, string>()
@@ -140,6 +141,7 @@ class OpenAILiveSession implements VoiceSession {
                 this.onStatusChange?.('error', error.message)
             }
 
+            socket.onopen = () => this.send({ type: 'hapi.openai-live.setup', instructions: prompt }, socket)
             socket.onmessage = async ({ data }) => {
                 if (this.socket !== socket || typeof data !== 'string') return
                 try {
@@ -163,7 +165,9 @@ class OpenAILiveSession implements VoiceSession {
                         recorder.setMuted(this.muted)
                         connected = true
                         clearTimeout(timeout)
+                        this.deferredAnnouncements = []
                         this.onStatusChange?.('connected')
+                        resolve()
                         await deliverVoiceSessionContextAfterConnect({
                             initialContext: config.initialContext,
                             streamContextChunks: config.streamContextChunks,
@@ -172,11 +176,16 @@ class OpenAILiveSession implements VoiceSession {
                             }
                         })
                         if (socket === this.socket) {
-                            this.sendTextMessage(isVoiceProactiveSummaryEnabled()
-                                ? 'Give a brief spoken summary of the connected coding session.'
-                                : 'Greet the user and invite them to speak.')
+                            const announcements = this.deferredAnnouncements ?? []
+                            this.deferredAnnouncements = null
+                            if (announcements.length) {
+                                for (const announcement of announcements) this.sendTextMessage(announcement)
+                            } else {
+                                this.sendTextMessage(isVoiceProactiveSummaryEnabled()
+                                    ? 'Give a brief spoken summary of the connected coding session.'
+                                    : 'Greet the user and invite them to speak.')
+                            }
                         }
-                        resolve()
                     } else if (event.type === 'session.output_audio.delta' && event.delta) {
                         this.player?.enqueue(event.delta)
                     } else if (event.type === 'session.thinking.appended' && event.client_event_id) {
@@ -309,6 +318,10 @@ class OpenAILiveSession implements VoiceSession {
 
     sendTextMessage(message: string): void {
         if (!message.trim() || this.socket?.readyState !== WebSocket.OPEN) return
+        if (this.deferredAnnouncements) {
+            this.deferredAnnouncements.push(message)
+            return
+        }
         if (new TextEncoder().encode(message).length <= MAX_APPEND_BYTES) {
             this.appendContext('session.commentary.append', message)
             return
