@@ -1164,13 +1164,15 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               resolve({
                 type: 'error',
                 errorMessage: buildWebhookFailureMessage('timeout'),
-                // isProcessAlive collapses probeProcessLiveness's 'unknown'
-                // (Windows: tasklist failed AND the signal-0 fallback also
-                // failed/is unreliable there) into the same falsy value as
-                // a confirmed 'exited' - only 'exited' is an actual
-                // confirmed fact. 'unknown' must stay ambiguous, same as
-                // the timeout itself.
-                ...(probeProcessLiveness(pid) === 'exited' ? { childExited: true } : {})
+                // Require both: the root pid confirmed exited (not just
+                // isProcessAlive's Windows-unknown collapsed to falsy), AND
+                // treeDead - a scan_failed tree collection (e.g. no pgrep)
+                // leaves treeDead false even if the root died, because
+                // grandchildren were never verified. Reporting childExited
+                // off the root alone would let an unverified agent
+                // subprocess keep running while the hub treats the session
+                // as confirmed-not-running.
+                ...(treeDead && probeProcessLiveness(pid) === 'exited' ? { childExited: true } : {})
               });
             })();
           }, webhookTimeoutMs);

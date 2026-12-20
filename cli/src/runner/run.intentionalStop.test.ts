@@ -356,4 +356,29 @@ describe('runner intentional-stop marker cleanup', () => {
             else process.env.HAPI_RUNNER_WEBHOOK_TIMEOUT_MS = previous
         }
     })
+
+    it('does not report childExited when tree-kill cleanup cannot verify the full process tree', async () => {
+        // The root pid can report confirmed-exited while collectProcessTree
+        // itself scan_failed (e.g. no pgrep on a minimal container) -
+        // killProcessTree then signals only the known root and always
+        // returns false, because grandchildren were never enumerated or
+        // verified. Reporting childExited off the root alone would let an
+        // unverified agent subprocess keep running while the hub treats
+        // this attempt as confirmed-not-running.
+        const previous = process.env.HAPI_RUNNER_WEBHOOK_TIMEOUT_MS
+        process.env.HAPI_RUNNER_WEBHOOK_TIMEOUT_MS = '50'
+        try {
+            const child = makeFakeChild(7303)
+            mocks.spawnHappyCLI.mockImplementation(() => child)
+            mocks.kill.mockResolvedValue(false)
+            mocks.isProcessAlive.mockImplementation(() => false)
+            mocks.probeProcessLiveness.mockImplementation(() => 'exited')
+            const result = await handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: 'sess-webhook-timeout-tree-unverified' })
+            expect(result.type).toBe('error')
+            expect((result as { childExited?: boolean }).childExited).toBeUndefined()
+        } finally {
+            if (previous === undefined) delete process.env.HAPI_RUNNER_WEBHOOK_TIMEOUT_MS
+            else process.env.HAPI_RUNNER_WEBHOOK_TIMEOUT_MS = previous
+        }
+    })
 })
