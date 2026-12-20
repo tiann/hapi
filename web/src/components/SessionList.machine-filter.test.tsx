@@ -788,6 +788,37 @@ describe('session search keyboard navigation', () => {
         expect(onClose).toHaveBeenCalledOnce()
     })
 
+    it('opens the focused message result for the selected session with a pending question', async () => {
+        const session = makeSession({
+            id: 'current', active: true, metadata: { path: '/work/project', name: 'Current session' },
+            pendingRequestsCount: 1, pendingRequestKinds: ['input'],
+            pendingRequests: [{ id: 'pending-question', kind: 'input', tool: 'AskUserQuestion', since: 1 }],
+        })
+        const api = {
+            searchSessionContent: vi.fn().mockResolvedValue({
+                results: [{ session, match: { messageId: 'matching-message', snippet: 'Release notes', truncated: false } }],
+                hasPotentiallyIncompleteResults: false,
+            }),
+            getFeatures: vi.fn().mockResolvedValue({ githubPrAwareness: { enabled: false, source: 'default' } }),
+        } as unknown as ApiClient
+        const onSelect = vi.fn()
+        renderWithProviders(<SessionList
+            sessions={[session]} selectedSessionId={session.id}
+            searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+            onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={api}
+        />)
+        const dialog = within(screen.getByRole('dialog'))
+        const input = dialog.getByRole('searchbox')
+        fireEvent.keyDown(input, { key: 'k', ctrlKey: true })
+        fireEvent.change(input, { target: { value: 'release' } })
+        const hit = await dialog.findByRole('button', { name: /Current session.*Release notes/ })
+        hit.focus()
+        expect(fireEvent.keyDown(hit, { key: 'Enter' })).toBe(true)
+        expect(onSelect).not.toHaveBeenCalled()
+        fireEvent.click(hit, { detail: 0 })
+        expect(onSelect).toHaveBeenCalledExactlyOnceWith(session.id, 'matching-message', 'release')
+    })
+
     it('keeps the highlighted message identity across refreshes and refuses to open a replacement', async () => {
         const sessions = ['first', 'second'].map(id => makeSession({
             id, active: true, metadata: { path: '/work/project', name: 'Same title' }

@@ -2381,6 +2381,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
 
     const handleRowKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
         if (event.target !== event.currentTarget || !selected) return
+        if (targetMessageId && event.currentTarget.closest('[data-session-search-dialog]')) return
         const pendingRequestId = s.pendingRequests?.[0]?.id
         if (!pendingRequestId || (event.key !== 'Enter' && event.key !== ' ')) return
         event.preventDefault()
