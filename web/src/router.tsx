@@ -272,6 +272,7 @@ function SessionsPage() {
         focusQuestion?: boolean
     ) => {
         if (pendingRequestId) {
+            const chatPath = `/sessions/${sessionId}`
             const queryKey = queryKeys.session(sessionId)
             const cachedSession = queryClient.getQueryData<{ session: Session }>(queryKey)?.session
             if (focusQuestion && cachedSession && !cachedSession.agentState?.requests?.[pendingRequestId]) {
@@ -285,7 +286,7 @@ function SessionsPage() {
                     pendingRequestId,
                     ...(focusQuestion ? { focusQuestion: true } : {}),
                 },
-                replace: focusQuestion && sessionId === selectedSessionId,
+                replace: focusQuestion && (pathname === chatPath || pathname === `${chatPath}/`),
                 ...PRESERVE_SESSION_SIDEBAR_SCROLL,
             })
             return
@@ -310,7 +311,7 @@ function SessionsPage() {
             sessionId,
             isSessionSidebarHidden(sidebarSearch) ? { sidebar: 'hidden' } : undefined,
         ))
-    }, [navigate, queryClient, selectedSessionId, sidebarSearch])
+    }, [navigate, pathname, queryClient, sidebarSearch])
     const runAfterSearchDialogCloses = useCallback((dialog: SessionSearchDialog, action: () => void) => {
         if (dialog.released) {
             action()

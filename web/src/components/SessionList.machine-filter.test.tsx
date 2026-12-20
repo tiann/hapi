@@ -862,11 +862,19 @@ describe('session search keyboard navigation', () => {
         const highlighted = dialog.querySelector<HTMLButtonElement>('[data-search-highlighted]')!
         const selectedId = highlighted.dataset.sessionId
 
+        searchSessionContent.mockRejectedValueOnce(new Error('Temporary search failure'))
+        act(refresh)
+        await waitFor(() => expect(searchSessionContent).toHaveBeenCalledTimes(2))
+        await waitFor(() => expect(status).toBeEmptyDOMElement())
+        fireEvent.keyDown(input, { key: 'Enter' })
+        fireEvent.keyUp(input, { key: 'Enter' })
+        expect(onSelect).not.toHaveBeenCalled()
+
         searchSessionContent.mockResolvedValue({
             results: [...matches].reverse(), hasPotentiallyIncompleteResults: false,
         })
         act(refresh)
-        await waitFor(() => expect(searchSessionContent).toHaveBeenCalledTimes(2))
+        await waitFor(() => expect(searchSessionContent).toHaveBeenCalledTimes(3))
         await waitFor(() => expect(dialog.querySelector('[data-search-highlighted]')).toHaveAttribute('data-session-id', selectedId))
         fireEvent.keyDown(input, { key: 'Enter' })
         fireEvent.keyUp(input, { key: 'Enter' })
@@ -876,7 +884,7 @@ describe('session search keyboard navigation', () => {
             results: matches.filter(entry => entry.session.id !== selectedId), hasPotentiallyIncompleteResults: false,
         })
         act(refresh)
-        await waitFor(() => expect(searchSessionContent).toHaveBeenCalledTimes(3))
+        await waitFor(() => expect(searchSessionContent).toHaveBeenCalledTimes(4))
         await waitFor(() => expect(within(dialog).getAllByRole('button', { name: /Same title.*Same text/ })).toHaveLength(1))
         expect(status).toBeEmptyDOMElement()
         fireEvent.keyDown(input, { key: 'Enter' })

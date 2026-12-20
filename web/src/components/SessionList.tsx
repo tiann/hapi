@@ -4703,6 +4703,8 @@ export function SessionList(props: {
     const searchResultKey = useRef<string | null | undefined>(undefined)
     const enterResult = useRef<{ key: string; fromFocusedRow: boolean } | null>(null)
     const [searchResultAnnouncement, setSearchResultAnnouncement] = useState('')
+    const searchResultsUnavailable = contentSearchActive
+        && (!contentSearchReady || contentSearchLoading || contentSearchError || !contentSearchResponse)
     // Group leaders may be rendered solely to show where a match belongs.
     const keyboardMatchIds = useMemo(() => {
         if (!searchDialogOpen) return null
@@ -4741,7 +4743,7 @@ export function SessionList(props: {
     // Reconcile after either scope renders new rows, including live metadata changes.
     useLayoutEffect(() => {
         if (!searchDialogOpen || typeof searchResultKey.current !== 'string') return
-        if (contentSearchActive && (!contentSearchReady || contentSearchLoading || !contentSearchResponse)) {
+        if (searchResultsUnavailable) {
             showSearchResult([], -1)
             return
         }
@@ -4755,7 +4757,7 @@ export function SessionList(props: {
         if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229
             || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Enter') return
-        if (contentSearchActive && (!contentSearchReady || contentSearchLoading || !contentSearchResponse)) return
+        if (searchResultsUnavailable) return
 
         // Use the same visible order and click behavior as the regular sidebar.
         const rows = getSearchRows(Boolean(focusedRow))
@@ -4793,7 +4795,7 @@ export function SessionList(props: {
         enterResult.current = null
         if (!result || (!result.fromFocusedRow && searchResultKey.current === null) || event.defaultPrevented || event.nativeEvent.isComposing
             || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-        if (contentSearchActive && (!contentSearchReady || contentSearchLoading || !contentSearchResponse)) return
+        if (searchResultsUnavailable) return
 
         // Move focus only when Enter is released, after key repeats have stopped.
         event.preventDefault()
