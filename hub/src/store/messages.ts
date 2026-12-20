@@ -115,7 +115,7 @@ export function addImportedMessage(
             invokedAt: stampedAt
         })
         recordUserMessage(db, sessionId, content, stampedAt)
-        if (previousHead && stampedAt < previousHead.at) bumpMessageEpoch(db, sessionId)
+        if (previousHead && stampedAt < previousHead.at) bumpAppendEpoch(db, sessionId)
         const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(id) as DbMessageRow | undefined
         if (!row) throw new Error('Failed to create imported message')
         invalidateLiveTail(db, sessionId)
@@ -236,7 +236,7 @@ export function addMessage(
         }
         recordUserMessage(db, sessionId, content, stampedAt)
         const positionAt = invokedAt ?? stampedAt
-        if (previousHead && positionAt < previousHead.at) bumpMessageEpoch(db, sessionId)
+        if (previousHead && positionAt < previousHead.at) bumpAppendEpoch(db, sessionId)
         const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(id) as DbMessageRow | undefined
         if (!row) throw new Error('Failed to create message')
         updateLiveTailAfterAppend(db, sessionId, row.id, row.seq, canonicalContent)
@@ -1190,12 +1190,20 @@ export function addMessageSweepingLiveSnapshots(
         const message = addMessage(db, sessionId, content, localId, scheduledAt, createdAt)
         let sweptSnapshots = 0
         const reasoningStreamId = getReasoningStreamId(content)
+        const textStreamId = getTextStreamId(content)
+        const headSeq = reasoningStreamId !== null || textStreamId !== null
+            ? getMaxSeq(db, sessionId)
+            : message.seq
         if (reasoningStreamId !== null) {
             sweptSnapshots += deleteLiveReasoningSnapshots(db, sessionId, reasoningStreamId, message.id)
         }
-        const textStreamId = getTextStreamId(content)
         if (textStreamId !== null) {
             sweptSnapshots += deleteLiveTextSnapshots(db, sessionId, textStreamId, message.id)
+        }
+        // A duplicate local ID can return an older row while the sweep
+        // deletes the current head. Invalidate cursors before seq is reused.
+        if (sweptSnapshots > 0 && message.seq < headSeq && getMaxSeq(db, sessionId) < headSeq) {
+            bumpMessageEpoch(db, sessionId)
         }
         return { message, updated: false as const, sweptSnapshots }
     })()
@@ -1295,6 +1303,30 @@ export function bumpMessageEpoch(db: Database, sessionId: string): number {
         ON CONFLICT(session_id) DO UPDATE SET epoch = epoch + 1
     `).run(sessionId)
     return getMessageEpoch(db, sessionId)
+}
+
+// The display epoch must change for a backdated append, but usage indexing
+// walks by seq. Retain valid persisted cursors and identify consecutive
+// append epochs so in-flight scans can finish their original sequence range.
+function bumpAppendEpoch(db: Database, sessionId: string): void {
+    const current = bumpMessageEpoch(db, sessionId)
+    const previous = current - 1
+    prepareCached(db, `
+        INSERT INTO usage_append_epochs (session_id, first_epoch, last_epoch)
+        VALUES (?, ?, ?)
+        ON CONFLICT(session_id) DO UPDATE SET
+            first_epoch = CASE WHEN usage_append_epochs.last_epoch = excluded.first_epoch
+                THEN usage_append_epochs.first_epoch ELSE excluded.first_epoch END,
+            last_epoch = excluded.last_epoch
+    `).run(sessionId, previous, current)
+    prepareCached(db, 'UPDATE usage_scan_state SET message_epoch = ? WHERE session_id = ? AND message_epoch = ?')
+        .run(current, sessionId, previous)
+}
+
+export function getMessageRewriteEpoch(db: Database, sessionId: string, messageEpoch: number): number {
+    const row = prepareCached(db, 'SELECT first_epoch FROM usage_append_epochs WHERE session_id = ? AND last_epoch = ?')
+        .get(sessionId, messageEpoch) as { first_epoch: number } | null
+    return row?.first_epoch ?? messageEpoch
 }
 
 /** Returns user messages that have a localId but no invoked_at.
