@@ -126,7 +126,10 @@ it.each([false, true])('announces a pending permission before a single opening b
     const session = { id: 'coding-session', agentState: { requests: {
         permission: { tool: 'Read', arguments: { path: 'notes.md' } },
     } } } as unknown as Session
-    registerVoiceHooksStore(() => session, () => [])
+    registerVoiceHooksStore(() => session, () => [{
+        id: 'previous-reply', seq: 1, localId: null, createdAt: 1,
+        content: { role: 'agent', content: { type: 'codex', data: { type: 'message', message: 'Earlier reply' } } },
+    }])
     setup()
     localStorage.setItem('hapi-voice-proactive', 'true')
     const started = startRealtimeSession(session.id, { bootstrap: '', streamChunks: ['older context'] })
@@ -134,15 +137,28 @@ it.each([false, true])('announces a pending permission before a single opening b
     const [socket] = Socket.instances
     const deliveringHistory = socket.receive({ type: 'session.started' })
     await started
-    if (agentFinishes) voiceHooks.onReady(session.id)
+    if (agentFinishes) {
+        voiceHooks.onReady(session.id)
+        voiceHooks.onMessages(session.id, [{
+            id: 'latest-reply', seq: 2, localId: null, createdAt: 2,
+            content: { role: 'agent', content: { type: 'codex', data: { type: 'message', message: 'Final result' } } },
+        }])
+    }
     await deliveringHistory
     const commentary = () => socket.sentEvents().filter(event => event.type === 'session.commentary.append')
     const [permission] = commentary()
     expect(commentary()).toHaveLength(1)
     expect(permission.content).toContain('notes.md')
     await socket.receive({ type: 'session.commentary.appended', client_event_id: permission.event_id })
-    const expected = agentFinishes ? 'The coding agent finished' : 'brief spoken summary'
-    expect(commentary().slice(1)).toEqual([expect.objectContaining({ content: expect.stringContaining(expected) })])
+    expect(commentary().slice(1)).toEqual([expect.objectContaining({ content: expect.stringContaining('latest chat context') })])
+    if (agentFinishes) {
+        const events = socket.sentEvents()
+        const replyIndex = events.findIndex(event => event.type === 'session.thinking.append' && event.content.includes('Final result'))
+        const briefingIndex = events.findIndex(event => event.type === 'session.commentary.append' && event.content.includes('latest chat context'))
+        expect(replyIndex).toBeGreaterThanOrEqual(0)
+        expect(briefingIndex).toBeGreaterThan(replyIndex)
+        expect(commentary()[1].content).not.toContain('Earlier reply')
+    }
 })
 
 it('briefs the user without announcing a permission resolved while its context was in flight', async () => {

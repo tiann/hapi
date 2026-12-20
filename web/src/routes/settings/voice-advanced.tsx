@@ -11,9 +11,11 @@ export default function SettingsVoiceAdvancedPage() {
             <SettingsSection title={t('settings.voice.persona.title')}>
                 <VoicePersonaControls t={t} voiceBackend={backend} />
             </SettingsSection>
-            <SettingsSection title={t('settings.voice.sounds.title')}>
-                <VoiceSoundsControls t={t} voiceBackend={backend} />
-            </SettingsSection>
+            {backend !== 'openai-live' && (
+                <SettingsSection title={t('settings.voice.sounds.title')}>
+                    <VoiceSoundsControls t={t} voiceBackend={backend} />
+                </SettingsSection>
+            )}
             <SettingsSection title={t('settings.voice.advanced.section.title')}>
                 <VoiceDiagnosticsControls t={t} voiceBackend={backend} voiceLanguage={voiceLanguage} />
             </SettingsSection>

@@ -70,7 +70,7 @@ class OpenAILiveSession implements VoiceSession {
     private readonly deferredPermissions = new Map<string, string>()
     private readonly pendingCommentary = new Map<string, PendingCommentary>()
     private readonly latePermissionCommentary = new Map<string, string>()
-    private pendingBriefing: string | null = null
+    private pendingBriefing = false
     private readonly announcedPermissions = new Set<string>()
     private readonly submittingPermissions = new Set<string>()
     onStatusChange?: StatusCallback
@@ -95,7 +95,7 @@ class OpenAILiveSession implements VoiceSession {
         for (const commentary of this.pendingCommentary.values()) clearTimeout(commentary.timeout)
         this.pendingCommentary.clear()
         this.latePermissionCommentary.clear()
-        this.pendingBriefing = null
+        this.pendingBriefing = false
         this.announcedPermissions.clear()
         this.submittingPermissions.clear()
         this.pendingMicrophone?.getTracks().forEach(track => track.stop())
@@ -214,8 +214,6 @@ class OpenAILiveSession implements VoiceSession {
                             this.deferredPermissions.clear()
                             this.deferredAnnouncements = null
                             this.pendingBriefing = isVoiceProactiveSummaryEnabled()
-                                ? this.pendingBriefing ?? 'Give a brief spoken summary of the connected coding session.'
-                                : null
                             if (pending.size || announcements.length) {
                                 for (const [id, message] of pending) this.sendSpokenUpdate(message, id)
                                 for (const announcement of announcements) this.sendTextMessage(announcement)
@@ -401,9 +399,8 @@ class OpenAILiveSession implements VoiceSession {
 
     private sendBriefingWhenReady(): void {
         if (!this.pendingBriefing || this.pendingCommentary.size || this.pendingSpokenUpdates.size) return
-        const briefing = this.pendingBriefing
-        this.pendingBriefing = null
-        this.sendTextMessage(briefing)
+        this.pendingBriefing = false
+        this.sendTextMessage('Give a brief spoken summary of the connected coding session using the latest chat context.')
     }
 
     private appendContext(
@@ -474,8 +471,7 @@ class OpenAILiveSession implements VoiceSession {
     }
 
     sendReadyUpdate(update: string): void {
-        if (this.deferredAnnouncements || this.pendingBriefing) this.pendingBriefing = update
-        else this.sendTextMessage(update)
+        if (!this.deferredAnnouncements && !this.pendingBriefing) this.sendTextMessage(update)
     }
 
     sendContextualUpdate(update: string): void {
