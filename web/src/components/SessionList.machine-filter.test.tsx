@@ -679,8 +679,11 @@ describe('session search keyboard navigation', () => {
         expect(rows).toHaveLength(2)
         fireEvent.keyDown(input, { key: 'ArrowDown' })
         expect(rows[0].hasAttribute('data-search-highlighted')).toBe(true)
+        expect(within(dialog).getByTestId('search-result-announcement')).toHaveTextContent(rows[0].dataset.searchResultLabel!)
         fireEvent.keyDown(input, { key: 'ArrowDown' })
         expect(rows[1].hasAttribute('data-search-highlighted')).toBe(true)
+        expect(within(dialog).getByTestId('search-result-announcement')).toHaveTextContent(rows[1].dataset.searchResultLabel!)
+        expect(input).toHaveFocus()
         fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
         expect(onSelect).not.toHaveBeenCalled()
         fireEvent.keyDown(input, { key: 'Enter' })
@@ -737,6 +740,26 @@ describe('session search keyboard navigation', () => {
         expect(input).toHaveValue('vela')
     })
 
+    it('preserves reverse Tab navigation for a composer-only search shortcut', () => {
+        renderWithProviders(
+            <SessionList
+                sessions={[makeSession({ id: 'dev', active: true, metadata: { path: '/work/vela' } })]}
+                searchDialog={{ shortcut: 'shift+Tab', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={vi.fn()}
+                onNewSession={vi.fn()}
+                onRefresh={vi.fn()}
+                isLoading={false}
+                api={null}
+            />
+        )
+        const scope = screen.getByTestId('session-list-search-scope')
+        const input = screen.getByRole('searchbox')
+        fireEvent.keyDown(input, { key: 'Tab', shiftKey: true })
+        expect(scope).toHaveAttribute('data-search-scope', 'metadata')
+        fireEvent.click(scope)
+        expect(scope).toHaveAttribute('data-search-scope', 'content')
+    })
+
     it.each(['sidebar', 'dialog'])('passes the matching message to session selection from the %s', async (surface) => {
         const session = makeSession({ id: 'dev', active: true, metadata: { path: '/work/vela', name: 'Developer' } })
         const onSelect = vi.fn()
@@ -765,8 +788,11 @@ describe('session search keyboard navigation', () => {
         else fireEvent.click(screen.getByTestId('session-list-search-scope'))
         fireEvent.change(input, { target: { value: 'budget' } })
         const result = await screen.findByRole('button', { name: /Developer.*Update the budget/ })
-        if (surface === 'dialog') fireEvent.keyDown(input, { key: 'Enter' })
-        else fireEvent.click(result)
+        if (surface === 'dialog') {
+            fireEvent.keyDown(input, { key: 'ArrowDown' })
+            expect(within(screen.getByRole('dialog')).getByTestId('search-result-announcement')).toHaveTextContent('Developer: Update the budget')
+            fireEvent.keyDown(input, { key: 'Enter' })
+        } else fireEvent.click(result)
         expect(onSelect).toHaveBeenCalledWith('dev', 'message-1', 'budget')
     })
 })

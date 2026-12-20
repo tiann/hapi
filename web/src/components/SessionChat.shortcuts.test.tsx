@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useState } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -87,4 +87,58 @@ it('cycles DSH reasoning effort from the value applied to the session', async ()
         })
         expect(setModelReasoningEffort).toHaveBeenNthCalledWith(index + 1, 'dsh-session', effort)
     }
+})
+
+vi.mock('@/components/AgentTerminal/AgentTerminalView', () => ({
+    AgentTerminalView: ({ visible }: { visible: boolean }) => visible ? <div data-testid="agent-terminal" /> : null,
+}))
+
+it('reveals the chat and focuses the answer for a shortcut target while the terminal is open', async () => {
+    vi.stubGlobal('ResizeObserver', class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+    })
+    const api = {
+        getSessionDshModels: vi.fn(async () => ({ success: true, availableModels: [], currentModelId: null })),
+        fetchTranscriptionProviders: vi.fn(async () => []),
+    } as unknown as ApiClient
+    const session = {
+        id: 'terminal-session', active: true, thinking: false,
+        metadata: { flavor: 'dsh', path: '/work', host: 'test', startingMode: 'pty' },
+        agentState: { requests: { question: {
+            tool: 'request_user_input', createdAt: 1,
+            arguments: { isBlocking: false, questions: [{ id: 'answer', question: 'What next?', options: [] }] },
+        } } },
+    } as unknown as Session
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+    const chat = (requestId?: string) => (
+        <QueryClientProvider client={client}>
+            <I18nProvider><ToastProvider><SessionChat
+                {...cachedTailFirstFrameProps}
+                api={api} session={session}
+                messages={[]} messagesWarning={null} hasMoreMessages={false}
+                isSyncingTail={false} isCatchingUpFromCache={false}
+                isLoadingMoreMessages={false} isSending={false} viewMode="tail"
+                messagesVersion={0} historyVersion={0} tailRevision={0}
+                onBack={() => {}} onRefresh={() => {}}
+                onLoadMore={async () => ({ kind: 'stopped', reason: 'unavailable' } as const)}
+                onCancelLoadMore={() => {}} onSend={async () => false}
+                onViewModeChange={() => {}} onJumpToTail={() => {}}
+                initialPendingRequestId={requestId} focusInitialQuestion={Boolean(requestId)}
+            /></ToastProvider></I18nProvider>
+        </QueryClientProvider>
+    )
+    const view = render(chat())
+    const toggle = screen.getByRole('button', { name: 'Terminal', pressed: false })
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByTestId('agent-terminal')).toBeVisible()
+
+    view.rerender(chat('question'))
+
+    await waitFor(() => expect(view.container.querySelector('[data-pending-request-id="question"] textarea')).toHaveFocus())
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.queryByTestId('agent-terminal')).toBeNull()
 })

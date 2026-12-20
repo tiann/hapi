@@ -44,8 +44,8 @@ describe('session shortcut navigation', () => {
         id: 'questions-shortcut',
         readState,
         pendingRequestRefs: [
-            { id: 'second', kind: 'input', since: 2, nonBlocking: true },
-            { id: 'first', kind: 'input', since: 1 },
+            { id: 'second', kind: 'input', tool: 'request_user_input', since: 2, nonBlocking: true },
+            { id: 'first', kind: 'input', tool: 'AskUserQuestion', since: 1 },
             { id: 'approval', kind: 'permission', since: 0 }
         ]
     })
@@ -83,6 +83,19 @@ describe('session shortcut navigation', () => {
             pendingRequestRefs: [{ id: 'permission', kind: 'permission', since: 1 }]
         }
         expect(getSessionShortcutTarget([permissionOnly, unread], null, null))
+            .toEqual({ sessionId: unread.id })
+    })
+
+    it('skips plan approvals in the current session and in global question priority', () => {
+        const plan = makeSummary({
+            id: 'plan',
+            readState,
+            pendingRequestKinds: ['input'],
+            pendingRequestRefs: [{ id: 'approve-plan', kind: 'input', tool: 'ExitPlanMode', since: 1 }],
+        })
+        expect(getSessionShortcutTarget([plan, unread, questions], plan.id, null))
+            .toEqual({ sessionId: questions.id, questionId: 'first' })
+        expect(getSessionShortcutTarget([plan, unread], null, null))
             .toEqual({ sessionId: unread.id })
     })
 

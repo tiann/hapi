@@ -1,3 +1,5 @@
+import { isAskUserQuestionToolName } from '@/components/ToolCard/askUserQuestion'
+import { isRequestUserInputToolName } from '@/components/ToolCard/requestUserInput'
 import type { SessionSummary } from '@/types/api'
 import { isSessionUnreadInList } from '@/lib/sessionAttention'
 import { createSessionComparator } from '@/lib/sessionListOrder'
@@ -7,7 +9,11 @@ const RECENT_SESSION_LIMIT = 10
 function getPendingQuestionIds(session?: SessionSummary): string[] {
     if (!session?.active) return []
     return [...(session.pendingRequestRefs ?? session.pendingRequests ?? [])]
-        .filter(request => request.kind === 'input')
+        .filter(request => {
+            if (request.kind !== 'input') return false
+            const tool = request.tool ?? session.pendingRequests.find(preview => preview.id === request.id)?.tool
+            return tool ? isAskUserQuestionToolName(tool) || isRequestUserInputToolName(tool) : request.nonBlocking === true
+        })
         .sort((a, b) => a.since - b.since || a.id.localeCompare(b.id))
         .map(request => request.id)
 }
@@ -35,7 +41,7 @@ export function getSessionShortcutTarget(
     for (const session of sessions) {
         if (session.id === currentId || !session.active) continue
         const [questionId] = getPendingQuestionIds(session)
-        if (questionId || session.pendingRequestKinds?.includes('input')) {
+        if (questionId) {
             return { sessionId: session.id, questionId }
         }
     }

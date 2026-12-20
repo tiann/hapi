@@ -927,6 +927,7 @@ function SessionChatInner(props: SessionChatProps) {
             consumePendingRequestNavigation(pendingRequestNavigation.fromRoute)
             return
         }
+        if (pendingRequestNavigation.focusAnswer) setTerminalVisible(false)
         const target = getPendingRequestNavigationTarget(
             pendingRequestNavigation.requestId,
             request,

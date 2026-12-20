@@ -527,7 +527,7 @@ describe('computePendingRequestRefs', () => {
         const refs = computePendingRequestRefs(session.agentState, session.updatedAt)
         expect(refs).toHaveLength(200)
         expect(refs.map(r => r.id)).toContain('question-1')
-        expect(refs.find(r => r.id === 'question-1')?.kind).toBe('input')
+        expect(refs.find(r => r.id === 'question-1')).toMatchObject({ kind: 'input', tool: 'AskUserQuestion' })
     })
 
     it('ranks an undismissed question ahead of an undismissed permission, both ahead of anything dismissed', () => {

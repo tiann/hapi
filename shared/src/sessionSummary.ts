@@ -101,6 +101,15 @@ export type PendingRequest = {
     nonBlocking?: boolean
 }
 
+type PendingRequestRef = Pick<PendingRequest, 'id' | 'kind' | 'since' | 'nonBlocking'> & {
+    /** Tool name for input requests, including questions and plan approvals. */
+    tool?: string
+}
+
+function toPendingRequestRef({ id, kind, since, nonBlocking, tool }: PendingRequest): PendingRequestRef {
+    return { id, kind, since, ...(kind === 'input' ? { tool } : {}), ...(nonBlocking ? { nonBlocking } : {}) }
+}
+
 /** Whether a request asks the user to answer something (a question, a plan)
  *  or to allow a tool. */
 export function classifyKind(tool: string): PendingRequestKind {
@@ -228,7 +237,7 @@ export type SessionSummary = {
      *  oldest few, so an overflow prompt had no identity and fell back to a
      *  synthetic one — a dismissal then stopped matching the moment the real
      *  request entered the capped slice. Ids are small; the bodies are not. */
-    pendingRequestRefs?: Array<{ id: string; kind: PendingRequestKind; since: number; nonBlocking?: boolean }>
+    pendingRequestRefs?: PendingRequestRef[]
     backgroundTaskCount: number
     /**
      * Hub-derived "open tool work exists in the transcript tail" (work-scoped
@@ -366,10 +375,10 @@ export function computePendingRequestRefs(
     agentState: AgentState | null | undefined,
     fallbackSince: number,
     dismissedKeys?: ReadonlySet<string>
-): Array<{ id: string; kind: PendingRequestKind; since: number; nonBlocking?: boolean }> {
+): PendingRequestRef[] {
     const all = computePendingRequests(agentState, fallbackSince, Number.MAX_SAFE_INTEGER)
     if (all.length <= PENDING_REQUEST_REFS_CAP) {
-        return all.slice(0, PENDING_REQUEST_REFS_CAP).map(({ id, kind, since, nonBlocking }) => ({ id, kind, since, ...(nonBlocking ? { nonBlocking } : {}) }))
+        return all.slice(0, PENDING_REQUEST_REFS_CAP).map(toPendingRequestRef)
     }
     // Oldest-first truncation alone drops whichever request happens to be
     // newest once the cap is full — even an undismissed QUESTION, if 200
@@ -413,7 +422,7 @@ export function computePendingRequestRefs(
     // prioritized selection) keeps the returned order chronological.
     return all
         .filter((request) => selectedIds.has(request.id))
-        .map(({ id, kind, since, nonBlocking }) => ({ id, kind, since, ...(nonBlocking ? { nonBlocking } : {}) }))
+        .map(toPendingRequestRef)
 }
 
 export function computePendingRequestsNewestAt(

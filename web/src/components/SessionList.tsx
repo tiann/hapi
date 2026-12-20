@@ -31,7 +31,7 @@ import { ArchiveIcon, CheckIcon, CopyIcon, InfoIcon, LoaderIcon, MarkAllReadIcon
 import { useFue } from '@/lib/use-fue'
 import { FueCallout, FueDot } from '@/components/Fue'
 import { safeCopyToClipboard } from '@/lib/clipboard'
-import { isChatShortcutEvent, matchesChatShortcut } from '@/lib/chatShortcuts'
+import { isChatShortcutEvent, isGlobalChatShortcutInScope, matchesChatShortcut } from '@/lib/chatShortcuts'
 
 function PinnedSectionIcon(props: { className?: string }) {
     return (
@@ -2382,6 +2382,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     }}
                     data-session-scroll-anchor
                     data-session-id={s.id}
+                    data-search-result-label={contentSnippet ? `${sessionName}: ${contentSnippet}` : sessionName}
                     data-session-blocked={blocked ? (blocked.stale ? 'stale' : 'active') : undefined}
                     className={cn(
                         // Upstream layout classes kept verbatim; pl-2.5 becomes pl-2
@@ -4502,11 +4503,15 @@ export function SessionList(props: {
     // bounce to make a wheel pull feel right, so it stays on live updates.
     const scrollContainerRef = useRef<HTMLDivElement>(null)
     const searchResultRef = useRef<HTMLButtonElement | null>(null)
+    const [searchResultAnnouncement, setSearchResultAnnouncement] = useState('')
     const clearSearchResult = useCallback(() => {
         searchResultRef.current?.removeAttribute('data-search-highlighted')
         searchResultRef.current = null
     }, [])
-    useEffect(() => clearSearchResult, [clearSearchResult, searchExpanded, searchQuery, searchMode, searchDialogOpen])
+    useEffect(() => {
+        clearSearchResult()
+        setSearchResultAnnouncement('')
+    }, [clearSearchResult, searchExpanded, searchQuery, searchMode, searchDialogOpen])
 
     const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229
@@ -4537,6 +4542,7 @@ export function SessionList(props: {
         const row = rows[next]
         searchResultRef.current = row
         row.setAttribute('data-search-highlighted', '')
+        setSearchResultAnnouncement(row.dataset.searchResultLabel ?? '')
         row.scrollIntoView?.({ block: 'nearest' })
     }
     useTransientScrollbar(scrollContainerRef, 'left')
@@ -5516,6 +5522,7 @@ export function SessionList(props: {
                 }}
                 onKeyDown={(event) => {
                     if (!matchesChatShortcut(event, dialog.shortcut)
+                        || !isGlobalChatShortcutInScope(event.nativeEvent)
                         || !(event.target instanceof Element)
                         || event.target.closest('[role="dialog"]') !== event.currentTarget) return
                     if (event.repeat) {
@@ -5536,6 +5543,7 @@ export function SessionList(props: {
                 }}
             >
                 <DialogTitle className="sr-only">{t('settings.shortcuts.action.sessionSearch')}</DialogTitle>
+                <p role="status" aria-atomic="true" className="sr-only" data-testid="search-result-announcement">{searchResultAnnouncement}</p>
                 {list}
             </DialogContent>
         </Dialog>
