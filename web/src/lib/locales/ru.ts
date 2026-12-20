@@ -1313,7 +1313,7 @@ export default {
   'settings.voice.layers.composedNote': 'Промпт во время выполнения = правила платформы + ваша идентичность + характер (все бэкенды).',
   'settings.voice.wireBudget.elevenlabs': 'ElevenLabs отправляет собранные инструкции при подключении; история сессии инициализируется, затем передаётся потоком.',
   'settings.voice.wireBudget.openaiLive': 'Хаб отправляет составленные инструкции в GPT-Live.',
-  'settings.voice.openaiLive.delegationError': 'GPT-Live не удалось подключиться к агенту. Проверьте модель Responses и права доступа проекта OpenAI, затем подключитесь снова.',
+  'settings.voice.openaiLive.delegationError': 'GPT-Live не удалось подключиться к агенту. Убедитесь, что у проекта OpenAI есть доступ к модели {model}, и подключитесь снова.',
   'settings.voice.openaiLive.announcementTitle': 'GPT-Live не озвучил обновление',
   'settings.voice.openaiLive.announcementMissed': 'Откройте чат, чтобы прочитать обновление и проверить запросы на разрешение.',
   'settings.voice.wireBudget.gemini': 'Gemini Live использует те же собранные инструкции через прокси хаба.',

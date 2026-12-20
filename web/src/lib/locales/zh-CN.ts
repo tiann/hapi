@@ -1511,7 +1511,7 @@ export default {
   'settings.voice.layers.composedNote': '运行时提示 = 平台规则 + 身份 + 性格（所有后端）。',
   'settings.voice.wireBudget.elevenlabs': 'ElevenLabs 在连接时发送合成指令；会话历史先握手再流式推送。',
   'settings.voice.wireBudget.openaiLive': 'Hub 会将组合后的语音指令发送给 GPT-Live。',
-  'settings.voice.openaiLive.delegationError': 'GPT-Live 无法连接编码智能体。请检查配置的 Responses 模型和 OpenAI 项目的访问权限，然后重新连接。',
+  'settings.voice.openaiLive.delegationError': 'GPT-Live 无法连接编码智能体。请确认 OpenAI 项目有权使用 {model}，然后重新连接。',
   'settings.voice.openaiLive.announcementTitle': 'GPT-Live 未能播报',
   'settings.voice.openaiLive.announcementMissed': '请在聊天中查看更新并处理待审批的权限请求。',
   'settings.voice.wireBudget.gemini': 'Gemini Live 通过 hub 代理使用相同合成指令。',

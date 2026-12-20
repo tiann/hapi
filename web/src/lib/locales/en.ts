@@ -1553,7 +1553,7 @@ export default {
   'settings.voice.layers.composedNote': 'Runtime prompt = platform rules + your identity + character (all backends).',
   'settings.voice.wireBudget.elevenlabs': 'ElevenLabs sends composed instructions on connect; session history is bootstrapped then streamed.',
   'settings.voice.wireBudget.openaiLive': 'The hub sends the composed instructions to GPT-Live.',
-  'settings.voice.openaiLive.delegationError': 'GPT-Live could not connect to the coding agent. Check the configured Responses model and your OpenAI project access, then reconnect.',
+  'settings.voice.openaiLive.delegationError': 'GPT-Live could not connect to the coding agent. Verify that your OpenAI project has access to {model}, then reconnect.',
   'settings.voice.openaiLive.announcementTitle': 'GPT-Live announcement missed',
   'settings.voice.openaiLive.announcementMissed': 'Open the chat to read the update and review any pending permissions.',
   'settings.voice.wireBudget.gemini': 'Gemini Live uses the same composed instructions via the hub proxy.',

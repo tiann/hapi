@@ -1412,7 +1412,7 @@ export default {
   'settings.voice.layers.composedNote': '実行時のプロンプト = プラットフォームルール + アイデンティティ + キャラクター（すべてのバックエンド）。',
   'settings.voice.wireBudget.elevenlabs': 'ElevenLabs は、接続時に合成した指示を送信します。セッション履歴は初期化された後にストリーミングされます。',
   'settings.voice.wireBudget.openaiLive': 'ハブは組み立てた指示を GPT-Live に送信します。',
-  'settings.voice.openaiLive.delegationError': 'GPT-Live がコーディングエージェントに接続できませんでした。Responses モデルと OpenAI プロジェクトのアクセス権を確認し、再接続してください。',
+  'settings.voice.openaiLive.delegationError': 'GPT-Live がコーディングエージェントに接続できませんでした。OpenAI プロジェクトが {model} を利用できることを確認してから再接続してください。',
   'settings.voice.openaiLive.announcementTitle': 'GPT-Live の読み上げに失敗しました',
   'settings.voice.openaiLive.announcementMissed': 'チャットを開いて更新内容と保留中の権限リクエストを確認してください。',
   'settings.voice.wireBudget.gemini': 'Gemini Live は、hub プロキシ経由で同じ合成済みの指示を使用します。',

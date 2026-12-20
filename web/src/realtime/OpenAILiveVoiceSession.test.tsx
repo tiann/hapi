@@ -5,7 +5,7 @@ import type { Session } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider, useToast } from '@/lib/toast-context'
 import { formatPermissionRequest } from './hooks/contextFormatters'
-import { voiceHooks } from './hooks/voiceHooks'
+import { registerVoiceHooksStore, voiceHooks } from './hooks/voiceHooks'
 import { OpenAILiveVoiceSession } from './OpenAILiveVoiceSession'
 import { getCurrentRealtimeSessionId, getVoiceSession, isVoiceSessionStarted, startRealtimeSession, stopRealtimeSession } from './RealtimeSession'
 
@@ -68,7 +68,7 @@ function ToastProbe() {
     return <div>{toasts.map(toast => <p key={toast.id}>{toast.body}</p>)}</div>
 }
 
-function setup(micMuted = false, getSession?: (id: string) => Session | null) {
+function setup(micMuted = false) {
     vi.clearAllMocks()
     Socket.instances = []
     vi.stubGlobal('WebSocket', Socket)
@@ -91,7 +91,7 @@ function setup(micMuted = false, getSession?: (id: string) => Session | null) {
     localStorage.setItem('hapi-lang', 'en')
     const view = render(
         <I18nProvider><ToastProvider>
-            <OpenAILiveVoiceSession api={api} micMuted={micMuted} onStatusChange={status} getSession={getSession} />
+            <OpenAILiveVoiceSession api={api} micMuted={micMuted} onStatusChange={status} />
             <ToastProbe />
         </ToastProvider></I18nProvider>
     )
@@ -100,6 +100,7 @@ function setup(micMuted = false, getSession?: (id: string) => Session | null) {
 
 afterEach(() => {
     cleanup()
+    registerVoiceHooksStore(() => null, () => [])
     vi.useRealTimers()
     vi.unstubAllGlobals()
 })
@@ -126,8 +127,11 @@ it('sends the persona after upgrade and queues permission speech during history 
 })
 
 it('starts the setup timeout only after a slow microphone grant', async () => {
-    let current: Pick<Session, 'id' | 'agentState'> | null = null
-    const { status } = setup(false, () => current as Session | null)
+    let current: Pick<Session, 'id' | 'agentState'> = { id: 'coding-session', agentState: { requests: {
+        'already-pending': { tool: 'Read', arguments: { path: 'already-pending.txt' } },
+    } } }
+    registerVoiceHooksStore(id => id === current.id ? current as Session : null, () => [])
+    const { status } = setup()
     let grant!: (microphone: MediaStream) => void
     const permission = new Promise<MediaStream>(resolve => { grant = resolve })
     mocks.getMicrophone.mockReturnValueOnce(permission)
@@ -137,9 +141,10 @@ it('starts the setup timeout only after a slow microphone grant', async () => {
     await vi.advanceTimersByTimeAsync(21_000)
     expect(status).toHaveBeenLastCalledWith('connecting')
     expect(Socket.instances).toHaveLength(0)
-    voiceHooks.onPermissionRequested('coding-session', 'pending-before-grant', 'Read', { path: 'original.txt' })
-    current = { id: 'coding-session', agentState: { requests: {
-        'pending-before-grant': { tool: 'Read', arguments: { path: 'current.txt' } },
+    voiceHooks.onPermissionRequested('coding-session', 'resolved-before-grant', 'Read', { path: 'resolved.txt' })
+    voiceHooks.onPermissionRequested('coding-session', 'already-pending', 'Read', { path: 'previous.txt' })
+    current = { ...current, agentState: { requests: {
+        'already-pending': { tool: 'Read', arguments: { path: 'current.txt' } },
     } } }
     const microphone = { getTracks: () => [] } as unknown as MediaStream
     await act(async () => { grant(microphone) })
@@ -150,7 +155,7 @@ it('starts the setup timeout only after a slow microphone grant', async () => {
     expect(status).toHaveBeenLastCalledWith('connected')
     const spoken = socket.sentEvents().filter(event => event.type === 'session.commentary.append')
     expect(spoken).toEqual([expect.objectContaining({ content: expect.stringContaining('current.txt') })])
-    expect(spoken[0].content).not.toContain('original.txt')
+    expect(spoken[0].content).not.toMatch(/resolved\.txt|previous\.txt/)
 })
 
 it('stops a microphone granted after the user has stopped the connection', async () => {
@@ -181,7 +186,7 @@ it('reports a late Responses configuration error and releases the microphone', a
     await act(async () => {
         await socket.receive({ type: 'error', error: { code: 'responses_validation_failed' } })
     })
-    expect(status).toHaveBeenLastCalledWith('error', expect.stringContaining('OpenAI project access'))
+    expect(status).toHaveBeenLastCalledWith('error', expect.stringContaining('gpt-6-luna'))
     expect(socket.close).toHaveBeenCalledOnce()
     expect(mocks.disposeRecorder).toHaveBeenCalledOnce()
     expect(isVoiceSessionStarted()).toBe(false)

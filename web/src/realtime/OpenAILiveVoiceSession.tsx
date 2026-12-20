@@ -1,4 +1,5 @@
 import { useEffect, useMemo } from 'react'
+import { OPENAI_LIVE_RESPONSES_MODEL } from '@hapi/protocol/voice'
 import { resolveOpenAILiveVoice } from '@hapi/protocol/voicePickerCatalog'
 import { buildResolvedVoiceSystemPrompt } from '@/lib/voicePersonalitySession'
 import { deliverVoiceSessionContextAfterConnect, isVoiceProactiveSummaryEnabled } from '@/lib/voiceContextStream'
@@ -64,7 +65,6 @@ class OpenAILiveSession implements VoiceSession {
     private readonly pendingSpokenUpdates = new Map<string, PendingSpokenUpdate>()
     private deferredAnnouncements: string[] | null = null
     private readonly deferredPermissions = new Map<string, string>()
-    readPendingPermissions?: (sessionId: string) => Map<string, string> | undefined
     onStatusChange?: StatusCallback
     onMissedAnnouncement?: () => void
     delegationSetupError?: string
@@ -180,7 +180,7 @@ class OpenAILiveSession implements VoiceSession {
                             }
                         })
                         if (socket === this.socket) {
-                            const pending = this.readPendingPermissions?.(config.sessionId) ?? this.deferredPermissions
+                            const pending = getPendingPermissionAnnouncements(config.sessionId) ?? this.deferredPermissions
                             const announcements = [...pending.values(), ...(this.deferredAnnouncements ?? [])]
                             this.deferredPermissions.clear()
                             this.deferredAnnouncements = null
@@ -369,7 +369,7 @@ export function OpenAILiveVoiceSession({
         session.onStatusChange = onStatusChange
     }, [session, onStatusChange])
     useEffect(() => {
-        session.delegationSetupError = t('settings.voice.openaiLive.delegationError')
+        session.delegationSetupError = t('settings.voice.openaiLive.delegationError', { model: OPENAI_LIVE_RESPONSES_MODEL })
         session.onMissedAnnouncement = () => addToast?.({
             title: t('settings.voice.openaiLive.announcementTitle'),
             body: t('settings.voice.openaiLive.announcementMissed'),
@@ -377,12 +377,6 @@ export function OpenAILiveVoiceSession({
             url: '',
         })
     }, [session, addToast, t])
-    useEffect(() => {
-        session.readPendingPermissions = id => {
-            const current = getSession?.(id)
-            return current ? getPendingPermissionAnnouncements(current) : undefined
-        }
-    }, [session, getSession])
     useEffect(() => { session.setMuted(micMuted) }, [session, micMuted])
     useEffect(() => {
         if (getSession && sendMessage && approvePermission && denyPermission) {

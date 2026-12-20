@@ -1,5 +1,5 @@
 import type { ServerWebSocket } from 'bun'
-import { VOICE_SYSTEM_PROMPT, VOICE_TOOL_DEFINITIONS, buildVoiceLanguageBlock } from '@hapi/protocol/voice'
+import { OPENAI_LIVE_RESPONSES_MODEL, VOICE_SYSTEM_PROMPT, VOICE_TOOL_DEFINITIONS, buildVoiceLanguageBlock } from '@hapi/protocol/voice'
 import { resolveOpenAILiveVoice } from '@hapi/protocol/voicePickerCatalog'
 import { OPENAI_LIVE_PROMPT_MAX_BYTES } from '@hapi/protocol/voice-personality'
 
@@ -21,7 +21,7 @@ export function createOpenAILiveSetup(data: Omit<LiveConnectionData, 'apiKey'>) 
             delegation: {
                 type: 'responses',
                 responses: {
-                    model: 'gpt-6-luna',
+                    model: OPENAI_LIVE_RESPONSES_MODEL,
                     instructions,
                     parallel_tool_calls: false,
                     tools: VOICE_TOOL_DEFINITIONS.map(tool => ({ type: 'function', strict: false, ...tool }))
