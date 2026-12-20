@@ -1664,12 +1664,14 @@ describe('SessionList collapse behavior', () => {
     })
 
     it.each([
-        ['machine', false],
-        ['Active only', false],
-        ['Archived only', false],
-        ['machine', true],
-        ['Active only', true],
-    ] as const)('keeps the temporary Pinned fold under %s (jump=%s)', (filter, jump) => {
+        ['machine', false, false],
+        ['machine', false, true],
+        ['Active only', false, false],
+        ['Active only', false, true],
+        ['Archived only', false, false],
+        ['machine', true, false],
+        ['Active only', true, false],
+    ] as const)('handles the temporary Pinned fold under %s (jump=%s, new match=%s)', (filter, jump, newMatch) => {
         const blocker = makeSession({
             id: 'pinned-blocker',
             active: filter !== 'Archived only',
@@ -1681,15 +1683,22 @@ describe('SessionList collapse behavior', () => {
             id: 'other',
             metadata: { path: '/work/docs', machineId: 'two', name: 'Other task', flavor: 'unknown' },
         })
+        const sessions = [blocker, other]
+        if (newMatch) sessions.push(makeSession({
+            id: 'second-pin',
+            active: true,
+            globalPinned: true,
+            metadata: { path: '/work/docs', machineId: 'one', name: 'Second task', flavor: 'unknown' },
+        }))
         renderWithProviders(
-            <SessionList sessions={[blocker, other]} selectedSessionId={null} onSelect={vi.fn()}
+            <SessionList sessions={sessions} selectedSessionId={null} onSelect={vi.fn()}
                 machineLabelsById={{ one: 'Mint', two: 'Teemo' }}
                 onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null} />
         )
 
         const setFilter = (enabled: boolean) => {
             if (filter === 'machine') {
-                fireEvent.click(screen.getByRole('button', { name: enabled ? /^Mint \(1\)/ : /^All \(2\)/ }))
+                fireEvent.click(screen.getByRole('button', { name: enabled ? /^Mint \(/ : /^All \(/ }))
             } else {
                 fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
                 fireEvent.click(screen.getByRole('menuitemradio', { name: enabled ? filter : 'All sessions' }))
@@ -1714,7 +1723,8 @@ describe('SessionList collapse behavior', () => {
             fireEvent.click(screen.getByTestId('blocked-jump-pill'), { detail: 0 })
             expect(document.activeElement).toHaveAttribute('data-session-id', blocker.id)
         }
-        expect(screen.getByTitle('Pinned sessions')).toHaveAttribute('aria-expanded', String(jump))
+        expect(screen.getByTitle('Pinned sessions')).toHaveAttribute('aria-expanded', String(jump || newMatch))
+        if (newMatch) expect(document.querySelector('[data-session-id="second-pin"]')).toBeTruthy()
         if (!jump) fireEvent.blur(search)
         setFilter(false)
         expect(screen.getByTitle('Pinned sessions')).toHaveAttribute('aria-expanded', String(!jump))
@@ -1732,13 +1742,18 @@ describe('SessionList collapse behavior', () => {
                 onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null} />
         )
 
+        const toggleBlockedOnly = () => {
+            fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+            fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+            fireEvent.keyDown(document, { key: 'Escape' })
+        }
         const header = screen.getByTitle('Pinned sessions')
         const panel = header.nextElementSibling!
         if (excluded) {
             fireEvent.click(header)
             fireEvent.transitionEnd(panel)
         }
-        fireEvent.click(screen.getByTestId('blocked-lens-toggle'))
+        toggleBlockedOnly()
         fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
         const search = screen.getByPlaceholderText(SEARCH_PLACEHOLDER)
         fireEvent.change(search, { target: { value: 'Pinned' } })
@@ -1752,7 +1767,7 @@ describe('SessionList collapse behavior', () => {
         fireEvent.click(screen.getByTestId('blocked-jump-pill'), { detail: 0 })
         expect(screen.getByTitle('Pinned sessions')).toHaveAttribute('aria-expanded', 'true')
         expect(document.activeElement).toHaveAttribute('data-session-id', blocker.id)
-        fireEvent.click(screen.getByTestId('blocked-lens-toggle'))
+        toggleBlockedOnly()
         expect(screen.getByTitle('Pinned sessions')).toHaveAttribute('aria-expanded', String(!excluded))
     })
 
