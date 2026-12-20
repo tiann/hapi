@@ -1,10 +1,17 @@
-import { describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it } from 'bun:test'
 import type { SyncEvent } from '@hapi/protocol/types'
 import { SessionBlockedAckSchema } from '@hapi/protocol/schemas'
 import { Store } from '../store'
 import { ACK_KEYS_RETENTION_LIMIT } from '../store/sessions'
 import type { EventPublisher } from './eventPublisher'
 import { BlockedAckMissingKeyError, SessionCache } from './sessionCache'
+
+// stop() before any store GC/close so SyncEngine's 5s inactivity tick
+// cannot throw "Cannot use a closed database" between tests (#2970).
+const liveEngines: Array<{ stop(): void }> = []
+afterEach(() => {
+    for (const engine of liveEngines.splice(0)) engine.stop()
+})
 
 function makeCache(): { cache: SessionCache; store: Store } {
     const store = new Store(':memory:')
@@ -138,6 +145,7 @@ describe('importing a transcript does not reopen an answered blocker (#1717)', (
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
         const session = engine.getOrCreateSession(
             'import-answered',
             { path: '/tmp/project', host: 'localhost' },
@@ -214,6 +222,7 @@ describe('importing a transcript does not reopen an answered blocker (#1717)', (
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
         const session = engine.getOrCreateSession(
             'import-then-rewind',
             { path: '/tmp/project', host: 'localhost' },
@@ -263,6 +272,7 @@ describe('importing a transcript does not reopen an answered blocker (#1717)', (
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
         const session = engine.getOrCreateSession(
             'import-no-timestamps',
             { path: '/tmp/project', host: 'localhost' },
@@ -305,6 +315,7 @@ describe('importing a transcript does not reopen an answered blocker (#1717)', (
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
         const session = engine.getOrCreateSession(
             'import-two-turns',
             { path: '/tmp/project', host: 'localhost' },
@@ -356,6 +367,7 @@ describe('importing a transcript does not reopen an answered blocker (#1717)', (
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
         const session = engine.getOrCreateSession(
             'import-identical-footers',
             { path: '/tmp/project', host: 'localhost' },
@@ -401,6 +413,7 @@ describe('importing a transcript does not reopen an answered blocker (#1717)', (
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
         const session = engine.getOrCreateSession(
             'rewind-exact-replay',
             { path: '/tmp/project', host: 'localhost' },
@@ -446,6 +459,7 @@ describe('importing a transcript does not reopen an answered blocker (#1717)', (
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
         const session = engine.getOrCreateSession(
             'rewind-local-reply',
             { path: '/tmp/project', host: 'localhost' },
@@ -489,6 +503,7 @@ describe('importing a transcript does not reopen an answered blocker (#1717)', (
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
         const session = engine.getOrCreateSession(
             'rewind-cutoff',
             { path: '/tmp/project', host: 'localhost' },
@@ -557,6 +572,7 @@ describe('importing a transcript does not reopen an answered blocker (#1717)', (
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
         const session = engine.getOrCreateSession(
             'rewind-replay',
             { path: '/tmp/project', host: 'localhost' },
@@ -603,6 +619,7 @@ describe('importing a transcript does not reopen an answered blocker (#1717)', (
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
         const session = engine.getOrCreateSession(
             'import-unanswered',
             { path: '/tmp/project', host: 'localhost' },
@@ -1451,6 +1468,7 @@ describe('future-scheduled messages leave the blocker alone (#1717)', () => {
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
         const session = engine.getOrCreateSession(
             'scheduled-blocked',
             { path: '/tmp/project', host: 'localhost' },
@@ -1489,6 +1507,7 @@ describe('startup notify backfill (#1717)', () => {
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
         const session = engine.getOrCreateSession(
             'backfill-scheduled',
             { path: '/tmp/project', host: 'localhost' },
@@ -1533,6 +1552,7 @@ describe('startup notify backfill (#1717)', () => {
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
         const session = engine.getOrCreateSession(
             'backfill-skew',
             { path: '/tmp/project', host: 'localhost' },
@@ -1580,6 +1600,7 @@ describe('startup notify backfill (#1717)', () => {
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
         const session = engine.getOrCreateSession(
             'backfill-buried-footer',
             { path: '/tmp/project', host: 'localhost' },
@@ -1628,6 +1649,7 @@ describe('startup notify backfill (#1717)', () => {
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
         const session = engine.getOrCreateSession(
             'backfill-stale-replay',
             { path: '/tmp/project', host: 'localhost' },
@@ -1702,6 +1724,7 @@ describe('startup notify backfill (#1717)', () => {
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
         const session = engine.getOrCreateSession(
             'backfill-unrelated-reply-masks-replay',
             { path: '/tmp/project', host: 'localhost' },
@@ -1779,6 +1802,7 @@ describe('startup notify backfill (#1717)', () => {
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
         const session = engine.getOrCreateSession(
             'backfill-beyond-200-row-cap',
             { path: '/tmp/project', host: 'localhost' },
@@ -1818,6 +1842,7 @@ describe('startup notify backfill (#1717)', () => {
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
         const session = engine.getOrCreateSession(
             'backfill-replay-inside-cap-original-beyond',
             { path: '/tmp/project', host: 'localhost' },
@@ -1876,6 +1901,7 @@ describe('startup notify backfill (#1717)', () => {
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
 
         const target = engine.getOrCreateSession('merge-seam-target', { path: '/tmp', host: 'localhost' }, null, 'default')
         const source = engine.getOrCreateSession('merge-seam-source', { path: '/tmp', host: 'localhost' }, null, 'default')
@@ -1918,6 +1944,7 @@ describe('startup notify backfill (#1717)', () => {
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
 
         const target = engine.getOrCreateSession('collision-confirmed-target', { path: '/tmp', host: 'localhost' }, null, 'default')
         const source = engine.getOrCreateSession('collision-confirmed-source', { path: '/tmp', host: 'localhost' }, null, 'default')
@@ -1964,6 +1991,7 @@ describe('startup notify backfill (#1717)', () => {
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
         const now = Date.now()
         for (let i = 0; i < 5; i++) {
             engine.getOrCreateSession(`yield-check-${i}`, { path: '/tmp', host: 'localhost' }, null, 'default')
@@ -1990,6 +2018,7 @@ describe('startup notify backfill (#1717)', () => {
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
         const session = engine.getOrCreateSession(
             'backfill-rewind-mid-scan',
             { path: '/tmp/project', host: 'localhost' },
@@ -2050,6 +2079,7 @@ describe('startup notify backfill (#1717)', () => {
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
         const session = engine.getOrCreateSession(
             'backfill-cancellation-mid-scan',
             { path: '/tmp/project', host: 'localhost' },
@@ -2110,6 +2140,7 @@ describe('startup notify backfill (#1717)', () => {
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
         const session = engine.getOrCreateSession(
             'backfill-chunked-fallback',
             { path: '/tmp/project', host: 'localhost' },
@@ -2159,6 +2190,7 @@ describe('startup notify backfill (#1717)', () => {
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
         const session = engine.getOrCreateSession(
             'backfill-local-command',
             { path: '/tmp/project', host: 'localhost' },
@@ -2195,6 +2227,7 @@ describe('startup notify backfill (#1717)', () => {
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
         const session = engine.getOrCreateSession(
             'backfill-answered',
             { path: '/tmp/project', host: 'localhost' },
@@ -2231,6 +2264,7 @@ describe('startup notify backfill (#1717)', () => {
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
         const session = engine.getOrCreateSession(
             'backfill-overdue',
             { path: '/tmp/project', host: 'localhost' },
@@ -2271,6 +2305,7 @@ describe('startup notify backfill (#1717)', () => {
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
         const now = Date.now()
 
         // `addMessage` stamps `updatedAt` from the real insert clock, not

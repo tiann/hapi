@@ -9,6 +9,7 @@ export const COMPRESS_MIN_CHARS = 256
  *  head+tail truncated at ingest — a single file read or build log can otherwise
  *  persist megabytes that no client ever renders in full. */
 export const TRUNCATE_STRING_LIMIT = 64 * 1024
+export const TRUNCATE_MARKER = '[hapi: truncated '
 const TRUNCATE_HEAD = 48 * 1024
 const TRUNCATE_TAIL = 12 * 1024
 
@@ -17,7 +18,7 @@ function truncateString(value: string): string {
     // head + tail + marker stays well under TRUNCATE_STRING_LIMIT so the
     // function is idempotent — codexDesktop compares stored rows against
     // freshly-normalized transcripts and must get identical strings on both sides.
-    return `${value.slice(0, TRUNCATE_HEAD)}\n…[hapi: truncated ${removed} chars]…\n${value.slice(value.length - TRUNCATE_TAIL)}`
+    return `${value.slice(0, TRUNCATE_HEAD)}\n…${TRUNCATE_MARKER}${removed} chars]…\n${value.slice(value.length - TRUNCATE_TAIL)}`
 }
 
 /** Returns the same reference when nothing was truncated so callers can use

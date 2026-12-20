@@ -5,7 +5,7 @@ import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 import type { SessionContentSearchResponse, SessionSummary } from '@/types/api'
 import type { ApiClient } from '@/api/client'
 import { collectGroupMembers, layoutSessionGroups, summarizeGroupMembers } from '@/lib/sessionGroups'
-import { DissolveGroupDialog, getGroupDissolveTargets } from '@/components/DissolveGroupDialog'
+import { canDissolveGroup, DissolveGroupDialog } from '@/components/DissolveGroupDialog'
 import {
     buildSessionSearchScoreIndex,
     compareSessionsBySearchRelevance,
@@ -17,7 +17,7 @@ import { useLongPress } from '@/hooks/useLongPress'
 import { useLowRateAnimation } from '@/hooks/useLowRateAnimation'
 import { usePlatform } from '@/hooks/usePlatform'
 import { sessionArchiveMutationKey, sessionPinMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
-import { useIsMutating } from '@tanstack/react-query'
+import { useMutationState } from '@tanstack/react-query'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
@@ -26,7 +26,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ArchiveSessionDialog } from '@/components/ArchiveSessionDialog'
 import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
 import { ProjectGroupRow } from '@/components/ProjectGroupRow'
-import { ArchiveIcon, CheckIcon, CopyIcon, InfoIcon, LoaderIcon, MarkAllReadIcon, PinOffIcon } from '@/components/icons'
+import { ArchiveIcon, CheckIcon, CopyIcon, InfoIcon, LoaderIcon, MarkAllReadIcon, MinusCircleIcon, PinOffIcon } from '@/components/icons'
 import { useFue } from '@/lib/use-fue'
 import { FueCallout, FueDot } from '@/components/Fue'
 import { safeCopyToClipboard } from '@/lib/clipboard'
@@ -454,11 +454,38 @@ const BLOCKED_DIRECTION_GLYPH: Record<BlockedJumpDirection, string | null> = {
     both: '\u2195'
 }
 
-function BlockedFilterIcon(props: { className?: string }) {
+/**
+ * Search-expanded escape hatch only (#1717 / #1996). The normal toolbar's
+ * blocked lens lives in the combined Sort-and-filter menu; that menu
+ * unmounts along with the rest of the actions row while search is expanded,
+ * so turning "Blocked only" on there and then expanding search would leave
+ * no way to turn it back off. Do not resurrect this as a standalone
+ * normal-toolbar control — the menu row is the only toggle outside search.
+ */
+function BlockedSearchLensToggle(props: {
+    active: boolean
+    onToggle: () => void
+}) {
+    const { t } = useTranslation()
+    const label = t('sessions.view.blockedOnly')
+
     return (
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={props.className} aria-hidden="true">
-            <path d="M3 5h18l-7 8v6l-4 2v-8Z" />
-        </svg>
+        <button
+            type="button"
+            onClick={props.onToggle}
+            data-testid="blocked-lens-toggle"
+            aria-pressed={props.active}
+            title={label}
+            aria-label={label}
+            className={cn(
+                'flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]',
+                props.active
+                    ? 'bg-[var(--app-badge-warning-bg)] text-[var(--app-badge-warning-text)]'
+                    : 'text-[var(--app-hint)] hover:bg-[var(--app-subtle-bg)]'
+            )}
+        >
+            {props.active ? <CheckIcon className="h-4 w-4" /> : <BlockedFlagIcon className="h-4 w-4" />}
+        </button>
     )
 }
 
@@ -514,37 +541,6 @@ function BlockedJumpPill(props: {
             <BlockedFlagIcon className="h-3.5 w-3.5" />
             <span>{props.count}</span>
             {glyph ? <span aria-hidden="true">{glyph}</span> : null}
-        </button>
-    )
-}
-
-/** Blocked-only lens, mirroring the existing unread-only header toggle. */
-function BlockedLensToggle(props: {
-    active: boolean
-    count: number
-    onToggle: () => void
-}) {
-    const { t } = useTranslation()
-    const label = props.active
-        ? t('sessions.blockedFilter.showingOnly', { count: props.count })
-        : t('sessions.blockedFilter.hint')
-
-    return (
-        <button
-            type="button"
-            onClick={props.onToggle}
-            data-testid="blocked-lens-toggle"
-            aria-pressed={props.active}
-            title={label}
-            aria-label={label}
-            className={cn(
-                'flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]',
-                props.active
-                    ? 'bg-[var(--app-badge-warning-bg)] text-[var(--app-badge-warning-text)]'
-                    : 'text-[var(--app-hint)] hover:bg-[var(--app-subtle-bg)]'
-            )}
-        >
-            <BlockedFilterIcon className="h-4 w-4" />
         </button>
     )
 }
@@ -1638,22 +1634,39 @@ export function SessionListSearch(props: {
         </>
     ) : null
 
+    // Exclude mode is used in a tiny fraction of searches (tiann/hapi#3008),
+    // so the control carries no label — and no row width — until it's
+    // actually doing something non-default.
+    const isSearchMatchModeActive = searchMatchMode !== 'default'
+
     const renderSearchMatchMode = () => canChangeSearchMatchMode && searchMode === 'metadata' ? (
         <div className="relative shrink-0">
             <button
                 type="button"
+                data-testid="session-list-search-match-mode"
                 aria-label={t('sessions.search.scope.toggle')}
                 aria-expanded={searchMatchModeOpen}
+                title={isSearchMatchModeActive ? t(`sessions.search.scope.${searchMatchMode}`) : t('sessions.search.scope.toggle')}
                 onClick={() => setSearchMatchModeOpen(open => !open)}
-                className="flex h-full w-auto items-center gap-0.5 border-r border-[var(--app-border)] px-1.5 text-xs leading-none text-[var(--app-hint)] transition-colors hover:text-[var(--app-fg)]"
+                className={cn(
+                    'flex h-full items-center gap-0.5 border-r border-[var(--app-border)] text-xs leading-none transition-colors',
+                    isSearchMatchModeActive
+                        ? 'w-auto bg-[var(--app-subtle-bg)] px-1.5 text-[var(--app-link)]'
+                        : 'w-10 shrink-0 justify-center text-[var(--app-hint)] hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)]'
+                )}
             >
-                <span className="shrink-0 whitespace-nowrap leading-none">
-                    {t(`sessions.search.scope.${searchMatchMode}`)}
-                </span>
-                <ChevronDownIcon className={cn(
-                    'h-3.5 w-3.5 shrink-0 transition-transform duration-200',
-                    searchMatchModeOpen && 'rotate-180'
-                )} />
+                <MinusCircleIcon className="h-4 w-4 shrink-0" />
+                {isSearchMatchModeActive ? (
+                    <>
+                        <span className="shrink-0 whitespace-nowrap leading-none">
+                            {t(`sessions.search.scope.${searchMatchMode}`)}
+                        </span>
+                        <ChevronDownIcon className={cn(
+                            'h-3.5 w-3.5 shrink-0 transition-transform duration-200',
+                            searchMatchModeOpen && 'rotate-180'
+                        )} />
+                    </>
+                ) : null}
             </button>
             {searchMatchModeOpen ? (
                 <div className="absolute left-0 top-full z-30 mt-1 flex w-max min-w-full flex-col gap-0.5 overflow-hidden rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-0.5 shadow-lg">
@@ -1914,6 +1927,63 @@ function CollapsiblePanel(props: { open: boolean; children: ReactNode }) {
     )
 }
 
+const SESSION_PIN_MUTATION_KEY_PREFIX = sessionPinMutationKey(null)[0]
+const SESSION_ARCHIVE_MUTATION_KEY_PREFIX = sessionArchiveMutationKey(null)[0]
+const EMPTY_SESSION_ID_SET: ReadonlySet<string> = new Set()
+
+function extractExactSessionMutationId(
+    mutationKey: readonly unknown[] | undefined,
+    prefix: string
+): string | null {
+    if (!Array.isArray(mutationKey) || mutationKey.length !== 2) {
+        return null
+    }
+    if (mutationKey[0] !== prefix || typeof mutationKey[1] !== 'string') {
+        return null
+    }
+    return mutationKey[1]
+}
+
+// Subscribe at the list level rather than inside each SessionItem row so
+// mutation cache notifications stay O(1) instead of scaling with row count.
+// Reading from the shared mutation cache also preserves spinners when a row
+// remounts across sections (e.g. leaving Pinned or Active) before settling.
+function usePendingSessionQuickActions(): {
+    quickUnpinPendingIds: ReadonlySet<string>
+    quickArchivePendingIds: ReadonlySet<string>
+} {
+    const pendingUnpinIds = useMutationState({
+        filters: {
+            mutationKey: [SESSION_PIN_MUTATION_KEY_PREFIX],
+            status: 'pending',
+            predicate: (mutation) =>
+                extractExactSessionMutationId(mutation.options.mutationKey, SESSION_PIN_MUTATION_KEY_PREFIX) !== null
+                && mutation.state.variables === 'none',
+        },
+        select: (mutation) => mutation.options.mutationKey?.[1] as string,
+    })
+    const pendingArchiveIds = useMutationState({
+        filters: {
+            mutationKey: [SESSION_ARCHIVE_MUTATION_KEY_PREFIX],
+            status: 'pending',
+            predicate: (mutation) =>
+                extractExactSessionMutationId(mutation.options.mutationKey, SESSION_ARCHIVE_MUTATION_KEY_PREFIX) !== null,
+        },
+        select: (mutation) => mutation.options.mutationKey?.[1] as string,
+    })
+
+    const quickUnpinPendingIds = useMemo(
+        () => (pendingUnpinIds.length > 0 ? new Set(pendingUnpinIds) : EMPTY_SESSION_ID_SET),
+        [pendingUnpinIds]
+    )
+    const quickArchivePendingIds = useMemo(
+        () => (pendingArchiveIds.length > 0 ? new Set(pendingArchiveIds) : EMPTY_SESSION_ID_SET),
+        [pendingArchiveIds]
+    )
+
+    return { quickUnpinPendingIds, quickArchivePendingIds }
+}
+
 type SessionItemProps = {
     onRequestDelete: (session: SessionSummary) => void
     session: SessionSummary
@@ -1943,6 +2013,8 @@ type SessionItemProps = {
     /** Every member of the group this row leads, for the dissolve action. */
     groupMembers?: readonly SessionSummary[]
     onToggleGroup?: (leaderId: string, open: boolean) => void
+    quickUnpinPending: boolean
+    quickArchivePending: boolean
 }
 
 /**
@@ -2052,7 +2124,9 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         showStoppedTime = false,
         groupSummary,
         groupMembers,
-        onToggleGroup
+        onToggleGroup,
+        quickUnpinPending,
+        quickArchivePending
     } = props
     const { haptic, isTouch } = usePlatform()
     const [menuOpen, setMenuOpen] = useState(false)
@@ -2173,11 +2247,6 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         }
     }
 
-    const quickUnpinPending = useIsMutating({
-        mutationKey: sessionPinMutationKey(s.id),
-        exact: true,
-        predicate: (mutation) => mutation.state.variables === 'none',
-    }) > 0
     const isPinned = Boolean(s.pinned || s.globalPinned)
     // The row can lose its pinned flags before the unpin request settles;
     // keep the spinner until it does.
@@ -2231,10 +2300,6 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     // Hover archive: an idle session archives in one click with a Reopen toast;
     // one that is replying, waiting on approval or running background work
     // still goes through the confirmation, since archiving stops its agent.
-    // Read from the shared mutation cache, not row state: the row remounts when
-    // an archived session moves between sections (e.g. out of Active), and the
-    // spinner must survive that until the request settles.
-    const quickArchivePending = useIsMutating({ mutationKey: sessionArchiveMutationKey(s.id), exact: true }) > 0
     const archiveNeedsConfirmation = s.thinking || s.pendingRequestsCount > 0 || (s.backgroundTaskCount ?? 0) > 0
     // The row can turn inactive before the archive request settles (the hub
     // still confirms cleanup); keep the spinner until it does.
@@ -2313,8 +2378,8 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     }
     const sessionName = getSessionTitle(s)
     // Read only while the menu is open: it consults the unconfirmed-archive store.
-    const canDissolveGroup = menuOpen && api && groupMembers && groupMembers.length > 0
-        ? getGroupDissolveTargets(s, groupMembers, api.getReadStateScope?.() ?? null).live.length > 0
+    const canDissolve = menuOpen && api && groupMembers && groupMembers.length > 0
+        ? canDissolveGroup(s, groupMembers, api.getReadStateScope?.() ?? null, api.hubClock?.now() ?? Date.now())
         : false
     const primaryPrRef = getPrimaryGithubPrRef(s.metadata?.externalRefs)
     const linkedPr = useMemo(() => {
@@ -2539,7 +2604,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     }
                     : undefined}
                 onArchive={() => setArchiveOpen(true)}
-                onDissolveGroup={canDissolveGroup ? () => setDissolveOpen(true) : undefined}
+                onDissolveGroup={canDissolve ? () => setDissolveOpen(true) : undefined}
                 onReopen={cursorReopenDisabledReason ? undefined : () => void handleReopen()}
                 reopenDisabledReason={cursorReopenDisabledReason}
                 reopenHint={cursorReopenUnverifiedHint}
@@ -2767,6 +2832,7 @@ export function SessionList(props: {
         [listView]
     )
     const lastSeenVersion = useSessionLastSeenVersion()
+    const { quickUnpinPendingIds, quickArchivePendingIds } = usePendingSessionQuickActions()
 
     // Date, scratchlist, active, and working are transient; unread uses the
     // upstream view store. showActiveOnly is deliberately independent of
@@ -3021,7 +3087,7 @@ export function SessionList(props: {
     const normalizedQuery = normalizeSearch(searchQuery)
     const timeRange = getSessionTimeRange(customStart, customEnd)
     const isSearchFiltering = normalizedQuery.length > 0 || timeRange !== null
-    const ephemeralFilter = isSearchFiltering || showScratchlistOnly || showActiveOnly || showWorkingOnly
+    const ephemeralFilter = isSearchFiltering || showScratchlistOnly || showActiveOnly || showWorkingOnly || showBlockedOnly
     const isFiltering = ephemeralFilter || listView.unreadOnly
 
     const contentSearchActive = searchMode === 'content' && normalizedQuery.length > 0
@@ -3673,6 +3739,58 @@ export function SessionList(props: {
     )
     const [runningSectionCollapsed, setRunningSectionCollapsed] = useState(false)
     const [pinnedSectionCollapsed, setPinnedSectionCollapsed] = useState(false)
+    // Folds made while filtering last only as long as the filter, matching
+    // group headers. Persistent section collapse must not move underneath a
+    // click that isFiltering currently forces open.
+    const [filterRunningSectionCollapsed, setFilterRunningSectionCollapsed] = useState(false)
+    const [filterPinnedSectionCollapsed, setFilterPinnedSectionCollapsed] = useState(false)
+    const [filterBlockedSectionCollapsed, setFilterBlockedSectionCollapsed] = useState(false)
+    useEffect(() => {
+        if (isFiltering) return
+        setFilterRunningSectionCollapsed(false)
+        setFilterPinnedSectionCollapsed(false)
+        setFilterBlockedSectionCollapsed(false)
+    }, [isFiltering])
+    useEffect(() => {
+        if (!isFiltering) return
+        // Any menu filter change can widen or reshape the match set while
+        // another filter keeps the list narrowed. A temporary fold from the
+        // previous set must not keep newly matching rows hidden. Search
+        // inputs have their own reset below; this covers the combined menu
+        // and the machine scope that AND-composes with it.
+        setFilterRunningSectionCollapsed(false)
+        setFilterPinnedSectionCollapsed(false)
+        setFilterBlockedSectionCollapsed(false)
+    }, [
+        isFiltering,
+        listView.unreadOnly,
+        listView.status,
+        showScratchlistOnly,
+        showActiveOnly,
+        showWorkingOnly,
+        showBlockedOnly,
+        activeMachineFilter,
+    ])
+    useEffect(() => {
+        // A fold made under another filter must not hide the new search matches.
+        // `isSearchFiltering` alone is not enough: a text query starting (or
+        // changing) while a date range is already active — or vice versa —
+        // leaves it `true` throughout, so the effect must also react to the
+        // underlying query/range inputs. Match mode (default/exclude) and
+        // search mode (metadata/content) change which rows match without
+        // touching the query or dates at all, so they need the same
+        // treatment — a query held steady while toggling Exclude must still
+        // reveal whatever newly matches. Clearing the last search constraint
+        // makes isSearchFiltering false while another filter can keep the
+        // list narrowed, so that wider match set needs the same reveal.
+        if (!isSearchFiltering && !isFiltering) return
+        setFilterRunningSectionCollapsed(false)
+        setFilterPinnedSectionCollapsed(false)
+        setFilterBlockedSectionCollapsed(false)
+    }, [isSearchFiltering, isFiltering, normalizedQuery, customStart, customEnd, searchMode, searchMatchMode])
+    const runningSectionCollapsedNow = isFiltering ? filterRunningSectionCollapsed : runningSectionCollapsed
+    const pinnedSectionCollapsedNow = isFiltering ? filterPinnedSectionCollapsed : pinnedSectionCollapsed
+    const blockedSectionCollapsedNow = isFiltering ? filterBlockedSectionCollapsed : blockedSectionCollapsed
     const autoExpandedSelectedSessionKeyRef = useRef<string | null>(null)
     const previousSelection = useRef(selectedSessionId)
     const groupOverrides = ephemeralFilter ? filterCollapseOverrides : collapseOverrides
@@ -3820,7 +3938,7 @@ export function SessionList(props: {
                     className="group/running flex min-w-0 w-full select-none cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 transition-colors hover:bg-[var(--app-secondary-bg)]"
                     role="button"
                     tabIndex={0}
-                    aria-expanded={!collapsed || isFiltering}
+                    aria-expanded={!collapsed}
                     onClick={onToggle}
                     onKeyDown={(event) => {
                         if (event.key === 'Enter' || event.key === ' ') {
@@ -3830,7 +3948,7 @@ export function SessionList(props: {
                     }}
                     title={t(titleKey)}
                 >
-                    <ChevronIcon className="h-3 w-3 shrink-0 text-[var(--app-hint)]/70" collapsed={collapsed && !isFiltering} />
+                    <ChevronIcon className="h-3 w-3 shrink-0 text-[var(--app-hint)]/70" collapsed={collapsed} />
                     <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
                         <LowRatePulseDot
                             pulse={pulse}
@@ -3844,7 +3962,7 @@ export function SessionList(props: {
                         {count}
                     </span>
                 </div>
-                <CollapsiblePanel open={!collapsed || isFiltering}>
+                <CollapsiblePanel open={!collapsed}>
                     <div className="flex flex-col gap-0.5 py-1">
                         {bucketKeys.map((bucketKey) => {
                             const bucket = RUNNING_BUCKETS.find((b) => b.key === bucketKey)
@@ -3886,6 +4004,8 @@ export function SessionList(props: {
                                             lastSeenVersion={lastSeenVersion}
                                             showStoppedTime={stoppedTimeShown}
                                             {...getGroupRowProps(s)}
+                                            quickUnpinPending={quickUnpinPendingIds.has(s.id)}
+                                            quickArchivePending={quickArchivePendingIds.has(s.id)}
                                         />
                                         {renderGroupMembers(s)}
                                         </Fragment>
@@ -4041,6 +4161,8 @@ export function SessionList(props: {
             showStoppedTime={stoppedTimeShown}
             // Labels are passed for nested members only; members never lead here.
             {...(labels ? {} : getGroupRowProps(s))}
+            quickUnpinPending={quickUnpinPendingIds.has(s.id)}
+            quickArchivePending={quickArchivePendingIds.has(s.id)}
         />
     )
 
@@ -4309,10 +4431,14 @@ export function SessionList(props: {
         }
 
         // An unpinned member returns to its group: reveal the member list,
-        // then the leader's row wherever it lives.
+        // then the leader's row wherever it lives. A member that is itself
+        // blocked floats into Blocked independently (#2730's exclusion from
+        // the leader's nested member list) — it never resolves through its
+        // leader, so the leader-nesting branch below must not run for it.
         const targetLeaderId = sessionGroupLayout.leaderIdByMember.get(target.sessionId)
-        const revealId = targetLeaderId ?? target.sessionId
-        if (targetLeaderId) {
+        const targetIsBlocked = blockedSectionSessions.some((session) => session.id === target.sessionId)
+        const revealId = (targetLeaderId && !targetIsBlocked) ? targetLeaderId : target.sessionId
+        if (targetLeaderId && !targetIsBlocked) {
             if (!isMemberListOpen(targetLeaderId, groupMembersByLeader.get(targetLeaderId) ?? [])) {
                 // The member's row mounts on the next pass; keep the target until then.
                 const setOverrides = isFiltering ? setFilterMemberListOverrides : setMemberListOverrides
@@ -4328,9 +4454,21 @@ export function SessionList(props: {
         const inRunning = [...runningSessions.jobs, ...runningSessions.working, ...runningSessions.pending]
             .some((session) => session.id === revealId)
         if (inRunning) {
-            if (runningSectionCollapsed && !isFiltering) {
-                setRunningSectionCollapsed(false)
+            if (runningSectionCollapsedNow) {
+                if (isFiltering) setFilterRunningSectionCollapsed(false)
+                else setRunningSectionCollapsed(false)
                 return
+            }
+            // Nested members only react to their own member-list panel. After
+            // In progress reopens, that inner panel stays open, so the row
+            // effect does not rerun and focus would otherwise stay on body.
+            if (revealId !== target.sessionId) {
+                const row = scrollContainerRef.current?.querySelector<HTMLElement>(
+                    `button[data-session-scroll-anchor][data-session-id="${target.sessionId}"]`
+                )
+                if (row && !row.closest('.collapsible-panel:not([data-open])') && document.activeElement !== row) {
+                    row.focus({ preventScroll: true })
+                }
             }
             if (!target.pending) quickUnpinFocusRef.current = null
             return
@@ -4341,10 +4479,30 @@ export function SessionList(props: {
         // know about, so it fell through to the generic fallback below,
         // which treats the move as a removal: focus landed on some other
         // control and the row stayed hidden behind a collapsed panel.
-        if (blockedSectionSessions.some((session) => session.id === target.sessionId)) {
-            if (blockedSectionCollapsed && !isFiltering) {
-                setBlockedSectionCollapsed(false)
+        // `revealId` covers the case where the unpinned member itself isn't
+        // blocked but renders nested under a leader that is — the member-list
+        // branch above already opened that nesting; this still needs to
+        // reveal the Blocked section itself (#1996 cold-review).
+        if (blockedSectionSessions.some((session) => session.id === target.sessionId || session.id === revealId)) {
+            if (blockedSectionCollapsedNow) {
+                if (isFiltering) setFilterBlockedSectionCollapsed(false)
+                else setBlockedSectionCollapsed(false)
                 return
+            }
+            // The member's own row only reacts to its nearest CollapsiblePanel
+            // ancestor (the member list) opening — it has no dependency on the
+            // outer Blocked section's panel, which can still be closed on the
+            // pass where the member list first opens and never reopen again
+            // once both are open (nothing in the row's own deps changes after
+            // that). Focus from here once the Blocked section is confirmed
+            // open, the same way the generic fallback below finds a row.
+            if (revealId !== target.sessionId) {
+                const row = scrollContainerRef.current?.querySelector<HTMLElement>(
+                    `button[data-session-scroll-anchor][data-session-id="${target.sessionId}"]`
+                )
+                if (row && !row.closest('.collapsible-panel:not([data-open])') && document.activeElement !== row) {
+                    row.focus({ preventScroll: true })
+                }
             }
             if (!target.pending) quickUnpinFocusRef.current = null
             return
@@ -4390,8 +4548,8 @@ export function SessionList(props: {
         }
         quickUnpinFocusRef.current = null
     }, [
-        globalPinnedSessions, runningSessions, groups, runningSectionCollapsed,
-        blockedSectionSessions, blockedSectionCollapsed,
+        globalPinnedSessions, runningSessions, groups, runningSectionCollapsed, runningSectionCollapsedNow,
+        blockedSectionSessions, blockedSectionCollapsed, blockedSectionCollapsedNow,
         collapseOverrides, filterCollapseOverrides, sessionVisibleCounts,
         isFiltering, ephemeralFilter, selectedSessionId, folderSelectedId, sessionPreviewLimit, rowPreviewIsUnread, rowHasWaitingMember,
         sessionGroupLayout, memberListOverrides, filterMemberListOverrides, savedOpenMemberLists,
@@ -4680,6 +4838,8 @@ export function SessionList(props: {
         // inside a collapsed panel and appears to do nothing.
         setBlockedSectionCollapsed(false)
         setPinnedSectionCollapsed(false)
+        setFilterBlockedSectionCollapsed(false)
+        setFilterPinnedSectionCollapsed(false)
         setPendingBlockedScrollId(target.id)
     }
 
@@ -4828,20 +4988,18 @@ export function SessionList(props: {
             mounted,
             collapsedSections: [
                 {
-                    ids: blockedSectionCollapsed
+                    ids: blockedSectionCollapsedNow
                         ? blockedSectionSessions.map((session) => session.id)
                         : [],
                     headerRect: headerRect('blocked-section')
                 },
                 {
-                    // `isFiltering` forces Pinned open, matching its own
-                    // `aria-expanded`, so it is only truly collapsed without one.
-                    ids: pinnedSectionCollapsed && !isFiltering ? pinnedBlockedIds : [],
+                    ids: pinnedSectionCollapsedNow ? pinnedBlockedIds : [],
                     headerRect: headerRect('pinned-section')
                 }
             ]
         })
-    }, [blockedSectionCollapsed, blockedSectionSessions, pinnedSectionCollapsed, pinnedBlockedIds, isFiltering])
+    }, [blockedSectionCollapsedNow, blockedSectionSessions, pinnedSectionCollapsedNow, pinnedBlockedIds])
     useEffect(() => {
         const container = scrollContainerRef.current
         if (!container || blockedCount === 0) {
@@ -4988,9 +5146,8 @@ export function SessionList(props: {
                                     onJump={jumpToNextBlocked}
                                 />
                             ) : null}
-                            <BlockedLensToggle
+                            <BlockedSearchLensToggle
                                 active={showBlockedOnly}
-                                count={blockedCount}
                                 onToggle={() => setShowBlockedOnly(!showBlockedOnly)}
                             />
                         </div>
@@ -5044,6 +5201,7 @@ export function SessionList(props: {
                                                 setShowScratchlistOnly(false)
                                                 setShowActiveOnly(false)
                                                 setShowWorkingOnly(false)
+                                                setShowBlockedOnly(false)
                                                 setCustomStart('')
                                                 setCustomEnd('')
                                                 setMachineFilter(null)
@@ -5054,6 +5212,8 @@ export function SessionList(props: {
                                             onActiveChange={setShowActiveOnly}
                                             workingOnly={showWorkingOnly}
                                             onWorkingChange={setShowWorkingOnly}
+                                            blockedOnly={showBlockedOnly}
+                                            onBlockedChange={setShowBlockedOnly}
                                             customStart={customStart}
                                             customEnd={customEnd}
                                             sessionActivityDates={sessionActivityDates}
@@ -5150,28 +5310,17 @@ export function SessionList(props: {
                                             actions row but outside `definedSlots`, so without
                                             reserving their width the shedder keeps icons inline
                                             that no longer fit and the row overflows (#2039). */}
-                                        {blockedCount > 0 || showBlockedOnly ? (
+                                        {blockedCount > 0 ? (
                                             <div
                                                 ref={blockedControlsRef}
                                                 data-testid="blocked-toolbar-controls"
                                                 className="flex shrink-0 items-center gap-1"
                                             >
-                                                {blockedCount > 0 ? (
-                                                    <BlockedJumpPill
-                                                        count={blockedCount}
-                                                        direction={blockedDirection}
-                                                        alerting={blockedAlerting}
-                                                        onJump={jumpToNextBlocked}
-                                                    />
-                                                ) : null}
-                                                {/* Survives `blockedCount` reaching zero while the
-                                                    lens is on. Dropping it there would leave the
-                                                    list filtered to blocked-only with every row
-                                                    hidden and no control left to turn it off. */}
-                                                <BlockedLensToggle
-                                                    active={showBlockedOnly}
+                                                <BlockedJumpPill
                                                     count={blockedCount}
-                                                    onToggle={() => setShowBlockedOnly((value) => !value)}
+                                                    direction={blockedDirection}
+                                                    alerting={blockedAlerting}
+                                                    onJump={jumpToNextBlocked}
                                                 />
                                             </div>
                                         ) : null}
@@ -5307,17 +5456,21 @@ export function SessionList(props: {
                             className="group/pinned flex min-w-0 w-full select-none cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 transition-colors hover:bg-[var(--app-secondary-bg)]"
                             role="button"
                             tabIndex={0}
-                            aria-expanded={!pinnedSectionCollapsed || isFiltering}
-                            onClick={() => setPinnedSectionCollapsed((value) => !value)}
+                            aria-expanded={!pinnedSectionCollapsedNow}
+                            onClick={() => {
+                                if (isFiltering) setFilterPinnedSectionCollapsed((value) => !value)
+                                else setPinnedSectionCollapsed((value) => !value)
+                            }}
                             onKeyDown={(event) => {
                                 if (event.key === 'Enter' || event.key === ' ') {
                                     event.preventDefault()
-                                    setPinnedSectionCollapsed((value) => !value)
+                                    if (isFiltering) setFilterPinnedSectionCollapsed((value) => !value)
+                                    else setPinnedSectionCollapsed((value) => !value)
                                 }
                             }}
                             title={t('sessions.pinnedSection')}
                         >
-                            <ChevronIcon className="h-3 w-3 shrink-0 text-[var(--app-hint)]/70" collapsed={pinnedSectionCollapsed && !isFiltering} />
+                            <ChevronIcon className="h-3 w-3 shrink-0 text-[var(--app-hint)]/70" collapsed={pinnedSectionCollapsedNow} />
                             <PinnedSectionIcon className="h-3.5 w-3.5 shrink-0 text-[var(--app-hint)]" />
                             <span className="min-w-0 flex-1 truncate text-xs font-semibold text-[var(--app-fg)]">
                                 {t('sessions.pinnedSection')}
@@ -5326,7 +5479,7 @@ export function SessionList(props: {
                                 {globalPinnedSessions.length}
                             </span>
                         </div>
-                        <CollapsiblePanel open={!pinnedSectionCollapsed || isFiltering}>
+                        <CollapsiblePanel open={!pinnedSectionCollapsedNow}>
                                 <div className="flex flex-col gap-0.5 py-1">
                                     {globalPinnedSessions.map((s) => (
                                         <Fragment key={s.id}>
@@ -5354,6 +5507,8 @@ export function SessionList(props: {
                                             flashHighlight={s.id === flashBlockedSessionId}
                                             showStoppedTime={stoppedTimeShown}
                                             {...getGroupRowProps(s)}
+                                            quickUnpinPending={quickUnpinPendingIds.has(s.id)}
+                                            quickArchivePending={quickArchivePendingIds.has(s.id)}
                                         />
                                         {renderGroupMembers(s)}
                                         </Fragment>
@@ -5369,17 +5524,21 @@ export function SessionList(props: {
                             className="group/blocked flex min-w-0 w-full select-none cursor-pointer items-center gap-2 rounded-lg py-1.5 pl-2 pr-2 transition-colors hover:bg-[var(--app-secondary-bg)]"
                             role="button"
                             tabIndex={0}
-                            aria-expanded={!blockedSectionCollapsed || isFiltering}
-                            onClick={() => setBlockedSectionCollapsed((value) => !value)}
+                            aria-expanded={!blockedSectionCollapsedNow}
+                            onClick={() => {
+                                if (isFiltering) setFilterBlockedSectionCollapsed((value) => !value)
+                                else setBlockedSectionCollapsed((value) => !value)
+                            }}
                             onKeyDown={(event) => {
                                 if (event.key === 'Enter' || event.key === ' ') {
                                     event.preventDefault()
-                                    setBlockedSectionCollapsed((value) => !value)
+                                    if (isFiltering) setFilterBlockedSectionCollapsed((value) => !value)
+                                    else setBlockedSectionCollapsed((value) => !value)
                                 }
                             }}
                             title={t('sessions.blockedSection')}
                         >
-                            <ChevronIcon className="h-3.5 w-3.5 text-[var(--app-hint)] shrink-0" collapsed={blockedSectionCollapsed && !isFiltering} />
+                            <ChevronIcon className="h-3.5 w-3.5 text-[var(--app-hint)] shrink-0" collapsed={blockedSectionCollapsedNow} />
                             <span className="inline-flex min-w-0 items-center gap-1 text-[var(--app-badge-warning-text)]">
                                 <BlockedFlagIcon className="h-3.5 w-3.5 shrink-0" />
                                 <span className="min-w-0 truncate text-sm font-medium">
@@ -5396,7 +5555,7 @@ export function SessionList(props: {
                             buttons mounted and focusable, so a keyboard user tabbing
                             out of a collapsed header landed on invisible rows — one
                             dead tab stop per blocker. */}
-                        <CollapsiblePanel open={!blockedSectionCollapsed || isFiltering}>
+                        <CollapsiblePanel open={!blockedSectionCollapsedNow}>
                                 {githubPrAwarenessEnabled && resolvedHintCount > 0 ? (
                                     <div
                                         data-testid="blocked-resolved-hint-banner"
@@ -5439,6 +5598,8 @@ export function SessionList(props: {
                                             onRequestDelete={setDeleteTarget}
                                             showStoppedTime={stoppedTimeShown}
                                             {...getGroupRowProps(s)}
+                                            quickUnpinPending={quickUnpinPendingIds.has(s.id)}
+                                            quickArchivePending={quickArchivePendingIds.has(s.id)}
                                         />
                                         {renderGroupMembers(s)}
                                         </Fragment>
@@ -5451,8 +5612,11 @@ export function SessionList(props: {
                 {renderPinnedSection({
                     sectionKey: 'running-section',
                     titleKey: 'sessions.runningSection',
-                    collapsed: runningSectionCollapsed,
-                    onToggle: () => setRunningSectionCollapsed((value) => !value),
+                    collapsed: runningSectionCollapsedNow,
+                    onToggle: () => {
+                        if (isFiltering) setFilterRunningSectionCollapsed((value) => !value)
+                        else setRunningSectionCollapsed((value) => !value)
+                    },
                     pulse: true,
                     count: runningSessionTotal,
                     bucketKeys: ['jobs', 'working', 'pending'],

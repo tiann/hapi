@@ -9,3 +9,43 @@ describe('question card locale strings', () => {
         }
     })
 })
+describe('Markdown image failure locale strings', () => {
+    const keys = [
+        'markdownImage.loading',
+        'markdownImage.unavailable',
+        'markdownImage.untitled',
+        'markdownImage.retrying',
+        'markdownImage.retryImage',
+        'markdownImage.failure.notFound',
+        'markdownImage.failure.tooLarge',
+        'markdownImage.failure.tooLargeWithSize',
+        'markdownImage.failure.tooLargeLimit',
+        'markdownImage.failure.notRegularFile',
+        'markdownImage.failure.fileChanged',
+        'markdownImage.failure.accessDenied',
+        'markdownImage.failure.pathNotAllowed',
+        'markdownImage.failure.sessionUnavailable',
+        'markdownImage.failure.unsupportedFormat',
+        'markdownImage.failure.decodeFailed',
+        'markdownImage.failure.remoteLoadFailed',
+        'markdownImage.failure.readFailed',
+    ] as const
+
+    it('defines localized copy in every shipped locale', () => {
+        for (const [locale, dict] of [['zh-CN', zhCN], ['ru', ru], ['ja', ja]] as const) {
+            for (const key of keys) {
+                expect(dict[key], `${locale} should define ${key}`).toBeTruthy()
+                expect(dict[key], `${locale} should localize ${key}`).not.toBe(en[key])
+            }
+        }
+    })
+
+    it('keeps the visible retry label inside the accessible retry name', () => {
+        // WCAG 2.5.3: the accessible name of a control has to contain its visible text, so a
+        // localized "Retry {file}" label must still carry the localized button word.
+        for (const [locale, dict] of [['en', en], ['zh-CN', zhCN], ['ru', ru], ['ja', ja]] as const) {
+            const accessibleName = dict['markdownImage.retryImage'].replace('{fileName}', 'chart.png')
+            expect(accessibleName, `${locale} should include ${dict['button.retry']}`).toContain(dict['button.retry'])
+        }
+    })
+})
