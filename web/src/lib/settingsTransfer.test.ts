@@ -7,7 +7,7 @@ import { exportSettings, importSettings, SETTINGS_STORAGE_KEYS } from './setting
 /**
  * `hapi*` literals in storage code that are NOT settings: data, drafts, history,
  * per-session/per-path UI state, last-used values, dismissals, device-bound
- * state, credentials, trust grants, and event names.
+ * state, credentials, trust grants, event names, and CSS classes.
  */
 const NOT_SETTINGS_KEYS = new Set([
     // Credentials, hub, device-bound state
@@ -17,6 +17,7 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi.push.disabled',
     'hapi.push.vapidKey',
     'hapi-sidebar-width',
+    'hapi-share-preview-fullscreen',
     'hapi-static-',
     'hapi:static-cache-version',
     'hapi:hub-web-build',
@@ -56,6 +57,11 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi-voice-context-notice',
     'hapi.scratchlist.v2.banner-dismissed.',
     'hapi.scratchlist.v2.migrated.',
+    // CSS classes detected alongside the share preview's localStorage key
+    'hapi-share-hidden-content-spacer',
+    'hapi-share-export-root',
+    'hapi-share-preview-scroll',
+    'hapi-share-preview-root',
     // Not storage keys: event names and the export file format tag
     'hapi-web-settings',
     'hapi-chat-shortcuts-change',
