@@ -426,6 +426,17 @@ export class SharedCodexRoot {
             }
             await projection.notification(method, params); return;
         }
+        // Codex discards a prompt its UserPromptSubmit hook blocks. No native field
+        // ties the turn to a queued submission, so the affected row keeps its
+        // unknown outcome; show the hook's reason for the session instead.
+        if (method === 'hook/completed') {
+            const run = record(p.run);
+            if (run.eventName === 'userPromptSubmit' && run.status === 'blocked') {
+                const reason = hookRunReason(run);
+                const blocked = 'A prompt hook blocked a Codex turn';
+                this.notice(reason ? `${blocked}: ${reason}` : `${blocked}.`);
+            }
+        }
         if (method === 'turn/completed') this.session.sendSessionEvent({ type: 'ready' });
         if (method === 'thread/name/updated' && (typeof p.threadName === 'string' || p.threadName === null)) {
             const name = p.threadName ?? undefined; this.session.updateMetadata(metadata => ({ ...metadata, name }));
@@ -964,4 +975,14 @@ export function latestCompletedForkCutoff(turns: Record<string, unknown>[]): str
     }
     if (!completed) throw new Error('No completed turn is available to fork');
     return completed;
+}
+
+const HOOK_REASON_LIMIT = 1_000;
+/** The block reason. Codex reports it as a feedback entry, after any warning or context entries. */
+function hookRunReason(run: Record<string, unknown>): string | null {
+    const entries = Array.isArray(run.entries) ? run.entries : [];
+    const text = entries.filter(entry => record(entry).kind === 'feedback')
+        .map(entry => string(record(entry).text)?.trim()).filter(Boolean).join('\n');
+    if (!text) return null;
+    return text.length > HOOK_REASON_LIMIT ? `${text.slice(0, HOOK_REASON_LIMIT)}…` : text;
 }
