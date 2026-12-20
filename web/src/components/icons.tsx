@@ -77,6 +77,13 @@ export function PlusCircleIcon(props: IconProps) {
     )
 }
 
+export function MinusCircleIcon(props: IconProps) {
+    return createIcon(
+        <path d="M15 12H9m12 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />,
+        props
+    )
+}
+
 export function CopyIcon(props: IconProps) {
     return createIcon(
         <>

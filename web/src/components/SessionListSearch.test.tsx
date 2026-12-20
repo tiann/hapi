@@ -137,3 +137,37 @@ describe('SessionListSearch content-scope FUE', () => {
         expect(onExpandedChange).not.toHaveBeenCalledWith(false)
     })
 })
+
+describe('SessionListSearch match mode (tiann/hapi#3008)', () => {
+    it('renders icon-only with no visible label in the default mode', () => {
+        renderSearch({ searchMatchMode: 'default', onSearchMatchModeChange: vi.fn() })
+
+        const button = screen.getByTestId('session-list-search-match-mode')
+        expect(button).toHaveTextContent('')
+        expect(button).toHaveAttribute('title', 'Search scope')
+    })
+
+    it('shows the label once exclude is active, satisfying the visibility invariant', () => {
+        renderSearch({ searchMatchMode: 'exclude', onSearchMatchModeChange: vi.fn() })
+
+        const button = screen.getByTestId('session-list-search-match-mode')
+        expect(button).toHaveTextContent('Exclude')
+        expect(button).toHaveAttribute('title', 'Exclude')
+    })
+
+    it('does not render the control at all when the caller has not wired a change handler', () => {
+        renderSearch({ searchMatchMode: 'default', onSearchMatchModeChange: undefined })
+
+        expect(screen.queryByTestId('session-list-search-match-mode')).not.toBeInTheDocument()
+    })
+
+    it('opens the mode menu and switches to exclude on selection', () => {
+        const onSearchMatchModeChange = vi.fn()
+        renderSearch({ searchMatchMode: 'default', onSearchMatchModeChange })
+
+        fireEvent.click(screen.getByTestId('session-list-search-match-mode'))
+        fireEvent.click(screen.getByRole('button', { name: 'Exclude', pressed: false }))
+
+        expect(onSearchMatchModeChange).toHaveBeenCalledWith('exclude')
+    })
+})
