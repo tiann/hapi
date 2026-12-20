@@ -481,6 +481,8 @@ export const AgentStateRequestSchema = z.object({
     // Correlation only; replies use the request map key, never this tool id.
     toolCallId: z.string().optional(),
     arguments: z.unknown(),
+    // The producer matched this input to an observed transcript tool call.
+    inputInTranscript: z.boolean().optional(),
     createdAt: z.number().nullish()
 })
 
@@ -490,6 +492,8 @@ export const AgentStateCompletedRequestSchema = z.object({
     tool: z.string(),
     toolCallId: z.string().optional(),
     arguments: z.unknown(),
+    // The producer matched this input to an observed transcript tool call.
+    inputInTranscript: z.boolean().optional(),
     createdAt: z.number().nullish(),
     completedAt: z.number().nullish(),
     status: z.enum(['canceled', 'denied', 'approved', 'resolved']),
