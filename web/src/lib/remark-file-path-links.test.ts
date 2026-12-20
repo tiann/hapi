@@ -41,11 +41,19 @@ describe('remarkFilePathLinks', () => {
         expect(linkedPath(link!)).toBe('web/src/router.tsx')
     })
 
-    it('links image and markdown filenames for preview', () => {
-        const nodes = transform('See screenshot.png and README.md')
-        const links = nodes.filter((node) => node.type === 'link')
+    it('leaves bare filenames in plain text untouched', () => {
+        const value = 'See screenshot.png, README.md:12 and report.py'
 
-        expect(links.map(linkedPath)).toEqual(['screenshot.png', 'README.md'])
+        expect(transform(value)).toEqual([{ type: 'text', value }])
+    })
+
+    it('keeps a bare filename unlinked next to a directory path', () => {
+        const nodes = transform('Open report.py or scripts/report.py')
+
+        expect(nodes.filter((node) => node.type === 'link').map(linkedPath)).toEqual([
+            'scripts/report.py'
+        ])
+        expect(nodes[0]).toEqual({ type: 'text', value: 'Open report.py or ' })
     })
 
     it('autolinks Windows absolute paths as hapi-file-candidate (backslash-safe through hast)', () => {
@@ -73,16 +81,16 @@ describe('remarkFilePathLinks', () => {
         expect(nodes.some((node) => node.type === 'link')).toBe(false)
     })
 
-    it('links newly allowlisted diagram/doc/config extensions', () => {
-        const nodes = transform('See docs/diagram.mmd, arch.puml, notes.rst, data.csv and app.ini')
+    it('links newly allowlisted diagram/doc/config extensions in directory paths', () => {
+        const nodes = transform('See docs/diagram.mmd, docs/arch.puml, docs/notes.rst, docs/data.csv and docs/app.ini')
         const links = nodes.filter((node) => node.type === 'link')
 
         expect(links.map(linkedPath)).toEqual([
             'docs/diagram.mmd',
-            'arch.puml',
-            'notes.rst',
-            'data.csv',
-            'app.ini'
+            'docs/arch.puml',
+            'docs/notes.rst',
+            'docs/data.csv',
+            'docs/app.ini'
         ])
     })
 
@@ -106,13 +114,13 @@ describe('remarkFilePathLinks — inlineCode', () => {
         expect(link?.children?.[0]?.value).toBe('web/src/router.tsx')
     })
 
-    it('links a bare filename inlineCode and strips line suffix from target', () => {
-        const nodes = transformNodes([{ type: 'inlineCode', value: 'README.md:12' }])
-        const link = nodes.find((node) => node.type === 'link')
+    it.each(['report.py', 'README.md:12'])(
+        'leaves bare filename inlineCode %s untouched', (value) => {
+            const nodes = transformNodes([{ type: 'inlineCode', value }])
 
-        expect(linkedPath(link!)).toBe('README.md')
-        expect(link?.children?.[0]?.value).toBe('README.md:12')
-    })
+            expect(nodes).toEqual([{ type: 'inlineCode', value }])
+        }
+    )
 
     it('links a .mmd inlineCode path', () => {
         const nodes = transformNodes([{ type: 'inlineCode', value: 'docs/flow.mmd' }])
@@ -167,6 +175,14 @@ describe('remarkFilePathLinks — explicit markdown links', () => {
 
         expect(linkedPath(link!)).toBe('docs/foo.md')
         expect(link?.children?.[0]?.value).toBe('the docs')
+    })
+
+    it('still rewrites an explicit markdown link to a bare filename', () => {
+        const nodes = transformNodes([linkNode('README.md:12', 'the readme')])
+        const link = nodes.find((node) => node.type === 'link')
+
+        expect(linkedPath(link!)).toBe('README.md')
+        expect(link?.children?.[0]?.value).toBe('the readme')
     })
 
     it('rewrites a relative link with a line suffix, stripping it from the target', () => {
@@ -227,7 +243,7 @@ describe('remarkFilePathLinks — explicit markdown links', () => {
 
 // ── standalone gate: rewriteExplicitLinks:false (file-preview surface) ────────
 // The standalone renderer has no HappyChatContext, so a hapi-file: link would
-// collapse to plain text. It disables explicit-link rewrite but keeps bare-path
+// collapse to plain text. It disables explicit-link rewrite but keeps path
 // and inlineCode autolinks (already inert on that surface, so no regression).
 
 describe('remarkFilePathLinks — rewriteExplicitLinks:false', () => {
@@ -246,7 +262,7 @@ describe('remarkFilePathLinks — rewriteExplicitLinks:false', () => {
         expect(decodeFilePathHref(link.url as string)).toBeNull()
     })
 
-    it('still autolinks bare paths and inlineCode', () => {
+    it('still autolinks directory paths in text and inlineCode', () => {
         const nodes = transformStandalone([
             { type: 'text', value: 'see docs/flow.mmd and ' },
             { type: 'inlineCode', value: 'web/src/router.tsx' }

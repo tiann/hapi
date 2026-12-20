@@ -71,6 +71,12 @@ vi.mock('@/claude/registerKillSessionHandler', () => ({
 vi.mock('@/agent/localHandoff', () => ({
     registerLocalHandoffHandler: vi.fn()
 }))
+vi.mock('@/claude/utils/startHappyServer', () => ({
+    startDisplayLinksLoopback: vi.fn(async () => ({
+        url: 'http://127.0.0.1:9/',
+        stop: vi.fn(),
+    })),
+}))
 vi.mock('./utils/config', () => ({
     resolveKimiRuntimeConfig: () => ({ model: undefined, modelSource: 'default' })
 }))

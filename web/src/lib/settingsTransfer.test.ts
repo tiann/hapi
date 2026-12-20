@@ -17,6 +17,9 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi.push.disabled',
     'hapi.push.vapidKey',
     'hapi-sidebar-width',
+    'hapi-static-',
+    'hapi:static-cache-version',
+    'hapi:hub-web-build',
     // Trust grant: an imported file must not be able to allow link schemes
     'hapi-allowed-schemes',
     // Data, drafts, history, last-used values
@@ -66,6 +69,12 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi.push.subscriptionChanged',
     'hapi.sessionReadState.changed',
     'hapi:codex-imported-sessions-updated',
+    // Share preview DOM classes, not storage keys.
+    'hapi-share-preview-fullscreen',
+    'hapi-share-hidden-content-spacer',
+    'hapi-share-export-root',
+    'hapi-share-preview-scroll',
+    'hapi-share-preview-root',
 ])
 
 function sourceFiles(dir: string): string[] {

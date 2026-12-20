@@ -1346,6 +1346,24 @@ describe('AppServerEventConverter', () => {
         debug.mockRestore();
     });
 
+    it('bounds unhandled notification logs during replay', () => {
+        const converter = new AppServerEventConverter();
+        const debug = vi.spyOn(logger, 'debug').mockImplementation(() => undefined);
+        const now = vi.spyOn(Date, 'now').mockReturnValue(120_000);
+        try {
+            for (let i = 0; i < 50; i++) {
+                expect(converter.handleNotification('item/started', { item: { id: String(i), type: 'futureItem' } })).toEqual([]);
+            }
+            expect(debug).toHaveBeenCalledTimes(8);
+            now.mockReturnValue(180_000);
+            converter.handleNotification('item/started', { item: { id: 'later', type: 'futureItem' } });
+            expect(debug).toHaveBeenCalledTimes(9);
+        } finally {
+            now.mockRestore();
+            debug.mockRestore();
+        }
+    });
+
     it('clears compaction start dedup on reset', () => {
         const converter = new AppServerEventConverter();
         const params = { threadId: 'thread-1', turnId: 'turn-1', item: { id: 'compact-item-1', type: 'contextCompaction' } };

@@ -15,6 +15,7 @@
 import { existsSync, statSync } from 'node:fs'
 import { posix, resolve as resolvePath, win32 } from 'node:path'
 import axios, { type AxiosInstance } from 'axios'
+import { RunnerStateSchema } from '@hapi/protocol/schemas'
 import { isObject, SESSION_NAME_MAX_LENGTH } from '@hapi/protocol'
 import {
     CREATABLE_AGENT_FLAVORS,
@@ -38,6 +39,7 @@ import { isPeerToolsDisabled } from '@/modules/common/peerTools'
 import { getAuthToken } from '@/api/auth'
 import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
 import { readSettings } from '@/persistence'
+import { terminalText } from '@/modules/sessionJob/formatJobLine'
 import {
     PingPeerError,
     extractInspectMessageSnippet,
@@ -230,6 +232,29 @@ async function exchangeJwt(
             `failed to exchange access token for JWT (${error instanceof Error ? error.message : String(error)}). Hub URL: ${apiUrl}. ${AUTH_RECOVERY_HINT}`
         )
     }
+}
+
+const RPC_TIMEOUT_MESSAGE = 'operation has timed out'
+
+const spawnDiagnosticsSchema = RunnerStateSchema.pick({ lastSpawnError: true })
+
+async function withRunnerDiagnostic(
+    message: string,
+    apiUrl: string,
+    jwt: string,
+    http: AxiosInstance,
+    machineId: string
+): Promise<string> {
+    const machines = await fetchHubMachines(apiUrl, jwt, http).catch(() => [])
+    const machine = machines.find(entry => entry?.id === machineId)
+    if (!machine || !('runnerState' in machine)) return message
+
+    const state = spawnDiagnosticsSchema.safeParse(machine.runnerState)
+    const failure = state.success ? state.data.lastSpawnError : undefined
+    if (!failure) return message
+
+    // The runner stores captured child stderr; strip VT/control sequences before it reaches a terminal.
+    return `${message} (runner's latest spawn error on this machine, may be unrelated to this request: ${terminalText(failure.message)})`
 }
 
 async function fetchHubMachines(
@@ -641,7 +666,18 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
             timeout: 60_000,
             validateStatus: () => true
         }
-    )
+    ).catch(async (error: unknown) => {
+        // Append the runner diagnostic but rethrow the original transport error, so the CLI keeps
+        // its generic-handler exit status (1) for a spawn POST timeout.
+        if (
+            error instanceof Error
+            && isObject(error)
+            && (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT')
+        ) {
+            error.message = await withRunnerDiagnostic(error.message, apiUrl, jwt, http, machineId)
+        }
+        throw error
+    })
     const spawnData = spawnResponse.data as { type?: string; sessionId?: string; message?: string; error?: string } | undefined
     const sessionId = typeof spawnData?.sessionId === 'string' ? spawnData.sessionId : ''
     if (
@@ -650,9 +686,12 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
         || spawnData?.type === 'error'
         || !sessionId
     ) {
-        const detail = spawnData?.message
-            || spawnData?.error
-            || (spawnData?.type === 'success' && !sessionId ? 'spawn returned no sessionId' : `HTTP ${spawnResponse.status}`)
+        // The hub reports its own 30 s RPC timeout as a 200 `error` reply with a bare transport message.
+        const detail = spawnData?.type === 'error' && spawnData.message === RPC_TIMEOUT_MESSAGE
+            ? await withRunnerDiagnostic(RPC_TIMEOUT_MESSAGE, apiUrl, jwt, http, machineId)
+            : spawnData?.message
+                || spawnData?.error
+                || (spawnData?.type === 'success' && !sessionId ? 'spawn returned no sessionId' : `HTTP ${spawnResponse.status}`)
         throw new SpawnPeerError('spawn_failed', `spawn failed: ${detail}`)
     }
     onProgress?.(`spawned ${sessionId}`)

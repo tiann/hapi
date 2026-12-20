@@ -331,3 +331,19 @@ func configEventually(
     }
     XCTFail("Timed out waiting for session config state", file: file, line: line)
 }
+
+/// Waits the old fixed delay, then up to `timeout` more until `condition` holds.
+/// It never fails by itself: the caller's unchanged assertions decide.
+@MainActor
+func waitAtLeast(
+    _ label: String, _ minimum: Duration, timeout: Duration = .seconds(2),
+    until condition: () -> Bool
+) async throws {
+    let clock = ContinuousClock()
+    let start = clock.now
+    try await Task.sleep(for: minimum)
+    let deadline = clock.now.advanced(by: timeout)
+    while !condition() && clock.now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+}

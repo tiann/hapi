@@ -1,4 +1,4 @@
-import { readdir, stat } from 'node:fs/promises'
+import { readdir, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type {
     CommandResponse,
@@ -10,9 +10,11 @@ import type {
 } from '@hapi/protocol/apiTypes'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
+import { resolveThroughDanglingLinks } from '@/api/machinePathPolicy'
 import { runGitCommand } from './handlers/git'
 import { run as runRipgrep, runFileSearch, type FileSearchOptions } from '@/modules/ripgrep/index'
 import { MAX_GENERATED_IMAGE_BYTES, readBoundedRegularFile } from './generatedImages'
+import { classifyFileReadError, FileReadFailureError } from './fileReadFailures'
 import { getErrorMessage, rpcError } from './rpcResponses'
 
 /**
@@ -70,11 +72,23 @@ type ResolvedWorkspacePath = { cwd: string; path: string } | { error: string }
 
 const OUTSIDE_WORKSPACE_ERROR = 'Path is outside workspace roots'
 const OUTSIDE_SESSION_WORKSPACE_ERROR = 'Path is outside the session workspace'
+const STAT_FILES_BATCH_SIZE = 16
+type StatFileEntry = NonNullable<StatFilesResponse['entries']>[number]
 export const MAX_WORKSPACE_FILE_BYTES = MAX_GENERATED_IMAGE_BYTES
 
 function isWithinRoot(root: string, target: string): boolean {
     const child = relative(root, target)
     return child === '' || (child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child))
+}
+
+function workspaceContainmentError(
+    pathPolicy: WorkspaceFilePathPolicy,
+    cwd: string,
+    path: string,
+): string | null {
+    if (!pathPolicy.isWithinSpawnRoots(path)) return OUTSIDE_WORKSPACE_ERROR
+    if (!isWithinRoot(cwd, path)) return OUTSIDE_SESSION_WORKSPACE_ERROR
+    return null
 }
 
 async function resolveWorkspaceCwd(
@@ -172,21 +186,36 @@ export function registerWorkspaceFileHandlers(
     rpcHandlerManager.registerHandler<WorkspaceReadFileRequest, FileReadResponse>(
         RPC_METHODS.WorkspaceReadFile,
         async (data) => {
-            const resolved = await resolveWorkspacePath(pathPolicy, data.cwd, data.path)
-            if ('error' in resolved) {
-                return rpcError(resolved.error)
+            const cwd = await resolveWorkspaceCwd(pathPolicy, data.cwd)
+            if ('error' in cwd) {
+                return rpcError(cwd.error, { reason: 'outside-workspace' as const })
             }
 
+            const rawPath = typeof data.path === 'string' ? data.path : ''
+            if (!rawPath) {
+                return rpcError('Path is required')
+            }
+
+            const requested = resolve(cwd.cwd, rawPath)
+
             try {
-                const stats = await stat(resolved.path)
+                // One resolution decides both the containment check and the bytes that are read:
+                // checking one resolution and reading a second one would let a symlink swap between
+                // the two hand back a file outside the workspace.
+                const readPath = await realpath(requested)
+                const containmentError = workspaceContainmentError(pathPolicy, cwd.cwd, readPath)
+                if (containmentError) {
+                    return rpcError(containmentError, { reason: 'outside-workspace' as const })
+                }
+                const stats = await stat(readPath)
                 if (!stats.isFile()) {
-                    throw new Error('Path is not a regular file')
+                    throw new FileReadFailureError('not-regular-file', 'Path is not a regular file')
                 }
                 const requestedMaxBytes = typeof data.maxBytes === 'number' && Number.isFinite(data.maxBytes) && data.maxBytes > 0
                     ? Math.floor(data.maxBytes)
                     : MAX_WORKSPACE_FILE_BYTES
                 const maxBytes = Math.min(requestedMaxBytes, MAX_WORKSPACE_FILE_BYTES)
-                const buffer = await readBoundedRegularFile(resolved.path, maxBytes)
+                const buffer = await readBoundedRegularFile(readPath, maxBytes)
                 return {
                     success: true,
                     content: buffer.toString('base64'),
@@ -194,7 +223,24 @@ export function registerWorkspaceFileHandlers(
                     modified: stats.mtime.getTime(),
                 }
             } catch (error) {
-                return rpcError(getErrorMessage(error, 'Failed to read file'))
+                const failure = classifyFileReadError(error)
+                // A missing path, a component that cannot be traversed and a prefix the account may
+                // see but cannot traverse all have to be judged by where the file would live: a
+                // dangling or blocked link aiming outside must not offer a retry the workspace
+                // policy would reject anyway.
+                const inferredTarget = failure.reason === 'not-found' || failure.reason === 'access-denied'
+                    ? await resolveThroughDanglingLinks(requested).catch(() => null)
+                    : null
+                const outside = inferredTarget
+                    ? workspaceContainmentError(pathPolicy, cwd.cwd, inferredTarget)
+                    : null
+                if (outside) {
+                    return rpcError(outside, { reason: 'outside-workspace' as const })
+                }
+                return rpcError(getErrorMessage(error, 'Failed to read file'), {
+                    reason: failure.reason,
+                    ...(failure.size === undefined ? {} : { size: failure.size }),
+                })
             }
         },
     )
@@ -217,7 +263,7 @@ export function registerWorkspaceFileHandlers(
 
     rpcHandlerManager.registerHandler<WorkspaceStatFilesRequest, StatFilesResponse>(
         RPC_METHODS.WorkspaceStatFiles,
-        async (data) => {
+        async (data, signal) => {
             if (!Array.isArray(data.paths) || data.paths.length > 500) {
                 return rpcError('Invalid file paths')
             }
@@ -232,6 +278,7 @@ export function registerWorkspaceFileHandlers(
 
             const resolvedPaths: Array<{ requested: string; path: string }> = []
             for (const requested of data.paths) {
+                signal?.throwIfAborted()
                 const path = await pathPolicy.resolveForCheck(resolve(cwd.cwd, requested))
                 if (!pathPolicy.isWithinSpawnRoots(path)) {
                     return rpcError(OUTSIDE_WORKSPACE_ERROR)
@@ -242,24 +289,30 @@ export function registerWorkspaceFileHandlers(
                 resolvedPaths.push({ requested, path })
             }
 
-            const entries = await Promise.all(resolvedPaths.map(async ({ requested, path }) => {
-                try {
-                    const stats = await stat(path)
-                    const type: FileMetadataEntry['type'] = stats.isFile()
-                        ? 'file'
-                        : stats.isDirectory()
-                            ? 'directory'
-                            : 'other'
-                    return {
-                        path: requested,
-                        type,
-                        size: stats.size,
-                        modified: stats.mtime.getTime(),
+            const entries: StatFileEntry[] = []
+            for (let index = 0; index < resolvedPaths.length; index += STAT_FILES_BATCH_SIZE) {
+                signal?.throwIfAborted()
+                const batch = resolvedPaths.slice(index, index + STAT_FILES_BATCH_SIZE)
+                entries.push(...await Promise.all(batch.map(async ({ requested, path }) => {
+                    try {
+                        const stats = await stat(path)
+                        const type: FileMetadataEntry['type'] = stats.isFile()
+                            ? 'file'
+                            : stats.isDirectory()
+                                ? 'directory'
+                                : 'other'
+                        return {
+                            path: requested,
+                            type,
+                            size: stats.size,
+                            modified: stats.mtime.getTime(),
+                        }
+                    } catch {
+                        return { path: requested }
                     }
-                } catch {
-                    return { path: requested }
-                }
-            }))
+                })))
+            }
+            signal?.throwIfAborted()
 
             return { success: true, entries }
         },
@@ -326,7 +379,7 @@ export function registerWorkspaceFileHandlers(
 
     rpcHandlerManager.registerHandler<WorkspaceRipgrepRequest, CommandResponse>(
         RPC_METHODS.WorkspaceRipgrep,
-        async (data) => {
+        async (data, signal) => {
             if (!Array.isArray(data.args) || !data.args.every((arg): arg is string => typeof arg === 'string')) {
                 return rpcError('Invalid ripgrep arguments')
             }
@@ -337,8 +390,9 @@ export function registerWorkspaceFileHandlers(
             }
 
             try {
+                signal?.throwIfAborted()
                 const result = data.fileSearch
-                    ? await runFileSearch(data.args, { ...data.fileSearch, cwd: resolved.cwd })
+                    ? await runFileSearch(data.args, { ...data.fileSearch, cwd: resolved.cwd }, signal)
                     : await runRipgrep(data.args, { cwd: resolved.cwd })
                 return {
                     success: true,
@@ -347,6 +401,9 @@ export function registerWorkspaceFileHandlers(
                     stderr: result.stderr,
                 }
             } catch (error) {
+                if (error instanceof Error && error.name === 'AbortError') {
+                    throw error
+                }
                 return rpcError(getErrorMessage(error, 'Failed to run ripgrep'))
             }
         },
