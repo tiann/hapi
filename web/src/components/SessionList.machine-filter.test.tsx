@@ -804,6 +804,44 @@ describe('session search keyboard navigation', () => {
         expect(onSelect).toHaveBeenCalledTimes(1)
     })
 
+    it('reconciles the selection when live session-details results move or disappear', () => {
+        const first = makeSession({ id: 'first', updatedAt: 200, metadata: { path: '/work/a', name: 'Project alpha' } })
+        const second = makeSession({ id: 'second', updatedAt: 100, metadata: { path: '/work/b', name: 'Project beta' } })
+        const onSelect = vi.fn()
+        let update: (sessions: SessionSummary[]) => void = () => {}
+        function Search() {
+            const [sessions, setSessions] = useState([first, second])
+            update = setSessions
+            return <SessionList
+                sessions={sessions} searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()}
+                isLoading={false} api={null}
+            />
+        }
+        renderWithProviders(<Search />)
+        const dialog = screen.getByRole('dialog')
+        const input = within(dialog).getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'project' } })
+        fireEvent.keyDown(input, { key: 'ArrowDown' })
+        const firstKey = dialog.querySelector<HTMLButtonElement>('[data-search-highlighted]')!.dataset.searchResultKey
+
+        act(() => update([{ ...first, metadata: { ...first.metadata!, path: '/work/c' } }, second]))
+        expect(dialog.querySelector('[data-search-highlighted]')).toHaveAttribute('data-search-result-key', firstKey)
+        expect(within(dialog).getByTestId('search-result-announcement')).not.toBeEmptyDOMElement()
+
+        const selectedId = dialog.querySelector<HTMLButtonElement>('[data-search-highlighted]')!.dataset.sessionId
+        act(() => update([first, second].map(session => session.id === selectedId ? {
+            ...session, metadata: { ...session.metadata!, name: 'Renamed' },
+        } : session)))
+        expect(within(dialog).getByTestId('search-result-announcement')).toBeEmptyDOMElement()
+        expect(dialog.querySelector('[data-search-highlighted]')).toBeNull()
+        fireEvent.keyDown(input, { key: 'Enter' })
+        expect(onSelect).not.toHaveBeenCalled()
+        fireEvent.keyDown(input, { key: 'ArrowDown' })
+        fireEvent.keyDown(input, { key: 'Enter' })
+        expect(onSelect).toHaveBeenCalledOnce()
+    })
+
     it('keeps the sidebar query when a result is clicked', () => {
         renderSessionList([
             makeSession({ id: 'dev', updatedAt: 200, metadata: { path: '/work/vela', name: 'Developer' } }),

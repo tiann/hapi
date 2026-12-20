@@ -4703,7 +4703,7 @@ export function SessionList(props: {
             searchResultRef.current?.removeAttribute('data-search-highlighted')
             searchResultRef.current = row
         }
-        row?.setAttribute('data-search-highlighted', '')
+        if (row && !row.hasAttribute('data-search-highlighted')) row.setAttribute('data-search-highlighted', '')
         setSearchResultAnnouncement(row ? `${index + 1}/${rows.length} — ${row.dataset.searchResultLabel ?? ''}` : '')
     }, [])
 
@@ -4712,6 +4712,7 @@ export function SessionList(props: {
         showSearchResult([], -1)
     }, [searchExpanded, searchQuery, searchMode, searchDialogOpen, showSearchResult])
 
+    // Reconcile after either scope renders new rows, including live metadata changes.
     useLayoutEffect(() => {
         if (!searchDialogOpen || searchResultKey.current === null) return
         if (contentSearchActive && (!contentSearchReady || contentSearchLoading || !contentSearchResponse)) {
@@ -4720,7 +4721,7 @@ export function SessionList(props: {
         }
         const rows = getSearchRows()
         showSearchResult(rows, rows.findIndex(row => row.dataset.searchResultKey === searchResultKey.current))
-    }, [contentSearchActive, contentSearchLoading, contentSearchReady, contentSearchResponse, getSearchRows, searchDialogOpen, showSearchResult])
+    })
 
     const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229
