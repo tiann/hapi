@@ -117,6 +117,16 @@ describe('portable branch reference', () => {
         expect(buildBranchPrompt([webPrompt, ...messages], request, 'pi').text).toContain('[Image attachment: image/png]')
     })
 
+    it('does not treat a webapp-stamped pi: localId as an imported row', () => {
+        // The REST message endpoint accepts any nonempty client localId and
+        // stamps meta.sentFrom: 'webapp' (hub/src/web/routes/messages.ts), so
+        // a `pi:`-prefixed localId alone does not identify importer rows:
+        // only sentFrom 'cli' (cli/src/modules/common/piSessions.ts
+        // importedUser) completes the importer signature.
+        const livePrompt = row(0, { role: 'user', content: { type: 'text', text: 'Pasting the literal line\n[Image attachment: image/png]' }, meta: { sentFrom: 'webapp' } }, 'pi:x:y:z')
+        expect(buildBranchPrompt([livePrompt, ...messages], request, 'pi').text).toContain('[Image attachment: image/png]')
+    })
+
     it('lets imported Pi rows mention the image placeholder mid-sentence rather than as its own line', () => {
         const mention = row(0, { role: 'user', content: { type: 'text', text: 'The importer writes [Image attachment: image/png] into history' }, meta: { sentFrom: 'cli' } }, 'pi:9f1c3b2a-4d5e-4f60-8a7b-1234567890ab:entry-43:user')
         expect(buildBranchPrompt([mention, ...messages], request, 'pi').text).toContain('[Image attachment: image/png]')

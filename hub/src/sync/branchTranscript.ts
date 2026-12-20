@@ -49,23 +49,27 @@ function textBlocks(value: unknown): string {
 /**
  * Pi's importer flattens user image blocks into visible text, one placeholder
  * per line (cli/src/modules/common/piSessions.ts extractUserText joins blocks
- * with newlines), so the attachments-array guard cannot see them. Only rows
- * the importer created carry its `pi:<sessionId>:<entryId>:<suffix>` localId
- * scheme (hub/src/web/routes/localSessions/importLocalTranscript.ts persists
- * the transcript ids verbatim); live Pi prompts get UUID localIds and may type
- * the literal as ordinary text. Other flavors are not checked at all, and the
- * importer form must appear as a whole line.
+ * with newlines), so the attachments-array guard cannot see them. Importer
+ * rows carry a two-part signature: the `pi:<sessionId>:<entryId>:<suffix>`
+ * localId scheme (hub/src/web/routes/localSessions/importLocalTranscript.ts
+ * persists the transcript ids verbatim) plus `meta.sentFrom: 'cli'`
+ * (importedUser in cli/src/modules/common/piSessions.ts). The REST message
+ * endpoint accepts any nonempty client localId and stamps `sentFrom:
+ * 'webapp'` (hub/src/web/routes/messages.ts), so a live prompt may reuse a
+ * `pi:`-prefixed localId — sentFrom must match too. Other flavors are not
+ * checked at all, and the importer form must appear as a whole line.
  */
 const PI_IMAGE_ATTACHMENT_LINE = /^\[Image attachment: [^\]\n]+\]$/m
 const PI_IMPORTED_LOCAL_ID_PREFIX = 'pi:'
 
-function userText(value: unknown, sourceFlavor: string, localId: string | null): string {
+function userText(value: unknown, sourceFlavor: string, localId: string | null, recordMeta: unknown): string {
     if (isObject(value)) {
         if (Array.isArray(value.attachments) && value.attachments.length > 0) {
             throw new Error('Portable branches do not transfer attachments; choose a boundary before the attachment')
         }
         const text = value.type === 'text' && typeof value.text === 'string' ? value.text : ''
-        if (sourceFlavor === 'pi' && localId?.startsWith(PI_IMPORTED_LOCAL_ID_PREFIX) && PI_IMAGE_ATTACHMENT_LINE.test(text)) {
+        const sentFrom = isObject(recordMeta) ? recordMeta.sentFrom : null
+        if (sourceFlavor === 'pi' && localId?.startsWith(PI_IMPORTED_LOCAL_ID_PREFIX) && sentFrom === 'cli' && PI_IMAGE_ATTACHMENT_LINE.test(text)) {
             throw new Error('Portable branches do not transfer attachments; choose a boundary before the attachment')
         }
         return text
@@ -79,7 +83,7 @@ function referenceEntries(message: StoredMessage, sourceFlavor: string): Referen
     if (!record) return []
     if (record.role === 'user') {
         if (!isUserInputMessage(message.content)) return []
-        const text = userText(record.content, sourceFlavor, message.localId)
+        const text = userText(record.content, sourceFlavor, message.localId, record.meta)
         return text ? [{ role: 'user', text }] : []
     }
     if (record.role !== 'agent' || !isObject(record.content)) return []
