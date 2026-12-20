@@ -70,7 +70,7 @@ class OpenAILiveSession implements VoiceSession {
     private readonly deferredPermissions = new Map<string, string>()
     private readonly pendingCommentary = new Map<string, PendingCommentary>()
     private readonly latePermissionCommentary = new Map<string, string>()
-    private pendingBriefing = false
+    private pendingOpening: 'brief' | 'greet' | null = null
     private readonly announcedPermissions = new Set<string>()
     private readonly submittingPermissions = new Set<string>()
     onStatusChange?: StatusCallback
@@ -95,7 +95,7 @@ class OpenAILiveSession implements VoiceSession {
         for (const commentary of this.pendingCommentary.values()) clearTimeout(commentary.timeout)
         this.pendingCommentary.clear()
         this.latePermissionCommentary.clear()
-        this.pendingBriefing = false
+        this.pendingOpening = null
         this.announcedPermissions.clear()
         this.submittingPermissions.clear()
         this.pendingMicrophone?.getTracks().forEach(track => track.stop())
@@ -213,16 +213,10 @@ class OpenAILiveSession implements VoiceSession {
                             const announcements = this.deferredAnnouncements ?? []
                             this.deferredPermissions.clear()
                             this.deferredAnnouncements = null
-                            this.pendingBriefing = isVoiceProactiveSummaryEnabled()
-                            if (pending.size || announcements.length) {
-                                for (const [id, message] of pending) this.sendSpokenUpdate(message, id)
-                                for (const announcement of announcements) this.sendTextMessage(announcement)
-                                this.sendBriefingWhenReady()
-                            } else if (this.pendingBriefing) {
-                                this.sendBriefingWhenReady()
-                            } else {
-                                this.sendTextMessage('Greet the user and invite them to speak.')
-                            }
+                            this.pendingOpening = isVoiceProactiveSummaryEnabled() ? 'brief' : 'greet'
+                            for (const [id, message] of pending) this.sendSpokenUpdate(message, id)
+                            for (const announcement of announcements) this.sendTextMessage(announcement)
+                            this.sendOpeningWhenReady()
                         }
                     } else if (event.type === 'session.output_audio.delta' && event.delta) {
                         this.player?.enqueue(event.delta)
@@ -235,7 +229,7 @@ class OpenAILiveSession implements VoiceSession {
                                 clearTimeout(update.timeout)
                                 const pending = update.permissionId ? getPendingPermissionAnnouncements(config.sessionId) : undefined
                                 if (update.permissionId && pending && !pending.has(update.permissionId)) {
-                                    this.sendBriefingWhenReady()
+                                    this.sendOpeningWhenReady()
                                 } else {
                                     this.appendCommentary(
                                         `Tell the user about ${update.label}, including the relevant details and any decision requested.`,
@@ -375,7 +369,7 @@ class OpenAILiveSession implements VoiceSession {
         clearTimeout(update.timeout)
         for (const id of update.eventIds) this.pendingSpokenUpdates.delete(id)
         this.onMissedAnnouncement?.()
-        this.sendBriefingWhenReady()
+        this.sendOpeningWhenReady()
     }
 
     private settleCommentary(eventId: string, accepted: boolean): void {
@@ -392,15 +386,22 @@ class OpenAILiveSession implements VoiceSession {
         if (!commentary) return
         clearTimeout(commentary.timeout)
         this.pendingCommentary.delete(eventId)
-        if (!accepted) this.onMissedAnnouncement?.()
-        else if (commentary.permissionId) this.announcedPermissions.add(commentary.permissionId)
-        this.sendBriefingWhenReady()
+        if (accepted) {
+            if (commentary.permissionId) this.announcedPermissions.add(commentary.permissionId)
+            if (this.pendingOpening === 'greet') this.pendingOpening = null
+        } else {
+            this.onMissedAnnouncement?.()
+        }
+        this.sendOpeningWhenReady()
     }
 
-    private sendBriefingWhenReady(): void {
-        if (!this.pendingBriefing || this.pendingCommentary.size || this.pendingSpokenUpdates.size) return
-        this.pendingBriefing = false
-        this.sendTextMessage('Give a brief spoken summary of the connected coding session using the latest chat context.')
+    private sendOpeningWhenReady(): void {
+        const opening = this.pendingOpening
+        if (!opening || this.pendingCommentary.size || this.pendingSpokenUpdates.size) return
+        this.pendingOpening = null
+        this.sendTextMessage(opening === 'brief'
+            ? 'Give a brief spoken summary of the connected coding session using the latest chat context.'
+            : 'Greet the user and invite them to speak.')
     }
 
     private appendContext(
@@ -471,7 +472,7 @@ class OpenAILiveSession implements VoiceSession {
     }
 
     sendReadyUpdate(update: string): void {
-        if (!this.deferredAnnouncements && !this.pendingBriefing) this.sendTextMessage(update)
+        if (!this.deferredAnnouncements && this.pendingOpening !== 'brief') this.sendTextMessage(update)
     }
 
     sendContextualUpdate(update: string): void {

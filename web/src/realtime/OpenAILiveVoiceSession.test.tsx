@@ -161,14 +161,14 @@ it.each([false, true])('announces a pending permission before a single opening b
     }
 })
 
-it('briefs the user without announcing a permission resolved while its context was in flight', async () => {
+it.each([true, false])('opens after the only permission resolves during context delivery, briefing=%s', async (briefing) => {
     const session = { id: 'coding-session', agentState: { requests: {
         permission: { tool: 'Read', arguments: { path: 'a'.repeat(600) } },
     } } } as unknown as Session
     let current = session
     registerVoiceHooksStore(() => current, () => [])
     setup()
-    localStorage.setItem('hapi-voice-proactive', 'true')
+    localStorage.setItem('hapi-voice-proactive', String(briefing))
     const started = startRealtimeSession(session.id, '')
     await waitFor(() => expect(Socket.instances).toHaveLength(1))
     const [socket] = Socket.instances
@@ -181,7 +181,7 @@ it('briefs the user without announcing a permission resolved while its context w
     for (const chunk of chunks) await socket.receive({ type: 'session.thinking.appended', client_event_id: chunk.event_id })
 
     expect(socket.sentEvents().slice(chunks.length)).toEqual([
-        expect.objectContaining({ type: 'session.commentary.append', content: expect.stringContaining('brief spoken summary') }),
+        expect.objectContaining({ type: 'session.commentary.append', content: expect.stringContaining(briefing ? 'brief spoken summary' : 'Greet the user') }),
     ])
 })
 
