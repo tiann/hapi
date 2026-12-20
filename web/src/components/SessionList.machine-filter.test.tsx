@@ -804,6 +804,30 @@ describe('SessionList machine filter', () => {
         }
     )
 
+    it('reopens Pinned when Online machines only is cleared while Blocked only stays on', () => {
+        const pins = ['machine-1', 'machine-2'].map(machineId => makeSession({
+            id: machineId,
+            globalPinned: true,
+            updatedAt: Date.now(),
+            metadata: { machineId, name: machineId, path: '/work/hapi' },
+            lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' }
+        }))
+        renderSessionList(pins, { 'machine-1': makeMachine({ id: 'machine-1' }) })
+        const header = () => screen.getByTitle('Pinned sessions')
+        const toggleOnline = () => fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Online machines only' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        toggleOnline()
+        expect(document.querySelector('[data-session-id="machine-1"]')).toBeTruthy()
+        expect(document.querySelector('[data-session-id="machine-2"]')).toBeNull()
+
+        fireEvent.click(header())
+        expect(header()).toHaveAttribute('aria-expanded', 'false')
+        toggleOnline()
+        expect(header()).toHaveAttribute('aria-expanded', 'true')
+        expect(document.querySelector('[data-session-id="machine-2"]')).toBeTruthy()
+    })
+
     it('keeps online history and excludes offline and unidentified sessions before grouping', () => {
         const sessions = [
             ...multiMachineSessions,
@@ -1178,6 +1202,7 @@ describe('SessionList machine filter', () => {
             'Activenow',
             'Workingonly',
             'Withdraftsonly',
+            'Blockedonly',
             'All(2)',
             'Mint(1)',
             'Teemo(1)'
@@ -1189,7 +1214,7 @@ describe('SessionList machine filter', () => {
 })
 
 describe('SessionList session filter menu', () => {
-    it('lists unread, date, active, working, and scratchlist and closes when clicking outside', () => {
+    it('lists unread, date, active, working, scratchlist, and blocked and closes when clicking outside', () => {
         renderSessionList([
             makeSession({ id: 'session-1', metadata: { path: '/work/hapi', name: 'Session one' } })
         ])
@@ -1209,7 +1234,8 @@ describe('SessionList session filter menu', () => {
             'Updated date',
             'Active now',
             'Working only',
-            'With drafts only'
+            'With drafts only',
+            'Blocked only'
         ])
 
         fireEvent.click(screen.getByRole('button', { name: 'Close' }))
@@ -1362,6 +1388,56 @@ describe('SessionList session filter menu', () => {
         expect(screen.getByTitle('/work/job')).toBeTruthy()
         expect(screen.queryByTitle('/work/idle')).toBeNull()
         expect(screen.queryByTitle('/work/disconnected')).toBeNull()
+    })
+
+    it('filters to blocked sessions with Blocked only, AND-composed with other lenses (#1996)', () => {
+        renderSessionList([
+            makeSession({
+                id: 'blocked-one',
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+                metadata: { path: '/work/blocked', name: 'Blocked session' }
+            }),
+            makeSession({ id: 'fine-one', metadata: { path: '/work/fine', name: 'Fine session' } })
+        ])
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+
+        // Blocked sessions float into their own section (#1717), so they are
+        // not found by directory-group title — assert by row id instead.
+        expect(document.querySelector('[data-session-id="blocked-one"]')).toBeTruthy()
+        expect(document.querySelector('[data-session-id="fine-one"]')).toBeNull()
+    })
+
+    it('AND-composes Blocked only with Working only (#1996)', () => {
+        renderSessionList([
+            makeSession({
+                id: 'blocked-working',
+                active: true,
+                backgroundTaskCount: 1,
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+                metadata: { path: '/work/blocked-working', name: 'Blocked working session' }
+            }),
+            makeSession({
+                id: 'blocked-idle',
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+                metadata: { path: '/work/blocked-idle', name: 'Blocked idle session' }
+            }),
+            makeSession({
+                id: 'working-fine',
+                active: true,
+                thinking: true,
+                metadata: { path: '/work/working-fine', name: 'Working fine session' }
+            })
+        ])
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Working only' }))
+
+        expect(document.querySelector('[data-session-id="blocked-working"]')).toBeTruthy()
+        expect(document.querySelector('[data-session-id="blocked-idle"]')).toBeNull()
+        expect(document.querySelector('[data-session-id="working-fine"]')).toBeNull()
     })
 
     it('keeps the existing unread filter behavior behind the unified menu', () => {
