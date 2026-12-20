@@ -2023,6 +2023,36 @@ describe('MessageService.sweepImmediateQueuedOnSessionEnd — scheduled rows are
         ).toBeUndefined()
     })
 
+    it('group-member waiting notice row (hapi-member-waiting: localId) is exempt from session-end sweep and replays on attach', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'member-waiting-sweep-exempt')
+        const publisher = makePublisher()
+        const now = Date.now()
+        const noticeLocalId = 'hapi-member-waiting:member-1:perm-1'
+
+        store.messages.addMessage(
+            session.id,
+            { role: 'user', content: { type: 'text', text: '[hapi notice] Member waiting' } },
+            noticeLocalId
+        )
+        store.messages.addMessage(
+            session.id,
+            { role: 'user', content: { type: 'text', text: 'ordinary' } },
+            'local-ordinary'
+        )
+
+        const service = new MessageService(store, makeNoopIo(), publisher as any)
+        const result = service.sweepImmediateQueuedOnSessionEnd(session.id, now)
+
+        expect(result?.localIds).toEqual(['local-ordinary'])
+        expect(store.messages.getUninvokedLocalMessages(session.id).find((m) => m.localId === noticeLocalId)?.invokedAt).toBeNull()
+
+        const { io, cliEmitted } = makeTrackingIo()
+        const service2 = new MessageService(store, io, publisher as any)
+        expect(service2.replayImmediateQueuedMessages(session.id)).toBe(1)
+        expect(cliEmitted).toHaveLength(1)
+    })
+
     it('duplicate ACK on a peer row preserves the original consumption timestamp (first-write-wins)', () => {
         const store = makeStore()
         const session = makeSession(store, 'peer-dup-ack')
