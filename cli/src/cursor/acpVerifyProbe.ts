@@ -25,7 +25,8 @@ import { tmpdir } from 'node:os'
  * above). Needed because this probe spawns with `shell: true` on win32,
  * where Node joins [command, ...args] into one string with no per-argument
  * quoting — an untrusted cwd containing a space would otherwise split into
- * multiple argv tokens and truncate --workspace's value.
+ * multiple argv tokens and truncate --workspace's value. If this algorithm
+ * changes, update shellQuote.ts's copy too (and vice versa).
  */
 export function windowsCommandQuote(value: string): string {
     if (/[%!\r\n]/.test(value)) {

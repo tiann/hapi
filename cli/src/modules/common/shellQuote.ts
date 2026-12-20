@@ -19,7 +19,14 @@ export function shellQuote(value: string): string {
     return '"' + value.replace(/(["\\$`])/g, '\\$1') + '"';
 }
 
-/** Quote one argv element using the CommandLineToArgvW escaping convention. */
+/**
+ * Quote one argv element using the CommandLineToArgvW escaping convention.
+ *
+ * Duplicated (not imported) at cli/src/cursor/acpVerifyProbe.ts, which hub
+ * also carries byte-for-byte at hub/src/cursor/acpVerifyProbe.ts — hub has
+ * no existing import channel to this package. If this algorithm changes,
+ * update those two copies too.
+ */
 export function windowsCommandQuote(value: string): string {
     // cmd.exe expands %VAR% even inside quotes, and may expand !VAR! when its
     // caller enables delayed expansion. There is no context-free escaping that
