@@ -70,6 +70,8 @@ vi.mock('@/utils/process', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/process')>(),
     isWindows: () => false,
     isProcessAlive: mocks.alive,
+    // Fake child PIDs are process leaders even if /proc assigns the same IDs to unrelated threads.
+    getProcessThreadGroupId: (pid: number) => pid,
     getProcessStartMarker: mocks.startMarker,
     getSystemBootId: mocks.bootId,
     killProcess: mocks.kill,
