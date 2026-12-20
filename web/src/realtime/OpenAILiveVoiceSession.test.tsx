@@ -126,8 +126,8 @@ it('sends the persona after upgrade and queues permission speech during history 
 })
 
 it('starts the setup timeout only after a slow microphone grant', async () => {
-    let current: Session | null = null
-    const { status } = setup(false, () => current)
+    let current: Pick<Session, 'id' | 'agentState'> | null = null
+    const { status } = setup(false, () => current as Session | null)
     let grant!: (microphone: MediaStream) => void
     const permission = new Promise<MediaStream>(resolve => { grant = resolve })
     mocks.getMicrophone.mockReturnValueOnce(permission)
@@ -140,7 +140,7 @@ it('starts the setup timeout only after a slow microphone grant', async () => {
     voiceHooks.onPermissionRequested('coding-session', 'pending-before-grant', 'Read', { path: 'original.txt' })
     current = { id: 'coding-session', agentState: { requests: {
         'pending-before-grant': { tool: 'Read', arguments: { path: 'current.txt' } },
-    } } } as Session
+    } } }
     const microphone = { getTracks: () => [] } as unknown as MediaStream
     await act(async () => { grant(microphone) })
     const [socket] = Socket.instances
