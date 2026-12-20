@@ -2607,17 +2607,23 @@ describe('ApiSessionClient backfilled agent messages', () => {
         }
     })
 
-    it('resolves unconfirmed without emitting when the socket is not connected', async () => {
+    it('resolves deferred without emitting when the client is active but the socket is disconnected', async () => {
         const { client, socket } = connectedClient()
         let messageEmits = 0
         socket.emitWithAckImpl = async (event) => {
             if (event === 'message') messageEmits += 1
             return { result: 'stored' }
         }
+        // Hub restart: the client stays attached while socket.io reconnects.
+        // A send that cannot reach the hub is deferred, not unconfirmed —
+        // 'unconfirmed' would burn the caller's retry budget for a send
+        // that was never made.
+        expect(client.isActive()).toBe(true)
         socket.connected = false
 
-        await expect(client.sendBackfilledAgentMessage(body, localId)).resolves.toBe('unconfirmed')
+        await expect(client.sendBackfilledAgentMessage(body, localId)).resolves.toBe('deferred')
         expect(messageEmits).toBe(0)
+        expect(socket.timeoutEmits.some(entry => entry.event === 'message')).toBe(false)
         client.close()
     })
 })

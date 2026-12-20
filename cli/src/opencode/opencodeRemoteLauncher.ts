@@ -3137,13 +3137,14 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
      * Sends one backfilled tool-call/result message through the hub's
      * acknowledged path under its stable local id and reports how the send
      * resolved. The reconciler keeps the call unseen until both of its sends
-     * are confirmed stored, so a deferred send (the hub's rewind fence) or a
-     * lost acknowledgement is retried on a later pass under the same lifetime
-     * id and local id. A pass while the client is not active never reaches
-     * the hub: it is reported deferred — not an ack timeout — so it does not
-     * burn the reconciler's retry budget for a hub that never acks. Unlike
-     * the live path this does not feed `markSeen`: the reconciler owns the
-     * dedupe state of its own emissions.
+     * are confirmed stored, so a deferred send (the hub's rewind fence or a
+     * missing hub connection) or a lost acknowledgement is retried on a later
+     * pass under the same lifetime id and local id. A pass while the client
+     * is not active, or the hub connection is missing, never reaches the hub:
+     * it is reported deferred — not an ack timeout — so it does not burn the
+     * reconciler's retry budget for a hub that never acks. Unlike the live
+     * path this does not feed `markSeen`: the reconciler owns the dedupe
+     * state of its own emissions.
      */
     private async sendBackfilledAgentMessage(message: AgentMessage, createdAt: number, localId: string): Promise<BackfillSendOutcome> {
         if (!this.session.client.isActive()) return 'deferred';

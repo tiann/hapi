@@ -1145,6 +1145,54 @@ describe('OpencodeToolCallReconciler', () => {
         expect(abandoned).toHaveLength(1);
     });
 
+    it('does not abandon a call whose sends were deferred by a disconnected client and stores it once the connection returns', async () => {
+        const emitted: Emitted[] = [];
+        const abandoned: string[][] = [];
+        // Hub restart: every send during the outage is reported deferred
+        // (the client never reached the hub), so none of them count toward
+        // the abandon budget. The first pass after the connection returns
+        // stores the pair.
+        let disconnected = true;
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isRuntimeBusy: () => false,
+            onMessage: (message, createdAt, localId) => {
+                emitted.push({ message, createdAt, localId });
+                return disconnected ? 'deferred' : 'stored';
+            },
+            onAbandon: localIds => { abandoned.push(localIds); },
+            databasePath: '/unused/opencode.db',
+            openDatabase: async () => fakeDb({
+                sessions: [['ses_root', null]],
+                parts: [toolPart({ callId: 'call-reconnect', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 })]
+            }),
+            now: () => NOW
+        });
+        // Passes 1-3: the outage defers each send of the call (its result is
+        // never sent — that would orphan a row referencing a call that never
+        // stored). Nothing is abandoned and the call stays unseen.
+        for (let pass = 0; pass < 3; pass++) await reconciler.runOnce();
+        expect(emitted).toHaveLength(3);
+        expect(abandoned).toHaveLength(0);
+        // The connection is back: the resend carries the same lifetime id and
+        // local ids, stores the call and then its result, and the call counts
+        // as seen.
+        disconnected = false;
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(5);
+        const lifetimeId = (emitted[0].message as ToolCallMessage).id;
+        expect(emitted[3].message).toMatchObject({ type: 'tool_call', id: lifetimeId });
+        expect(emitted[4].message).toMatchObject({ type: 'tool_result', id: lifetimeId });
+        // The call's resend reuses the local id from the outage passes; the
+        // result is sent for the first time under its stable local id.
+        expect(emitted[3].localId).toBe(emitted[0].localId);
+        expect(emitted[4].localId).toBe(`opencode-backfill:${lifetimeId}:result`);
+        // Marked seen: no further sends.
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(5);
+    });
+
     it('re-checks eligibility against the payload row version before emitting', async () => {
         // The metadata row read says "running, old": its aged time_updated
         // passes the terminal-age prefilter. By the payload read the second

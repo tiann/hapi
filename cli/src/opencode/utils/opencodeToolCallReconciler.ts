@@ -60,9 +60,10 @@ const MAX_UNCONFIRMED_BACKFILL_SENDS = 3;
 
 /**
  * What one backfilled send resolved to: 'stored' (the hub durably holds the
- * row), 'deferred' (its rewind fence owns the transcript; retry, never count
- * toward the abandon budget) or 'unconfirmed' (no acknowledgement arrived —
- * a timed-out ack or a missing connection).
+ * row), 'deferred' (nothing reached the hub — its rewind fence owns the
+ * transcript, or the client had no connection; retry, never count toward the
+ * abandon budget) or 'unconfirmed' (the send went out on a connected socket
+ * but its acknowledgement timed out or was malformed).
  */
 export type BackfillSendOutcome = 'stored' | 'deferred' | 'unconfirmed';
 

@@ -1289,12 +1289,15 @@ if (isReconnect) {
      * each (session, localId) pair once, so a resend of a send whose
      * acknowledgement was lost returns the row the hub already holds instead
      * of appending a duplicate. Resolves 'stored' when the hub durably holds
-     * the row, 'deferred' while its rewind fence owns the transcript, and
-     * 'unconfirmed' when no acknowledgement arrived (a timed-out ack or a
-     * missing connection).
+     * the row, 'deferred' when the send cannot reach the hub right now — its
+     * rewind fence owns the transcript, or the client is not active or has no
+     * connection, in which case nothing was emitted and the caller retries
+     * without counting the attempt toward its retry budget — and
+     * 'unconfirmed' only when an acknowledgement was actually sent on a
+     * connected socket and never arrived (a timed-out or malformed ack).
      */
     sendBackfilledAgentMessage(body: unknown, localId: string, createdAt?: number): Promise<'stored' | 'deferred' | 'unconfirmed'> {
-        if (this.state !== 'active' || !this.socket?.connected) return Promise.resolve('unconfirmed')
+        if (this.state !== 'active' || !this.socket?.connected) return Promise.resolve('deferred')
         const content = {
             role: 'agent',
             content: {
