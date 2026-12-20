@@ -44,6 +44,7 @@ import {
     waitUntilSessionActive,
 } from './sessionJobWake'
 import { SessionReceiptService } from './sessionReceiptService'
+import { isOpenCodeRewindPending } from './opencodeRewindPolicy'
 
 import { isUserInputMessage } from '../store/sessionUserActivity'
 import { EventPublisher, type SyncEventListener } from './eventPublisher'
@@ -4897,8 +4898,7 @@ export class SyncEngine {
     }
 
     private openCodeRewindPending(sessionId: string): boolean {
-        const phase = (this.store.sessions.getSession(sessionId)?.metadata as Session['metadata'])?.opencodeRewind?.phase
-        return phase === 'reserved' || phase === 'prepared' || phase === 'unknown'
+        return isOpenCodeRewindPending(this.store.sessions.getSession(sessionId)?.metadata)
     }
 
     private async rewindOpenCode(session: Session, namespace: string, localId: string): Promise<{ type: 'success' } | { type: 'error'; message: string }> {

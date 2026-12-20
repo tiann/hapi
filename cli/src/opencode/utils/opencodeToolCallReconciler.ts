@@ -30,6 +30,13 @@ import { normalizeAcpToolContent, resolveToolResultOutput } from '@/agent/backen
  *   in-memory dedupe set (`markSeen`, fed by the launcher for every tool
  *   event it emits).
  *
+ * Emitted messages are marked backfill messages: the hub fences them while
+ * an OpenCode rewind is pending and acknowledges each send as stored or
+ * deferred. A call counts as seen only once both of its sends are acked
+ * stored; a deferred, timed-out or unconnected send leaves it unseen so a
+ * later pass resends the pair under the same lifetime id (the hub merges a
+ * tool call upserted under an id it already stored).
+ *
  * Every failure (locked database, malformed JSON, missing columns) is logged
  * at debug and skipped — nothing is ever thrown into the launcher.
  */
@@ -101,9 +108,12 @@ export type OpencodeToolCallReconcilerOptions = {
     /**
      * Emitter for each backfilled message: a `tool_call` followed by its
      * `tool_result`, shaped exactly like the ACP path's agent messages.
-     * `createdAt` is the epoch ms the hub should stamp the row with.
+     * `createdAt` is the epoch ms the hub should stamp the row with. Returns
+     * whether the hub confirmed the message as stored: false (deferred by
+     * the rewind fence, lost acknowledgement, no connection) keeps the call
+     * unseen so a later pass resends it under the same lifetime id.
      */
-    onMessage: (message: AgentMessage, createdAt: number) => void;
+    onMessage: (message: AgentMessage, createdAt: number) => boolean | Promise<boolean>;
     /** Defaults to `resolveOpencodeDatabasePath()`. */
     databasePath?: string;
     /** Defaults to the read-only bun:sqlite opener. */
@@ -127,6 +137,14 @@ type ToolPartRow = {
     call_id?: unknown;
     time_created?: unknown;
     time_updated?: unknown;
+};
+
+/** A part's stored payload together with the row's current key columns. */
+type ToolPartPayload = {
+    data: string;
+    timeCreated: number;
+    timeUpdated: number;
+    callId: string | null;
 };
 
 /**
@@ -181,10 +199,18 @@ export class OpencodeToolCallReconciler {
     /**
      * Native tool call ids HAPI has already shown in this run — filled from
      * every tool event the ACP path emits (see `markSeen`) and from every
-     * call this reconciler emits itself, under the session-scoped spelling
-     * `seenKey` produces.
+     * call whose sends the hub acked as stored, under the session-scoped
+     * spelling `seenKey` produces.
      */
     private readonly seenNativeCallIds = new Set<string>();
+
+    /**
+     * Lifetime id of each emitted call, keyed like `seenNativeCallIds`. A
+     * retry after a deferred or lost acknowledgement reuses the same id, so
+     * the hub merges a copy that was stored anyway instead of adding a
+     * second card.
+     */
+    private readonly lifetimeIdsBySeenKey = new Map<string, string>();
 
     constructor(options: OpencodeToolCallReconcilerOptions) {
         this.options = options;
@@ -235,8 +261,8 @@ export class OpencodeToolCallReconciler {
     }
 
     /**
-     * One reconciliation pass. Returns the number of calls emitted; every
-     * failure is logged at debug and reported as zero.
+     * One reconciliation pass. Returns the number of calls the hub confirmed
+     * as stored; every failure is logged at debug and reported as zero.
      */
     async runOnce(): Promise<number> {
         if (this.stopped || this.disabled || this.running) return 0;
@@ -262,7 +288,7 @@ export class OpencodeToolCallReconciler {
             const windowStart = this.options.attachedAtMs;
             for (const sessionId of scope) {
                 for (const row of this.readToolParts(db, sessionId, windowStart)) {
-                    if (this.emitPart(db, sessionId, row, windowStart, nowMs)) emitted++;
+                    if (await this.emitPart(db, sessionId, row, windowStart, nowMs)) emitted++;
                 }
             }
             return emitted;
@@ -423,11 +449,15 @@ export class OpencodeToolCallReconciler {
     }
 
     /**
-     * Fetches one row's stored payload by its primary key. Null when the row
-     * has no usable key, vanished between the two queries, or the read
-     * failed — every case skips the row like any other ineligible one.
+     * Fetches one row's stored payload by its primary key, together with the
+     * row's current window/age timestamps and call id: the second OpenCode
+     * process can complete the call between the two queries, and the
+     * eligibility re-check plus the emitted `createdAt` must read the same
+     * row version as the payload. Null when the row has no usable key,
+     * vanished between the two queries, or the read failed — every case
+     * skips the row like any other ineligible one.
      */
-    private readToolPartData(db: ReconcilerDatabase, row: ToolPartRow): string | null {
+    private readToolPartPayload(db: ReconcilerDatabase, row: ToolPartRow): ToolPartPayload | null {
         // Empty strings count as absent, same as null.
         const messageId = asString(row.message_id) || null;
         const ordinal = typeof row.ordinal === 'number' ? row.ordinal : null;
@@ -436,9 +466,13 @@ export class OpencodeToolCallReconciler {
             return null;
         }
         try {
-            const fetched = db.prepare('SELECT data FROM session_part WHERE message_id = ? AND ordinal = ?')
-                .get(messageId, ordinal) as { data?: unknown } | undefined;
-            return typeof fetched?.data === 'string' ? fetched.data : null;
+            const fetched = db.prepare('SELECT data, time_created, time_updated, call_id FROM session_part WHERE message_id = ? AND ordinal = ?')
+                .get(messageId, ordinal) as { data?: unknown; time_created?: unknown; time_updated?: unknown; call_id?: unknown } | undefined;
+            if (typeof fetched?.data !== 'string') return null;
+            const timeCreated = typeof fetched.time_created === 'number' ? fetched.time_created : null;
+            const timeUpdated = typeof fetched.time_updated === 'number' ? fetched.time_updated : null;
+            if (timeCreated === null || timeUpdated === null) return null;
+            return { data: fetched.data, timeCreated, timeUpdated, callId: asString(fetched.call_id) };
         } catch (error) {
             logger.debug('[opencode-tool-call-reconciler] tool part payload read failed', error);
             return null;
@@ -460,8 +494,8 @@ export class OpencodeToolCallReconciler {
         return this.seenNativeCallIds.has(this.seenKey(sessionId, nativeCallId));
     }
 
-    /** Emits one eligible part; returns whether anything was emitted. */
-    private emitPart(db: ReconcilerDatabase, sessionId: string, row: ToolPartRow, windowStart: number, nowMs: number): boolean {
+    /** Emits one eligible part; returns whether the hub confirmed it stored. */
+    private async emitPart(db: ReconcilerDatabase, sessionId: string, row: ToolPartRow, windowStart: number, nowMs: number): Promise<boolean> {
         const timeCreated = typeof row.time_created === 'number' ? row.time_created : null;
         const timeUpdated = typeof row.time_updated === 'number' ? row.time_updated : null;
         if (timeCreated === null || timeUpdated === null) return false;
@@ -474,11 +508,11 @@ export class OpencodeToolCallReconciler {
         if (timeUpdated > nowMs - this.terminalAgeMs) return false;
         const storedCallId = asString(row.call_id);
         if (storedCallId !== null && this.isSeen(sessionId, storedCallId)) return false;
-        const data = this.readToolPartData(db, row);
-        if (data === null) return false;
+        const payload = this.readToolPartPayload(db, row);
+        if (payload === null) return false;
         let part: unknown;
         try {
-            part = JSON.parse(data);
+            part = JSON.parse(payload.data);
         } catch (error) {
             logger.debug('[opencode-tool-call-reconciler] malformed tool part skipped', error);
             return false;
@@ -487,23 +521,32 @@ export class OpencodeToolCallReconciler {
         const state = isObject(part.state) ? part.state : null;
         if (!state) return false;
         if (!TERMINAL_PART_STATUSES.has(asString(state.status) ?? '')) return false;
+        // Re-check the window, terminal age and seen set against the payload
+        // row's own version: the metadata row read above and this fetch can
+        // straddle the second OpenCode process completing the call, and
+        // emitting on the older version would judge eligibility by a row
+        // that no longer exists and stamp it with stale timestamps.
+        if (payload.timeCreated < windowStart) return false;
+        if (payload.timeUpdated > nowMs - this.terminalAgeMs) return false;
         // Empty strings count as absent, same as null.
-        const nativeCallId = asString(part.id) || asString(row.call_id);
+        const nativeCallId = asString(part.id) || payload.callId;
         if (!nativeCallId || this.isSeen(sessionId, nativeCallId)) return false;
         const name = asString(part.name);
         if (!name) return false;
 
         // Built from the session-scoped native id: a child card carries the
         // same `<childSessionId>:<callId>#<uuid>` spelling the live ACP path
-        // emits, and the launcher's markSeen loopback lands on this run's
-        // dedupe key instead of the root session's.
-        const lifetimeId = formatToolCallLifetimeId(this.seenKey(sessionId, nativeCallId));
-        // Mark before emitting: a send failure must not turn the next tick
-        // into a duplicate card (at most once per run).
-        this.seenNativeCallIds.add(this.seenKey(sessionId, nativeCallId));
+        // emits, and the dedupe key stays scoped to the session that owns
+        // the call id.
+        const key = this.seenKey(sessionId, nativeCallId);
+        let lifetimeId = this.lifetimeIdsBySeenKey.get(key);
+        if (lifetimeId === undefined) {
+            lifetimeId = formatToolCallLifetimeId(key);
+            this.lifetimeIdsBySeenKey.set(key, lifetimeId);
+        }
         const canonical = canonicalizeDiffToolInput(state.input, name);
         const title = asString(state.title);
-        this.options.onMessage({
+        const callStored = await this.options.onMessage({
             type: 'tool_call',
             id: lifetimeId,
             // Live cards name the call after its title first
@@ -513,13 +556,25 @@ export class OpencodeToolCallReconciler {
             input: canonical ? canonical.input : state.input,
             status: state.status === 'completed' ? 'completed' : 'failed',
             ...(title ? { title } : {})
-        }, timeCreated);
-        this.options.onMessage({
+        }, payload.timeCreated);
+        if (!callStored) {
+            // Deferred by the hub's rewind fence, or the acknowledgement was
+            // lost: keep the call unseen (and skip its result, which would
+            // orphan a row referencing a call that never stored) so a later
+            // pass resends the pair under the same lifetime id.
+            return false;
+        }
+        const resultStored = await this.options.onMessage({
             type: 'tool_result',
             id: lifetimeId,
             output: reconciledToolResultOutput(state),
             status: state.status === 'completed' ? 'completed' : 'failed'
-        }, timeUpdated);
+        }, payload.timeUpdated);
+        if (!resultStored) return false;
+        // Both sends confirmed stored: only now count the call as seen. A
+        // retry after a lost acknowledgement reuses the same lifetime id, so
+        // the hub merges the earlier copy instead of adding a second card.
+        this.seenNativeCallIds.add(key);
         return true;
     }
 }

@@ -1154,3 +1154,106 @@ describe('updates sent without an acknowledgement', () => {
         expect(store.sessions.getSession(session.id)?.agentState).toBeNull()
     })
 })
+
+describe('backfill fence while an OpenCode rewind is pending', () => {
+    function rewindOperation(phase: string) {
+        return {
+            operationId: 'op-1',
+            nativeSessionId: 'native-1',
+            workerId: 'worker-1',
+            requestedLocalId: 'boundary-1',
+            nativeMessageId: 'native-msg-1',
+            cutoffSeq: 1,
+            sourceEpoch: 0,
+            sourceMaxSeq: 4,
+            reservationVersion: 1,
+            sourceTranscriptHash: 'a'.repeat(64),
+            phase
+        }
+    }
+
+    // The resolve stub reads the live row on every call, like the production
+    // fresh resolve: the fence must see a reservation written after the
+    // session was created.
+    function harness(tag: string, phase?: string) {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession(tag, {}, null, 'default')
+        if (phase !== undefined) {
+            const current = store.sessions.getSessionByNamespace(session.id, 'default')!
+            store.sessions.updateSessionMetadata(session.id, { opencodeRewind: rewindOperation(phase) }, current.metadataVersion, 'default')
+        }
+        const socket = new FakeSocket()
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: store.sessions.getSessionByNamespace(session.id, 'default') as StoredSession }),
+            emitAccessError: () => { throw new Error('unexpected access error') }
+        })
+        return { store, session, socket }
+    }
+
+    function markedBackfillContent(callId: string): unknown {
+        return {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: { type: 'tool-call', callId, name: 'shell', input: { command: 'echo hi' }, status: 'completed' }
+            },
+            meta: { sentFrom: 'cli', isBackfilledToolCall: true }
+        }
+    }
+
+    it.each(['reserved', 'prepared', 'unknown'])('defers a marked backfill message while the rewind is %s', phase => {
+        const { store, session, socket } = harness('backfill-defer', phase)
+        const acks: unknown[] = []
+        socket.trigger('message', {
+            sid: session.id,
+            message: markedBackfillContent('call-1'),
+            createdAt: Date.now() - 1000
+        }, ack => acks.push(ack))
+
+        // The message is fenced: acknowledged as deferred, never stored, and
+        // not broadcast — the CLI retries it once the rewind settles.
+        expect(acks).toEqual([{ result: 'deferred' }])
+        expect(store.messages.getAllMessages(session.id)).toHaveLength(0)
+        expect(socket.roomEvents).toHaveLength(0)
+        store.close()
+    })
+
+    it.each([
+        ['committed', 'committed' as const],
+        ['rejected', 'rejected' as const],
+        ['absent', undefined]
+    ])('stores a marked backfill message and acks it stored when the rewind is %s', (_name, phase) => {
+        const { store, session, socket } = harness('backfill-store', phase)
+        const acks: unknown[] = []
+        socket.trigger('message', {
+            sid: session.id,
+            message: markedBackfillContent('call-1')
+        }, ack => acks.push(ack))
+
+        expect(acks).toEqual([{ result: 'stored' }])
+        const rows = store.messages.getAllMessages(session.id)
+        expect(rows).toHaveLength(1)
+        // The marker is part of the stored content, not stripped on the way in.
+        expect(rows[0]!.content).toMatchObject({ meta: { isBackfilledToolCall: true } })
+        store.close()
+    })
+
+    it.each([
+        ['unmarked', undefined],
+        ['marked false', false]
+    ])('stores an %s message while the rewind is reserved, without an acknowledgement', (_name, marked) => {
+        const { store, session, socket } = harness('backfill-unmarked', 'reserved')
+        const acks: unknown[] = []
+        const content = marked === undefined
+            ? toolCallContent('call-1')
+            : { ...toolCallContent('call-1') as object, meta: { sentFrom: 'cli', isBackfilledToolCall: marked } }
+        socket.trigger('message', { sid: session.id, message: content }, ack => acks.push(ack))
+
+        // The fence only touches marked messages: every other message keeps
+        // the existing un-acked path.
+        expect(acks).toEqual([])
+        expect(store.messages.getAllMessages(session.id)).toHaveLength(1)
+        store.close()
+    })
+})

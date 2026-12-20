@@ -1,4 +1,4 @@
-import type { ClientToServerEvents } from '@hapi/protocol'
+import type { ClientToServerEvents, MessageSendAck } from '@hapi/protocol'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import type { CopilotAgentMode } from '@hapi/protocol'
@@ -6,6 +6,7 @@ import type { AgentState, BackgroundTask, CodexCollaborationMode, Metadata, Perm
 import { getToolCallId, isRedundantGoalStatusEventContent } from '@hapi/protocol/messages'
 import type { Store, StoredSession } from '../../../store'
 import type { SyncEvent } from '../../../sync/syncEngine'
+import { isOpenCodeRewindPending } from '../../../sync/opencodeRewindPolicy'
 import { extractTodoWriteTodosFromMessageContent } from '../../../sync/todos'
 import { extractTeamStateFromMessageContent, applyTeamStateDelta } from '../../../sync/teams'
 import { extractBackgroundTasks } from '../../../sync/backgroundTasks'
@@ -111,11 +112,22 @@ function preserveHubOwnedMetadata(incoming: unknown, current: unknown): unknown 
         if (Object.prototype.hasOwnProperty.call(existing, key)) next[key] = existing[key]
         else delete next[key]
     }
-    const rewind = existing.opencodeRewind as { phase?: string } | undefined
-    if (rewind && ['reserved', 'prepared', 'unknown'].includes(rewind.phase ?? '')) {
+    if (isOpenCodeRewindPending(existing)) {
         for (const key of ['opencodeHistoryCheckpoint', 'conversationHistoryIndexes', 'conversationHistoryPoints']) next[key] = existing[key]
     }
     return next
+}
+
+/**
+ * True for the CLI's v2-storage backfill messages: the reconciler sends
+ * them through the acknowledged path so the hub can fence them while an
+ * OpenCode rewind is pending (see the `message` handler below).
+ */
+function isBackfillMarkedMessage(content: unknown): boolean {
+    if (!content || typeof content !== 'object' || Array.isArray(content)) return false
+    const meta = (content as { meta?: unknown }).meta
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return false
+    return (meta as { isBackfilledToolCall?: unknown }).isBackfilledToolCall === true
 }
 
 export type SessionHandlersDeps = {
@@ -168,7 +180,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         }
     })
 
-    socket.on('message', (data: unknown) => {
+    socket.on('message', (data: unknown, ack?: (response: MessageSendAck) => void) => {
         const parsed = messageSchema.safeParse(data)
         if (!parsed.success) {
             return
@@ -187,12 +199,28 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             })()
             : raw
 
-        const sessionAccess = resolveSessionAccess(sid)
+        // Backfill fence: a marked backfill message must not be stored while
+        // an OpenCode rewind owns the transcript — the changed transcript
+        // fails the reservation's source-hash check at preparation. Resolve
+        // fresh (the access memo can be ≤1s stale, which would miss a
+        // reservation made just now) and keep the check and the store inside
+        // this synchronous handler step so a reservation cannot slip between
+        // them. Unmarked messages keep the memoized resolve and the
+        // fire-and-forget path.
+        const backfillMarked = isBackfillMarkedMessage(content)
+        const sessionAccess = resolveSessionAccess(sid, backfillMarked ? { fresh: true } : undefined)
         if (!sessionAccess.ok) {
             emitAccessError('session', sid, sessionAccess.reason)
             return
         }
         const session = sessionAccess.value
+
+        if (backfillMarked && isOpenCodeRewindPending(session.metadata)) {
+            // Acknowledge the deferral so the CLI keeps the call unseen and
+            // resends it once the rewind settles.
+            ack?.({ result: 'deferred' })
+            return
+        }
 
         if (isRedundantGoalStatusEventContent(content)) {
             return
@@ -219,6 +247,9 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             ? store.messages.upsertToolCallMessage(sid, content, callId, localId, createdAt)
             : store.messages.addMessageSweepingLiveSnapshots(sid, content, localId, undefined, createdAt)
         const msg = stored.message
+        // The marked backfill message is durably stored (or merged into its
+        // existing card); acknowledge so the CLI stops retrying it.
+        if (backfillMarked) ack?.({ result: 'stored' })
         // A merged row keeps its first snapshot's createdAt for stable
         // ordering, but derived todo/team versions must strictly advance
         // (setSessionTodos/setSessionTeamState gate on *_updated_at < candidate),

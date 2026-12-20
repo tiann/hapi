@@ -601,7 +601,11 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 // Emitting mid-rewind would make the hub reject the applied
                 // report — the transcript hash and max seq moved.
                 isRuntimeBusy: () => this.promptInFlight || this.runtimeGate.isBlocked(),
-                onMessage: (message, createdAt) => this.handleAgentMessage(message, { createdAt })
+                // Backfilled messages go through the acknowledged path, not
+                // the normal emitter: the hub fences them while a rewind is
+                // pending and acks stored vs deferred, which is what decides
+                // whether the call counts as seen.
+                onMessage: (message, createdAt) => this.sendBackfilledAgentMessage(message, createdAt)
             });
             void this.toolCallReconciler.start();
         }
@@ -3125,6 +3129,22 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         } finally {
             this.onAcpCompactionUpdate = null;
         }
+    }
+
+    /**
+     * Sends one backfilled tool-call/result message through the hub's
+     * acknowledged path and reports whether the hub stored it. The reconciler
+     * keeps the call unseen until both of its sends are confirmed, so a
+     * deferred send (the hub's rewind fence) or a lost acknowledgement is
+     * retried on a later pass under the same lifetime id. Unlike the live
+     * path this does not feed `markSeen`: the reconciler owns the dedupe
+     * state of its own emissions.
+     */
+    private async sendBackfilledAgentMessage(message: AgentMessage, createdAt: number): Promise<boolean> {
+        const presented = presentQuestionToolCall(message);
+        const converted = convertAgentMessage(presented, this.currentBackendModel);
+        if (!converted) return false;
+        return this.session.client.sendBackfilledAgentMessage(converted, createdAt);
     }
 
     private handleAgentMessage(rawMessage: AgentMessage, origin?: { createdAt?: number }): void {

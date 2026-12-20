@@ -12,7 +12,7 @@ import type { RawJSONLines } from '@/claude/types'
 import { configuration } from '@/configuration'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from "@hapi/protocol"
 import type { SessionEndReason } from '@hapi/protocol'
-import type { ClientToServerEvents, ServerToClientEvents, TerminalOutputPayload, Update } from '@hapi/protocol'
+import type { ClientToServerEvents, MessageSendAck, ServerToClientEvents, TerminalOutputPayload, Update } from '@hapi/protocol'
 import {
     AgentTerminalInputPayloadSchema,
     AgentTerminalRefreshPayloadSchema,
@@ -49,6 +49,12 @@ export { isExternalUserMessage } from '@/claude/utils/transcriptEntry'
 // Cap for the runner-side in-memory agent-terminal screen buffer (matches the
 // hub's scrollback ring). The tail always holds the latest full-screen redraw.
 const AGENT_TERMINAL_LOCAL_BUFFER_BYTES = 256 * 1024
+
+// How long the hub gets to acknowledge a marked backfill message. The hub
+// stores synchronously inside its `message` handler, so anything beyond this
+// is a fenced deferral that never answered, a lost acknowledgement or a dead
+// socket — the caller (the tool-call reconciler) resends the call instead.
+const BACKFILL_MESSAGE_ACK_TIMEOUT_MS = 5_000
 
 /**
  * Dedup filter for messages arriving on the realtime socket and via reconnect
@@ -1267,6 +1273,42 @@ if (isReconnect) {
             })
             if (localId) this.socket.emit('messages-consumed', { sid: this.sessionId, localIds: [localId] })
         })
+    }
+
+    /**
+     * Sends a v2-storage backfilled agent message marked for the hub's
+     * rewind fence and waits for its stored/deferred acknowledgement. Unlike
+     * `sendAgentMessage` this never queues: a backfill that cannot be
+     * confirmed right now must be retried by the caller under the same
+     * lifetime id, not replayed from an offline buffer. Resolves false on a
+     * deferred ack, a timed-out ack or a missing connection.
+     */
+    sendBackfilledAgentMessage(body: unknown, createdAt?: number): Promise<boolean> {
+        if (this.state !== 'active' || !this.socket?.connected) return Promise.resolve(false)
+        const content = {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: body
+            },
+            meta: {
+                sentFrom: 'cli',
+                // The marker the hub's message handler fences on while an
+                // OpenCode rewind is reserved/prepared/unknown.
+                isBackfilledToolCall: true
+            }
+        }
+        return this.socket.timeout(BACKFILL_MESSAGE_ACK_TIMEOUT_MS)
+            .emitWithAck('message', {
+                sid: this.sessionId,
+                message: content,
+                ...(createdAt !== undefined ? { createdAt } : {})
+            })
+            .then((response: MessageSendAck | undefined) => response?.result === 'stored')
+            .catch(error => {
+                logger.debug('[API] Backfill message acknowledgement failed', error)
+                return false
+            })
     }
 
     sendSessionEvent(event: {

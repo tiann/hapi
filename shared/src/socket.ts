@@ -251,12 +251,21 @@ export interface ServerToClientEvents {
     error: (data: { message: string; code?: SocketErrorReason; scope?: 'session' | 'machine'; id?: string }) => void
 }
 
+/**
+ * Hub answer to an acknowledged `message` emit. Only messages marked as
+ * backfilled tool calls (`meta.isBackfilledToolCall`) get one: the hub
+ * fences them while an OpenCode rewind is pending, so the CLI needs to know
+ * whether the row was stored or must be resent. Unmarked messages keep the
+ * fire-and-forget path.
+ */
+export type MessageSendAck = { result: 'stored' } | { result: 'deferred' }
+
 export interface ClientToServerEvents {
     // createdAt: optional client-provided timestamp (epoch ms) for the entry's
     // own origin time (e.g. a Claude transcript entry's timestamp). Currently
     // only honored by the hub for agent messages (no localId) — see
     // messages.ts addMessage. Absent -> hub falls back to Date.now().
-    message: (data: { sid: string; message: unknown; localId?: string; createdAt?: number }) => void
+    message: (data: { sid: string; message: unknown; localId?: string; createdAt?: number }, ack?: (response: MessageSendAck) => void) => void
     'session-alive': (data: {
         sid: string
         time: number
