@@ -161,6 +161,40 @@ it('notifies the user when a short permission announcement is never acknowledged
     expect(socket.close).not.toHaveBeenCalled()
 })
 
+it.each([true, false])('handles a late permission acknowledgment when still pending is %s', async (stillPending) => {
+    const session = { id: 'coding-session', agentState: { requests: {
+        permission: { tool: 'Read', arguments: { path: 'notes.md' } },
+    } } } as unknown as Session
+    let activeSession: Session | null = null
+    registerVoiceHooksStore(() => activeSession, () => [])
+    setup()
+    mocks.permissionTool.mockResolvedValue('done (allowed)')
+    const started = startRealtimeSession(session.id, '')
+    await waitFor(() => expect(Socket.instances).toHaveLength(1))
+    const [socket] = Socket.instances
+    await socket.receive({ type: 'session.started' })
+    await started
+    const [greeting] = socket.sentEvents()
+    await socket.receive({ type: 'session.commentary.appended', client_event_id: greeting.event_id })
+    activeSession = session
+    vi.useFakeTimers()
+    voiceHooks.onPermissionRequested(session.id, 'permission', 'Read', { path: 'notes.md' })
+    const late = socket.sentEvents().at(-1)
+    act(() => vi.advanceTimersByTime(60_000))
+    expect(screen.getByText(/review any pending permissions/)).toBeVisible()
+
+    if (!stillPending) activeSession = { ...session, agentState: { ...session.agentState, requests: {} } } as Session
+    await socket.receive({ type: 'session.commentary.appended', client_event_id: late.event_id })
+    await socket.response('permission', { type: 'response.created', response: { id: 'response' } })
+    await socket.response('permission', { type: 'response.output_item.done', item: {
+        type: 'function_call', call_id: 'permission-call', name: 'processPermissionRequest',
+        arguments: JSON.stringify({ request_id: 'permission', decision: 'allow' }),
+    } })
+    await socket.response('permission', { type: 'response.completed', response: { id: 'response' } })
+
+    expect(mocks.permissionTool).toHaveBeenCalledTimes(stillPending ? 1 : 0)
+})
+
 it('sends the persona after upgrade and queues permission speech during history delivery', async () => {
     setup()
     const started = startRealtimeSession('coding-session', { bootstrap: 'recent context', streamChunks: ['older history'] })

@@ -68,9 +68,10 @@ Dictation needs at least one configured transcription provider from the list abo
 
 ### OpenAI GPT-Live
 
-In HAPI Web, open **Settings → Voice**, select **Voice assistant**, and choose
-**OpenAI GPT-Live**. Add your OpenAI API key under the provider settings or set
-`OPENAI_API_KEY` on the hub. This is the same credential used for OpenAI dictation.
+Add your OpenAI API key under the provider settings in **Settings → Voice** or
+set `OPENAI_API_KEY` on the hub. The same credential enables OpenAI dictation.
+HAPI selects **OpenAI GPT-Live** automatically when it is the only configured
+assistant backend. With multiple backends, select it under **Voice assistant**.
 
 The hub proxies the live audio connection and keeps the API key server-side.
 GPT-Live handles the conversation and uses a Responses model for tool calls.

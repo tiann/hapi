@@ -68,6 +68,7 @@ class OpenAILiveSession implements VoiceSession {
     private deferredAnnouncements: string[] | null = null
     private readonly deferredPermissions = new Map<string, string>()
     private readonly pendingCommentary = new Map<string, PendingCommentary>()
+    private readonly latePermissionCommentary = new Map<string, string>()
     private briefingRequested = false
     private readonly announcedPermissions = new Set<string>()
     private readonly submittingPermissions = new Set<string>()
@@ -91,6 +92,7 @@ class OpenAILiveSession implements VoiceSession {
         this.deferredPermissions.clear()
         for (const commentary of this.pendingCommentary.values()) clearTimeout(commentary.timeout)
         this.pendingCommentary.clear()
+        this.latePermissionCommentary.clear()
         this.briefingRequested = false
         this.announcedPermissions.clear()
         this.submittingPermissions.clear()
@@ -332,6 +334,9 @@ class OpenAILiveSession implements VoiceSession {
                         output = await realtimeClientTools.processPermissionRequest({ decision: args.decision, request_id: requestId })
                         if (this.socket === socket && typeof output === 'string' && output.startsWith('done ')) {
                             this.announcedPermissions.delete(requestId)
+                            for (const [eventId, permissionId] of this.latePermissionCommentary) {
+                                if (permissionId === requestId) this.latePermissionCommentary.delete(eventId)
+                            }
                         }
                     } finally {
                         if (this.socket === socket) this.submittingPermissions.delete(requestId)
@@ -364,6 +369,15 @@ class OpenAILiveSession implements VoiceSession {
     }
 
     private settleCommentary(eventId: string, accepted: boolean): void {
+        const latePermissionId = this.latePermissionCommentary.get(eventId)
+        if (latePermissionId) {
+            this.latePermissionCommentary.delete(eventId)
+            const sessionId = getCurrentRealtimeSessionId()
+            if (accepted && sessionId && getPendingPermissionAnnouncements(sessionId)?.has(latePermissionId)) {
+                this.announcedPermissions.add(latePermissionId)
+            }
+            return
+        }
         const commentary = this.pendingCommentary.get(eventId)
         if (!commentary) return
         clearTimeout(commentary.timeout)
@@ -391,7 +405,16 @@ class OpenAILiveSession implements VoiceSession {
         const eventId = COMMENTARY_EVENT_PREFIX + ++this.appendSequence
         this.pendingCommentary.set(eventId, {
             permissionId,
-            timeout: setTimeout(() => this.settleCommentary(eventId, false), SPOKEN_CONTEXT_TIMEOUT_MS),
+            timeout: setTimeout(() => {
+                this.settleCommentary(eventId, false)
+                if (!permissionId) return
+                const sessionId = getCurrentRealtimeSessionId()
+                const pending = sessionId ? getPendingPermissionAnnouncements(sessionId) : undefined
+                for (const [id, requestId] of this.latePermissionCommentary) {
+                    if (pending && !pending.has(requestId)) this.latePermissionCommentary.delete(id)
+                }
+                if (!pending || pending.has(permissionId)) this.latePermissionCommentary.set(eventId, permissionId)
+            }, SPOKEN_CONTEXT_TIMEOUT_MS),
         })
         this.appendContext('session.commentary.append', content, eventId)
     }
