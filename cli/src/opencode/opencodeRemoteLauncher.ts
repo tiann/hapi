@@ -54,6 +54,7 @@ import {
 } from './utils/opencodeEventStream';
 import { OpencodePermissionHandler } from './utils/permissionHandler';
 import { presentQuestionToolCall } from './utils/opencodeQuestion';
+import { OpencodeToolCallReconciler } from './utils/opencodeToolCallReconciler';
 import { getOpencodeNativeToolInstruction, PLAN_MODE_INSTRUCTION } from './utils/systemPrompt';
 import { resolveThoughtLevelEffort } from './thoughtLevelEffort';
 import { OpencodeConversationHistory } from './conversationHistory';
@@ -237,6 +238,13 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     /** Subscription to the agent's own server event stream; null until the ACP session id is known, closed in cleanup(). */
     private eventStream: OpencodeEventSubscription | null = null;
     private nativeTranscript: OpencodeNativeTranscript | null = null;
+    /**
+     * Backfills tool calls OpenCode recorded in its own v2 storage but that
+     * never arrived over this process's ACP connection (a second OpenCode
+     * process driving the same native session). v2 only; stops with the
+     * launcher. Null in v1 and before the native session id is known.
+     */
+    private toolCallReconciler: OpencodeToolCallReconciler | null = null;
     private stallErrorReportedForPrompt = false;
     private nativeHistoryUnverified = false;
     /** Cancels the detached capability probe when remote mode is left. */
@@ -577,6 +585,21 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             session.sessionId = acpSessionId;
         }
         this.activeAcpSessionId = acpSessionId;
+
+        // The ACP session id is OpenCode's own session id (it is what the REST
+        // transcript/compact bridges address and what rewind journals verify),
+        // so the reconciler can look it up in v2 storage and walk its child
+        // sessions. v1 storage has no session_part table; the reconciler is
+        // v2-only.
+        if (isV2) {
+            this.toolCallReconciler = new OpencodeToolCallReconciler({
+                rootSessionId: acpSessionId,
+                attachedAtMs: Date.now(),
+                isTurnRunning: () => this.promptInFlight,
+                onMessage: (message, createdAt) => this.handleAgentMessage(message, { createdAt })
+            });
+            void this.toolCallReconciler.start();
+        }
 
         // Keep the existing REST bridge on platforms with discovery support.
         // On Windows, ACP owns the current v2 session. OpenCode chooses its
@@ -1666,6 +1689,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     await this.drainSteerOperations();
                     if (this.hasUnresolvedNativeInput()) throw new Error('OpenCode input outcome is unresolved');
                     await this.nativeTranscript?.refresh();
+                    // Backfill calls a second OpenCode process executed while
+                    // this turn ran; this turn's own ACP cards were all emitted
+                    // above, so the dedupe set already holds them.
+                    void this.toolCallReconciler?.tickAfterPrompt();
                     // A merged batch is one native prompt, so only its first item
                     // is a native fork boundary (same merge semantics as grok).
                     try {
@@ -2463,6 +2490,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         this.rewindStopped = true;
         this.rewindEntryAbortController.abort();
         this.detachRewindEntry();
+        // Stop polling before anything here could await: a tick must not run
+        // against a backend that is on its way out.
+        this.toolCallReconciler?.stop();
+        this.toolCallReconciler = null;
         // Synchronous, before anything here could await: a steer parked on a
         // durable-state await must not be able to inject into a backend that is
         // already on its way out.
@@ -2500,6 +2531,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         this.nativeTranscript = null;
         this.eventStream?.close();
         this.eventStream = null;
+        // onLeavingRemote usually stopped this already; stop() is idempotent
+        // and covers teardown paths that bypass it.
+        this.toolCallReconciler?.stop();
+        this.toolCallReconciler = null;
         this.clearAbortHandlers(this.session.client.rpcHandlerManager);
         const failures: unknown[] = [];
         if (this.permissionHandler) {
@@ -3087,14 +3122,22 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
-    private handleAgentMessage(rawMessage: AgentMessage): void {
+    private handleAgentMessage(rawMessage: AgentMessage, origin?: { createdAt?: number }): void {
         const message = presentQuestionToolCall(rawMessage);
+        // Every tool event this run shows feeds the reconciler's dedupe set.
+        // The ACP path stores lifetime ids `<agentToolCallId>#<uuid>` (child
+        // calls keep OpenCode's `<childSessionId>:<callId>` prefix inside the
+        // agent id); the reconciler recovers the native id from either.
+        if (message.type === 'tool_call' || message.type === 'tool_result') {
+            this.toolCallReconciler?.markSeen(message.id);
+        }
         // v1 ACP strips the native summary/parent metadata (and old versions
         // strip message IDs too). The native transcript owns these text streams.
         if (this.nativeTranscript && this.majorVersion === 'v1' && (message.type === 'text' || message.type === 'reasoning')) return;
         const converted = convertAgentMessage(message, this.currentBackendModel);
         if (converted) {
-            this.session.sendAgentMessage(converted);
+            this.session.sendAgentMessage(converted, undefined,
+                origin?.createdAt !== undefined ? { createdAt: origin.createdAt } : undefined);
         }
 
         switch (message.type) {

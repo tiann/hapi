@@ -1244,7 +1244,7 @@ if (isReconnect) {
         void this.materialize()
     }
 
-    sendAgentMessage(body: unknown, localId?: string): void {
+    sendAgentMessage(body: unknown, localId?: string, origin?: { createdAt?: number }): void {
         const content = {
             role: 'agent',
             content: {
@@ -1259,7 +1259,11 @@ if (isReconnect) {
             this.socket.emit('message', {
                 sid: this.sessionId,
                 message: content,
-                localId
+                localId,
+                // Client-provided origin timestamp (e.g. a backfilled native
+                // part's own creation time). The hub honors it for agent
+                // messages without a localId and caps it at its own clock.
+                ...(origin?.createdAt !== undefined ? { createdAt: origin.createdAt } : {})
             })
             if (localId) this.socket.emit('messages-consumed', { sid: this.sessionId, localIds: [localId] })
         })

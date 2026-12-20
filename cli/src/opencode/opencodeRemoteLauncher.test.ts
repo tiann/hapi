@@ -466,6 +466,32 @@ vi.mock('@/ui/logger', () => ({
     }
 }));
 
+// Inert fake for the v2-storage tool-call reconciler: records construction
+// options and lifecycle calls so wiring tests can observe them without a
+// real OpenCode database. Behavior of the reconciler itself is pinned in
+// utils/opencodeToolCallReconciler.test.ts.
+const reconcilerHarness = vi.hoisted(() => ({
+    instances: [] as Array<{ options: Record<string, unknown> }>,
+    markSeen: vi.fn(),
+    start: vi.fn(async () => {}),
+    stop: vi.fn(),
+    tickAfterPrompt: vi.fn(async () => {})
+}));
+
+vi.mock('./utils/opencodeToolCallReconciler', () => ({
+    OpencodeToolCallReconciler: class {
+        options: Record<string, unknown>;
+        constructor(options: Record<string, unknown>) {
+            this.options = options;
+            reconcilerHarness.instances.push({ options });
+        }
+        markSeen = reconcilerHarness.markSeen;
+        start = reconcilerHarness.start;
+        stop = reconcilerHarness.stop;
+        tickAfterPrompt = reconcilerHarness.tickAfterPrompt;
+    }
+}));
+
 import { opencodeRemoteLauncher, selectAbortStatusMessage } from './opencodeRemoteLauncher';
 
 afterEach(() => {
@@ -732,6 +758,11 @@ function createClearMode(): OpencodeMode {
 }
 
 afterEach(async () => {
+    reconcilerHarness.instances.length = 0;
+    reconcilerHarness.markSeen.mockClear();
+    reconcilerHarness.start.mockClear();
+    reconcilerHarness.stop.mockClear();
+    reconcilerHarness.tickAfterPrompt.mockClear();
     harness.transcriptFetchImpl = null;
     harness.setModelArgs = [];
     harness.setConfigOptionArgs = [];
@@ -8539,6 +8570,85 @@ describe('opencodeRemoteLauncher v2 flavor wiring', () => {
         expect(roundSummaryHarness.summaryCalls).toEqual([]);
         expect(sentAgentMessages).toEqual([]);
         expect(sessionEvents).toContainEqual({ type: 'ready' });
+    });
+
+    it('starts the tool-call reconciler for the native v2 session and stops it on teardown', async () => {
+        harness.detectedVersion = 'v2';
+        harness.discoveredPort = 41234;
+        harness.discoveredPassword = 'fixture-password';
+        const { session } = createSessionStub([{ message: 'v2 reconciler wiring', mode: createMode() }]);
+
+        await opencodeRemoteLauncher(session as never);
+
+        expect(reconcilerHarness.instances).toHaveLength(1);
+        const options = reconcilerHarness.instances[0]!.options as Record<string, unknown>;
+        // The reconciler scope is the launcher's native root session — the
+        // ACP session id itself.
+        expect(options.rootSessionId).toBe('acp-session-1');
+        expect(typeof options.attachedAtMs).toBe('number');
+        expect(reconcilerHarness.start).toHaveBeenCalledTimes(1);
+        expect(reconcilerHarness.stop).toHaveBeenCalledTimes(1);
+    });
+
+    it('feeds every shown ACP tool event into the reconciler dedupe set and ticks after the prompt', async () => {
+        harness.detectedVersion = 'v2';
+        harness.discoveredPort = 41234;
+        harness.discoveredPassword = 'fixture-password';
+        const { session } = createSessionStub([{ message: 'v2 tool events', mode: createMode() }]);
+
+        const launcherPromise = opencodeRemoteLauncher(session as never);
+        while (!harness.promptOnMessage) {
+            await new Promise<void>(resolve => setImmediate(resolve));
+        }
+        // Root and child tool events arrive under lifetime ids
+        // (`<agentToolCallId>#<uuid>`; a child's agent id keeps OpenCode's
+        // `<childSessionId>:<callId>` prefix).
+        harness.promptOnMessage({ type: 'tool_call', id: 'acp-call#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b', name: 'Shell', input: { command: 'ls' }, status: 'in_progress' });
+        harness.promptOnMessage({ type: 'tool_result', id: 'acp-call#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b', output: 'ok', status: 'completed' });
+        harness.promptOnMessage({ type: 'tool_call', id: 'child-ses:acp-child-call#9b1c2d3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e', name: 'Read', input: {}, status: 'completed' });
+        await launcherPromise;
+
+        // Every shown tool event is handed to the dedupe set under the id the
+        // ACP path emitted (the lifetime-id → native-id parsing is the
+        // reconciler's own behavior, pinned in its test file).
+        expect(reconcilerHarness.markSeen).toHaveBeenCalledWith('acp-call#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b');
+        expect(reconcilerHarness.markSeen).toHaveBeenCalledWith('child-ses:acp-child-call#9b1c2d3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e');
+        expect(reconcilerHarness.tickAfterPrompt).toHaveBeenCalled();
+        // The tick gate is the launcher's own prompt-in-flight flag: false
+        // once the turn settled.
+        const options = reconcilerHarness.instances[0]!.options as { isTurnRunning: () => boolean };
+        expect(options.isTurnRunning()).toBe(false);
+    });
+
+    it('reports the running prompt through the reconciler tick gate', async () => {
+        harness.detectedVersion = 'v2';
+        harness.discoveredPort = 41234;
+        harness.discoveredPassword = 'fixture-password';
+        let resolvePrompt: (() => void) | null = null;
+        harness.promptImpl = () => new Promise<void>((resolve) => {
+            resolvePrompt = resolve;
+        });
+        const { session } = createSessionStub([{ message: 'v2 running gate', mode: createMode() }]);
+
+        const launcherPromise = opencodeRemoteLauncher(session as never);
+        try {
+            await vi.waitFor(() => expect(reconcilerHarness.instances).toHaveLength(1));
+            const options = reconcilerHarness.instances[0]!.options as { isTurnRunning: () => boolean };
+            await vi.waitFor(() => expect(options.isTurnRunning()).toBe(true));
+            resolvePrompt!();
+        } finally {
+            await launcherPromise;
+        }
+        const options = reconcilerHarness.instances[0]!.options as { isTurnRunning: () => boolean };
+        expect(options.isTurnRunning()).toBe(false);
+    });
+
+    it('does not start the reconciler for v1 storage', async () => {
+        const { session } = createSessionStub([{ message: 'v1 has no reconciler', mode: createMode() }]);
+
+        await opencodeRemoteLauncher(session as never);
+
+        expect(reconcilerHarness.instances).toHaveLength(0);
     });
 
 

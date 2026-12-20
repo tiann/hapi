@@ -1,0 +1,901 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+    OpencodeToolCallReconciler,
+    resolveOpencodeDatabasePath,
+    type ReconcilerDatabase
+} from './opencodeToolCallReconciler';
+import type { AgentMessage } from '@/agent/types';
+
+vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn(), warn: vi.fn() } }));
+import { logger } from '@/ui/logger';
+
+type PartFixture = {
+    sessionId: string;
+    callId: string;
+    timeCreated: number;
+    timeUpdated: number;
+    data: Record<string, unknown>;
+};
+
+type DbFixture = {
+    sessions: Array<[id: string, parentId: string | null]>;
+    parts: PartFixture[];
+    withPartTable?: boolean;
+};
+
+type RecordedQuery = { sql: string; params: unknown[] };
+
+function toolPart(overrides: {
+    callId: string;
+    name?: string;
+    status?: string;
+    timeCreated: number;
+    timeUpdated: number;
+    input?: unknown;
+    content?: unknown;
+    error?: unknown;
+    metadata?: unknown;
+    title?: unknown;
+}): PartFixture {
+    const state: Record<string, unknown> = {
+        status: overrides.status ?? 'completed',
+        input: overrides.input ?? { command: 'echo hi' },
+        ...(overrides.metadata !== undefined ? { metadata: overrides.metadata } : {}),
+        ...(overrides.content !== undefined ? { content: overrides.content } : {}),
+        ...(overrides.error !== undefined ? { error: overrides.error } : {}),
+        ...(overrides.title !== undefined ? { title: overrides.title } : {})
+    };
+    return {
+        sessionId: 'ses_root',
+        callId: overrides.callId,
+        timeCreated: overrides.timeCreated,
+        timeUpdated: overrides.timeUpdated,
+        data: {
+            type: 'tool',
+            id: overrides.callId,
+            name: overrides.name ?? 'shell',
+            executed: false,
+            state,
+            time: { created: overrides.timeCreated, completed: overrides.timeUpdated }
+        }
+    };
+}
+
+/** A sqlite-shaped fake keyed on the statements the reconciler prepares. */
+function fakeDb(fixture: DbFixture, recorded?: RecordedQuery[]): ReconcilerDatabase {
+    return {
+        prepare(sql: string) {
+            const trimmed = sql.replace(/\s+/g, ' ').trim();
+            if (trimmed.startsWith('SELECT name FROM sqlite_master')) {
+                return {
+                    all: () => [],
+                    get: () => (fixture.withPartTable === false ? undefined : { name: 'session_part' })
+                };
+            }
+            if (trimmed.startsWith('SELECT id, parent_id FROM session_v2')) {
+                return {
+                    all: () => fixture.sessions.map(([id, parentId]) => ({ id, parent_id: parentId })),
+                    get: () => fixture.sessions[0] ?? undefined
+                };
+            }
+            if (trimmed.includes('FROM session_part')) {
+                return {
+                    all: (...params: unknown[]) => {
+                        recorded?.push({ sql: trimmed, params });
+                        const sessionId = params[0];
+                        return fixture.parts
+                            .filter(part => part.sessionId === sessionId)
+                            .map(part => ({
+                                call_id: part.callId,
+                                time_created: part.timeCreated,
+                                time_updated: part.timeUpdated,
+                                data: JSON.stringify(part.data)
+                            }));
+                    },
+                    get: () => undefined
+                };
+            }
+            throw new Error(`unexpected statement: ${sql}`);
+        },
+        close: () => {}
+    };
+}
+
+/** A db fake serving one root session and fixed raw tool-part rows. */
+function singleRootDb(rows: Array<{ call_id: string | null; time_created: number; time_updated: number; data: string }>): ReconcilerDatabase {
+    return {
+        prepare: (sql: string) => {
+            if (sql.includes('sqlite_master')) return { all: () => [], get: () => ({ name: 'session_part' }) };
+            if (sql.includes('FROM session_v2')) return { all: () => [{ id: 'ses_root', parent_id: null }], get: () => undefined };
+            if (sql.includes('FROM session_part')) return { all: () => rows, get: () => undefined };
+            throw new Error(`unexpected statement: ${sql}`);
+        },
+        close: () => {}
+    };
+}
+
+const ATTACHED_AT = 100_000;
+const IN_WINDOW = ATTACHED_AT + 10_000;
+const NOW = IN_WINDOW + 60_000;
+
+type Emitted = { message: AgentMessage; createdAt: number };
+type ToolCallMessage = Extract<AgentMessage, { type: 'tool_call' }>;
+type ToolResultMessage = Extract<AgentMessage, { type: 'tool_result' }>;
+
+async function reconcile(fixture: DbFixture, options?: {
+    now?: () => number;
+    markSeen?: string[];
+    runTwice?: boolean;
+    recorded?: RecordedQuery[];
+}): Promise<Emitted[]> {
+    const emitted: Emitted[] = [];
+    const reconciler = new OpencodeToolCallReconciler({
+        rootSessionId: 'ses_root',
+        attachedAtMs: ATTACHED_AT,
+        isTurnRunning: () => false,
+        onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
+        databasePath: '/unused/opencode.db',
+        openDatabase: async () => fakeDb(fixture, options?.recorded),
+        now: options?.now ?? (() => NOW)
+    });
+    for (const id of options?.markSeen ?? []) reconciler.markSeen(id);
+    await reconciler.runOnce();
+    if (options?.runTwice) await reconciler.runOnce();
+    return emitted;
+}
+
+describe('OpencodeToolCallReconciler', () => {
+    beforeEach(() => {
+        vi.mocked(logger.debug).mockClear();
+        vi.mocked(logger.warn).mockClear();
+    });
+
+    it('emits root and child tool parts as tool-call + tool-result pairs and leaves other sessions alone', async () => {
+        const emitted = await reconcile({
+            sessions: [['ses_root', null], ['ses_child1', 'ses_root'], ['ses_child2', 'ses_root'], ['ses_other', null]],
+            parts: [
+                {
+                    ...toolPart({
+                        callId: 'call-root',
+                        timeCreated: IN_WINDOW,
+                        timeUpdated: IN_WINDOW + 500,
+                        content: [{ type: 'text', text: 'file list' }, { type: 'text', text: 'done' }]
+                    }),
+                    sessionId: 'ses_root'
+                },
+                {
+                    ...toolPart({
+                        callId: 'call-child',
+                        name: 'edit',
+                        input: { path: 'a.ts', oldString: 'a', newString: 'b' },
+                        timeCreated: IN_WINDOW + 1000,
+                        timeUpdated: IN_WINDOW + 1500,
+                        metadata: { exit: 0 },
+                        content: [{ type: 'text', text: 'patched' }]
+                    }),
+                    sessionId: 'ses_child1'
+                },
+                { ...toolPart({ callId: 'call-child2', timeCreated: IN_WINDOW + 2000, timeUpdated: IN_WINDOW + 2500 }), sessionId: 'ses_child2' },
+                { ...toolPart({ callId: 'call-other', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 }), sessionId: 'ses_other' }
+            ]
+        });
+
+        // The unrelated session's call is not part of this session's scope.
+        expect(emitted).toHaveLength(6);
+
+        const [rootCall, rootResult, childCall, childResult] = emitted;
+        const rootCallMessage = rootCall.message as ToolCallMessage;
+        const rootResultMessage = rootResult.message as ToolResultMessage;
+        const childCallMessage = childCall.message as ToolCallMessage;
+        const childResultMessage = childResult.message as ToolResultMessage;
+        // Same message family the ACP path emits, under the same lifetime-id
+        // spelling: <native call id>#<uuid>.
+        expect(rootCallMessage).toMatchObject({
+            type: 'tool_call',
+            name: 'shell',
+            input: { command: 'echo hi' },
+            status: 'completed'
+        });
+        expect(rootCallMessage.id).toMatch(/^call-root#[0-9a-f-]{36}$/);
+        expect(rootResultMessage).toEqual({
+            type: 'tool_result',
+            id: rootCallMessage.id,
+            output: 'file listdone',
+            status: 'completed'
+        });
+        // createdAt: the call card is placed at the part's creation, the
+        // result at its completion.
+        expect(rootCall.createdAt).toBe(IN_WINDOW);
+        expect(rootResult.createdAt).toBe(IN_WINDOW + 500);
+        // call and result of one call share the lifetime id.
+        expect(childResultMessage.id).toBe(childCallMessage.id);
+        expect(childResultMessage).toMatchObject({ type: 'tool_result', status: 'completed', output: { output: 'patched', metadata: { exit: 0 } } });
+        expect(childCallMessage).toMatchObject({ type: 'tool_call', status: 'completed' });
+    });
+
+    it('reports a failed call with the stored error, like the ACP failed update does', async () => {
+        const emitted = await reconcile({
+            sessions: [['ses_root', null]],
+            parts: [toolPart({
+                callId: 'call-err',
+                status: 'error',
+                timeCreated: IN_WINDOW,
+                timeUpdated: IN_WINDOW + 100,
+                metadata: { exit: 1 },
+                error: { type: 'tool.execution', message: 'boom' }
+            })]
+        });
+        const result = emitted[1].message;
+        expect(result).toMatchObject({ type: 'tool_result', status: 'failed', output: { metadata: { exit: 1 }, error: { type: 'tool.execution', message: 'boom' } } });
+        expect(emitted[0].message).toMatchObject({ type: 'tool_call', status: 'failed' });
+    });
+
+    it('names a backfilled call after its stored title, like the live card does', async () => {
+        const emitted = await reconcile({
+            sessions: [['ses_root', null]],
+            parts: [toolPart({
+                callId: 'call-titled',
+                name: 'shell',
+                title: 'echo X',
+                timeCreated: IN_WINDOW,
+                timeUpdated: IN_WINDOW + 100
+            })]
+        });
+        const call = emitted[0].message as ToolCallMessage;
+        expect(call.name).toBe('echo X');
+        expect(call.title).toBe('echo X');
+    });
+
+    it('names a backfilled call after its tool name when the stored title is empty', async () => {
+        const emitted = await reconcile({
+            sessions: [['ses_root', null]],
+            parts: [toolPart({
+                callId: 'call-blank-title',
+                name: 'shell',
+                title: '',
+                timeCreated: IN_WINDOW,
+                timeUpdated: IN_WINDOW + 100
+            })]
+        });
+        const call = emitted[0].message as ToolCallMessage;
+        expect(call.name).toBe('shell');
+        expect(call.title).toBeUndefined();
+    });
+
+    it('keeps the canonical Edit name when diff canonicalization fires, even with a title', async () => {
+        const emitted = await reconcile({
+            sessions: [['ses_root', null]],
+            parts: [toolPart({
+                callId: 'call-edit',
+                name: 'edit',
+                title: 'Edit a.ts',
+                input: { filePath: 'a.ts', oldString: 'a', newString: 'b' },
+                timeCreated: IN_WINDOW,
+                timeUpdated: IN_WINDOW + 100
+            })]
+        });
+        const call = emitted[0].message as ToolCallMessage;
+        expect(call.name).toBe('Edit');
+        expect(call.input).toEqual({ file_path: 'a.ts', old_string: 'a', new_string: 'b' });
+    });
+
+    it('skips parts created before the attach window', async () => {
+        const emitted = await reconcile({
+            sessions: [['ses_root', null]],
+            parts: [toolPart({ callId: 'call-old', timeCreated: ATTACHED_AT - 2_001, timeUpdated: IN_WINDOW })]
+        });
+        expect(emitted).toEqual([]);
+    });
+
+    it('keeps a part at the window margin (attach time minus the fixed slack)', async () => {
+        const emitted = await reconcile({
+            sessions: [['ses_root', null]],
+            parts: [toolPart({ callId: 'call-edge', timeCreated: ATTACHED_AT - 2_000, timeUpdated: IN_WINDOW })]
+        });
+        expect(emitted).toHaveLength(2);
+    });
+
+    it('skips a non-terminal part until it turns terminal, then emits it once', async () => {
+        const fixture: DbFixture = {
+            sessions: [['ses_root', null]],
+            parts: [toolPart({ callId: 'call-run', status: 'running', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 })]
+        };
+        expect(await reconcile(fixture)).toEqual([]);
+
+        fixture.parts[0] = toolPart({ callId: 'call-run', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 });
+        const emitted = await reconcile(fixture);
+        expect(emitted).toHaveLength(2);
+        expect(emitted[0].message).toMatchObject({ type: 'tool_call', status: 'completed' });
+    });
+
+    it('waits for the terminal result to age past the ACP race margin', async () => {
+        let now = NOW;
+        const emitted: Emitted[] = [];
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isTurnRunning: () => false,
+            onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
+            databasePath: '/unused/opencode.db',
+            openDatabase: async () => fakeDb({
+                sessions: [['ses_root', null]],
+                parts: [toolPart({ callId: 'call-fresh', timeCreated: IN_WINDOW, timeUpdated: now - 1_000 })]
+            }),
+            now: () => now
+        });
+        // time_updated is only 1s old: HAPI's own ACP delivery may still be in
+        // flight for this call.
+        await reconciler.runOnce();
+        expect(emitted).toEqual([]);
+        now += 3_000;
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(2);
+    });
+
+    it('skips ids already shown over ACP, from lifetime ids and child-prefixed ids', async () => {
+        const emitted = await reconcile({
+            sessions: [['ses_root', null], ['ses_child1', 'ses_root']],
+            parts: [
+                { ...toolPart({ callId: 'call-shown', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 }), sessionId: 'ses_root' },
+                { ...toolPart({ callId: 'call-child-shown', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 200 }), sessionId: 'ses_child1' },
+                { ...toolPart({ callId: 'call-new', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 300 }), sessionId: 'ses_root' }
+            ]
+        }, {
+            // The ACP path's ids: root lifetime id, child lifetime id (the
+            // native id keeps OpenCode's <childSessionId>:<callId> prefix).
+            markSeen: [
+                'call-shown#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b',
+                'ses_child1:call-child-shown#9b1c2d3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e'
+            ]
+        });
+        const callIds = emitted.filter(entry => entry.message.type === 'tool_call').map(entry => (entry.message as { id: string }).id);
+        expect(callIds).toHaveLength(1);
+        expect(callIds[0]).toMatch(/^call-new#/);
+    });
+
+    it('backfills a child-session call whose id the root session already showed', async () => {
+        const emitted = await reconcile({
+            sessions: [['ses_root', null], ['ses_child1', 'ses_root']],
+            parts: [
+                { ...toolPart({ callId: 'call-X', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 }), sessionId: 'ses_root' },
+                { ...toolPart({ callId: 'call-X', timeCreated: IN_WINDOW + 200, timeUpdated: IN_WINDOW + 300 }), sessionId: 'ses_child1' }
+            ]
+        }, {
+            // The ACP path showed the root call whose native id is call-X.
+            markSeen: ['call-X#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b']
+        });
+        // Call ids are per-session vocabulary: the root part stays skipped,
+        // but the child's same-id call was never shown and must be backfilled
+        // under the child's session-scoped id.
+        expect(emitted).toHaveLength(2);
+        expect((emitted[0].message as ToolCallMessage).id).toMatch(/^ses_child1:call-X#/);
+    });
+
+    it('backfills a root call whose id a child-session backfill already used', async () => {
+        const fixture: DbFixture = {
+            sessions: [['ses_root', null], ['ses_child1', 'ses_root']],
+            parts: [
+                { ...toolPart({ callId: 'call-shared', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 }), sessionId: 'ses_child1' }
+            ]
+        };
+        const emitted: Emitted[] = [];
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isTurnRunning: () => false,
+            onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
+            databasePath: '/unused/opencode.db',
+            openDatabase: async () => fakeDb(fixture),
+            now: () => NOW
+        });
+        // The child's call is backfilled first…
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(2);
+        // …then a root part with the same session-scoped id turns terminal.
+        fixture.parts.push({ ...toolPart({ callId: 'call-shared', timeCreated: IN_WINDOW + 200, timeUpdated: IN_WINDOW + 300 }), sessionId: 'ses_root' });
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(4);
+    });
+
+    it('backfills a root call after a child backfill when every emitted event loops back through markSeen', async () => {
+        const emitted: Emitted[] = [];
+        const fixture: DbFixture = {
+            sessions: [['ses_root', null], ['ses_child1', 'ses_root']],
+            parts: [
+                { ...toolPart({ callId: 'call-shared', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 }), sessionId: 'ses_child1' }
+            ]
+        };
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isTurnRunning: () => false,
+            // Mirrors the launcher wiring: every emitted tool event feeds back
+            // through markSeen (handleAgentMessage), so a backfilled call's
+            // own lifetime id re-enters the dedupe set.
+            onMessage: (message, createdAt) => {
+                emitted.push({ message, createdAt });
+                if (message.type === 'tool_call' || message.type === 'tool_result') reconciler.markSeen(message.id);
+            },
+            databasePath: '/unused/opencode.db',
+            openDatabase: async () => fakeDb(fixture),
+            now: () => NOW
+        });
+        // Pass 1 backfills the child's call; the looped-back lifetime id must
+        // land on the child's session-scoped key, never the bare id.
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(2);
+        expect((emitted[0].message as ToolCallMessage).id).toMatch(/^ses_child1:call-shared#[0-9a-f-]{36}$/);
+        // Pass 2: the root part with the same native id is a different call
+        // (per-session id vocabulary) and must still be backfilled.
+        fixture.parts.push({ ...toolPart({ callId: 'call-shared', timeCreated: IN_WINDOW + 200, timeUpdated: IN_WINDOW + 300 }), sessionId: 'ses_root' });
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(4);
+        expect((emitted[2].message as ToolCallMessage).id).toMatch(/^call-shared#/);
+    });
+
+    it('emits each call at most once: the second pass is a no-op', async () => {
+        const emitted = await reconcile({
+            sessions: [['ses_root', null]],
+            parts: [toolPart({ callId: 'call-once', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 })]
+        }, { runTwice: true });
+        expect(emitted).toHaveLength(2);
+    });
+
+    it('filters tool parts by the attach window in SQL', async () => {
+        const recorded: RecordedQuery[] = [];
+        await reconcile({
+            sessions: [['ses_root', null], ['ses_child1', 'ses_root']],
+            parts: [toolPart({ callId: 'call-win', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 })]
+        }, { recorded });
+        const queries = recorded.filter(entry => entry.sql.includes('FROM session_part'));
+        expect(queries).toHaveLength(2);
+        for (const query of queries) {
+            expect(query.sql).toContain('time_created >= ?');
+            expect(query.params[1]).toBe(ATTACHED_AT - 2_000);
+        }
+    });
+
+    it('skips a seen call on its row call_id without parsing the part payload', async () => {
+        const emitted: Emitted[] = [];
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isTurnRunning: () => false,
+            onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
+            databasePath: '/unused/opencode.db',
+            openDatabase: async () => singleRootDb([{
+                call_id: 'call-seen',
+                time_created: IN_WINDOW,
+                time_updated: IN_WINDOW + 100,
+                data: '{{{ malformed'
+            }]),
+            now: () => NOW
+        });
+        reconciler.markSeen('call-seen#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b');
+        await reconciler.runOnce();
+        expect(emitted).toEqual([]);
+        // The seen check runs on the row's call_id, before any JSON.parse of
+        // the payload — a malformed payload must never even be looked at.
+        const malformedLogs = vi.mocked(logger.debug).mock.calls
+            .filter(call => typeof call[0] === 'string' && call[0].includes('malformed'));
+        expect(malformedLogs).toEqual([]);
+    });
+
+    it('falls back to the part id when the row call_id is null', async () => {
+        const emitted: Emitted[] = [];
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isTurnRunning: () => false,
+            onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
+            databasePath: '/unused/opencode.db',
+            openDatabase: async () => singleRootDb([{
+                call_id: null,
+                time_created: IN_WINDOW,
+                time_updated: IN_WINDOW + 100,
+                data: JSON.stringify({
+                    type: 'tool',
+                    id: 'call-from-part',
+                    name: 'shell',
+                    state: { status: 'completed', input: { command: 'echo hi' } }
+                })
+            }]),
+            now: () => NOW
+        });
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(2);
+        expect((emitted[0].message as ToolCallMessage).id).toMatch(/^call-from-part#/);
+    });
+
+    it('falls back to the row call_id when the stored part id is empty', async () => {
+        const emitted: Emitted[] = [];
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isTurnRunning: () => false,
+            onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
+            databasePath: '/unused/opencode.db',
+            openDatabase: async () => singleRootDb([{
+                call_id: 'call-from-row',
+                time_created: IN_WINDOW,
+                time_updated: IN_WINDOW + 100,
+                data: JSON.stringify({
+                    type: 'tool',
+                    id: '',
+                    name: 'shell',
+                    state: { status: 'completed', input: { command: 'echo hi' } }
+                })
+            }]),
+            now: () => NOW
+        });
+        await reconciler.runOnce();
+        expect(emitted).toHaveLength(2);
+        expect((emitted[0].message as ToolCallMessage).id).toMatch(/^call-from-row#/);
+    });
+
+    it('disables itself with one debug log when session_part does not exist', async () => {
+        const emitted: Emitted[] = [];
+        const openDatabase = vi.fn(async () => fakeDb({
+            sessions: [['ses_root', null]],
+            parts: [],
+            withPartTable: false
+        }));
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isTurnRunning: () => false,
+            onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
+            databasePath: '/unused/opencode.db',
+            openDatabase,
+            now: () => NOW
+        });
+        await reconciler.start();
+        // The timer was disarmed and further passes stay disabled quietly.
+        await reconciler.runOnce();
+        await reconciler.tickAfterPrompt();
+        expect(emitted).toEqual([]);
+        expect(openDatabase).toHaveBeenCalledTimes(1);
+        expect(logger.debug).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(logger.debug).mock.calls[0][0]).toContain('session_part');
+        reconciler.stop();
+    });
+
+    it('skips the pass when the native root session is not in session_v2', async () => {
+        const emitted = await reconcile({
+            sessions: [['ses_unrelated', null]],
+            parts: [{ ...toolPart({ callId: 'call-any', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 }), sessionId: 'ses_unrelated' }]
+        });
+        expect(emitted).toEqual([]);
+        expect(logger.debug).toHaveBeenCalledWith(
+            expect.stringContaining('ses_root not found in session_v2')
+        );
+    });
+
+    it('terminates the scope walk on a parent_id cycle reachable from the root', async () => {
+        // Corrupt storage: the root and one child name each other as parent.
+        // The walk must skip ids already in scope instead of looping forever.
+        const emitted = await reconcile({
+            sessions: [['ses_root', 'ses_a'], ['ses_a', 'ses_root']],
+            parts: [{ ...toolPart({ callId: 'call-cycle', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 }), sessionId: 'ses_a' }]
+        });
+        expect(emitted).toHaveLength(2);
+        expect((emitted[0].message as ToolCallMessage).id).toMatch(/^ses_a:call-cycle#/);
+    });
+
+    it('never ticks while a prompt turn is running', async () => {
+        vi.useFakeTimers();
+        try {
+            const emitted: Emitted[] = [];
+            let turnRunning = true;
+            const reconciler = new OpencodeToolCallReconciler({
+                rootSessionId: 'ses_root',
+                attachedAtMs: ATTACHED_AT,
+                isTurnRunning: () => turnRunning,
+                onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
+                databasePath: '/unused/opencode.db',
+                openDatabase: async () => fakeDb({
+                    sessions: [['ses_root', null]],
+                    parts: [toolPart({ callId: 'call-tick', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 })]
+                }),
+                intervalMs: 5,
+                now: () => NOW
+            });
+            await reconciler.start();
+            await vi.advanceTimersByTimeAsync(30);
+            expect(emitted).toEqual([]);
+
+            turnRunning = false;
+            await vi.advanceTimersByTimeAsync(20);
+            expect(emitted).toHaveLength(2);
+            reconciler.stop();
+            await vi.advanceTimersByTimeAsync(30);
+            expect(emitted).toHaveLength(2);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('emits once right after a prompt completes through tickAfterPrompt and stays silent mid-turn', async () => {
+        const emitted: Emitted[] = [];
+        let turnRunning = true;
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isTurnRunning: () => turnRunning,
+            onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
+            databasePath: '/unused/opencode.db',
+            openDatabase: async () => fakeDb({
+                sessions: [['ses_root', null]],
+                parts: [toolPart({ callId: 'call-post', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 })]
+            }),
+            intervalMs: 60_000,
+            now: () => NOW
+        });
+        await reconciler.start();
+        await reconciler.tickAfterPrompt();
+        expect(emitted).toEqual([]);
+
+        turnRunning = false;
+        await reconciler.tickAfterPrompt();
+        expect(emitted).toHaveLength(2);
+        // Idempotent: the next prompt end emits nothing new.
+        await reconciler.tickAfterPrompt();
+        expect(emitted).toHaveLength(2);
+        reconciler.stop();
+    });
+
+    it('closes the database handle on stop and survives a lock error quietly', async () => {
+        let closed = 0;
+        const failing: ReconcilerDatabase = {
+            // The table probe succeeds, so the handle is kept for the run;
+            // every subsequent statement fails as if the db were locked.
+            prepare: (sql: string) => {
+                if (sql.includes('sqlite_master')) {
+                    return { all: () => [], get: () => ({ name: 'session_part' }) };
+                }
+                throw new Error('database is locked');
+            },
+            close: () => {
+                closed++;
+            }
+        };
+        const emitted: Emitted[] = [];
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isTurnRunning: () => false,
+            onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
+            databasePath: '/unused/opencode.db',
+            openDatabase: async () => failing,
+            now: () => NOW
+        });
+        await reconciler.start();
+        await expect(reconciler.runOnce()).resolves.toBe(0);
+        reconciler.stop();
+        expect(closed).toBe(1);
+        expect(emitted).toEqual([]);
+    });
+
+    it('closes a handle whose open was still in flight when stop() lands, and arms nothing', async () => {
+        let resolveOpen!: (db: ReconcilerDatabase) => void;
+        let closed = 0;
+        const lateDb: ReconcilerDatabase = {
+            prepare: (sql: string) => sql.includes('sqlite_master')
+                ? { all: () => [], get: () => ({ name: 'session_part' }) }
+                : { all: () => [], get: () => undefined },
+            close: () => {
+                closed++;
+            }
+        };
+        const openDatabase = vi.fn(() => new Promise<ReconcilerDatabase>(resolve => {
+            resolveOpen = resolve;
+        }));
+        const emitted: Emitted[] = [];
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isTurnRunning: () => false,
+            onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
+            databasePath: '/unused/opencode.db',
+            openDatabase,
+            now: () => NOW
+        });
+        const starting = reconciler.start();
+        // stop() lands inside the openDatabase await.
+        reconciler.stop();
+        resolveOpen(lateDb);
+        await starting;
+        // The late handle is closed and never stored; a second stop must not
+        // double-close it.
+        expect(closed).toBe(1);
+        expect(emitted).toEqual([]);
+        reconciler.stop();
+        expect(closed).toBe(1);
+    });
+
+    it('emits nothing when a pass is stopped while its database open is in flight', async () => {
+        let resolveOpen!: (db: ReconcilerDatabase) => void;
+        let closed = 0;
+        const openDatabase = vi.fn(() => new Promise<ReconcilerDatabase>(resolve => {
+            resolveOpen = resolve;
+        }));
+        const emitted: Emitted[] = [];
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isTurnRunning: () => false,
+            onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
+            databasePath: '/unused/opencode.db',
+            openDatabase,
+            now: () => NOW
+        });
+        const passing = reconciler.runOnce();
+        // stop() lands inside the openDatabase await of the lazy open.
+        reconciler.stop();
+        const late = fakeDb({
+            sessions: [['ses_root', null]],
+            parts: [toolPart({ callId: 'call-late', timeCreated: IN_WINDOW, timeUpdated: IN_WINDOW + 100 })]
+        });
+        resolveOpen({ ...late, close: () => { closed++; } });
+        expect(await passing).toBe(0);
+        expect(emitted).toEqual([]);
+        expect(closed).toBe(1);
+    });
+
+    it('resolves the database path exactly like the storage scanner (XDG_DATA_HOME, then opencode/opencode.db)', async () => {
+        const previousXdg = process.env.XDG_DATA_HOME;
+        const previousDb = process.env.OPENCODE_DB;
+        try {
+            delete process.env.OPENCODE_DB;
+            process.env.XDG_DATA_HOME = '/custom-xdg';
+            expect(resolveOpencodeDatabasePath()).toBe(join('/custom-xdg', 'opencode', 'opencode.db'));
+            delete process.env.XDG_DATA_HOME;
+            expect(resolveOpencodeDatabasePath()).toBe(join(homedir(), '.local', 'share', 'opencode', 'opencode.db'));
+        } finally {
+            if (previousXdg === undefined) delete process.env.XDG_DATA_HOME;
+            else process.env.XDG_DATA_HOME = previousXdg;
+            if (previousDb === undefined) delete process.env.OPENCODE_DB;
+            else process.env.OPENCODE_DB = previousDb;
+        }
+    });
+
+    it('honors OPENCODE_DB: absolute as is, relative against the data dir, :memory: as null', () => {
+        const previousXdg = process.env.XDG_DATA_HOME;
+        const previousDb = process.env.OPENCODE_DB;
+        try {
+            process.env.XDG_DATA_HOME = '/custom-xdg';
+            process.env.OPENCODE_DB = '/custom/opencode.db';
+            expect(resolveOpencodeDatabasePath()).toBe('/custom/opencode.db');
+            process.env.OPENCODE_DB = 'custom.db';
+            expect(resolveOpencodeDatabasePath()).toBe(join('/custom-xdg', 'opencode', 'custom.db'));
+            process.env.OPENCODE_DB = ':memory:';
+            expect(resolveOpencodeDatabasePath()).toBeNull();
+        } finally {
+            if (previousXdg === undefined) delete process.env.XDG_DATA_HOME;
+            else process.env.XDG_DATA_HOME = previousXdg;
+            if (previousDb === undefined) delete process.env.OPENCODE_DB;
+            else process.env.OPENCODE_DB = previousDb;
+        }
+    });
+
+    it('disables backfill with one debug log when OPENCODE_DB is :memory:', async () => {
+        const previousDb = process.env.OPENCODE_DB;
+        process.env.OPENCODE_DB = ':memory:';
+        try {
+            const emitted: Emitted[] = [];
+            const openDatabase = vi.fn(async () => fakeDb({ sessions: [['ses_root', null]], parts: [] }));
+            const reconciler = new OpencodeToolCallReconciler({
+                rootSessionId: 'ses_root',
+                attachedAtMs: ATTACHED_AT,
+                isTurnRunning: () => false,
+                onMessage: (message, createdAt) => emitted.push({ message, createdAt }),
+                openDatabase,
+                now: () => NOW
+            });
+            await reconciler.start();
+            expect(openDatabase).not.toHaveBeenCalled();
+            expect(emitted).toEqual([]);
+            expect(logger.debug).toHaveBeenCalledTimes(1);
+            expect(vi.mocked(logger.debug).mock.calls[0][0]).toContain(':memory:');
+            // Later passes stay disabled quietly — no second log, no open.
+            await reconciler.runOnce();
+            await reconciler.tickAfterPrompt();
+            expect(openDatabase).not.toHaveBeenCalled();
+            expect(logger.debug).toHaveBeenCalledTimes(1);
+            reconciler.stop();
+        } finally {
+            if (previousDb === undefined) delete process.env.OPENCODE_DB;
+            else process.env.OPENCODE_DB = previousDb;
+        }
+    });
+});
+
+/**
+ * The fake-database suite above pins behavior but not the actual SQL. This
+ * test drives the real module + a real sqlite file inside a `bun` subprocess
+ * (bun:sqlite only resolves under the Bun runtime; see
+ * modules/common/opencodeSessions.test.ts for the same pattern), with a
+ * schema mirroring OpenCode v2.5.1's own `session_v2` / `session_part`
+ * migration.
+ */
+describe('OpencodeToolCallReconciler against a real sqlite file', () => {
+    it('reads root + child parts with the real schema and skips out-of-scope rows', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'opencode-tool-reconciler-'));
+        const databasePath = join(dir, 'opencode.db');
+        writeFileSync(databasePath, '');
+        const runner = `
+        import { Database } from 'bun:sqlite';
+        import { OpencodeToolCallReconciler } from '${new URL('./opencodeToolCallReconciler', import.meta.url).href}';
+        const db = new Database(${JSON.stringify(databasePath)});
+        db.exec(\`
+            CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT);
+            CREATE TABLE session_part (
+                message_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                ordinal INTEGER NOT NULL,
+                type TEXT NOT NULL,
+                call_id TEXT,
+                time_created INTEGER NOT NULL,
+                time_updated INTEGER NOT NULL,
+                data TEXT NOT NULL,
+                CONSTRAINT session_part_pk PRIMARY KEY(message_id, ordinal)
+            );
+        \`);
+        const attachedAt = 100000, inWindow = 110000, now = 200000;
+        const insert = db.query('INSERT INTO session_v2 (id, parent_id) VALUES (?, ?)');
+        insert.run('ses_root', null);
+        insert.run('ses_child1', 'ses_root');
+        insert.run('ses_other', null);
+        const insertPart = db.query('INSERT INTO session_part (message_id, session_id, ordinal, type, call_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+        const part = (msg, session, ordinal, callId, created, updated, status) => insertPart.run(
+            msg, session, ordinal, 'tool', callId, created, updated,
+            JSON.stringify({ type: 'tool', id: callId, name: 'shell', executed: false,
+                state: { status, input: { command: 'echo hi' }, metadata: {}, ...(status === 'completed' ? { content: [{ type: 'text', text: 'out' }] } : {}) },
+                time: { created } })
+        );
+        part('m1', 'ses_root', 0, 'call-root', inWindow, inWindow + 10, 'completed');
+        part('m2', 'ses_child1', 0, 'call-child', inWindow + 20, inWindow + 30, 'completed');
+        part('m3', 'ses_other', 0, 'call-other', inWindow, inWindow + 10, 'completed');
+        part('m4', 'ses_root', 1, 'call-old', attachedAt - 5000, attachedAt - 4000, 'completed');
+        part('m5', 'ses_root', 2, 'call-pending', inWindow, inWindow + 10, 'running');
+        const emitted = [];
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: attachedAt,
+            isTurnRunning: () => false,
+            onMessage: (message, createdAt) => emitted.push({ type: message.type, id: message.id, createdAt }),
+            databasePath: ${JSON.stringify(databasePath)},
+            now: () => now
+        });
+        const first = await reconciler.runOnce();
+        const second = await reconciler.runOnce();
+        console.log(JSON.stringify({ first, second, emitted }));
+        db.close();
+        `;
+        const result = spawnSync('bun', ['-e', runner], {
+            cwd: import.meta.dirname,
+            encoding: 'utf-8',
+            env: process.env
+        });
+        expect(result.status, result.stderr).toBe(0);
+        const output = JSON.parse(result.stdout.trim().split('\n').filter(Boolean).pop()!) as {
+            first: number;
+            second: number;
+            emitted: Array<{ type: string; id: string; createdAt: number }>;
+        };
+        // Root + child calls emitted, each as call + result; the unrelated
+        // session, the pre-attach part and the non-terminal part are skipped.
+        expect(output.first).toBe(2);
+        // Idempotent: the second pass re-reads the same rows and emits nothing.
+        expect(output.second).toBe(0);
+        expect(output.emitted.map(entry => entry.type)).toEqual(['tool_call', 'tool_result', 'tool_call', 'tool_result']);
+        expect(output.emitted[0].id).toMatch(/^call-root#[0-9a-f-]{36}$/);
+        expect(output.emitted[2].id).toMatch(/^ses_child1:call-child#/);
+        expect(output.emitted[0].createdAt).toBe(110000);
+        expect(output.emitted[1].createdAt).toBe(110010);
+    });
+});

@@ -109,8 +109,8 @@ export class OpencodeSession extends AgentSessionBase<OpencodeMode> {
         this.localLaunchFailure = { message, exitReason };
     };
 
-    sendAgentMessage = (message: unknown): void => {
-        this.client.sendAgentMessage(message);
+    sendAgentMessage = (message: unknown, localId?: string, origin?: { createdAt?: number }): void => {
+        this.client.sendAgentMessage(message, localId, origin);
     };
 
     sendUserMessage = (text: string): void => {
