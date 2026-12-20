@@ -154,3 +154,16 @@ it('does not reuse a submitted generation after revision eviction', async () => 
     expect(mod.getDraftRevision('generation-evicted')).not.toBe(submitted)
     expect(mod.getDraft('generation-evicted')).toBe('continue')
 })
+
+it('counts what a session stored, and only that: not the edits made to its composer', async () => {
+    const mod = await import('./composer-drafts')
+    expect(mod.getDraftWriteRevision('write-session')).toBe(0)
+    mod.markDraftEdited('write-session')
+    expect(mod.getDraftWriteRevision('write-session')).toBe(0)
+    mod.saveDraft('write-session', 'typed')
+    expect(mod.getDraftWriteRevision('write-session')).toBe(1)
+    mod.clearDraft('write-session')
+    expect(mod.getDraftWriteRevision('write-session')).toBe(2)
+    // Another session's write is not this one's.
+    expect(mod.getDraftWriteRevision('write-session-2')).toBe(0)
+})

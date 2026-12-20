@@ -7,13 +7,14 @@
  * Race-D (CLI offline): no CLI socket in room → immediate DELETE, message-cancelled emit, no ack call
  * Race-E (partial ack): broadcast ack receives err + [{ removed: true }] → DELETE + status='cancelled'
  */
-import { describe, expect, it } from 'bun:test'
+import { describe, expect, it, setSystemTime } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
-import { MessageService } from './messageService'
+import { CANCELLED_BEFORE_ARRIVAL_TTL_MS, MessageService, SESSION_TASK_MESSAGE_LOCAL_ID_PREFIX } from './messageService'
 import type { EventPublisher } from './eventPublisher'
+import { JOB_WAKE_MESSAGE_LOCAL_ID_PREFIX } from './sessionJobWake'
 import { Store } from '../store'
 import type { Server } from 'socket.io'
 import { SESSION_EXPORT_MESSAGE_LIMIT } from '@hapi/protocol/sessionExport'
@@ -693,10 +694,52 @@ describe('MessageService.cancelQueuedMessage race scenarios', () => {
 
             expect(result.status).toBe('invoked')
             expect(publisher.events.some((event) => event.type === 'message-cancelled')).toBe(false)
+            // Nor is a cancel remembered for it: the message was sent after all. One remembered here would
+            // turn away a later attempt of it as cancelled before its arrival, and the page that sent that
+            // attempt would drop its row.
+            expect(service.wasCancelledBeforeArrival(session.id, 'local-indeterminate-cancel')).toBe(false)
+            const later = await service.sendMessage(session.id, { text: 'hello', localId: 'local-indeterminate-cancel' })
+            expect(later.cancelledBeforeArrival).toBeUndefined()
         })
     })
 
     describe('indeterminate explicit cancel', () => {
+        /** A row the hub holds as indeterminate, and a service whose CLI answers as told. */
+        function heldRow(tag: string, onEmit: Parameters<typeof makeIo>[0]) {
+            const store = makeStore()
+            const session = makeSession(store, tag)
+            const msg = store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'held' } },
+                `local-${tag}`
+            )
+            store.messages.markMessagesIndeterminate(session.id, [msg.localId!])
+            const publisher = makePublisher()
+            const makeService = () => new MessageService(store, makeIo(onEmit), publisher as any)
+            return { store, session, msg, publisher, makeService }
+        }
+
+        it('is left alone by a request the page makes on its own: the CLI cannot say, and the row stands for the user to resolve', async () => {
+            // Asked as it was the first time, the CLI again has no answer that proves anything. A tap of the
+            // user's own settles the row by that; a request of the page's own does not, or a cancel the user
+            // never confirmed would be reported as final while the agent may have had the message.
+            const { store, session, msg, publisher, makeService } = heldRow('held-automatic', (callback) => { callback(null, [{ removed: false }]) })
+            expect(await makeService().cancelQueuedMessage(session.id, msg.id, { automatic: true })).toEqual({ status: 'busy', localId: msg.localId! })
+            expect(store.messages.lookupQueuedMessage(session.id, msg.id).status).toBe('indeterminate')
+            expect(publisher.events.some((event) => event.type === 'message-cancelled')).toBe(false)
+            // The user's own tap resolves it, as before.
+            expect(await makeService().cancelQueuedMessage(session.id, msg.id)).toEqual({ status: 'cancelled', localId: msg.localId! })
+            expect(store.messages.lookupQueuedMessage(session.id, msg.id)).toEqual({ status: 'absent' })
+        })
+
+        it('and is settled by such a request when the CLI does say: removed, it is cancelled; consumed, it was taken', async () => {
+            const removed = heldRow('held-automatic-removed', (callback) => { callback(null, [{ removed: true }]) })
+            expect(await removed.makeService().cancelQueuedMessage(removed.session.id, removed.msg.id, { automatic: true })).toEqual({ status: 'cancelled', localId: removed.msg.localId })
+            expect(removed.store.messages.lookupQueuedMessage(removed.session.id, removed.msg.id)).toEqual({ status: 'absent' })
+            const consumed = heldRow('held-automatic-consumed', (callback) => { callback(null, [{ removed: false, consumed: true }]) })
+            expect((await consumed.makeService().cancelQueuedMessage(consumed.session.id, consumed.msg.id, { automatic: true })).status).toBe('invoked')
+        })
+
         it('releases and deletes a held reservation after confirmed removal', async () => {
             const store = makeStore()
             const session = makeSession(store, 'indeterminate-cancel')
@@ -2220,5 +2263,325 @@ describe('tool-call upsert write skip', () => {
         expect(repeat.message.id).toBe(first.message.id)
         expect(store.messages.getAllMessages(session.id)).toHaveLength(1)
         store.close()
+    })
+})
+
+describe('a cancel whose message is still on its way', () => {
+    /**
+     * A device cancels a send while a request of it is on the wire, and may be gone when the request lands
+     * (the page was closed, reloaded, or put behind other apps).
+     */
+    function makeHarness() {
+        const store = makeStore()
+        const session = makeSession(store, 'cancel-on-the-wire')
+        const publisher = makePublisher()
+        const cliEmitted: unknown[] = []
+        const io = {
+            of: (ns: string) => ({
+                to: (_room: string) => ({
+                    emit: (_event: string, data: unknown) => {
+                        if (ns === '/cli') cliEmitted.push(data)
+                    },
+                    timeout: (_ms: number) => ({ emit: () => {} })
+                }),
+                adapter: { rooms: { get: () => undefined } }
+            })
+        } as unknown as Server
+        const service = new MessageService(store, io, publisher as any)
+        return { store, session, publisher, cliEmitted, service }
+    }
+
+    it('is answered as cancelled, and the message is not taken in when its request lands afterwards', async () => {
+        const { store, session, publisher, cliEmitted, service } = makeHarness()
+        const cancelled = await service.cancelQueuedMessage(session.id, 'local-on-the-wire')
+        expect(cancelled.status).toBe('cancelled')
+
+        const taken = await service.sendMessage(session.id, { text: 'never mind', localId: 'local-on-the-wire' })
+        expect(taken.cancelledBeforeArrival).toBe(true)
+        // No row, nothing to the CLI, nothing to the web: it is a message the user cancelled.
+        expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(0)
+        expect(cliEmitted).toHaveLength(0)
+        expect(publisher.events.filter(e => e.type === 'message-received')).toHaveLength(0)
+        // And asked about it, the hub says what became of it, so a device that opens again can settle its cancel.
+        const answer = service.getQueuedState(session.id, ['local-on-the-wire', 'local-never-seen'])
+        expect(answer.cancelledBeforeArrivalLocalIds).toEqual(['local-on-the-wire'])
+        expect(answer.queuedLocalIds).toEqual([])
+        expect(answer.indeterminateLocalIds).toEqual([])
+        expect(answer.invokedLocalMessages).toEqual([])
+        store.close()
+    })
+
+    it('counts for that message only: others of the session are taken in as ever', async () => {
+        const { store, session, publisher, cliEmitted, service } = makeHarness()
+        await service.cancelQueuedMessage(session.id, 'local-on-the-wire')
+        publisher.events.length = 0
+
+        const taken = await service.sendMessage(session.id, { text: 'this one stands', localId: 'local-kept' })
+        expect(taken.cancelledBeforeArrival).toBeUndefined()
+        expect(store.messages.getUninvokedLocalMessages(session.id).map(message => message.localId)).toEqual(['local-kept'])
+        expect(cliEmitted).toHaveLength(1)
+        expect(publisher.events.filter(e => e.type === 'message-received')).toHaveLength(1)
+        store.close()
+    })
+
+    it('is left by a cancel that finds its row too: a later attempt of that message is not taken in once the row is gone', async () => {
+        // The first request reached the hub and its answer was lost; the device retried, and that
+        // request is still on its way when the user cancels the message.
+        const { store, session, cliEmitted, service } = makeHarness()
+        store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'local-here')
+        const cancelled = await service.cancelQueuedMessage(session.id, 'local-here')
+        expect(cancelled.status).toBe('cancelled')
+        expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(0)
+
+        cliEmitted.length = 0
+        const later = await service.sendMessage(session.id, { text: 'hello', localId: 'local-here' })
+        expect(later.cancelledBeforeArrival).toBe(true)
+        // Not stored as a new row: the message was cancelled, and stays so.
+        expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(0)
+        expect(cliEmitted).toHaveLength(0)
+        // And asked about it, now that the row is gone, the hub says what became of it.
+        expect(service.getQueuedState(session.id, ['local-here']).cancelledBeforeArrivalLocalIds).toEqual(['local-here'])
+        store.close()
+    })
+
+    it('is not kept for a prompt the hub sends in its own name: a job\'s wake goes under the same id until the agent takes it', async () => {
+        // A wake's local id names the job's run, so that one sent twice is deduped — and one whose
+        // delivery is retried goes under it again. Kept as a cancel, the first would drop every retry.
+        const { store, session, service } = makeHarness()
+        const queued = `${JOB_WAKE_MESSAGE_LOCAL_ID_PREFIX}build:run-1`
+        const gone = `${JOB_WAKE_MESSAGE_LOCAL_ID_PREFIX}build:run-2`
+        store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'the job is done' } }, queued)
+        for (const wake of [queued, gone]) {
+            const cancelled = await service.cancelQueuedMessage(session.id, wake)
+            expect(cancelled.status).toBe('cancelled')
+        }
+        expect(service.wasCancelledBeforeArrival(session.id, queued)).toBe(false)
+        expect(service.wasCancelledBeforeArrival(session.id, gone)).toBe(false)
+
+        for (const wake of [queued, gone]) {
+            const sent = await service.sendMessage(session.id, { text: 'the job is done', localId: wake, sentFrom: 'hapi-system' })
+            expect(sent.cancelledBeforeArrival).toBeUndefined()
+        }
+        expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(2)
+        store.close()
+    })
+
+    it('is not remembered, and the message is said taken, when a CLI socket says it removed the item and the agent takes it meanwhile', async () => {
+        // A reconnect overlap: one socket answers that it removed the item, and the consumed report of
+        // another reaches the hub first. The guarded delete leaves the row as taken.
+        const store = makeStore()
+        const session = makeSession(store, 'cancel-removed-but-taken')
+        const message = store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'local-taken')
+        const publisher = makePublisher()
+        const io = makeIo((ack) => {
+            store.messages.markMessagesInvoked(session.id, ['local-taken'], 2_000)
+            ack(null, [{ removed: true }])
+        })
+        const service = new MessageService(store, io, publisher as any)
+        const cancelled = await service.cancelQueuedMessage(session.id, message.id)
+        // Said as what it is — the agent has it — and no cancel is broadcast over it.
+        expect(cancelled.status).toBe('invoked')
+        expect(publisher.events.some((event) => event.type === 'message-cancelled')).toBe(false)
+        expect(service.wasCancelledBeforeArrival(session.id, 'local-taken')).toBe(false)
+        const later = await service.sendMessage(session.id, { text: 'hello', localId: 'local-taken' })
+        expect(later.cancelledBeforeArrival).toBeUndefined()
+        store.close()
+    })
+
+    it('recorded again at the limit, makes room for itself: no other cancel goes for it', async () => {
+        // A row's removal records its cancel, and the caller records it once more; at the limit, that
+        // second one would have made the oldest cancel of the session go.
+        const { store, session, service } = makeHarness()
+        for (let i = 0; i < 200; i++) await service.cancelQueuedMessage(session.id, `local-${String(i).padStart(3, '0')}`)
+        expect(service.wasCancelledBeforeArrival(session.id, 'local-000')).toBe(true)
+        expect(service.wasCancelledBeforeArrival(session.id, 'local-100')).toBe(true)
+        await service.cancelQueuedMessage(session.id, 'local-100')
+        expect(service.wasCancelledBeforeArrival(session.id, 'local-100')).toBe(true)
+        expect(service.wasCancelledBeforeArrival(session.id, 'local-000')).toBe(true)
+        // A new one still makes room, as before.
+        await service.cancelQueuedMessage(session.id, 'local-new')
+        expect(service.wasCancelledBeforeArrival(session.id, 'local-new')).toBe(true)
+        expect(service.wasCancelledBeforeArrival(session.id, 'local-000')).toBe(false)
+        store.close()
+    })
+
+    it('carried back from a replacement when its clear is aborted, outlasts an older cancel of the same message kept for the source', async () => {
+        const { store, session, service } = makeHarness()
+        const replacement = makeSession(store, 'cancel-carried-back')
+        await service.cancelQueuedMessage(session.id, 'local-both')
+        try {
+            // A minute later it is cancelled again, in the replacement, and the clear is aborted.
+            setSystemTime(Date.now() + 60_000)
+            await service.cancelQueuedMessage(replacement.id, 'local-both')
+            await service.cancelQueuedMessage(replacement.id, 'local-there')
+            service.carryCancelsBack(replacement.id, session.id)
+            // Ten minutes and a half after the first: over on its own; not with the later one.
+            setSystemTime(Date.now() + 9 * 60_000 + 30_000)
+            expect(service.wasCancelledBeforeArrival(session.id, 'local-both')).toBe(true)
+            // One cancelled only there is the source's now too, and stays the replacement's.
+            expect(service.wasCancelledBeforeArrival(session.id, 'local-there')).toBe(true)
+            expect(service.wasCancelledBeforeArrival(replacement.id, 'local-there')).toBe(true)
+        } finally {
+            setSystemTime()
+            store.close()
+        }
+    })
+
+    it('and one it extends takes its new place in line, so that it is not let go before its time', async () => {
+        // The session is at its limit, and the oldest entry it keeps is one that the carry extends: were it
+        // to keep its place in line, the next cancel would evict it while it had longer to run than the rest.
+        const { store, session, service } = makeHarness()
+        const replacement = makeSession(store, 'cancel-carried-order')
+        for (let at = 0; at < 200; at++) await service.cancelQueuedMessage(session.id, `local-${String(at).padStart(3, '0')}`)
+        try {
+            setSystemTime(Date.now() + 60_000)
+            await service.cancelQueuedMessage(replacement.id, 'local-000')
+            service.carryCancelsBack(replacement.id, session.id)
+            // One more makes room: the one that runs out first goes.
+            await service.cancelQueuedMessage(session.id, 'local-new')
+            expect(service.wasCancelledBeforeArrival(session.id, 'local-000')).toBe(true)
+            expect(service.wasCancelledBeforeArrival(session.id, 'local-001')).toBe(false)
+            expect(service.wasCancelledBeforeArrival(session.id, 'local-new')).toBe(true)
+        } finally {
+            setSystemTime()
+            store.close()
+        }
+    })
+
+    it('and two full sets merged keep the limit: the two hundred that run out last stay', async () => {
+        // A clear aborted after each side had cancelled two hundred messages. Left as they came, the
+        // session would keep four hundred — twice what a cancel may count on.
+        const { store, session, service } = makeHarness()
+        const replacement = makeSession(store, 'cancel-carried-merged')
+        for (let at = 0; at < 200; at++) await service.cancelQueuedMessage(session.id, `here-${String(at).padStart(3, '0')}`)
+        try {
+            // A minute later, as many again in the replacement, so that each of those runs out later.
+            setSystemTime(Date.now() + 60_000)
+            for (let at = 0; at < 200; at++) await service.cancelQueuedMessage(replacement.id, `there-${String(at).padStart(3, '0')}`)
+            service.carryCancelsBack(replacement.id, session.id)
+            for (let at = 0; at < 200; at++) {
+                expect(service.wasCancelledBeforeArrival(session.id, `there-${String(at).padStart(3, '0')}`)).toBe(true)
+            }
+            // The limit still holds, and the older ones went for them.
+            for (let at = 0; at < 200; at++) {
+                expect(service.wasCancelledBeforeArrival(session.id, `here-${String(at).padStart(3, '0')}`)).toBe(false)
+            }
+        } finally {
+            setSystemTime()
+            store.close()
+        }
+    })
+
+    it('and merged, they stand in the order they run out: the next cancel lets go of the one that runs out first', async () => {
+        // The replacement's were recorded first and run out first. Appended behind the source's, as they
+        // came, the next cancel would have let go of a newer one before them.
+        const { store, session, service } = makeHarness()
+        const replacement = makeSession(store, 'cancel-carried-order-merged')
+        for (let at = 0; at < 100; at++) await service.cancelQueuedMessage(replacement.id, `there-${String(at).padStart(3, '0')}`)
+        try {
+            setSystemTime(Date.now() + 5 * 60_000)
+            for (let at = 0; at < 150; at++) await service.cancelQueuedMessage(session.id, `here-${String(at).padStart(3, '0')}`)
+            service.carryCancelsBack(replacement.id, session.id)
+            const remembered = (prefix: string, count: number) => Array.from({ length: count }, (_, at) => `${prefix}-${String(at).padStart(3, '0')}`)
+                .filter((localId) => service.wasCancelledBeforeArrival(session.id, localId)).length
+            // Of the two hundred and fifty, the fifty that ran out first went with the merge.
+            expect(remembered('there', 100)).toBe(50)
+            expect(remembered('here', 150)).toBe(150)
+            // One more makes room: one of those carried back, which run out first, goes for it…
+            await service.cancelQueuedMessage(session.id, 'one-more')
+            expect(remembered('there', 100)).toBe(49)
+            // …and none of the source's own, which have longer to run.
+            expect(remembered('here', 150)).toBe(150)
+        } finally {
+            setSystemTime()
+            store.close()
+        }
+    })
+
+    it('lets go, now and then, of the ones past their span in sessions that cancel no more', async () => {
+        const { store, session, service } = makeHarness()
+        const elsewhere = makeSession(store, 'cancel-on-the-wire-elsewhere')
+        await service.cancelQueuedMessage(session.id, 'local-one')
+        await service.cancelQueuedMessage(elsewhere.id, 'local-two')
+        const remembered = () => (service as unknown as { cancelledBeforeArrival: Map<string, Map<string, number>> }).cancelledBeforeArrival
+        expect([...remembered().keys()]).toEqual([session.id, elsewhere.id])
+        // Past their span, a cancel in one of the two sessions is the next to be recorded.
+        setSystemTime(Date.now() + CANCELLED_BEFORE_ARRIVAL_TTL_MS + 1)
+        try {
+            await service.cancelQueuedMessage(elsewhere.id, 'local-three')
+            // The other session's is swept out with its map; this session keeps only the new one.
+            expect([...remembered().keys()]).toEqual([elsewhere.id])
+            expect([...remembered().get(elsewhere.id)!.keys()]).toEqual(['local-three'])
+        } finally {
+            setSystemTime()
+            store.close()
+        }
+    })
+
+    it('is remembered in the same step in which its row goes: a request landing right behind the cancel is not taken in', async () => {
+        // The first request reached the hub, and the device retried; the retry is waiting for its turn to be
+        // translated. At the very moment the CLI's confirmation removes the first row, that turn comes: the
+        // retry is stored in the next step of the event loop, before the cancel's own caller resumes.
+        const store = makeStore()
+        const session = makeSession(store, 'cancel-on-the-wire')
+        let release!: () => void
+        const translating = new Promise<void>((resolve) => { release = resolve })
+        let translations = 0
+        const service = new MessageService(store, makeIo((ack) => ack(null, [{ removed: true }])), makePublisher() as any, undefined, {
+            available: true,
+            // The retry's translation is the promise the send waits on, with no step in between.
+            translate: () => (++translations === 1 ? Promise.resolve('Hello') : translating),
+        } as any, async () => true)
+        await service.sendMessage(session.id, { text: '你好', localId: 'local-here' })
+        expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(1)
+
+        const retry = service.sendMessage(session.id, { text: '你好', localId: 'local-here' })
+        // …and it has reached its translation and is waiting there.
+        for (let i = 0; i < 20; i++) await Promise.resolve()
+        const deleteRow = store.messages.deleteQueuedMessageById.bind(store.messages)
+        ;(store.messages as unknown as { deleteQueuedMessageById: unknown }).deleteQueuedMessageById = (sessionId: string, id: string) => {
+            const removed = deleteRow(sessionId, id)
+            release()
+            return removed
+        }
+        const cancelled = await service.cancelQueuedMessage(session.id, 'local-here')
+        expect(cancelled.status).toBe('cancelled')
+        // The retry lands right behind the cancel: not taken in.
+        expect((await retry).cancelledBeforeArrival).toBe(true)
+        expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(0)
+        store.close()
+    })
+
+    it('is not kept for a session task\'s prompt: a task resumed after a pause sends that same prompt again', async () => {
+        // Pausing a task whose prompt is waiting takes the prompt back, and that cancels its row here.
+        // Resuming the task sends that same prompt again, under the same id: kept as a cancel, the
+        // second send would be dropped, and the task would count the run as sent.
+        const { store, session, service } = makeHarness()
+        const prompt = `${SESSION_TASK_MESSAGE_LOCAL_ID_PREFIX}task-1:1`
+        await service.sendMessage(session.id, { text: 'a', localId: prompt, sentFrom: 'webapp' })
+        expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(1)
+        expect(await service.cancelQueuedMessage(session.id, prompt)).toMatchObject({ status: 'cancelled' })
+
+        const again = await service.sendMessage(session.id, { text: 'a', localId: prompt, sentFrom: 'webapp' })
+        expect(again.cancelledBeforeArrival).toBeUndefined()
+        expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(1)
+        expect(service.wasCancelledBeforeArrival(session.id, prompt)).toBe(false)
+        store.close()
+    })
+
+    it('does not outstay its span', async () => {
+        const { store, session, service } = makeHarness()
+        await service.cancelQueuedMessage(session.id, 'local-on-the-wire')
+        expect(service.wasCancelledBeforeArrival(session.id, 'local-on-the-wire')).toBe(true)
+        setSystemTime(Date.now() + CANCELLED_BEFORE_ARRIVAL_TTL_MS + 1)
+        try {
+            expect(service.wasCancelledBeforeArrival(session.id, 'local-on-the-wire')).toBe(false)
+            const taken = await service.sendMessage(session.id, { text: 'late after all', localId: 'local-on-the-wire' })
+            expect(taken.cancelledBeforeArrival).toBeUndefined()
+            expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(1)
+        } finally {
+            setSystemTime()
+            store.close()
+        }
     })
 })

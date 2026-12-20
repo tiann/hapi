@@ -39,6 +39,7 @@ import { SyncingBanner } from '@/components/SyncingBanner'
 import { ReconnectingBanner } from '@/components/ReconnectingBanner'
 import { VoiceErrorBanner } from '@/components/VoiceErrorBanner'
 import { RunnerVersionSkewBanner } from '@/components/RunnerVersionSkewBanner'
+import { AbortedSendReconciler } from '@/components/AbortedSendReconciler'
 import { LoadingState } from '@/components/LoadingState'
 import { ToastContainer } from '@/components/ToastContainer'
 import { PwaUpdateProvider } from '@/lib/pwa-update-context'
@@ -620,6 +621,8 @@ function AppInner() {
                 </div>
                 <ToastContainer />
                 <InstallPrompt />
+                {/* Settles cancelled sends of every session, also of a chat the user has left. */}
+                <AbortedSendReconciler api={api} />
             </VoiceProvider>
         </AppContextProvider>
     )
