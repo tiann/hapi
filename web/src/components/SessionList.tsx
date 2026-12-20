@@ -4701,7 +4701,7 @@ export function SessionList(props: {
     const searchResultRef = useRef<HTMLButtonElement | null>(null)
     // undefined is untouched; null marks a selection that disappeared.
     const searchResultKey = useRef<string | null | undefined>(undefined)
-    const enterResultKey = useRef<string | null>(null)
+    const enterResult = useRef<{ key: string; fromFocusedRow: boolean } | null>(null)
     const [searchResultAnnouncement, setSearchResultAnnouncement] = useState('')
     // Group leaders may be rendered solely to show where a match belongs.
     const keyboardMatchIds = useMemo(() => {
@@ -4710,10 +4710,10 @@ export function SessionList(props: {
         const matches = machineFilteredSessions.filter(session => !queryMatchIds || queryMatchIds.has(session.id))
         return new Set(matches.map(session => session.id))
     }, [searchDialogOpen, normalizedQuery, visibleSessions, machineFilteredSessions])
-    const getSearchRows = useCallback(() => Array.from(scrollContainerRef.current?.querySelectorAll<HTMLButtonElement>(
+    const getSearchRows = useCallback((includeContext = false) => Array.from(scrollContainerRef.current?.querySelectorAll<HTMLButtonElement>(
         '[data-session-row-id] > button.session-list-item'
     ) ?? []).filter((row) => !row.disabled
-        && (!keyboardMatchIds || keyboardMatchIds.has(row.dataset.sessionId ?? ''))
+        && (includeContext || !keyboardMatchIds || keyboardMatchIds.has(row.dataset.sessionId ?? ''))
         && !row.closest('.collapsible-panel:not([data-open]), [hidden], [inert], [aria-hidden="true"]')
     ), [keyboardMatchIds])
 
@@ -4729,7 +4729,7 @@ export function SessionList(props: {
 
     useLayoutEffect(() => {
         searchResultKey.current = undefined
-        enterResultKey.current = null
+        enterResult.current = null
         showSearchResult([], -1)
     }, [searchExpanded, searchQuery, searchMode, searchDialogOpen, showSearchResult])
 
@@ -4753,23 +4753,24 @@ export function SessionList(props: {
         if (contentSearchActive && (!contentSearchReady || contentSearchLoading || !contentSearchResponse)) return
 
         // Use the same visible order and click behavior as the regular sidebar.
-        const rows = getSearchRows()
+        const rows = getSearchRows(Boolean(focusedRow))
         if (rows.length === 0) return
 
         event.preventDefault()
         const index = rows.findIndex(row => row.dataset.searchResultKey === searchResultKey.current)
         if (event.key === 'Enter') {
             if (event.repeat) return
-            enterResultKey.current = null
+            enterResult.current = null
             if (focusedRow) {
                 if (!rows.includes(focusedRow)) return
-                searchResultKey.current = focusedRow.dataset.searchResultKey ?? null
-                enterResultKey.current = searchResultKey.current
+                const key = focusedRow.dataset.searchResultKey
+                if (key) enterResult.current = { key, fromFocusedRow: true }
                 return
             }
             // A vanished match must not silently activate a different result.
             if (index < 0 && searchResultKey.current !== undefined) return
-            enterResultKey.current = rows[index < 0 ? 0 : index].dataset.searchResultKey ?? null
+            const key = rows[index < 0 ? 0 : index].dataset.searchResultKey
+            if (key) enterResult.current = { key, fromFocusedRow: false }
             return
         }
 
@@ -4783,15 +4784,15 @@ export function SessionList(props: {
     }
     const handleSearchKeyUp = (event: KeyboardEvent<HTMLElement>) => {
         if (event.key !== 'Enter') return
-        const key = enterResultKey.current
-        enterResultKey.current = null
-        if (!key || searchResultKey.current === null || event.defaultPrevented || event.nativeEvent.isComposing
+        const result = enterResult.current
+        enterResult.current = null
+        if (!result || (!result.fromFocusedRow && searchResultKey.current === null) || event.defaultPrevented || event.nativeEvent.isComposing
             || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
         if (contentSearchActive && (!contentSearchReady || contentSearchLoading || !contentSearchResponse)) return
 
         // Move focus only when Enter is released, after key repeats have stopped.
         event.preventDefault()
-        const row = getSearchRows().find(candidate => candidate.dataset.searchResultKey === key)
+        const row = getSearchRows(result.fromFocusedRow).find(candidate => candidate.dataset.searchResultKey === result.key)
         const sessionId = row?.dataset.sessionId
         if (sessionId) {
             props.onSelect(sessionId, contentTargetMessageIdBySessionId.get(sessionId),
