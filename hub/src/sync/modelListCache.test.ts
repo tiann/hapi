@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it } from 'bun:test'
 import { RpcRegistry } from '../socket/rpcRegistry'
 import { Store } from '../store'
 import { SyncEngine } from './syncEngine'
@@ -18,8 +18,20 @@ import type { RpcGateway } from './rpcGateway'
 describe('SyncEngine model-list cache', () => {
     interface Harness {
         engine: SyncEngine
+        store: Store
         rpcCalls: number[]
     }
+
+    const live: Harness[] = []
+    afterEach(() => {
+        // stop() before close: SyncEngine's 5s inactivity tick otherwise
+        // outlives the store and throws "Cannot use a closed database"
+        // between tests (tiann/hapi#2970).
+        for (const harness of live.splice(0)) {
+            harness.engine.stop()
+            harness.store.close()
+        }
+    })
 
     function makeEngine(): Harness {
         const store = new Store(':memory:')
@@ -51,7 +63,9 @@ describe('SyncEngine model-list cache', () => {
             availableModels: [],
             currentModelId: null
         }) as never as RpcGateway['listPiModelsForSession']
-        return { engine, rpcCalls }
+        const harness = { engine, store, rpcCalls }
+        live.push(harness)
+        return harness
     }
 
     it('serves repeated machine model-list fetches with a single RPC', async () => {

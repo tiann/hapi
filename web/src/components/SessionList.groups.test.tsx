@@ -119,10 +119,16 @@ describe('SessionList session groups', () => {
         expect(toggle).toHaveAttribute('aria-expanded', 'false')
     })
 
-    it('reports members that wait on the operator on the folded leader', () => {
+    it('floats a waiting member into Blocked instead of reporting it as waiting on the folded leader (#2730)', () => {
         renderList(groupSessions({ pendingRequestsCount: 1, pendingRequestKinds: ['permission'] }))
 
-        expect(screen.getByRole('button', { name: /2 members.*1 waiting/ })).toBeInTheDocument()
+        // A pending permission request is one of the things sessionIsBlocked
+        // counts, so member-a is both a group member and blocked — it
+        // floats to Blocked with its own direct visibility there, rather
+        // than staying nested under the leader behind a "waiting" badge.
+        expect(within(screen.getByTestId('blocked-section')).getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
+        const toggle = screen.getByRole('button', { name: /1 member\b/ })
+        expect(toggle).not.toHaveTextContent(/waiting/)
     })
 
     it('keeps the leader as the container of a member that matches a search', () => {
@@ -177,7 +183,7 @@ describe('SessionList session groups', () => {
         expect(rows).toEqual(['leader', 'exact-member', 'weak-member', 'path-only'])
     })
 
-    it('keeps a quiet leader in the folder preview while a member waits on the operator', () => {
+    it('keeps a quiet leader in the folder preview while a member waits on the operator, and surfaces the member in Blocked (#2730)', () => {
         localStorage.setItem('hapi-session-preview-limit', '1')
         const waiting = { active: true, pendingRequestsCount: 1, pendingRequestKinds: ['permission' as const] }
         renderList([
@@ -187,7 +193,12 @@ describe('SessionList session groups', () => {
         ])
 
         expect(screen.getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: /1 member.*1 waiting/ })).toBeInTheDocument()
+        // The member is now blocked (a pending permission request), so it
+        // floats to Blocked with its own visibility instead of leaving a
+        // "waiting" badge nested under the leader — there is no fold toggle
+        // at all once its only member has floated away.
+        expect(within(screen.getByTestId('blocked-section')).getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /member/i })).not.toBeInTheDocument()
     })
 
     it('opens the folder of an inactive leader whose member is active', () => {
@@ -217,6 +228,109 @@ describe('SessionList session groups', () => {
 
         expect(screen.getByRole('button', { name: /2 members/ })).toHaveAttribute('aria-expanded', 'true')
         expect(screen.getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
+    })
+
+    it('keeps a blocked leader\'s non-blocked members reachable in the Blocked section (#2730)', () => {
+        renderList([
+            makeSession({
+                id: 'leader',
+                active: false,
+                updatedAt: 300,
+                metadata: { path: PROJECT_PATH, name: 'Release leader', flavor: 'claude' },
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+            }),
+            makeSession({
+                id: 'member-a',
+                active: true,
+                updatedAt: 200,
+                metadata: { path: PROJECT_PATH, name: 'Fix login', flavor: 'claude', groupLeaderId: 'leader' },
+            }),
+        ])
+
+        // The leader floats to Blocked rather than rendering in its usual
+        // spot — but its own member is not blocked and must still be
+        // reachable, not silently dropped from the tree.
+        const blocked = within(screen.getByTestId('blocked-section'))
+        expect(blocked.getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
+        const toggle = blocked.getByRole('button', { name: /1 member\b/ })
+        fireEvent.click(toggle)
+        expect(blocked.getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
+    })
+
+    it('excludes a blocked member from its non-blocked leader\'s nested list (#2730)', () => {
+        renderList([
+            makeSession({
+                id: 'leader',
+                active: true,
+                updatedAt: 300,
+                metadata: { path: PROJECT_PATH, name: 'Release leader', flavor: 'claude' },
+            }),
+            makeSession({
+                id: 'member-a',
+                active: false,
+                updatedAt: 200,
+                metadata: { path: PROJECT_PATH, name: 'Fix login', flavor: 'claude', groupLeaderId: 'leader' },
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+            }),
+        ])
+
+        // The blocked member renders once, in Blocked — not a second time
+        // nested under its leader, and the leader's own member count
+        // reflects only the member still actually nested there.
+        expect(within(screen.getByTestId('blocked-section')).getByRole('button', { name: /Fix login/ })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /member/i })).not.toBeInTheDocument()
+    })
+
+    it('excludes a blocked member from a globally-pinned leader\'s own member count (#2730)', () => {
+        renderList([
+            makeSession({
+                id: 'leader',
+                globalPinned: true,
+                active: true,
+                updatedAt: 300,
+                metadata: { path: PROJECT_PATH, name: 'Release leader', flavor: 'claude' },
+            }),
+            makeSession({
+                id: 'member-a',
+                active: true,
+                updatedAt: 200,
+                metadata: { path: PROJECT_PATH, name: 'Fix login', flavor: 'claude', groupLeaderId: 'leader' },
+            }),
+            makeSession({
+                id: 'member-b',
+                active: false,
+                updatedAt: 100,
+                metadata: { path: PROJECT_PATH, name: 'Update docs', flavor: 'claude', groupLeaderId: 'leader' },
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+            }),
+        ])
+
+        // The leader lives in Pinned, a row this family's own leaf does not
+        // auto-merge coverage for — the blocked member's own exclusion must
+        // apply to a pinned leader's summary just as it does everywhere else.
+        const pinned = within(screen.getByTestId('pinned-section'))
+        expect(pinned.getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
+        expect(pinned.getByRole('button', { name: /1 member\b/ })).toBeInTheDocument()
+        expect(within(screen.getByTestId('blocked-section')).getByRole('button', { name: /Update docs/ })).toBeInTheDocument()
+    })
+
+    it('counts only the members the current filter shows', () => {
+        localStorage.setItem('hapi-session-list-status', 'active')
+        const archived = (session: SessionSummary): SessionSummary => ({
+            ...session,
+            active: false,
+            metadata: { ...session.metadata!, lifecycleState: 'archived' },
+        })
+        const [leader, memberA, memberB] = groupSessions() as [SessionSummary, SessionSummary, SessionSummary]
+
+        // Every member archived: no count for rows the Active view cannot show.
+        const view = renderList([leader, archived(memberA), archived(memberB)])
+        expect(screen.getByRole('button', { name: /Release leader/ })).toBeInTheDocument()
+        expect(screen.queryByTestId('session-group-summary')).not.toBeInTheDocument()
+        view.unmount()
+
+        renderList([leader, memberA, archived(memberB)])
+        expect(screen.getByRole('button', { name: /1 member\b/ })).toBeInTheDocument()
     })
 })
 
@@ -483,6 +597,37 @@ describe('SessionList dissolve group', () => {
         expect(within(screen.getByRole('dialog')).getByText(/Archive the 3 running sessions/)).toBeInTheDocument()
     })
 
+    it('offers no dissolve on a running leader whose members are all archived', () => {
+        const [leader, ...members] = groupSessions()
+        renderWithApi([leader!, ...members.map(archived)], async () => {})
+
+        openLeaderMenu()
+        expect(screen.getByRole('menu')).toBeInTheDocument()
+        expect(screen.queryByRole('menuitem', { name: 'Dissolve group' })).not.toBeInTheDocument()
+    })
+
+    it('keeps dissolve on a running leader while its only remaining member is starting', () => {
+        const [leader, ...members] = groupSessions()
+        const starting = makeSession({
+            id: 'member-starting',
+            createdAt: Date.now(),
+            metadata: { path: PROJECT_PATH, flavor: 'claude', groupLeaderId: 'leader' },
+        })
+        renderWithApi([leader!, ...members.map(archived), starting], async () => {})
+
+        openLeaderMenu()
+        expect(screen.getByRole('menuitem', { name: 'Dissolve group' })).toBeInTheDocument()
+    })
+
+    it('keeps dissolve on a running leader that is owed an archive retry', () => {
+        localStorage.setItem('hapi.dissolve-unconfirmed.v1:test', JSON.stringify({ leader: ['leader'] }))
+        const [leader, ...members] = groupSessions()
+        renderWithApi([leader!, ...members.map(archived)], async () => {})
+
+        openLeaderMenu()
+        expect(screen.getByRole('menuitem', { name: 'Dissolve group' })).toBeInTheDocument()
+    })
+
     it('offers nothing to dissolve once the whole group is archived', () => {
         const archivedGroup = groupSessions().map(session => ({
             ...session,
@@ -496,5 +641,24 @@ describe('SessionList dissolve group', () => {
         openLeaderMenu()
         expect(screen.getByRole('menu')).toBeInTheDocument()
         expect(screen.queryByRole('menuitem', { name: 'Dissolve group' })).not.toBeInTheDocument()
+    })
+})
+
+describe('SessionList session drag', () => {
+    it('lets a session with a conversation be dragged as a mention', () => {
+        renderList([
+            makeSession({ id: 'chat', hasConversationContent: true, metadata: { path: PROJECT_PATH, name: 'Fix login' } }),
+            makeSession({ id: 'empty', active: true, metadata: { path: PROJECT_PATH, name: 'Empty stub' } }),
+        ])
+        expect(screen.getByRole('button', { name: /Empty stub/ })).toHaveAttribute('draggable', 'false')
+
+        const row = screen.getByRole('button', { name: /Fix login/ })
+        expect(row).toHaveAttribute('draggable', 'true')
+        const setData = vi.fn()
+        fireEvent.dragStart(row, { dataTransfer: { setData } })
+        expect(setData).toHaveBeenCalledWith(
+            'application/x-hapi-session-mention',
+            JSON.stringify({ id: 'chat', title: 'Fix login' })
+        )
     })
 })

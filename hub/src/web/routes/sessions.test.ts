@@ -5,6 +5,7 @@ import type { WebAppEnv } from '../middleware/auth'
 import { createSessionsRoutes } from './sessions'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
+import { BlockedAckMissingKeyError } from '../../sync/sessionCache'
 
 function createSession(overrides?: Partial<Session>): Session {
     const baseMetadata = {
@@ -86,6 +87,7 @@ function createApp(session: Session, opts?: {
     allocateAttachedJobVersion?: SyncEngine['allocateAttachedJobVersion']
     setSessionPinned?: (sessionId: string, pinned: boolean) => void
     setSessionPinMode?: (sessionId: string, mode: 'none' | 'project' | 'global') => void
+    acknowledgeSessionBlocked?: SyncEngine['acknowledgeSessionBlocked']
     namespace?: string
 }) {
     const applySessionConfigCalls: Array<[string, Record<string, unknown>]> = []
@@ -221,7 +223,8 @@ function createApp(session: Session, opts?: {
         renameSession: opts?.renameSession ?? (async () => {}),
         updateSessionSummary: opts?.updateSessionSummary ?? (async () => {}),
         getPrimaryAttachedJobsBySessionIds: opts?.getPrimaryAttachedJobsBySessionIds ?? (() => new Map()),
-        allocateAttachedJobVersion: opts?.allocateAttachedJobVersion ?? (() => Date.now())
+        allocateAttachedJobVersion: opts?.allocateAttachedJobVersion ?? (() => Date.now()),
+        acknowledgeSessionBlocked: opts?.acknowledgeSessionBlocked ?? (() => ({ at: Date.now(), reason: 'handled' }))
     } as Partial<SyncEngine>
 
     const app = new Hono<WebAppEnv>()
@@ -598,6 +601,41 @@ describe('sessions routes', () => {
         })
 
         expect(response.status).toBe(400)
+    })
+
+    it('rejects a reason-only blocked-ack once the session already has a keyed dismissal (#1717 cold-review round 37)', async () => {
+        // There is no honest way to resolve this at the route: reusing the
+        // stale key set would report success while dismissing nothing new.
+        const { app } = createApp(createSession(), {
+            acknowledgeSessionBlocked: () => { throw new BlockedAckMissingKeyError('session-1') }
+        })
+
+        const response = await app.request('/api/sessions/session-1/blocked-ack', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reason: 'second, no key' })
+        })
+
+        expect(response.status).toBe(400)
+    })
+
+    it('accepts a blocked-ack that supplies a key', async () => {
+        const calls: Array<[string, string, number | undefined, string | undefined]> = []
+        const { app } = createApp(createSession(), {
+            acknowledgeSessionBlocked: (sessionId, reason, observedAt, observedKey) => {
+                calls.push([sessionId, reason, observedAt, observedKey])
+                return { at: Date.now(), reason }
+            }
+        })
+
+        const response = await app.request('/api/sessions/session-1/blocked-ack', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reason: 'handled', observedKey: 'request:r0' })
+        })
+
+        expect(response.status).toBe(200)
+        expect(calls).toEqual([['session-1', 'handled', undefined, 'request:r0']])
     })
 
     it('uses session-scoped Codex model discovery for the fallback endpoint', async () => {
@@ -2604,6 +2642,30 @@ describe('sessions routes', () => {
         expect(unlimitedBody.sessions).toHaveLength(3)
     })
 
+    it('carries the engine\'s hubGeneration on GET /sessions (#1717 cold-review round 29)', async () => {
+        const engine = {
+            getSessionsByNamespace: () => [],
+            getFutureScheduledMessageCounts: () => new Map(),
+            getNextScheduledAtBySessionIds: () => new Map<string, number>(),
+            getPrimaryAttachedJobsBySessionIds: () => new Map(),
+            allocateAttachedJobVersion: () => Date.now(),
+            resolveSessionAccess: () => ({ ok: false, reason: 'not-found' as const }),
+            hubGeneration: 'generation-under-test'
+        } as unknown as Partial<SyncEngine>
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createSessionsRoutes(() => engine as SyncEngine))
+
+        const response = await app.request('/api/sessions')
+        expect(response.status).toBe(200)
+        const body = await response.json() as { hubGeneration?: string }
+        expect(body.hubGeneration).toBe('generation-under-test')
+    })
+
     it('searches message content only through the explicit content endpoint', async () => {
         const session = createSession({ id: 'content-session' })
         const engine = {
@@ -3077,6 +3139,251 @@ describe('sessions routes', () => {
         expect(row?.attachedJobUpdatedAt).toBe(1)
         // Snapshot watermark must stay behind the concurrent SSE emit so useSSE applies it.
         expect(row?.attachedJobUpdatedAt).toBeLessThan(watermark)
+    })
+
+    const postSessionSearch = (
+        app: Hono<WebAppEnv>,
+        body: Record<string, unknown>
+    ) => app.request('/api/sessions/search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+    })
+
+    it('POST /sessions/search ranks exact session id above a title that mentions it', async () => {
+        const targetId = '08461427-9b0e-48c2-82cc-cbb5fad1c148'
+        const sessions = [
+            createSession({
+                id: 'mention-peer',
+                active: true,
+                updatedAt: 1000,
+                metadata: {
+                    name: `Ping ${targetId} next`,
+                    path: '/tmp/mention',
+                    host: 'localhost',
+                    flavor: 'claude',
+                    claudeSessionId: 'claude-mention'
+                }
+            }),
+            createSession({
+                id: targetId,
+                active: false,
+                updatedAt: 10,
+                metadata: {
+                    name: 'quiet target',
+                    path: '/tmp/target',
+                    host: 'localhost',
+                    flavor: 'codex',
+                    codexSessionId: 'cx-target'
+                }
+            })
+        ]
+        const engine = {
+            getSessionsByNamespace: () => sessions,
+            getFutureScheduledMessageCounts: (ids: string[]) => new Map(ids.map((id) => [id, 0])),
+            getNextScheduledAtBySessionIds: (_ids: string[]) => new Map<string, number>(),
+            resolveSessionAccess: () => ({ ok: false, reason: 'not-found' as const })
+        } as unknown as Partial<SyncEngine>
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createSessionsRoutes(() => engine as SyncEngine))
+
+        const response = await postSessionSearch(app, { q: targetId, limit: 1 })
+        expect(response.status).toBe(200)
+        const body = await response.json() as { sessions: Array<{ id: string }> }
+        expect(body.sessions.map((s) => s.id)).toEqual([targetId])
+    })
+
+    it('POST /sessions/search matches name/path/agentSessionId beyond recency order', async () => {
+        const sessions = [
+            createSession({
+                id: 'hot-unrelated',
+                active: true,
+                updatedAt: 1000,
+                metadata: { name: 'busy peer', path: '/tmp/a', host: 'localhost', flavor: 'codex', codexSessionId: 'cx-hot' }
+            }),
+            createSession({
+                id: 'quiet-hetzner',
+                active: false,
+                updatedAt: 10,
+                metadata: {
+                    name: 'Arthur Scout deploy (hetzner)',
+                    path: '/tmp/old',
+                    host: 'localhost',
+                    flavor: 'cursor',
+                    cursorSessionId: 'cur-quiet'
+                }
+            }),
+            createSession({
+                id: 'path-hit',
+                active: false,
+                updatedAt: 20,
+                metadata: {
+                    name: 'other',
+                    path: '/work/coding/hetzner-box',
+                    host: 'localhost',
+                    flavor: 'cursor',
+                    cursorSessionId: 'cur-path'
+                }
+            })
+        ]
+        const engine = {
+            getSessionsByNamespace: () => sessions,
+            getFutureScheduledMessageCounts: (ids: string[]) => new Map(ids.map((id) => [id, 0])),
+            getNextScheduledAtBySessionIds: (_ids: string[]) => new Map<string, number>(),
+            resolveSessionAccess: () => ({ ok: false, reason: 'not-found' as const })
+        } as unknown as Partial<SyncEngine>
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createSessionsRoutes(() => engine as SyncEngine))
+
+        const missing = await postSessionSearch(app, {})
+        expect(missing.status).toBe(400)
+
+        const response = await postSessionSearch(app, { q: 'hetzner', limit: 10 })
+        expect(response.status).toBe(200)
+        const body = await response.json() as { sessions: Array<{ id: string }>; q: string }
+        expect(body.q).toBe('hetzner')
+        // Name match ranks above path; quiet session still found despite low updatedAt.
+        expect(body.sessions.map((s) => s.id)).toEqual(['quiet-hetzner', 'path-hit'])
+        expect(body.sessions.map((s) => s.id)).not.toContain('hot-unrelated')
+    })
+
+    it('POST /sessions/search matches summary.text when name is unset', async () => {
+        const sessions = [
+            createSession({
+                id: 'summary-title-only',
+                active: false,
+                updatedAt: 5,
+                metadata: {
+                    path: '/tmp/quiet-project',
+                    host: 'localhost',
+                    flavor: 'claude',
+                    claudeSessionId: 'claude-quiet',
+                    summary: { text: 'Arthur Scout deploy (hetzner)', updatedAt: 5 }
+                }
+            })
+        ]
+        const engine = {
+            getSessionsByNamespace: () => sessions,
+            getFutureScheduledMessageCounts: (ids: string[]) => new Map(ids.map((id) => [id, 0])),
+            getNextScheduledAtBySessionIds: (_ids: string[]) => new Map<string, number>(),
+            resolveSessionAccess: () => ({ ok: false, reason: 'not-found' as const })
+        } as unknown as Partial<SyncEngine>
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createSessionsRoutes(() => engine as SyncEngine))
+
+        const response = await postSessionSearch(app, { q: 'hetzner' })
+        expect(response.status).toBe(200)
+        const body = await response.json() as { sessions: Array<{ id: string }> }
+        expect(body.sessions.map((s) => s.id)).toEqual(['summary-title-only'])
+    })
+
+    it('POST /sessions/search matches promptTitle when name and summary are unset', async () => {
+        const sessions = [
+            createSession({
+                id: 'prompt-title-only',
+                active: false,
+                updatedAt: 5,
+                metadata: {
+                    path: '/tmp/quiet-project',
+                    host: 'localhost',
+                    flavor: 'claude',
+                    claudeSessionId: 'claude-prompt',
+                    promptTitle: 'Arthur Scout deploy (hetzner)'
+                }
+            })
+        ]
+        const engine = {
+            getSessionsByNamespace: () => sessions,
+            getFutureScheduledMessageCounts: (ids: string[]) => new Map(ids.map((id) => [id, 0])),
+            getNextScheduledAtBySessionIds: (_ids: string[]) => new Map<string, number>(),
+            resolveSessionAccess: () => ({ ok: false, reason: 'not-found' as const })
+        } as unknown as Partial<SyncEngine>
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createSessionsRoutes(() => engine as SyncEngine))
+
+        const response = await postSessionSearch(app, { q: 'hetzner' })
+        expect(response.status).toBe(200)
+        const body = await response.json() as { sessions: Array<{ id: string }> }
+        expect(body.sessions.map((s) => s.id)).toEqual(['prompt-title-only'])
+    })
+
+    it('POST /sessions/search honors peerListFetchLimit padding above MCP page size 100', async () => {
+        const sessions = Array.from({ length: 105 }, (_, i) => createSession({
+            id: `match-${String(i).padStart(3, '0')}`,
+            active: false,
+            updatedAt: 1000 - i,
+            metadata: {
+                name: `hetzner peer ${i}`,
+                path: `/tmp/p${i}`,
+                host: 'localhost',
+                flavor: 'codex',
+                codexSessionId: `cx-${i}`
+            }
+        }))
+        const engine = {
+            getSessionsByNamespace: () => sessions,
+            getFutureScheduledMessageCounts: (ids: string[]) => new Map(ids.map((id) => [id, 0])),
+            getNextScheduledAtBySessionIds: (_ids: string[]) => new Map<string, number>(),
+            resolveSessionAccess: () => ({ ok: false, reason: 'not-found' as const })
+        } as unknown as Partial<SyncEngine>
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createSessionsRoutes(() => engine as SyncEngine))
+
+        // peerListFetchLimit(100, { excludeCaller: true }) === 102
+        const response = await postSessionSearch(app, { q: 'hetzner', limit: 102 })
+        expect(response.status).toBe(200)
+        const body = await response.json() as { sessions: Array<{ id: string }> }
+        expect(body.sessions).toHaveLength(102)
+        // Still clamps to hub max 500 (not the old MCP page cap of 100).
+        const capped = await postSessionSearch(app, { q: 'hetzner', limit: 1000 })
+        const cappedBody = await capped.json() as { sessions: Array<{ id: string }> }
+        expect(cappedBody.sessions).toHaveLength(105)
+    })
+
+    it('POST /sessions/search is not captured by /sessions/:id', async () => {
+        const engine = {
+            getSessionsByNamespace: () => [],
+            getFutureScheduledMessageCounts: () => new Map(),
+            getNextScheduledAtBySessionIds: () => new Map(),
+            resolveSessionAccess: () => ({ ok: false, reason: 'not-found' as const })
+        } as unknown as Partial<SyncEngine>
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createSessionsRoutes(() => engine as SyncEngine))
+
+        const response = await postSessionSearch(app, { q: 'anything' })
+        expect(response.status).toBe(200)
+        const body = await response.json() as { sessions: unknown[] }
+        expect(body.sessions).toEqual([])
     })
 
 })

@@ -42,10 +42,6 @@ export async function kimiLoop(opts: KimiLoopOptions): Promise<void> {
         permissionMode: opts.permissionMode ?? 'default'
     });
 
-    if (opts.resumeSessionId) {
-        session.onSessionFound(opts.resumeSessionId);
-    }
-
     const getCurrentModel = (): string | undefined => {
         const sessionModel = session.getModel();
         return sessionModel != null ? sessionModel : opts.model;

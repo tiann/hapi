@@ -7,11 +7,14 @@ import { SESSION_KEEP_ALIVE_INTERVAL_MS } from '@/api/keepAlive';
 import { logger } from '@/ui/logger';
 import { withRetry } from '@/utils/time';
 import { listSlashCommands } from '@/modules/common/slashCommands';
+import { listSkills, type ListSkillsResponse } from '@/modules/common/skills';
 import { normalizeCodexModel } from '@/modules/common/codexModels';
 import { formatMessageWithAttachments } from '@/utils/attachmentFormatter';
+import { withNativeSessionId } from '@hapi/protocol';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { ImplementCodexPlanRequestSchema, type ImplementCodexPlanResult } from '@hapi/protocol/apiTypes';
 import { CodexAppServerClient, isIndeterminateError } from '../codexAppServerClient';
+import type { SkillMetadata } from '../appServerTypes';
 import { buildHapiMcpBridge, type HapiMcpBridge } from '../utils/buildHapiMcpBridge';
 import { buildUserInputFromMessage } from '../utils/appServerConfig';
 import { resolveCodexPermissionModeConfig } from '../utils/permissionModeConfig';
@@ -83,12 +86,16 @@ export class SharedCodexRoot {
     private settingsNative: Record<string, unknown> = {};
     private settingsNotification?: Record<string, unknown>;
     private readonly settingsListeners = new Set<() => void>();
+    private skillRequestId = 0;
+    private readonly nativeSkillsByCwd = new Map<string, { requestId: number; skills: SkillMetadata[] }>();
     private ready!: () => void;
     private readonly bound = new Promise<void>(resolve => { this.ready = resolve; });
 
     constructor(readonly bootstrap: SessionBootstrapResult, private readonly host: RootHost) {
         this.session = bootstrap.session;
         this.client = new CodexAppServerClient({ endpoint: host.endpoint, token: host.token, cwd: bootstrap.workingDirectory });
+        // The Hub can cache the first picker request before activate() registers controls.
+        this.session.rpcHandlerManager.registerHandler(RPC_METHODS.ListSkills, () => this.listSessionSkills());
         this.client.setNotificationHandler((method, params) => {
             if (this.host.attached && ['thread/reverted', 'thread/rolledBack'].includes(method)
                 && (record(params).threadId === this.threadId || this.children.has(String(record(params).threadId)))) {
@@ -294,7 +301,7 @@ export class SharedCodexRoot {
         this.projection = new SharedCodexProjection(this.session, threadId, (id, content) => this.queue.committed(id, content),
             undefined, async () => record(await this.client.request('thread/read', { threadId, includeTurns: false })).thread,
             (threadId, item) => this.asyncQuestions.observeItem(threadId, item));
-        this.session.updateMetadata(metadata => ({ ...metadata, codexSessionId: threadId, capabilities: {
+        this.session.updateMetadata(metadata => ({ ...withNativeSessionId(metadata, 'codex', threadId), capabilities: {
             ...metadata.capabilities, concurrentClients: true, terminal: !this.host.attached,
             // In-place rewind needs a native + hub commit barrier. Do not
             // advertise a destructive operation we cannot make atomic yet.
@@ -424,6 +431,17 @@ export class SharedCodexRoot {
                 await this.projectHistory(projection, await this.readThread(eventThread), false);
             }
             await projection.notification(method, params); return;
+        }
+        // Codex discards a prompt its UserPromptSubmit hook blocks. No native field
+        // ties the turn to a queued submission, so the affected row keeps its
+        // unknown outcome; show the hook's reason for the session instead.
+        if (method === 'hook/completed') {
+            const run = record(p.run);
+            if (run.eventName === 'userPromptSubmit' && run.status === 'blocked') {
+                const reason = hookRunReason(run);
+                const blocked = 'A prompt hook blocked a Codex turn';
+                this.notice(reason ? `${blocked}: ${reason}` : `${blocked}.`);
+            }
         }
         if (method === 'turn/completed') this.session.sendSessionEvent({ type: 'ready' });
         if (method === 'thread/name/updated' && (typeof p.threadName === 'string' || p.threadName === null)) {
@@ -683,6 +701,49 @@ export class SharedCodexRoot {
                 error: `Plan implementation was not confirmed: ${detail}. Check the mode, queue and conversation before retrying.` };
         } finally { this.submittingPlan = false; this.publishPlan(); }
     }
+
+    private async refreshNativeSkills(cwd: string): Promise<void> {
+        const requestId = ++this.skillRequestId;
+        const { data } = await this.client.listSkills({ cwds: [cwd], forceReload: true });
+        const inventory = data?.find(entry => entry.cwd === cwd);
+        if (!inventory || (!inventory.skills.length && inventory.errors?.length)) return;
+        // A dispatched request can finish after the deadline. Keep only the newest success.
+        if (requestId > (this.nativeSkillsByCwd.get(cwd)?.requestId ?? 0)) {
+            this.nativeSkillsByCwd.set(cwd, { requestId, skills: inventory.skills });
+        }
+    }
+
+    private async listSessionSkills(): Promise<ListSkillsResponse> {
+        // Bound startup and discovery together, below the Hub's 8s cold-fetch deadline.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, 5_000); });
+        const scan = (directory: string) => listSkills(directory, { flavor: 'codex' }).catch(error => {
+            logger.debug('[Codex shared] local skill scan unavailable', error);
+        });
+        // Start the local fallback immediately, but discard it if activation selects another directory.
+        const initialCwd = string(this.settingsNative.cwd) ?? this.bootstrap.workingDirectory;
+        const initialScan = scan(initialCwd);
+        const ready = await Promise.race([this.bound.then(() => true), deadline]);
+        const cwd = string(this.settingsNative.cwd) ?? this.bootstrap.workingDirectory;
+        const localScan = cwd === initialCwd ? initialScan : scan(cwd);
+        const refresh = ready && !this.stopping ? this.refreshNativeSkills(cwd).catch(error => {
+            logger.debug('[Codex shared] skills/list unavailable', error);
+        }) : undefined;
+        const [local] = await Promise.all([
+            Promise.race([localScan, deadline]),
+            Promise.race([refresh, deadline])
+        ]).finally(() => clearTimeout(timer));
+        const native = this.nativeSkillsByCwd.get(cwd)?.skills;
+        if (!local && !native) return { success: false, error: 'Failed to list Codex skills' };
+        // Keep HAPI-only skills, but let Codex decide which native names are enabled.
+        const skills = new Map((local ?? []).map(skill => [skill.name, skill]));
+        for (const skill of native ?? []) skills.delete(skill.name);
+        for (const { name, description, enabled } of native ?? []) {
+            if (enabled && !skills.has(name)) skills.set(name, { name, description });
+        }
+        return { success: true, skills: [...skills.values()].sort((a, b) => a.name.localeCompare(b.name)) };
+    }
+
     private registerControls(): void {
         const rpc = { registerHandler: (method: string, handler: (raw: unknown) => Promise<unknown>) => {
             this.session.rpcHandlerManager.registerHandler(method, async (raw: unknown) => {
@@ -963,4 +1024,14 @@ export function latestCompletedForkCutoff(turns: Record<string, unknown>[]): str
     }
     if (!completed) throw new Error('No completed turn is available to fork');
     return completed;
+}
+
+const HOOK_REASON_LIMIT = 1_000;
+/** The block reason. Codex reports it as a feedback entry, after any warning or context entries. */
+function hookRunReason(run: Record<string, unknown>): string | null {
+    const entries = Array.isArray(run.entries) ? run.entries : [];
+    const text = entries.filter(entry => record(entry).kind === 'feedback')
+        .map(entry => string(record(entry).text)?.trim()).filter(Boolean).join('\n');
+    if (!text) return null;
+    return text.length > HOOK_REASON_LIMIT ? `${text.slice(0, HOOK_REASON_LIMIT)}…` : text;
 }

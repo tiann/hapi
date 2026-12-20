@@ -76,6 +76,22 @@ export function getGroupDissolveTargets(
 }
 
 /**
+ * Whether the leader's menu offers Dissolve group: a member is left to archive
+ * or still starting, or an earlier dissolve owes the leader a retry. A running
+ * leader with only archived members is just Archive.
+ */
+export function canDissolveGroup(
+    leader: SessionSummary,
+    members: readonly SessionSummary[],
+    scope: string | null,
+    now: number
+): boolean {
+    if (getGroupDissolveTargets(leader, members, scope).members.length > 0) return true
+    if (readUnconfirmed(scope, leader.id).has(leader.id)) return true
+    return isArchivable(leader) && members.some(member => isStarting(member, now))
+}
+
+/**
  * Confirms and runs dissolving a session group: archives its members, then
  * its leader. The group is only the spawn relationship, so nothing else has
  * to be removed, and the archived sessions stay grouped in the list.

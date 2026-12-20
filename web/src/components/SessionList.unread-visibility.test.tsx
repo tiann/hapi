@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
@@ -148,11 +148,14 @@ describe('SessionList unread visibility', () => {
         fireEvent.click(unreadHeader)
         expect(unreadHeader.querySelector('[data-testid="project-group-unread-dot"]')).toBeNull()
 
+        // A lone session with a pending permission request is blocked (#1717)
+        // and floats out of its directory group into the Blocked section on
+        // its own, so the project header behind it has nothing left to
+        // expand or flag — the attention signal already lives in Blocked.
         const pendingHeader = screen.getByTitle('/work/pending-proj')
-        expect(pendingHeader).toHaveAttribute('aria-expanded', 'true')
+        expect(pendingHeader).not.toHaveAttribute('aria-expanded')
         expect(pendingHeader.querySelector('[data-testid="project-group-attention-dot"]')).toBeNull()
-        fireEvent.click(pendingHeader)
-        expect(pendingHeader.querySelector('[data-testid="project-group-attention-dot"]')).not.toBeNull()
+        expect(within(screen.getByTestId('blocked-section')).getByRole('button', { name: /Pending row/ })).toBeInTheDocument()
     })
 })
 

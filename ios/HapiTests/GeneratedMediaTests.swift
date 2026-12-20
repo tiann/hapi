@@ -214,6 +214,15 @@ final class GeneratedMediaTests: XCTestCase {
         loader = nil
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
         file = nil
+        // The finished loader tasks can drop their copy of the result on another
+        // executor just after `value` returns, so the last release (and deinit)
+        // may land a moment later. Wait (bounded) before asserting the deletion.
+        let clock = ContinuousClock()
+        let start = clock.now
+        let deadline = start.advanced(by: .seconds(2))
+        while FileManager.default.fileExists(atPath: url.path), clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
     }
 

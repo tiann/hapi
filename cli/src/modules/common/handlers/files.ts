@@ -1,12 +1,14 @@
 import { logger } from '@/ui/logger'
 import { readFile, realpath, stat, writeFile } from 'fs/promises'
 import { createHash } from 'crypto'
-import { basename, delimiter, isAbsolute, resolve, sep } from 'path'
+import { basename, delimiter, isAbsolute, relative, resolve, sep } from 'path'
+import { resolveThroughDanglingLinks } from '@/api/machinePathPolicy'
 import type { FileReadResponse, GeneratedImageResponse } from '@hapi/protocol/apiTypes'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
 import { validatePath } from '../pathSecurity'
 import { getGeneratedImage, readBoundedRegularFile } from '../generatedImages'
+import { classifyFileReadError, FileReadFailureError } from '../fileReadFailures'
 import { getErrorMessage, rpcError } from '../rpcResponses'
 
 interface ReadFileRequest {
@@ -102,10 +104,17 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
         return root.realPath
     }
 
+    const contains = (rootPath: string, target: string): boolean => target === rootPath
+        || target.startsWith(rootPath.endsWith(sep) ? rootPath : rootPath + sep)
     const attempted: string[] = []
-    const fail = (reason: string): Error => new Error(`${reason}. Tried: ${attempted.map(p => JSON.stringify(p)).join(', ')}`)
-    let lookupError: string | undefined
-    let fileTypeError: string | undefined
+    const fail = (error: unknown): FileReadFailureError => {
+        const { reason, size } = classifyFileReadError(error)
+        return new FileReadFailureError(reason,
+            `${getErrorMessage(error, 'Failed to read file')}. Tried: ${attempted.map(p => JSON.stringify(p)).join(', ')}`, size)
+    }
+    let lookupError: unknown
+    let fileTypeError: FileReadFailureError | undefined
+    let checkDestination: (() => Promise<string | null>) | undefined
 
     for (const root of isAbsolute(path) ? [roots[0]] : roots) {
         if (!await resolveRoot(root)) continue
@@ -120,7 +129,7 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
             }
         }
         if (!grantingRoot) {
-            lookupError ??= 'Access denied: path is outside the allowed read roots'
+            lookupError ??= new FileReadFailureError('outside-workspace', 'Access denied: path is outside the allowed read roots')
             continue
         }
         // The producing optional root owns the budget even inside the workspace.
@@ -168,8 +177,6 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
             resolvingCandidate = false
             let canonicalRootAllowed = false
             // Only nested optional roots take precedence over the workspace.
-            const contains = (rootPath: string, target: string): boolean => target === rootPath
-                || target.startsWith(rootPath.endsWith(sep) ? rootPath : rootPath + sep)
             const inWorkspace = contains(realCwd, realPath)
             const matchingOptionalRoots = roots.slice(1).filter(allowedRoot => {
                 const directory = allowedRoot.realPath ?? allowedRoot.path
@@ -181,6 +188,10 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
             const directories = realPath.split(sep).slice(0, -1)
             const remaining = roots.filter(root => !matchingOptionalRoots.includes(root))
             const unresolved = remaining.filter(root => root.realPath === undefined)
+            // A workspace link can reach a nested mount through a different
+            // alias. Check optional roots before dropping this target's deadline.
+            const workspaceLink = inWorkspace && operationRoot === roots[0]
+                && realPath !== resolve(realCwd, relative(cwd, candidate))
             for (const allowedRoot of [
                 ...matchingOptionalRoots,
                 ...remaining.filter(root => root.realPath !== undefined),
@@ -193,6 +204,7 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
                 if (canonicalRoot && contains(canonicalRoot, realPath)) {
                     if (allowedRoot !== roots[0] && inWorkspace && contains(canonicalRoot, realCwd)) continue
                     canonicalRootAllowed = true
+                    if (allowedRoot === roots[0] && workspaceLink) continue
                     if (allowedRoot !== roots[0]) {
                         if (root === roots[0]) operationRoot = allowedRoot
                         remainingCandidateMs ??= OPTIONAL_ROOT_PROBE_BUDGET_MS / (roots.length - 1)
@@ -201,7 +213,7 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
                 }
             }
             if (!canonicalRootAllowed) {
-                lookupError ??= 'Access denied: resolved path is outside the allowed read roots'
+                lookupError ??= new FileReadFailureError('outside-workspace', 'Access denied: resolved path is outside the allowed read roots')
                 continue
             }
             // A workspace grant does not clear pending I/O on a nested mount.
@@ -212,13 +224,14 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
                 return matchingOptionalRoots.includes(root)
                     || (directory !== undefined && !contains(directory, realCwd) && contains(directory, realPath))
             })) {
-                lookupError ??= 'Optional read root has pending I/O (ETIMEDOUT)'
+                lookupError ??= new Error('Optional read root has pending I/O (ETIMEDOUT)')
                 continue
             }
             if (operationRoot === roots[0]) remainingCandidateMs = undefined
             const stats = await probeCandidate(() => stat(realPath))
             if (!stats.isFile()) {
-                fileTypeError ??= stats.isDirectory() ? 'Path is not a regular file (EISDIR)' : 'Path is not a regular file'
+                fileTypeError ??= new FileReadFailureError('not-regular-file',
+                    stats.isDirectory() ? 'Path is not a regular file (EISDIR)' : 'Path is not a regular file')
                 continue
             }
             const buffer = maxBytes === undefined
@@ -233,17 +246,40 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
             }
         } catch (error) {
             const code = (error as NodeJS.ErrnoException).code
-            if (code === 'ENOENT' || code === 'ENOTDIR') continue
+            const missing = isNotFoundError(error) || isNotDirectoryError(error)
+            if (resolvingCandidate && root === roots[0] && (missing || isPermissionError(error))) {
+                // Only classify a missing or blocked workspace link if all fallbacks fail.
+                checkDestination = () => probeCandidate(() => resolveThroughDanglingLinks(candidate)).catch(() => null)
+            }
+            if (missing) continue
             const optionalIO = operationRoot !== roots[0] || (resolvingCandidate && roots.length > 1 && !isAbsolute(path))
             const unavailable = optionalIO && (code === 'EIO' || code === 'ESTALE')
             if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP' || code === 'ETIMEDOUT' || unavailable) {
-                lookupError ??= getErrorMessage(error, 'Failed to read file')
+                lookupError ??= error
                 continue
             }
-            throw fail(getErrorMessage(error, 'Failed to read file'))
+            throw fail(error)
         }
     }
-    throw fail(lookupError ?? fileTypeError ?? 'File not found (ENOENT)')
+    const destination = await checkDestination?.()
+    if (destination && !roots.some(root => root.realPath && contains(root.realPath, destination))) {
+        throw fail(new FileReadFailureError('outside-workspace', 'Access denied: resolved path is outside the allowed read roots'))
+    }
+    throw fail(lookupError ?? fileTypeError ?? new FileReadFailureError('not-found', 'File not found (ENOENT)'))
+}
+
+function isNotFoundError(error: unknown): boolean {
+    return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'ENOENT'
+}
+
+function isNotDirectoryError(error: unknown): boolean {
+    return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'ENOTDIR'
+}
+
+function isPermissionError(error: unknown): boolean {
+    if (typeof error !== 'object' || error === null) return false
+    const code = (error as { code?: unknown }).code
+    return code === 'EACCES' || code === 'EPERM'
 }
 
 export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, workingDirectory: string): void {
@@ -258,7 +294,11 @@ export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, worki
             return await readFileFromRoots(data.path, workingDirectory, extraRoots, maxBytes)
         } catch (error) {
             logger.debug('Failed to read file:', error)
-            return rpcError(getErrorMessage(error, 'Failed to read file'))
+            const failure = classifyFileReadError(error)
+            return rpcError(getErrorMessage(error, 'Failed to read file'), {
+                reason: failure.reason,
+                ...(failure.size === undefined ? {} : { size: failure.size }),
+            })
         }
     })
 
@@ -288,7 +328,7 @@ export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, worki
 
         const validation = validatePath(data.path, workingDirectory)
         if (!validation.valid) {
-            return rpcError(validation.error ?? 'Invalid file path')
+            return rpcError(validation.error ?? 'Invalid file path', { reason: 'outside-workspace' as const })
         }
 
         try {

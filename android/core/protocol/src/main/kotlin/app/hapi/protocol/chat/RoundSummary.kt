@@ -185,6 +185,7 @@ internal fun roundSummaryOf(block: ChatBlock): RoundSummary? = when (block) {
     is CodexReviewBlock -> block.roundSummary
     is CliOutputBlock -> block.roundSummary
     is GeneratedImageBlock -> block.roundSummary
+    is DisplayLinksBlock -> block.roundSummary
     is ToolCallBlock -> block.roundSummary
     else -> null
 }
@@ -196,6 +197,7 @@ internal fun setRoundSummary(block: ChatBlock, summary: RoundSummary?) {
         is CodexReviewBlock -> block.roundSummary = summary
         is CliOutputBlock -> block.roundSummary = summary
         is GeneratedImageBlock -> block.roundSummary = summary
+        is DisplayLinksBlock -> block.roundSummary = summary
         is ToolCallBlock -> block.roundSummary = summary
         else -> {}
     }
