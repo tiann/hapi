@@ -25,34 +25,22 @@ import { normalizeAcpToolContent, resolveToolResultOutput } from '@/agent/backen
  *   session's messages but leaves descendant sessions and their parts in
  *   storage, so a pass that walked `parent_id` would re-insert a
  *   subagent's call into a transcript the rewind already removed it from;
- * - only parts created at or after the moment this launcher run attached to
- *   the native session (older parts predate this run — the hub may already
- *   hold them);
+ * - only parts created at or after the current window start (initially when
+ *   this launcher run attached, moved forward to the commit time on each
+ *   committed rewind so post-rewind passes re-attach cleanly);
  * - only terminal parts (`state.status` completed/error) whose
  *   `time_updated` is at least TERMINAL_AGE_MS old, so HAPI's own in-flight
  *   ACP delivery always wins the race for a call it is about to show;
- * - calls the ACP path already showed in this run are skipped by matching
- *   those shown occurrences to the stored parts they belong to (`markSeen`,
- *   fed by the launcher for every tool event it emits): an assistant message
- *   can reuse a provider call id (`shell:0`), and the live path shows each
- *   occurrence under its own lifetime id at its own time, so each shown
- *   occurrence is matched to the stored part of that call id whose
- *   `time_created` is nearest its first-seen time among the rows created at
- *   most `BIND_SKEW_MS` after that time — a row created later than the skew
- *   belongs to a different call and never joins the occurrence's candidates.
- *   Matched parts are the shown ones; the remaining terminal parts are
- *   backfill candidates. Parts this run already backfilled (or is retrying)
- *   are the other process's and never match a live occurrence. A match binds
- *   the occurrence to the part's exact identity: the occurrence keeps that
- *   row on later passes instead of re-matching, and when the row leaves the
- *   window — a committed rewind deleted the part — the occurrence is retired,
- *   so a later call reusing the native call id is backfilled instead of being
- *   swallowed by a stale occurrence. The launcher reports committed rewinds
- *   (`noteRewindCommitted`); the next pass binds still-unbound occurrences
- *   first — an occurrence first seen before the commit may bind only rows
- *   created before the commit, so it cannot take a post-rewind row — and
- *   retires the ones that remain unbound and were first seen before the
- *   commit.
+ * - calls the ACP path already showed since the current window start are
+ *   skipped by matching each shown occurrence (`markSeen`) to the
+ *   not-yet-matched stored part with the same call id whose `time_created` is
+ *   nearest its first-seen time (ties go to the earlier row). Parts this run
+ *   already backfilled or is retrying are excluded from the match pool.
+ *
+ * Declared limit: a call another process completed before a committed rewind
+ * that was not yet backfilled is not backfilled after it. This is the same
+ * kind of limit as calls created before HAPI attached: moving the cutoff to
+ * the commit time avoids keeping cross-rewind occurrence state.
  *
  * Emitted calls are backfill messages carrying stable local ids derived from
  * the call's lifetime id: the CLI sends each call and its result to the hub
@@ -151,22 +139,6 @@ function backfillLocalId(lifetimeId: string, kind: 'call' | 'result'): string {
 function partIdentityKey(messageId: string, ordinal: number): string {
     return `${messageId}\u0000${ordinal}`;
 }
-
-/**
- * The newest a bind candidate's `time_created` may be relative to an
- * occurrence's first-seen time: an occurrence may bind only a row whose
- * `time_created` is at most `firstSeenMs + BIND_SKEW_MS`. OpenCode creates the
- * stored part when the tool input starts and the live ACP event for that call
- * arrives after it on the same host clock, so the occurrence's own part is
- * always created at or before its first-seen time (the skew leaves room for
- * clock and delivery jitter). A row created beyond the skew belongs to a
- * different call — most importantly one stored after a committed rewind (a
- * retry turn reusing the call id, or a later external call) — and must stay
- * available for backfill instead of being swallowed. Rows outside the bound
- * are never candidates for that occurrence; the nearest-time choice among
- * the remaining candidates (and its earlier-row tie rule) is unchanged.
- */
-const BIND_SKEW_MS = 2_000;
 
 /** A terminal part must be at least this old so a live ACP card wins the race. */
 const TERMINAL_AGE_MS = 3_000;
@@ -285,26 +257,13 @@ type ToolPartPayload = {
     ordinal: number;
 };
 
-/** One shown occurrence of a native call id: when the live path first
- *  reported it, and the stored part it matched. */
-type ShownOccurrence = {
-    /** Epoch ms the live path first reported this occurrence. */
-    firstSeenMs: number;
-    /**
-     * The part identity key `(message_id, ordinal)` of the window row this
-     * occurrence matched. While that row exists the occurrence keeps it (no
-     * re-matching, and no other occurrence may take the row); when the row
-     * leaves the window the occurrence is retired. Undefined until a pass
-     * matches the occurrence to a row.
-     */
-    boundPartKey?: string;
-};
-
 /** Retry state of one backfilled call, kept across passes until it is
- *  confirmed backfilled. */
+ *  confirmed backfilled or dropped by a later rewind commit. */
 type BackfillCallState = {
     /** Stable id of the call's lifetime: every resend reuses it. */
     lifetimeId: string;
+    /** Creation time of the stored part, used to drop pre-commit retries. */
+    timeCreated: number;
     /** Consecutive unconfirmed outcomes so far — drives the resend backoff
      *  (`skipUntilMs`). Deferred outcomes never advance it (a rewind ends);
      *  a stored outcome ends the sequence with the call. */
@@ -395,33 +354,16 @@ export class OpencodeToolCallReconciler {
     private missingRootLogged = false;
 
     /**
-     * The lifetime ids the ACP path showed per native call id, mapped to each
-     * occurrence's state — filled from every tool event the ACP path emits
-     * (see `markSeen`). The live path mints one lifetime id
-     * `<nativeCallId>#<uuid>` per occurrence of a call id an assistant
-     * message reused, and every status tick of one occurrence repeats its
-     * lifetime id, so the inner map is the set of occurrences HAPI already
-     * showed, each timed to when the live path first reported it.
-     *
-     * Residual limit of time matching: when two processes start the same
-     * call id at nearly the same instant, an occurrence may be matched to
-     * the wrong stored row (the two can swap); the bind skew keeps rows
-     * created later than the skew out of every match, so a swap stays
-     * confined to rows within that window of the first-seen time. Every
-     * occurrence still matches at most one distinct row, so nothing is
-     * duplicated or lost in count.
+     * Current backfill cutoff in epoch ms. Starts at `options.attachedAtMs`
+     * and advances to the commit time when a rewind commits.
      */
-    private readonly shownOccurrences = new Map<string, Map<string, ShownOccurrence>>();
+    private windowStartMs: number;
 
     /**
-     * Epoch ms of the most recent committed OpenCode rewind the launcher
-     * reported (`noteRewindCommitted`), pending until a pass consumes it:
-     * that pass binds still-unbound occurrences to the current rows first —
-     * an occurrence first seen before the commit may bind only rows created
-     * before the commit — then retires the occurrences that remain unbound
-     * and were first seen before the commit.
+     * Live lifetime ids shown per native call id since the current window
+     * start, mapped to the epoch ms each occurrence was first seen.
      */
-    private pendingRewindCommitMs: number | undefined;
+    private readonly shownOccurrences = new Map<string, Map<string, number>>();
 
     /**
      * Parts whose backfill sends the hub confirmed stored, keyed by the
@@ -446,18 +388,13 @@ export class OpencodeToolCallReconciler {
         this.databasePath = options.databasePath ?? resolveOpencodeDatabasePath();
         this.intervalMs = options.intervalMs ?? TICK_INTERVAL_MS;
         this.terminalAgeMs = options.terminalAgeMs ?? TERMINAL_AGE_MS;
+        this.windowStartMs = options.attachedAtMs;
     }
 
     /**
-     * Records that the ACP path showed the tool event `agentMessageId` at
-     * the current time. The ACP path stores lifetime ids
-     * `<agentToolCallId>#<uuid>`; the native id is recovered with
-     * `parseToolCallLifetimeId`, with the bare id kept for pre-lifetime
-     * shapes. Each distinct lifetime id is one occurrence of the native call
-     * id: an assistant message that reuses the id makes the live path mint a
-     * new lifetime id for the new call, while status ticks of one occurrence
-     * repeat the same id and keep their first-seen time — the stored-row
-     * match is the row nearest the moment the call was first shown.
+     * Records that the ACP path showed `agentMessageId` at the current time.
+     * Distinct lifetime ids count as separate occurrences; repeated status
+     * ticks of the same id keep their first-seen timestamp.
      */
     markSeen(agentMessageId: string): void {
         const nativeCallId = parseToolCallLifetimeId(agentMessageId) ?? agentMessageId;
@@ -467,26 +404,25 @@ export class OpencodeToolCallReconciler {
             this.shownOccurrences.set(nativeCallId, occurrences);
         }
         if (!occurrences.has(agentMessageId)) {
-            occurrences.set(agentMessageId, { firstSeenMs: (this.options.now ?? Date.now)() });
+            occurrences.set(agentMessageId, (this.options.now ?? Date.now)());
         }
     }
 
     /**
-     * Records that an OpenCode rewind committed: OpenCode deleted the rewound
-     * parts from its v2 storage, so this run's shown occurrences may include
-     * ones whose part is gone. The next successful pass binds still-unbound
-     * occurrences to the current rows first — an occurrence whose part
-     * survived binds and keeps matching, and an occurrence first seen before
-     * the commit may bind only rows created before the commit, so it cannot
-     * take a row stored after the rewind — then retires the occurrences that
-     * remain unbound and were first seen before the commit: their part no
-     * longer exists, and keeping them would let a later call reusing the
-     * native call id be swallowed by a stale occurrence instead of
-     * backfilled. The pass runs once the runtime frees (the gate is blocked
-     * until consumption finishes), so the pass sees the post-rewind storage.
+     * Restarts matching at a committed rewind by treating the commit time as
+     * a fresh attach: clears live occurrences, moves the window start forward,
+     * and drops retry state for pre-commit parts while keeping
+     * already-acknowledged parts recorded.
      */
     noteRewindCommitted(): void {
-        this.pendingRewindCommitMs = (this.options.now ?? Date.now)();
+        const commitMs = (this.options.now ?? Date.now)();
+        this.windowStartMs = Math.max(this.windowStartMs, commitMs);
+        this.shownOccurrences.clear();
+        for (const [key, call] of this.backfillCalls) {
+            if (call.timeCreated < this.windowStartMs) {
+                this.backfillCalls.delete(key);
+            }
+        }
     }
 
     /** Opens the database read-only and arms the poll timer. */
@@ -541,22 +477,12 @@ export class OpencodeToolCallReconciler {
             if (!this.rootSessionPresent(this.readSessions(db))) return 0;
             let emitted = 0;
             const nowMs = (this.options.now ?? Date.now)();
-            // The window starts exactly at the attach moment: a part created
-            // before this run attached may already be shown (the hub holds
-            // earlier runs' cards), and re-emitting it would duplicate one.
-            const windowStart = this.options.attachedAtMs;
+            const windowStart = this.windowStartMs;
             const rows = this.readToolParts(db, this.options.rootSessionId, windowStart);
-            // A failed read is not an empty window: bound occurrences keep
-            // their bindings and no retirement runs on it. The pending rewind
-            // notice stays pending for the next pass.
             if (rows === null) return emitted;
-            const rewindCommitMs = this.pendingRewindCommitMs;
-            this.pendingRewindCommitMs = undefined;
-            // Row indexes the live path's shown occurrences match by time:
-            // those rows are already shown and must not be backfilled.
-            const liveMatchedRows = this.matchLiveOccurrences(rows, rewindCommitMs);
+            const liveMatchedRows = this.matchLiveOccurrences(rows);
             for (let index = 0; index < rows.length; index++) {
-                if (await this.emitPart(db, rows[index]!, index, liveMatchedRows, windowStart, nowMs)) emitted++;
+                if (await this.emitPart(db, rows[index]!, index, liveMatchedRows, nowMs)) emitted++;
                 // The gate can close while a send was awaiting its ack (a
                 // prompt starting, a rewind reserving the transcript):
                 // stop the pass and leave the remaining calls for the next
@@ -683,9 +609,7 @@ export class OpencodeToolCallReconciler {
      * `readToolPartPayload` — after the window, terminal-age, live-match
      * and own-backfill filters have rejected everything else.
      *
-     * Null on a failed read — the caller skips the pass: an empty result and
-     * a failed read are different facts, and retiring bound occurrences
-     * whose parts "vanished" on a failed read would drop live matches.
+     * Null on a failed read — the caller skips the pass.
      */
     private readToolParts(db: ReconcilerDatabase, sessionId: string, windowStart: number): ToolPartRow[] | null {
         try {
@@ -733,83 +657,25 @@ export class OpencodeToolCallReconciler {
     }
 
     /**
-     * The window row indexes that the live path's shown occurrences match,
-     * by time. Per native call id, the candidate rows are the window rows
-     * carrying that id that are neither already backfilled nor tracked for
-     * backfill — those are known to be the other process's calls — nor bound
-     * to a shown occurrence. The unbound occurrences are processed in
-     * first-seen order; each takes the unmatched candidate row whose
-     * `time_created` is nearest its first-seen time among the candidates
-     * created at most `BIND_SKEW_MS` after the occurrence's first-seen time
-     * — a row created later than the skew belongs to a different call and is
-     * never a candidate for that occurrence — (ties: the earlier
-     * `(time_created, ordinal)` row — the query's order makes that the
-     * smaller candidate, so only a strictly nearer row replaces the current
-     * best), and the match binds the occurrence to that row's part identity:
-     * later passes keep the row for the occurrence instead of re-matching
-     * it. Matched rows are skipped by the pass; every other terminal row
-     * remains a backfill candidate. A row whose own `call_id` column differs
-     * from the matched id (or carries no column value) never joins a match
-     * pool; OpenCode's storage always keeps the column and the stored part
-     * id equal, so this is a defensive path.
-     *
-     * Bound occurrences are retired when their part left the window: a
-     * committed rewind deletes the rewound parts, and an occurrence whose
-     * part is gone must stop suppressing the call id — otherwise a later
-     * call reusing that id would be matched to the stale occurrence instead
-     * of backfilled. When `rewindCommitMs` is set (a committed rewind the
-     * launcher reported since the last pass), the binding above runs first
-     * so an occurrence whose part survived the rewind stays matched — an
-     * occurrence first seen before the commit may bind only rows created
-     * before the commit, so it cannot take a post-rewind row and escape the
-     * retirement below, leaving the post-rewind call swallowed by a stale
-     * occurrence — and the occurrences that remain unbound and were first
-     * seen before the commit are retired: their part was deleted, and a
-     * surviving part would have bound them.
+     * Matches each shown occurrence to the not-yet-matched stored part with
+     * the same call id whose `time_created` is nearest its first-seen time.
+     * Parts already backfilled or pending retry are excluded, and ties go to
+     * the earlier `(time_created, ordinal)` row.
      */
-    private matchLiveOccurrences(rows: ToolPartRow[], rewindCommitMs: number | undefined): Set<number> {
+    private matchLiveOccurrences(rows: ToolPartRow[]): Set<number> {
         const matched = new Set<number>();
         if (this.shownOccurrences.size === 0) return matched;
-        // The window's rows by part identity: the bound occurrences' rows.
-        const rowIndexByPartKey = new Map<string, number>();
         const rowsByCallId = new Map<string, number[]>();
         for (let index = 0; index < rows.length; index++) {
-            const row = rows[index]!;
-            const messageId = asString(row.message_id);
-            const ordinal = typeof row.ordinal === 'number' ? row.ordinal : null;
-            if (messageId !== null && ordinal !== null) {
-                rowIndexByPartKey.set(partIdentityKey(messageId, ordinal), index);
-            }
-            const callId = asString(row.call_id);
+            const callId = asString(rows[index]!.call_id);
             if (callId === null) continue;
             const indexes = rowsByCallId.get(callId);
             if (indexes) indexes.push(index);
             else rowsByCallId.set(callId, [index]);
         }
-        // Retire bound occurrences whose part left the window; the surviving
-        // bindings are the rows this pass skips.
-        for (const [callId, occurrences] of this.shownOccurrences) {
-            for (const [lifetimeId, occurrence] of occurrences) {
-                if (occurrence.boundPartKey !== undefined && !rowIndexByPartKey.has(occurrence.boundPartKey)) {
-                    occurrences.delete(lifetimeId);
-                }
-            }
-            if (occurrences.size === 0) this.shownOccurrences.delete(callId);
-        }
-        for (const occurrences of this.shownOccurrences.values()) {
-            for (const occurrence of occurrences.values()) {
-                if (occurrence.boundPartKey === undefined) continue;
-                const index = rowIndexByPartKey.get(occurrence.boundPartKey);
-                if (index !== undefined) matched.add(index);
-            }
-        }
         for (const [callId, indexes] of rowsByCallId) {
             const occurrences = this.shownOccurrences.get(callId);
             if (!occurrences || occurrences.size === 0) continue;
-            const boundPartKeys = new Set<string>();
-            for (const occurrence of occurrences.values()) {
-                if (occurrence.boundPartKey !== undefined) boundPartKeys.add(occurrence.boundPartKey);
-            }
             const pool: Array<{ index: number; timeCreated: number }> = [];
             for (const index of indexes) {
                 const row = rows[index]!;
@@ -818,74 +684,35 @@ export class OpencodeToolCallReconciler {
                 if (messageId !== null && ordinal !== null) {
                     const key = partIdentityKey(messageId, ordinal);
                     if (this.backfilledParts.has(key) || this.backfillCalls.has(key)) continue;
-                    // A bound occurrence keeps its row: it never re-matches,
-                    // and no other occurrence may take the row.
-                    if (boundPartKeys.has(key)) continue;
                 }
                 if (typeof row.time_created !== 'number') continue;
                 pool.push({ index, timeCreated: row.time_created });
             }
-            const unbound = [...occurrences.entries()]
-                .filter(([, occurrence]) => occurrence.boundPartKey === undefined)
-                .sort((a, b) => a[1].firstSeenMs - b[1].firstSeenMs);
-            for (const [, occurrence] of unbound) {
+            const firstSeenTimes = [...occurrences.values()].sort((a, b) => a - b);
+            for (const firstSeenMs of firstSeenTimes) {
                 if (pool.length === 0) break;
-                // Candidates for this occurrence: rows created within
-                // BIND_SKEW_MS of its first-seen time (a row created later
-                // belongs to a different call), and on a rewind-notice pass
-                // for an occurrence first seen before the commit, only rows
-                // created before the commit — a post-rewind row must stay
-                // unbound so the occurrence retires and the row remains a
-                // backfill candidate. Nearest-time choice and the earlier-row
-                // tie rule are unchanged among the remaining candidates.
-                let best = -1;
-                let bestDistance = 0;
-                for (let k = 0; k < pool.length; k++) {
-                    const candidate = pool[k]!;
-                    if (candidate.timeCreated > occurrence.firstSeenMs + BIND_SKEW_MS) continue;
-                    if (rewindCommitMs !== undefined && occurrence.firstSeenMs < rewindCommitMs
-                        && candidate.timeCreated >= rewindCommitMs) continue;
-                    const distance = Math.abs(candidate.timeCreated - occurrence.firstSeenMs);
-                    if (best === -1 || distance < bestDistance) {
+                let best = 0;
+                let bestDistance = Math.abs(pool[0]!.timeCreated - firstSeenMs);
+                for (let k = 1; k < pool.length; k++) {
+                    const distance = Math.abs(pool[k]!.timeCreated - firstSeenMs);
+                    if (distance < bestDistance) {
                         best = k;
                         bestDistance = distance;
                     }
                 }
-                if (best === -1) continue;
-                const bestIndex = pool[best]!.index;
-                matched.add(bestIndex);
-                // Bind the occurrence to the matched row's part identity:
-                // the row stays with this occurrence on later passes, and a
-                // rewind that deletes the row retires the occurrence instead
-                // of freeing the row for a re-match.
-                const bestRow = rows[bestIndex]!;
-                const bestMessageId = asString(bestRow.message_id);
-                const bestOrdinal = typeof bestRow.ordinal === 'number' ? bestRow.ordinal : null;
-                if (bestMessageId !== null && bestOrdinal !== null) {
-                    occurrence.boundPartKey = partIdentityKey(bestMessageId, bestOrdinal);
-                }
+                matched.add(pool[best]!.index);
                 pool.splice(best, 1);
-            }
-        }
-        if (rewindCommitMs !== undefined) {
-            for (const [callId, occurrences] of this.shownOccurrences) {
-                for (const [lifetimeId, occurrence] of occurrences) {
-                    if (occurrence.boundPartKey === undefined && occurrence.firstSeenMs < rewindCommitMs) {
-                        occurrences.delete(lifetimeId);
-                    }
-                }
-                if (occurrences.size === 0) this.shownOccurrences.delete(callId);
             }
         }
         return matched;
     }
 
     /** Emits one eligible part; returns whether the hub confirmed it stored. */
-    private async emitPart(db: ReconcilerDatabase, row: ToolPartRow, rowIndex: number, liveMatchedRows: Set<number>, windowStart: number, nowMs: number): Promise<boolean> {
+    private async emitPart(db: ReconcilerDatabase, row: ToolPartRow, rowIndex: number, liveMatchedRows: Set<number>, nowMs: number): Promise<boolean> {
         const timeCreated = typeof row.time_created === 'number' ? row.time_created : null;
         const timeUpdated = typeof row.time_updated === 'number' ? row.time_updated : null;
         if (timeCreated === null || timeUpdated === null) return false;
-        if (timeCreated < windowStart) return false;
+        if (timeCreated < this.windowStartMs) return false;
         // Age, live-match and own-backfill filters run before the payload
         // read: after the first pass nearly every in-window row is already
         // accounted for, and reading plus parsing those payloads every tick
@@ -918,7 +745,7 @@ export class OpencodeToolCallReconciler {
         // straddle the second OpenCode process completing the call, and
         // emitting on the older version would judge eligibility by a row
         // that no longer exists and stamp it with stale timestamps.
-        if (payload.timeCreated < windowStart) return false;
+        if (payload.timeCreated < this.windowStartMs) return false;
         if (payload.timeUpdated > nowMs - this.terminalAgeMs) return false;
         // Empty strings count as absent, same as null.
         const nativeCallId = asString(part.id) || payload.callId;
@@ -932,7 +759,13 @@ export class OpencodeToolCallReconciler {
         const key = partIdentityKey(payload.messageId, payload.ordinal);
         let call = this.backfillCalls.get(key);
         if (call === undefined) {
-            call = { lifetimeId: formatToolCallLifetimeId(nativeCallId), unconfirmedAttempts: 0, skipUntilMs: 0, sentLocalIds: new Set() };
+            call = {
+                lifetimeId: formatToolCallLifetimeId(nativeCallId),
+                timeCreated: payload.timeCreated,
+                unconfirmedAttempts: 0,
+                skipUntilMs: 0,
+                sentLocalIds: new Set()
+            };
             this.backfillCalls.set(key, call);
         }
         // An unconfirmed streak backs this call off: skip it until its

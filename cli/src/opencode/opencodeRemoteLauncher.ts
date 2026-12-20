@@ -806,11 +806,10 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     nativeProcess: this.nativeProcess,
                     consumeCommitted: async () => {
                         // The rewind committed: OpenCode deleted the rewound
-                        // parts from v2 storage. The reconciler retires the
-                        // shown occurrences those deletions orphaned on its
-                        // next pass (binding the surviving ones first), so a
-                        // later call reusing a rewound call id is backfilled
-                        // instead of swallowed by a stale occurrence.
+                        // parts from v2 storage. The reconciler re-attaches at
+                        // the commit time and forgets the shown occurrences, so
+                        // a later call reusing a rewound call id is backfilled
+                        // instead of matched to a call that no longer exists.
                         this.toolCallReconciler?.noteRewindCommitted();
                         const snapshot = await session.client.readRewindMetadata();
                         if (!snapshot || this.rewindStopped) throw new Error('Cannot refresh OpenCode rewind metadata');
