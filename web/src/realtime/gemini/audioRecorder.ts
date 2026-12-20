@@ -41,9 +41,13 @@ export class GeminiAudioRecorder {
 
   constructor(private readonly sampleRate = 16000) {}
 
-  async start(onChunk: (base64Pcm: string) => void, onError?: (error: Error) => void): Promise<void> {
+  async start(
+    onChunk: (base64Pcm: string) => void,
+    onError?: (error: Error) => void,
+    mediaStream?: MediaStream
+  ): Promise<void> {
     try {
-      this.mediaStream = await navigator.mediaDevices.getUserMedia({
+      this.mediaStream = mediaStream ?? await navigator.mediaDevices.getUserMedia({
         audio: { sampleRate: this.sampleRate, channelCount: 1 }
       });
 

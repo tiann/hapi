@@ -56,6 +56,7 @@ class OpenAILiveSession implements VoiceSession {
     private socket: WebSocket | null = null
     private player: GeminiAudioPlayer | null = null
     private recorder: GeminiAudioRecorder | null = null
+    private pendingMicrophone: MediaStream | null = null
     private context: AudioContext | null = null
     private muted = false
     private appendSequence = 0
@@ -76,6 +77,8 @@ class OpenAILiveSession implements VoiceSession {
         this.socket = null
         for (const update of new Set(this.pendingSpokenUpdates.values())) clearTimeout(update.timeout)
         this.pendingSpokenUpdates.clear()
+        this.pendingMicrophone?.getTracks().forEach(track => track.stop())
+        this.pendingMicrophone = null
         this.recorder?.dispose()
         this.recorder = null
         this.player?.dispose()
@@ -98,6 +101,12 @@ class OpenAILiveSession implements VoiceSession {
             await context.resume()
             const { wsUrl } = await this.api.fetchOpenAILiveConnection()
             if (this.context !== context) return
+            const microphone = await navigator.mediaDevices.getUserMedia({ audio: { sampleRate: 24000, channelCount: 1 } })
+            if (this.context !== context) {
+                microphone.getTracks().forEach(track => track.stop())
+                return
+            }
+            this.pendingMicrophone = microphone
             const url = new URL(wsUrl)
             url.searchParams.set('token', this.api.getAuthToken() || '')
             url.searchParams.set('voice', resolveOpenAILiveVoice(config.voiceName ?? readStoredVoiceSelection('openai-live')))
@@ -135,7 +144,9 @@ class OpenAILiveSession implements VoiceSession {
                 if (this.socket !== socket || typeof data !== 'string') return
                 try {
                     const event: LiveEvent = JSON.parse(data)
-                    if (event.type === 'session.started' && !this.recorder) {
+                    if (event.type === 'session.started' && this.pendingMicrophone) {
+                        const microphone = this.pendingMicrophone
+                        this.pendingMicrophone = null
                         const recorder = new GeminiAudioRecorder(24000)
                         this.recorder = recorder
                         this.player = new GeminiAudioPlayer(context)
@@ -144,7 +155,7 @@ class OpenAILiveSession implements VoiceSession {
                             const padding = audio.match(/=+$/)?.[0] ?? ''
                             const payload = this.muted ? 'A'.repeat(audio.length - padding.length) + padding : audio
                             this.send({ type: 'session.input_audio.append', audio: payload }, socket)
-                        }, error => { if (connected) fail(error) })
+                        }, error => { if (connected) fail(error) }, microphone)
                         if (this.socket !== socket) {
                             recorder.dispose()
                             return

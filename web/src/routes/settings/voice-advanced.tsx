@@ -5,7 +5,7 @@ import { useVoiceSettings } from './useVoiceSettings'
 
 export default function SettingsVoiceAdvancedPage() {
     const { t } = useTranslation()
-    const { backend } = useVoiceSettings()
+    const { backend, voiceLanguage } = useVoiceSettings()
     return (
         <SettingsPageContent description={t('settings.voice.advanced.hint')}>
             <SettingsSection title={t('settings.voice.persona.title')}>
@@ -15,7 +15,7 @@ export default function SettingsVoiceAdvancedPage() {
                 <VoiceSoundsControls t={t} voiceBackend={backend} />
             </SettingsSection>
             <SettingsSection title={t('settings.voice.advanced.section.title')}>
-                <VoiceDiagnosticsControls t={t} voiceBackend={backend} />
+                <VoiceDiagnosticsControls t={t} voiceBackend={backend} voiceLanguage={voiceLanguage} />
             </SettingsSection>
         </SettingsPageContent>
     )

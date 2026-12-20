@@ -94,6 +94,18 @@ describe('voicePersonality', () => {
         expect(new TextDecoder().decode(new TextEncoder().encode(result.prompt))).toBe(result.prompt)
     })
 
+    test('uses the selected language when testing the GPT-Live prompt budget near the limit', () => {
+        const prefs = parseVoicePersonalityPreferences({ character: 'x' })
+        const minimum = resolveComposedVoiceSystemPrompt(prefs, { backend: 'openai-live' }).wireBytes
+        const almostFull = { ...prefs, character: 'x'.repeat(8970 - minimum + 1) }
+        const autodetect = resolveComposedVoiceSystemPrompt(almostFull, { backend: 'openai-live' })
+        const mandarin = resolveComposedVoiceSystemPrompt(almostFull, { backend: 'openai-live', language: 'zh' })
+        expect(autodetect.wireBytes).toBe(8970)
+        expect(autodetect.truncated).toBe(false)
+        expect(mandarin.truncated).toBe(true)
+        expect(mandarin.prompt).toContain('Always respond in Chinese (Mandarin)')
+    })
+
     test('settings fixtures preview returns full platform rules by default', () => {
         expect(getVoicePlatformFixturesPreview()).toBe(VOICE_PLATFORM_FIXTURES)
         expect(getVoicePlatformFixturesPreview(40)).toContain('[…]')

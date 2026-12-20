@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
     enqueueAudio: vi.fn(),
     clearAudio: vi.fn(),
     tool: vi.fn(),
+    getMicrophone: vi.fn(),
 }))
 
 vi.mock('./gemini/audioRecorder', () => ({
@@ -68,6 +69,12 @@ function setup(micMuted = false) {
     vi.clearAllMocks()
     Socket.instances = []
     vi.stubGlobal('WebSocket', Socket)
+    mocks.getMicrophone.mockResolvedValue({ getTracks: () => [] })
+    vi.stubGlobal('navigator', {
+        language: 'en',
+        languages: ['en'],
+        mediaDevices: { getUserMedia: mocks.getMicrophone },
+    })
     vi.stubGlobal('AudioContext', class {
         state = 'running'
         resume = vi.fn().mockResolvedValue(undefined)
@@ -92,6 +99,42 @@ afterEach(() => {
     cleanup()
     vi.useRealTimers()
     vi.unstubAllGlobals()
+})
+
+it('starts the setup timeout only after a slow microphone grant', async () => {
+    const { status } = setup()
+    let grant!: (microphone: MediaStream) => void
+    const permission = new Promise<MediaStream>(resolve => { grant = resolve })
+    mocks.getMicrophone.mockReturnValueOnce(permission)
+    const started = startRealtimeSession('coding-session', '')
+    await waitFor(() => expect(mocks.getMicrophone).toHaveBeenCalledOnce())
+    vi.useFakeTimers()
+    await vi.advanceTimersByTimeAsync(21_000)
+    expect(status).toHaveBeenLastCalledWith('connecting')
+    expect(Socket.instances).toHaveLength(0)
+    const microphone = { getTracks: () => [] } as unknown as MediaStream
+    await act(async () => { grant(microphone) })
+    const [socket] = Socket.instances
+    await socket.receive({ type: 'session.started' })
+    await started
+    expect(mocks.startRecorder).toHaveBeenCalledWith(expect.any(Function), expect.any(Function), microphone)
+    expect(status).toHaveBeenLastCalledWith('connected')
+})
+
+it('stops a microphone granted after the user has stopped the connection', async () => {
+    const { status } = setup()
+    let grant!: (microphone: MediaStream) => void
+    const permission = new Promise<MediaStream>(resolve => { grant = resolve })
+    mocks.getMicrophone.mockReturnValueOnce(permission)
+    const started = startRealtimeSession('coding-session', '')
+    await waitFor(() => expect(mocks.getMicrophone).toHaveBeenCalledOnce())
+    await stopRealtimeSession()
+    const stop = vi.fn()
+    grant({ getTracks: () => [{ stop }] } as unknown as MediaStream)
+    await started
+    expect(stop).toHaveBeenCalledOnce()
+    expect(Socket.instances).toHaveLength(0)
+    expect(status).toHaveBeenLastCalledWith('disconnected')
 })
 
 it('reports a late Responses configuration error and releases the microphone', async () => {
