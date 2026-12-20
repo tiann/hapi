@@ -691,7 +691,7 @@ export async function startWebServer(options: {
             if (url.pathname === '/api/voice/openai-live-ws') {
                 const apiKey = getProviderEnvironment().OPENAI_API_KEY?.trim()
                 if (!apiKey) return new Response('OpenAI API key not configured', { status: 400 })
-                const upgraded = server.upgrade(req, {
+                const upgraded = (server as unknown as { upgrade: (req: Request, opts: unknown) => boolean }).upgrade(req, {
                     data: {
                         _openaiLive: true,
                         apiKey,
