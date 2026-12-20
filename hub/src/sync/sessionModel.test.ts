@@ -3296,6 +3296,37 @@ describe('session model', () => {
         }
     })
 
+    it('restores archive metadata and reason when reopen hits a confirmed exit before the startup webhook', async () => {
+        // childExited:true is a confirmed fact distinct from
+        // childStarted:false: the runner observed this OS process's own
+        // exit event before its startup webhook arrived, so the archived
+        // row must get the same restore treatment as a pre-exec rejection
+        // - the attempted wrapper has genuinely exited either way.
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const session = engine.getOrCreateSession('claude-reopen-exited-before-webhook', {
+                path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'claude',
+                claudeSessionId: 'native-thread-1',
+                lifecycleState: 'archived', archivedBy: 'user', archiveReason: 'manual'
+            }, null, 'default')
+            engine.getOrCreateMachine('machine-1', { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' }, null, 'default')
+            engine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+
+            ;(engine as any).rpcGateway.spawnSession = async () => ({ type: 'error', message: 'exited before webhook', childExited: true })
+
+            const result = await engine.reopenSession(session.id, 'default')
+
+            expect(result.type).toBe('error')
+            const after = engine.getSessionByNamespace(session.id, 'default')
+            expect(after?.metadata?.lifecycleState).toBe('archived')
+            expect(after?.metadata?.archivedBy).toBe('user')
+            expect(after?.metadata?.archiveReason).toBe('manual')
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('does not dedup-merge when ACP spawn ends without session-ready', async () => {
         const store = new Store(':memory:')
         const engine = new SyncEngine(

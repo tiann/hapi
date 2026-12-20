@@ -701,6 +701,10 @@ export class ApiMachineClient {
                         // Only an explicit false lets the hub delete the
                         // preallocated stub; omitted means a child may exist.
                         ...(result.childStarted === false ? { childStarted: false } : {}),
+                        // True only when the runner observed this process's
+                        // own 'exit' event - a confirmed fact distinct from
+                        // childStarted:false (the child did run, then stopped).
+                        ...(result.childExited === true ? { childExited: true } : {}),
                     }
             }
         })

@@ -446,7 +446,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
     // Session spawning awaiter system
     const pidToAwaiter = new Map<number, (session: TrackedSession) => void>();
-    const pidToErrorAwaiter = new Map<number, (errorMessage: string) => void>();
+    const pidToErrorAwaiter = new Map<number, (errorMessage: string, confirmedExit?: boolean) => void>();
     // existingSessionId identifies the HAPI row, not a permanent spawn request.
     // Keep the dedupe entry only while this runner still owns the child PID.
     const existingSessionIdByChildPid = new Map<number, string>();
@@ -1038,7 +1038,11 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           if (errorAwaiter) {
             pidToErrorAwaiter.delete(pid);
             pidToAwaiter.delete(pid);
-            errorAwaiter(buildWebhookFailureMessage('exit-before-webhook'));
+            // The 'exit' event is a confirmed fact: this OS process ran and
+            // has genuinely stopped. Distinct from childStarted:false (never
+            // ran at all) - the hub needs both to decide when an archive
+            // rollback is safe.
+            errorAwaiter(buildWebhookFailureMessage('exit-before-webhook'), true);
           }
           onChildExited(pid);
         });
@@ -1089,9 +1093,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             pidToAwaiter.delete(pid); pidToErrorAwaiter.delete(pid);
             recoverableStartup.confirm(session);
           });
-          pidToErrorAwaiter.set(pid, message => {
+          pidToErrorAwaiter.set(pid, (message, confirmedExit) => {
             pidToAwaiter.delete(pid); pidToErrorAwaiter.delete(pid);
-            recoverableStartup.fail(message);
+            recoverableStartup.fail(message, confirmedExit);
           });
         }
         const spawnResult = recoverableStartup ? await recoverableStartup.result : await new Promise<SpawnSessionResult>((resolve) => {
@@ -1174,11 +1178,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               sessionId: completedSession.happySessionId!
             });
           });
-          pidToErrorAwaiter.set(pid, (errorMessage) => {
+          pidToErrorAwaiter.set(pid, (errorMessage, confirmedExit) => {
             clearTimeout(timeout);
             resolve({
               type: 'error',
-              errorMessage
+              errorMessage,
+              ...(confirmedExit ? { childExited: true } : {})
             });
           });
         });

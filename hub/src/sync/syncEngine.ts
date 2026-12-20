@@ -6980,15 +6980,20 @@ export class SyncEngine {
                 // return before ever touching the workspace or forking a
                 // process, so by construction no child could have started,
                 // whether or not this particular response happened to carry
-                // childStarted:false too. Everything else - a timeout, a
-                // generic error with no confirmation either way - is
-                // genuinely ambiguous, so it must default to
+                // childStarted:false too. childExited:true is a different
+                // but equally confirmed fact: the runner observed this OS
+                // process's own exit event before its startup webhook - the
+                // child DID run, then genuinely stopped, so it's just as
+                // safe to restore as childStarted:false. Everything else -
+                // a timeout, a generic error with no confirmation either
+                // way - is genuinely ambiguous, so it must default to
                 // rollbackSafe:false: the caller's archive-metadata restore
                 // (if any) must not fire on the strength of a launch whose
                 // outcome we can't actually vouch for.
                 let confirmedNotRunning = spawnResult.childStarted === false
                     || spawnResult.code === 'agent_unavailable'
                     || spawnResult.code === 'outside_workspace_roots'
+                    || spawnResult.childExited === true
                 if (flavor === 'codex' && resumeToken) {
                     if (confirmedNotRunning) this.writeCodexResumePending(access.sessionId, namespace, undefined)
                     else return { type: 'error', message: spawnResult.message, code: 'resume_failed', rollbackSafe: false }

@@ -348,6 +348,8 @@ export class RpcGateway {
             agent?: AgentFlavor
             /** Explicit false = no OS child; stub safe to delete (#1911 B3). */
             childStarted?: boolean
+            /** True = runner observed the OS process's own exit before its startup webhook - confirmed, unlike childStarted (which this is NOT the same claim as: the child did run). */
+            childExited?: boolean
         }
     > {
         try {
@@ -392,12 +394,14 @@ export class RpcGateway {
                         : undefined
                     const unavailableAgent = typeof obj.agent === 'string' ? obj.agent as AgentFlavor : undefined
                     const childStarted = obj.childStarted === false ? false : undefined
+                    const childExited = obj.childExited === true ? true : undefined
                     return {
                         type: 'error',
                         message: obj.errorMessage,
                         ...(code ? { code } : {}),
                         ...(unavailableAgent ? { agent: unavailableAgent } : {}),
                         ...(childStarted === false ? { childStarted: false } : {}),
+                        ...(childExited === true ? { childExited: true } : {}),
                     }
                 }
                 if (obj.type === 'requestToApproveDirectoryCreation' && typeof obj.directory === 'string') {

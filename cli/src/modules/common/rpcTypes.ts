@@ -53,4 +53,13 @@ export type SpawnSessionResult =
          * until StopSession confirms gone (#1911 B3).
          */
         childStarted?: boolean
+        /**
+         * True = the runner observed this OS process's own 'exit' event
+         * before its startup webhook arrived - a confirmed fact distinct
+         * from childStarted:false (the child DID run, then genuinely
+         * stopped). A webhook timeout or a ChildProcess 'error' event is
+         * NOT confirmation of exit (the process may still be alive) and
+         * must never set this.
+         */
+        childExited?: boolean
     }

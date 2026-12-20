@@ -266,4 +266,28 @@ describe('runner intentional-stop marker cleanup', () => {
         expect(result).toMatchObject({ type: 'error', childStarted: false })
         expect((result as { errorMessage?: string }).errorMessage).toMatch(/launcher threw synchronously/i)
     })
+
+    it('reports childExited:true when the wrapper exits before its startup webhook', async () => {
+        // The 'exit' event is a confirmed fact distinct from the no-PID
+        // case above: this OS process DID run, then genuinely stopped,
+        // before ever confirming via webhook. The hub's archive-metadata
+        // rollback treats this the same as a confirmed pre-exec rejection.
+        const child = makeFakeChild(7100)
+        mocks.spawnHappyCLI.mockImplementation(() => child)
+        const spawnPromise = handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: 'sess-exit-before-webhook' })
+        // The spawn registers its exit listener asynchronously (workspace
+        // validation runs first), so retry the emit until it lands - same
+        // pattern as confirmSpawn() above, just for the exit event instead
+        // of the webhook.
+        let settled = false
+        void spawnPromise.then(() => { settled = true }, () => { settled = true })
+        const deadline = Date.now() + 4_000
+        while (!settled && Date.now() < deadline) {
+            child.emit('exit', 1, null)
+            await new Promise(resolve => setTimeout(resolve, 10))
+        }
+        if (!settled) throw new Error('Spawn did not settle after emitting exit')
+        const result = await spawnPromise
+        expect(result).toMatchObject({ type: 'error', childExited: true })
+    })
 })

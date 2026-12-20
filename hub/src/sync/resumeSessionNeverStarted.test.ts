@@ -200,6 +200,35 @@ describe('SyncEngine resume of a never-started session (tiann/hapi#2950)', () =>
         })
     }
 
+    it('restores archive metadata for a direct resume whose wrapper exited before its startup webhook', async () => {
+        // childExited:true is a different confirmed fact from
+        // childStarted:false: the runner observed this OS process's own
+        // exit event, so the child DID run and then genuinely stopped.
+        // Just as safe to restore over as a confirmed pre-exec rejection.
+        const sessionId = insertSession('claude-archived-exited-before-webhook', {
+            path: '/tmp/some-workspace',
+            host: 'localhost',
+            machineId: 'machine-x',
+            flavor: 'claude',
+            claudeSessionId: 'native-thread-1',
+            lifecycleState: 'archived',
+            archivedBy: 'user',
+            archiveReason: 'manual'
+        }).id
+        ;(engine as unknown as { machineCache: unknown }).machineCache = fakeMachineCache()
+        ;(engine as unknown as { waitForSessionActive: unknown }).waitForSessionActive = async () => true
+        ;(engine as unknown as { rpcGateway: { spawnSession: unknown } }).rpcGateway.spawnSession =
+            async () => ({ type: 'error', message: 'exited before webhook', childExited: true })
+
+        const result = await engine.resumeSession(sessionId, NAMESPACE)
+
+        expect(result.type).toBe('error')
+        const after = engine.getSession(sessionId)
+        expect(after?.metadata?.lifecycleState).toBe('archived')
+        expect(after?.metadata?.archivedBy).toBe('user')
+        expect(after?.metadata?.archiveReason).toBe('manual')
+    })
+
     it('does not restore archive metadata when a resumed session never confirms activity within the timeout', async () => {
         // waitForSessionActive is a flat poll of elapsed time, not a
         // termination check - a spawn RPC that reported success but never
