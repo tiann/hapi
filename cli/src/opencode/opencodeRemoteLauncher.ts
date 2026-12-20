@@ -3171,7 +3171,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         });
     }
 
-    private handleAgentMessage(rawMessage: AgentMessage, origin?: { createdAt?: number }): void {
+    private handleAgentMessage(rawMessage: AgentMessage): void {
         const message = presentQuestionToolCall(rawMessage);
         // Every tool event this run shows feeds the reconciler's occurrence
         // counting: each distinct lifetime id is one shown occurrence of the
@@ -3185,8 +3185,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         if (this.nativeTranscript && this.majorVersion === 'v1' && (message.type === 'text' || message.type === 'reasoning')) return;
         const converted = convertAgentMessage(message, this.currentBackendModel);
         if (converted) {
-            this.session.sendAgentMessage(converted, undefined,
-                origin?.createdAt !== undefined ? { createdAt: origin.createdAt } : undefined);
+            this.session.sendAgentMessage(converted);
         }
 
         switch (message.type) {
