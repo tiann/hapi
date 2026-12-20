@@ -1,10 +1,11 @@
 import type { ServerWebSocket } from 'bun'
-import { OPENAI_LIVE_RESPONSES_MODEL, VOICE_SYSTEM_PROMPT, VOICE_TOOL_DEFINITIONS, buildVoiceLanguageBlock } from '@hapi/protocol/voice'
+import { DEFAULT_OPENAI_LIVE_MODEL, OPENAI_LIVE_RESPONSES_MODEL, VOICE_SYSTEM_PROMPT, VOICE_TOOL_DEFINITIONS, buildVoiceLanguageBlock } from '@hapi/protocol/voice'
 import { resolveOpenAILiveVoice } from '@hapi/protocol/voicePickerCatalog'
 import { OPENAI_LIVE_PROMPT_MAX_BYTES } from '@hapi/protocol/voice-personality'
 
 type LiveConnectionData = {
     apiKey: string
+    model?: string
     voice?: string | null
     language?: string
     instructions?: string
@@ -15,7 +16,7 @@ export function createOpenAILiveSetup(data: Omit<LiveConnectionData, 'apiKey'>) 
     return {
         type: 'session.start',
         session: {
-            model: 'gpt-live-1.1',
+            model: data.model ?? DEFAULT_OPENAI_LIVE_MODEL,
             instructions,
             audio: { format: { type: 'audio/pcm', rate: 24000 }, output: { voice: resolveOpenAILiveVoice(data.voice) } },
             delegation: {
@@ -46,7 +47,7 @@ export function createOpenAILiveSetup(data: Omit<LiveConnectionData, 'apiKey'>) 
     }
 }
 
-/** Rebuild accepted events so the browser cannot configure models, tools or billing options. */
+/** Rebuild accepted events so the browser cannot change session settings after the Hub starts it. */
 export function parseOpenAILiveFrame(raw: string) {
     if (raw.length > 65536) return null
     try {
@@ -103,14 +104,14 @@ export function createOpenAILiveProxy() {
     const connections = new WeakMap<ServerWebSocket<unknown>, Connection>()
 
     function connect(client: ServerWebSocket<unknown>, state: Connection, instructions: string): void {
-        const { apiKey, voice, language } = client.data as LiveConnectionData
+        const { apiKey, model, voice, language } = client.data as LiveConnectionData
         const upstream = new WebSocket('wss://api.openai.com/v1/live/sessions', {
             headers: { Authorization: `Bearer ${apiKey}` }
         } as unknown as string[])
         state.upstream = upstream
         clearTimeout(state.timeout)
         state.timeout = setTimeout(() => client.close(1011, 'OpenAI Live setup timed out'), 15000)
-        upstream.onopen = () => upstream.send(JSON.stringify(createOpenAILiveSetup({ voice, language, instructions })))
+        upstream.onopen = () => upstream.send(JSON.stringify(createOpenAILiveSetup({ model, voice, language, instructions })))
         upstream.onmessage = ({ data: raw }) => {
             if (typeof raw !== 'string') return
             try {

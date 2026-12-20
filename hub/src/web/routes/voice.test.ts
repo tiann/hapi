@@ -1,4 +1,4 @@
-import { describe, expect, it, mock, test, afterEach } from 'bun:test'
+import { describe, expect, it, mock, spyOn, test, afterEach } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -26,6 +26,47 @@ function createApp(dataDir?: string) {
     app.route('/api', createVoiceRoutes({ dataDir }))
     return app
 }
+
+test('GPT-Live model discovery filters the project catalog and caches it by credential', async () => {
+    const app = createApp()
+    const path = '/api/voice/openai-live-models'
+    const previous = process.env.OPENAI_API_KEY
+    const upstream = spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ data: [
+        { id: 'gpt-live-1.9' },
+        { id: 'gpt-live-1.10' },
+        { id: 'gpt-live-1.10' },
+        { id: 'gpt-live-transcribe' },
+        { id: 'gpt-realtime-2.1' },
+        { id: 'gpt-live-1', shutdown_date: '2027-06-01' },
+    ] }))
+    try {
+        process.env.OPENAI_API_KEY = 'test-live-key'
+        expect((await app.request(path)).status).toBe(401)
+        expect(upstream).not.toHaveBeenCalled()
+
+        const headers = await authHeaders()
+        const responses = await Promise.all([app.request(path, { headers }), app.request(path, { headers })])
+        for (const response of responses) {
+            expect(response.status).toBe(200)
+            expect(await response.json()).toEqual({ models: ['gpt-live-1.10', 'gpt-live-1.9'] })
+        }
+        expect(upstream).toHaveBeenCalledTimes(1)
+        expect(upstream).toHaveBeenCalledWith('https://api.openai.com/v1/models', expect.objectContaining({
+            headers: { Authorization: 'Bearer test-live-key' }
+        }))
+
+        process.env.OPENAI_API_KEY = 'new-live-key'
+        upstream.mockResolvedValue(new Response('private provider error', { status: 403 }))
+        const failed = await app.request(path, { headers })
+        expect(failed.status).toBe(502)
+        expect(await failed.json()).toEqual({ error: 'OpenAI model discovery failed' })
+        expect(upstream).toHaveBeenCalledTimes(2)
+    } finally {
+        upstream.mockRestore()
+        if (previous === undefined) delete process.env.OPENAI_API_KEY
+        else process.env.OPENAI_API_KEY = previous
+    }
+})
 
 test('OpenAI Live connection requires auth and returns only the Hub proxy URL', async () => {
     const app = createApp()

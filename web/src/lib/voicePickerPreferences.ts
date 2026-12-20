@@ -1,4 +1,6 @@
 import {
+    DEFAULT_OPENAI_LIVE_MODEL,
+    isOpenAILiveModelId,
     resolveEffectiveVoiceBackend,
     type VoiceBackendType
 } from '@hapi/protocol/voice'
@@ -11,6 +13,17 @@ import {
     VOICE_PICKER_STORAGE_KEYS,
     type VoicePickerOption
 } from '@hapi/protocol/voicePickerCatalog'
+
+export const OPENAI_LIVE_MODEL_STORAGE_KEY = 'hapi-openai-live-model'
+
+export function readStoredOpenAILiveModel(): string {
+    const model = localStorage.getItem(OPENAI_LIVE_MODEL_STORAGE_KEY)
+    return isOpenAILiveModelId(model) ? model : DEFAULT_OPENAI_LIVE_MODEL
+}
+
+export function writeStoredOpenAILiveModel(model: string): void {
+    localStorage.setItem(OPENAI_LIVE_MODEL_STORAGE_KEY, model)
+}
 
 export function migrateLegacyElevenLabsVoiceId(): void {
     const legacy = localStorage.getItem(LEGACY_ELEVENLABS_VOICE_STORAGE_KEY)

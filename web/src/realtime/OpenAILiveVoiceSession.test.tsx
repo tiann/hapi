@@ -6,6 +6,7 @@ import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider, useToast } from '@/lib/toast-context'
 import { formatPermissionRequest } from './hooks/contextFormatters'
 import { registerVoiceHooksStore, voiceHooks } from './hooks/voiceHooks'
+import { OPENAI_LIVE_MODEL_STORAGE_KEY } from '@/lib/voicePickerPreferences'
 import { OpenAILiveVoiceSession } from './OpenAILiveVoiceSession'
 import { getCurrentRealtimeSessionId, getVoiceSession, isVoiceSessionStarted, startRealtimeSession, stopRealtimeSession } from './RealtimeSession'
 
@@ -107,9 +108,23 @@ afterEach(() => {
     cleanup()
     registerVoiceHooksStore(() => null, () => [])
     localStorage.removeItem('hapi-voice-proactive')
+    localStorage.removeItem(OPENAI_LIVE_MODEL_STORAGE_KEY)
     vi.useRealTimers()
     vi.unstubAllGlobals()
 })
+
+it.each([[null, 'gpt-live-1.1'], ['gpt-live-1.9-preview', 'gpt-live-1.9-preview']])(
+    'sends the saved GPT-Live model on the next connection (%s)', async (saved, expected) => {
+        setup()
+        if (saved) localStorage.setItem(OPENAI_LIVE_MODEL_STORAGE_KEY, saved)
+        const started = startRealtimeSession('coding-session', '')
+        await waitFor(() => expect(Socket.instances).toHaveLength(1))
+        const [socket] = Socket.instances
+        expect(socket.url.searchParams.get('model')).toBe(expected)
+        await socket.receive({ type: 'session.started' })
+        await started
+    }
+)
 
 it('reports a synchronous audio initialization failure in the voice status', async () => {
     const { status } = setup()

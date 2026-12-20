@@ -12,6 +12,7 @@ import {
     OPENAI_TRANSCRIPTION_MODEL,
     VOICE_AGENT_NAME,
     buildVoiceAgentConfig,
+    isOpenAILiveModelId,
     listConfiguredTranscriptionProviders,
     listConfiguredVoiceBackends,
     resolveHubVoiceBackend
@@ -68,6 +69,24 @@ const MAX_TRANSCRIPTION_BODY_BYTES = MAX_TRANSCRIPTION_BYTES + 1024 * 1024
 const TRANSCRIPTION_TIMEOUT_MS = 120_000
 const REALTIME_TOKEN_TIMEOUT_MS = 15_000
 const MAX_REALTIME_TOKEN_BODY_BYTES = 8 * 1024
+const OPENAI_LIVE_MODELS_CACHE_MS = 60_000
+const openAILiveModelsSchema = z.object({
+    data: z.array(z.object({ id: z.string(), shutdown_date: z.string().nullish() }))
+})
+
+async function fetchOpenAILiveModels(apiKey: string): Promise<string[]> {
+    const response = await fetch('https://api.openai.com/v1/models', {
+        headers: { Authorization: `Bearer ${apiKey}` },
+        redirect: 'error',
+        signal: AbortSignal.timeout(5000)
+    })
+    if (!response.ok) throw new Error('OpenAI model discovery failed')
+
+    const { data } = openAILiveModelsSchema.parse(await response.json())
+    return [...new Set(data
+        .filter(({ id, shutdown_date }) => !shutdown_date && isOpenAILiveModelId(id))
+        .map(({ id }) => id))].sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))
+}
 
 function trimTrailingSlash(value: string): string {
     return value.replace(/\/+$/, '')
@@ -513,6 +532,7 @@ const transcriptionCredentialsUpdateSchema = z.object({
 export function createVoiceRoutes(options: { dataDir?: string } = {}): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
     const resolveDataDir = () => options.dataDir ?? getConfiguration().dataDir
+    let openAILiveModelsCache: { apiKey: string; expiresAt: number; models: Promise<string[]> } | undefined
 
     // Hub default backend + all backends with credentials configured
     app.get('/voice/backend', (c) => {
@@ -625,6 +645,25 @@ export function createVoiceRoutes(options: { dataDir?: string } = {}): Hono<WebA
             wsUrl: wsProxyUrl, // Always proxy — env WS URLs are upstream-only (server-side)
             baseUrl: process.env.GEMINI_API_BASE || undefined
         })
+    })
+
+    app.get('/voice/openai-live-models', async (c) => {
+        const apiKey = getProviderEnvironment().OPENAI_API_KEY?.trim()
+        c.header('Cache-Control', 'no-store')
+        if (!apiKey) {
+            openAILiveModelsCache = undefined
+            return c.json({ error: 'OpenAI API key not configured' }, 400)
+        }
+
+        const now = Date.now()
+        if (openAILiveModelsCache?.apiKey !== apiKey || openAILiveModelsCache.expiresAt <= now) {
+            openAILiveModelsCache = { apiKey, expiresAt: now + OPENAI_LIVE_MODELS_CACHE_MS, models: fetchOpenAILiveModels(apiKey) }
+        }
+        try {
+            return c.json({ models: await openAILiveModelsCache.models })
+        } catch {
+            return c.json({ error: 'OpenAI model discovery failed' }, 502)
+        }
     })
 
     app.post('/voice/openai-live-connection', (c) => {

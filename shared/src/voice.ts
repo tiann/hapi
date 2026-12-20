@@ -291,7 +291,14 @@ export type TranscriptionProvider = 'openai' | 'elevenlabs' | 'deepgram' | 'groq
 
 export const OPENAI_TRANSCRIPTION_MODEL = 'gpt-transcribe'
 export const OPENAI_REALTIME_TRANSCRIPTION_MODEL = 'gpt-live-transcribe'
+export const DEFAULT_OPENAI_LIVE_MODEL = 'gpt-live-1.1'
+export const BUILTIN_OPENAI_LIVE_MODELS = ['gpt-live-1.2', DEFAULT_OPENAI_LIVE_MODEL] as const
 export const OPENAI_LIVE_RESPONSES_MODEL = 'gpt-6-luna'
+
+export function isOpenAILiveModelId(value: unknown): value is string {
+    return typeof value === 'string' && value.length <= 100
+        && /^gpt-live-\d+(?:\.\d+)*(?:-[a-z0-9]+)*$/.test(value)
+}
 export const ELEVENLABS_TRANSCRIPTION_MODEL = 'scribe_v2'
 export const ELEVENLABS_REALTIME_TRANSCRIPTION_MODEL = 'scribe_v2_realtime'
 export const DEEPGRAM_TRANSCRIPTION_MODEL = 'nova-3'

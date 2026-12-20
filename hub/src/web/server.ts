@@ -9,7 +9,7 @@ import { existsSync, statSync, readdirSync, readFileSync } from 'node:fs'
 import { serveStatic } from 'hono/bun'
 import { getConfiguration } from '../configuration'
 import { APP_VERSION, FOLLOW_SESSION_REDIRECTS_HEADER, PROTOCOL_VERSION } from '@hapi/protocol'
-import { buildGeminiLiveSetupMessage, QWEN_REALTIME_MODEL } from '@hapi/protocol/voice'
+import { buildGeminiLiveSetupMessage, isOpenAILiveModelId, QWEN_REALTIME_MODEL } from '@hapi/protocol/voice'
 import { getProviderEnvironment } from '../config/providerCredentials'
 import { readTitleProviderConfig } from '../sync/titleSuggestion'
 import { createQwenProxyWebSocketHandler } from './qwenProxyHandler'
@@ -796,10 +796,15 @@ export async function startWebServer(options: {
             if (url.pathname === '/api/voice/openai-live-ws') {
                 const apiKey = getProviderEnvironment().OPENAI_API_KEY?.trim()
                 if (!apiKey) return new Response('OpenAI API key not configured', { status: 400 })
+                const model = url.searchParams.get('model')
+                if (model !== null && !isOpenAILiveModelId(model)) {
+                    return new Response('Invalid GPT-Live model ID', { status: 400 })
+                }
                 const upgraded = (server as unknown as { upgrade: (req: Request, opts: unknown) => boolean }).upgrade(req, {
                     data: {
                         _openaiLive: true,
                         apiKey,
+                        model: model ?? undefined,
                         voice: url.searchParams.get('voice'),
                         language: url.searchParams.get('language') ?? undefined
                     }

@@ -123,9 +123,10 @@ it('requires Web access claims before upgrading a GPT-Live connection', async ()
             vapidPublicKey: 'test-vapid-public-key',
             socketEngine: { handler: () => ({ websocket: {}, idleTimeout: 0, maxRequestBodySize: 0 }) } as unknown as Parameters<typeof startWebServer>[0]['socketEngine'],
         })
-        const request = async (token: string) => {
+        const request = async (token: string, model?: string) => {
             const url = new URL('http://localhost/api/voice/openai-live-ws')
             url.searchParams.set('token', token)
+            if (model) url.searchParams.set('model', model)
             return handleRequest(new Request(url.toString()), { upgrade })
         }
         const refresh = await signPasskeySession(JWT_SECRET, 'test-device', 'default')
@@ -134,8 +135,14 @@ it('requires Web access claims before upgrading a GPT-Live connection', async ()
         expect((await request(await signWebJwt(differentKey, 1, 'default')))?.status).toBe(401)
         expect(upgrade).not.toHaveBeenCalled()
 
-        expect(await request(await signWebJwt(JWT_SECRET, 1, 'default'))).toBeUndefined()
+        const token = await signWebJwt(JWT_SECRET, 1, 'default')
+        expect((await request(token, 'gpt-live-transcribe'))?.status).toBe(400)
+        expect(upgrade).not.toHaveBeenCalled()
+        expect(await request(token, 'gpt-live-1.9-preview')).toBeUndefined()
         expect(upgrade).toHaveBeenCalledTimes(1)
+        expect(upgrade).toHaveBeenCalledWith(expect.any(Request), expect.objectContaining({
+            data: expect.objectContaining({ model: 'gpt-live-1.9-preview' }),
+        }))
     } finally {
         serve.mockRestore()
         if (oldKey === undefined) delete process.env.OPENAI_API_KEY

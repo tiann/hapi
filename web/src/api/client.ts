@@ -2008,6 +2008,10 @@ export class ApiClient {
         })
     }
 
+    async fetchOpenAILiveModels(signal?: AbortSignal): Promise<{ models: string[] }> {
+        return await this.request('/api/voice/openai-live-models', { signal })
+    }
+
     async fetchOpenAILiveConnection(): Promise<{ wsUrl: string }> {
         const { wsUrl } = await this.request<{ wsUrl: string }>('/api/voice/openai-live-connection', { method: 'POST' })
         const url = new URL(wsUrl, this.baseUrl ?? window.location.origin)

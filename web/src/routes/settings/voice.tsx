@@ -10,6 +10,7 @@ import { SettingsChoiceGroup, SettingsLinkRow, SettingsPageContent, SettingsSect
 import { SelectControl } from '@/components/ui/select-control'
 import { getNamespaceFromToken } from '@/components/settings/SettingsNav'
 import { useVoiceSettings } from './useVoiceSettings'
+import { OpenAILiveModelSetting } from './OpenAILiveModelSetting'
 
 export default function SettingsVoicePage() {
     const { t } = useTranslation()
@@ -64,6 +65,9 @@ export default function SettingsVoicePage() {
                         options={voice.configuredBackends.map((backend) => ({ value: backend, label: VOICE_BACKEND_LABELS[backend] }))}
                         onChange={voice.setBackend}
                     />
+                ) : null}
+                {api && voice.voiceMode === 'assistant' && voice.backend === 'openai-live' ? (
+                    <OpenAILiveModelSetting api={api} />
                 ) : null}
                 {voice.voiceMode === 'assistant' && voice.configuredBackends.length === 0 ? (
                     <div className="px-3 py-3 text-sm text-[var(--app-hint)]">
