@@ -2380,8 +2380,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     })
 
     const handleRowKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-        if (event.target !== event.currentTarget || !selected) return
-        if (targetMessageId && event.currentTarget.closest('[data-session-search-dialog]')) return
+        if (event.defaultPrevented || event.target !== event.currentTarget || !selected) return
         const pendingRequestId = s.pendingRequests?.[0]?.id
         if (!pendingRequestId || (event.key !== 'Enter' && event.key !== ' ')) return
         event.preventDefault()
@@ -4747,7 +4746,7 @@ export function SessionList(props: {
         showSearchResult(rows, index)
     })
 
-    const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    const handleSearchKeyDown = (event: KeyboardEvent<HTMLElement>, focusedRow?: HTMLButtonElement) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229
             || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Enter') return
@@ -4761,6 +4760,13 @@ export function SessionList(props: {
         const index = rows.findIndex(row => row.dataset.searchResultKey === searchResultKey.current)
         if (event.key === 'Enter') {
             if (event.repeat) return
+            enterResultKey.current = null
+            if (focusedRow) {
+                if (!rows.includes(focusedRow)) return
+                searchResultKey.current = focusedRow.dataset.searchResultKey ?? null
+                enterResultKey.current = searchResultKey.current
+                return
+            }
             // A vanished match must not silently activate a different result.
             if (index < 0 && searchResultKey.current !== undefined) return
             enterResultKey.current = rows[index < 0 ? 0 : index].dataset.searchResultKey ?? null
@@ -4775,7 +4781,7 @@ export function SessionList(props: {
         showSearchResult(rows, next)
         row.scrollIntoView?.({ block: 'nearest' })
     }
-    const handleSearchKeyUp = (event: KeyboardEvent<HTMLInputElement>) => {
+    const handleSearchKeyUp = (event: KeyboardEvent<HTMLElement>) => {
         if (event.key !== 'Enter') return
         const key = enterResultKey.current
         enterResultKey.current = null
@@ -5777,6 +5783,19 @@ export function SessionList(props: {
                     if (!input) return
                     event.preventDefault()
                     input.focus()
+                }}
+                onKeyDownCapture={(event) => {
+                    const target = event.target
+                    if (event.key === 'Enter' && target instanceof HTMLButtonElement && target.dataset.searchResultKey
+                        && target.closest('[role="dialog"]') === event.currentTarget) {
+                        handleSearchKeyDown(event, target)
+                        event.preventDefault()
+                    }
+                }}
+                onKeyUp={(event) => {
+                    const target = event.target
+                    if (target instanceof HTMLButtonElement && target.dataset.searchResultKey
+                        && target.closest('[role="dialog"]') === event.currentTarget) handleSearchKeyUp(event)
                 }}
                 onKeyDown={(event) => {
                     if (!matchesChatShortcut(event, dialog.shortcut)
