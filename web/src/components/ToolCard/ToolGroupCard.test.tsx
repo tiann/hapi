@@ -300,6 +300,23 @@ describe('ToolGroupCard', () => {
         expect(screen.getByText('Tool 1')).toBeInTheDocument()
     })
 
+    it('requests tail preservation only for the initial automatic expansion', async () => {
+        const loadOlder = vi.fn(async () => 'terminal-stop' as const)
+        renderCard(makeGroup({
+            defaultOpen: true,
+            historyState: 'needs-older-history',
+            needsOlderHistory: true
+        }), { hasMore: true, loadOlder })
+
+        await waitFor(() => expect(loadOlder).toHaveBeenCalledTimes(1))
+        expect(loadOlder).toHaveBeenCalledWith({ preserveTail: true })
+        const toggle = screen.getByRole('button', { name: /inspect a\.ts/i })
+        fireEvent.click(toggle)
+        fireEvent.click(toggle)
+        await waitFor(() => expect(loadOlder).toHaveBeenCalledTimes(2))
+        expect(loadOlder).toHaveBeenLastCalledWith({ preserveTail: false })
+    })
+
     it('auto-loads older history after expand when the group is incomplete', async () => {
         const loadOlder = vi.fn()
 

@@ -73,6 +73,7 @@ type HistoryLoaderState = {
     runId: number
     phase: 'idle' | 'loading' | 'backoff' | 'awaiting-render'
     source: HistoryLoadSource | null
+    preserveTail?: boolean
     failureCount: number
     autoPaused: boolean
 }
@@ -2406,11 +2407,14 @@ export function HappyThread(props: {
 
         clearFailureRetryTimer()
         const distanceFromBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight
-        const preserveTail = state.source === 'coverage'
-            && autoScrollEnabledRef.current
+        // A default-open group can grow beyond the threshold before its
+        // first history request. Preserve an existing follow through that
+        // reflow, while letting an upward gesture cancel it during the load.
+        const preserveTail = autoScrollEnabledRef.current
             && atBottomRef.current
             && !searchTargetHistoryLockRef.current
-            && distanceFromBottom <= AUTO_SCROLL_RESUME_THRESHOLD_PX
+            && (state.preserveTail === true
+                || (state.source === 'coverage' && distanceFromBottom <= AUTO_SCROLL_RESUME_THRESHOLD_PX))
         const anchor = captureScrollAnchor(viewport)
         pendingScrollRef.current = {
             runId,
@@ -2518,7 +2522,10 @@ export function HappyThread(props: {
     ])
     startHistoryLoadAttemptRef.current = startHistoryLoadAttempt
 
-    const requestOlder = useCallback((source: HistoryLoadSource): Promise<OlderHistoryLoadResult> => {
+    const requestOlder = useCallback((
+        source: HistoryLoadSource,
+        options?: { preserveTail: boolean }
+    ): Promise<OlderHistoryLoadResult> => {
         const viewport = viewportRef.current
         const movedAwayFromBottom = viewport != null
             && viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight > AUTO_SCROLL_RESUME_THRESHOLD_PX
@@ -2595,6 +2602,7 @@ export function HappyThread(props: {
             runId,
             phase: 'loading',
             source,
+            preserveTail: options?.preserveTail,
             failureCount: 0,
             autoPaused: source === 'user' ? false : state.autoPaused
         }
@@ -2615,8 +2623,8 @@ export function HappyThread(props: {
     ])
     requestOlderRef.current = requestOlder
 
-    const loadOlderFromConsumer = useCallback((): Promise<OlderHistoryLoadResult> => {
-        return requestOlder('consumer')
+    const loadOlderFromConsumer = useCallback((options?: { preserveTail: boolean }) => {
+        return requestOlder('consumer', options)
     }, [requestOlder])
 
     const loadOlderForOutline = useCallback(async (): Promise<boolean> => {

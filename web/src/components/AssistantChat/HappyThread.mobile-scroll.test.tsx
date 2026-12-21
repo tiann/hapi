@@ -33,6 +33,7 @@ vi.mock('@assistant-ui/react', async (importOriginal) => {
     }
 })
 
+import { useHappyChatContext } from '@/components/AssistantChat/context'
 import { HappyThread } from '@/components/AssistantChat/HappyThread'
 import type { ApiClient } from '@/api/client'
 import type { OlderLoadOutcome } from '@/lib/message-window-store'
@@ -1414,6 +1415,54 @@ function createSwitchThreadRenderer(initialProps: SwitchThreadProps) {
 }
 
 describe('session switch tail anchoring', () => {
+    it.each([false, true])('follows a default-open group through a late prepend unless the reader scrolls up (scroll: %s)', async (scrollUp) => {
+        let loadOlder!: ReturnType<typeof useHappyChatContext>['loadOlderMessagesPreservingScroll']
+        function Group() {
+            loadOlder = useHappyChatContext().loadOlderMessagesPreservingScroll
+            return null
+        }
+        searchTargetTestState.renderMessages = () => <Group />
+        searchTargetTestState.extras = { messagesVersion: 1, historyVersion: 0 }
+        let apply!: () => void
+        const props: SwitchThreadProps = {
+            sessionId: 'auto-group',
+            isSyncingTail: false,
+            hasMoreMessages: true,
+            rawMessagesCount: 20,
+            messagesVersion: 1,
+            historyVersion: 0,
+            onLoadMore: before => new Promise(resolve => {
+                apply = () => {
+                    expect(before?.(1)).toBe(true)
+                    resolve({ kind: 'applied', historyVersion: 1, hasMore: false, addedRenderableCount: 200 })
+                }
+            }),
+            onViewModeChange: vi.fn()
+        }
+        const { viewport, rerenderWith } = createSwitchThreadRenderer(props)
+        let height = 1_000
+        Object.defineProperties(viewport, {
+            scrollHeight: { configurable: true, get: () => height },
+            clientHeight: { configurable: true, value: 500 }
+        })
+        act(() => { vi.advanceTimersByTime(0) })
+        expect(viewport.scrollTop).toBe(500)
+
+        // The group grows before its effect requests the missing page.
+        height = 2_000
+        act(() => { void loadOlder({ preserveTail: true }) })
+        if (scrollUp) {
+            fireEvent.wheel(viewport, { deltaY: -200 })
+            viewport.scrollTop = 300
+            fireEvent.scroll(viewport)
+        }
+        await act(async () => { apply() })
+        height = 3_000
+        searchTargetTestState.extras = { messagesVersion: 2, historyVersion: 1 }
+        rerenderWith({ ...props, messagesVersion: 2, historyVersion: 1 })
+        expect(viewport.scrollTop).toBe(scrollUp ? 1_300 : 2_500)
+    })
+
     it('fills an uncovered initial tail immediately and keeps tail pinned through prepend and async resize', async () => {
         let resolveLoadMore!: (outcome: OlderLoadOutcome) => void
         let pendingOnBeforeApply: ((historyVersion: number) => boolean) | undefined
