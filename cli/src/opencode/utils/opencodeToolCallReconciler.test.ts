@@ -1046,12 +1046,58 @@ describe('OpencodeToolCallReconciler', () => {
         });
         reconciler.markSeen('call-shown');
         await reconciler.runOnce();
-        // The live match keys stored rows by their call id, so a null-call_id
-        // row is never matched against a shown occurrence: the emission
-        // fallback must not re-send the shown part id as a second card,
-        // while the unseen part still backfills.
+        // The fallback part id resolves before the live match, so the shown
+        // occurrence consumes exactly one stored row: the shown part is not
+        // re-sent as a second card, while the unseen part still backfills.
         expect(emitted).toHaveLength(2);
         expect((emitted[0].message as ToolCallMessage).id).toMatch(/^call-unseen#/);
+    });
+
+    it('matches one of two parts sharing a fallback id to the shown call and backfills the other', async () => {
+        const emitted: Emitted[] = [];
+        const reconciler = new OpencodeToolCallReconciler({
+            rootSessionId: 'ses_root',
+            attachedAtMs: ATTACHED_AT,
+            isRuntimeBusy: () => false,
+            onPair: pair => { recordPair(emitted, pair); return 'stored'; },
+            databasePath: '/unused/opencode.db',
+            openDatabase: async () => singleRootDb([
+                {
+                    ...partKey(0),
+                    call_id: null,
+                    time_created: NOW - 5_000,
+                    time_updated: NOW - 4_000,
+                    data: JSON.stringify({
+                        type: 'tool',
+                        id: 'call-shared',
+                        name: 'shell',
+                        state: { status: 'completed', input: { command: 'echo shown' } }
+                    })
+                },
+                {
+                    ...partKey(1),
+                    call_id: null,
+                    time_created: IN_WINDOW,
+                    time_updated: IN_WINDOW + 100,
+                    data: JSON.stringify({
+                        type: 'tool',
+                        id: 'call-shared',
+                        name: 'shell',
+                        state: { status: 'completed', input: { command: 'echo hidden' } }
+                    })
+                }
+            ]),
+            now: () => NOW
+        });
+        reconciler.markSeen('call-shared');
+        await reconciler.runOnce();
+        // The reused fallback id joins both rows into the live match, and one
+        // occurrence is consumed one to one: the row nearest the shown call
+        // is matched instead of re-sent, while the other is backfilled under
+        // its own lifetime id.
+        expect(emitted).toHaveLength(2);
+        expect((emitted[0].message as ToolCallMessage).id).toMatch(/^call-shared#/);
+        expect((emitted[0].message as ToolCallMessage).input).toEqual({ command: 'echo hidden' });
     });
 
     it('falls back to the row call_id when the stored part id is empty', async () => {

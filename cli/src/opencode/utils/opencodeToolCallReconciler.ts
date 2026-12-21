@@ -34,8 +34,10 @@ import { normalizeAcpToolContent, resolveToolResultOutput } from '@/agent/backen
  * - calls the ACP path already showed since the current window start are
  *   skipped by matching each shown occurrence (`markSeen`) to the
  *   not-yet-matched stored part with the same call id whose `time_created` is
- *   nearest its first-seen time (ties go to the earlier row). Parts this run
- *   already backfilled or is retrying are excluded from the match pool.
+ *   nearest its first-seen time (ties go to the earlier row); a part stored
+ *   without a call id joins the match through the part id its emission falls
+ *   back to. Parts this run already backfilled or is retrying are excluded
+ *   from the match pool.
  *
  * Declared limit: a call another process completed before a committed rewind
  * that was not yet backfilled is not backfilled after it. This is the same
@@ -497,7 +499,7 @@ export class OpencodeToolCallReconciler {
             const windowStart = this.windowStartMs;
             const rows = this.readToolParts(db, this.options.rootSessionId, windowStart);
             if (rows === null) return emitted;
-            const liveMatchedRows = this.matchLiveOccurrences(rows);
+            const liveMatchedRows = this.matchLiveOccurrences(rows, this.resolveFallbackCallIds(db, rows));
             for (let index = 0; index < rows.length; index++) {
                 if (await this.emitPart(db, rows[index]!, index, liveMatchedRows, nowMs)) emitted++;
                 // The gate can close while a send was awaiting its ack (a
@@ -674,18 +676,49 @@ export class OpencodeToolCallReconciler {
     }
 
     /**
+     * Resolves the call id of each row stored without one from its part
+     * payload — the same `part.id` the emission falls back to — so those
+     * rows take part in the live-occurrence match like any other row. Only
+     * those rows' payloads are read. A row whose payload cannot be read or
+     * parsed resolves to nothing and keeps the emission-time fallback.
+     */
+    private resolveFallbackCallIds(db: ReconcilerDatabase, rows: ToolPartRow[]): Map<number, string> {
+        const resolved = new Map<number, string>();
+        for (let index = 0; index < rows.length; index++) {
+            // Empty strings count as absent, same as null.
+            if (asString(rows[index]!.call_id)) continue;
+            const payload = this.readToolPartPayload(db, rows[index]!);
+            if (payload === null) continue;
+            let part: unknown;
+            try {
+                part = JSON.parse(payload.data);
+            } catch (error) {
+                logger.debug('[opencode-tool-call-reconciler] malformed tool part skipped', error);
+                continue;
+            }
+            if (!isObject(part) || part.type !== 'tool') continue;
+            const partId = asString(part.id);
+            if (partId !== null) resolved.set(index, partId);
+        }
+        return resolved;
+    }
+
+    /**
      * Matches each shown occurrence to the not-yet-matched stored part with
      * the same call id whose `time_created` is nearest its first-seen time.
      * Parts already backfilled or pending retry are excluded, and ties go to
-     * the earlier `(time_created, ordinal)` row.
+     * the earlier `(time_created, ordinal)` row. Rows stored without a call
+     * id join through their resolved part ids, so a reused fallback id
+     * still matches at most one shown occurrence.
      */
-    private matchLiveOccurrences(rows: ToolPartRow[]): Set<number> {
+    private matchLiveOccurrences(rows: ToolPartRow[], fallbackCallIds: Map<number, string>): Set<number> {
         const matched = new Set<number>();
         if (this.shownOccurrences.size === 0) return matched;
         const rowsByCallId = new Map<string, number[]>();
         for (let index = 0; index < rows.length; index++) {
-            const callId = asString(rows[index]!.call_id);
-            if (callId === null) continue;
+            // Empty strings count as absent, same as null.
+            const callId = asString(rows[index]!.call_id) || fallbackCallIds.get(index);
+            if (!callId) continue;
             const indexes = rowsByCallId.get(callId);
             if (indexes) indexes.push(index);
             else rowsByCallId.set(callId, [index]);
@@ -765,14 +798,8 @@ export class OpencodeToolCallReconciler {
         if (payload.timeCreated < this.windowStartMs) return false;
         if (payload.timeUpdated > nowMs - this.terminalAgeMs) return false;
         // Empty strings count as absent, same as null.
-        const partId = asString(part.id);
-        const nativeCallId = partId || payload.callId;
+        const nativeCallId = asString(part.id) || payload.callId;
         if (!nativeCallId) return false;
-        // The live-occurrence match keys stored rows by their call id, so a
-        // row stored without one is never matched: when this id comes from
-        // the part and was already shown over ACP, backfilling it would add
-        // a second card for the shown call.
-        if (!payload.callId && partId !== null && this.shownOccurrences.get(nativeCallId)?.size) return false;
         const name = asString(part.name);
         if (!name) return false;
 
