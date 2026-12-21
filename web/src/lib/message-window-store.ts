@@ -133,6 +133,7 @@ type TailSyncController = {
     trailingRequested: boolean
     runningPrefersLatest: boolean
     runningPendingRecovery: boolean
+    runningHistoryCheck: boolean
 }
 
 const states = new Map<string, InternalState>()
@@ -1068,7 +1069,7 @@ async function fetchInitialContextPage(
     }
 }
 
-async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
+async function runTailSync(api: ApiClient, sessionId: string, checkHistoryEpoch: boolean): Promise<void> {
     const generation = beginTailSync(sessionId)
     try {
         const initial = getState(sessionId)
@@ -1114,6 +1115,13 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                         : PAGE_SIZE
             const response = await api.getMessages(sessionId, { limit: latestPageSize })
             if (!isCurrentTailSync(sessionId, generation)) return
+            // A trimmed window cannot merge a disconnected latest page. Keep
+            // the reader's position unless a missed rewind invalidated it.
+            // In that case this same page is the authoritative replacement.
+            if (checkHistoryEpoch && !response.page.reset && response.page.epoch === initial.epoch) {
+                finishTailSync(sessionId, generation, null)
+                return
+            }
             const context = isColdWindow
                 ? await fetchInitialContextPage(api, sessionId, response)
                 : null
@@ -1347,11 +1355,12 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
     }
 }
 
-function startTailSync(sessionId: string, controller: TailSyncController): Promise<void> {
+function startTailSync(sessionId: string, controller: TailSyncController, checkHistoryEpoch = false): Promise<void> {
     const runningPrefersLatest = getState(sessionId).preferLatestOnActivation
     const runningPendingRecovery = getState(sessionId).pendingGapRecovery
-    const running = runTailSync(controller.api, sessionId)
+    const running = runTailSync(controller.api, sessionId, checkHistoryEpoch)
     controller.running = running
+    controller.runningHistoryCheck = checkHistoryEpoch
     controller.runningPrefersLatest = runningPrefersLatest
     controller.runningPendingRecovery = runningPendingRecovery
     const finish = () => {
@@ -1359,6 +1368,7 @@ function startTailSync(sessionId: string, controller: TailSyncController): Promi
             return
         }
         controller.running = null
+        controller.runningHistoryCheck = false
         controller.runningPrefersLatest = false
         controller.runningPendingRecovery = false
         if (!controller.trailingRequested) {
@@ -1465,7 +1475,7 @@ export function activateMessageWindow(sessionId: string): void {
 export function syncTailMessages(
     api: ApiClient,
     sessionId: string,
-    options: { ensureAfterCurrent?: boolean } = {}
+    options: { ensureAfterCurrent?: boolean; preserveHistory?: boolean } = {}
 ): Promise<void> {
     if (messageWindowTargetLocks.has(sessionId)) {
         return Promise.resolve()
@@ -1477,12 +1487,22 @@ export function syncTailMessages(
             running: null,
             trailingRequested: false,
             runningPrefersLatest: false,
-            runningPendingRecovery: false
+            runningPendingRecovery: false,
+            runningHistoryCheck: false
         }
         tailSyncControllers.set(sessionId, controller)
     }
     controller.api = api
-    if (!controller.running) {
+    if (options.preserveHistory && shouldDeferHistoryReset(sessionId)) {
+        // Share the epoch check across reconnect handlers. If the reader
+        // jumps to the tail, queue reconciliation must await that page too.
+        controller.trailingRequested = false
+        const check = controller.runningHistoryCheck && controller.running
+            ? controller.running
+            : startTailSync(sessionId, controller, true)
+        return options.ensureAfterCurrent ? waitForTailSyncDrain(sessionId, controller, check) : check
+    }
+    if (!controller.running || controller.runningHistoryCheck) {
         return startTailSync(sessionId, controller)
     }
     const state = getState(sessionId)
@@ -1508,10 +1528,9 @@ export function syncTailMessages(
     return waitForTailSyncDrain(sessionId, controller, observed)
 }
 
-// A trimmed history window has deliberately lost its tail cursor. Replacing
-// it on reconnect would jump to the head. Returning to tail performs the
-// reset; an explicit invalidation clears the epoch and still refreshes now.
-export function shouldDeferHistoryReset(sessionId: string): boolean {
+// Only a known epoch allows deferring the reset until the reader returns
+// to the tail. Explicit invalidation clears it and forces a replacement.
+function shouldDeferHistoryReset(sessionId: string): boolean {
     const state = states.get(sessionId)
     return state?.viewMode === 'history' && state.requiresLatestReset && state.epoch !== null
 }
@@ -1543,7 +1562,7 @@ export function shouldDeferHistoryReset(sessionId: string): boolean {
  * reconnect.
  */
 export function recoverWindowAfterGapResume(api: ApiClient, sessionId: string): Promise<void> {
-    if (messageWindowTargetLocks.has(sessionId) || shouldDeferHistoryReset(sessionId)) {
+    if (messageWindowTargetLocks.has(sessionId)) {
         return Promise.resolve()
     }
     const previous = states.get(sessionId)
@@ -1553,7 +1572,7 @@ export function recoverWindowAfterGapResume(api: ApiClient, sessionId: string): 
         || getNewestCursor(previous) === null
         || previous.epoch === null
     ) {
-        return syncTailMessages(api, sessionId)
+        return syncTailMessages(api, sessionId, { preserveHistory: true })
     }
     updateState(sessionId, (current) => buildState(current, { pendingGapRecovery: true }))
     return syncTailMessages(api, sessionId)
