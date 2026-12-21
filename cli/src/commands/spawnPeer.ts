@@ -59,7 +59,8 @@ ${chalk.bold('Options:')}
   --session-type TYPE     simple | worktree (default: simple; worktree creates a new tree from PATH,
                           which must be a git repository)
   --permission-mode MODE  Optional; omit = hub/stock default (yolo). Pass to tighten or when named; not cloned from parent.
-                          yolo selects the agent's own auto-approve mode; other modes differ per agent
+                          yolo selects the agent's own auto-approve mode; omit the mode for agents without one
+                          (such as dsh). Other modes differ per agent
   --wait SECONDS          Active/verify timeout (default 60, or HAPI_WAIT_ACTIVE_SECS)
   ${PEER_RECEIPT_FLAG_HELP}
 
