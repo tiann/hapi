@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import { Store } from '../store'
 import { RpcRegistry } from '../socket/rpcRegistry'
 import { SyncEngine } from './syncEngine'
+import type { OpenCodeRewindOperation } from '@hapi/protocol/schemas'
 import type { RpcGateway } from './rpcGateway'
 
 function fixture(flavor = 'codex') {
@@ -217,6 +218,152 @@ describe('fork prefix copies a backfilled pair whole or not at all', () => {
                 `opencode-backfill:${keptLifetime}:call`,
                 `opencode-backfill:${keptLifetime}:result`
             ])
+        } finally { engine.stop() }
+    })
+})
+
+describe('fork prefix copies backfilled pairs by the native fork prefix', () => {
+    const KEPT_LIFETIME = 'shell:0#11111111-1111-4111-8111-111111111111'
+    const DISCARDED_LIFETIME = 'shell:0#22222222-2222-4222-8222-222222222222'
+
+    function fixture() {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        const source = engine.getOrCreateSession('source', {
+            path: '/tmp/work', host: 'test', machineId: 'machine', flavor: 'opencode',
+            opencodeSessionId: 'acp-1',
+            capabilities: { conversationHistory: { forkCurrent: true, forkAtMessage: true, rewindToMessage: true } },
+            conversationHistoryIndexes: { first: 0, second: 1 },
+            opencodeHistoryCheckpoint: { sessionId: 'acp-1', messageIds: ['n_first', 'n_a1', 'n_second', 'n_a2'], userMessageIds: ['n_first', 'n_second'], localMessageIds: [] }
+        }, { controlledByUser: false }, 'default')
+        engine.handleSessionAlive({ sid: source.id, time: Date.now(), mode: 'remote' })
+        const at = Date.now() - 10_000
+        const backfillRow = (lifetime: string, kind: 'call' | 'result', text: string, createdAt: number, nativeMessageId: string) => ({
+            content: { role: 'agent', content: { type: 'text', text }, meta: { sentFrom: 'cli', isBackfilledToolCall: true, nativeMessageId } },
+            localId: `opencode-backfill:${lifetime}:${kind}`,
+            createdAt
+        })
+        store.messages.addMessage(source.id, { role: 'user', content: { type: 'text', text: 'first' } }, 'first', null, at + 50)
+        store.messages.markMessagesInvoked(source.id, ['first'], at + 50)
+        // A pair from the native turn the fork discards: its native message
+        // follows the boundary prompt, but the runner clock lagged the hub,
+        // so both rows were stored before the boundary row.
+        store.messages.addBackfilledToolCallPair(source.id,
+            backfillRow(DISCARDED_LIFETIME, 'call', 'discardedcall', at + 100, 'n_a2'),
+            backfillRow(DISCARDED_LIFETIME, 'result', 'discardedresult', at + 150, 'n_a2'))
+        store.messages.addMessage(source.id, { role: 'user', content: { type: 'text', text: 'second' } }, 'second', null, at + 400)
+        store.messages.markMessagesInvoked(source.id, ['second'], at + 400)
+        // A pair from the native turn the fork keeps, backfilled so late that
+        // both rows were stored after the boundary row.
+        store.messages.addBackfilledToolCallPair(source.id,
+            backfillRow(KEPT_LIFETIME, 'call', 'keptcall', at + 60_000, 'n_a1'),
+            backfillRow(KEPT_LIFETIME, 'result', 'keptresult', at + 60_100, 'n_a1'))
+        const rpc = (engine as unknown as { rpcGateway: RpcGateway }).rpcGateway
+        const refresh = (sessionId: string) => {
+            ;(engine as unknown as { sessionCache: { refreshSession(id: string): void } }).sessionCache.refreshSession(sessionId)
+        }
+        const spawnChild = async (...args: unknown[]) => {
+            const childId = args[12] as string
+            const current = store.sessions.getSession(childId)!
+            store.sessions.updateSessionMetadata(childId,
+                { ...current.metadata as Record<string, unknown>, opencodeSessionId: args[8] },
+                current.metadataVersion, 'default', { touchUpdatedAt: false })
+            refresh(childId)
+            engine.handleSessionAlive({ sid: childId, time: Date.now(), mode: 'remote' })
+            engine.handleSessionReady({ sid: childId, time: Date.now() })
+            return { type: 'success' as const, sessionId: childId }
+        }
+        return { store, engine, source, rpc, at, refresh, spawnChild }
+    }
+
+    const alignedChildCheckpoint = {
+        sessionId: 'child-native', messageIds: ['c_first', 'c_a1'], userMessageIds: ['c_first'], localMessageIds: []
+    }
+
+    it('copies a kept-turn pair positioned after the boundary whole and drops a discarded-turn pair before it', async () => {
+        const { store, engine, source, rpc, spawnChild } = fixture()
+        try {
+            rpc.forkConversation = async () => ({ nativeSessionId: 'child-native', opencodeHistoryCheckpoint: alignedChildCheckpoint })
+            rpc.spawnSession = spawnChild
+            const result = await engine.forkConversation(source.id, 'default', 'second')
+            expect(result.type).toBe('success')
+            if (result.type !== 'success') throw new Error(result.message)
+            // The forked child's history holds only the native prefix: the
+            // kept turn's pair rides it wherever its rows sit, while the
+            // discarded turn's pair never reaches the child.
+            expect(store.messages.getAllMessages(result.sessionId).map(row => row.localId)).toEqual([
+                'first',
+                `opencode-backfill:${KEPT_LIFETIME}:call`,
+                `opencode-backfill:${KEPT_LIFETIME}:result`
+            ])
+        } finally { engine.stop() }
+    })
+
+    it('rewrites a copied pair to the child native id, and a later rewind that retains it keeps the pair', async () => {
+        const { store, engine, source, rpc, refresh, spawnChild } = fixture()
+        try {
+            rpc.forkConversation = async () => ({ nativeSessionId: 'child-native', opencodeHistoryCheckpoint: alignedChildCheckpoint })
+            rpc.spawnSession = spawnChild
+            const result = await engine.forkConversation(source.id, 'default', 'second')
+            expect(result.type).toBe('success')
+            if (result.type !== 'success') throw new Error(result.message)
+            const childId = result.sessionId
+            const copied = store.messages.getAllMessages(childId).filter(row => row.localId?.startsWith('opencode-backfill:'))
+            expect(copied).toHaveLength(2)
+            // The child re-ids the copied history: the pair's recorded native
+            // message id follows it onto the child id at the same position.
+            for (const row of copied) {
+                expect((row.content as { meta?: { nativeMessageId?: string } }).meta?.nativeMessageId).toBe('c_a1')
+            }
+            // A later child turn extends its checkpoint; rewinding to it
+            // retains the pair's native message, which must keep the pair
+            // even though both rows sit after the rewind boundary.
+            store.messages.addMessage(childId, { role: 'user', content: { type: 'text', text: 'two' } }, 'two')
+            store.messages.markMessagesInvoked(childId, ['two'], Date.now())
+            const child = store.sessions.getSession(childId)!
+            store.sessions.updateSessionMetadata(childId, {
+                ...child.metadata as Record<string, unknown>,
+                opencodeWorkerId: 'worker',
+                opencodeWorkerProcess: { workerId: 'worker', pid: 4321, startMarker: 'worker-generation' },
+                conversationHistoryIndexes: { first: 0, two: 1 },
+                opencodeHistoryCheckpoint: { sessionId: 'child-native', messageIds: ['c_first', 'c_a1', 'c_second'], userMessageIds: ['c_first', 'c_second'], localMessageIds: [] }
+            }, child.metadataVersion, 'default', { touchUpdatedAt: false })
+            refresh(childId)
+            let operation!: OpenCodeRewindOperation
+            const hashes = { sourceHash: 'a'.repeat(64), prefixHash: 'b'.repeat(64) }
+            const version = () => store.sessions.getSession(childId)!.metadataVersion
+            rpc.rewindConversation = async (_id, request) => {
+                operation = (request as { opencodeRewind: OpenCodeRewindOperation }).opencodeRewind
+                engine.reportOpenCodeRewind(childId, 'default', { operation, phase: 'prepared', ...hashes }, version())
+                engine.reportOpenCodeRewind(childId, 'default', { operation, phase: 'applied', ...hashes,
+                    checkpoint: { sessionId: 'child-native', messageIds: ['c_first', 'c_a1'], userMessageIds: ['c_first'], localMessageIds: [] },
+                    indexes: { first: 0 } }, version())
+                return { success: true, truncateFromLocalId: 'two' }
+            }
+            expect(await engine.rewindConversation(childId, 'default', 'two')).toEqual({ type: 'success' })
+            const remaining = new Set(store.messages.getAllMessages(childId).map(row => row.id))
+            expect(remaining.has(copied[0]!.id)).toBe(true)
+            expect(remaining.has(copied[1]!.id)).toBe(true)
+        } finally { engine.stop() }
+    })
+
+    it('keeps the source native id when the child checkpoint skipped a message', async () => {
+        const { store, engine, source, rpc, spawnChild } = fixture()
+        try {
+            rpc.forkConversation = async () => ({ nativeSessionId: 'child-native',
+                opencodeHistoryCheckpoint: { sessionId: 'child-native', messageIds: ['c_first'], userMessageIds: ['c_first'], localMessageIds: [] } })
+            rpc.spawnSession = spawnChild
+            const result = await engine.forkConversation(source.id, 'default', 'second')
+            expect(result.type).toBe('success')
+            if (result.type !== 'success') throw new Error(result.message)
+            // OpenCode skipped an unsettled message, so the child checkpoint's
+            // ids no longer align with the prefix: the source id stays and the
+            // child's rewind treats the pair as unknown.
+            const copied = store.messages.getAllMessages(result.sessionId).filter(row => row.localId?.startsWith('opencode-backfill:'))
+            expect(copied).toHaveLength(2)
+            for (const row of copied) {
+                expect((row.content as { meta?: { nativeMessageId?: string } }).meta?.nativeMessageId).toBe('n_a1')
+            }
         } finally { engine.stop() }
     })
 })

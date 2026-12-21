@@ -18,6 +18,7 @@ import type { AccessErrorReason, AccessResult } from './types'
 import { getConfiguration } from '../../../configuration'
 import { stripExternalRefsWhenAwarenessDisabled, externalRefsInMetadataValid } from '../../../sync/externalRefsPolicy'
 import { cliMetadataWaitingValid } from '../../../sync/waitingMetadataPolicy'
+import { withBackfillNativeMessageId } from '../../../store/messages'
 
 export { cliMetadataWaitingValid }
 
@@ -129,18 +130,6 @@ const backfillToolCallSchema = z.object({
     resultCreatedAt: z.number(),
     nativeMessageId: z.string().min(1)
 })
-
-/** Record the native message id in the stored content's meta, alongside the
- *  other backfill provenance, on both halves alike. The rewind cut reads it
- *  back to keep or drop the pair with the native message it came from. */
-function withBackfillNativeMessageId(content: unknown, nativeMessageId: string): unknown {
-    if (!content || typeof content !== 'object' || Array.isArray(content)) return content
-    const envelope = content as Record<string, unknown>
-    const existing = envelope.meta && typeof envelope.meta === 'object' && !Array.isArray(envelope.meta)
-        ? envelope.meta as Record<string, unknown>
-        : {}
-    return { ...envelope, meta: { ...existing, nativeMessageId } }
-}
 
 export type SessionHandlersDeps = {
     store: Store

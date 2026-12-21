@@ -2172,6 +2172,11 @@ const BACKFILL_LOCAL_ID_PREFIX = 'opencode-backfill:'
 const BACKFILL_CALL_SUFFIX = ':call'
 const BACKFILL_RESULT_SUFFIX = ':result'
 
+/** True when a local id marks one half of a backfilled tool call pair. */
+export function isBackfillLocalId(localId: string): boolean {
+    return localId.startsWith(BACKFILL_LOCAL_ID_PREFIX)
+}
+
 export function backfillPartnerLocalId(localId: string): string | null {
     if (!localId.startsWith(BACKFILL_LOCAL_ID_PREFIX)) return null
     if (localId.endsWith(BACKFILL_CALL_SUFFIX) && localId.length > BACKFILL_LOCAL_ID_PREFIX.length + BACKFILL_CALL_SUFFIX.length) {
@@ -2188,13 +2193,28 @@ export function backfillPartnerLocalId(localId: string): string | null {
  *  envelope. Read from the decoded content instead of a SQL json_extract:
  *  compressed rows store content as a zstd BLOB, which SQLite's JSON
  *  functions reject. */
-function backfillNativeMessageId(content: string | Uint8Array): string | undefined {
-    const decoded = decodeMessageContent(content)
-    if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) return undefined
-    const meta = (decoded as Record<string, unknown>).meta
+export function backfillRowNativeMessageId(content: unknown): string | undefined {
+    if (!content || typeof content !== 'object' || Array.isArray(content)) return undefined
+    const meta = (content as Record<string, unknown>).meta
     if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return undefined
     const nativeMessageId = (meta as Record<string, unknown>).nativeMessageId
     return typeof nativeMessageId === 'string' && nativeMessageId.length > 0 ? nativeMessageId : undefined
+}
+
+function backfillNativeMessageId(content: string | Uint8Array): string | undefined {
+    return backfillRowNativeMessageId(decodeMessageContent(content))
+}
+
+/** Record the native message id in the stored content's meta, alongside the
+ *  other backfill provenance, on both halves alike. The rewind cut reads it
+ *  back to keep or drop the pair with the native message it came from. */
+export function withBackfillNativeMessageId(content: unknown, nativeMessageId: string): unknown {
+    if (!content || typeof content !== 'object' || Array.isArray(content)) return content
+    const envelope = content as Record<string, unknown>
+    const existing = envelope.meta && typeof envelope.meta === 'object' && !Array.isArray(envelope.meta)
+        ? envelope.meta as Record<string, unknown>
+        : {}
+    return { ...envelope, meta: { ...existing, nativeMessageId } }
 }
 
 /**

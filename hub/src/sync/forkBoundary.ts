@@ -34,7 +34,9 @@ function positionAt(row: BoundaryRow): number {
     return row.invokedAt ?? row.createdAt
 }
 
-function byPosition<T extends BoundaryRow>(a: T, b: T): number {
+/** The hub position order every fork/rewind cut shares: invocation/display
+ *  time first, then seq. */
+export function byPosition<T extends BoundaryRow>(a: T, b: T): number {
     const byTime = positionAt(a) - positionAt(b)
     return byTime !== 0 ? byTime : a.seq - b.seq
 }
