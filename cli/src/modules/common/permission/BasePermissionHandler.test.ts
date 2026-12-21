@@ -159,6 +159,35 @@ describe('resolveToolAutoApprovalDecision search_peers', () => {
     })
 })
 
+describe('resolveToolAutoApprovalDecision search_content', () => {
+    it.each([
+        'search_content',
+        'hapi_search_content',
+        'happy__search_content',
+        'mcp__hapi__search_content',
+        'Search Session Transcripts'
+    ])('auto-approves verified HAPI search_content tool %s only with trusted provenance', (toolName) => {
+        expect(resolveToolAutoApprovalDecision('default', toolName, 'call-1')).toBeNull()
+        expect(resolveToolAutoApprovalDecision(
+            'default',
+            toolName,
+            'call-1',
+            undefined,
+            { trustedHapiMcp: true }
+        )).toBe('approved')
+    })
+
+    it('does not approve transcript search on display title alone without provenance', () => {
+        expect(resolveToolAutoApprovalDecision(
+            'default',
+            'Search Session Transcripts',
+            'call-1',
+            undefined,
+            { trustedHapiMcp: false }
+        )).toBeNull()
+    })
+})
+
 describe('resolveToolAutoApprovalDecision display_links', () => {
     const sessionId = '2acd2599-525c-4774-825f-09ce7802549d'
     const sessionTool = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links'

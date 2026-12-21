@@ -65,6 +65,15 @@ const HAPI_SEARCH_PEERS_TOOL_NAMES = new Set([
     'mcp__happy__search_peers'
 ]);
 
+const HAPI_SEARCH_CONTENT_TOOL_NAMES = new Set([
+    'search_content',
+    'search session transcripts',
+    'hapi_search_content',
+    'happy__search_content',
+    'mcp__hapi__search_content',
+    'mcp__happy__search_content'
+]);
+
 function isVerifiedHapiLinkPrTool(toolName: string, context?: AutoApprovalContext): boolean {
     if (!HAPI_LINK_PR_TOOL_NAMES.has(toolName.toLowerCase())) {
         return false
@@ -85,6 +94,16 @@ function isVerifiedHapiSearchPeersTool(toolName: string, context?: AutoApprovalC
     return context?.trustedHapiMcp === true
 }
 
+function isVerifiedHapiSearchContentTool(toolName: string, context?: AutoApprovalContext): boolean {
+    if (!HAPI_SEARCH_CONTENT_TOOL_NAMES.has(toolName.toLowerCase())) {
+        return false
+    }
+    // search_content returns transcript snippets (message bodies), a more
+    // sensitive payload than search_peers' title/path — same provenance bar:
+    // ACP titles are spoofable, so name/title alone is not enough.
+    return context?.trustedHapiMcp === true
+}
+
 /**
  * Auto-approve display_links only with trusted HAPI MCP elicitation provenance.
  * ACP titles / rawInput names are spoofable (same as session_job / link_pr) —
@@ -96,10 +115,10 @@ function isVerifiedHapiDisplayLinksTool(toolName: string, context?: AutoApproval
     }
     return context?.trustedHapiMcp === true
 }
-// session_job / search_peers are intentionally NOT in the name-only allowlist:
-// ACP titles are spoofable (tool-name derivation prefers backend title).
-// Auto-approve only via trusted HAPI bridge config (Codex tools map /
-// Claude --allowedTools / trustedHapiMcp elicitation).
+// session_job / search_peers / search_content are intentionally NOT in the
+// name-only allowlist: ACP titles are spoofable (tool-name derivation prefers
+// backend title). Auto-approve only via trusted HAPI bridge config (Codex
+// tools map / Claude --allowedTools / trustedHapiMcp elicitation).
 // ping_peer / inspect_peer / spawn_peer intentionally omitted from always-approve:
 // they can resume+inject into another session, read peer histories, or create a
 // new session with an injected remit, so permission modes must still gate them.
@@ -156,6 +175,10 @@ export function resolveToolAutoApprovalDecision(
     }
 
     if (isVerifiedHapiSearchPeersTool(lowerTool, context)) {
+        return decisionForMode;
+    }
+
+    if (isVerifiedHapiSearchContentTool(lowerTool, context)) {
         return decisionForMode;
     }
 

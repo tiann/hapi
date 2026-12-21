@@ -1,0 +1,413 @@
+/**
+ * Session-credentialed fleet content search (MCP `search_content`).
+ *
+ * Wraps GET/POST `/api/sessions/content-search` using the same CLI_API_TOKEN →
+ * JWT exchange as `search_peers` / `ping_peer` (shared helpers from
+ * `pingPeer.ts` — no second JWT dance). Never treats auth or backend failure
+ * as an empty match list: a hand-minted or expired JWT returning 401/403 must
+ * surface as an error, not an indistinguishable "no matches".
+ */
+
+import type { AxiosInstance } from 'axios'
+import axios from 'axios'
+import { isPeerToolsDisabled } from '@/modules/common/peerTools'
+import {
+    PingPeerError,
+    authHeaders,
+    exchangeJwt,
+    resolveAccessToken,
+    resolveApiUrl
+} from '@/modules/pingPeer/pingPeer'
+
+export type SearchContentErrorCode =
+    | 'bad_args'
+    | 'disabled'
+    | 'auth_failed'
+    | 'backend_failed'
+    | 'unavailable'
+
+export class SearchContentError extends Error {
+    readonly code: SearchContentErrorCode
+
+    constructor(code: SearchContentErrorCode, message: string) {
+        super(message)
+        this.name = 'SearchContentError'
+        this.code = code
+    }
+}
+
+export type SearchContentMatch = {
+    sessionId: string
+    name: string | null
+    path: string | null
+    flavor: string | null
+    agentSessionId: string | null
+    messageId: string
+    role: string
+    seq: number
+    createdAt: number
+    snippet: string
+}
+
+export type SearchContentResult = {
+    matches: SearchContentMatch[]
+    /** Hub-reported match count when present; otherwise matches.length. */
+    total: number
+    /** Hub's own search hit an internal cap — more matches may exist beyond `limit`. */
+    hasPotentiallyIncompleteResults: boolean
+}
+
+export type SearchContentOptions = {
+    query: string
+    /** Optional single-session scope (hub `sessionId` query / body). */
+    sessionId?: string
+    /** Optional multi-session scope. */
+    sessionIds?: string[]
+    limit?: number
+    apiUrl?: string
+    accessToken?: string
+    http?: AxiosInstance
+}
+
+const TRIGRAM_HINT =
+    'Query tip: short/common substrings match badly via trigram FTS ' +
+    '(e.g. "Ian" hits Austral**ian**; "home" hits every /home/ path). Prefer distinctive nouns.'
+
+/** Re-wrap the shared JWT exchange's PingPeerError as this module's own error contract. */
+async function exchangeJwtForContentSearch(
+    apiUrl: string,
+    accessToken: string,
+    http: AxiosInstance
+): Promise<string> {
+    try {
+        return await exchangeJwt(apiUrl, accessToken, http)
+    } catch (error) {
+        if (error instanceof PingPeerError) {
+            throw new SearchContentError(
+                error.code === 'auth_failed' ? 'auth_failed' : 'backend_failed',
+                error.message
+            )
+        }
+        throw error
+    }
+}
+
+function classifyHttpFailure(status: number, detail: string, apiUrl: string): SearchContentError {
+    if (status === 401 || status === 403) {
+        return new SearchContentError(
+            'auth_failed',
+            `content search auth failed (${detail}). Hub URL: ${apiUrl}.`
+        )
+    }
+    if (status === 404) {
+        return new SearchContentError(
+            'unavailable',
+            `content search endpoint missing (${detail}). Hub URL: ${apiUrl}. ` +
+            'This hub build may not include message content search.'
+        )
+    }
+    return new SearchContentError(
+        'backend_failed',
+        `content search failed (${detail}). Hub URL: ${apiUrl}.`
+    )
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        return null
+    }
+    return value as Record<string, unknown>
+}
+
+function readString(value: unknown): string | null {
+    return typeof value === 'string' && value.trim() ? value : null
+}
+
+function readNumber(value: unknown): number | null {
+    return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function normalizeMatch(row: unknown): SearchContentMatch | null {
+    const record = asRecord(row)
+    if (!record) return null
+
+    // Hub shape: { session: SessionSummary, match: { messageId, role, seq, createdAt, snippet } }
+    const session = asRecord(record.session) ?? record
+    const match = asRecord(record.match) ?? record
+    const metadata = asRecord(session.metadata)
+
+    const sessionId = readString(session.id) ?? readString(session.sessionId) ?? readString(match.sessionId)
+    const messageId = readString(match.messageId) ?? readString(match.id)
+    const snippet = readString(match.snippet) ?? readString(match.text)
+    if (!sessionId || !messageId || snippet === null) {
+        return null
+    }
+
+    const createdAt = readNumber(match.createdAt) ?? readNumber(match.ts) ?? 0
+    const seq = readNumber(match.seq) ?? 0
+    const role = readString(match.role) ?? 'unknown'
+
+    return {
+        sessionId,
+        name: readString(session.name)
+            ?? readString(metadata?.name)
+            ?? null,
+        path: readString(session.path)
+            ?? readString(metadata?.path)
+            ?? null,
+        flavor: readString(session.flavor)
+            ?? readString(metadata?.flavor)
+            ?? null,
+        agentSessionId: readString(session.agentSessionId)
+            ?? readString(metadata?.agentSessionId)
+            ?? null,
+        messageId,
+        role,
+        seq,
+        createdAt,
+        snippet
+    }
+}
+
+function parseContentSearchBody(body: unknown): SearchContentResult {
+    const record = asRecord(body)
+    if (!record) {
+        throw new SearchContentError(
+            'backend_failed',
+            'content search returned unexpected response (not an object)'
+        )
+    }
+
+    // Never accept a bare array as success without envelope — a client that
+    // treats any 200 body as matches could silently miss a shape change.
+    const results = Array.isArray(record.results)
+        ? record.results
+        : Array.isArray(record.matches)
+            ? record.matches
+            : null
+
+    if (results === null) {
+        // Explicit error field from hub
+        if (typeof record.error === 'string' && record.error.trim()) {
+            throw new SearchContentError('backend_failed', `content search failed: ${record.error}`)
+        }
+        throw new SearchContentError(
+            'backend_failed',
+            'content search returned unexpected response (missing results[]). ' +
+            'Refusing to treat this as zero matches.'
+        )
+    }
+
+    const matches = results
+        .map((row) => normalizeMatch(row))
+        .filter((row): row is SearchContentMatch => row !== null)
+
+    const total = readNumber(record.total) ?? matches.length
+    const hasPotentiallyIncompleteResults = record.hasPotentiallyIncompleteResults === true
+    return { matches, total, hasPotentiallyIncompleteResults }
+}
+
+/**
+ * Search transcript text across the fleet (or scoped sessions).
+ * Throws SearchContentError on auth/backend failure — never returns [].
+ */
+export async function searchSessionContent(
+    options: SearchContentOptions
+): Promise<SearchContentResult> {
+    // Defense-in-depth gate for HAPI_DISABLE_PEER_TOOLS, same as ping_peer /
+    // search_peers (assertPeerToolsEnabled in pingPeer.ts): the MCP server and
+    // CLI surface refuse earlier, but any other caller lands here.
+    if (isPeerToolsDisabled()) {
+        throw new SearchContentError(
+            'disabled',
+            'peer session tools are disabled on this machine (HAPI_DISABLE_PEER_TOOLS is set)'
+        )
+    }
+
+    const query = options.query.trim()
+    if (!query) {
+        throw new SearchContentError('bad_args', `search query is required. ${TRIGRAM_HINT}`)
+    }
+    if (query.length < 2) {
+        throw new SearchContentError(
+            'bad_args',
+            `query must be at least 2 characters. ${TRIGRAM_HINT}`
+        )
+    }
+
+    let apiUrl: string
+    let accessToken: string
+    try {
+        apiUrl = resolveApiUrl(options.apiUrl)
+        accessToken = resolveAccessToken(options.accessToken)
+    } catch (error) {
+        if (error instanceof PingPeerError) {
+            throw new SearchContentError('bad_args', error.message)
+        }
+        throw error
+    }
+    const http = options.http ?? axios
+    const jwt = await exchangeJwtForContentSearch(apiUrl, accessToken, http)
+
+    const limitRaw = options.limit ?? 50
+    const limit = Math.min(100, Math.max(1, Math.floor(limitRaw)))
+
+    const sessionIds = [
+        ...(options.sessionId ? [options.sessionId] : []),
+        ...(options.sessionIds ?? [])
+    ]
+        .map((id) => id.trim())
+        .filter(Boolean)
+    const uniqueSessionIds = [...new Set(sessionIds)]
+
+    // Prefer POST when scoping many sessions (URL length); GET for simple queries.
+    const usePost = uniqueSessionIds.length > 1
+    let response
+    try {
+        if (usePost) {
+            response = await http.post(
+                `${apiUrl}/api/sessions/content-search`,
+                {
+                    query: query.slice(0, 200),
+                    limit,
+                    sessionIds: uniqueSessionIds
+                },
+                {
+                    headers: authHeaders(jwt),
+                    timeout: 30_000,
+                    validateStatus: () => true
+                }
+            )
+        } else {
+            const params: Record<string, string | number> = {
+                query: query.slice(0, 200),
+                limit
+            }
+            if (uniqueSessionIds[0]) {
+                params.sessionId = uniqueSessionIds[0]
+            }
+            response = await http.get(
+                `${apiUrl}/api/sessions/content-search`,
+                {
+                    headers: authHeaders(jwt),
+                    params,
+                    timeout: 30_000,
+                    validateStatus: () => true
+                }
+            )
+        }
+    } catch (error) {
+        throw new SearchContentError(
+            'backend_failed',
+            `content search transport failed (${error instanceof Error ? error.message : String(error)}). Hub URL: ${apiUrl}.`
+        )
+    }
+
+    if (response.status < 200 || response.status >= 300) {
+        const detail = typeof response.data?.error === 'string'
+            ? response.data.error
+            : `HTTP ${response.status}`
+        throw classifyHttpFailure(response.status, detail, apiUrl)
+    }
+
+    return parseContentSearchBody(response.data)
+}
+
+export function formatSearchContentMatches(
+    result: SearchContentResult,
+    options: { query: string; maxRows?: number }
+): string {
+    const maxRows = options.maxRows ?? result.matches.length
+    const rows = result.matches.slice(0, maxRows)
+    // Distinct from `more` below: the hub's own search hit its internal cap
+    // before returning anything, so matches may exist even when rows/total
+    // say otherwise — can be true alongside a genuinely empty page.
+    const incomplete = result.hasPotentiallyIncompleteResults
+        ? '\n(hub search hit its internal cap — there may be more matches than shown; narrow the query or raise limit)'
+        : ''
+    if (rows.length === 0) {
+        return (
+            `No transcript matches for '${options.query.trim()}'. ` +
+            `(This is a real empty result — auth/backend succeeded.) ${TRIGRAM_HINT}` +
+            incomplete
+        )
+    }
+
+    const lines = rows.map((match, index) => {
+        const label = match.name
+            ?? (match.path ? match.path.split('/').filter(Boolean).pop() ?? null : null)
+            ?? match.sessionId.slice(0, 8)
+        const when = match.createdAt
+            ? new Date(match.createdAt).toISOString()
+            : '?'
+        const snippet = match.snippet.replace(/\s+/g, ' ').slice(0, 160)
+        return (
+            `${index + 1}. ${label}  id=${match.sessionId.slice(0, 8)}…  ` +
+            `${match.role} @ ${when}\n` +
+            `   ${snippet}`
+        )
+    })
+
+    const more = result.total > rows.length
+        ? `\n… ${result.total - rows.length} more (raise limit; hub max 100)`
+        : ''
+
+    return (
+        `Found ${result.total} transcript match(es) for '${options.query.trim()}':\n` +
+        lines.join('\n') +
+        more +
+        incomplete +
+        `\n\nThen: inspect_peer / ping_peer with a listed session id. ${TRIGRAM_HINT}`
+    )
+}
+
+export function exitCodeForSearchContentError(error: SearchContentError): number {
+    switch (error.code) {
+        case 'bad_args':
+        case 'disabled':
+            return 2
+        case 'auth_failed':
+            return 3
+        case 'unavailable':
+            return 4
+        case 'backend_failed':
+            return 5
+        default:
+            return 1
+    }
+}
+
+/** Duck-type across module copies — `instanceof` alone can miss and fall through. */
+export function isSearchContentError(error: unknown): error is SearchContentError {
+    if (error instanceof SearchContentError) {
+        return true
+    }
+    if (!error || typeof error !== 'object') {
+        return false
+    }
+    const record = error as { name?: unknown; code?: unknown }
+    return record.name === 'SearchContentError' && typeof record.code === 'string'
+}
+
+/**
+ * Fail the process with a non-zero code. Sets exitCode before exit so callers
+ * that only observe process.exitCode (or a delayed exit) still see failure.
+ */
+export function failSearchContent(error: unknown): never {
+    if (isSearchContentError(error)) {
+        const code = exitCodeForSearchContentError(error)
+        process.exitCode = code
+        process.exit(code)
+    }
+    process.exitCode = 1
+    process.exit(1)
+}
+
+/** Exported for tests — keep parse strict. */
+export const _test = {
+    parseContentSearchBody,
+    normalizeMatch,
+    TRIGRAM_HINT,
+    isSearchContentError,
+    failSearchContent
+}

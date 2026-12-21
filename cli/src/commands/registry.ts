@@ -46,6 +46,7 @@ const commandMap = new Map<string, () => Promise<CommandDefinition>>([
     ['ping-peer', async () => (await import('./pingPeer')).pingPeerCommand],
     ['inspect-peer', async () => (await import('./inspectPeer')).inspectPeerCommand],
     ['search-peers', async () => (await import('./searchPeers')).searchPeersCommand],
+    ['search-content', async () => (await import('./searchContent')).searchContentCommand],
     ['display-links', async () => (await import('./displayLinks')).displayLinksCommand],
     ['spawn-peer', async () => (await import('./spawnPeer')).spawnPeerCommand],
     ['set-mode', async () => (await import('./setMode')).setModeCommand],

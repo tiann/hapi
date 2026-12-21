@@ -154,6 +154,14 @@ export async function buildHapiMcpBridge(
             approval_mode: 'approve'
         };
     }
+    // Transcript fleet search — same trust and kill-switch as search_peers;
+    // returns transcript snippets from other sessions, so it is gated the
+    // same way rather than treated as pure local discovery.
+    if (!isPeerToolsDisabled() && enabledTools.has('search_content')) {
+        tools.search_content = {
+            approval_mode: 'approve'
+        };
+    }
     // Own-session progress meter (tiann/hapi#1404) — hub REST, not peer inject.
     if (enabledTools.has('session_job')) {
         tools.session_job = {

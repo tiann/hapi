@@ -189,7 +189,7 @@ for prerequisites and troubleshooting.
 
 These commands let one session, script or agent work with another session on
 the same hub and namespace. Inside a session, agents should prefer the
-equivalent MCP tools (`list_peers`, `search_peers`, `inspect_peer`, `ping_peer`,
+equivalent MCP tools (`list_peers`, `search_peers`, `search_content`, `inspect_peer`, `ping_peer`,
 `spawn_peer`). All of them fail when `HAPI_DISABLE_PEER_TOOLS` is set.
 
 ### `hapi ping-peer`
@@ -215,6 +215,14 @@ agentSessionId, and id. Not bounded by `list_peers` recency. Dense output
 (default 30). Use `--` before a query that starts with `-`. When
 `HAPI_SESSION_ID` is set (wrapped agent shell), the calling session is omitted
 from results — same as MCP `search_peers` / `hapi ping-peer --list`.
+
+### `hapi search-content <query>`
+
+Full-text search of session transcript text across the fleet — what sessions
+actually said, not just name/path/id. Optional `--limit <n>` (default 50, hub
+max 100) and `--session-id <uuid>` to scope to one conversation. Auth/backend
+failures surface as errors, never an empty result. Prefer MCP `search_content`
+inside a session, then `inspect_peer` / `ping_peer` with a returned id.
 
 ### `hapi inspect-peer <session>`
 

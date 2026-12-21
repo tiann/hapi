@@ -59,6 +59,11 @@ import { upsertSessionExternalRef } from "@/api/upsertSessionExternalRef";
 import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes'
 import { PermissionModeSchema } from '@hapi/protocol/schemas'
 import { PingPeerError, formatInspectPeerReport, formatPeerSessionsList, formatSearchPeersEmptyMessage, forwardPeerReply, inspectPeer, listPeerSessions, peerListFetchLimit, pingPeer, searchPeerSessions, supportsPeerReply } from "@/modules/pingPeer/pingPeer";
+import {
+    SearchContentError,
+    formatSearchContentMatches,
+    searchSessionContent,
+} from "@/modules/searchContent/searchContent";
 import { resolveReplyVia, settlePeerReply, type PeerReplyVia } from "@/modules/pingPeer/replyVia";
 import { registerSessionReceipt } from "@/modules/pingPeer/sessionReceipt";
 import { applySessionDisplayRename, normalizeSessionDisplayTitle } from "@/agent/sessionDisplayRename";
@@ -114,12 +119,21 @@ export type HapiMcpToolName =
     | 'display_links'
     | 'list_peers'
     | 'search_peers'
+    | 'search_content'
     | 'ping_peer'
     | 'inspect_peer'
     | 'spawn_peer'
     | 'session_job'
     | 'session_waiting'
     | 'skill_lookup';
+
+const SEARCH_CONTENT_DESCRIPTION =
+    'Search transcript text across HAPI sessions on the same hub/namespace (what sessions actually said). ' +
+    'Uses this session\'s CLI credentials — never hand-mint a JWT (expired JWT previously returned an empty list, ' +
+    'indistinguishable from no matches). Optional sessionId scopes to one session. ' +
+    'Returns session id, name, timestamp, and snippet so you can inspect_peer / ping_peer next. ' +
+    'Query tip: short/common substrings match badly via trigram FTS (e.g. "Ian" hits Austral**ian**; ' +
+    '"home" hits every /home/ path) — prefer distinctive nouns. Auth/backend failures surface as errors, never [].';
 
 type StartHappyServerOptions = {
     /**
@@ -371,7 +385,8 @@ const CLAUDE_MANUAL_APPROVAL_HAPI_TOOLS = new Set([
  * Map HAPI MCP tool names to Claude `--allowedTools` entries.
  * Keeps `display_media` / `display_video` (arbitrary local-path readers), `ping_peer`,
  * `inspect_peer`, and `spawn_peer` off the auto-allow list so they still prompt.
- * `list_peers` / `search_peers` stay allowed (discovery shortlist / keyword inventory).
+ * `list_peers` / `search_peers` / `search_content` stay allowed (discovery
+ * shortlist / keyword inventory / transcript search — all read-only hub REST).
  */
 export function toClaudeAllowedHapiMcpTools(toolNames: string[]): string[] {
     return toolNames
@@ -593,6 +608,18 @@ function createHapiMcpServer(
         ),
         limit: z.number().int().min(1).max(100).optional().describe(
             'Max matches to return (default 30, max 100). Ranked by match field then updatedAt.'
+        ),
+    });
+
+    const searchContentInputSchema: z.ZodTypeAny = z.object({
+        query: z.string().trim().min(2).max(200).describe(
+            'Distinctive noun/phrase from transcript text. Avoid short/common substrings (trigram FTS noise).'
+        ),
+        sessionId: z.string().min(1).optional().describe(
+            'Optional hub session id to scope search to one conversation.'
+        ),
+        limit: z.number().int().min(1).max(100).optional().describe(
+            'Max matches to return (default 50, hub max 100).'
         ),
     });
 
@@ -1179,6 +1206,52 @@ function createHapiMcpServer(
                 };
             }
         });
+
+        registerTool('search_content', {
+            description: SEARCH_CONTENT_DESCRIPTION,
+            title: 'Search Session Transcripts',
+            inputSchema: searchContentInputSchema,
+        }, async (args: { query: string; sessionId?: string; limit?: number }) => {
+            // Do not log the raw query — it may contain private paths/titles and
+            // logger.debug always writes the session log even when DEBUG is unset.
+            logger.debug('[hapiMCP] search_content');
+            try {
+                const limit = args.limit ?? 50;
+                const result = await searchSessionContent({
+                    query: args.query,
+                    sessionId: args.sessionId,
+                    limit,
+                });
+                return {
+                    content: [
+                        {
+                            type: 'text' as const,
+                            text: formatSearchContentMatches(result, {
+                                query: args.query,
+                                maxRows: limit,
+                            }),
+                        },
+                    ],
+                    isError: false,
+                };
+            } catch (error) {
+                const message = error instanceof SearchContentError
+                    ? error.message
+                    : error instanceof Error
+                        ? error.message
+                        : String(error);
+                logger.debug('[hapiMCP] search_content failed');
+                return {
+                    content: [
+                        {
+                            type: 'text' as const,
+                            text: `Failed to search content: ${message}`,
+                        },
+                    ],
+                    isError: true,
+                };
+            }
+        });
     }
 
 
@@ -1264,7 +1337,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
         toolNames.push(buildDisplayLinksToolName(client.sessionId));
     }
     if (!peerToolsDisabled) {
-        for (const name of ['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'] as const) {
+        for (const name of ['list_peers', 'search_peers', 'search_content', 'ping_peer', 'inspect_peer', 'spawn_peer'] as const) {
             if (includeTool(name)) toolNames.push(name);
         }
     }
