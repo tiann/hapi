@@ -54,8 +54,8 @@ import { MessageService, type RetryIndeterminateMessageResult } from './messageS
 import { createTitleSuggestionService, type TitleSuggestionService } from './titleSuggestion'
 import { createInputTranslationService, type InputTranslationService } from './inputTranslation'
 import { createPromptTitle } from './promptTitle'
-import { resolveForkBoundary, resolveRewindBoundary, invokedTailSeq, byPosition, type ResolvedBoundary } from './forkBoundary'
-import { backfillPartnerLocalId, backfillRowNativeMessageId, isBackfillLocalId, withBackfillNativeMessageId } from '../store/messages'
+import { resolveForkBoundary, resolveRewindBoundary, invokedTailSeq, type ResolvedBoundary } from './forkBoundary'
+import { backfillPartnerLocalId, backfillRowNativeMessageId, isBackfillLocalId } from '../store/messages'
 import { buildForkSessionSummary } from './forkSessionSummary'
 import { isMachineSpawnPreallocatedStub } from '../store/sessions'
 import {
@@ -257,78 +257,33 @@ function dropBackfillRowsWithoutPartner<T extends { localId: string | null }>(pr
     })
 }
 
-/** The native history an OpenCode fork copies, from the source session's
- *  verified history checkpoint: in message mode the ids before the boundary
- *  prompt's native message, in current mode every id. Null when the
- *  checkpoint is unverified or the boundary cannot be resolved — the fork
+/** The native message ids in the source session's verified history
+ *  checkpoint, or null when the checkpoint is unverified — an OpenCode fork
  *  then treats every backfill row like one it cannot map. */
-function openCodeForkNativePrefix(
-    metadata: Session['metadata'],
-    messageLocalId: string | undefined
-): { knownIds: ReadonlySet<string>; prefixIds: ReadonlySet<string>; prefix: string[] } | null {
+function openCodeForkCheckpointIds(metadata: Session['metadata']): ReadonlySet<string> | null {
     const checkpoint = metadata?.opencodeHistoryCheckpoint
     if (!checkpoint || !metadata?.opencodeSessionId
         || checkpoint.sessionId !== metadata.opencodeSessionId
         || checkpoint.localMessageIds === undefined
         || checkpoint.localPublicationPending) return null
-    const knownIds = new Set(checkpoint.messageIds)
-    if (!messageLocalId) {
-        return { knownIds, prefixIds: knownIds, prefix: [...checkpoint.messageIds] }
-    }
-    const index = metadata.conversationHistoryIndexes?.[messageLocalId]
-    const boundaryId = index === undefined ? undefined : checkpoint.userMessageIds[index]
-    const boundaryPosition = boundaryId === undefined ? -1 : checkpoint.messageIds.indexOf(boundaryId)
-    if (boundaryPosition < 0) return { knownIds, prefixIds: new Set(), prefix: [] }
-    const prefix = checkpoint.messageIds.slice(0, boundaryPosition)
-    return { knownIds, prefixIds: new Set(prefix), prefix }
+    return new Set(checkpoint.messageIds)
 }
 
-/** Selects the rows a fork copies. A backfilled pair's two rows are stored at
- *  runner-clock positions that can disagree with the hub's ordering, so a
- *  pair whose native message the fork keeps is copied whole wherever it sits,
- *  and a pair from a native turn the fork discards is not copied even from
- *  before the boundary. Rows the source checkpoint cannot map — every
- *  non-backfill row, and backfill rows without a known native id — keep the
- *  positional selection. Rows stay in hub position order. */
-function selectForkCopiedRows<T extends StoredMessage>(
-    rows: T[],
-    positionalPrefix: T[],
-    native: { knownIds: ReadonlySet<string>; prefixIds: ReadonlySet<string> }
-): T[] {
-    const positionalIds = new Set(positionalPrefix.map((row) => row.id))
-    return rows.slice().sort(byPosition).filter((row) => {
-        if (row.localId === null || !isBackfillLocalId(row.localId)) return positionalIds.has(row.id)
-        const nativeId = backfillRowNativeMessageId(row.content)
-        if (nativeId === undefined || !native.knownIds.has(nativeId)) return positionalIds.has(row.id)
-        return native.prefixIds.has(nativeId)
-    })
-}
-
-/** Drops the backfill rows the native-prefix selection chose by a source
- *  checkpoint id: both rows of a pair share that id, so a pair is dropped
- *  whole, while rows the source checkpoint cannot map keep the positional
- *  selection. Used when the child checkpoint does not mirror the native
- *  prefix, so no copied id can be remapped onto the child's. */
-function dropCheckpointMappedBackfillRows<T extends StoredMessage>(
+/** An OpenCode fork never copies a backfill row whose decoded native id the
+ *  source session's verified checkpoint knows: both rows of a pair share
+ *  that id, so a pair is dropped whole. Rows the checkpoint cannot map —
+ *  every non-backfill row, and backfill rows without a native id or with an
+ *  id the checkpoint does not know — keep the positional selection, and no
+ *  copied id is rewritten. */
+function dropCheckpointBackfillRows<T extends StoredMessage>(
     prefix: T[],
-    native: { knownIds: ReadonlySet<string> }
+    checkpointIds: ReadonlySet<string>
 ): T[] {
     return prefix.filter((row) => {
         if (row.localId === null || !isBackfillLocalId(row.localId)) return true
         const nativeId = backfillRowNativeMessageId(row.content)
-        return nativeId === undefined || !native.knownIds.has(nativeId)
+        return nativeId === undefined || !checkpointIds.has(nativeId)
     })
-}
-
-/** The child native id a copied backfill row's recorded source id maps onto,
- *  or undefined when the row carries no id the mapping covers. */
-function remappedBackfillNativeId(
-    message: StoredMessage,
-    childNativeIdBySourceId: ReadonlyMap<string, string> | undefined
-): string | undefined {
-    if (!childNativeIdBySourceId || message.localId === null || !isBackfillLocalId(message.localId)) return undefined
-    const sourceNativeId = backfillRowNativeMessageId(message.content)
-    return sourceNativeId === undefined ? undefined : childNativeIdBySourceId.get(sourceNativeId)
 }
 
 function normalizeUserMessageText(value: string): string | undefined {
@@ -4327,17 +4282,18 @@ export class SyncEngine {
         // A backfilled tool call and its result are stored at separate
         // runner-clock positions, so a fork drops a backfill row whose
         // partner row the prefix does not also hold; the preview must offer
-        // the same rows the fork would copy. A rewind keeps rows positionally,
-        // and an OpenCode fork picks backfilled pairs by their native fork
-        // prefix, not by hub position.
+        // the same rows the fork would copy. An OpenCode fork additionally
+        // never copies a backfill row whose native id the source session's
+        // verified checkpoint knows: both rows of a pair share that id, so
+        // the pair drops whole. A rewind keeps rows positionally.
         const positionalPrefix = dropBackfillRowsWithoutPartner(resolved.prefix)
-        const nativePrefix = mode !== 'rewind' && flavor === 'opencode'
-            ? openCodeForkNativePrefix(source.metadata, mode === 'message' ? messageLocalId : undefined)
+        const checkpointIds = mode !== 'rewind' && flavor === 'opencode'
+            ? openCodeForkCheckpointIds(source.metadata)
             : null
         const prefix = mode === 'rewind'
             ? resolved.prefix
-            : nativePrefix
-                ? selectForkCopiedRows(rows, positionalPrefix, nativePrefix)
+            : checkpointIds
+                ? dropCheckpointBackfillRows(positionalPrefix, checkpointIds)
                 : positionalPrefix
         const keptTail = prefix.slice(-FORK_PREVIEW_TAIL_ROWS).map(toRow)
         const excluded = mode === 'rewind'
@@ -4469,11 +4425,8 @@ export class SyncEngine {
             return { type: 'error', message: 'OpenCode fork did not return a verified child history checkpoint' }
         }
         const childId = randomUUID()
-        // An OpenCode fork keeps the source checkpoint's native history up to
-        // the boundary; backfilled pairs ride that history instead of hub
-        // positions, which the runner clock can order differently.
-        const nativePrefix = flavor === 'opencode'
-            ? openCodeForkNativePrefix(source.metadata, messageLocalId)
+        const checkpointIds = flavor === 'opencode'
+            ? openCodeForkCheckpointIds(source.metadata)
             : null
         const rows = this.store.messages.getAllMessages(sessionId)
         let positionalPrefix
@@ -4489,27 +4442,13 @@ export class SyncEngine {
         // runner-clock positions, so the positional prefix can end between
         // them: a backfill row whose partner row the prefix does not also
         // hold is dropped, so a pair is copied whole or not at all. An
-        // OpenCode fork additionally picks checkpoint-mapped pairs by the
-        // native prefix they belong to, wherever their rows sit.
-        let prefix = nativePrefix
-            ? selectForkCopiedRows(rows, dropBackfillRowsWithoutPartner(positionalPrefix), nativePrefix)
-            : dropBackfillRowsWithoutPartner(positionalPrefix)
-        // The forked child re-ids every copied native message. When its
-        // checkpoint holds exactly the native prefix's ids, each copied
-        // backfill row's recorded source id maps onto the child id at the
-        // same index, so the child's own rewind can keep or drop the pair
-        // with its native message. A missing or shorter child checkpoint
-        // means OpenCode skipped an unsettled message: no copied id aligns
-        // with the child's, so the pairs the selection chose by a source
-        // checkpoint id are not copied at all, and only rows the source
-        // checkpoint cannot map are copied verbatim.
-        const childCheckpointIds = rpcResult.opencodeHistoryCheckpoint?.messageIds
-        const childNativeIdBySourceId = nativePrefix && childCheckpointIds
-            && childCheckpointIds.length === nativePrefix.prefix.length
-            ? new Map(nativePrefix.prefix.map((sourceId, index) => [sourceId, childCheckpointIds[index]!]))
-            : undefined
-        if (nativePrefix && !childNativeIdBySourceId) {
-            prefix = dropCheckpointMappedBackfillRows(prefix, nativePrefix)
+        // OpenCode fork additionally never copies a backfill row whose
+        // native id the source session's verified checkpoint knows: both
+        // rows of a pair share that id, so the pair drops whole, and no
+        // copied id is rewritten.
+        let prefix = dropBackfillRowsWithoutPartner(positionalPrefix)
+        if (checkpointIds) {
+            prefix = dropCheckpointBackfillRows(prefix, checkpointIds)
         }
         const copiedLocalIds = new Set(
             prefix.flatMap((message) => (message.localId ? [message.localId] : []))
@@ -4581,26 +4520,21 @@ export class SyncEngine {
             // Hydrate the transcript prefix so web navigation is not a blank thread.
             this.store.messages.copyMessagesToSession(
                 childId,
-                prefix.map((message) => {
-                    const childNativeId = remappedBackfillNativeId(message, childNativeIdBySourceId)
-                    return {
-                        content: childNativeId !== undefined
-                            ? withBackfillNativeMessageId(message.content, childNativeId)
-                            : message.content,
-                        createdAt: message.createdAt,
-                        localId: message.localId,
-                        invokedAt: message.invokedAt,
-                        scheduledAt: message.scheduledAt,
-                        // Carried, not dropped: without these, a copied footer's
-                        // position is judged on `createdAt` (the runner's own
-                        // clock) instead of real hub arrival, which can place a
-                        // slow-to-report footer "before" the prompt that
-                        // actually preceded its arrival and read it as already
-                        // answered (#1717 cold-review round 34).
-                        receivedAt: message.receivedAt,
-                        agentDelivered: message.agentDelivered
-                    }
-                })
+                prefix.map((message) => ({
+                    content: message.content,
+                    createdAt: message.createdAt,
+                    localId: message.localId,
+                    invokedAt: message.invokedAt,
+                    scheduledAt: message.scheduledAt,
+                    // Carried, not dropped: without these, a copied footer's
+                    // position is judged on `createdAt` (the runner's own
+                    // clock) instead of real hub arrival, which can place a
+                    // slow-to-report footer "before" the prompt that
+                    // actually preceded its arrival and read it as already
+                    // answered (#1717 cold-review round 34).
+                    receivedAt: message.receivedAt,
+                    agentDelivered: message.agentDelivered
+                }))
             )
             this.sessionCache.rebuildTodosFromTranscript(childId)
             this.sessionCache.refreshSession(childId)

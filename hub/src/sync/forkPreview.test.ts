@@ -114,7 +114,7 @@ describe('fork preview', () => {
         expect(response.counts).toEqual({ kept: 2, excluded: 3 })
     })
 
-    it('previews an opencode fork with backfilled pairs picked by the native prefix', async () => {
+    it('does not count the backfilled pairs the checkpoint maps', async () => {
         const store = new Store(':memory:')
         const engine = trackEngine(store, new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never))
         const source = engine.getOrCreateSession('source', {
@@ -135,8 +135,7 @@ describe('fork preview', () => {
             store.messages.markMessagesInvoked(source.id, [localId], Date.now())
         }
         addInvoked('u1')
-        // A pair from the native turn the fork discards, stored before the
-        // boundary row by the lagging runner clock.
+        // A pair stored before the boundary row by the lagging runner clock.
         const boundaryAt = store.messages.getAllMessages(source.id).find(message => message.localId === 'u1')!.invokedAt!
         store.messages.addBackfilledToolCallPair(
             source.id,
@@ -144,23 +143,18 @@ describe('fork preview', () => {
             { content: backfill('result', 'n_a2'), localId: 'opencode-backfill:discarded:result', createdAt: boundaryAt + 2_000 }
         )
         addInvoked('u2')
-        // A pair from the native turn the fork keeps, stored after the
-        // boundary row.
+        // A pair stored after the boundary row.
         store.messages.addBackfilledToolCallPair(
             source.id,
             { content: backfill('call', 'n_a1'), localId: 'opencode-backfill:kept:call', createdAt: boundaryAt + 5_000 },
             { content: backfill('result', 'n_a1'), localId: 'opencode-backfill:kept:result', createdAt: boundaryAt + 6_000 }
         )
         const response = expectPreview(await engine.forkPreview(source.id, 'default', 'message', 'u2'))
-        // The preview offers exactly the rows the fork would copy: the kept
-        // turn's pair rides the native prefix from beyond the cut, the
-        // discarded turn's pair is not offered from before it.
-        expect(response.keptTail.map((row) => row.localId)).toEqual([
-            'u1',
-            'opencode-backfill:kept:call',
-            'opencode-backfill:kept:result'
-        ])
-        expect(response.counts.kept).toBe(3)
+        // The preview offers exactly the rows the fork would copy: both
+        // pairs carry native ids the source checkpoint knows, so neither is
+        // offered, wherever its rows sit.
+        expect(response.keptTail.map((row) => row.localId)).toEqual(['u1'])
+        expect(response.counts).toEqual({ kept: 1, excluded: 3 })
     })
 
     it('resolves a running Codex current intent to latestCompleted and fails closed without a preview-capable runner', async () => {
