@@ -304,6 +304,22 @@ function selectForkCopiedRows<T extends StoredMessage>(
     })
 }
 
+/** Drops the backfill rows the native-prefix selection chose by a source
+ *  checkpoint id: both rows of a pair share that id, so a pair is dropped
+ *  whole, while rows the source checkpoint cannot map keep the positional
+ *  selection. Used when the child checkpoint does not mirror the native
+ *  prefix, so no copied id can be remapped onto the child's. */
+function dropCheckpointMappedBackfillRows<T extends StoredMessage>(
+    prefix: T[],
+    native: { knownIds: ReadonlySet<string> }
+): T[] {
+    return prefix.filter((row) => {
+        if (row.localId === null || !isBackfillLocalId(row.localId)) return true
+        const nativeId = backfillRowNativeMessageId(row.content)
+        return nativeId === undefined || !native.knownIds.has(nativeId)
+    })
+}
+
 /** The child native id a copied backfill row's recorded source id maps onto,
  *  or undefined when the row carries no id the mapping covers. */
 function remappedBackfillNativeId(
@@ -4475,9 +4491,26 @@ export class SyncEngine {
         // hold is dropped, so a pair is copied whole or not at all. An
         // OpenCode fork additionally picks checkpoint-mapped pairs by the
         // native prefix they belong to, wherever their rows sit.
-        const prefix = nativePrefix
+        let prefix = nativePrefix
             ? selectForkCopiedRows(rows, dropBackfillRowsWithoutPartner(positionalPrefix), nativePrefix)
             : dropBackfillRowsWithoutPartner(positionalPrefix)
+        // The forked child re-ids every copied native message. When its
+        // checkpoint holds exactly the native prefix's ids, each copied
+        // backfill row's recorded source id maps onto the child id at the
+        // same index, so the child's own rewind can keep or drop the pair
+        // with its native message. A missing or shorter child checkpoint
+        // means OpenCode skipped an unsettled message: no copied id aligns
+        // with the child's, so the pairs the selection chose by a source
+        // checkpoint id are not copied at all, and only rows the source
+        // checkpoint cannot map are copied verbatim.
+        const childCheckpointIds = rpcResult.opencodeHistoryCheckpoint?.messageIds
+        const childNativeIdBySourceId = nativePrefix && childCheckpointIds
+            && childCheckpointIds.length === nativePrefix.prefix.length
+            ? new Map(nativePrefix.prefix.map((sourceId, index) => [sourceId, childCheckpointIds[index]!]))
+            : undefined
+        if (nativePrefix && !childNativeIdBySourceId) {
+            prefix = dropCheckpointMappedBackfillRows(prefix, nativePrefix)
+        }
         const copiedLocalIds = new Set(
             prefix.flatMap((message) => (message.localId ? [message.localId] : []))
         )
@@ -4531,18 +4564,6 @@ export class SyncEngine {
 
         let childCreated = false
         let spawnAttempted = false
-        // The forked child re-ids every copied native message. When its
-        // checkpoint holds exactly the native prefix's ids, each copied
-        // backfill row's recorded source id maps onto the child id at the
-        // same index, so the child's own rewind can keep or drop the pair
-        // with its native message. A length mismatch means OpenCode skipped
-        // an unsettled message: the source id stays, and the child's rewind
-        // treats it as unknown and cuts the pair by position.
-        const childCheckpointIds = rpcResult.opencodeHistoryCheckpoint?.messageIds
-        const childNativeIdBySourceId = nativePrefix && childCheckpointIds
-            && childCheckpointIds.length === nativePrefix.prefix.length
-            ? new Map(nativePrefix.prefix.map((sourceId, index) => [sourceId, childCheckpointIds[index]!]))
-            : undefined
         try {
             this.sessionCache.getOrCreateSession(
                 `fork:${childId}`,

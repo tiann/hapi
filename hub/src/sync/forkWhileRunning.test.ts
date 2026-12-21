@@ -225,6 +225,7 @@ describe('fork prefix copies a backfilled pair whole or not at all', () => {
 describe('fork prefix copies backfilled pairs by the native fork prefix', () => {
     const KEPT_LIFETIME = 'shell:0#11111111-1111-4111-8111-111111111111'
     const DISCARDED_LIFETIME = 'shell:0#22222222-2222-4222-8222-222222222222'
+    const UNMAPPED_LIFETIME = 'shell:0#33333333-3333-4333-8333-333333333333'
 
     function fixture() {
         const store = new Store(':memory:')
@@ -273,7 +274,7 @@ describe('fork prefix copies backfilled pairs by the native fork prefix', () => 
             engine.handleSessionReady({ sid: childId, time: Date.now() })
             return { type: 'success' as const, sessionId: childId }
         }
-        return { store, engine, source, rpc, at, refresh, spawnChild }
+        return { store, engine, source, rpc, at, refresh, spawnChild, backfillRow }
     }
 
     const alignedChildCheckpoint = {
@@ -347,9 +348,15 @@ describe('fork prefix copies backfilled pairs by the native fork prefix', () => 
         } finally { engine.stop() }
     })
 
-    it('keeps the source native id when the child checkpoint skipped a message', async () => {
-        const { store, engine, source, rpc, spawnChild } = fixture()
+    it('drops the checkpoint-mapped pair when the child checkpoint skipped a message', async () => {
+        const { store, engine, source, rpc, at, spawnChild, backfillRow } = fixture()
         try {
+            // A pair whose native id the source checkpoint does not know:
+            // its rows ride the positional selection whatever the child
+            // checkpoint holds.
+            store.messages.addBackfilledToolCallPair(source.id,
+                backfillRow(UNMAPPED_LIFETIME, 'call', 'unmappedcall', at + 300, 'n_unknown'),
+                backfillRow(UNMAPPED_LIFETIME, 'result', 'unmappedresult', at + 350, 'n_unknown'))
             rpc.forkConversation = async () => ({ nativeSessionId: 'child-native',
                 opencodeHistoryCheckpoint: { sessionId: 'child-native', messageIds: ['c_first'], userMessageIds: ['c_first'], localMessageIds: [] } })
             rpc.spawnSession = spawnChild
@@ -357,12 +364,18 @@ describe('fork prefix copies backfilled pairs by the native fork prefix', () => 
             expect(result.type).toBe('success')
             if (result.type !== 'success') throw new Error(result.message)
             // OpenCode skipped an unsettled message, so the child checkpoint's
-            // ids no longer align with the prefix: the source id stays and the
-            // child's rewind treats the pair as unknown.
-            const copied = store.messages.getAllMessages(result.sessionId).filter(row => row.localId?.startsWith('opencode-backfill:'))
-            expect(copied).toHaveLength(2)
-            for (const row of copied) {
-                expect((row.content as { meta?: { nativeMessageId?: string } }).meta?.nativeMessageId).toBe('n_a1')
+            // ids no longer align with the prefix: the pair the selection
+            // chose by a source checkpoint id is not copied at all, while the
+            // prompt and the unknown-id pair are copied verbatim.
+            expect(store.messages.getAllMessages(result.sessionId).map(row => row.localId)).toEqual([
+                'first',
+                `opencode-backfill:${UNMAPPED_LIFETIME}:call`,
+                `opencode-backfill:${UNMAPPED_LIFETIME}:result`
+            ])
+            const copiedBackfill = store.messages.getAllMessages(result.sessionId)
+                .filter(row => row.localId?.startsWith('opencode-backfill:'))
+            for (const row of copiedBackfill) {
+                expect((row.content as { meta?: { nativeMessageId?: string } }).meta?.nativeMessageId).toBe('n_unknown')
             }
         } finally { engine.stop() }
     })
