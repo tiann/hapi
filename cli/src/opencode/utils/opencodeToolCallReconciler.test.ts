@@ -273,6 +273,33 @@ describe('OpencodeToolCallReconciler', () => {
         expect(rootResult.nativeMessageId).toBe('part-0');
     });
 
+    it('keeps a stored PDF read confirmation text and drops the file block, like the live ACP projection', async () => {
+        const emitted = await reconcile({
+            sessions: [['ses_root', null]],
+            parts: [toolPart({
+                callId: 'call-pdf',
+                timeCreated: IN_WINDOW,
+                timeUpdated: IN_WINDOW + 500,
+                metadata: { path: '/docs/report.pdf' },
+                content: [
+                    { type: 'text', text: 'PDF read successfully' },
+                    { type: 'file', uri: 'data:application/pdf;base64,JVBERi0xLjQK', mime: 'application/pdf', name: 'report.pdf' }
+                ]
+            })]
+        });
+        const result = emitted[1].message as ToolResultMessage;
+        // A live OpenCode card for this part carries the confirmation text:
+        // its ACP projection keeps text and image blocks and drops the rest,
+        // so the backfilled result must not forward the raw file block that
+        // would make the normalizer reject the array and keep only metadata.
+        expect(result).toEqual({
+            type: 'tool_result',
+            id: (emitted[0].message as ToolCallMessage).id,
+            output: { output: 'PDF read successfully', metadata: { path: '/docs/report.pdf' } },
+            status: 'completed'
+        });
+    });
+
     it('reports a failed call with the stored error, like the ACP failed update does', async () => {
         const emitted = await reconcile({
             sessions: [['ses_root', null]],

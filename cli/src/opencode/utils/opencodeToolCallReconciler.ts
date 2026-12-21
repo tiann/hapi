@@ -283,19 +283,30 @@ type BackfillCallState = {
 };
 
 /**
- * Wraps a tool part's stored content blocks as the ACP content array the
- * agent would have sent (OpenCode wraps part text blocks as
- * `{type:'content', content:{type:'text', …}}`); other blocks pass through
- * for the normalizer's fallback rules. Null when the part carries no array.
+ * Projects a tool part's stored content blocks exactly as the live OpenCode
+ * ACP path does: a text block becomes
+ * `{type:'content', content:{type:'text', …}}`, a block whose `uri` is a
+ * base64 `data:image/...` URI becomes
+ * `{type:'content', content:{type:'image', …}}`, and every other block is
+ * dropped. Forwarding raw blocks instead would make the result normalizer
+ * reject the mixed array and hide the text a live card keeps. Null when the
+ * part carries no array.
  */
 function partContentToAcpBlocks(content: unknown): unknown[] | null {
     if (!Array.isArray(content)) return null;
-    return content.map(block => {
+    const projected: unknown[] = [];
+    for (const block of content) {
         if (isObject(block) && block.type === 'text' && typeof block.text === 'string') {
-            return { type: 'content', content: { type: 'text', text: block.text } };
+            projected.push({ type: 'content', content: { type: 'text', text: block.text } });
+            continue;
         }
-        return block;
-    });
+        const uri = isObject(block) && typeof block.uri === 'string' ? block.uri : null;
+        const match = uri === null ? null : /^data:([^;,]+)(?:;[^,]*)*;base64,(.*)$/.exec(uri);
+        if (match?.[1]?.startsWith('image/') && match[2] !== undefined) {
+            projected.push({ type: 'content', content: { type: 'image', mimeType: match[1], data: match[2] } });
+        }
+    }
+    return projected;
 }
 
 /**
