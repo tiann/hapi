@@ -481,19 +481,23 @@ async function followSupersessionChain(
 
         // GET /api/sessions summaries omit supersededBySessionId — hydrate metadata
         // only. Spreading the full GET would overwrite the list-row `active` flag and
-        // make waitForInitialActive peers look "already active" for auto-steer. The
-        // GET can still 301 to a hub-merged canonical row, so keep its `id`.
+        // make waitForInitialActive peers look "already active" for auto-steer. That
+        // guard only holds for the SAME row: the GET can still 301 to a different,
+        // hub-merged canonical row, and that row's own active/metadata are
+        // authoritative — merging would leave `id` pointing at the new row while
+        // `active` (and any stale `supersededBySessionId`) still describe the old one.
         if (fetchSession) {
             const hydrated = await fetchSession(current.id)
             if (hydrated) {
-                current = {
-                    ...current,
-                    ...(typeof hydrated.id === 'string' && hydrated.id ? { id: hydrated.id } : {}),
-                    metadata: {
-                        ...(current.metadata ?? {}),
-                        ...(hydrated.metadata ?? {})
+                current = typeof hydrated.id === 'string' && hydrated.id && hydrated.id !== current.id
+                    ? hydrated
+                    : {
+                        ...current,
+                        metadata: {
+                            ...(current.metadata ?? {}),
+                            ...(hydrated.metadata ?? {})
+                        }
                     }
-                }
             }
         }
 

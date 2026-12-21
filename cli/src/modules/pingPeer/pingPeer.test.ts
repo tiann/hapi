@@ -545,6 +545,58 @@ describe('pingPeer', () => {
         expect(http.post).toHaveBeenCalledTimes(2)
     })
 
+    it('takes the redirect target\'s own active flag, not the stale list row\'s, when deciding steer vs queue', async () => {
+        const staleId = '22222222-0000-0000-0000-000000000001'
+        const canonicalId = '22222222-0000-0000-0000-000000000002'
+        // The list endpoint still shows the pre-merge row as inactive; the hub's
+        // own GET for that id 301s to a different, canonical row that IS active.
+        const canonicalRow = {
+            id: canonicalId,
+            active: true,
+            metadata: { name: 'Canonical', flavor: 'cursor' }
+        }
+        const http = createHttpMock({
+            post: (url, body) => {
+                if (url.endsWith('/api/auth')) {
+                    return { status: 200, data: { token: 'jwt' } }
+                }
+                if (url.endsWith(`/api/sessions/${canonicalId}/messages`)) {
+                    expect(body).toMatchObject({ text: 'hello peer' })
+                    return { status: 200, data: { ok: true } }
+                }
+                throw new Error(`unexpected POST ${url}`)
+            },
+            get: (url) => {
+                if (url.endsWith('/api/sessions')) {
+                    return {
+                        status: 200,
+                        data: { sessions: [{ id: staleId, active: false, metadata: { name: 'Stale', flavor: 'cursor' } }] }
+                    }
+                }
+                if (url.endsWith(`/api/sessions/${staleId}`) || url.endsWith(`/api/sessions/${canonicalId}`)) {
+                    return { status: 200, data: { session: canonicalRow } }
+                }
+                throw new Error(`unexpected GET ${url}`)
+            }
+        })
+
+        const result = await pingPeer({
+            sessionIdPrefix: staleId,
+            message: 'hello peer',
+            accessToken: 'tok',
+            apiUrl: 'http://127.0.0.1:3006',
+            http: http as never
+        })
+
+        expect(result.sessionId).toBe(canonicalId)
+        expect(result.resumed).toBe(false)
+        expect(result.delivery).toBe('accepted')
+        // Before the fix, the stale list row's active:false survived the redirect
+        // onto matched.id=canonicalId, and auto delivery blamed "target was not
+        // active" even though the resolved target was active the whole time.
+        expect(result.steerNote).not.toContain('target was not active')
+    })
+
     it.each([undefined, 'auto', 'queue'] as const)('resumes an inactive session with %s delivery, waits for active, then sends', async (deliveryMode) => {
         const sessionId = 'aaaaaaaa-1111-1111-1111-111111111111'
         let active = false
