@@ -1,18 +1,29 @@
 import { useId, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { BUILTIN_OPENAI_LIVE_MODELS, isOpenAILiveModelId } from '@hapi/protocol/voice'
 import type { ApiClient } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { SelectControl } from '@/components/ui/select-control'
 import { useTranslation } from '@/lib/use-translation'
-import { readStoredOpenAILiveModel, writeStoredOpenAILiveModel } from '@/lib/voicePickerPreferences'
+
 
 export const OPENAI_LIVE_MODELS_QUERY_KEY = ['openai-live-models'] as const
 
 export function OpenAILiveModelSetting({ api }: { api: ApiClient }) {
     const { t } = useTranslation()
     const inputId = useId()
-    const [model, setModel] = useState(readStoredOpenAILiveModel)
+    const client = useQueryClient()
+    const key = ['openai-live-model-preference'] as const
+    const preference = useQuery({ queryKey: key, queryFn: ({ signal }) => api.fetchOpenAILiveModelPreference(signal) })
+    const save = useMutation({
+        mutationFn: (model: string) => api.saveOpenAILiveModelPreference(model),
+        onMutate: () => client.cancelQueries({ queryKey: key }),
+        onSuccess: (result) => {
+            client.setQueryData(key, result)
+            setDraft(null)
+        }
+    })
+    const model = preference.data?.model ?? ''
     const [draft, setDraft] = useState<string | null>(null)
     const refreshRequested = useRef(false)
     const discovery = useQuery({
@@ -25,13 +36,11 @@ export function OpenAILiveModelSetting({ api }: { api: ApiClient }) {
         staleTime: 60_000,
         retry: false
     })
-    const models = [...new Set([...BUILTIN_OPENAI_LIVE_MODELS, ...(discovery.data?.models ?? []), model])]
+    const models = [...new Set([...BUILTIN_OPENAI_LIVE_MODELS, ...(discovery.data?.models ?? []), ...(model ? [model] : [])])]
     const validDraft = draft?.trim() ?? ''
 
     const selectModel = (nextModel: string) => {
-        writeStoredOpenAILiveModel(nextModel)
-        setModel(nextModel)
-        setDraft(null)
+        save.mutate(nextModel)
     }
 
     return (
@@ -41,6 +50,7 @@ export function OpenAILiveModelSetting({ api }: { api: ApiClient }) {
                 <div className="flex max-w-full items-center gap-2">
                     <SelectControl
                         id={inputId}
+                        disabled={!preference.data || save.isPending}
                         value={draft === null ? model : ''}
                         onChange={(event) => {
                             if (event.target.value) selectModel(event.target.value)
@@ -76,10 +86,13 @@ export function OpenAILiveModelSetting({ api }: { api: ApiClient }) {
                         maxLength={100}
                         autoFocus
                     />
-                    <Button type="submit" size="sm" disabled={!isOpenAILiveModelId(validDraft)}>
+                    <Button type="submit" size="sm" disabled={save.isPending || !isOpenAILiveModelId(validDraft)}>
                         {t('settings.voice.openaiLive.saveModel')}
                     </Button>
                 </form>
+            ) : null}
+            {preference.isError || save.isError ? (
+                <p role="alert">{(save.error ?? preference.error)?.message}</p>
             ) : null}
             {discovery.isError ? (
                 <p role="status" className="text-xs text-[var(--app-hint)]">{t('settings.voice.openaiLive.modelsUnavailable')}</p>

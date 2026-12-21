@@ -16,6 +16,7 @@ import { createQwenProxyWebSocketHandler } from './qwenProxyHandler'
 import { decodeVoiceSystemPromptParam } from '../voiceSystemPromptParam'
 import type { SyncEngine } from '../sync/syncEngine'
 import { createAuthMiddleware, type WebAppEnv } from './middleware/auth'
+import { getSettingsFile, readSettingsOrThrowCached } from '../config/settings'
 import { verifyWebJwt } from './authTokens'
 import { createAuthRoutes } from './routes/auth'
 import { createBindRoutes } from './routes/bind'
@@ -777,6 +778,7 @@ export async function startWebServer(options: {
 
             // Voice WebSocket proxies — require JWT auth via query param
             // (browser WebSocket API cannot set custom headers)
+            let openAILiveNamespace: string | undefined
             if (url.pathname === '/api/voice/gemini-ws' || url.pathname === '/api/voice/qwen-ws' || url.pathname === '/api/voice/openai-live-ws') {
                 const token = url.searchParams.get('token')
                 if (!token) {
@@ -784,7 +786,9 @@ export async function startWebServer(options: {
                 }
                 try {
                     if (url.pathname === '/api/voice/openai-live-ws') {
-                        if (!await verifyWebJwt(options.jwtSecret, token)) return new Response('Invalid token payload', { status: 401 })
+                        const claims = await verifyWebJwt(options.jwtSecret, token)
+                        if (!claims) return new Response('Invalid token payload', { status: 401 })
+                        openAILiveNamespace = claims.ns
                     } else {
                         await jwtVerify(token, options.jwtSecret, { algorithms: ['HS256'] })
                     }
@@ -796,7 +800,9 @@ export async function startWebServer(options: {
             if (url.pathname === '/api/voice/openai-live-ws') {
                 const apiKey = getProviderEnvironment().OPENAI_API_KEY?.trim()
                 if (!apiKey) return new Response('OpenAI API key not configured', { status: 400 })
-                const model = url.searchParams.get('model')
+                const settings = await readSettingsOrThrowCached(getSettingsFile(configuration.dataDir))
+                const storedModel = openAILiveNamespace === undefined ? undefined : settings.openAILiveModels?.[openAILiveNamespace]
+                const model = isOpenAILiveModelId(storedModel) ? storedModel : url.searchParams.get('model')
                 if (model !== null && !isOpenAILiveModelId(model)) {
                     return new Response('Invalid GPT-Live model ID', { status: 400 })
                 }

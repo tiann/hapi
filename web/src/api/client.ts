@@ -2008,6 +2008,14 @@ export class ApiClient {
         })
     }
 
+    fetchOpenAILiveModelPreference(signal?: AbortSignal): Promise<{ model: string }> {
+        return this.request('/api/voice/openai-live-model-preference', { signal })
+    }
+
+    saveOpenAILiveModelPreference(model: string): Promise<{ model: string }> {
+        return this.request('/api/voice/openai-live-model-preference', { method: 'PUT', body: JSON.stringify({ model }) })
+    }
+
     async fetchOpenAILiveModels(signal?: AbortSignal, refresh = false): Promise<{ models: string[] }> {
         const path = refresh ? '/api/voice/openai-live-models?refresh=1' : '/api/voice/openai-live-models'
         return await this.request(path, { signal })

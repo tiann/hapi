@@ -11,8 +11,8 @@ import { resetProviderCredentialEnvLocksForTests } from '../../config/providerCr
 
 const JWT_SECRET = new TextEncoder().encode('test-secret')
 
-async function authHeaders() {
-    const token = await new SignJWT({ uid: 1, ns: 'default' })
+async function authHeaders(namespace = 'default') {
+    const token = await new SignJWT({ uid: 1, ns: namespace })
         .setProtectedHeader({ alg: 'HS256' })
         .setIssuedAt()
         .setExpirationTime('1h')
@@ -26,6 +26,25 @@ function createApp(dataDir?: string) {
     app.route('/api', createVoiceRoutes({ dataDir }))
     return app
 }
+
+test('shares a saved GPT-Live model within one namespace across clients', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hapi-live-preference-'))
+    writeFileSync(join(dir, 'settings.json'), '{}')
+    try {
+        const app = createApp(dir)
+        const path = '/api/voice/openai-live-model-preference'
+        expect((await app.request(path)).status).toBe(401)
+        const headers = { ...await authHeaders('team'), 'Content-Type': 'application/json' }
+        const saved = await app.request(path, { method: 'PUT', headers, body: JSON.stringify({ model: 'gpt-live-1.2' }) })
+        expect(saved.status).toBe(200)
+        const otherClient = createApp(dir)
+        expect(await (await otherClient.request(path, { headers: await authHeaders('team') })).json()).toEqual({ model: 'gpt-live-1.2' })
+        expect(await (await otherClient.request(path, { headers: await authHeaders() })).json()).toEqual({ model: 'gpt-live-1.1' })
+        expect((await app.request(path, { method: 'PUT', headers, body: JSON.stringify({ model: 'gpt-live-transcribe' }) })).status).toBe(400)
+    } finally {
+        rmSync(dir, { recursive: true, force: true })
+    }
+})
 
 test('GPT-Live model discovery filters, caches, and refreshes the project catalog', async () => {
     const app = createApp()

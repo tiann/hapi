@@ -3,7 +3,7 @@ import { OPENAI_LIVE_RESPONSES_MODEL } from '@hapi/protocol/voice'
 import { resolveOpenAILiveVoice } from '@hapi/protocol/voicePickerCatalog'
 import { buildResolvedVoiceSystemPrompt } from '@/lib/voicePersonalitySession'
 import { deliverVoiceSessionContextAfterConnect, isVoiceProactiveSummaryEnabled } from '@/lib/voiceContextStream'
-import { readStoredOpenAILiveModel, readStoredVoiceSelection } from '@/lib/voicePickerPreferences'
+import { readStoredVoiceSelection } from '@/lib/voicePickerPreferences'
 import { useOptionalAddToast } from '@/lib/toast-context'
 import { useTranslation } from '@/lib/use-translation'
 import type { ApiClient } from '@/api/client'
@@ -133,7 +133,6 @@ class OpenAILiveSession implements VoiceSession {
             this.pendingMicrophone = microphone
             const url = new URL(wsUrl)
             url.searchParams.set('token', this.api.getAuthToken() || '')
-            url.searchParams.set('model', readStoredOpenAILiveModel())
             url.searchParams.set('voice', resolveOpenAILiveVoice(config.voiceName ?? readStoredVoiceSelection('openai-live')))
             if (config.language) url.searchParams.set('language', config.language)
             const prompt = buildResolvedVoiceSystemPrompt({ language: config.language, backend: 'openai-live' })
