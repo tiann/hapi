@@ -119,6 +119,15 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         const hapiBridge = mcpServers.hapi;
         let overlayInstalled = false;
         if (hapiBridge) {
+            // installCursorMcpOverlay exports CURSOR_CONFIG_DIR process-wide so
+            // `agent mcp enable` sees the project mcp.json it just wrote. That
+            // export then leaks into the long-lived ACP child's spawn env, which
+            // treats CURSOR_CONFIG_DIR as its *entire* config root — relocating
+            // acp-sessions/<id>/store.db (the conversation itself) into the
+            // project directory (#412). Restore before the child spawns, and
+            // before any later install() in this process reads the pollution
+            // back via a no-arg resolveCursorMcpConfigDir() call.
+            const previousCursorConfigDirEnv = process.env.CURSOR_CONFIG_DIR;
             try {
                 this.cursorMcpOverlay = installCursorMcpOverlay(session.path, {
                     command: hapiBridge.command,
@@ -153,6 +162,12 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                     'status',
                 );
                 this.cursorMcpOverlay = { cleanup: () => {} };
+            } finally {
+                if (previousCursorConfigDirEnv === undefined) {
+                    delete process.env.CURSOR_CONFIG_DIR;
+                } else {
+                    process.env.CURSOR_CONFIG_DIR = previousCursorConfigDirEnv;
+                }
             }
         }
 

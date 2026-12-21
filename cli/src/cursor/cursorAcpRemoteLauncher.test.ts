@@ -250,6 +250,13 @@ vi.mock('./utils/cursorMcpOverlay', () => ({
             mcpConfigDir: options.mcpConfigDir,
             userMcpConfigDir: options.userMcpConfigDir,
         };
+        // Mirrors the composed (driver) implementation's real side effect:
+        // installCursorMcpOverlay exports CURSOR_CONFIG_DIR process-wide so
+        // `agent mcp enable` reads the dir it just wrote (#412). The mock must
+        // reproduce that leak for the caller-side restore to be testable here.
+        if (options.mcpConfigDir) {
+            process.env.CURSOR_CONFIG_DIR = options.mcpConfigDir;
+        }
         harness.overlayCleanup = vi.fn();
         return { cleanup: harness.overlayCleanup };
     },
@@ -324,7 +331,14 @@ function makeClient() {
 }
 
 describe('cursorAcpRemoteLauncher', () => {
+    const originalCursorConfigDirEnv = process.env.CURSOR_CONFIG_DIR;
+
     beforeEach(() => {
+        if (originalCursorConfigDirEnv === undefined) {
+            delete process.env.CURSOR_CONFIG_DIR;
+        } else {
+            process.env.CURSOR_CONFIG_DIR = originalCursorConfigDirEnv;
+        }
         harness.initializeError = null;
         harness.initializeAttempts = 0;
         harness.loadSessionError = null;
@@ -375,6 +389,11 @@ describe('cursorAcpRemoteLauncher', () => {
     afterEach(() => {
         vi.clearAllMocks();
         _resetSharedCursorModelsCacheForTests();
+        if (originalCursorConfigDirEnv === undefined) {
+            delete process.env.CURSOR_CONFIG_DIR;
+        } else {
+            process.env.CURSOR_CONFIG_DIR = originalCursorConfigDirEnv;
+        }
     });
 
     it('ends the launcher when a soft steer outlives an abort', async () => {
@@ -999,6 +1018,33 @@ describe('cursorAcpRemoteLauncher', () => {
                 env: [],
             }],
         });
+    });
+
+    it('restores CURSOR_CONFIG_DIR after installing the overlay so the ACP child inherits the user root, not the project dir (#412)', async () => {
+        delete process.env.CURSOR_CONFIG_DIR;
+        const session = makeSession(null);
+
+        await cursorAcpRemoteLauncher(session);
+
+        // installCursorMcpOverlay's composed implementation exports the project
+        // dir process-wide (verified against the composed `driver` tree). Left
+        // unrestored, the long-lived ACP child spawned right after would inherit
+        // it and relocate its entire config root (including acp-sessions/<id>/
+        // store.db, the conversation itself) into the project directory.
+        expect(harness.overlayInstall?.mcpConfigDir).toBe('/tmp/project/.cursor');
+        expect(process.env.CURSOR_CONFIG_DIR).toBeUndefined();
+    });
+
+    it('preserves a pre-existing ambient CURSOR_CONFIG_DIR override across overlay install (inverse arm)', async () => {
+        process.env.CURSOR_CONFIG_DIR = '/ambient/linked-cursor-home';
+        const session = makeSession(null);
+
+        await cursorAcpRemoteLauncher(session);
+
+        // A pre-existing override (e.g. a host-level project->user store link) is
+        // ambient state this session did not introduce — restore must put back
+        // exactly that value, not clear it, so sessions relying on it keep working.
+        expect(process.env.CURSOR_CONFIG_DIR).toBe('/ambient/linked-cursor-home');
     });
 
     it('hard-fails same-cwd second live mailbox collision instead of leaving foreign hapi callable (#1856)', async () => {
