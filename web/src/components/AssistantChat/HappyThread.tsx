@@ -1370,9 +1370,27 @@ export function HappyThread(props: {
         let pointerResumeUntil = 0
         let pointerResumeLatched = false
         let keyboardResumeActive = false
+        let keyboardResumeLatched = false
         let lastWheelAt = 0
         let wheelIntentUntil = 0
         let wheelLatched = false
+
+        // A card can shrink and expand in one task. That clamps scrollTop
+        // without a net resize. Only consider a clamp until the next frame,
+        // and never override a gesture already accumulating small steps.
+        let layoutFrame: number | null = null
+        let pendingUpwardStep = false
+        const mutations = new MutationObserver(() => {
+            if (layoutFrame !== null || !autoScrollEnabledRef.current || !atBottomRef.current) return
+            layoutFrame = requestAnimationFrame(() => { layoutFrame = null })
+        })
+        if (contentRef.current) {
+            mutations.observe(contentRef.current, {
+                subtree: true,
+                childList: true,
+                attributeFilter: ['style', 'class', 'hidden', 'open']
+            })
+        }
 
         const cancelSearchRecentering = () => {
             for (const timer of searchTargetScrollTimersRef.current) {
@@ -1398,8 +1416,8 @@ export function HappyThread(props: {
                 pointerResumeLatched = true
                 return true
             }
-            if (keyboardResumeActive) {
-                keyboardResumeActive = false
+            if (keyboardResumeActive && !keyboardResumeLatched) {
+                keyboardResumeLatched = true
                 return true
             }
             if (wheelIntentUntil >= Date.now() && !wheelLatched) {
@@ -1422,7 +1440,9 @@ export function HappyThread(props: {
             // Keep the high-water mark across sub-epsilon (<=1px) upward steps so
             // gentle 120Hz trackpad or fractional Retina scrolls accumulate until
             // they exceed MANUAL_SCROLL_EPSILON_PX.
-            if (viewport.scrollTop >= lastScrollTopRef.current || intent.isScrollingUp) {
+            const possibleClamp = layoutFrame !== null && !pendingUpwardStep
+            pendingUpwardStep = viewport.scrollTop < lastScrollTopRef.current && !intent.isScrollingUp
+            if (!pendingUpwardStep) {
                 lastScrollTopRef.current = viewport.scrollTop
             }
 
@@ -1510,15 +1530,13 @@ export function HappyThread(props: {
                 }
             }
 
-            // Content growth and viewport resizes (mobile keyboard) move the
-            // tail without any user gesture. While tail-follow is active, treat
-            // a non-upward scroll as layout churn and re-pin to the newest
-            // message instead of silently dropping out of tail mode.
+            // Preserve ordinary upward scrolls without an input event unless
+            // a concurrent layout change could have moved a pinned viewport.
+            const layoutClamp = intent.isScrollingUp && possibleClamp && atBottomRef.current && !hadExplicitUpwardIntent
             if (
                 autoScrollEnabledRef.current
                 && !searchTargetHistoryLockRef.current
-                && !intent.isScrollingUp
-                && viewport.scrollTop >= lastScrollTopRef.current
+                && (layoutClamp || (!intent.isScrollingUp && viewport.scrollTop >= lastScrollTopRef.current))
                 && !tailScrollInProgressRef.current
                 && !hasBlockingScrollRestore()
             ) {
@@ -1580,7 +1598,8 @@ export function HappyThread(props: {
 
         const handleKeyDown = (event: KeyboardEvent) => {
             if (isNestedScrollEvent(event)) return
-            if (!UPWARD_SCROLL_KEYS.has(event.key)) {
+            const upwardKey = UPWARD_SCROLL_KEYS.has(event.key) || (event.shiftKey && event.key === ' ')
+            if (!upwardKey) {
                 keyboardResumeActive = false
             }
             const target = event.target
@@ -1590,7 +1609,7 @@ export function HappyThread(props: {
                 || event.altKey
                 || event.ctrlKey
                 || event.metaKey
-                || !UPWARD_SCROLL_KEYS.has(event.key)
+                || !upwardKey
                 || target instanceof HTMLInputElement
                 || target instanceof HTMLTextAreaElement
                 || (target instanceof HTMLElement && target.isContentEditable)
@@ -1601,8 +1620,10 @@ export function HappyThread(props: {
             // Native keyboard scrolling can outlive a fixed intent timeout.
             // Keep this gesture armed until consumed, completed, or cancelled.
             keyboardResumeActive = true
-            if (needsViewportCoverageRef.current({ includePreloadMargin: true })) {
-                keyboardResumeActive = false
+            // Preload once per key and keep the native scroll intent
+            // until the browser dispatches the resulting scroll.
+            keyboardResumeLatched = needsViewportCoverageRef.current({ includePreloadMargin: true })
+            if (keyboardResumeLatched) {
                 void requestOlderRef.current('user')
             }
         }
@@ -1751,7 +1772,7 @@ export function HappyThread(props: {
         const handleScrollEnd = (event: Event) => {
             if (event.target !== viewport) return
             // Recheck the final geometry before retiring unconsumed demand.
-            if (keyboardResumeActive && needsViewportCoverageRef.current({ includePreloadMargin: true })) {
+            if (keyboardResumeActive && !keyboardResumeLatched && needsViewportCoverageRef.current({ includePreloadMargin: true })) {
                 void requestOlderRef.current('user')
             }
             clearKeyboardIntent()
@@ -1775,6 +1796,8 @@ export function HappyThread(props: {
         window.addEventListener('blur', clearPointerIntent)
         window.addEventListener('blur', clearKeyboardIntent)
         return () => {
+            mutations.disconnect()
+            if (layoutFrame !== null) cancelAnimationFrame(layoutFrame)
             viewport.removeEventListener('scroll', handleScroll)
             viewport.removeEventListener('scrollend', handleScrollEnd)
             viewport.removeEventListener('focusout', clearKeyboardIntent)
@@ -2654,12 +2677,9 @@ export function HappyThread(props: {
     ])
 
     useEffect(() => {
-        // Width changes (opening/resizing/closing the files panel, dragging the
-        // sidebar, resizing the window) rewrap every message, so the same
-        // scrollTop shows a different message. Row-level scroll anchoring is
-        // disabled (see index.css), and the tail-follow observer below only
-        // handles a viewport pinned to the bottom. Remember the first visible
-        // message while the user reads, and put it back after a width reflow.
+        // Native scroll anchoring is disabled. While reading history, keep
+        // the first visible message stable through rewraps and late growth
+        // above it (for example, an image or a streaming tool card).
         const content = contentRef.current
         const viewport = viewportRef.current
         if (!content || !viewport || typeof ResizeObserver === 'undefined') {
@@ -2671,11 +2691,13 @@ export function HappyThread(props: {
         // Besides the pixel offset, keep how far into the anchored message the
         // viewport top sits: the message itself rewraps too, so a reader deep
         // inside a long reply must land at the same relative spot in it.
-        const captureReadingAnchor = (preferredId?: string | null): (ScrollAnchor & { height: number }) | null => {
+        const captureReadingAnchor = (preferredId?: string | null): (ScrollAnchor & { height: number; scrollTop: number }) | null => {
             if (isFollowingTail()) return null
             const captured = captureScrollAnchor(viewport, preferredId)
             const element = captured ? document.getElementById(captured.id) : null
-            return captured && element ? { ...captured, height: element.getBoundingClientRect().height } : null
+            return captured && element
+                ? { ...captured, height: element.getBoundingClientRect().height, scrollTop: viewport.scrollTop }
+                : null
         }
         let anchor = captureReadingAnchor()
         let lastWidth = content.getBoundingClientRect().width
@@ -2696,12 +2718,15 @@ export function HappyThread(props: {
             const width = content.getBoundingClientRect().width
             const widthChanged = width !== lastWidth
             lastWidth = width
-            // A settled search result keeps its history lock, and its row is
-            // the visible anchor, so it stays in view through the reflow too.
-            if (widthChanged && anchor && !isFollowingTail() && !hasBlockingScrollRestore()) {
+            // A scroll or explicit restoration may have moved the reader
+            // since capture. Do not undo it on a height-only change.
+            if (
+                anchor && !isFollowingTail() && !hasBlockingScrollRestore()
+                && (widthChanged || (!searchTargetHistoryLockRef.current && anchor.scrollTop === viewport.scrollTop))
+            ) {
                 const element = document.getElementById(anchor.id)
                 const height = element?.getBoundingClientRect().height ?? 0
-                const topOffset = anchor.topOffset < 0 && anchor.height > 0 && height > 0
+                const topOffset = widthChanged && anchor.topOffset < 0 && anchor.height > 0 && height > 0
                     ? anchor.topOffset * (height / anchor.height)
                     : anchor.topOffset
                 restoreScrollAnchor(viewport, { id: anchor.id, topOffset })
@@ -2755,6 +2780,8 @@ export function HappyThread(props: {
             }
         })
         observer.observe(content)
+        // The keyboard or composer can shrink the viewport alone.
+        if (viewportRef.current) observer.observe(viewportRef.current)
         return () => observer.disconnect()
     }, [
         scrollToBottomInstant,

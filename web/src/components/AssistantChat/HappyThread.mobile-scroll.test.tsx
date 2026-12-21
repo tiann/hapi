@@ -42,14 +42,20 @@ import type { Session } from '@/types/api'
 const originalScrollTo = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTo')
 const originalScrollIntoView = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView')
 const originalResizeObserver = Object.getOwnPropertyDescriptor(globalThis, 'ResizeObserver')
-let resizeCallbacks: Array<() => void> = []
+let resizeCallbacks: Array<(target?: Element) => void> = []
 
 class TestResizeObserver {
     constructor(callback: ResizeObserverCallback) {
-        resizeCallbacks.push(() => callback([], this as unknown as ResizeObserver))
+        resizeCallbacks.push((target) => {
+            if (!target || this.targets.has(target)) callback([], this as unknown as ResizeObserver)
+        })
     }
 
-    observe() {}
+    readonly targets = new Set<Element>()
+
+    observe(target: Element) {
+        this.targets.add(target)
+    }
 
     disconnect() {}
 }
@@ -594,8 +600,8 @@ describe('explicit tail scrolling', () => {
     })
 })
 
-describe('width reflow', () => {
-    it('keeps the first visible message in place when the chat width changes', () => {
+describe('reading position during reflow', () => {
+    it.each(['width', 'height'])('keeps the first visible message in place after a %s change', (dimension) => {
         searchTargetTestState.renderMessages = () => (
             <>
                 <div id="hapi-message-session:a">a</div>
@@ -611,14 +617,14 @@ describe('width reflow', () => {
         const second = container.querySelector<HTMLElement>('[id="hapi-message-session:b"]')!
         // Narrow layouts wrap message "a" onto more lines, pushing "b" down.
         let width = 800
-        const firstHeight = () => (width === 800 ? 300 : 500)
+        let firstHeight = 300
         const rect = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: width, width, x: 0, y: top, toJSON: () => ({}) }) as DOMRect
         viewport.getBoundingClientRect = () => rect(0, 530)
         content.getBoundingClientRect = () => rect(-viewport.scrollTop, 1_232)
-        first.getBoundingClientRect = () => rect(-viewport.scrollTop, firstHeight())
-        second.getBoundingClientRect = () => rect(firstHeight() - viewport.scrollTop, 400)
+        first.getBoundingClientRect = () => rect(-viewport.scrollTop, firstHeight)
+        second.getBoundingClientRect = () => rect(firstHeight - viewport.scrollTop, 400)
 
-        // Read in history: message "b" sits 50px below the viewport top.
+        // Read in history, 50px into message "b".
         viewport.scrollTop = 350
         fireEvent.scroll(viewport)
         act(() => {
@@ -627,7 +633,8 @@ describe('width reflow', () => {
         })
         expect(second.getBoundingClientRect().top - viewport.getBoundingClientRect().top).toBe(-50)
 
-        width = 500
+        firstHeight = 500
+        if (dimension === 'width') width = 500
         act(() => {
             for (const callback of resizeCallbacks) callback()
         })
@@ -1262,6 +1269,47 @@ describe('search target loading', () => {
     })
 })
 describe('tail following survives layout-driven movement', () => {
+    it('follows a viewport-only resize without a scroll event', () => {
+        const { viewport } = renderThread()
+        act(() => { vi.advanceTimersByTime(3_000) })
+        Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 400 })
+        act(() => { for (const callback of resizeCallbacks) callback(viewport) })
+        expect(viewport.scrollTop).toBe(832)
+    })
+
+    it('recovers a transient layout clamp but respects Shift+Space', async () => {
+        const { viewport, onViewModeChange } = renderThread()
+        act(() => { vi.advanceTimersByTime(3_000) })
+        const content = viewport.querySelector<HTMLElement>('.chat-scroll-content')!
+        // The browser clamps scrollTop before the card expands back to its original height.
+        content.style.paddingBottom = '0px'
+        viewport.scrollTop = 422
+        content.style.paddingBottom = '280px'
+        await Promise.resolve()
+        fireEvent.scroll(viewport)
+        expect(viewport.scrollTop).toBe(702)
+        expect(onViewModeChange).not.toHaveBeenCalledWith('history')
+
+        fireEvent.keyDown(viewport, { key: ' ', shiftKey: true })
+        viewport.scrollTop = 422
+        fireEvent.scroll(viewport)
+        expect(viewport.scrollTop).toBe(422)
+        expect(onViewModeChange).toHaveBeenCalledWith('history')
+    })
+
+    it('keeps accumulating gentle upward steps across a content mutation', async () => {
+        const { viewport, onViewModeChange } = renderThread()
+        act(() => { vi.advanceTimersByTime(3_000) })
+        viewport.scrollTop = 701.5
+        fireEvent.scroll(viewport)
+        viewport.querySelector('.chat-scroll-content')!.append('streaming')
+        await Promise.resolve()
+        viewport.scrollTop = 700.5
+        fireEvent.scroll(viewport)
+        expect(viewport.scrollTop).toBe(700.5)
+        expect(onViewModeChange).toHaveBeenCalledWith('history')
+    })
+
     it('re-pins to the tail when content grows without a user gesture', () => {
         const { viewport, onViewModeChange } = renderThread()
         act(() => {
