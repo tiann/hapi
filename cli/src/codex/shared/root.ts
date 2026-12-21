@@ -178,7 +178,11 @@ export class SharedCodexRoot {
                     allowedTools: message.meta?.allowedTools ?? null,
                     disallowedTools: message.meta?.disallowedTools ?? null
                 });
-                await this.queue.enqueue(id, buildUserInputFromMessage(resolved), this.interrupted,
+                // Peer text must not be re-parsed for @"path" mentions or $skill
+                // triggers — those are control syntax for an operator, not data
+                // from another agent (#1203 / #1618).
+                const input = isPeerDelivery ? [{ type: 'text' as const, text: resolved }] : buildUserInputFromMessage(resolved)
+                await this.queue.enqueue(id, input, this.interrupted,
                     text.trim().startsWith('/') || message.meta?.isNativeQueuedMessage ? undefined : batchKey);
             }).catch(error => this.notice(`Message not confirmed: ${error instanceof Error ? error.message : error}. Inspect the queue before retrying.`));
         });

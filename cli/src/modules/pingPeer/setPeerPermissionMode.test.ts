@@ -72,6 +72,49 @@ describe('setPeerPermissionMode', () => {
         expect(http.post).toHaveBeenCalledTimes(1)
     })
 
+    it('stays pinned to the requested hub row even when it has been superseded', async () => {
+        const oldId = 'eeeeeeee-0000-0000-0000-000000000001'
+        const newId = 'ffffffff-0000-0000-0000-000000000002'
+        const sessions = [
+            { id: oldId, active: false, metadata: { name: 'old', flavor: 'codex', supersededBySessionId: newId } },
+            { id: newId, active: true, metadata: { name: 'new', flavor: 'codex' } }
+        ]
+        const byId = new Map(sessions.map((session) => [session.id, session]))
+        const http = {
+            post: vi.fn(async (url: string) => {
+                if (url.endsWith('/api/auth')) {
+                    return { status: 200, data: { token: 'jwt' } }
+                }
+                if (url.endsWith(`/api/sessions/${oldId}/permission-mode`)) {
+                    return { status: 200, data: { ok: true } }
+                }
+                throw new Error(`unexpected POST ${url}`)
+            }),
+            get: vi.fn(async (url: string) => {
+                if (url.endsWith('/api/sessions')) {
+                    return { status: 200, data: { sessions } }
+                }
+                for (const [id, session] of byId) {
+                    if (url.endsWith(`/api/sessions/${id}`)) {
+                        return { status: 200, data: { session } }
+                    }
+                }
+                throw new Error(`unexpected GET ${url}`)
+            })
+        }
+
+        const result = await setPeerPermissionMode({ ...base, sessionIdPrefix: oldId, mode: 'yolo', http: http as never })
+
+        // The successor exists in the sessions list, but set-mode must never follow it.
+        expect(result.sessionId).toBe(oldId)
+        expect(http.post).toHaveBeenCalledWith(
+            `http://hub.test/api/sessions/${oldId}/permission-mode`,
+            { mode: 'yolo' },
+            expect.anything()
+        )
+        expect(http.post.mock.calls.some((call) => String(call[0]).includes(newId))).toBe(false)
+    })
+
     it('surfaces the hub error', async () => {
         const http = createHttpMock({
             flavor: 'opencode',

@@ -481,12 +481,14 @@ async function followSupersessionChain(
 
         // GET /api/sessions summaries omit supersededBySessionId — hydrate metadata
         // only. Spreading the full GET would overwrite the list-row `active` flag and
-        // make waitForInitialActive peers look "already active" for auto-steer.
+        // make waitForInitialActive peers look "already active" for auto-steer. The
+        // GET can still 301 to a hub-merged canonical row, so keep its `id`.
         if (fetchSession) {
             const hydrated = await fetchSession(current.id)
             if (hydrated) {
                 current = {
                     ...current,
+                    ...(typeof hydrated.id === 'string' && hydrated.id ? { id: hydrated.id } : {}),
                     metadata: {
                         ...(current.metadata ?? {}),
                         ...(hydrated.metadata ?? {})
@@ -1610,9 +1612,12 @@ export async function inspectPeer(options: InspectPeerOptions): Promise<InspectP
 
     const jwt = await exchangeJwt(apiUrl, accessToken, http)
     const sessions = await listSessions(apiUrl, jwt, http)
-    // Permission changes stay on the requested hub row — do not follow /clear successors.
-    const matched = resolveSessionByHubIdOrPrefix(sessions, prefix)
-    const live = await getSession(apiUrl, jwt, matched.id, http, { followRedirects: false })
+    // Durable address: resolve hub id/agentSessionId, then follow /clear
+    // supersession and hub-side merge redirects so a stale id still resolves.
+    const matched = await resolvePeerSessionTarget(sessions, prefix, {
+        fetchSession: (sessionId) => tryGetSession(apiUrl, jwt, sessionId, http)
+    })
+    const live = await getSession(apiUrl, jwt, matched.id, http)
     const meta = live.metadata ?? matched.metadata ?? null
     const [{ messages }, machineLabels] = await Promise.all([
         fetchSessionMessages(apiUrl, jwt, matched.id, messageLimit, http),
@@ -1700,10 +1705,9 @@ export async function setPeerPermissionMode(options: SetPeerPermissionModeOption
 
     const jwt = await exchangeJwt(apiUrl, accessToken, http)
     const sessions = await listSessions(apiUrl, jwt, http)
-    const matched = await resolvePeerSessionTarget(sessions, prefix, {
-        fetchSession: (sessionId) => tryGetSession(apiUrl, jwt, sessionId, http)
-    })
-    const live = await getSession(apiUrl, jwt, matched.id, http)
+    // Permission changes stay on the requested hub row — do not follow /clear successors.
+    const matched = resolveSessionByHubIdOrPrefix(sessions, prefix)
+    const live = await getSession(apiUrl, jwt, matched.id, http, { followRedirects: false })
     // Hub treats a missing flavor as claude; mirror it so the allowed list matches.
     const flavor = live.metadata?.flavor ?? matched.metadata?.flavor ?? 'claude'
     const allowed: readonly string[] = getPermissionModesForFlavor(flavor)

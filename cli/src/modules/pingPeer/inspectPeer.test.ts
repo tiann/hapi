@@ -284,6 +284,49 @@ describe('inspectPeer', () => {
         expect(result.sessionId).toBe(sessionId)
         expect(result.name).toBe('Coding')
     })
+
+    it('resolves a durable address through a /clear supersession chain, not the stale requested row', async () => {
+        const oldId = 'cccccccc-0000-0000-0000-000000000001'
+        const newId = 'dddddddd-0000-0000-0000-000000000002'
+        const sessions = [
+            { id: oldId, active: false, metadata: { name: 'old', flavor: 'opencode', supersededBySessionId: newId } },
+            { id: newId, active: true, metadata: { name: 'new', flavor: 'opencode' } }
+        ] satisfies PingPeerSessionSummary[]
+        const byId = new Map(sessions.map((session) => [session.id, session]))
+
+        const http = createHttpMock({
+            post: async (url) => {
+                if (url.endsWith('/api/auth')) {
+                    return { status: 200, data: { token: 'jwt' } }
+                }
+                throw new Error(`unexpected POST ${url}`)
+            },
+            get: async (url) => {
+                if (url.endsWith('/api/sessions')) {
+                    return { status: 200, data: { sessions } }
+                }
+                for (const [id, session] of byId) {
+                    if (url.endsWith(`/api/sessions/${id}`)) {
+                        return { status: 200, data: { session } }
+                    }
+                    if (url.endsWith(`/api/sessions/${id}/messages`)) {
+                        return { status: 200, data: { messages: [], page: { hasMore: false } } }
+                    }
+                }
+                throw new Error(`unexpected GET ${url}`)
+            }
+        })
+
+        const result = await inspectPeer({
+            sessionIdPrefix: oldId,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            http: http as never
+        })
+
+        expect(result.sessionId).toBe(newId)
+        expect(result.name).toBe('new')
+    })
 })
 
 describe('formatInspectPeerReport', () => {
