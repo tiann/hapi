@@ -3,6 +3,7 @@ import { normalizeDecryptedMessage } from '@/chat/normalize'
 import { reduceChatBlocks } from '@/chat/reducer'
 import type { NormalizedMessage } from '@/chat/types'
 import { aggregateResponseGroups } from '@/lib/assistant-runtime'
+import { reconcileQueuedStateAfterConnect } from '@/lib/queued-state-reconciliation'
 import { buildVisibleChatBlocks } from '@/chat/toolGroups'
 import type { ApiClient } from '@/api/client'
 import type { DecryptedMessage, MessageContextResponse, MessagesResponse } from '@/types/api'
@@ -1478,6 +1479,39 @@ it('fetches one older context page before first paint when the cold page is tool
 })
 
 describe('history view and older pagination', () => {
+    it.each([700, OLDER_LOAD_WINDOW_SIZE])('retains a %i-row older window across live updates and reconnect until returning to tail', async (size) => {
+        const id = sessionId('retain-older-' + size)
+        const rows = Array.from({ length: size }, (_, i) => makeAgentMessage({ id: `row-${i}`, seq: i + 1, at: i + 1 }))
+        const latest = makeAgentMessage({ id: 'live', seq: size + 2, at: size + 2 })
+        const getMessages = vi.fn()
+            .mockResolvedValueOnce(latestResponse(rows.slice(-200), {
+                epoch: 1, hasMore: true, nextBeforeAt: size - 199, nextBeforeSeq: size - 199
+            }))
+            .mockResolvedValueOnce(beforeResponse(rows.slice(0, -200), {
+                epoch: 1, nextBeforeAt: 1, nextBeforeSeq: 1
+            }))
+            .mockResolvedValue(latestResponse([latest], { epoch: 1 }))
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+        setMessageViewMode(id, 'history')
+        await fetchOlderMessages(api, id)
+        ingestIncomingMessages(id, [makeAgentRunMessage('trace', size + 1, size + 1)])
+        ingestIncomingMessages(id, [latest])
+        const expected = [...rows.map(row => row.id), 'trace']
+        expect(getMessageWindowState(id).messages.map(row => row.id)).toEqual(expected)
+        expect(getMessageWindowState(id).requiresLatestReset).toBe(true)
+
+        await recoverWindowAfterGapResume(api, id)
+        await reconcileQueuedStateAfterConnect(api, id)
+        expect(getMessages).toHaveBeenCalledTimes(2)
+        expect(getMessageWindowState(id).messages.map(row => row.id)).toEqual(expected)
+
+        setMessageViewMode(id, 'tail')
+        await syncTailMessages(api, id)
+        expect(getMessages).toHaveBeenLastCalledWith(id, { limit: 200 })
+        expect(getMessageWindowState(id).messages.map(row => row.id)).toEqual(['live'])
+    })
+
     it('appends while reading history, then compacts at the tail', () => {
         const id = sessionId('history-unseen')
         const initial = Array.from({ length: VISIBLE_WINDOW_SIZE }, (_, index) =>

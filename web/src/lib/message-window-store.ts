@@ -805,6 +805,17 @@ function countNewRenderableMessages(
     return count
 }
 
+function historyWindowLimit(messages: DecryptedMessage[]): number {
+    // Older paging may already have filled a larger window. Live merges
+    // must not evict its newest rows just because the default is smaller.
+    if (messages.length <= HISTORY_WINDOW_SIZE) return HISTORY_WINDOW_SIZE
+    let size = 0
+    for (const message of messages) {
+        if (isQueuedForInvocation(message) || !isCodexAgentRunMessage(message)) size++
+    }
+    return Math.min(OLDER_LOAD_WINDOW_SIZE, Math.max(HISTORY_WINDOW_SIZE, size))
+}
+
 function mergeIntoWindow(
     previous: InternalState,
     incoming: DecryptedMessage[],
@@ -820,7 +831,7 @@ function mergeIntoWindow(
     }
     const mode = options.mode ?? (previous.viewMode === 'history' ? 'prepend' : 'append')
     const regularLimit = options.regularLimit
-        ?? (previous.viewMode === 'history' ? HISTORY_WINDOW_SIZE : VISIBLE_WINDOW_SIZE)
+        ?? (previous.viewMode === 'history' ? historyWindowLimit(previous.messages) : VISIBLE_WINDOW_SIZE)
     const merged = mergeMessages(previous.messages, retainedIncoming)
     const { kept, dropped, oldest: oldestKept } = trimPreservingQueued(merged, regularLimit, mode)
     let next = buildState(previous, {
@@ -1497,6 +1508,14 @@ export function syncTailMessages(
     return waitForTailSyncDrain(sessionId, controller, observed)
 }
 
+// A trimmed history window has deliberately lost its tail cursor. Replacing
+// it on reconnect would jump to the head. Returning to tail performs the
+// reset; an explicit invalidation clears the epoch and still refreshes now.
+export function shouldDeferHistoryReset(sessionId: string): boolean {
+    const state = states.get(sessionId)
+    return state?.viewMode === 'history' && state.requiresLatestReset && state.epoch !== null
+}
+
 /**
  * One gap-recovery step for a session message window.
  *
@@ -1524,7 +1543,7 @@ export function syncTailMessages(
  * reconnect.
  */
 export function recoverWindowAfterGapResume(api: ApiClient, sessionId: string): Promise<void> {
-    if (messageWindowTargetLocks.has(sessionId)) {
+    if (messageWindowTargetLocks.has(sessionId) || shouldDeferHistoryReset(sessionId)) {
         return Promise.resolve()
     }
     const previous = states.get(sessionId)

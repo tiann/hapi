@@ -9,6 +9,7 @@ vi.mock('./message-window-store', () => ({
     markMessagesIndeterminate: vi.fn(),
     markMessagesRequeued: vi.fn(),
     reconcileQueuedLocalIds: vi.fn(),
+    shouldDeferHistoryReset: vi.fn(() => false),
     syncTailMessages: vi.fn(),
 }))
 
@@ -20,6 +21,7 @@ import {
     markMessagesIndeterminate,
     markMessagesRequeued,
     reconcileQueuedLocalIds,
+    shouldDeferHistoryReset,
     syncTailMessages,
 } from './message-window-store'
 import { reconcileQueuedStateAfterConnect } from './queued-state-reconciliation'
@@ -82,6 +84,18 @@ describe('reconcileQueuedStateAfterConnect', () => {
             { ensureAfterCurrent: true }
         )
         expect(getQueuedState).toHaveBeenCalledWith('session-A', ['local-1'])
+    })
+
+    it('still reconciles queued rows while a history reset is deferred', async () => {
+        vi.mocked(shouldDeferHistoryReset).mockReturnValueOnce(true)
+        mockGetCandidates.mockReturnValueOnce(['local-1'])
+        const api = createMockApi(vi.fn(async () => ({ queuedLocalIds: ['local-1'], invokedLocalMessages: [] })))
+
+        await reconcileQueuedStateAfterConnect(api, 'session-A')
+
+        expect(mockSyncTailMessages).not.toHaveBeenCalled()
+        expect(api.getQueuedState).toHaveBeenCalledWith('session-A', ['local-1'])
+        expect(mockMarkMessagesRequeued).toHaveBeenCalledWith('session-A', ['local-1'])
     })
 
     it('passes the exact candidate snapshot to the endpoint and reconciliation', async () => {
