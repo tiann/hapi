@@ -547,6 +547,54 @@ describe('OpenCode durable Hub rewind commit', () => {
         } finally { f.engine.stop(); f.store.close() }
     })
 
+    it('keeps a fork-copied backfilled pair whose native id the child checkpoint does not know', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        // A fork child: OpenCode re-id'd the history, so the child's own
+        // checkpoint knows only its own ids, while the copied pair still
+        // carries the source session's native message id ('a2').
+        const child = engine.getOrCreateSession('fork-child', { path: '/tmp/project', host: 'fixture', flavor: 'opencode',
+            opencodeSessionId: 'child-native', opencodeWorkerId: 'worker', opencodeWorkerProcess: { workerId: 'worker', pid: 4321, startMarker: 'worker-generation' }, conversationHistoryIndexes: { one: 0, two: 1 },
+            opencodeHistoryCheckpoint: { sessionId: 'child-native', messageIds: ['cu1', 'ca1', 'cu2'], userMessageIds: ['cu1', 'cu2'], localMessageIds: [] },
+            capabilities: { conversationHistory: { rewindToMessage: true } } }, null, 'default')
+        engine.handleSessionAlive({ sid: child.id, time: Date.now(), mode: 'remote' })
+        for (const [role, localId] of [
+            ['user', 'one'], ['agent', undefined], ['user', 'two'], ['agent', undefined]
+        ] as const) {
+            store.messages.addMessage(child.id, { role, content: 'synthetic' }, localId)
+            if (localId) store.messages.markMessagesInvoked(child.id, [localId], Date.now())
+        }
+        const backfillContent = (kind: 'call' | 'result', nativeMessageId: string) => ({
+            role: 'agent',
+            content: { type: 'backfill', kind, nativeMessageId },
+            meta: { sentFrom: 'cli', isBackfilledToolCall: true, nativeMessageId }
+        })
+        const version = () => store.sessions.getSession(child.id)!.metadataVersion
+        let operation!: OpenCodeRewindOperation
+        const hashes = { sourceHash: 'a'.repeat(64), prefixHash: 'b'.repeat(64) }
+        try {
+            // The copied pair lies wholly before the boundary, so only the
+            // checkpoint can decide its fate.
+            const boundaryRow = store.messages.getAllMessages(child.id).find(message => message.localId === 'two')!
+            const copied = store.messages.addBackfilledToolCallPair(
+                child.id,
+                { content: backfillContent('call', 'a2'), localId: 'opencode-backfill:fork-copied:call', createdAt: boundaryRow.invokedAt! - 2_000 },
+                { content: backfillContent('result', 'a2'), localId: 'opencode-backfill:fork-copied:result', createdAt: boundaryRow.invokedAt! - 1_000 }
+            )
+            ;(engine as any).rpcGateway.rewindConversation = async (_id: string, request: { opencodeRewind: OpenCodeRewindOperation }) => {
+                operation = request.opencodeRewind
+                const retainedCheckpoint = { sessionId: 'child-native', messageIds: ['cu1', 'ca1'], userMessageIds: ['cu1'], localMessageIds: [] }
+                engine.reportOpenCodeRewind(child.id, 'default', { operation, phase: 'prepared', ...hashes }, version())
+                engine.reportOpenCodeRewind(child.id, 'default', { operation, phase: 'applied', ...hashes, checkpoint: retainedCheckpoint, indexes: { one: 0 } }, version())
+                return { success: true, truncateFromLocalId: 'two' }
+            }
+            expect(await engine.rewindConversation(child.id, 'default', 'two')).toEqual({ type: 'success' })
+            const remaining = new Set(store.messages.getAllMessages(child.id).map(message => message.id))
+            expect(remaining.has(copied.call.id)).toBe(true)
+            expect(remaining.has(copied.result.id)).toBe(true)
+        } finally { engine.stop(); store.close() }
+    })
+
     it('preserves both histories on output/epoch change instead of applying a stale cutoff', async () => {
         const f = fixture()
         try {

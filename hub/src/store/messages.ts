@@ -2201,20 +2201,22 @@ function backfillNativeMessageId(content: string | Uint8Array): string | undefin
  * Truncate the invocation-ordered suffix at the boundary identified by seq,
  * and bump message epoch so web clients reset their window.
  *
- * The positional cut is one SQL DELETE. When the verified retained native
- * message ids are supplied, a backfilled tool-call pair travels with its
- * native message instead of its runner-clock position: a pair whose native
- * message is retained is kept whole, and a pair whose native message is not
- * retained is deleted whole, wherever its timestamps fall. Only backfill rows
- * are read and decoded; rows without a native message id keep the positional
- * behavior, where a half-cut pair takes its partner with it.
+ * The positional cut is one SQL DELETE. When the session's native message ids
+ * are supplied, a backfilled tool-call pair travels with its native message
+ * only when the pair's native id is one the session's own checkpoint knows:
+ * a known pair is kept whole when its native message is retained and deleted
+ * whole when it is not, wherever its timestamps fall. A pair whose native id
+ * the checkpoint does not know — for example one copied verbatim from a fork
+ * source — and a pair without a native message id keep the positional
+ * behavior, where a half-cut pair takes its partner with it. Only backfill
+ * rows are read and decoded.
  */
 export function truncateOpenCodeRewind(
     db: Database,
     sessionId: string,
     cutoffSeq: number,
     boundaryId: string,
-    retainedNativeMessageIds?: ReadonlySet<string>
+    nativeMessageIds?: { known: ReadonlySet<string>; retained: ReadonlySet<string> }
 ): number {
     return db.transaction(() => {
         const target = prepareCached(db, `
@@ -2226,10 +2228,13 @@ export function truncateOpenCodeRewind(
         const deleteById = prepareCached(db, 'DELETE FROM messages WHERE session_id = ? AND id = ?')
         const deletedIds = new Set<string>()
         const keptIds: string[] = []
-        if (retainedNativeMessageIds !== undefined) {
+        if (nativeMessageIds !== undefined) {
             // Only backfill rows are read and decoded. A pair travels with its
-            // native message: a retained message keeps its rows wherever they
-            // sit, a dropped message takes its rows even from beyond the cut.
+            // native message only when that id belongs to this session's own
+            // checkpoint: a known retained message keeps its rows wherever
+            // they sit, a known dropped message takes its rows even from
+            // beyond the cut, and an unknown id falls back to the positional
+            // cut below.
             const backfillRows = prepareCached(db, `
                 SELECT id, content FROM messages
                 WHERE session_id = ? AND local_id LIKE 'opencode-backfill:%'
@@ -2237,7 +2242,8 @@ export function truncateOpenCodeRewind(
             for (const row of backfillRows) {
                 const nativeId = backfillNativeMessageId(row.content)
                 if (nativeId === undefined) continue
-                if (retainedNativeMessageIds.has(nativeId)) {
+                if (!nativeMessageIds.known.has(nativeId)) continue
+                if (nativeMessageIds.retained.has(nativeId)) {
                     keptIds.push(row.id)
                 } else {
                     deleteById.run(sessionId, row.id)

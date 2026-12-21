@@ -261,7 +261,10 @@ describe('truncateOpenCodeRewind invocation position', () => {
             store.messages.markMessagesInvoked(session.id, ['native-boundary'], at + 400)
             const beforeEpoch = store.messages.getMessageEpoch(session.id)
             expect(store.messages.truncateOpenCodeRewind(
-                session.id, boundary.seq, boundary.id, new Set(['native-kept-1', 'native-kept-2'])
+                session.id, boundary.seq, boundary.id, {
+                    known: new Set(['native-dropped-1', 'native-kept-1', 'native-dropped-2', 'native-kept-2']),
+                    retained: new Set(['native-kept-1', 'native-kept-2'])
+                }
             )).toBe(beforeEpoch + 1)
             const remaining = new Set(store.messages.getAllMessages(session.id).map(message => message.id))
             expect(remaining.has(droppedBehind.call.id)).toBe(false)
@@ -277,6 +280,50 @@ describe('truncateOpenCodeRewind invocation position', () => {
             expect(store.messages.searchContent('straddled-droppedcall', 'default')).toEqual([])
             expect(store.messages.searchContent('kept-aheadcall', 'default').length).toBeGreaterThan(0)
             expect(store.messages.searchContent('straddled-keptresult', 'default').length).toBeGreaterThan(0)
+        } finally { store.close() }
+    })
+
+    it('treats a native id the checkpoint does not know like a row without one: positional, partner follows', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('backfill-foreign-native-rewind', { path: '/tmp' }, null, 'default')
+        const at = Date.now() - 10_000
+        const copiedContent = (text: string, nativeMessageId: string) => ({
+            role: 'agent',
+            content: { type: 'text', text },
+            meta: { sentFrom: 'cli', isBackfilledToolCall: true, nativeMessageId }
+        })
+        const addPair = (name: string, nativeMessageId: string, callAt: number, resultAt: number) => {
+            const lifetime = `shell:0#${name}`
+            return store.messages.addBackfilledToolCallPair(
+                session.id,
+                { content: copiedContent(`${name}call`, nativeMessageId), localId: `opencode-backfill:${lifetime}:call`, createdAt: at + callAt },
+                { content: copiedContent(`${name}result`, nativeMessageId), localId: `opencode-backfill:${lifetime}:result`, createdAt: at + resultAt }
+            )
+        }
+        try {
+            // Fork copies: their native ids belong to the source session, not
+            // to this session's own checkpoint.
+            const behind = addPair('copied-behind', 'source-native-1', 100, 200)
+            const straddled = addPair('copied-straddled', 'source-native-2', 300, 500)
+            const boundary = store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'foreignboundary' } },
+                'foreign-boundary',
+                at + 400,
+                at + 400
+            )
+            store.messages.markMessagesInvoked(session.id, ['foreign-boundary'], at + 400)
+            store.messages.truncateOpenCodeRewind(session.id, boundary.seq, boundary.id, {
+                known: new Set(['own-native']),
+                retained: new Set(['own-native'])
+            })
+            expect(store.messages.getAllMessages(session.id).map(message => message.id)).toEqual([
+                behind.call.id,
+                behind.result.id
+            ])
+            expect(straddled.call.id).not.toBe(straddled.result.id)
+            expect(store.messages.searchContent('copied-straddledcall', 'default')).toEqual([])
+            expect(store.messages.searchContent('copied-straddledresult', 'default')).toEqual([])
         } finally { store.close() }
     })
 
@@ -313,7 +360,10 @@ describe('truncateOpenCodeRewind invocation position', () => {
                 at + 400
             )
             store.messages.markMessagesInvoked(session.id, ['legacy-boundary'], at + 400)
-            store.messages.truncateOpenCodeRewind(session.id, boundary.seq, boundary.id, new Set(['native-kept']))
+            store.messages.truncateOpenCodeRewind(session.id, boundary.seq, boundary.id, {
+                known: new Set(['native-kept']),
+                retained: new Set(['native-kept'])
+            })
             expect(store.messages.getAllMessages(session.id).map(message => message.id)).toEqual([
                 behind.call.id,
                 behind.result.id
