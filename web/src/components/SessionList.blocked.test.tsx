@@ -13,6 +13,7 @@ afterEach(() => {
     localStorage.removeItem('hapi-session-preview-limit')
     localStorage.removeItem('hapi-pin-in-progress-sessions')
     localStorage.removeItem('hapi-session-list-status')
+    localStorage.removeItem('hapi-session-list-unread-only')
     localStorage.removeItem('hapi-session-list-machine-filter')
     delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
 })
@@ -160,24 +161,327 @@ describe('SessionList blocked chrome (#1717)', () => {
         expect(within(pill).getByText('2')).toBeTruthy()
     })
 
-    it('narrows to blocked work through a real toggle button', () => {
+    it('narrows to blocked work through the combined filter menu (#1996)', () => {
         renderList([blocked('stuck-one'), blocked('stuck-two'), makeSession({ id: 'fine-one' })])
 
         // 'fine-one' is an inactive, unpinned session, so its directory group
         // starts collapsed — expand it to see the row before narrowing.
         fireEvent.click(screen.getByTitle('/home/ubuntu'))
-
-        const toggle = screen.getByTestId('blocked-lens-toggle')
-        expect(toggle.getAttribute('aria-pressed')).toBe('false')
         expect(screen.getByText('fine-one')).toBeTruthy()
 
-        // A native button, so keyboard and assistive activation reach the lens
-        // that `aria-pressed` advertises.
-        fireEvent.click(toggle)
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        const checkbox = screen.getByRole('menuitemcheckbox', { name: 'Blocked only' })
+        expect(checkbox.getAttribute('aria-checked')).toBe('false')
+        fireEvent.click(checkbox)
 
-        expect(screen.getByTestId('blocked-lens-toggle').getAttribute('aria-pressed')).toBe('true')
         expect(screen.queryByText('fine-one')).toBeNull()
         expect(screen.getAllByTestId('session-blocked-chip')).toHaveLength(2)
+    })
+
+    it('expands a collapsed Blocked section when Blocked only is turned on (#1996)', () => {
+        renderList([blocked('stuck-one')])
+
+        const header = screen.getByTitle('Blocked')
+        expect(header.getAttribute('aria-expanded')).toBe('true')
+        fireEvent.click(header)
+        expect(header.getAttribute('aria-expanded')).toBe('false')
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+
+        expect(screen.getByTitle('Blocked').getAttribute('aria-expanded')).toBe('true')
+    })
+
+    it('collapses Blocked immediately while Blocked only is on, then restores the previous fold (#1996)', () => {
+        renderList([blocked('stuck-one'), makeSession({ id: 'fine-one' })])
+
+        const header = () => screen.getByTitle('Blocked')
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+
+        fireEvent.click(header())
+        expect(header().getAttribute('aria-expanded')).toBe('false')
+
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+    })
+
+    it('restores a Blocked section that was collapsed before Blocked only (#1996)', () => {
+        renderList([blocked('stuck-one')])
+
+        const header = () => screen.getByTitle('Blocked')
+        fireEvent.click(header())
+        expect(header().getAttribute('aria-expanded')).toBe('false')
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+
+        fireEvent.click(header())
+        expect(header().getAttribute('aria-expanded')).toBe('false')
+
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('false')
+    })
+
+    it('reopens Blocked when Blocked only is enabled after another filter collapsed it (#1996)', () => {
+        renderList([
+            blocked('stuck-working', { active: true, backgroundTaskCount: 1 }),
+            makeSession({ id: 'busy-one', active: true, thinking: true })
+        ])
+
+        const header = () => screen.getByTitle('Blocked')
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Working only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+
+        fireEvent.click(header())
+        expect(header().getAttribute('aria-expanded')).toBe('false')
+
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+        expect(document.querySelector('[data-session-id="stuck-working"]')).toBeTruthy()
+    })
+
+    it('reopens Pinned when Blocked only is enabled after another filter collapsed it (#1996)', () => {
+        renderList([
+            blocked('stuck-pin', { active: true, backgroundTaskCount: 1, globalPinned: true }),
+            makeSession({ id: 'busy-pin', active: true, thinking: true, globalPinned: true })
+        ])
+
+        const header = () => screen.getByTitle('Pinned sessions')
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Working only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+
+        fireEvent.click(header())
+        expect(header().getAttribute('aria-expanded')).toBe('false')
+
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+        expect(document.querySelector('[data-session-id="stuck-pin"]')).toBeTruthy()
+    })
+
+    it('reopens Pinned when a search starts after Unread only collapsed it (#1996)', () => {
+        const readState = (readRevision: number) => ({ readRevision, manualUnread: false, version: 0 })
+        renderList([
+            makeSession({
+                id: 'pinned-unread',
+                globalPinned: true,
+                updatedAt: 500,
+                contentRevision: 1,
+                readState: readState(0),
+                metadata: { path: '/home/ubuntu', name: 'Pinned unread session', flavor: 'claude' }
+            }),
+            makeSession({
+                id: 'pinned-seen',
+                globalPinned: true,
+                updatedAt: 500,
+                contentRevision: 1,
+                readState: readState(1),
+                metadata: { path: '/home/ubuntu', name: 'Pinned seen session', flavor: 'claude' }
+            })
+        ])
+
+        const header = () => screen.getByTitle('Pinned sessions')
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Unread only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+
+        fireEvent.click(header())
+        expect(header().getAttribute('aria-expanded')).toBe('false')
+
+        fireEvent.click(screen.getByRole('button', { name: /^Search sessions/ }))
+        fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: 'Pinned unread session' } })
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+        expect(document.querySelector('[data-session-id="pinned-unread"]')).toBeTruthy()
+    })
+
+    it('reopens Pinned when a search starts after a date range collapsed it (#1996)', () => {
+        vi.useFakeTimers()
+        try {
+            vi.setSystemTime(new Date(2026, 5, 15))
+            renderList([
+                makeSession({
+                    id: 'pinned-date',
+                    globalPinned: true,
+                    updatedAt: new Date(2026, 5, 10).getTime(),
+                    metadata: { path: '/home/ubuntu', name: 'Pinned date session', flavor: 'claude' }
+                })
+            ])
+
+            const header = () => screen.getByTitle('Pinned sessions')
+            fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+            fireEvent.click(screen.getByRole('menuitem', { name: 'Updated date' }))
+            const dialog = screen.getByRole('dialog', { name: 'Filter sessions by update date' })
+            const dayButtons = within(dialog).getAllByRole('button').filter(b => /^\d+$/.test(b.textContent?.trim() || ''))
+            // June 2026: day 1 .. day 20 brackets the session's day-10 update.
+            fireEvent.click(dayButtons[0])
+            fireEvent.click(dayButtons[19])
+            expect(screen.queryByRole('dialog', { name: 'Filter sessions by update date' })).toBeNull()
+            expect(header().getAttribute('aria-expanded')).toBe('true')
+
+            fireEvent.click(header())
+            expect(header().getAttribute('aria-expanded')).toBe('false')
+
+            // The date range alone already makes isSearchFiltering true, so a
+            // text query starting on top of it must not be a no-op fold reset.
+            fireEvent.click(screen.getByRole('button', { name: /^Search sessions/ }))
+            fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: 'Pinned date session' } })
+            expect(header().getAttribute('aria-expanded')).toBe('true')
+            expect(document.querySelector('[data-session-id="pinned-date"]')).toBeTruthy()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('reopens Pinned when switching to Exclude mode without editing the query (#1996)', () => {
+        renderList([
+            makeSession({ id: 'pinned-alpha', globalPinned: true, metadata: { path: '/home/ubuntu', name: 'Alpha', flavor: 'claude' } }),
+            makeSession({ id: 'pinned-beta', globalPinned: true, metadata: { path: '/home/ubuntu', name: 'Beta', flavor: 'claude' } })
+        ])
+
+        const header = () => screen.getByTitle('Pinned sessions')
+        fireEvent.click(screen.getByRole('button', { name: /^Search sessions/ }))
+        fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: 'Alpha' } })
+        expect(document.querySelector('[data-session-id="pinned-alpha"]')).toBeTruthy()
+        expect(document.querySelector('[data-session-id="pinned-beta"]')).toBeNull()
+
+        fireEvent.click(header())
+        expect(header().getAttribute('aria-expanded')).toBe('false')
+
+        // The query text never changes — only match mode does — so the fold
+        // reset must not depend solely on the query/date inputs either.
+        fireEvent.click(screen.getByRole('button', { name: 'Search scope' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Exclude' }))
+
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+        expect(document.querySelector('[data-session-id="pinned-beta"]')).toBeTruthy()
+    })
+
+    it('reopens Pinned when Blocked only is cleared while Working only stays on (#1996)', () => {
+        renderList([
+            blocked('stuck-pin', { active: true, backgroundTaskCount: 1, globalPinned: true }),
+            makeSession({
+                id: 'busy-pin',
+                active: true,
+                backgroundTaskCount: 1,
+                globalPinned: true,
+                metadata: { path: '/home/ubuntu', name: 'busy-pin', flavor: 'claude' }
+            })
+        ])
+
+        const header = () => screen.getByTitle('Pinned sessions')
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Working only' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+        expect(document.querySelector('[data-session-id="busy-pin"]')).toBeNull()
+
+        fireEvent.click(header())
+        expect(header().getAttribute('aria-expanded')).toBe('false')
+
+        // Clearing the narrower lens brings the unblocked working pin back.
+        // Working only keeps the list filtered, so the temporary fold must
+        // not keep that newly included row hidden.
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+        expect(document.querySelector('[data-session-id="busy-pin"]')).toBeTruthy()
+    })
+
+    it('reopens Pinned when search is cleared while Blocked only stays on (#1996)', () => {
+        renderList([
+            blocked('pin-alpha', { globalPinned: true, metadata: { path: '/home/ubuntu', name: 'Alpha pin', flavor: 'claude' } }),
+            blocked('pin-beta', { globalPinned: true, metadata: { path: '/home/ubuntu', name: 'Beta pin', flavor: 'claude' } })
+        ])
+
+        const header = () => screen.getByTitle('Pinned sessions')
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        fireEvent.keyDown(screen.getByRole('menu', { name: 'Sort and filter' }), { key: 'Escape' })
+
+        fireEvent.click(screen.getByRole('button', { name: /^Search sessions/ }))
+        fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: 'Alpha pin' } })
+        expect(document.querySelector('[data-session-id="pin-alpha"]')).toBeTruthy()
+        expect(document.querySelector('[data-session-id="pin-beta"]')).toBeNull()
+
+        fireEvent.click(header())
+        expect(header().getAttribute('aria-expanded')).toBe('false')
+
+        // Clearing the last search constraint widens the match set again while
+        // Blocked only keeps the list filtered, so the fold from the narrower
+        // results must not keep the newly matching pin hidden.
+        fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: '' } })
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+        expect(document.querySelector('[data-session-id="pin-beta"]')).toBeTruthy()
+    })
+
+    it('reopens Pinned when Unread only is cleared while Working only stays on (#1996)', () => {
+        const readState = (readRevision: number) => ({ readRevision, manualUnread: false, version: 0 })
+        renderList([
+            makeSession({
+                id: 'unread-pin',
+                active: true,
+                backgroundTaskCount: 1,
+                globalPinned: true,
+                updatedAt: 500,
+                contentRevision: 1,
+                readState: readState(0),
+                metadata: { path: '/home/ubuntu', name: 'Unread working pin', flavor: 'claude' }
+            }),
+            makeSession({
+                id: 'seen-pin',
+                active: true,
+                backgroundTaskCount: 1,
+                globalPinned: true,
+                updatedAt: 500,
+                contentRevision: 1,
+                readState: readState(1),
+                metadata: { path: '/home/ubuntu', name: 'Seen working pin', flavor: 'claude' }
+            })
+        ])
+
+        const header = () => screen.getByTitle('Pinned sessions')
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Working only' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Unread only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+        expect(document.querySelector('[data-session-id="unread-pin"]')).toBeTruthy()
+        expect(document.querySelector('[data-session-id="seen-pin"]')).toBeNull()
+
+        fireEvent.click(header())
+        expect(header().getAttribute('aria-expanded')).toBe('false')
+
+        // Clearing the narrower lens brings the read working pin back.
+        // Working only keeps the list filtered, so the temporary fold must
+        // not keep that newly included row hidden.
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Unread only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+        expect(document.querySelector('[data-session-id="seen-pin"]')).toBeTruthy()
+    })
+
+    it('collapses Pinned immediately while Blocked only is on, then restores the previous fold (#1996)', () => {
+        renderList([
+            blocked('stuck-pin', { globalPinned: true }),
+            makeSession({ id: 'fine-pin', globalPinned: true }),
+            makeSession({ id: 'fine-one' })
+        ])
+
+        const header = () => screen.getByTitle('Pinned sessions')
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
+
+        fireEvent.click(header())
+        expect(header().getAttribute('aria-expanded')).toBe('false')
+
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        expect(header().getAttribute('aria-expanded')).toBe('true')
     })
 
     it('counts a session awaiting a permission prompt as blocked', () => {
@@ -421,7 +725,7 @@ describe('SessionList blocked chrome (#1717)', () => {
         renderList([makeSession({ id: 'fine-one' }), makeSession({ id: 'fine-two' })])
 
         expect(screen.queryByTestId('blocked-jump-pill')).toBeNull()
-        expect(screen.queryByTestId('blocked-lens-toggle')).toBeNull()
+        expect(screen.queryByTestId('blocked-toolbar-controls')).toBeNull()
         expect(screen.queryByTestId('blocked-section')).toBeNull()
     })
 

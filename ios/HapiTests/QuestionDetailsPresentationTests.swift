@@ -49,7 +49,7 @@ final class QuestionDetailsPresentationTests: XCTestCase {
             defer { window.isHidden = true }
             try await Task.sleep(for: .milliseconds(250))
             inspection.open(initial, owner: "chat")
-            try await Task.sleep(for: .milliseconds(650))
+            try await waitAtLeast("question-sheet", .milliseconds(650)) { host.presentedViewController != nil }
             let sheet = try XCTUnwrap(host.presentedViewController)
             XCTAssertTrue(sheet.presentationController is UISheetPresentationController)
             XCTAssertFalse(questionToolDetails(try XCTUnwrap(inspection.selection?.block.tool)).hasAnswers)
