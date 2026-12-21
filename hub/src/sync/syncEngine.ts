@@ -4250,7 +4250,12 @@ export class SyncEngine {
         }
         const toRow = (message: StoredMessage): ForkPreviewRow =>
             ({ id: message.id, seq: message.seq, localId: message.localId, content: message.content, createdAt: message.createdAt, invokedAt: message.invokedAt })
-        const keptTail = resolved.prefix.slice(-FORK_PREVIEW_TAIL_ROWS).map(toRow)
+        // A backfilled tool call and its result are stored at separate
+        // runner-clock positions, so a fork drops a backfill row whose
+        // partner row the prefix does not also hold; the preview must offer
+        // the same rows the fork would copy. A rewind keeps rows positionally.
+        const prefix = mode === 'rewind' ? resolved.prefix : dropBackfillRowsWithoutPartner(resolved.prefix)
+        const keptTail = prefix.slice(-FORK_PREVIEW_TAIL_ROWS).map(toRow)
         const excluded = mode === 'rewind'
             ? resolved.excluded.slice(0, FORK_PREVIEW_TAIL_ROWS).map(toRow)
             : resolved.excluded.slice(0, 1).map(toRow)
@@ -4267,7 +4272,7 @@ export class SyncEngine {
             },
             keptTail,
             excluded,
-            counts: { kept: resolved.prefix.length, excluded: resolved.excluded.length }
+            counts: { kept: prefix.length, excluded: resolved.excluded.length }
         }
         return { type: 'success', preview }
     }

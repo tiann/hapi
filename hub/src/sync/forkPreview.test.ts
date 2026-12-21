@@ -94,6 +94,26 @@ describe('fork preview', () => {
         expect(response.counts).toEqual({ kept: 2, excluded: 2 })
     })
 
+    it('drops a backfill pair the cut straddles from the kept tail', async () => {
+        const { store, source, preview } = fixture()
+        const backfill = (kind: 'call' | 'result') => ({
+            role: 'agent',
+            content: { type: 'backfill', kind },
+            meta: { sentFrom: 'cli', isBackfilledToolCall: true }
+        })
+        // The call sits before the u2 boundary and its result after it, so a
+        // fork copying the prefix would hold the call without its partner.
+        const boundaryAt = store.messages.getAllMessages(source.id).find(message => message.localId === 'u2')!.invokedAt!
+        store.messages.addBackfilledToolCallPair(
+            source.id,
+            { content: backfill('call'), localId: 'opencode-backfill:preview-straddled:call', createdAt: boundaryAt - 1_000 },
+            { content: backfill('result'), localId: 'opencode-backfill:preview-straddled:result', createdAt: boundaryAt + 1_000 }
+        )
+        const response = expectPreview(await preview('message', 'u2'))
+        expect(response.keptTail.map((row) => row.localId)).toEqual(['u1', 'a1'])
+        expect(response.counts).toEqual({ kept: 2, excluded: 3 })
+    })
+
     it('resolves a running Codex current intent to latestCompleted and fails closed without a preview-capable runner', async () => {
         const { preview } = fixture({ thinking: true, capabilities: { conversationHistory: { forkCurrent: true, forkLatestCompleted: true } } })
         const result = await preview('current')
