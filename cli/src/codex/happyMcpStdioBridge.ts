@@ -652,7 +652,8 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
       permissionMode: PermissionModeSchema.optional()
         .describe(
           'Permission mode for the new session. Omit to use hub/stock default (yolo). '
-          + 'Pass only to tighten or when the operator names a mode — do not clone the parent session.'
+          + 'Pass only to tighten or when the operator names a mode — do not clone the parent session. '
+          + 'yolo selects the agent\'s own auto-approve mode; other modes differ per agent.'
         ),
       waitForReply: z.boolean().optional().describe(PEER_WAIT_FOR_REPLY_PARAM_DESCRIPTION),
       replyVia: z.enum(['caller', 'hub']).optional().describe(PEER_REPLY_VIA_PARAM_DESCRIPTION),
