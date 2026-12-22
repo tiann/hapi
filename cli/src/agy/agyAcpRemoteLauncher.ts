@@ -517,6 +517,7 @@ type AgyTurn = {
     promptAfterStepIndex: number | null;
     steerTranscriptCursor: number;
     promptStepIndex: number | null;
+    ambiguousPromptStepIndex: number | null;
     promptRefused: boolean;
     ingestedUserStepIndices: Set<number>;
     observedPostPromptEmptyStepIndices: number[];
@@ -1608,6 +1609,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             promptAfterStepIndex: null,
             steerTranscriptCursor: -1,
             promptStepIndex: null,
+            ambiguousPromptStepIndex: null,
             promptRefused: false,
             ingestedUserStepIndices: new Set(),
             observedPostPromptEmptyStepIndices: [],
@@ -2537,6 +2539,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     if (parsed.kind === 'empty') {
                         if (this.priorTurnUnseenUnknownCount > 0) {
                             this.priorTurnUnseenUnknownCount -= 1;
+                            if (
+                                turn.ambiguousPromptStepIndex === null
+                                && turn.promptTranscriptText.length === 0
+                                && !this.couldAnyImageSteerOwnStep(turn, step.step_index)
+                            ) {
+                                turn.ambiguousPromptStepIndex = step.step_index;
+                            }
                             turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
                             continue;
                         }
@@ -2545,6 +2554,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                             && !this.couldAnyImageSteerOwnStep(turn, step.step_index)
                         ) {
                             turn.promptStepIndex = step.step_index;
+                            turn.ambiguousPromptStepIndex = null;
                             this.clearPriorTurnUnseenState();
                             turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
                             break;
@@ -2552,6 +2562,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         continue;
                     }
                     if (this.consumePriorTurnUnseenRow(parsed.text)) {
+                        if (
+                            turn.ambiguousPromptStepIndex === null
+                            && turn.promptTranscriptText.length > 0
+                            && parsed.text === turn.promptTranscriptText
+                        ) {
+                            turn.ambiguousPromptStepIndex = step.step_index;
+                        }
                         turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
                         continue;
                     }
@@ -2565,6 +2582,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         )
                     ) {
                         turn.promptStepIndex = step.step_index;
+                        turn.ambiguousPromptStepIndex = null;
                         this.clearPriorTurnUnseenState();
                         turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
                         break;
@@ -2794,6 +2812,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 if (parsed.kind === 'empty') {
                     if (this.priorTurnUnseenUnknownCount > 0) {
                         this.priorTurnUnseenUnknownCount -= 1;
+                        if (
+                            turn.ambiguousPromptStepIndex === null
+                            && turn.promptTranscriptText.length === 0
+                            && !this.couldAnyImageSteerOwnStep(turn, step.step_index)
+                        ) {
+                            turn.ambiguousPromptStepIndex = step.step_index;
+                        }
                     } else if (
                         turn.promptTranscriptText.length === 0
                         && !this.couldAnyImageSteerOwnStep(turn, step.step_index)
@@ -2801,16 +2826,24 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         // Only prior image/unknown rows (not non-empty text rows in
                         // priorTurnUnseenUserTexts) can produce an empty row.
                         turn.promptStepIndex = step.step_index;
+                        turn.ambiguousPromptStepIndex = null;
                         this.clearPriorTurnUnseenState();
                     }
                     continue;
                 }
                 // Establish that subsequent rows belong to this turn by seeing
-                // this turn's own prompt row first. A row that could be a single
-                // or folded combination of unresolved prior-turn steers cannot
-                // establish the boundary; once a verified prompt row does, any
-                // older unresolved image-only entries are also excluded.
+                // this turn's own prompt row first. A row that matches both an
+                // unresolved prior-turn row and this turn's prompt stays
+                // eligible as `ambiguousPromptStepIndex` until a second prompt
+                // row or unambiguous current-turn steer evidence resolves it.
                 if (this.consumePriorTurnUnseenRow(parsed.text)) {
+                    if (
+                        turn.ambiguousPromptStepIndex === null
+                        && turn.promptTranscriptText.length > 0
+                        && parsed.text === turn.promptTranscriptText
+                    ) {
+                        turn.ambiguousPromptStepIndex = step.step_index;
+                    }
                     continue;
                 }
                 if (
@@ -2823,7 +2856,29 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     )
                 ) {
                     turn.promptStepIndex = step.step_index;
+                    turn.ambiguousPromptStepIndex = null;
                     this.clearPriorTurnUnseenState();
+                    continue;
+                }
+                if (
+                    turn.ambiguousPromptStepIndex !== null
+                    && this.priorTurnUnseenUnknownCount === 0
+                    && partitionTranscriptRequest(
+                        parsed.text,
+                        this.eligibleTranscriptCounts(turn, step.step_index)
+                    ).kind !== 'none'
+                ) {
+                    // This row cannot belong to an unresolved prior turn or be
+                    // this turn's prompt, yet it matches an eligible current-turn
+                    // steer: the earlier ambiguous row was this turn's prompt.
+                    turn.promptStepIndex = turn.ambiguousPromptStepIndex;
+                    turn.ambiguousPromptStepIndex = null;
+                    this.clearPriorTurnUnseenState();
+                    turn.pendingSteerTranscriptRows.push({
+                        stepIndex: step.step_index,
+                        rawText: parsed.text,
+                        demands: null
+                    });
                 }
                 continue;
             }
@@ -2952,9 +3007,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
-    /** Drops a steer once neither its echo nor its transcript row can still come. */
+    /** Drops a steer once both its echo and transcript row are accounted for. */
     private settleSteerSignal(turn: AgyTurn, entry: AgyTurn['steerSignals'][number]): void {
-        if (entry.echoed && (entry.recorded || !entry.transcriptText)) {
+        if (entry.echoed && entry.recorded) {
             turn.steerSignals = turn.steerSignals.filter((other) => other !== entry);
         }
     }
