@@ -22,7 +22,9 @@ readState: { readRevision: number; manualUnread: boolean; version: number }
 
 The hub increments `contentRevision` atomically with a new readable assistant
 message: answer text, rendered media or an error. User prompts, reasoning, tool
-traffic, usage, metadata and heartbeats do not advance it. Imported/copied
+traffic, usage, metadata and heartbeats do not advance it. A reply streamed as
+growing `live` snapshots counts once when it starts and once when it settles; the
+snapshots in between keep its revision. Imported/copied
 history starts at zero; live delayed output counts. A replay with the same
 `localId` keeps its original revision. Meaningful message rows carry their
 `contentRevision` in REST and SSE.

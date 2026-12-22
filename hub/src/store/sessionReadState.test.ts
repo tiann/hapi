@@ -23,6 +23,23 @@ describe('session read state', () => {
         } finally { store.close() }
     })
 
+    it('counts a growing live reply once when it starts and once when it settles', () => {
+        const store = new Store(':memory:')
+        try {
+            const { id } = store.sessions.getOrCreateSession('s', {}, null, 'default')
+            const add = (stream: string, message: string, live: boolean) => store.messages.addMessageSweepingLiveSnapshots(id, {
+                role: 'agent',
+                content: { type: 'codex', data: { type: 'message', id: stream, message, streamSnapshot: true, ...(live ? { live } : {}) } }
+            }).message.contentRevision
+            expect(add('a', 'one', true)).toBe(1)
+            expect(add('a', 'one two', true)).toBe(1)
+            expect(add('a', 'one two three', true)).toBe(1)
+            expect(add('a', 'one two three.', false)).toBe(2)
+            expect(add('b', 'next', true)).toBe(3)
+            expect(store.sessions.getSession(id)?.contentRevision).toBe(3)
+        } finally { store.close() }
+    })
+
     it('a delayed read never consumes a newer reply or another namespace', () => {
         const store = new Store(':memory:')
         try {
