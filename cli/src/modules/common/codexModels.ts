@@ -144,7 +144,7 @@ async function catalogFingerprint(command: CodexCommand): Promise<string> {
     const config = await readOptionalFile(join(home, 'config.toml'));
     const auth = await readOptionalFile(join(home, 'auth.json'));
     const rootConfig = config?.toString('utf8').split(/^\s*\[/m, 1)[0] ?? '';
-    const rawPath = rootConfig.match(/^\s*model_catalog_json\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')/m)?.[1];
+    const rawPath = rootConfig.match(/^\s*["']?model_catalog_json["']?\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')/m)?.[1];
     let catalogPath: string | undefined;
     const override = resolveModelCatalogArgs();
     if (override.length) {
@@ -230,7 +230,8 @@ async function fetchCodexModelsFromAppServer(command: CodexCommand, includeHidde
     } catch (error) {
         throw new Error(getErrorMessage(error, 'Failed to list Codex models'));
     } finally {
-        await client.disconnect().catch(() => undefined);
+        // Not awaited: stopping a process tree can take longer than the lookup on Windows.
+        void client.disconnect({ gracefulTimeoutMs: 2_000 }).catch(() => undefined);
     }
 }
 

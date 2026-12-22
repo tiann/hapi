@@ -177,7 +177,8 @@ export function NewSession(props: {
     const [codexImportSessions, setCodexImportSessions] = useState<CodexLocalSessionSummary[]>([])
     const [selectedCodexImportSessionId, setSelectedCodexImportSessionId] = useState<string | null>(null)
     // Belongs to one import, so it never replaces `model`, the new-session choice.
-    const [codexImportModel, setCodexImportModel] = useState<{ sessionId: string; model: string } | null>(null)
+    const [codexImportModel, setCodexImportModel] = useState<string | null>(null)
+    useEffect(() => setCodexImportModel(null), [selectedCodexImportSessionId])
     const [codexImportMachineId, setCodexImportMachineId] = useState<string | null>(null)
     const [isLoadingCodexImportSessions, setIsLoadingCodexImportSessions] = useState(false)
     const [codexImportError, setCodexImportError] = useState<string | null>(null)
@@ -505,9 +506,7 @@ export function NewSession(props: {
     const isCodexImport = selectedCodexImportSessionId !== null
     const codexModelChoice = !isCodexImport
         ? model
-        : codexImportModel?.sessionId === selectedCodexImportSessionId
-            ? codexImportModel.model
-            : isCodexModelFamilySelector(model) ? 'auto' : model
+        : codexImportModel ?? (isCodexModelFamilySelector(model) ? 'auto' : model)
     // Which model that is stays unknown here, so no catalog entry describes its effort or Fast mode.
     const keepsImportedCodexModel = isCodexImport && codexModelChoice === 'auto'
     const codexModelOptions = useMemo(
@@ -2073,7 +2072,7 @@ export function NewSession(props: {
             const preferredLaunchSettings = {
                 effort,
                 modelReasoningEffort,
-                ...(agent === 'codex' && showCodexFastMode ? { serviceTier } : {})
+                ...(agent === 'codex' && (showCodexFastMode || keepsImportedCodexModel) ? { serviceTier } : {})
             }
             const resolvedServiceTier = agent === 'codex' && showCodexFastMode
                 ? serviceTier
@@ -2603,8 +2602,8 @@ export function NewSession(props: {
                                             ? `${t('newSession.model.loadFailed')}: ${piModelsState.error}`
                                     : null}
                         onModelChange={(value) => {
-                            if (agent === 'codex' && selectedCodexImportSessionId !== null) {
-                                setCodexImportModel({ sessionId: selectedCodexImportSessionId, model: value })
+                            if (agent === 'codex' && isCodexImport) {
+                                setCodexImportModel(value)
                                 return
                             }
                             editedModelRef.current = true
