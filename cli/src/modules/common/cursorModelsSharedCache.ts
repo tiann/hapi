@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto';
-import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import lockfile from 'proper-lockfile';
 import type { CursorModelsResponse } from '@hapi/protocol/apiTypes';
 import { getAgentLaunchCommand, resolveExecutable } from '@/agent/agentLaunchCommand';
 import { resolveHapiHomeDir } from '@/configuration';
@@ -58,11 +58,6 @@ export type SharedCursorModelsCacheEnvelope = {
     response: CursorModelsResponse;
 };
 
-type SharedCacheLockOwner = {
-    pid: number;
-    token: string;
-};
-
 /**
  * Executable identity of the Cursor binary that produced the in-flight catalog.
  * Captured when an ACP backend or model probe starts so a later republish cannot
@@ -101,13 +96,17 @@ function readSharedCacheEnvelope(): SharedCacheEnvelope | null {
 }
 
 /** Resolved Cursor binary identity, or null when it cannot be verified. */
-export function getResolvedCursorExecutableIdentity(): CursorExecutableIdentity | null {
-    const resolved = resolveExecutable(getAgentLaunchCommand('cursor'));
+export function getResolvedCursorExecutableIdentity(
+    options: { cwd?: string } = {}
+): CursorExecutableIdentity | null {
+    const cwd = options.cwd ?? process.cwd();
+    const resolved = resolveExecutable(getAgentLaunchCommand('cursor'), { cwd });
     if (!resolved) {
         return null;
     }
     try {
-        return { path: resolved, mtimeMs: statSync(resolved).mtimeMs };
+        const path = resolve(cwd, resolved);
+        return { path, mtimeMs: statSync(path).mtimeMs };
     } catch {
         return null;
     }
@@ -194,49 +193,29 @@ function snapshotMatchesExpected(
     return true;
 }
 
-function readSharedCacheLockOwner(lockPath: string): SharedCacheLockOwner | null {
-    try {
-        const parsed = JSON.parse(readFileSync(lockPath, 'utf8')) as Partial<SharedCacheLockOwner> | null;
-        if (!parsed || typeof parsed.pid !== 'number' || typeof parsed.token !== 'string' || !parsed.token) {
-            return null;
-        }
-        return { pid: parsed.pid, token: parsed.token };
-    } catch {
-        return null;
-    }
-}
-
 function getSharedCacheLockPath(): string {
     return `${getSharedCachePath()}.lock`;
-}
-
-function isPidAlive(pid: number): boolean {
-    try {
-        process.kill(pid, 0);
-        return true;
-    } catch {
-        return false;
-    }
-}
-
-function isSharedCacheLockAbandoned(lockPath: string): boolean {
-    if (!existsSync(lockPath)) {
-        return false;
-    }
-    const owner = readSharedCacheLockOwner(lockPath);
-    return !owner || !isPidAlive(owner.pid);
-}
-
-/** A leftover lock from a crashed writer must not keep a catalog authoritative. */
-export function isSharedCursorModelsCacheLockAbandoned(): boolean {
-    return isSharedCacheLockAbandoned(getSharedCacheLockPath());
 }
 
 function sleepMs(ms: number): void {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+const SHARED_CACHE_LOCK_STALE_MS = 10_000;
+const SHARED_CACHE_LOCK_UPDATE_MS = 5_000;
+
+function clearLegacyPidLockFile(lockPath: string): void {
+    try {
+        if (existsSync(lockPath) && statSync(lockPath).isFile()) {
+            unlinkSync(lockPath);
+        }
+    } catch {
+        // Best effort migration from the pid-file lock.
+    }
+}
+
 let sharedCacheLockDepth = 0;
+let sharedCacheLockRelease: (() => void) | null = null;
 
 function withSharedCursorModelsCacheLock(fn: () => void): void {
     if (sharedCacheLockDepth > 0) {
@@ -249,43 +228,30 @@ function withSharedCursorModelsCacheLock(fn: () => void): void {
         return;
     }
 
+    const path = getSharedCachePath();
     const lockPath = getSharedCacheLockPath();
-    mkdirSync(dirname(lockPath), { recursive: true });
-    const owner: SharedCacheLockOwner = { pid: process.pid, token: randomUUID() };
-    const candidate = `${lockPath}.${owner.token}.tmp`;
+    mkdirSync(dirname(path), { recursive: true });
+    if (!existsSync(path)) {
+        writeFileSync(path, '', { flag: 'a' });
+    }
+    clearLegacyPidLockFile(lockPath);
+
     const deadline = Date.now() + 2_000;
-    let acquired = false;
     while (Date.now() < deadline) {
         try {
-            writeFileSync(candidate, JSON.stringify(owner), { encoding: 'utf8', flag: 'wx' });
-            try {
-                linkSync(candidate, lockPath);
-                acquired = true;
-                break;
-            } catch (error) {
-                const code = (error as NodeJS.ErrnoException).code;
-                if (code !== 'EEXIST') {
-                    throw error;
-                }
-                // Stale/dead locks fail closed. Pathname check-then-rename can
-                // move a successor's live lock under concurrent recoverers.
-                // Catalog writes are best-effort and skip rather than steal.
-                if (isSharedCacheLockAbandoned(lockPath)) {
-                    return;
-                }
-            } finally {
-                rmSync(candidate, { force: true });
-            }
-        } catch (error) {
-            rmSync(candidate, { force: true });
-            const code = (error as NodeJS.ErrnoException).code;
-            if (code !== 'EEXIST') {
-                throw error;
-            }
+            sharedCacheLockRelease = lockfile.lockSync(path, {
+                realpath: false,
+                lockfilePath: lockPath,
+                stale: SHARED_CACHE_LOCK_STALE_MS,
+                update: SHARED_CACHE_LOCK_UPDATE_MS,
+                retries: 0
+            });
+            break;
+        } catch {
+            sleepMs(10);
         }
-        sleepMs(10);
     }
-    if (!acquired) {
+    if (!sharedCacheLockRelease) {
         return;
     }
     sharedCacheLockDepth = 1;
@@ -294,12 +260,11 @@ function withSharedCursorModelsCacheLock(fn: () => void): void {
     } finally {
         sharedCacheLockDepth = 0;
         try {
-            if (readSharedCacheLockOwner(lockPath)?.token === owner.token) {
-                unlinkSync(lockPath);
-            }
+            sharedCacheLockRelease();
         } catch {
             // Best effort unlock.
         }
+        sharedCacheLockRelease = null;
     }
 }
 
@@ -386,7 +351,16 @@ export function _resetSharedCursorModelsCacheForTests(): void {
     }
     const lockPath = `${path}.lock`;
     if (existsSync(lockPath)) {
-        rmSync(lockPath, { force: true });
+        rmSync(lockPath, { force: true, recursive: true });
+    }
+    if (sharedCacheLockRelease) {
+        try {
+            sharedCacheLockRelease();
+        } catch {
+            // Ignore a leftover test lock.
+        }
+        sharedCacheLockRelease = null;
+        sharedCacheLockDepth = 0;
     }
 }
 

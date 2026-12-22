@@ -131,9 +131,22 @@ describe('checkSpawnModel', () => {
         expect(checkSpawnModel('cursor', 'gpt-5')).toEqual({ ok: true });
     });
 
-    it('allows a missing model when a crashed writer left the catalog lock behind', () => {
-        const fake = installFakeCursorAgent();
+    it('allows a missing model when a relative PATH resolves a different Cursor binary in the spawn cwd', () => {
+        const runnerRoot = mkdtempSync(join(tmpdir(), 'hapi-cursor-runner-cwd-'));
+        const spawnRoot = mkdtempSync(join(tmpdir(), 'hapi-cursor-spawn-cwd-'));
+        const previousCwd = process.cwd();
+        const previousPath = process.env.PATH;
         try {
+            mkdirSync(join(runnerRoot, 'bin'), { recursive: true });
+            mkdirSync(join(spawnRoot, 'bin'), { recursive: true });
+            const runnerAgent = join(runnerRoot, 'bin', 'agent');
+            const spawnAgent = join(spawnRoot, 'bin', 'agent');
+            writeFileSync(runnerAgent, '#!/bin/sh\nexit 0\n');
+            writeFileSync(spawnAgent, '#!/bin/sh\nexit 0\n');
+            chmodSync(runnerAgent, 0o755);
+            chmodSync(spawnAgent, 0o755);
+            process.env.PATH = `bin${delimiter}${previousPath ?? ''}`;
+            process.chdir(runnerRoot);
             seedCursorModelsCache({
                 success: true,
                 availableModels: [{ modelId: 'composer-2.5[thinking]' }],
@@ -141,15 +154,16 @@ describe('checkSpawnModel', () => {
             });
             expect(checkSpawnModel('cursor', 'gpt-5').ok).toBe(false);
 
-            writeFileSync(
-                join(testHapiHome, 'cache', 'cursor-models.json.lock'),
-                JSON.stringify({ pid: 2_147_483_646, token: 'dead-owner' }),
-                'utf8'
-            );
+            const upgraded = new Date(Date.now() + 5_000);
+            utimesSync(spawnAgent, upgraded, upgraded);
 
-            expect(checkSpawnModel('cursor', 'gpt-5')).toEqual({ ok: true });
+            expect(checkSpawnModel('cursor', 'gpt-5', { cwd: spawnRoot })).toEqual({ ok: true });
         } finally {
-            fake.restore();
+            process.chdir(previousCwd);
+            if (previousPath === undefined) delete process.env.PATH;
+            else process.env.PATH = previousPath;
+            rmSync(runnerRoot, { recursive: true, force: true });
+            rmSync(spawnRoot, { recursive: true, force: true });
         }
     });
 
