@@ -71,6 +71,8 @@ export class SharedCodexProjection {
     private readonly emitted = new Set<string>();
     /** Items whose start was seen live, so their deltas have no gap in front. */
     private readonly liveItems = new Set<string>();
+    /** Reasoning that was streamed, so history may bring it (again) if its message was lost. */
+    private readonly streamedReasoning = new Set<string>();
     /**
      * Recent unfinished text by stream id, until its full item arrives. Native
      * history cannot replay it.
@@ -148,6 +150,7 @@ export class SharedCodexProjection {
         } else if (method === 'item/agentMessage/delta') {
             live.append(streamId('agent_message'), 'text', string(params.delta) ?? '');
         } else if (method === 'item/reasoning/summaryTextDelta' || method === 'item/reasoning/textDelta') {
+            this.streamedReasoning.add(streamId('agent_reasoning'));
             live.append(streamId('agent_reasoning'), 'reasoning', string(params.delta) ?? '');
         } else if (method === 'item/reasoning/summaryPartAdded' && live.has(streamId('agent_reasoning'))) {
             live.append(streamId('agent_reasoning'), 'reasoning', '\n\n');
@@ -312,9 +315,9 @@ export class SharedCodexProjection {
         const liveRoot = !fromHistory && !this.parentThreadId;
         if (liveRoot) this.streamLiveText(method, p, turnId);
         // Other reasoning from history stays out: it would land at the end of an existing chat.
-        const shownLive = !this.parentThreadId && item.type === 'reasoning'
-            && (liveRoot || this.session.liveText.has(this.messageId(`${turnId ?? 'thread'}:${itemId}:agent_reasoning`)));
-        const events = this.converter.handleNotification(method, shownLive && method === 'item/completed'
+        const reasoningSeen = !this.parentThreadId && item.type === 'reasoning'
+            && (liveRoot || this.streamedReasoning.has(this.messageId(`${turnId ?? 'thread'}:${itemId}:agent_reasoning`)));
+        const events = this.converter.handleNotification(method, reasoningSeen && method === 'item/completed'
             ? { ...p, item: withReasoningText(item) } : params);
         // Only a live root-turn feed reaches the generation ledger: history
         // replays re-project old items, and child threads summarize nowhere.

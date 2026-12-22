@@ -198,6 +198,11 @@ describe('shared history projection', () => {
         const reasoning = (id: string) => ({ type: 'reasoning', id, summary: ['Seen', id], content: [] });
         await projection.history({ turns: [{ id: 'turn', status: 'completed', items: [reasoning('five'), reasoning('unseen')] }] });
         expect(send.mock.calls.map(([body]) => body.message)).toEqual(['Seen\n\nfive']);
+        // And again when the hub may have missed that message.
+        projection.resetAfterHubReconnect();
+        send.mockClear();
+        await projection.history({ turns: [{ id: 'turn', status: 'completed', items: [reasoning('five')] }] });
+        expect(send.mock.calls.map(([body]) => body.message)).toEqual(['Seen\n\nfive']);
     });
     it.each([undefined, 'root'])('projects async questions as actionable cards, including active snapshots (parent: %s)', async parentThreadId => {
         const send = vi.fn();
