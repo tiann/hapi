@@ -204,7 +204,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
 
     const liveText = new LiveTextRelay(sseManager, (sessionId, active) => {
         socketServer.io.of('/cli').to(`session:${sessionId}`).emit('live-text:watch', { sessionId, active })
-    })
+    }, (producer) => socketServer.io.of('/cli').sockets.has(producer))
 
     const socketServer = createSocketServer({
         store,

@@ -1,14 +1,12 @@
 import { z } from 'zod'
-import { AGENT_MESSAGE_PAYLOAD_TYPE } from './modes'
-import { unwrapRoleWrappedRecordEnvelope } from './messages'
+import { getReasoningStreamId, getTextStreamId, unwrapRoleWrappedRecordEnvelope } from './messages'
 import { isObject } from './utils'
 
-/**
- * A stream that outgrows these falls back to its completed message. Together
- * they keep a full copy of a session within an SSE connection's write budget.
- */
+/** Bound the hub's memory. A stream that outgrows these falls back to its completed message. */
 export const LIVE_TEXT_MAX_CHARS = 256 * 1024
 export const LIVE_TEXT_MAX_STREAMS = 8
+
+export const LiveTextStreamIdSchema = z.string().min(1).max(512)
 
 /**
  * Text an agent is still writing. Never stored: the completed message is the
@@ -16,7 +14,7 @@ export const LIVE_TEXT_MAX_STREAMS = 8
  * and offset 0 replaces the whole stream.
  */
 export const LiveTextDeltaSchema = z.object({
-    streamId: z.string().min(1).max(512),
+    streamId: LiveTextStreamIdSchema,
     kind: z.enum(['text', 'reasoning']),
     offset: z.number().int().nonnegative(),
     text: z.string().max(LIVE_TEXT_MAX_CHARS)
@@ -37,13 +35,10 @@ export function applyLiveTextDelta(current: string | undefined, delta: Pick<Live
 export function getCompletedLiveStreamIds(value: unknown): string[] {
     const record = unwrapRoleWrappedRecordEnvelope(value)
     if (record?.role !== 'agent' || !isObject(record.content)) return []
-    const data = isObject(record.content.data) ? record.content.data : null
-    if (!data) return []
     if (record.content.type === 'output') {
-        return Array.isArray(data.liveStreamIds)
-            ? data.liveStreamIds.filter((id): id is string => typeof id === 'string')
-            : []
+        const ids = isObject(record.content.data) ? record.content.data.liveStreamIds : null
+        return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : []
     }
-    if (record.content.type !== AGENT_MESSAGE_PAYLOAD_TYPE) return []
-    return (data.type === 'message' || data.type === 'reasoning') && typeof data.id === 'string' ? [data.id] : []
+    const streamId = getTextStreamId(value) ?? getReasoningStreamId(value)
+    return streamId === null ? [] : [streamId]
 }

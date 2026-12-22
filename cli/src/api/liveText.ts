@@ -9,6 +9,8 @@ type LiveStream = {
     pending: string
     /** UTF-16 units the hub has, or null when the next frame must start over. */
     sent: number | null
+    /** The hub may hold a copy, which then needs an end. */
+    announced: boolean
     /** Over a limit: stay silent until the completed message. */
     muted: boolean
 }
@@ -36,20 +38,16 @@ export class LiveTextPublisher {
 
     setWatched(watched: boolean): void {
         this.watched = watched
-        this.restart()
-        if (watched) this.flush()
-    }
-
-    /** The hub may have lost its copy, so every open stream starts over. Ends still count. */
-    restart(): void {
+        // The hub may have lost its copy, so every open stream starts over.
         for (const stream of this.streams.values()) stream.sent = null
+        this.flush()
     }
 
     append(streamId: string, kind: LiveTextKind, text: string): void {
         if (!text) return
         let stream = this.streams.get(streamId)
         if (!stream) {
-            stream = { kind, text: '', pending: '', sent: null, muted: this.streams.size >= LIVE_TEXT_MAX_STREAMS }
+            stream = { kind, text: '', pending: '', sent: null, announced: false, muted: this.streams.size >= LIVE_TEXT_MAX_STREAMS }
             this.streams.set(streamId, stream)
         }
         if (stream.muted) return
@@ -96,10 +94,11 @@ export class LiveTextPublisher {
     }
 
     private sendEnd(streamId: string, stream: LiveStream): void {
-        if (!this.watched || stream.sent === null) return
+        if (!stream.announced) return
+        stream.announced = false
         this.pendingEnds.add(streamId)
         if (this.transport.ready()) this.sendPendingEnds()
-        else this.schedule()
+        else if (this.watched) this.schedule()
     }
 
     private sendPendingEnds(): void {
@@ -123,13 +122,13 @@ export class LiveTextPublisher {
     }
 
     private flush(): void {
-        if (!this.watched) return
         this.lastFlushAt = Date.now()
         if (!this.transport.ready()) {
-            if (this.streams.size > 0 || this.pendingEnds.size > 0) this.schedule()
+            if (this.watched && (this.streams.size > 0 || this.pendingEnds.size > 0)) this.schedule()
             return
         }
         this.sendPendingEnds()
+        if (!this.watched) return
         for (const [streamId, stream] of this.streams) {
             if (stream.muted) continue
             const offset = stream.sent ?? 0
@@ -141,6 +140,7 @@ export class LiveTextPublisher {
             if (!text) continue
             this.transport.delta({ streamId, kind: stream.kind, offset, text })
             stream.sent = offset + text.length
+            stream.announced = true
             stream.pending = held
         }
     }

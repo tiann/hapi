@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useSyncExternalStore } from 'react'
+import { memo, useCallback, useLayoutEffect, useSyncExternalStore } from 'react'
 import { stripNotifySummaryFooter } from '@hapi/protocol/messages'
 import { useAuiState } from '@assistant-ui/react'
 import { MarkdownRenderer } from '@/components/MarkdownRenderer'
@@ -6,7 +6,7 @@ import { ReasoningPanel } from '@/components/assistant-ui/reasoning'
 import { useConciseChatMode } from '@/hooks/useConciseChatMode'
 import { useSessionSummaryInChat } from '@/hooks/useSessionSummaryInChat'
 import type { HappyChatMessageMetadata } from '@/lib/assistant-runtime'
-import { getLiveText, rememberPanelOpen, reportLiveTextRenderCost, resetLiveText, subscribeLiveText, type LiveTextView } from '@/lib/live-text-store'
+import { getLiveText, getPanelOpen, rememberPanelOpen, reportLiveTextRenderCost, subscribeLiveText, type LiveTextView } from '@/lib/live-text-store'
 
 const SUMMARY_MARKER = 'AGENT_NOTIFY_SUMMARY'
 
@@ -47,7 +47,7 @@ function LiveStream({ view }: { view: LiveTextView }) {
     const showSummary = useSessionSummaryInChat()
     const reasoning = view.kind === 'reasoning'
     const className = reasoning ? 'aui-reasoning-content text-[13.5px] text-[var(--app-hint)]' : undefined
-    const open = reasoning || showSummary ? view.open : hideLiveSummaryFooter(view.open)
+    const open = reasoning || showSummary || view.openInFence ? view.open : hideLiveSummaryFooter(view.open)
     const content = (
         <div className="flex min-w-0 flex-col gap-3">
             {view.blocks.map((block, index) => <LiveBlock key={index} text={withDefinitions(block, view.definitions)} className={className} />)}
@@ -55,14 +55,17 @@ function LiveStream({ view }: { view: LiveTextView }) {
         </div>
     )
     return reasoning
-        ? <ReasoningPanel streaming onToggle={(isOpen) => rememberPanelOpen(view.streamId, isOpen)}>{content}</ReasoningPanel>
+        ? (
+            <ReasoningPanel streaming defaultOpen={getPanelOpen(view.streamId)} onToggle={(isOpen) => rememberPanelOpen(view.streamId, isOpen)}>
+                {content}
+            </ReasoningPanel>
+        )
         : content
 }
 
 /**
- * Text the agent is still writing, below the stored messages. Stays mounted
- * while hidden: unmounting drops the streams, and only a reconnect or the
- * completed message would bring the text back.
+ * Text the agent is still writing, below the stored messages. Hidden while the
+ * reader browses older messages.
  */
 export function LiveText({ sessionId, hidden = false }: { sessionId: string; hidden?: boolean }) {
     const startedAt = performance.now()
@@ -84,13 +87,15 @@ export function LiveText({ sessionId, hidden = false }: { sessionId: string; hid
         if (views.length === 0) return
         // Observers, layout and paint often cost more than the render, so measure
         // until the first task after the next frame.
+        let timer: ReturnType<typeof setTimeout> | undefined
         const frame = requestAnimationFrame(() => {
-            setTimeout(() => reportLiveTextRenderCost(performance.now() - startedAt))
+            timer = setTimeout(() => reportLiveTextRenderCost(performance.now() - startedAt))
         })
-        return () => cancelAnimationFrame(frame)
+        return () => {
+            cancelAnimationFrame(frame)
+            clearTimeout(timer)
+        }
     }, [views])
-
-    useEffect(() => () => resetLiveText(sessionId), [sessionId])
 
     const shown = shownIds.split(' ')
     const visible = views.filter((view) => (!view.completedBy || !shown.includes(view.completedBy))
