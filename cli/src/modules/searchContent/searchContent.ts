@@ -11,6 +11,7 @@
 import type { AxiosInstance } from 'axios'
 import axios from 'axios'
 import { isPeerToolsDisabled } from '@/modules/common/peerTools'
+import { normalizeDisplayedPeerTitle } from '@hapi/protocol/peerDisplayTitle'
 import {
     PingPeerError,
     authHeaders,
@@ -72,6 +73,9 @@ export type SearchContentOptions = {
 const TRIGRAM_HINT =
     'Query tip: short/common substrings match badly via trigram FTS ' +
     '(e.g. "Ian" hits Austral**ian**; "home" hits every /home/ path). Prefer distinctive nouns.'
+
+/** Matches the hub's own content-search query cap (MAX_CONTENT_SEARCH_QUERY_CHARACTERS). */
+const MAX_QUERY_CHARS = 200
 
 /** Re-wrap the shared JWT exchange's PingPeerError as this module's own error contract. */
 async function exchangeJwtForContentSearch(
@@ -234,6 +238,29 @@ export async function searchSessionContent(
             `query must be at least 2 characters. ${TRIGRAM_HINT}`
         )
     }
+    // Reject rather than silently truncate: a caller who typed a longer query
+    // is told to narrow it, instead of unknowingly searching a different,
+    // shorter query than the one they asked for. Array.from, not .length, to
+    // count code points the same way the hub's own cap does (surrogate pairs
+    // would otherwise count double here and not there).
+    const queryCodePoints = Array.from(query).length
+    if (queryCodePoints > MAX_QUERY_CHARS) {
+        throw new SearchContentError(
+            'bad_args',
+            `query must be ${MAX_QUERY_CHARS} characters or fewer (got ${queryCodePoints}); narrow it. ${TRIGRAM_HINT}`
+        )
+    }
+
+    // Blank scopes fail loudly instead of being dropped: a caller who passed
+    // an empty/whitespace sessionId meant to scope the search, not to widen
+    // it to every session on the hub. Validated with the other input checks,
+    // before any request — including the JWT exchange.
+    if (options.sessionId !== undefined && !options.sessionId.trim()) {
+        throw new SearchContentError('bad_args', 'sessionId must not be blank')
+    }
+    if (options.sessionIds?.some((id) => !id.trim())) {
+        throw new SearchContentError('bad_args', 'sessionIds must not contain a blank entry')
+    }
 
     let apiUrl: string
     let accessToken: string
@@ -257,45 +284,26 @@ export async function searchSessionContent(
         ...(options.sessionIds ?? [])
     ]
         .map((id) => id.trim())
-        .filter(Boolean)
     const uniqueSessionIds = [...new Set(sessionIds)]
 
-    // Prefer POST when scoping many sessions (URL length); GET for simple queries.
-    const usePost = uniqueSessionIds.length > 1
     let response
     try {
-        if (usePost) {
-            response = await http.post(
-                `${apiUrl}/api/sessions/content-search`,
-                {
-                    query: query.slice(0, 200),
-                    limit,
-                    sessionIds: uniqueSessionIds
-                },
-                {
-                    headers: authHeaders(jwt),
-                    timeout: 30_000,
-                    validateStatus: () => true
-                }
-            )
-        } else {
-            const params: Record<string, string | number> = {
-                query: query.slice(0, 200),
-                limit
+        // Always POST: a GET with the query text as a URL param would land the
+        // search text itself in the hub's access logs. Body-only, regardless
+        // of session-scope size.
+        response = await http.post(
+            `${apiUrl}/api/sessions/content-search`,
+            {
+                query,
+                limit,
+                ...(uniqueSessionIds.length > 0 ? { sessionIds: uniqueSessionIds } : {})
+            },
+            {
+                headers: authHeaders(jwt),
+                timeout: 30_000,
+                validateStatus: () => true
             }
-            if (uniqueSessionIds[0]) {
-                params.sessionId = uniqueSessionIds[0]
-            }
-            response = await http.get(
-                `${apiUrl}/api/sessions/content-search`,
-                {
-                    headers: authHeaders(jwt),
-                    params,
-                    timeout: 30_000,
-                    validateStatus: () => true
-                }
-            )
-        }
+        )
     } catch (error) {
         throw new SearchContentError(
             'backend_failed',
@@ -340,9 +348,14 @@ export function formatSearchContentMatches(
         const when = match.createdAt
             ? new Date(match.createdAt).toISOString()
             : '?'
-        const snippet = match.snippet.replace(/\s+/g, ' ').slice(0, 160)
+        // Transcript text from another session is untrusted — never echo its
+        // raw control/escape sequences to a terminal.
+        const snippet = normalizeDisplayedPeerTitle(match.snippet).slice(0, 160)
         return (
-            `${index + 1}. ${label}  id=${match.sessionId.slice(0, 8)}…  ` +
+            // Full id, not a prefix: this is what the caller pastes into
+            // inspect_peer / ping_peer, and a truncated prefix risks an
+            // ambiguous-match error there if another session shares it.
+            `${index + 1}. ${label}  id=${match.sessionId}  ` +
             `${match.role} @ ${when}\n` +
             `   ${snippet}`
         )
@@ -353,7 +366,9 @@ export function formatSearchContentMatches(
         : ''
 
     return (
-        `Found ${result.total} transcript match(es) for '${options.query.trim()}':\n` +
+        // "message match(es)": result.total counts matched messages, which
+        // can include more than one per session — not a session count.
+        `Found ${result.total} message match(es) across session transcripts for '${options.query.trim()}':\n` +
         lines.join('\n') +
         more +
         incomplete +

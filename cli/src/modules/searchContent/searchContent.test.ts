@@ -68,6 +68,86 @@ describe('formatSearchContentMatches', () => {
         )
         expect(text).toContain('hub search hit its internal cap')
     })
+
+    it('prints the full session id, not a truncated prefix, so it can be pasted into inspect_peer', () => {
+        const sessionId = '11111111-2222-3333-4444-555555555555'
+        const text = formatSearchContentMatches(
+            {
+                matches: [{
+                    sessionId,
+                    name: 'Peer',
+                    path: null,
+                    flavor: null,
+                    agentSessionId: null,
+                    messageId: 'm1',
+                    role: 'user',
+                    seq: 1,
+                    createdAt: 1,
+                    snippet: 'hello'
+                }],
+                total: 1,
+                hasPotentiallyIncompleteResults: false
+            },
+            { query: 'hello' }
+        )
+        expect(text).toContain(`id=${sessionId}`)
+        expect(text).not.toContain(`id=${sessionId.slice(0, 8)}…`)
+    })
+
+    it('strips terminal control sequences from an untrusted transcript snippet', () => {
+        const text = formatSearchContentMatches(
+            {
+                matches: [{
+                    sessionId: '11111111-2222-3333-4444-555555555555',
+                    name: 'Peer',
+                    path: null,
+                    flavor: null,
+                    agentSessionId: null,
+                    messageId: 'm1',
+                    role: 'user',
+                    seq: 1,
+                    createdAt: 1,
+                    // A clear-screen CSI sequence and a bare BEL, embedded in
+                    // otherwise normal text. The VT stripper's exact handling
+                    // of text adjacent to an escape sequence isn't this
+                    // test's concern — only that no raw control byte reaches
+                    // a terminal, and that plain text outside any sequence
+                    // survives.
+                    snippet: 'before\x1b[2Jmiddle text\x07end'
+                }],
+                total: 1,
+                hasPotentiallyIncompleteResults: false
+            },
+            { query: 'before' }
+        )
+        expect(text).not.toContain('\x1b')
+        expect(text).not.toContain('\x07')
+        expect(text).toContain('before')
+        expect(text).toContain('end')
+    })
+
+    it('describes the count as message matches, not a session count', () => {
+        const text = formatSearchContentMatches(
+            {
+                matches: [{
+                    sessionId: '11111111-2222-3333-4444-555555555555',
+                    name: 'Peer',
+                    path: null,
+                    flavor: null,
+                    agentSessionId: null,
+                    messageId: 'm1',
+                    role: 'user',
+                    seq: 1,
+                    createdAt: 1,
+                    snippet: 'hello'
+                }],
+                total: 1,
+                hasPotentiallyIncompleteResults: false
+            },
+            { query: 'hello' }
+        )
+        expect(text).toContain('message match')
+    })
 })
 
 describe('searchSessionContent', () => {
@@ -108,8 +188,10 @@ describe('searchSessionContent', () => {
 
     it('throws auth_failed when content-search returns 401 after JWT', async () => {
         const http = {
-            post: vi.fn(async () => ({ status: 200, data: { token: 'jwt-ok' } })),
-            get: vi.fn(async () => ({ status: 401, data: { error: 'token expired' } }))
+            post: vi.fn(async (url: string) => url.endsWith('/api/auth')
+                ? { status: 200, data: { token: 'jwt-ok' } }
+                : { status: 401, data: { error: 'token expired' } }),
+            get: vi.fn()
         }
 
         await expect(searchSessionContent({
@@ -124,8 +206,10 @@ describe('searchSessionContent', () => {
 
     it('throws unavailable when hub lacks the route (404)', async () => {
         const http = {
-            post: vi.fn(async () => ({ status: 200, data: { token: 'jwt-ok' } })),
-            get: vi.fn(async () => ({ status: 404, data: { error: 'Not Found' } }))
+            post: vi.fn(async (url: string) => url.endsWith('/api/auth')
+                ? { status: 200, data: { token: 'jwt-ok' } }
+                : { status: 404, data: { error: 'Not Found' } }),
+            get: vi.fn()
         }
 
         await expect(searchSessionContent({
@@ -140,22 +224,24 @@ describe('searchSessionContent', () => {
 
     it('returns matches on success', async () => {
         const http = {
-            post: vi.fn(async () => ({ status: 200, data: { token: 'jwt-ok' } })),
-            get: vi.fn(async () => ({
-                status: 200,
-                data: {
-                    results: [{
-                        session: { id: '11111111-2222-3333-4444-555555555555', metadata: { name: 'Peer' } },
-                        match: {
-                            messageId: 'm1',
-                            role: 'user',
-                            seq: 1,
-                            createdAt: 1,
-                            snippet: 'hello distinctiveterm'
-                        }
-                    }]
-                }
-            }))
+            post: vi.fn(async (url: string) => url.endsWith('/api/auth')
+                ? { status: 200, data: { token: 'jwt-ok' } }
+                : {
+                    status: 200,
+                    data: {
+                        results: [{
+                            session: { id: '11111111-2222-3333-4444-555555555555', metadata: { name: 'Peer' } },
+                            match: {
+                                messageId: 'm1',
+                                role: 'user',
+                                seq: 1,
+                                createdAt: 1,
+                                snippet: 'hello distinctiveterm'
+                            }
+                        }]
+                    }
+                }),
+            get: vi.fn()
         }
 
         const result = await searchSessionContent({
@@ -166,6 +252,7 @@ describe('searchSessionContent', () => {
         })
         expect(result.matches).toHaveLength(1)
         expect(result.matches[0]?.snippet).toContain('distinctiveterm')
+        expect(http.get).not.toHaveBeenCalled()
     })
 
     it('rejects empty query before any request', async () => {
@@ -188,15 +275,27 @@ describe('searchSessionContent', () => {
         })).rejects.toMatchObject({ code: 'bad_args' })
     })
 
-    it('prefers POST when scoping more than one sessionId', async () => {
+    it('always POSTs the query in the body, never as a GET param — keeps it out of hub access logs', async () => {
         const http = {
-            post: vi.fn(async (url: string) => {
+            post: vi.fn(async (url: string, body?: unknown) => {
                 if (url.endsWith('/api/auth')) return { status: 200, data: { token: 'jwt-ok' } }
+                expect(body).toMatchObject({ query: 'distinctiveterm' })
                 return { status: 200, data: { results: [] } }
             }),
-            get: vi.fn(async () => ({ status: 200, data: { results: [] } }))
+            get: vi.fn()
         }
 
+        await searchSessionContent({
+            query: 'distinctiveterm',
+            apiUrl: 'http://hub.test',
+            accessToken: 'fake-token',
+            http: http as never
+        })
+
+        expect(http.get).not.toHaveBeenCalled()
+        expect(http.post).toHaveBeenCalledTimes(2) // JWT exchange + content-search
+
+        http.post.mockClear()
         await searchSessionContent({
             query: 'distinctiveterm',
             apiUrl: 'http://hub.test',
@@ -207,6 +306,47 @@ describe('searchSessionContent', () => {
 
         expect(http.get).not.toHaveBeenCalled()
         expect(http.post).toHaveBeenCalledTimes(2) // JWT exchange + content-search
+    })
+
+    it('rejects a blank sessionId instead of silently widening to every session', async () => {
+        const http = { post: vi.fn(), get: vi.fn() }
+        await expect(searchSessionContent({
+            query: 'distinctiveterm',
+            apiUrl: 'http://hub.test',
+            accessToken: 'x',
+            sessionId: '   ',
+            http: http as never
+        })).rejects.toMatchObject({ code: 'bad_args' })
+        // Scope is validated before any request, including the JWT exchange.
+        expect(http.post).not.toHaveBeenCalled()
+    })
+
+    it('rejects a blank entry inside sessionIds the same way', async () => {
+        const http = { post: vi.fn(), get: vi.fn() }
+        await expect(searchSessionContent({
+            query: 'distinctiveterm',
+            apiUrl: 'http://hub.test',
+            accessToken: 'x',
+            sessionIds: ['11111111-2222-3333-4444-555555555555', '  '],
+            http: http as never
+        })).rejects.toMatchObject({ code: 'bad_args' })
+    })
+
+    it('rejects a query over the hub\'s 200-character cap instead of silently truncating it', async () => {
+        const http = {
+            post: vi.fn(async (url: string) => url.endsWith('/api/auth')
+                ? { status: 200, data: { token: 'jwt-ok' } }
+                : { status: 200, data: { results: [] } }),
+            get: vi.fn()
+        }
+        await expect(searchSessionContent({
+            query: 'x'.repeat(201),
+            apiUrl: 'http://hub.test',
+            accessToken: 'fake-token',
+            http: http as never
+        })).rejects.toMatchObject({ code: 'bad_args' })
+        // Query length is validated before any request, including the JWT exchange.
+        expect(http.post).not.toHaveBeenCalled()
     })
 })
 
