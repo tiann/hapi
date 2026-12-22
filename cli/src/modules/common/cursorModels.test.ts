@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { setCursorAcpModelsSnapshot } from '@/cursor/utils/cursorAcpModelsBridge'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 
@@ -135,6 +135,31 @@ describe('buildCursorModelsSeedPayload', () => {
             'gpt-5.5-medium',
             'gpt-5.5-high'
         ])
+    })
+
+    test('drops SKUs whose family is absent from the new ACP snapshot', () => {
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [
+                { modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' },
+                { modelId: 'retired-family[fast=false]', name: 'retired-family' }
+            ],
+            currentModelId: 'composer-2.5[fast=false]',
+            cliModelSkus: [
+                { modelId: 'composer-2.5', name: 'Composer 2.5' },
+                { modelId: 'retired-family', name: 'Retired Family' }
+            ]
+        })
+
+        const seeded = buildCursorModelsSeedPayload(
+            {
+                availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+                currentModelId: 'composer-2.5[fast=false]'
+            },
+            readSharedCursorModelsCache()
+        )
+
+        expect(seeded.cliModelSkus?.map((row) => row.modelId)).toEqual(['composer-2.5'])
     })
 })
 
@@ -1073,6 +1098,41 @@ describe('listCursorModels', () => {
             'composer-2.5[fast=false]'
         ])
         expect(readSharedCursorModelsCacheEnvelope()?.cursorExecutable).toBeNull()
+    })
+
+    test('reuses a fresh catalog for the picker when the launcher payload is unverifiable', async () => {
+        fakeAgent?.restore()
+        const binDir = mkdtempSync(join(tmpdir(), 'hapi-cursor-unverifiable-'))
+        const shim = join(binDir, 'agent.cmd')
+        writeFileSync(shim, '@echo off\r\nexit /b 0\r\n')
+        chmodSync(shim, 0o755)
+        const agentPath = join(binDir, 'agent')
+        symlinkSync(shim, agentPath)
+        const previousPath = process.env.PATH
+        process.env.PATH = `${binDir}${delimiter}${previousPath ?? ''}`
+        fakeAgent = {
+            path: agentPath,
+            restore: () => {
+                if (previousPath === undefined) delete process.env.PATH
+                else process.env.PATH = previousPath
+                rmSync(binDir, { recursive: true, force: true })
+            }
+        }
+
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]'
+        })
+
+        const first = await listCursorModels()
+        expect(first.availableModels?.map((row) => row.modelId)).toEqual(['composer-2.5[fast=false]'])
+        expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalledTimes(1)
+
+        const second = await listCursorModels()
+        expect(second.availableModels?.map((row) => row.modelId)).toEqual(['composer-2.5[fast=false]'])
+        expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalledTimes(1)
+        expect(checkSpawnModel('cursor', 'retired-family').ok).toBe(true)
     })
 })
 

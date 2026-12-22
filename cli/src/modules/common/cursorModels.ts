@@ -43,9 +43,12 @@ export function buildCursorModelsSeedPayload(
     },
     shared?: CursorModelsResponse | null
 ): ListCursorModelsResponse {
-    const cliModelSkus = mergeCliModelSkus(
-        snapshot.cliModelSkus ?? [],
-        shared?.cliModelSkus ?? []
+    const cliModelSkus = filterCliSkusForWireBases(
+        mergeCliModelSkus(
+            snapshot.cliModelSkus ?? [],
+            shared?.cliModelSkus ?? []
+        ),
+        snapshot.availableModels
     );
     return {
         success: true,
@@ -542,6 +545,30 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
 
     const sharedEnvelope = readSharedCursorModelsCacheEnvelope();
     const envelopeTrusted = Boolean(sharedEnvelope && isEnvelopeTrusted(sharedEnvelope));
+    const currentIdentity = getResolvedCursorExecutableIdentity();
+
+    // Spawn rejection still requires a verified executable. The picker may
+    // reuse a just-discovered catalog when the launcher payload cannot be
+    // fingerprinted, otherwise every New Session request would re-probe.
+    if (
+        !currentIdentity
+        && cache.expiresAt > Date.now()
+        && (cache.response.availableModels?.length ?? 0) > 0
+    ) {
+        return cache.response;
+    }
+    if (
+        !currentIdentity
+        && sharedEnvelope
+        && (envelopeAgeMs(sharedEnvelope) ?? Number.POSITIVE_INFINITY) <= CACHE_TTL_MS
+        && (sharedEnvelope.response.availableModels?.length ?? 0) > 0
+    ) {
+        cache.expiresAt = Date.now() + CACHE_TTL_MS;
+        cache.response = sharedEnvelope.response;
+        cache.capturedAt = sharedEnvelope.capturedAt;
+        cache.revision = sharedEnvelope.revision;
+        return sharedEnvelope.response;
+    }
 
     if (
         envelopeTrusted
