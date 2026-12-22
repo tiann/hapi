@@ -226,6 +226,52 @@ describe('usePwaUpdate', () => {
         expect(result.current.needRefresh).toBe(true)
     })
 
+    it('flags a failed chunk load from vite:preloadError without a service worker update', () => {
+        const { result } = renderHook(() => usePwaUpdate())
+
+        expect(result.current.chunkLoadFailed).toBe(false)
+
+        act(() => {
+            window.dispatchEvent(new Event('vite:preloadError'))
+        })
+
+        expect(result.current.chunkLoadFailed).toBe(true)
+        expect(result.current.needRefresh).toBe(false)
+    })
+
+    it('checks for a new service worker when a chunk fails to load', async () => {
+        const registration = {
+            active: {},
+            waiting: {},
+            installing: null,
+            update: vi.fn().mockResolvedValue(undefined),
+        } as unknown as ServiceWorkerRegistration
+
+        const { result } = renderHook(() => usePwaUpdate())
+
+        act(() => {
+            capturedOptions.onRegistered?.(registration)
+        })
+
+        await act(async () => {
+            window.dispatchEvent(new Event('vite:preloadError'))
+        })
+
+        expect(registration.update).toHaveBeenCalledTimes(1)
+        expect(result.current.chunkLoadFailed).toBe(true)
+        expect(result.current.needRefresh).toBe(true)
+    })
+
+    it('stops listening for vite:preloadError after unmount', () => {
+        const removeSpy = vi.spyOn(window, 'removeEventListener')
+        const { unmount } = renderHook(() => usePwaUpdate())
+
+        unmount()
+
+        expect(removeSpy).toHaveBeenCalledWith('vite:preloadError', expect.any(Function))
+        removeSpy.mockRestore()
+    })
+
     it('wires registration update checks from onRegistered', () => {
         vi.useFakeTimers()
 

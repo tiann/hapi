@@ -86,6 +86,39 @@ describe('PwaUpdateBanner', () => {
         expect(reload).toHaveBeenCalledTimes(1)
     })
 
+    it('offers a reload when part of the app failed to load', () => {
+        const reload = vi.fn()
+
+        usePwaUpdateMock.mockReturnValue({
+            needRefresh: false,
+            chunkLoadFailed: true,
+            reload,
+        })
+
+        renderBanner()
+
+        expect(screen.getByTestId('pwa-update-banner')).toBeInTheDocument()
+        expect(screen.getByText("Part of HAPI couldn't load")).toBeInTheDocument()
+        expect(screen.getByText('This tab may be out of date. Reload to try again.')).toBeInTheDocument()
+        expect(screen.queryByText('New version available')).not.toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Reload' }))
+        expect(reload).toHaveBeenCalledTimes(1)
+    })
+
+    it('names the new version when a service worker update is also waiting', () => {
+        usePwaUpdateMock.mockReturnValue({
+            needRefresh: true,
+            chunkLoadFailed: true,
+            reload: vi.fn(),
+        })
+
+        renderBanner()
+
+        expect(screen.getByText('New version available')).toBeInTheDocument()
+        expect(screen.queryByText("Part of HAPI couldn't load")).not.toBeInTheDocument()
+    })
+
     it('honors a custom top offset when provided', () => {
         usePwaUpdateMock.mockReturnValue({
             needRefresh: true,

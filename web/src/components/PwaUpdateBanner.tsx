@@ -6,13 +6,18 @@ import { useVoiceOptional } from '@/lib/voice-context'
 
 export function PwaUpdateBanner({ topClassName, inStatusStack = false }: { topClassName?: string; inStatusStack?: boolean } = {}) {
     const { t } = useTranslation()
-    const { needRefresh, reload } = usePwaUpdateContext()
+    const { needRefresh, chunkLoadFailed, reload } = usePwaUpdateContext()
     const isOnline = useOnlineStatus()
     const { haptic } = usePlatform()
 
-    if (!needRefresh) {
+    if (!needRefresh && !chunkLoadFailed) {
         return null
     }
+
+    // A waiting service worker confirms a new version. Without one, all that is
+    // known is that part of the app could not be loaded.
+    const title = needRefresh ? t('pwa.update.title') : t('pwa.chunkLoadFailed.title')
+    const body = needRefresh ? t('pwa.update.body') : t('pwa.chunkLoadFailed.body')
 
     const topClass = topClassName ?? (isOnline
         ? 'top-[calc(env(safe-area-inset-top)+0.5rem)]'
@@ -27,10 +32,10 @@ export function PwaUpdateBanner({ topClassName, inStatusStack = false }: { topCl
             <div className="flex items-center justify-between gap-3">
                 <div className="flex-1 min-w-0">
                     <p className="text-sm font-medium text-[var(--app-fg)]">
-                        {t('pwa.update.title')}
+                        {title}
                     </p>
                     <p className="text-xs text-[var(--app-hint)] mt-0.5">
-                        {t('pwa.update.body')}
+                        {body}
                     </p>
                 </div>
                 <button

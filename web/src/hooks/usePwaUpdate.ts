@@ -108,6 +108,10 @@ export function setupRegistrationUpdateChecks(
 
 export function usePwaUpdate() {
     const [needRefresh, setNeedRefresh] = useState(false)
+    // Set when a lazily imported chunk fails to load. In a tab that outlived a
+    // rebuild this is usually the first sign of the new build: the old entry
+    // bundle asks for chunk names the server no longer has.
+    const [chunkLoadFailed, setChunkLoadFailed] = useState(false)
     const updateSWRef = useRef<((reloadPage?: boolean) => Promise<void>) | null>(null)
     const registrationRef = useRef<ServiceWorkerRegistration | null>(null)
     const pendingUpdateResolversRef = useRef<Array<(ok: boolean) => void>>([])
@@ -209,6 +213,26 @@ export function usePwaUpdate() {
         }
     }, [runUpdateCheck])
 
+    useEffect(() => {
+        if (typeof window === 'undefined') {
+            return
+        }
+        // Vite fires vite:preloadError on window when a dynamic import fails.
+        // The import still rejects, so the feature shows its own fallback; this
+        // only tells the user that reloading the tab fixes it.
+        const handlePreloadError = () => {
+            setChunkLoadFailed(true)
+            const registration = registrationRef.current
+            if (registration) {
+                void runUpdateCheck(registration)
+            }
+        }
+        window.addEventListener('vite:preloadError', handlePreloadError)
+        return () => {
+            window.removeEventListener('vite:preloadError', handlePreloadError)
+        }
+    }, [runUpdateCheck])
+
     const reload = useCallback(() => {
         void requestPwaUpdateReload(updateSWRef.current)
     }, [])
@@ -260,5 +284,5 @@ export function usePwaUpdate() {
         })
     }, [runUpdateCheck])
 
-    return { needRefresh, reload, checkForUpdates }
+    return { needRefresh, chunkLoadFailed, reload, checkForUpdates }
 }

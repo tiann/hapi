@@ -49,3 +49,13 @@ describe('Markdown image failure locale strings', () => {
         }
     })
 })
+describe('chunk load failure banner locale strings', () => {
+    it('defines localized copy in every shipped locale', () => {
+        for (const [locale, dict] of [['zh-CN', zhCN], ['ru', ru], ['ja', ja]] as const) {
+            for (const key of ['pwa.chunkLoadFailed.title', 'pwa.chunkLoadFailed.body'] as const) {
+                expect(dict[key], `${locale} should define ${key}`).toBeTruthy()
+                expect(dict[key], `${locale} should localize ${key}`).not.toBe(en[key])
+            }
+        }
+    })
+})
