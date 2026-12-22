@@ -8,6 +8,7 @@ import { truncateOversizedMessageContent } from '../../store/contentCodec'
 import type { SyncEngine } from '../../sync/syncEngine'
 import {
     decodeNotifyFooterAckBindingKey,
+    decodeNotifyFooterOccurrenceAckKey,
     remapNotifyOccurrenceAckKey
 } from '../../sync/sessionCache'
 import { extractSessionNotifySignal } from '../../sync/workGraphNotifyIngest'
@@ -1039,6 +1040,38 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
                 }
                 : precomputedNotify.pendingAckTransfer
         })
+        // Transfer can copy an older source `notify:<at>` onto the winner's
+        // remapped timestamp. Keep that visible key only when an occurrence
+        // binding names the surviving winner; retain the other row bindings
+        // for rewind (#2998).
+        if (remappedSignal?.messageId && remappedSignal.at != null) {
+            const stored = options.store.sessions.getSessionByNamespace(
+                canonical.sessionId,
+                options.namespace
+            )
+            const winnerKey = `notify:${remappedSignal.at}`
+            const keys = stored?.blockedAckKeys ?? []
+            if (keys.includes(winnerKey)) {
+                const occurrenceBindings = keys
+                    .map(decodeNotifyFooterOccurrenceAckKey)
+                    .filter((entry): entry is { at: number; messageId: string } =>
+                        entry != null && entry.at === remappedSignal.at
+                    )
+                const winnerBound = occurrenceBindings.length === 0
+                    || occurrenceBindings.some((entry) => entry.messageId === remappedSignal.messageId)
+                if (!winnerBound && stored) {
+                    options.store.sessions.setSessionBlockedAck(
+                        canonical.sessionId,
+                        {
+                            at: stored.blockedAckAt ?? Date.now(),
+                            reason: stored.blockedAckReason ?? '',
+                            keys: keys.filter((key) => key !== winnerKey)
+                        },
+                        options.namespace
+                    )
+                }
+            }
+        }
         // The per-source refresh above already fired with the pre-correction
         // notify state; re-fire once more so a client that rendered off that
         // refresh is not left showing it.

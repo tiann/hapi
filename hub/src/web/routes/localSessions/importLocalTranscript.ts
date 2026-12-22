@@ -498,12 +498,20 @@ export function runLocalImportSync(options: {
             // row before and after import, reconciling would drop a legacy
             // `notify:<at>` that has no row binding yet (#2998).
             const existingProjection = store.sessions.getSessionByNamespace(hapiSessionId, namespace)
-            const nextDerivedMessageId = deriveNotifyStateFromMessages(
+            const nextDerived = deriveNotifyStateFromMessages(
                 store.messages.getAllMessages(hapiSessionId)
-            ).signal?.messageId ?? null
+            )
+            const nextDerivedMessageId = nextDerived.signal?.messageId ?? null
+            const projectionMatchesDerived = nextDerived.signal != null
+                && existingProjection?.lastNotifyStatus === nextDerived.signal.status
+                && existingProjection.lastNotifyAt === nextDerived.signal.at
+                && (
+                    existingProjection.lastNotifyMessageId == null
+                    || existingProjection.lastNotifyMessageId === nextDerivedMessageId
+                )
             const skipUnchangedReconcile = priorDerivedMessageId != null
                 && priorDerivedMessageId === nextDerivedMessageId
-                && existingProjection?.lastNotifyStatus != null
+                && projectionMatchesDerived
             if (!skipUnchangedReconcile) {
                 engine.reconcileNotifySignalAfterImport(hapiSessionId)
             }

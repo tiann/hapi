@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, type NativeIdDedupIdentity, type NativeSessionIdField } from '@hapi/protocol'
+import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isBlockedNotifyStatus, isMachineScopedNativeIdField, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, type NativeIdDedupIdentity, type NativeSessionIdField } from '@hapi/protocol'
 import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
 import type { ScratchlistAttachmentMetadata } from '@hapi/protocol'
 import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
@@ -12,6 +12,7 @@ import { extractTodoWriteTodosFromMessageContent, TodosSchema } from './todos'
 import { InvalidExternalRefsError } from './externalRefErrors'
 import { resolveSessionIdleTimeoutMs, shouldClearKeepaliveIdle, shouldMarkKeepaliveIdle } from './sessionIdle'
 import {
+    deriveNotifyStateFromMessages,
     findCurrentMatchingNotifyMessageId,
     findMatchingNotifySummaryInMessages,
     findUniqueMatchingNotifyMessageId,
@@ -1350,13 +1351,25 @@ export class SessionCache {
                 // under the retained reply boundary; a later `done` footer
                 // can win derivation without making A live again (#2998).
                 const transcript = this.store.messages.getAllMessages(sessionId)
-                if (
-                    transcript.length > 0
-                    && messageId
-                    && !isNotifyFooterEligible(transcript, messageId)
-                ) {
-                    messageId = null
-                    allowFingerprint = false
+                if (transcript.length > 0 && messageId) {
+                    const derived = deriveNotifyStateFromMessages(transcript).signal
+                    const derivedMessageId = derived?.messageId ?? null
+                    const derivedStillBlocked = derived != null
+                        && isBlockedNotifyStatus(derived.status)
+                    // A receipt-identified live footer can still own the
+                    // projection after a later blocked sibling arrives.
+                    // A later `done` footer means the recovered sibling
+                    // did not produce the current derived state (#2998).
+                    if (
+                        !isNotifyFooterEligible(transcript, messageId)
+                        || (
+                            derivedMessageId !== messageId
+                            && !derivedStillBlocked
+                        )
+                    ) {
+                        messageId = null
+                        allowFingerprint = false
+                    }
                 }
             }
             const sourceKey = allowFingerprint
