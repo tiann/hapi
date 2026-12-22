@@ -12,6 +12,7 @@ import {
 import { RemoteModeDisplay } from '@/ui/ink/RemoteModeDisplay'
 import { AcpPermissionHandler } from '@/modules/common/permission/AcpPermissionHandler'
 import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport'
+import { toAcpMcpServers } from '@/agent/backends/acp/toAcpMcpServers'
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge'
 import { createDshBackend } from './utils/dshBackend'
 import { buildDshPromptContent } from './utils/dshPromptContent'
@@ -1127,15 +1128,6 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
     private async handleExitFromUi(): Promise<void> {
         await this.requestExit('exit', () => this.handleAbort(true))
     }
-}
-
-function toAcpMcpServers(config: Record<string, { command: string; args: string[] }>): McpServerStdio[] {
-    return Object.entries(config).map(([name, entry]) => ({
-        name,
-        command: entry.command,
-        args: entry.args,
-        env: []
-    }))
 }
 
 /** Terminal session-gone JSON-RPC rejection phrasings, matched on the error

@@ -11,7 +11,7 @@ import {
     isRedundantGoalStatusEventContent,
     unwrapRoleWrappedRecordEnvelope
 } from '@hapi/protocol/messages'
-import { AGENT_MESSAGE_PAYLOAD_TYPE, isObject } from '@hapi/protocol'
+import { AGENT_MESSAGE_PAYLOAD_TYPE, isObject, isSessionReceiptMessageLocalId } from '@hapi/protocol'
 import type {
     MessageContextResponse,
     MessageDeliveryMode,
@@ -1133,6 +1133,7 @@ export class MessageService {
                 localId: msg.localId,
                 content: msg.content,
                 createdAt: msg.createdAt,
+                receivedAt: msg.receivedAt,
                 invokedAt: msg.invokedAt,
                 scheduledAt: msg.scheduledAt,
                 ...(msg.deliveryState ? { deliveryState: msg.deliveryState } : {}),
@@ -1162,6 +1163,8 @@ export class MessageService {
      * real runtime ACK (messages-consumed) confirms them. Job wakes additionally
      * mark the SQLite claim delivered before the agent may have consumed the
      * prompt — sweeping them would strand the batch continuation (#1489 / #1424).
+     * Replies the hub posts on a receipt (`hapi-receipt:`) are skipped as well: a
+     * receipt is delivered once, so one swept here would be lost for good.
      *
      * Returns the list of localIds that were stamped and the invokedAt timestamp,
      * or null if no messages needed sweeping.
@@ -1177,9 +1180,18 @@ export class MessageService {
                 typeof id === 'string'
                 && !id.startsWith(PEER_MESSAGE_LOCAL_ID_PREFIX)
                 && !id.startsWith(JOB_WAKE_MESSAGE_LOCAL_ID_PREFIX)
+                && !isSessionReceiptMessageLocalId(id)
             )
         if (localIds.length === 0) return null
-        this.store.messages.markMessagesInvoked(sessionId, localIds, invokedAt)
+        // `agentDelivered: false` because that is simply what happened: the
+        // sweep stamps `invoked_at` to unpin the floating bar on rows the
+        // runtime never received (#1717). The `sweptAt === invokedAt` check
+        // below already excludes them from answering a blocker, so this is
+        // defence in depth — but it puts the truth in the row rather than
+        // leaving it inferable from one guard.
+        this.store.messages.markMessagesInvoked(sessionId, localIds, invokedAt, { agentDelivered: false })
+        // Record that THIS invokedAt came from the sweep, not a runtime ACK.
+        this.store.messages.markMessagesSwept(sessionId, localIds, invokedAt)
         this.forgetScheduledMatureNotified(localIds)
         this.publisher.emit({ type: 'messages-consumed', sessionId, localIds, invokedAt })
         return { localIds, invokedAt }

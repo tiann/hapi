@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AuthProxyRedirectError } from './authProxy'
-import { ApiClient, ApiError, apiErrorMessage } from './client'
+import { ApiClient, ApiError, apiErrorMessage, errorBodyForMessage } from './client'
 
 describe('ApiClient error mapping', () => {
     let originalFetch: typeof globalThis.fetch
@@ -38,6 +38,62 @@ describe('ApiClient error mapping', () => {
         // Plain Errors keep their message; non-Errors use the fallback.
         expect(apiErrorMessage(new Error('boom'), 'fallback')).toBe('boom')
         expect(apiErrorMessage(undefined, 'fallback')).toBe('fallback')
+    })
+
+    describe('proxy error pages in error messages (#2811)', () => {
+        const cloudflare524 = '<!DOCTYPE html>\n<html><head><title>hub.example | 524: A timeout occurred</title>'
+            + '<script>window._cf_chl_opt={}</script></head><body>Ray ID: 8f00</body></html>'
+        const html524 = () => new Response(cloudflare524, {
+            status: 524,
+            headers: { 'content-type': 'text/html; charset=UTF-8' }
+        })
+
+        it('keeps an HTML page out of the request() message but keeps the raw body', async () => {
+            fetchMock.mockResolvedValueOnce(html524())
+            const error = await new ApiClient('t').restartMachineRunner('m1').catch((e: unknown) => e)
+            expect(error).toBeInstanceOf(ApiError)
+            expect((error as ApiError).message).toBe('HTTP 524 : (HTML error page omitted)')
+            expect((error as ApiError).body).toBe(cloudflare524)
+            expect(apiErrorMessage(error, 'Restart failed')).toBe('Restart failed')
+        })
+
+        it('keeps a short plain-text proxy error visible', async () => {
+            fetchMock.mockResolvedValueOnce(new Response('error code: 502', {
+                status: 502,
+                headers: { 'content-type': 'text/plain' }
+            }))
+            await expect(new ApiClient('t').restartMachineRunner('m1'))
+                .rejects.toThrow('HTTP 502 : error code: 502')
+        })
+
+        it('still puts the hub JSON error in the message', async () => {
+            const body = '{"error":"Runner is not supervised"}'
+            fetchMock.mockResolvedValueOnce(new Response(body, { status: 409 }))
+            const error = await new ApiClient('t').restartMachineRunner('m1').catch((e: unknown) => e)
+            expect((error as ApiError).message).toBe(`HTTP 409 : ${body}`)
+            expect(apiErrorMessage(error, 'fallback')).toBe('Runner is not supervised')
+        })
+
+        it('covers the auth, bind, bridge and Cursor migration paths', async () => {
+            const api = new ApiClient('t')
+            fetchMock.mockResolvedValueOnce(html524())
+            await expect(api.authenticate({ accessToken: 'x' })).rejects.toThrow('Auth failed: HTTP 524 : (HTML error page omitted)')
+            fetchMock.mockResolvedValueOnce(html524())
+            await expect(api.bind({ initData: 'i', accessToken: 'x' })).rejects.toThrow('Bind failed: HTTP 524 : (HTML error page omitted)')
+            fetchMock.mockResolvedValueOnce(html524())
+            await expect(api.bridgeModelError('s1', 'e1')).rejects.toThrow('HTTP 524 : (HTML error page omitted)')
+            fetchMock.mockResolvedValueOnce(html524())
+            await expect(api.migrateCursorSessionToAcp('s1')).rejects.toThrow('HTTP 524 : (HTML error page omitted)')
+        })
+
+        it('classifies by content type, by body prefix, and caps long text', () => {
+            expect(errorBodyForMessage('<p>oops</p>', 'text/html')).toBe('(HTML error page omitted)')
+            expect(errorBodyForMessage('  <!doctype HTML><html></html>', 'text/plain')).toBe('(HTML error page omitted)')
+            expect(errorBodyForMessage('<HTML><body>x</body></HTML>', null)).toBe('(HTML error page omitted)')
+            expect(errorBodyForMessage('', 'text/html')).toBe('')
+            const long = 'x'.repeat(1_000)
+            expect(errorBodyForMessage(long, 'text/plain')).toBe(`${'x'.repeat(300)}…`)
+        })
     })
 
     it('passes an optional maxBytes bound to session file reads', async () => {
@@ -191,6 +247,22 @@ describe('ApiClient error mapping', () => {
             store: null
         })
         expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/sessions/session%20cursor/cursor-chat-store')
+    })
+
+    it('forwards an abort signal to session file search', async () => {
+        fetchMock.mockResolvedValueOnce(
+            new Response(JSON.stringify({ success: true, files: [] }), { status: 200 })
+        )
+
+        const controller = new AbortController()
+        const api = new ApiClient('test-token')
+        await expect(api.searchSessionFiles('session-1', 'src', 50, controller.signal)).resolves.toEqual({
+            success: true,
+            files: [],
+        })
+
+        const [, init] = fetchMock.mock.calls[0] ?? []
+        expect(init?.signal).toBe(controller.signal)
     })
 
     it('generates a title and saves the summary through separate session endpoints', async () => {
@@ -348,13 +420,78 @@ describe('ApiClient error mapping', () => {
     })
 
     it('asks for the hub follow-up default when no mode is selected', async () => {
-        fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }))
+        fetchMock
+            .mockResolvedValueOnce(new Response(JSON.stringify({ followUpDefault: 'steer' }), { status: 200 }))
+            .mockImplementation(async () => new Response(JSON.stringify({}), { status: 200 }))
+
+        const api = new ApiClient('test-token')
+        await api.sendMessage('s1', 'hello', 'local-1')
+        await api.sendMessage('s1', 'again', 'local-2')
+
+        expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
+            '/api/hub-settings',
+            '/api/sessions/s1/messages',
+            '/api/sessions/s1/messages',
+        ])
+        expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({
+            text: 'hello', localId: 'local-1', deliveryMode: 'default',
+        })
+    })
+
+    it('queues on a hub without a follow-up default, which rejects default', async () => {
+        fetchMock
+            .mockResolvedValueOnce(new Response(JSON.stringify({ sessionSummaryInChat: false }), { status: 200 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }))
 
         await new ApiClient('test-token').sendMessage('s1', 'hello', 'local-1')
 
-        expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
-            text: 'hello', localId: 'local-1', deliveryMode: 'default',
+        expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({
+            text: 'hello', localId: 'local-1', deliveryMode: 'queue',
         })
+    })
+
+    it('queues when the hub settings cannot be read, and asks again on the next send', async () => {
+        fetchMock
+            .mockResolvedValueOnce(new Response('unavailable', { status: 503 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({ followUpDefault: 'steer' }), { status: 200 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }))
+
+        const api = new ApiClient('test-token')
+        await api.sendMessage('s1', 'hello', 'local-1')
+        await api.sendMessage('s1', 'again', 'local-2')
+
+        expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({
+            text: 'hello', localId: 'local-1', deliveryMode: 'queue',
+        })
+        expect(fetchMock.mock.calls[2]?.[0]).toBe('/api/hub-settings')
+        expect(JSON.parse(String(fetchMock.mock.calls[3]?.[1]?.body))).toEqual({
+            text: 'again', localId: 'local-2', deliveryMode: 'default',
+        })
+    })
+
+    it('keeps a successful settings read when a concurrent probe fails', async () => {
+        let failProbe!: (response: Response) => void
+        fetchMock
+            .mockImplementationOnce(() => new Promise<Response>((resolve) => { failProbe = resolve }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({ followUpDefault: 'steer' }), { status: 200 }))
+            .mockImplementation(async () => new Response(JSON.stringify({}), { status: 200 }))
+
+        const api = new ApiClient('test-token')
+        const send = api.sendMessage('s1', 'hello', 'local-1')
+        await api.getHubSettings()
+        failProbe(new Response('unavailable', { status: 503 }))
+        await send
+        await api.sendMessage('s1', 'again', 'local-2')
+
+        expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
+            '/api/hub-settings',
+            '/api/hub-settings',
+            '/api/sessions/s1/messages',
+            '/api/sessions/s1/messages',
+        ])
+        expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toMatchObject({ deliveryMode: 'default' })
+        expect(JSON.parse(String(fetchMock.mock.calls[3]?.[1]?.body))).toMatchObject({ deliveryMode: 'default' })
     })
 
     it('posts a steer for a queued message', async () => {
@@ -608,6 +745,105 @@ describe('ApiClient auth proxy redirect', () => {
 
         const api = new ApiClient('test-token', { baseUrl: 'https://hub.example' })
         await expect(run(api)).rejects.toBeInstanceOf(AuthProxyRedirectError)
+    })
+
+    // The negative-only cases above (every call site rejecting when the retry
+    // itself fails) never exercised a redirect the browser CAN follow -- the
+    // case that actually matters for sign-in, which cannot function at all
+    // behind a proxy that legitimately redirects it. authenticate() and
+    // bind() go through the plain, unmodified fetchThroughAuthProxy (same
+    // as ~88 other authenticated writes in this client), which always
+    // retries regardless of body -- this proves a followable redirect still
+    // completes sign-in, not just that an unfollowable one fails the same
+    // way it always did.
+    it('authenticate succeeds through a same-origin redirect the browser follows', async () => {
+        fetchMock
+            .mockResolvedValueOnce(opaqueRedirect())
+            .mockResolvedValueOnce({ type: 'basic', status: 200, ok: true, json: async () => ({ token: 'tok', machineId: 'm' }) } as unknown as Response)
+
+        const api = new ApiClient('test-token', { baseUrl: 'https://hub.example' })
+        await expect(api.authenticate({ accessToken: 'token' })).resolves.toMatchObject({ token: 'tok' })
+    })
+
+    it('bind succeeds through a same-origin redirect the browser follows', async () => {
+        fetchMock
+            .mockResolvedValueOnce(opaqueRedirect())
+            .mockResolvedValueOnce({ type: 'basic', status: 200, ok: true, json: async () => ({ token: 'tok', machineId: 'm' }) } as unknown as Response)
+
+        const api = new ApiClient('test-token', { baseUrl: 'https://hub.example' })
+        await expect(api.bind({ initData: 'init', accessToken: 'token' })).resolves.toMatchObject({ token: 'tok' })
+    })
+
+    // Unlike authenticate()/bind() above, the GitHub credential PUT routes
+    // through requestCredential -> fetchCredentialThroughAuthProxy, which
+    // refuses ANY intercepted redirect outright, never retrying -- even one
+    // the browser could follow. This is the one case in this client that
+    // deliberately stays refused: a leaked GitHub PAT works against GitHub
+    // indefinitely and HAPI cannot revoke it, unlike a hub session token.
+    it('setGithubCredential refuses a same-origin redirect the browser could otherwise follow, unlike authenticate/bind', async () => {
+        fetchMock
+            .mockResolvedValueOnce(opaqueRedirect())
+            .mockResolvedValueOnce({ type: 'basic', status: 200, ok: true, json: async () => ({}) } as unknown as Response)
+
+        const api = new ApiClient('test-token', { baseUrl: 'https://hub.example' })
+        await expect(api.setGithubCredential('github_pat_secret', 0)).rejects.toBeInstanceOf(AuthProxyRedirectError)
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    // Unlike the redirect guard, this constrains a capability being
+    // introduced, not an existing flow people already depend on -- nobody
+    // saves a GitHub PAT over LAN HTTP today, because the feature doesn't
+    // exist without this diff. Refuses outright, before any network call.
+    it('setGithubCredential refuses outright over a non-loopback cleartext origin, without making any network call', async () => {
+        const api = new ApiClient('test-token', { baseUrl: 'http://192.168.1.50:3006' })
+        await expect(api.setGithubCredential('github_pat_secret', 0)).rejects.toThrow(/requires HTTPS/)
+        expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    it('setGithubCredential allows cleartext HTTP on localhost -- that traffic never leaves the machine', async () => {
+        fetchMock.mockResolvedValueOnce({ type: 'basic', status: 200, ok: true, json: async () => ({}) } as unknown as Response)
+
+        const api = new ApiClient('test-token', { baseUrl: 'http://localhost:3006' })
+        await expect(api.setGithubCredential('github_pat_secret', 0)).resolves.toBeTruthy()
+    })
+
+    it('setGithubCredential allows cleartext HTTP on 127.0.0.1', async () => {
+        fetchMock.mockResolvedValueOnce({ type: 'basic', status: 200, ok: true, json: async () => ({}) } as unknown as Response)
+
+        const api = new ApiClient('test-token', { baseUrl: 'http://127.0.0.1:3006' })
+        await expect(api.setGithubCredential('github_pat_secret', 0)).resolves.toBeTruthy()
+    })
+
+    // URL.hostname returns IPv6 loopback bracketed ('[::1]'), not '::1' --
+    // a naive check against the unbracketed form alone would incorrectly
+    // refuse this legitimate loopback deployment.
+    it('setGithubCredential allows cleartext HTTP on the bracketed IPv6 loopback address', async () => {
+        fetchMock.mockResolvedValueOnce({ type: 'basic', status: 200, ok: true, json: async () => ({}) } as unknown as Response)
+
+        const api = new ApiClient('test-token', { baseUrl: 'http://[::1]:3006' })
+        await expect(api.setGithubCredential('github_pat_secret', 0)).resolves.toBeTruthy()
+    })
+
+    // clearGithubCredential and recheckGithubCredential carry no body at all -- the PAT isn't
+    // sent in either request, so unlike setGithubCredential they have nothing
+    // fetchCredentialThroughAuthProxy protects, and must behave like any other write: succeed
+    // through a followable redirect rather than refusing one that would have worked.
+    it('clearGithubCredential succeeds through a same-origin redirect the browser follows', async () => {
+        fetchMock
+            .mockResolvedValueOnce(opaqueRedirect())
+            .mockResolvedValueOnce({ type: 'basic', status: 200, ok: true, json: async () => ({ configured: false }) } as unknown as Response)
+
+        const api = new ApiClient('test-token', { baseUrl: 'https://hub.example' })
+        await expect(api.clearGithubCredential(0)).resolves.toMatchObject({ configured: false })
+    })
+
+    it('recheckGithubCredential succeeds through a same-origin redirect the browser follows', async () => {
+        fetchMock
+            .mockResolvedValueOnce(opaqueRedirect())
+            .mockResolvedValueOnce({ type: 'basic', status: 200, ok: true, json: async () => ({ configured: true }) } as unknown as Response)
+
+        const api = new ApiClient('test-token', { baseUrl: 'https://hub.example' })
+        await expect(api.recheckGithubCredential()).resolves.toMatchObject({ configured: true })
     })
 
     it('getGeneratedImageBlob rejects with AuthProxyRedirectError on the 304 cache re-read', async () => {

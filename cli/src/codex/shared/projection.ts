@@ -381,9 +381,15 @@ export class SharedCodexProjection {
         if (!Array.isArray(turns)) return;
         const titleRevision = this.titleRevision;
         let latestTitle: string | undefined;
+        const legacy = this.session.getMetadata()?.codexLegacyTurns;
+        // Until bind captures the legacy turns, any replay (e.g. a hub reconnect) would re-insert them (#2086).
+        if (legacy && !legacy[this.parentThreadId ?? this.threadId]) return;
+        const stored = legacy?.[this.threadId];
         for (const value of turns) {
             const turn = record(value);
             if (!Array.isArray(turn.items)) continue;
+            // The legacy launcher already stored this turn without stable ids (#2086).
+            if (stored?.includes(string(turn.id) ?? '')) continue;
             for (const item of turn.items) {
                 const params = { threadId: this.threadId, turnId: turn.id, item };
                 const titleKey = `${string(turn.id) ?? 'thread'}:${record(item).id}`;
@@ -412,10 +418,12 @@ export class SharedCodexProjection {
         // Restore the latest active/terminal state without overriding newer live events.
         if (replayChildLifecycle && this.parentThreadId) {
             const last = record(turns.at(-1));
+            const lastId = string(last.id);
             // A snapshot containing the observed turn is at least as recent as
             // that turn's start. An absent ID means newer work has already arrived.
             const includesCurrent = !this.latestChildTurnId || turns.some(turn => record(turn).id === this.latestChildTurnId);
-            if (includesCurrent && string(last.id) && ['inProgress', 'completed', 'failed', 'interrupted'].includes(String(last.status))) {
+            // Do not re-emit lifecycle updates for a legacy turn already skipped above (#2086).
+            if (includesCurrent && lastId && !stored?.includes(lastId) && ['inProgress', 'completed', 'failed', 'interrupted'].includes(String(last.status))) {
                 for (const previous of turns.slice(0, -1)) {
                     const id = string(record(previous).id);
                     if (id) this.supersededChildTurns.add(id);

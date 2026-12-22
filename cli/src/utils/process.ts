@@ -10,9 +10,16 @@ export const isWindows = (): boolean => process.platform === 'win32';
 /** Bound hung WMI/tasklist/ps so a wedged spawn cannot darken the runner (#1911 Overseer B3). */
 const SPAWN_SYNC_TIMEOUT_MS = 10_000;
 
-export function isProcessAlive(pid: number): boolean {
+export type ProcessLiveness = 'alive' | 'exited' | 'unknown';
+
+/**
+ * 'unknown' only on Windows, when tasklist failed (e.g. timed out) and the
+ * signal-0 fallback threw: that fallback is unreliable on win32, so its
+ * failure is not proof that the process exited.
+ */
+export function probeProcessLiveness(pid: number): ProcessLiveness {
   if (!Number.isFinite(pid) || pid <= 0) {
-    return false;
+    return 'exited';
   }
 
   // Windows: prefer tasklist. Bun/Node `process.kill(pid, 0)` is unreliable as a
@@ -26,8 +33,8 @@ export function isProcessAlive(pid: number): boolean {
       );
       if (!result.error && result.status === 0) {
         const out = (result.stdout?.toString() ?? '').trim();
-        if (!out || /no tasks/i.test(out)) return false;
-        return new RegExp(`(^|\\D)${pid}(\\D|$)`).test(out);
+        if (!out || /no tasks/i.test(out)) return 'exited';
+        return new RegExp(`(^|\\D)${pid}(\\D|$)`).test(out) ? 'alive' : 'exited';
       }
     } catch {
       // fall through to signal-0 probe
@@ -36,10 +43,14 @@ export function isProcessAlive(pid: number): boolean {
 
   try {
     process.kill(pid, 0);
-    return true;
+    return 'alive';
   } catch {
-    return false;
+    return isWindows() ? 'unknown' : 'exited';
   }
+}
+
+export function isProcessAlive(pid: number): boolean {
+  return probeProcessLiveness(pid) === 'alive';
 }
 
 /**
@@ -291,9 +302,12 @@ export function windowsProcessTreeCimCommand(pid: number): string {
     // parent links from the same observation, rather than querying each parent.
     '$processes=@(Get-CimInstance Win32_Process)',
     'if($processes.Count -eq 0 -or -not ($processes | Where-Object ProcessId -eq $PID)){ throw "Incomplete process snapshot" }',
+    '$created=@{}',
+    'foreach($process in $processes){ if($null -ne $process.CreationDate){ $created[[long]$process.ProcessId]=$process.CreationDate } }',
     '$children=@{}',
     'foreach($process in $processes){',
     '  $parent=[long]$process.ParentProcessId',
+    '  if($null -ne $created[$parent] -and $null -ne $process.CreationDate -and $created[$parent] -gt $process.CreationDate){ continue }',
     '  if(-not $children.ContainsKey($parent)){ $children[$parent]=[System.Collections.Generic.List[long]]::new() }',
     '  $children[$parent].Add([long]$process.ProcessId)',
     '}',
@@ -427,6 +441,12 @@ function collectProcessTree(pid: number): number[] | 'scan_failed' {
 
   pids.push(pid);
   return pids;
+}
+
+export function collectProcessTreePids(pid: number): number[] | 'scan_failed' {
+  const n = typeof pid === 'number' ? pid : Number(pid);
+  if (!Number.isFinite(n) || n <= 0) return 'scan_failed';
+  return isWindows() ? collectWindowsProcessTree(n) : collectProcessTree(n);
 }
 
 /**

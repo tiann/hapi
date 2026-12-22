@@ -86,7 +86,7 @@ import type {
     UsageSummaryResponse,
     UploadFileResponse
 } from '@hapi/protocol/apiTypes'
-import { fetchThroughAuthProxy } from '@/api/authProxy'
+import { fetchCredentialThroughAuthProxy, fetchThroughAuthProxy, isCleartextOrigin } from '@/api/authProxy'
 import { FOLLOW_SESSION_REDIRECTS_HEADER } from '@hapi/protocol'
 import type { SessionReadState, SessionReadStateRequest, AgentFlavor, MessageDeliveryMode } from '@hapi/protocol'
 import type { PasskeyListResponse, PasskeyBrowserStartRequest, PasskeyBrowserStartResponse, PasskeyBrowserExchangeResponse } from '@hapi/protocol'
@@ -149,6 +149,46 @@ export interface TranscriptionCredentialsUpdate {
     qwenRealtime?: string | null
     /** null resets to the hub default (1800s) */
     elevenLabsMaxDurationSeconds?: number | null
+}
+
+export type GithubCredentialCheckResult = 'valid' | 'invalid' | 'expired' | 'rate_limited' | 'error'
+
+export interface GithubCredentialCheck {
+    result: GithubCredentialCheckResult
+    login: string | null
+    /** ISO 8601, or null when GitHub reported no expiry. */
+    expiresAt: string | null
+    /**
+     * Only meaningful when `result === 'expired'`. 'confirmed' when
+     * GitHub's own rejection message said so; 'inferred' when classified
+     * purely by comparing the recorded expiry to the clock, with no
+     * evidence of whether a rejection or the expiry happened first.
+     */
+    expiredReason: 'confirmed' | 'inferred' | null
+    visibleRepoCount: number | null
+    visibleRepos: string[]
+    hasMoreRepos: boolean
+    /** Set when identity succeeded but the repo-visibility probe itself failed (distinct from a confirmed zero). */
+    visibleReposError: string | null
+    classicScopes: string[] | null
+    error: string | null
+    checkedAt: string
+}
+
+export interface GithubCredentialStatus {
+    configured: boolean
+    hint: string | null
+    broadScopeWarning: boolean
+    check: GithubCredentialCheck | null
+    /**
+     * The date actually used to infer an `expired`/`inferred` result --
+     * separate from `check.expiresAt`, which can carry a different,
+     * fresher (but unconfirmed) date from the same response's own header.
+     * `null` when nothing has ever been confirmed for this token.
+     */
+    confirmedExpiresAt: string | null
+    /** Echo back as `expectedRevision` on the next setGithubCredential call. */
+    revision: number
 }
 
 // Keep scoped content-search bodies comfortably below the Hub's 256 KiB
@@ -235,6 +275,32 @@ function parseErrorDisplay(bodyText: string): string | undefined {
     }
 }
 
+const MAX_ERROR_BODY_IN_MESSAGE = 300
+const HTML_ERROR_BODY_PLACEHOLDER = '(HTML error page omitted)'
+
+/**
+ * Error-body text that is safe to put in `Error.message`. A reverse proxy in
+ * front of the hub can answer with its own HTML error page (e.g. a Cloudflare
+ * 524); that page must not surface verbatim wherever the message is shown.
+ * Short plain-text proxy errors (`error code: 502`) stay visible, and long
+ * text is capped. Callers keep the raw body in `ApiError.body`.
+ */
+export function errorBodyForMessage(body: string, contentType: string | null): string {
+    const trimmed = body.trim()
+    if (!trimmed) return ''
+    const head = trimmed.slice(0, 64).toLowerCase()
+    if (
+        contentType?.toLowerCase().includes('text/html')
+        || head.startsWith('<!doctype html')
+        || head.startsWith('<html')
+    ) {
+        return HTML_ERROR_BODY_PLACEHOLDER
+    }
+    return trimmed.length > MAX_ERROR_BODY_IN_MESSAGE
+        ? `${trimmed.slice(0, MAX_ERROR_BODY_IN_MESSAGE)}…`
+        : trimmed
+}
+
 /**
  * User-facing message for a failed API call: unwrap the hub's human error
  * string instead of leaking the raw `HTTP <status>: <body>` envelope.
@@ -266,6 +332,7 @@ export class ApiClient {
     private readonly baseUrl: string | null
     private readonly getToken: (() => string | null) | null
     private readonly onUnauthorized: (() => Promise<string | null>) | null
+    private followUpDefaultSupport: Promise<boolean> | null = null
 
     constructor(token: string, options?: ApiClientOptions) {
         this.token = token
@@ -325,7 +392,85 @@ export class ApiClient {
             const body = await res.text().catch(() => '')
             const code = parseErrorCode(body)
             throw new ApiError(
-                `HTTP ${res.status} ${res.statusText}: ${body}`,
+                `HTTP ${res.status} ${res.statusText}: ${errorBodyForMessage(body, res.headers.get('content-type'))}`,
+                res.status,
+                code,
+                body || undefined
+            )
+        }
+
+        return await res.json() as T
+    }
+
+    /**
+     * Like {@link request}, but for a request that actually CARRIES the GitHub PAT in its body --
+     * routes through {@link fetchCredentialThroughAuthProxy} instead of
+     * {@link fetchThroughAuthProxy}, which refuses outright on any intercepted redirect rather
+     * than retrying. Deliberately a separate, identically-shaped method rather than a parameter
+     * on `request` itself: the choice of which method to call is the visible, reviewable
+     * declaration that a credential-bearing body needs this protection, not a flag a future
+     * caller could pass incorrectly or forget. See fetchCredentialThroughAuthProxy's own comment
+     * for why this credential specifically warrants it where `request`'s other ~88 write call
+     * sites don't. Only `setGithubCredential` (the PUT) qualifies -- clear/recheck carry no body
+     * at all, so they stay on `request` like everything else.
+     */
+    private async requestCredential<T>(
+        path: string,
+        init?: RequestInit,
+        attempt: number = 0,
+        overrideToken?: string | null
+    ): Promise<T> {
+        // Same third-party-unrevocable-vs-hub-revocable asymmetry that justifies
+        // fetchCredentialThroughAuthProxy's redirect refusal (see its own comment for the full
+        // reasoning) -- its third appearance in this feature, now at the transport layer: the
+        // documented cleartext-LAN browser/PWA path (docs/guide/faq.md) is an accepted tradeoff
+        // for the hub's OWN session token, which the hub itself can revoke. Extending that same
+        // unencrypted channel to also carry a GitHub PAT hands the identical exposure to a
+        // credential the hub has no say over revoking. Loopback is exempt -- that traffic never
+        // leaves the machine, so there is no network to observe it on. Unlike the redirect guard,
+        // this is a constraint on a capability that doesn't exist anywhere else yet, not a
+        // restriction on a flow people already depend on -- the two is-this-too-broad misses
+        // earlier in this feature were both regressions against existing behavior; this isn't.
+        if (isCleartextOrigin(new URL(this.buildUrl(path), window.location.href))) {
+            throw new Error(
+                'Saving a GitHub token requires HTTPS outside localhost. Run `hapi hub --relay`, or place an HTTPS reverse proxy/tunnel in front of the hub, then retry from its HTTPS URL.'
+            )
+        }
+
+        const headers = new Headers(init?.headers)
+        const liveToken = this.getToken ? this.getToken() : null
+        const authToken = overrideToken !== undefined
+            ? (overrideToken ?? (liveToken ?? this.token))
+            : (liveToken ?? this.token)
+        if (authToken) {
+            headers.set('authorization', `Bearer ${authToken}`)
+        }
+        headers.set(FOLLOW_SESSION_REDIRECTS_HEADER, '1')
+        if (init?.body !== undefined && !(init.body instanceof FormData) && !headers.has('content-type')) {
+            headers.set('content-type', 'application/json')
+        }
+
+        const res = await fetchCredentialThroughAuthProxy(this.buildUrl(path), {
+            ...init,
+            headers
+        })
+
+        if (res.status === 401) {
+            if (attempt === 0 && this.onUnauthorized) {
+                const refreshed = await this.onUnauthorized()
+                if (refreshed) {
+                    this.token = refreshed
+                    return await this.requestCredential<T>(path, init, attempt + 1, refreshed)
+                }
+            }
+            throw new Error('Session expired. Please sign in again.')
+        }
+
+        if (!res.ok) {
+            const body = await res.text().catch(() => '')
+            const code = parseErrorCode(body)
+            throw new ApiError(
+                `HTTP ${res.status} ${res.statusText}: ${errorBodyForMessage(body, res.headers.get('content-type'))}`,
                 res.status,
                 code,
                 body || undefined
@@ -336,7 +481,7 @@ export class ApiClient {
     }
 
     async authenticate(
-        auth: { initData: string } | { accessToken: string } | { passkeySession: string },
+        auth: { initData: string } | { accessToken: string } | { passkeySession: string } | { cloudflareAccess: true },
         options?: { signal?: AbortSignal }
     ): Promise<AuthResponse> {
         const res = await fetchThroughAuthProxy(this.buildUrl('/api/auth'), {
@@ -358,7 +503,8 @@ export class ApiClient {
                 throw error
             }
             const code = parseErrorCode(body)
-            const detail = body ? `: ${body}` : ''
+            const shown = errorBodyForMessage(body, res.headers.get('content-type'))
+            const detail = shown ? `: ${shown}` : ''
             throw new ApiError(`Auth failed: HTTP ${res.status} ${res.statusText}${detail}`, res.status, code, body || undefined)
         }
 
@@ -375,7 +521,8 @@ export class ApiClient {
         if (!res.ok) {
             const text = await res.text().catch(() => '')
             const code = parseErrorCode(text)
-            const detail = text ? `: ${text}` : ''
+            const shown = errorBodyForMessage(text, res.headers.get('content-type'))
+            const detail = shown ? `: ${shown}` : ''
             throw new ApiError(`${label}: HTTP ${res.status} ${res.statusText}${detail}`, res.status, code, text || undefined)
         }
         return await res.json() as T
@@ -410,7 +557,8 @@ export class ApiClient {
         if (!res.ok) {
             const body = await res.text().catch(() => '')
             const code = parseErrorCode(body)
-            const detail = body ? `: ${body}` : ''
+            const shown = errorBodyForMessage(body, res.headers.get('content-type'))
+            const detail = shown ? `: ${shown}` : ''
             throw new ApiError(`Bind failed: HTTP ${res.status} ${res.statusText}${detail}`, res.status, code, body || undefined)
         }
 
@@ -766,11 +914,12 @@ export class ApiClient {
         return await res.blob()
     }
 
-    async readSessionFile(sessionId: string, path: string, maxBytes?: number): Promise<FileReadResponse> {
+    async readSessionFile(sessionId: string, path: string, maxBytes?: number, signal?: AbortSignal): Promise<FileReadResponse> {
         const params = new URLSearchParams()
         params.set('path', path)
         if (maxBytes !== undefined) params.set('maxBytes', String(maxBytes))
-        return await this.request<FileReadResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/file?${params.toString()}`)
+        const url = `/api/sessions/${encodeURIComponent(sessionId)}/file?${params.toString()}`
+        return await this.request<FileReadResponse>(url, signal ? { signal } : undefined)
     }
 
     async listSessionDirectory(sessionId: string, path?: string): Promise<ListDirectoryResponse> {
@@ -879,6 +1028,10 @@ export class ApiClient {
         scheduledAt?: number | null,
         deliveryMode?: MessageDeliveryMode,
     ): Promise<void> {
+        // No explicit mode: the hub applies its follow-up default. Hubs that do
+        // not advertise one reject `default`, so ask those to queue instead.
+        const resolvedDeliveryMode = deliveryMode
+            ?? (await this.hubSupportsFollowUpDefault() ? 'default' : 'queue')
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
             method: 'POST',
             body: JSON.stringify({
@@ -886,8 +1039,7 @@ export class ApiClient {
                 localId: localId ?? undefined,
                 attachments: attachments ?? undefined,
                 scheduledAt: scheduledAt ?? undefined,
-                // No explicit mode: the hub applies its follow-up default.
-                deliveryMode: deliveryMode ?? 'default',
+                deliveryMode: resolvedDeliveryMode,
             })
         })
     }
@@ -1039,7 +1191,7 @@ export class ApiClient {
         if (!res.ok) {
             const detail = body?.error ?? text
             throw new ApiError(
-                `HTTP ${res.status} ${res.statusText}: ${detail}`,
+                `HTTP ${res.status} ${res.statusText}: ${body?.error ?? errorBodyForMessage(text, res.headers.get('content-type'))}`,
                 res.status,
                 undefined,
                 detail || undefined
@@ -1121,7 +1273,7 @@ export class ApiClient {
         if (parsed && typeof parsed === 'object' && 'ok' in parsed) {
             return parsed
         }
-        throw new Error(`HTTP ${res.status} ${res.statusText}: ${text}`)
+        throw new Error(`HTTP ${res.status} ${res.statusText}: ${errorBodyForMessage(text, res.headers.get('content-type'))}`)
     }
 
     async switchSession(sessionId: string): Promise<void> {
@@ -1226,7 +1378,25 @@ export class ApiClient {
     }
 
     async getHubSettings(): Promise<HubSettingsResponse> {
-        return await this.request<HubSettingsResponse>('/api/hub-settings')
+        const settings = await this.request<HubSettingsResponse>('/api/hub-settings')
+        this.followUpDefaultSupport = Promise.resolve(settings.followUpDefault !== undefined)
+        return settings
+    }
+
+    /** Hubs before the follow-up default omit `followUpDefault` and reject `deliveryMode: 'default'`. */
+    private hubSupportsFollowUpDefault(): Promise<boolean> {
+        if (this.followUpDefaultSupport) return this.followUpDefaultSupport
+        const probe: Promise<boolean> = this.getHubSettings()
+            .then((settings) => settings.followUpDefault !== undefined)
+            .catch(() => {
+                // Another settings read may have succeeded meanwhile; use it.
+                if (this.followUpDefaultSupport !== probe) return this.followUpDefaultSupport ?? false
+                // Queue this send; ask again on the next one.
+                this.followUpDefaultSupport = null
+                return false
+            })
+        this.followUpDefaultSupport = probe
+        return probe
     }
 
     async updateHubSettings(settings: UpdateHubSettingsRequest): Promise<HubSettingsResponse> {
@@ -1579,6 +1749,20 @@ export class ApiClient {
         })
     }
 
+    /** #1717: manually mark a blocked session as not blocked, with a rationale. */
+    async acknowledgeSessionBlocked(
+        sessionId: string,
+        reason: string,
+        observed?: { at: number; key: string }
+    ): Promise<void> {
+        await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/blocked-ack`, {
+            method: 'PUT',
+            body: JSON.stringify(observed === undefined
+                ? { reason }
+                : { reason, observedAt: observed.at, observedKey: observed.key })
+        })
+    }
+
     async clearStaleSessionJob(sessionId: string, job: AttachedJob): Promise<void> {
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/jobs/${encodeURIComponent(job.key)}/clear-stale`, {
             method: 'POST', body: JSON.stringify({ runId: job.runId, startedAt: job.startedAt, heartbeatAt: job.heartbeatAt })
@@ -1767,6 +1951,34 @@ export class ApiClient {
         return await this.request('/api/voice/transcription/credentials', {
             method: 'PUT',
             body: JSON.stringify(update),
+        })
+    }
+
+    async fetchGithubCredential(): Promise<GithubCredentialStatus> {
+        return await this.request('/api/settings/github-credential')
+    }
+
+    async setGithubCredential(token: string, expectedRevision: number): Promise<GithubCredentialStatus> {
+        return await this.requestCredential('/api/settings/github-credential', {
+            method: 'PUT',
+            body: JSON.stringify({ token, expectedRevision }),
+        })
+    }
+
+    async clearGithubCredential(expectedRevision: number): Promise<GithubCredentialStatus> {
+        // Unlike setGithubCredential, this carries no body at all -- the PAT stays on the hub,
+        // never sent back in this request -- so it has nothing fetchCredentialThroughAuthProxy
+        // protects and belongs on the ordinary path like every other write.
+        return await this.request(`/api/settings/github-credential?expectedRevision=${expectedRevision}`, {
+            method: 'DELETE',
+        })
+    }
+
+    async recheckGithubCredential(): Promise<GithubCredentialStatus> {
+        // Same reasoning as clearGithubCredential: no body, nothing the PAT guard protects here
+        // -- this re-validates whatever token is already stored server-side.
+        return await this.request('/api/settings/github-credential/recheck', {
+            method: 'POST',
         })
     }
 

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ShareTurnDialog, inlineBlobImageSources } from './ShareTurnDialog'
@@ -41,8 +41,53 @@ function renderDialog(getGeneratedMediaBlob: (imageId: string) => Promise<Blob>,
 }
 
 afterEach(() => {
+    cleanup()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+})
+
+describe('ShareTurnDialog', () => {
+    it('gives the icon-only Agent metadata an accessible name', () => {
+        render(
+            <I18nProvider>
+                <ShareTurnDialog
+                    isOpen={true}
+                    title="Shared turn"
+                    metadataItems={[{
+                        key: 'agent',
+                        text: 'codex',
+                        flavor: 'codex',
+                        showIcon: true,
+                        showText: false,
+                    }]}
+                    sourceSnapshots={[]}
+                    onClose={vi.fn()}
+                />
+            </I18nProvider>
+        )
+
+        expect(screen.getByRole('img', { name: 'codex' })).toBeInTheDocument()
+    })
+
+    it('surfaces a metadata item title as a hover tooltip', () => {
+        render(
+            <I18nProvider>
+                <ShareTurnDialog
+                    isOpen={true}
+                    title="Shared turn"
+                    metadataItems={[{
+                        key: 'lastActive',
+                        text: '2 minutes ago',
+                        title: '2026-12-20 10:00:00',
+                    }]}
+                    sourceSnapshots={[]}
+                    onClose={vi.fn()}
+                />
+            </I18nProvider>
+        )
+
+        expect(screen.getByText('2 minutes ago')).toHaveAttribute('title', '2026-12-20 10:00:00')
+    })
 })
 
 describe('ShareTurnDialog generated-file lifecycle', () => {

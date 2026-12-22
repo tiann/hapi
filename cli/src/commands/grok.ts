@@ -11,13 +11,7 @@ export const grokCommand: CommandDefinition = {
     requiresRuntimeAssets: true,
     run: async ({ commandArgs }) => {
         try {
-            const hasExplicitPermissionMode = commandArgs.includes('--permission-mode')
-            const normalizedArgs = hasExplicitPermissionMode
-                ? commandArgs
-                : commandArgs.flatMap((arg) => arg === '--yolo'
-                    ? ['--permission-mode', 'bypassPermissions']
-                    : [arg])
-            const options = parseRemoteAgentCommandOptions(normalizedArgs, Flavors.grok.permissionModes)
+            const options = parseRemoteAgentCommandOptions(commandArgs, Flavors.grok)
 
             await initializeToken()
             await maybeAutoStartServer()

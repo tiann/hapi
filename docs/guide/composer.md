@@ -36,7 +36,8 @@ To push a queued message into the running turn, press its **Steer** button.
 | Cursor | Yes for ACP sessions. Older stream-json Cursor sessions cannot steer. |
 | Antigravity | Yes when running over `agy acp`. The steer is folded in after any running tool call finishes. |
 | Pi | Yes |
-| Gemini, Kimi, Copilot, Grok Build, DeepSeek Harness | No — messages always queue |
+| Grok Build | Yes. Remote Steer folds the queued text into the running turn via `_x.ai/interject`. A CLI build without that method leaves the message queued. |
+| Gemini, Kimi, Copilot, DeepSeek Harness | No — messages always queue |
 
 Steer appears only while the session is active, a turn is running, and the session is controlled remotely (not from the local terminal). Scheduled messages cannot be steered.
 
@@ -44,9 +45,11 @@ If HAPI cannot confirm whether a steer reached the agent, the row says so and of
 
 With **Steer** as the follow-up default, the web app does this for you: the message is queued, then steered as if you had pressed the button. It stays queued, and is delivered when the turn ends, if the agent cannot steer, the turn cannot take it, an approval or question is waiting for your answer, an earlier message is still waiting, or a Claude session runs a CLI older than the hub. Scheduled messages, slash commands and messages with attachments always queue.
 
+To choose for one message, right-click **Send** (long-press on a touchscreen) while a turn is running and pick **Steer** or **Queue**.
+
 ### On iOS and Android
 
-The queued-message bar works the same way, with **Steer**, **Edit**, and **Cancel** per row. The native apps also let you steer at send time: while a steerable turn is running, **long-press Send** and choose **Send & steer into current turn**. A normal tap queues, except on iOS connected to a hub that has the follow-up default: there a tap follows that default, long-press also offers **Send & queue until the turn ends**, and the owner can change the default in iOS Settings.
+The queued-message bar works the same way, with **Steer**, **Edit**, and **Cancel** per row. The native apps also let you steer at send time: while a steerable turn is running, **long-press Send** and choose **Send & steer into current turn**. On a hub that has the follow-up default, a normal tap follows that default, long-press also offers a queue option (**Send & queue until the turn ends** on iOS, **Send & queue after current turn** on Android), and the owner can change the default in the app's Settings. A hub without that setting queues on tap.
 
 ## Scheduled send
 
@@ -115,7 +118,7 @@ The hub owner can enable one automatic retry after a transient Cursor model erro
 Typing a trigger character opens a suggestion list.
 
 - **`/` slash commands** — the agent's built-in commands plus user, project, and plugin commands the CLI discovers. Codex built-ins that HAPI cannot run remotely (for example `/review`, `/undo`, `/diff`) show a notice instead; use natural language or run them in the local Codex TUI.
-- **`@` session mentions** — mention another HAPI session. In the web app it becomes a chip; on send, the message includes that session's full ID so the agent can `inspect_peer` or `ping_peer` it (see [Peer sessions](./peer-sessions.md)). Inactive sessions are grouped in a collapsible section.
+- **`@` session mentions** — mention another HAPI session. In the web app it becomes a chip; on send, the message includes that session's full ID so the agent can `inspect_peer` or `ping_peer` it (see [Peer sessions](./peer-sessions.md)). Inactive sessions are grouped in a collapsible section. On desktop you can also drag a session from the sidebar into the composer.
 - **`@` file mentions** — Codex and Copilot sessions also list files from the session's working directory.
 - **`$` skills** — skills available to the session.
 

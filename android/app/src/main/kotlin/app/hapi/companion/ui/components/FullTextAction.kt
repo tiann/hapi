@@ -94,6 +94,18 @@ internal fun rememberFullTextCopy(source: String, revertAfterMs: Long? = null): 
     return FullTextCopyState(export = export, copied = copied, busy = busy, label = label, invoke = action)
 }
 
+/**
+ * The ACTION_SEND intent for a text: inline up to [CLIPBOARD_TEXT_LIMIT], as a
+ * UTF-8 file beyond it (Binder cannot carry a megabyte extra).
+ */
+internal suspend fun textShareIntent(context: Context, text: String): Intent =
+    if (text.length > CLIPBOARD_TEXT_LIMIT) textFileSendIntent(context, text) else {
+        Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+    }
+
 /** ACTION_SEND of [source] as a UTF-8 file in the app's text-export cache. */
 private suspend fun textFileSendIntent(context: Context, source: String): Intent {
     val file = withContext(Dispatchers.IO) {
@@ -111,8 +123,7 @@ private suspend fun textFileSendIntent(context: Context, source: String): Intent
 }
 
 /**
- * Opens the sharesheet for a text: inline up to [CLIPBOARD_TEXT_LIMIT], as a
- * UTF-8 file beyond it (Binder cannot carry a megabyte extra). Failures are
+ * Opens the sharesheet for a text (see [textShareIntent]). Failures are
  * silent — there is nothing to retry into but another tap.
  */
 @Composable
@@ -123,15 +134,7 @@ internal fun rememberTextShare(): (String) -> Unit {
         { text ->
             scope.launch {
                 try {
-                    val send = if (text.length > CLIPBOARD_TEXT_LIMIT) {
-                        textFileSendIntent(context, text)
-                    } else {
-                        Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, text)
-                        }
-                    }
-                    context.startActivity(Intent.createChooser(send, null))
+                    context.startActivity(Intent.createChooser(textShareIntent(context, text), null))
                 } catch (cancel: kotlinx.coroutines.CancellationException) {
                     throw cancel
                 } catch (_: Exception) {

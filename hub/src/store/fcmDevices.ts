@@ -1,6 +1,11 @@
 import type { Database } from 'bun:sqlite'
 
-import type { NativeDevicePlatform, StoredFcmDevice } from './types'
+import type {
+    NativeDevicePlatform,
+    NativePushPreferences,
+    NativePushPreferencesInput,
+    StoredFcmDevice
+} from './types'
 
 type DbFcmDeviceRow = {
     id: number
@@ -9,8 +14,60 @@ type DbFcmDeviceRow = {
     platform: string
     device_id: string
     push_key: string | null
+    preferences_json: string | null
     created_at: number
     updated_at: number
+}
+
+export function normalizeNativePushPreferences(
+    input: NativePushPreferencesInput
+): NativePushPreferences {
+    return {
+        ready: input.ready ?? true,
+        permissionRequest: input.permissionRequest ?? true,
+        inputRequest: input.inputRequest ?? true,
+        modelError: input.modelError ?? true
+    }
+}
+
+export function parseNativePushPreferences(raw: string | null | undefined): NativePushPreferences | null {
+    if (!raw) return null
+    try {
+        const parsed = JSON.parse(raw) as unknown
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+        const obj = parsed as Record<string, unknown>
+        return {
+            ready: typeof obj.ready === 'boolean' ? obj.ready : true,
+            permissionRequest: typeof obj.permissionRequest === 'boolean' ? obj.permissionRequest : true,
+            inputRequest: typeof obj.inputRequest === 'boolean' ? obj.inputRequest : true,
+            modelError: typeof obj.modelError === 'boolean' ? obj.modelError : true
+        }
+    } catch {
+        return null
+    }
+}
+
+/**
+ * Returns whether a native device wants push delivery for `eventType`.
+ * Unset preferences (`null`/`undefined`) and unknown future event types fail open (`true`).
+ */
+export function isNativePushEventEnabled(
+    preferences: NativePushPreferences | null | undefined,
+    eventType: string
+): boolean {
+    if (!preferences) return true
+    switch (eventType) {
+        case 'ready':
+            return preferences.ready
+        case 'permission-request':
+            return preferences.permissionRequest
+        case 'input-request':
+            return preferences.inputRequest
+        case 'model-error':
+            return preferences.modelError
+        default:
+            return true
+    }
 }
 
 function toStoredFcmDevice(row: DbFcmDeviceRow): StoredFcmDevice {
@@ -21,6 +78,7 @@ function toStoredFcmDevice(row: DbFcmDeviceRow): StoredFcmDevice {
         platform: row.platform as StoredFcmDevice['platform'],
         deviceId: row.device_id,
         pushKey: row.push_key,
+        preferences: parseNativePushPreferences(row.preferences_json),
         createdAt: row.created_at,
         updatedAt: row.updated_at
     }
@@ -29,15 +87,26 @@ function toStoredFcmDevice(row: DbFcmDeviceRow): StoredFcmDevice {
 export function upsertFcmDevice(
     db: Database,
     namespace: string,
-    device: { token: string; platform: NativeDevicePlatform; deviceId: string; pushKey?: string }
+    device: {
+        token: string
+        platform: NativeDevicePlatform
+        deviceId: string
+        pushKey?: string
+        preferences?: NativePushPreferencesInput
+    }
 ): void {
     const now = Date.now()
+    const hasPreferences = device.preferences !== undefined
+    const preferencesJson = hasPreferences
+        ? JSON.stringify(normalizeNativePushPreferences(device.preferences!))
+        : null
     const params = {
         namespace,
         token: device.token,
         platform: device.platform,
         device_id: device.deviceId,
         push_key: device.pushKey ?? null,
+        preferences_json: preferencesJson,
         created_at: now,
         updated_at: now
     }
@@ -52,18 +121,36 @@ export function upsertFcmDevice(
               AND (namespace != @namespace OR device_id != @device_id OR platform != @platform)
         `).run(params)
 
-        db.prepare(`
-            INSERT INTO fcm_devices (
-                namespace, token, platform, device_id, push_key, created_at, updated_at
-            ) VALUES (
-                @namespace, @token, @platform, @device_id, @push_key, @created_at, @updated_at
-            )
-            ON CONFLICT(namespace, device_id, platform)
-            DO UPDATE SET
-                token = excluded.token,
-                push_key = excluded.push_key,
-                updated_at = excluded.updated_at
-        `).run(params)
+        if (hasPreferences) {
+            db.prepare(`
+                INSERT INTO fcm_devices (
+                    namespace, token, platform, device_id, push_key, preferences_json, created_at, updated_at
+                ) VALUES (
+                    @namespace, @token, @platform, @device_id, @push_key, @preferences_json, @created_at, @updated_at
+                )
+                ON CONFLICT(namespace, device_id, platform)
+                DO UPDATE SET
+                    token = excluded.token,
+                    push_key = excluded.push_key,
+                    preferences_json = excluded.preferences_json,
+                    updated_at = excluded.updated_at
+            `).run(params)
+        } else {
+            // When preferences are omitted (e.g. legacy client or token-only
+            // refresh), preserve any previously saved per-device filter.
+            db.prepare(`
+                INSERT INTO fcm_devices (
+                    namespace, token, platform, device_id, push_key, preferences_json, created_at, updated_at
+                ) VALUES (
+                    @namespace, @token, @platform, @device_id, @push_key, NULL, @created_at, @updated_at
+                )
+                ON CONFLICT(namespace, device_id, platform)
+                DO UPDATE SET
+                    token = excluded.token,
+                    push_key = excluded.push_key,
+                    updated_at = excluded.updated_at
+            `).run(params)
+        }
     })()
 }
 

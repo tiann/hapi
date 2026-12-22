@@ -106,7 +106,9 @@ struct MessageActionsView: View {
     @Environment(\.chatMessageActions) private var handlers
     @Environment(\.hapiPasteboard) private var pasteboard
     @Environment(\.hapiTheme) private var theme
-    @State private var showCopied = false
+    @State private var copiedAnchorID: String?
+
+    private var showCopied: Bool { copiedAnchorID == anchorID }
 
     private static let glyphSize: CGFloat = 32
     /// Half the gap between a 32pt hit area and its ~14pt artwork.
@@ -151,11 +153,14 @@ struct MessageActionsView: View {
                 // Explicit MainActor hop: keeps the @MainActor pasteboard
                 // call valid regardless of the SDK's Button-action isolation.
                 let pasteboard = pasteboard
+                let targetID = anchorID
                 Task { @MainActor in
                     pasteboard.copy(text)
-                    showCopied = true
+                    copiedAnchorID = targetID
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
-                    showCopied = false
+                    if copiedAnchorID == targetID {
+                        copiedAnchorID = nil
+                    }
                 }
             } label: {
                 glyph(showCopied ? "checkmark" : "doc.on.doc", tint: showCopied ? theme.success : nil)
@@ -196,12 +201,24 @@ struct MessageActionsView: View {
 }
 
 /// Time of day only, always 24-hour: the row stays short, and the date is
-/// rarely what a reader wants from it.
+/// rarely what a reader wants from it. Cached on the main actor so scrolling
+/// never allocates a `DateFormatter` or re-parses the ICU template per row.
+@MainActor
 private enum MessageTimestampFormatter {
+    private static var cachedLocale: Locale?
+    private static var cachedTimeZone: TimeZone?
+    private static let formatter = DateFormatter()
+
     static func string(epochMs: Int) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = .current
-        formatter.setLocalizedDateFormatFromTemplate("HHmm")
+        let locale = Locale.current
+        let timeZone = TimeZone.current
+        if cachedLocale != locale || cachedTimeZone != timeZone {
+            cachedLocale = locale
+            cachedTimeZone = timeZone
+            formatter.locale = locale
+            formatter.timeZone = timeZone
+            formatter.setLocalizedDateFormatFromTemplate("HHmm")
+        }
         return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(epochMs) / 1000))
     }
 }

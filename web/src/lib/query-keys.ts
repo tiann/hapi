@@ -50,4 +50,5 @@ export const queryKeys = {
     skills: (sessionId: string) => ['skills', sessionId] as const,
     scratchlist: (sessionId: string) => ['scratchlist', sessionId] as const,
     features: ['features'] as const,
+    githubCredential: ['github-credential'] as const,
 }

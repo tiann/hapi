@@ -18,7 +18,7 @@ const SESSION_SIDEBAR_OPTIONS: SidebarResizeOptions = {
     storageKey: 'hapi-sidebar-width',
     minWidth: 280,
     maxWidth: 600,
-    defaultWidth: 420,
+    defaultWidth: 400,
 }
 
 function clamp(value: number, options: SidebarResizeOptions): number {

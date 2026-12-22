@@ -9,8 +9,8 @@ import { parseRemoteAgentCommandOptions } from './agentCommandOptions'
 export function parseAgyCommandOptions(commandArgs: string[]) {
     const options = parseRemoteAgentCommandOptions(
         commandArgs,
-        Flavors.agy.permissionModes,
-        ['remote'],
+        Flavors.agy,
+        { startingModes: ['remote'] },
     )
     return { ...options, startingMode: options.startingMode ?? 'remote' as const }
 }

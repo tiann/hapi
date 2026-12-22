@@ -10,7 +10,7 @@ vi.mock('cross-spawn', () => ({
     }
 }))
 
-import { getHapiRunnerProcessIdentity, killProcess, killProcessTreeByPid } from './process'
+import { getHapiRunnerProcessIdentity, isProcessAlive, killProcess, killProcessTreeByPid, probeProcessLiveness } from './process'
 import { monotonicTimeMs } from './time'
 import { windowsSystemTool } from './windowsSystemTools'
 
@@ -643,5 +643,50 @@ describe('getHapiRunnerProcessIdentity on POSIX', () => {
         spawnSyncMock.mockReturnValueOnce(completed(''))
 
         expect(getHapiRunnerProcessIdentity(8328)).toBe('unknown')
+    })
+})
+
+describe('probeProcessLiveness', () => {
+    afterEach(() => {
+        vi.restoreAllMocks()
+        spawnSyncMock.mockReset()
+        if (originalPlatformDescriptor) Object.defineProperty(process, 'platform', originalPlatformDescriptor)
+    })
+
+    function throwingKill() {
+        vi.spyOn(process, 'kill').mockImplementation(() => {
+            throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' })
+        })
+    }
+
+    it('trusts tasklist on Windows', () => {
+        setPlatform('win32')
+        throwingKill()
+        spawnSyncMock.mockReturnValueOnce(completed('job.exe 4242 Console 1 10,000 K'))
+        expect(probeProcessLiveness(4242)).toBe('alive')
+        spawnSyncMock.mockReturnValueOnce(completed('INFO: No tasks are running which match the specified criteria.'))
+        expect(probeProcessLiveness(4242)).toBe('exited')
+    })
+
+    it('reports unknown on Windows when tasklist fails and signal-0 throws', () => {
+        setPlatform('win32')
+        throwingKill()
+        spawnSyncMock.mockReturnValue(unavailable(windowsSystemTool('tasklist')))
+        expect(probeProcessLiveness(4242)).toBe('unknown')
+        expect(isProcessAlive(4242)).toBe(false)
+    })
+
+    it('falls back to signal-0 on Windows when tasklist fails', () => {
+        setPlatform('win32')
+        vi.spyOn(process, 'kill').mockReturnValue(true)
+        spawnSyncMock.mockReturnValue(unavailable(windowsSystemTool('tasklist')))
+        expect(probeProcessLiveness(4242)).toBe('alive')
+    })
+
+    it('treats a failed signal-0 as exited on POSIX', () => {
+        setPlatform('linux')
+        throwingKill()
+        expect(probeProcessLiveness(4242)).toBe('exited')
+        expect(spawnSyncMock).not.toHaveBeenCalled()
     })
 })

@@ -150,8 +150,8 @@ const HEAD_VISIBLE: Record<Op, Record<string, boolean>> = {
 
 // Flavors that lose the control while a single local client drives the session.
 const HEAD_LOCAL_HIDDEN: Record<Op, ReadonlySet<string>> = {
-    model: new Set(['codex', 'cursor', 'grok', 'copilot']),
-    effort: new Set(['agy', 'grok', 'copilot', 'kimi']),
+    model: new Set(['codex', 'cursor', 'grok', 'copilot', 'claude', 'kimi', 'opencode']),
+    effort: new Set(['agy', 'grok', 'copilot', 'kimi', 'claude']),
     modelReasoningEffort: new Set(['codex', 'opencode', 'dsh'])
 }
 

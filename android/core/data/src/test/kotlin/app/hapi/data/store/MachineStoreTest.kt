@@ -6,6 +6,9 @@ import app.hapi.protocol.wire.MachinesResponse
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
@@ -102,6 +105,64 @@ class MachineStoreTest {
 
             val cold = MachineStore(apiFor(server), backgroundScope, dir)
             assertEquals(listOf("m1"), cold.machines.value.map { it.id })
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `a snapshot-started store is not live until the hub answers`() = runTest {
+        val dir = Files.createTempDirectory("machine-store").toFile()
+        val server = MockWebServer()
+        server.start()
+        try {
+            val warm = MachineStore(apiFor(server), backgroundScope, dir)
+            assertFalse(warm.isLive.value, "nothing heard from the hub yet")
+            server.enqueueJson(machinesJson(machine("m1")))
+            warm.refresh()
+            assertTrue(warm.isLive.value)
+            warm.flushPersistence()
+
+            // Cold start from the snapshot with the hub down: the list is the
+            // stale snapshot (kept — other screens show it) but nothing the hub
+            // told this process, so presence must not be read from it. The
+            // machines screen's entry `scheduleRefresh()` funnels into the
+            // same failing `refresh()` and fails silently.
+            val cold = MachineStore(apiFor(server), backgroundScope, dir)
+            assertEquals(listOf("m1"), cold.machines.value.map { it.id })
+            assertFalse(cold.isLive.value)
+
+            server.enqueueJson("""{"error":"hub down"}""", code = 500)
+            assertFails { cold.refresh() }
+            assertFalse(cold.isLive.value)
+
+            server.enqueueJson(machinesJson(machine("m1"), machine("m2")))
+            cold.refresh()
+            assertTrue(cold.isLive.value)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `a machine event makes a snapshot-started store live`() = runTest {
+        val dir = Files.createTempDirectory("machine-store").toFile()
+        val server = MockWebServer()
+        server.start()
+        try {
+            val warm = MachineStore(apiFor(server), backgroundScope, dir)
+            server.enqueueJson(machinesJson(machine("m1")))
+            warm.refresh()
+            warm.flushPersistence()
+
+            val cold = MachineStore(apiFor(server), backgroundScope, dir)
+            assertFalse(cold.isLive.value)
+
+            // A `machine-updated` event only arrives over an open hub connection.
+            cold.applyMachineEvent(
+                machineUpdatedEvent("m1", HapiJson.encodeToString(machine("m1", host = "renamed")))
+            )
+            assertTrue(cold.isLive.value)
         } finally {
             server.shutdown()
         }

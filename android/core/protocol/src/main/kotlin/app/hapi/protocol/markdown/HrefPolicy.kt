@@ -103,15 +103,15 @@ object HrefPolicy {
     /**
      * JS `decodeURIComponent` equivalent: strict `%HH` decoding (no `+` -> space),
      * null on malformed escapes so the caller keeps the previous value, mirroring
-     * the web's try/catch-break loop.
+     * the web's try/catch-break loop. Shared by [SessionPathLinks] and the app's
+     * markdown image routing so the decoding stays in one place.
      */
-    private fun percentDecodeOrNull(value: String): String? {
+    fun percentDecodeOrNull(value: String): String? {
         if ('%' !in value) return value
         val bytes = ByteArrayOutputStream(value.length)
         var i = 0
         while (i < value.length) {
-            val c = value[i]
-            if (c == '%') {
+            if (value[i] == '%') {
                 if (i + 3 > value.length) return null
                 val hi = Character.digit(value[i + 1], 16)
                 val lo = Character.digit(value[i + 2], 16)
@@ -119,8 +119,14 @@ object HrefPolicy {
                 bytes.write((hi shl 4) or lo)
                 i += 3
             } else {
-                for (b in c.toString().toByteArray(Charsets.UTF_8)) bytes.write(b.toInt())
-                i += 1
+                // Encode contiguous non-'%' runs together so UTF-16 surrogate pairs
+                // (non-BMP characters like emoji) are not split into U+FFFD bytes.
+                val start = i
+                while (i < value.length && value[i] != '%') {
+                    i += 1
+                }
+                val b = value.substring(start, i).toByteArray(Charsets.UTF_8)
+                bytes.write(b, 0, b.size)
             }
         }
         return bytes.toByteArray().toString(Charsets.UTF_8)

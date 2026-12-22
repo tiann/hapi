@@ -16,12 +16,13 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -38,20 +39,44 @@ data class LastSeenState(
     val pending: Map<String, PendingRead> = emptyMap(),
 )
 
+/**
+ * Per-hub read-state store with:
+ * - **5 s throttle on `PUT /read-state`**: the first `read` update for a
+ *   session fires immediately; subsequent `read` bumps within [readThrottleMs]
+ *   coalesce in [LastSeenState.pending] and fire at most once every
+ *   [readThrottleMs]. Leaving a chat ([flush]) or backgrounding
+ *   ([setForeground]`(false)`) immediately flushes coalesced reads.
+ * - **Debounced local snapshot persistence**: rapid streaming `markSeen` /
+ *   acknowledgement updates coalesce into at most one atomic `fd.sync()` write
+ *   per [persistDebounceMs] window (flushed immediately on background, leave,
+ *   namespace switch, [flushPersistence], or [shutdown]).
+ */
 class LastSeenStore(
     private val scope: CoroutineScope,
     private val snapshotDir: File? = null,
     namespace: String? = "default",
+    private val readThrottleMs: Long = DEFAULT_READ_THROTTLE_MS,
+    private val persistDebounceMs: Long = DEFAULT_PERSIST_DEBOUNCE_MS,
 ) {
     @Volatile private var namespace: String? = namespace
     private val mutex = Mutex()
     private val syncLock = Any()
+    private val writeLock = Any()
     @Volatile private var send: (suspend (String, SessionReadStateRequest) -> SessionReadState)? = null
     private var syncJob: Job? = null
+    private var persistJob: Job? = null
+    @Volatile private var dirty = false
+    private val throttledSessions = HashSet<String>()
+    private val throttleJobs = HashMap<String, Job>()
+    private var backgroundFlushRequested = false
     @Volatile private var foreground = true
     @Volatile private var closed = false
     private val _state = MutableStateFlow(load(namespace))
     val state: StateFlow<LastSeenState> = _state.asStateFlow()
+
+    /** Number of atomic disk writes completed; exposed for unit tests. */
+    @Volatile internal var diskWriteCount: Int = 0
+        private set
 
     private fun file(namespace: String?): File? = namespace?.let { ns -> snapshotDir?.let {
         File(it, "read-state-${URLEncoder.encode(ns, "UTF-8")}.json")
@@ -63,14 +88,19 @@ class LastSeenStore(
 
     suspend fun configure(namespace: String, sender: suspend (String, SessionReadStateRequest) -> SessionReadState) {
         if (closed) return
+        if (this.namespace != namespace) {
+            runCatching { flushPersistence() }
+        }
         mutex.withLock {
             if (this.namespace != namespace) {
                 synchronized(syncLock) {
                     val previous = syncJob
                     syncJob = null
+                    clearAllThrottlesLocked()
                     this.namespace = namespace
                     previous?.cancel()
                 }
+                dirty = false
                 _state.value = withContext(Dispatchers.IO) { load(namespace) }
             }
             send = sender
@@ -79,41 +109,148 @@ class LastSeenStore(
     }
 
     fun setForeground(value: Boolean) {
+        if (foreground == value) return
         foreground = value
-        if (value) sync()
+        if (value) {
+            synchronized(syncLock) { backgroundFlushRequested = false }
+            sync()
+        } else {
+            // Backgrounding: flush any coalesced throttled reads once and flush disk snapshot.
+            flush(sessionId = null, forBackground = true)
+        }
+    }
+
+    /**
+     * Immediately releases the 5 s throttle window for [sessionId] (or all
+     * sessions when null) so coalesced `PUT /read-state` updates and the
+     * debounced disk snapshot are flushed when leaving a chat or backgrounding.
+     */
+    fun flush(sessionId: String? = null) {
+        flush(sessionId = sessionId, forBackground = !foreground)
+    }
+
+    private fun flush(sessionId: String?, forBackground: Boolean) {
+        if (closed) return
+        synchronized(syncLock) {
+            if (sessionId == null) {
+                clearAllThrottlesLocked()
+            } else {
+                clearThrottleLocked(sessionId)
+            }
+            if (forBackground && _state.value.pending.isNotEmpty()) {
+                backgroundFlushRequested = true
+            }
+        }
+        if (scope.isActive) {
+            scope.launch { runCatching { flushPersistence() } }
+        }
+        sync()
     }
 
     fun lastSeenAt(sessionId: String): Long = _state.value.lastSeen[sessionId] ?: 0
 
-    fun shutdown() = synchronized(syncLock) {
-        closed = true
-        foreground = false
-        syncJob?.cancel()
-        syncJob = null
+    fun shutdown() {
+        val snapshotToWrite: Pair<File, LastSeenState>?
+        synchronized(syncLock) {
+            closed = true
+            foreground = false
+            backgroundFlushRequested = false
+            syncJob?.cancel()
+            syncJob = null
+            persistJob?.cancel()
+            persistJob = null
+            clearAllThrottlesLocked()
+            snapshotToWrite = if (dirty) {
+                dirty = false
+                file(namespace)?.let { it to _state.value }
+            } else {
+                null
+            }
+        }
+        if (snapshotToWrite != null) {
+            runCatching { writeAtomic(snapshotToWrite.first, snapshotToWrite.second) }
+        }
     }
 
-    /** A successful mark is already durable; background/close waits for active writes. */
-    suspend fun flushPersistence() { mutex.withLock { } }
+    /** Flushes any debounced in-memory changes to disk durably and waits for completion. */
+    suspend fun flushPersistence() {
+        val callerJob = currentCoroutineContext()[Job]
+        val toCancel = synchronized(syncLock) {
+            val existing = persistJob
+            if (existing === callerJob) {
+                persistJob = null
+                null
+            } else {
+                persistJob = null
+                existing
+            }
+        }
+        toCancel?.cancel()
+        mutex.withLock {
+            if (!dirty) return
+            val target = file(namespace)
+            val snapshot = _state.value
+            dirty = false
+            if (target != null) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    try {
+                        writeAtomic(target, snapshot)
+                    } catch (t: Throwable) {
+                        dirty = true
+                        throw t
+                    }
+                }
+            }
+        }
+    }
+
+    private fun writeAtomic(target: File, snapshot: LastSeenState) = synchronized(writeLock) {
+        target.parentFile?.mkdirs()
+        val temporary = File(target.parentFile, target.name + ".tmp")
+        FileOutputStream(temporary).use { output ->
+            output.write(HapiJson.encodeToString(LastSeenState.serializer(), snapshot).toByteArray(Charsets.UTF_8))
+            output.fd.sync()
+        }
+        check(temporary.renameTo(target)) { "Cannot persist read state" }
+        diskWriteCount += 1
+    }
+
+    private fun scheduleDebouncedPersist() {
+        synchronized(syncLock) {
+            if (closed || !scope.isActive || persistJob?.isActive == true) return
+            persistJob = scope.launch {
+                delay(persistDebounceMs)
+                runCatching { flushPersistence() }
+            }
+        }
+    }
 
     private suspend fun commit(identity: String? = namespace, transform: (LastSeenState) -> LastSeenState) {
+        var shouldScheduleDebounce = false
         mutex.withLock {
-            if (namespace != identity) return
+            if (closed || namespace != identity) return
             val next = transform(_state.value)
             if (next == _state.value) return
             val target = file(namespace)
-            // Cancellation on hub switch cannot tear a write or publish an unpersisted mark.
-            withContext(NonCancellable + Dispatchers.IO) {
-                if (target != null) {
-                    target.parentFile?.mkdirs()
-                    val temporary = File(target.parentFile, target.name + ".tmp")
-                    FileOutputStream(temporary).use { output ->
-                        output.write(HapiJson.encodeToString(LastSeenState.serializer(), next).toByteArray(Charsets.UTF_8))
-                        output.fd.sync()
-                    }
-                    check(temporary.renameTo(target)) { "Cannot persist read state" }
-                }
-                _state.value = next
+            if (target != null && target.parentFile?.isFile == true) {
+                throw IllegalStateException("Cannot persist read state: snapshotDir is a file")
             }
+            if (target != null && persistDebounceMs <= 0L) {
+                // Cancellation on hub switch cannot tear a write or publish an unpersisted mark.
+                withContext(NonCancellable + Dispatchers.IO) {
+                    writeAtomic(target, next)
+                    _state.value = next
+                }
+            } else {
+                _state.value = next
+                if (target != null) {
+                    dirty = true
+                    shouldScheduleDebounce = true
+                }
+            }
+        }
+        if (shouldScheduleDebounce) {
+            scheduleDebouncedPersist()
         }
     }
 
@@ -135,13 +272,57 @@ class LastSeenStore(
         sync()
     }
 
+    private fun armReadThrottleLocked(sessionId: String) {
+        if (readThrottleMs <= 0L) return
+        throttledSessions += sessionId
+        throttleJobs.remove(sessionId)?.cancel()
+        throttleJobs[sessionId] = scope.launch {
+            delay(readThrottleMs)
+            synchronized(syncLock) {
+                throttledSessions.remove(sessionId)
+                throttleJobs.remove(sessionId)
+            }
+            sync()
+        }
+    }
+
+    private fun clearThrottleLocked(sessionId: String) {
+        throttledSessions.remove(sessionId)
+        throttleJobs.remove(sessionId)?.cancel()
+    }
+
+    private fun clearAllThrottlesLocked() {
+        throttledSessions.clear()
+        throttleJobs.values.forEach { it.cancel() }
+        throttleJobs.clear()
+    }
+
+    private fun nextReadyPendingLocked(): Pair<String, PendingRead>? {
+        for ((id, pending) in _state.value.pending) {
+            if (pending.request.type != "read" || id !in throttledSessions) {
+                return id to pending
+            }
+        }
+        return null
+    }
+
     private fun sync(): Unit = synchronized(syncLock) {
-        if (closed || !scope.isActive || !foreground || send == null || syncJob != null || state.value.pending.isEmpty()) return
+        val allowRun = foreground || backgroundFlushRequested
+        if (closed || !scope.isActive || !allowRun || send == null || syncJob != null) return
+        if (nextReadyPendingLocked() == null) {
+            if (!foreground) backgroundFlushRequested = false
+            return
+        }
         val sender = send ?: return
         val identity = namespace
         val job = scope.launch(start = CoroutineStart.LAZY) {
-            while (isActive && foreground && namespace == identity) {
-                val (id, pending) = state.value.pending.entries.firstOrNull()?.let { it.key to it.value } ?: break
+            while (isActive && (foreground || backgroundFlushRequested) && namespace == identity) {
+                val next = synchronized(syncLock) { nextReadyPendingLocked() } ?: break
+                val (id, pending) = next
+                val isRead = pending.request.type == "read"
+                if (isRead && foreground) {
+                    synchronized(syncLock) { armReadThrottleLocked(id) }
+                }
                 try {
                     val response = sender(id, pending.request)
                     commit(identity) { current ->
@@ -150,30 +331,54 @@ class LastSeenStore(
                             pending = if (current.pending[id]?.id == pending.id) current.pending - id else current.pending,
                         )
                     }
-                } catch (cancelled: CancellationException) { throw cancelled
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (error: Exception) {
                     if (error is ApiError && error.status in setOf(400, 403, 404, 409)) {
                         val authoritative = runCatching { HapiJson.decodeFromString(SessionReadStateResponse.serializer(), error.body ?: "").readState }.getOrNull()
-                        try { commit(identity) { current -> current.copy(
-                            server = if (authoritative == null) current.server else current.server + (id to (SessionReadState.merge(current.server[id], authoritative) ?: authoritative)),
-                            lastSeen = if (current.pending[id]?.id == pending.id) current.lastSeen + (id to (authoritative?.readRevision ?: current.server[id]?.readRevision ?: 0)) else current.lastSeen,
-                            pending = if (current.pending[id]?.id == pending.id) current.pending - id else current.pending,
-                        ) } } catch (cancelled: CancellationException) { throw cancelled
-                        } catch (_: Exception) { delay(5_000) }
-                    } else delay(5_000)
+                        try {
+                            commit(identity) { current ->
+                                current.copy(
+                                    server = if (authoritative == null) current.server else current.server + (id to (SessionReadState.merge(current.server[id], authoritative) ?: authoritative)),
+                                    lastSeen = if (current.pending[id]?.id == pending.id) current.lastSeen + (id to (authoritative?.readRevision ?: current.server[id]?.readRevision ?: 0)) else current.lastSeen,
+                                    pending = if (current.pending[id]?.id == pending.id) current.pending - id else current.pending,
+                                )
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            if (!foreground) break
+                            delay(5_000)
+                        }
+                    } else {
+                        if (!foreground) break
+                        delay(5_000)
+                    }
                 }
+            }
+            if (!foreground) {
+                synchronized(syncLock) { backgroundFlushRequested = false }
             }
         }
         syncJob = job
         job.invokeOnCompletion {
             synchronized(syncLock) {
-                if (syncJob === job) { syncJob = null; sync() }
+                if (syncJob === job) {
+                    syncJob = null
+                    sync()
+                }
             }
         }
         job.start()
     }
 
     companion object {
+        /** Minimum interval between `PUT /read-state` requests per session. */
+        const val DEFAULT_READ_THROTTLE_MS: Long = 5_000L
+
+        /** Debounce window for local atomic snapshot writes (`fd.sync()`). */
+        const val DEFAULT_PERSIST_DEBOUNCE_MS: Long = 500L
+
         fun isUnread(summary: SessionSummary, state: LastSeenState): Boolean {
             val server = SessionReadState.merge(state.server[summary.id], summary.readState) ?: SessionReadState()
             val pending = state.pending[summary.id]

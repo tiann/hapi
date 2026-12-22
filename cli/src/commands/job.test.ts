@@ -17,7 +17,8 @@ import {
     getDetachSupervisorCommand,
     jobCommand,
     launchDetachedJobRun,
-    parseJobArgs
+    parseJobArgs,
+    writeJobReadyError
 } from '@/commands/job'
 import * as projectPath from '@/projectPath'
 import { DISCLAIM_RESPONSIBILITY_ENV } from '@/runtime/disclaimExec'
@@ -678,6 +679,37 @@ describe('detach supervisor launch', () => {
             nowImpl: () => 0,
             sleepImpl: async () => { /* noop */ }
         })).rejects.toThrow(/exited after writing registered|exited 1 before registering/)
+    })
+
+    it('keeps the cleanup-failed marker when the supervisor writes its ready error', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'hapi-job-ready-'))
+        const ready = join(dir, 'ready')
+        try {
+            writeFileSync(ready, 'cleanup-failed cancelled: hub down\n', { mode: 0o600 })
+            writeJobReadyError(ready, 'cancelled before start')
+            const text = readFileSync(ready, 'utf8')
+            expect(text.startsWith('error cancelled before start\n')).toBe(true)
+            expect(text).toContain('cleanup-failed cancelled: hub down')
+        } finally {
+            rmSync(dir, { recursive: true, force: true })
+        }
+    })
+
+    it('warns the key may still show running when the ready error follows a failed cleanup', async () => {
+        const child = mockChild()
+        await expect(launchDetachedJobRun({
+            jobKey: 'k',
+            cliArgs: ['job', 'run', 'sid', 'k', '--label=x', '--', 'true'],
+            spawnImpl: ((_cmd: string, _args: readonly string[], opts: { env?: NodeJS.ProcessEnv }) => {
+                const readyPath = String(opts.env?.HAPI_JOB_READY_FILE ?? '')
+                writeFileSync(readyPath, 'cleanup-failed cancelled: hub down\n', { mode: 0o600 })
+                writeJobReadyError(readyPath, 'cancelled before start')
+                child.exitCode = 1
+                return child
+            }) as never,
+            nowImpl: () => 0,
+            sleepImpl: async () => { /* noop */ }
+        })).rejects.toThrow(/cancelled before start; job k may still show running/)
     })
 
     it('refuses a symlink detach-log path on POSIX', async () => {

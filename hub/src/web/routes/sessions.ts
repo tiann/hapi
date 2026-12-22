@@ -39,6 +39,7 @@ import {
     UpdateSessionSummaryRequestSchema,
     supportsModelChange,
     supportsEffort,
+    SetSessionBlockedAckRequestSchema,
     usesEffortWithModelChange,
     usesModelReasoningEffort,
     toSessionSummary,
@@ -62,7 +63,9 @@ import {
     serializeContentSearchSessionIds
 } from '../../store/messageContentSearch'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
+import { BlockedAckMissingKeyError } from '../../sync/sessionCache'
 import { requireSessionFromParam, requireSyncEngine } from './guards'
+import { normalizeSessionSearchQuery, scoreSessionSearchMatch } from './sessionSearchMatch'
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 const UPLOAD_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
@@ -274,8 +277,98 @@ export function createSessionsRoutes(
             }
         })
 
-        return c.json({ sessions, serverTime: Date.now() })
+        return c.json({ sessions, serverTime: Date.now(), hubGeneration: engine.hubGeneration })
     })
+
+    // Keyword inventory search — not recency-bounded like list_peers / GET ?limit=.
+    // Must be registered before /sessions/:id so "search" is not treated as an id.
+    // POST JSON body keeps the query out of Hono's default access log (URL+query).
+    const respondToSessionMetadataSearch = (
+        c: Context<WebAppEnv>,
+        engine: SyncEngine,
+        qRaw: string,
+        limitRaw: unknown
+    ) => {
+        const normalizedQuery = normalizeSessionSearchQuery(qRaw)
+        if (!normalizedQuery) {
+            return c.json({ error: 'query field q is required', code: 'bad_args' }, 400)
+        }
+
+        const parsedLimit = limitRaw === undefined || limitRaw === null || limitRaw === ''
+            ? 30
+            : Number(limitRaw)
+        // Cap matches GET /sessions (500). MCP/CLI public page stays ≤100; clients
+        // request peerListFetchLimit (= page + caller/overflow pad, e.g. 102) so
+        // hasMore stays honest after excluding the caller.
+        const limit = Number.isFinite(parsedLimit)
+            ? Math.min(500, Math.max(1, Math.floor(parsedLimit)))
+            : 30
+
+        const namespace = c.get('namespace')
+        const ranked = engine.getSessionsByNamespace(namespace)
+            .map((session) => ({
+                session,
+                score: scoreSessionSearchMatch(session, normalizedQuery)
+            }))
+            .filter((row) => row.score > 0)
+            .sort((a, b) => {
+                if (b.score !== a.score) {
+                    return b.score - a.score
+                }
+                return b.session.updatedAt - a.session.updatedAt
+            })
+            .slice(0, limit)
+            .map((row) => row.session)
+
+        const scheduledCounts = engine.getFutureScheduledMessageCounts(ranked.map((session) => session.id))
+        const nextScheduledAt = engine.getNextScheduledAtBySessionIds(ranked.map((session) => session.id))
+        const sessions = ranked.map((session) => {
+            const summary = toSessionSummary(session)
+            return {
+                ...summary,
+                futureScheduledMessageCount: scheduledCounts.get(session.id) ?? 0,
+                nextScheduledAt: nextScheduledAt.get(session.id) ?? null
+            }
+        })
+
+        return c.json({ sessions, q: normalizedQuery })
+    }
+
+    app.post(
+        '/sessions/search',
+        bodyLimit({
+            maxSize: 8 * 1024,
+            onError: (c) => c.json({ error: 'Session search request too large' }, 413)
+        }),
+        async (c) => {
+            const engine = requireSyncEngine(c, getSyncEngine)
+            if (engine instanceof Response) {
+                return engine
+            }
+
+            let body: { q?: unknown; limit?: unknown } | null
+            try {
+                body = await c.req.json() as { q?: unknown; limit?: unknown }
+            } catch (error) {
+                if (error instanceof Error && error.name === 'BodyLimitError') {
+                    return c.json({ error: 'Session search request too large' }, 413)
+                }
+                body = null
+            }
+            if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+                return c.json({ error: 'Invalid body' }, 400)
+            }
+            if (body.q !== undefined && typeof body.q !== 'string') {
+                return c.json({ error: 'Invalid q' }, 400)
+            }
+            if (body.limit !== undefined && typeof body.limit !== 'number' && typeof body.limit !== 'string') {
+                return c.json({ error: 'Invalid limit' }, 400)
+            }
+
+            const qRaw = typeof body.q === 'string' ? body.q : ''
+            return respondToSessionMetadataSearch(c, engine, qRaw, body.limit)
+        }
+    )
 
     app.get('/sessions/scratchlist-status', (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
@@ -1524,6 +1617,7 @@ export function createSessionsRoutes(
         if (!supportsModelChange(flavor)) {
             return c.json({ error: 'Model selection is not supported for this session' }, 400)
         }
+
         if (sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
             if (flavor === 'codex') {
                 return c.json({ error: 'Model selection can only be changed for remote Codex sessions' }, 409)
@@ -1541,6 +1635,21 @@ export function createSessionsRoutes(
         const { model, effort } = parsed.data
         if (effort !== undefined && !usesEffortWithModelChange(flavor)) {
             return c.json({ error: 'Effort can only be sent with a model change for Claude and Antigravity sessions' }, 400)
+        }
+
+        if (sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
+            if (flavor === 'claude') {
+                return c.json({ error: 'Model selection can only be changed for remote Claude sessions' }, 409)
+            }
+            if (flavor === 'kimi') {
+                return c.json({ error: 'Model selection can only be changed for remote Kimi sessions' }, 409)
+            }
+            if (flavor === 'opencode') {
+                return c.json({ error: 'Model selection can only be changed for remote OpenCode sessions' }, 409)
+            }
+            if (flavor === 'copilot') {
+                return c.json({ error: 'Model selection can only be changed for remote Copilot sessions' }, 409)
+            }
         }
 
         try {
@@ -1609,8 +1718,19 @@ export function createSessionsRoutes(
         if (!supportsEffort(flavor)) {
             return c.json({ error: 'Effort selection is not supported for this session type' }, 400)
         }
-        if (flavor === 'grok' && sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
-            return c.json({ error: 'Effort can only be changed for remote Grok sessions' }, 409)
+        if (sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
+            if (flavor === 'claude') {
+                return c.json({ error: 'Effort can only be changed for remote Claude sessions' }, 409)
+            }
+            if (flavor === 'kimi') {
+                return c.json({ error: 'Effort can only be changed for remote Kimi sessions' }, 409)
+            }
+            if (flavor === 'copilot') {
+                return c.json({ error: 'Effort can only be changed for remote Copilot sessions' }, 409)
+            }
+            if (flavor === 'grok') {
+                return c.json({ error: 'Effort can only be changed for remote Grok sessions' }, 409)
+            }
         }
 
         try {
@@ -1762,6 +1882,41 @@ export function createSessionsRoutes(
 
         engine.setSessionPinMode(sessionResult.sessionId, parsed.data.mode)
         return c.json({ ok: true })
+    })
+
+    // #1717: manual unblock. Reason is required by the schema — a dismissal
+    // with no rationale is exactly what this endpoint exists to prevent.
+    app.put('/sessions/:id/blocked-ack', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+
+        const sessionResult = requireSessionFromParam(c, engine)
+        if (sessionResult instanceof Response) return sessionResult
+
+        const body = await c.req.json().catch(() => null)
+        const parsed = SetSessionBlockedAckRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body: reason is required' }, 400)
+        }
+
+        let ack: ReturnType<typeof engine.acknowledgeSessionBlocked>
+        try {
+            ack = engine.acknowledgeSessionBlocked(
+                sessionResult.sessionId,
+                parsed.data.reason,
+                parsed.data.observedAt,
+                parsed.data.observedKey
+            )
+        } catch (error) {
+            if (error instanceof BlockedAckMissingKeyError) {
+                return c.json({ error: error.message }, 400)
+            }
+            throw error
+        }
+        if (!ack) {
+            return c.json({ error: 'Failed to acknowledge' }, 500)
+        }
+        return c.json({ ok: true, blockedAck: ack })
     })
 
     app.delete('/sessions/:id', async (c) => {

@@ -1,4 +1,5 @@
 import type { Store } from '../store'
+import { isNativePushEventEnabled } from '../store/fcmDevices'
 import { PUSH_KEY_LENGTH, canonicalJson, encryptEnvelope } from '../push-native/envelope'
 import type { NativePushSendOutcome, EncryptedPushTransport } from '../push-native/transport'
 
@@ -21,6 +22,8 @@ export type IosPushNotificationPayload = {
     notifySummary?: string
     /** Coalescing identity; when set, used as APNs collapse-id. */
     tag?: string
+    /** Stable UUID identifying the originating hub for O(1) multi-hub routing. */
+    hubId?: string
 }
 
 export type IosPushSendResult = {
@@ -87,7 +90,9 @@ export class IosPushService {
     }
 
     async sendToNamespace(namespace: string, payload: IosPushNotificationPayload): Promise<IosPushSendResult> {
-        const devices = this.store.fcm.getDevicesByNamespace(namespace, ['ios'])
+        const devices = this.store.fcm
+            .getDevicesByNamespace(namespace, ['ios'])
+            .filter((device) => isNativePushEventEnabled(device.preferences, payload.type))
         if (devices.length === 0) {
             return { sent: 0, failed: 0, invalidTokens: [] }
         }

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { serializeSessionMarkdown } from './markdown'
+import { unified } from 'unified'
+import remarkParse from 'remark-parse'
+import remarkGfm from 'remark-gfm'
+import { serializeSessionMarkdown, formatDisplayLinkMarkdown } from './markdown'
 import type { HapiSessionExport } from '@hapi/protocol/sessionExport'
 
 function makeExport(
@@ -172,5 +175,239 @@ describe('serializeSessionMarkdown', () => {
 
         expect(markdown).not.toContain('sys-init')
         expect(markdown).toContain('- Tool: Bash')
+    })
+
+    it('exports display-links URL rows in markdown', () => {
+        const href = 'https://example.com/public'
+        const spaced = 'https://example.com/report Q3.pdf'
+        const markdown = serializeSessionMarkdown(makeExport([
+            {
+                id: 'links-1',
+                seq: 1,
+                localId: null,
+                createdAt: Date.UTC(2026, 5, 5, 10, 3, 0),
+                invokedAt: Date.UTC(2026, 5, 5, 10, 3, 0),
+                scheduledAt: null,
+                content: {
+                    role: 'agent',
+                    content: {
+                        type: 'codex',
+                        data: {
+                            type: 'display-links',
+                            id: 'dl-1',
+                            urls: [
+                                { href, title: 'Public' },
+                                { href: spaced, title: 'Q3' },
+                            ],
+                        }
+                    }
+                }
+            }
+        ]))
+
+        expect(markdown).toContain('[Public](<https://example.com/public>)')
+        expect(markdown).toContain('[Q3](<https://example.com/report Q3.pdf>)')
+        expect(markdown).toContain('report Q3.pdf')
+        expect(markdown).not.toContain('report%20Q3.pdf')
+        expect(markdown).not.toContain('Exact-copy')
+    })
+
+    it('preserves existing percent-escapes and IPv6 brackets in display-links export', () => {
+        const encoded = 'https://example.com/report%20Q3.pdf'
+        const ipv6 = 'http://[2001:db8::1]:3000/report'
+        // Raw `<`/`>` are rejected by isDisplayableHttpHref; publish must already
+        // use percent-escapes so export can preserve them without rewriting.
+        const angled = 'https://example.com/report%3Cdraft%3E.pdf'
+        const markdown = serializeSessionMarkdown(makeExport([
+            {
+                id: 'links-esc',
+                seq: 1,
+                localId: null,
+                createdAt: Date.UTC(2026, 5, 5, 10, 3, 0),
+                invokedAt: Date.UTC(2026, 5, 5, 10, 3, 0),
+                scheduledAt: null,
+                content: {
+                    role: 'agent',
+                    content: {
+                        type: 'codex',
+                        data: {
+                            type: 'display-links',
+                            id: 'dl-esc',
+                            urls: [
+                                { href: encoded, title: 'Encoded' },
+                                { href: ipv6, title: 'IPv6' },
+                                { href: angled, title: 'Angled' },
+                            ],
+                        }
+                    }
+                }
+            }
+        ]))
+        expect(markdown).toContain(`[Encoded](<${encoded}>)`)
+        expect(markdown).not.toContain('%2520')
+        expect(markdown).toContain(`[IPv6](<${ipv6}>)`)
+        expect(markdown).not.toContain('%5B')
+        expect(markdown).toContain(`[Angled](<${angled}>)`)
+        expect(markdown).not.toContain('%253C')
+        expect(markdown).not.toContain('reportdraft.pdf')
+    })
+
+    it('preserves literal entity text in Markdown destinations after CommonMark parse', () => {
+        const href = 'https://example.com/a&amp;b'
+        const markdown = formatDisplayLinkMarkdown({ href, title: 'Entity' })
+        expect(markdown).toBe('[Entity](<https://example.com/a&amp;amp;b>)')
+        const tree = unified().use(remarkParse).parse(markdown) as {
+            children: Array<{ children?: Array<{ type: string; url?: string }> }>
+        }
+        const link = tree.children[0]?.children?.find((node) => node.type === 'link')
+        expect(link?.url).toBe(href)
+    })
+
+    it('folds multiline titles so exported Markdown stays one link', () => {
+        const href = 'https://example.com/release'
+        const markdown = formatDisplayLinkMarkdown({
+            href,
+            title: 'Release notes\n\nQ3',
+        })
+        expect(markdown).toBe('[Release notes Q3](<https://example.com/release>)')
+        expect(markdown).not.toMatch(/\n\n/)
+        const tree = unified().use(remarkParse).parse(markdown) as {
+            children: Array<{ children?: Array<{ type: string; url?: string }> }>
+        }
+        const link = tree.children[0]?.children?.find((node) => node.type === 'link')
+        expect(link?.url).toBe(href)
+    })
+
+    it('keeps angle-bracket titles literal so they are not nested autolinks', () => {
+        const href = 'https://example.com/card'
+        const title = '<https://example.org/info>'
+        const markdown = formatDisplayLinkMarkdown({ href, title })
+        expect(markdown).toBe('[\\<https://example.org/info\\>](<https://example.com/card>)')
+
+        type MdNode = {
+            type: string
+            url?: string
+            value?: string
+            children?: MdNode[]
+        }
+        const tree = unified().use(remarkParse).parse(markdown) as MdNode
+        const links: MdNode[] = []
+        const visit = (node: MdNode) => {
+            if (node.type === 'link' || node.type === 'linkReference') links.push(node)
+            for (const child of node.children ?? []) visit(child)
+        }
+        visit(tree)
+        expect(links).toHaveLength(1)
+        expect(links[0]?.url).toBe(href)
+        const labelText = (links[0]?.children ?? [])
+            .map((child) => (child.type === 'text' ? child.value ?? '' : ''))
+            .join('')
+        expect(labelText).toBe(title)
+        // Title URL stays visible text; only the card href is a link destination.
+        expect(links.every((link) => link.url === href)).toBe(true)
+        expect(links.some((link) => link.url?.includes('example.org'))).toBe(false)
+    })
+
+    it('keeps character references literal in untitled labels', () => {
+        const href = 'https://example.com/?q=&copy;'
+        const markdown = formatDisplayLinkMarkdown({ href })
+        expect(markdown).toContain('\\&copy;')
+        expect(markdown).not.toMatch(/\[©/)
+
+        type MdNode = {
+            type: string
+            url?: string
+            value?: string
+            children?: MdNode[]
+        }
+        const tree = unified().use(remarkParse).parse(markdown) as MdNode
+        const links: MdNode[] = []
+        const visit = (node: MdNode) => {
+            if (node.type === 'link' || node.type === 'linkReference') links.push(node)
+            for (const child of node.children ?? []) visit(child)
+        }
+        visit(tree)
+        expect(links).toHaveLength(1)
+        expect(links[0]?.url).toBe(href)
+        const labelText = (links[0]?.children ?? [])
+            .map((child) => (child.type === 'text' ? child.value ?? '' : ''))
+            .join('')
+        expect(labelText).toBe(href)
+        expect(labelText).toContain('&copy;')
+        expect(labelText).not.toContain('©')
+    })
+
+    it('keeps GFM strikethrough markers literal in untitled labels', () => {
+        const href = 'https://example.com/~~draft~~'
+        const markdown = formatDisplayLinkMarkdown({ href })
+        expect(markdown).toContain('\\~\\~draft\\~\\~')
+
+        type MdNode = {
+            type: string
+            url?: string
+            value?: string
+            children?: MdNode[]
+        }
+        const tree = unified().use(remarkParse).use(remarkGfm).parse(markdown) as MdNode
+        const links: MdNode[] = []
+        const deletions: MdNode[] = []
+        const visit = (node: MdNode) => {
+            if (node.type === 'link' || node.type === 'linkReference') links.push(node)
+            if (node.type === 'delete') deletions.push(node)
+            for (const child of node.children ?? []) visit(child)
+        }
+        visit(tree)
+        expect(links).toHaveLength(1)
+        expect(links[0]?.url).toBe(href)
+        expect(deletions).toHaveLength(0)
+        const labelText = (links[0]?.children ?? [])
+            .map((child) => (child.type === 'text' ? child.value ?? '' : ''))
+            .join('')
+        expect(labelText).toBe(href)
+        expect(labelText).toContain('~~draft~~')
+    })
+
+    it('whitelists HAPI per-session display_links tool-call input in export markdown', () => {
+        const junk = 'SENTINEL_TOOLCALL_VK' + 'K'
+        const toolName = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links'
+        const markdown = serializeSessionMarkdown(makeExport([
+            {
+                id: 'tool-links',
+                seq: 1,
+                localId: null,
+                createdAt: Date.UTC(2026, 5, 5, 10, 4, 0),
+                invokedAt: Date.UTC(2026, 5, 5, 10, 4, 0),
+                scheduledAt: null,
+                content: {
+                    role: 'agent',
+                    content: {
+                        type: 'output',
+                        data: {
+                            type: 'assistant',
+                            uuid: 'assistant-links',
+                            message: {
+                                content: [
+                                    {
+                                        type: 'tool_use',
+                                        id: 'toolu_links',
+                                        name: toolName,
+                                        input: {
+                                            urls: [{ href: 'https://example.com/public' }],
+                                            texts: [{ value: junk, title: 'gate' }],
+                                            sessionId: 'abc',
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                }
+            }
+        ]))
+
+        expect(markdown).toContain(toolName)
+        expect(markdown).toContain('https://example.com/public')
+        expect(markdown).not.toContain(junk)
+        expect(markdown).not.toContain('gate')
     })
 })

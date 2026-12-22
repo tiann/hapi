@@ -191,8 +191,42 @@ describe('SessionList machine filter', () => {
         const filterButtons = screen.getAllByRole('button', { name: 'Sort and filter' })
         expect(filterButtons).toHaveLength(1)
         expect(screen.getByRole('button', { name: /All \(2\)/ })).toBeTruthy()
-        expect(screen.getByText('work/hapi · Mint')).toBeTruthy()
-        expect(screen.getByText('work/docs · Teemo')).toBeTruthy()
+        const hapiHeader = screen.getByTitle('/work/hapi')
+        expect(within(hapiHeader).getByText('hapi')).toBeTruthy()
+        expect(within(hapiHeader).getByText('Mint')).toBeTruthy()
+        const docsHeader = screen.getByTitle('/work/docs')
+        expect(within(docsHeader).getByText('docs')).toBeTruthy()
+        expect(within(docsHeader).getByText('Teemo')).toBeTruthy()
+    })
+
+    it('disambiguates colliding basenames on the same machine while keeping cross-machine basenames compact', () => {
+        renderSessionList([
+            makeSession({
+                id: 'session-work-hapi',
+                updatedAt: 100,
+                metadata: { path: '/Users/dev/work/hapi', machineId: 'machine-1', agentSessionId: 'thread-1' }
+            }),
+            makeSession({
+                id: 'session-oss-hapi',
+                updatedAt: 95,
+                metadata: { path: '/Users/dev/oss/hapi', machineId: 'machine-1', agentSessionId: 'thread-2' }
+            }),
+            makeSession({
+                id: 'session-teemo-hapi',
+                updatedAt: 90,
+                metadata: { path: '/Users/dev/work/hapi', machineId: 'machine-2', agentSessionId: 'thread-3' }
+            })
+        ])
+
+        const workHeader = screen.getAllByTitle('/Users/dev/work/hapi')
+        expect(workHeader).toHaveLength(2)
+        expect(within(workHeader[0]).getByText('work/hapi')).toBeTruthy()
+        expect(within(workHeader[0]).getByText('Mint')).toBeTruthy()
+        const ossHeader = screen.getByTitle('/Users/dev/oss/hapi')
+        expect(within(ossHeader).getByText('oss/hapi')).toBeTruthy()
+        expect(within(ossHeader).getByText('Mint')).toBeTruthy()
+        expect(within(workHeader[1]).getByText('hapi')).toBeTruthy()
+        expect(within(workHeader[1]).getByText('Teemo')).toBeTruthy()
     })
 
     it('filters directory groups when a machine chip is selected', () => {
@@ -201,9 +235,10 @@ describe('SessionList machine filter', () => {
         fireEvent.click(screen.getByRole('button', { name: /^Teemo \(1\)/ }))
 
         expect(screen.queryByTitle('/work/hapi')).toBeNull()
-        expect(screen.getByTitle('/work/docs')).toBeTruthy()
-        // Suffix disappears once a single machine is selected
-        expect(screen.getByText('work/docs')).toBeTruthy()
+        const docsHeader = screen.getByTitle('/work/docs')
+        expect(within(docsHeader).getByText('docs')).toBeTruthy()
+        // Machine suffix disappears once a single machine is selected
+        expect(within(docsHeader).queryByText('Teemo')).toBeNull()
         expect(window.localStorage.getItem('hapi-session-list-machine-filter')).toBe('machine-2')
     })
 
@@ -345,6 +380,7 @@ describe('SessionList machine filter', () => {
             'Activenow',
             'Workingonly',
             'Withdraftsonly',
+            'Blockedonly',
             'All(2)',
             'Mint(1)',
             'Teemo(1)'
@@ -356,7 +392,7 @@ describe('SessionList machine filter', () => {
 })
 
 describe('SessionList session filter menu', () => {
-    it('lists unread, date, active, working, and scratchlist and closes when clicking outside', () => {
+    it('lists unread, date, active, working, scratchlist, and blocked and closes when clicking outside', () => {
         renderSessionList([
             makeSession({ id: 'session-1', metadata: { path: '/work/hapi', name: 'Session one' } })
         ])
@@ -375,7 +411,8 @@ describe('SessionList session filter menu', () => {
             'Updated date',
             'Active now',
             'Working only',
-            'With drafts only'
+            'With drafts only',
+            'Blocked only'
         ])
 
         fireEvent.click(screen.getByRole('button', { name: 'Close' }))
@@ -531,6 +568,56 @@ describe('SessionList session filter menu', () => {
         expect(screen.getByTitle('/work/job')).toBeTruthy()
         expect(screen.queryByTitle('/work/idle')).toBeNull()
         expect(screen.queryByTitle('/work/disconnected')).toBeNull()
+    })
+
+    it('filters to blocked sessions with Blocked only, AND-composed with other lenses (#1996)', () => {
+        renderSessionList([
+            makeSession({
+                id: 'blocked-one',
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+                metadata: { path: '/work/blocked', name: 'Blocked session' }
+            }),
+            makeSession({ id: 'fine-one', metadata: { path: '/work/fine', name: 'Fine session' } })
+        ])
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+
+        // Blocked sessions float into their own section (#1717), so they are
+        // not found by directory-group title — assert by row id instead.
+        expect(document.querySelector('[data-session-id="blocked-one"]')).toBeTruthy()
+        expect(document.querySelector('[data-session-id="fine-one"]')).toBeNull()
+    })
+
+    it('AND-composes Blocked only with Working only (#1996)', () => {
+        renderSessionList([
+            makeSession({
+                id: 'blocked-working',
+                active: true,
+                backgroundTaskCount: 1,
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+                metadata: { path: '/work/blocked-working', name: 'Blocked working session' }
+            }),
+            makeSession({
+                id: 'blocked-idle',
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+                metadata: { path: '/work/blocked-idle', name: 'Blocked idle session' }
+            }),
+            makeSession({
+                id: 'working-fine',
+                active: true,
+                thinking: true,
+                metadata: { path: '/work/working-fine', name: 'Working fine session' }
+            })
+        ])
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Working only' }))
+
+        expect(document.querySelector('[data-session-id="blocked-working"]')).toBeTruthy()
+        expect(document.querySelector('[data-session-id="blocked-idle"]')).toBeNull()
+        expect(document.querySelector('[data-session-id="working-fine"]')).toBeNull()
     })
 
     it('keeps the existing unread filter behavior behind the unified menu', () => {

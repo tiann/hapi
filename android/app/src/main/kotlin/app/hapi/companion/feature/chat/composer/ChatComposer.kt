@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -22,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -40,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +55,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -58,9 +63,14 @@ import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -68,6 +78,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -97,7 +109,8 @@ import kotlinx.coroutines.delay
  *
  * Tools are bare 20dp symbols whose state is color only; the trailing primary
  * action is the single filled shape: Stop while a turn runs with an empty
- * draft, otherwise Send (long-press offers "Send & steer" during a turn;
+ * draft, otherwise Send (long-press offers "Send & steer" during a turn, plus
+ * "Send & queue" when the hub has a follow-up default;
  * Ctrl/⌘+Enter sends from a hardware keyboard with the same gate). Slash /
  * mention suggestions stay outside the card so the popup is never clipped.
  */
@@ -111,13 +124,21 @@ fun ChatComposer(
     onSendSteer: () -> Unit,
     onAbort: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Non-null when the hub has a follow-up default: long-press Send also offers an explicit queue. */
+    onSendQueue: (() -> Unit)? = null,
     attachments: List<ComposerAttachmentUi> = emptyList(),
     onAddAttachment: (() -> Unit)? = null,
     onAttachmentRetry: (String) -> Unit = {},
     onAttachmentRemove: (String) -> Unit = {},
+    /** Drag-to-reorder (web `SortableComposerAttachments`): from → to index. */
+    onAttachmentMove: (Int, Int) -> Unit = { _, _ -> },
+    /** null ⇒ no clipboard paste interception (previews); true ⇒ chips added. */
+    onPasteFromClipboard: (() -> Boolean)? = null,
     slashSuggestions: List<SlashCommand> = emptyList(),
     onSlashCommandSelected: (SlashCommand) -> Unit = {},
-    /** `@word` mention rows (B-M16a); rendered when the slash dropdown is empty. */
+    skillSuggestions: List<SkillSuggestion> = emptyList(),
+    onSkillSelected: (SkillSuggestion) -> Unit = {},
+    /** `@word` mention rows (B-M16a); rendered when no command or skill popup is open. */
     mentionSuggestions: List<MentionSuggestion> = emptyList(),
     onMentionSelected: (MentionSuggestion) -> Unit = {},
     /**
@@ -133,6 +154,10 @@ fun ChatComposer(
     dictation: DictationState? = null,
     onDictationToggle: () -> Unit = {},
     onDictationCancel: () -> Unit = {},
+    /** Scratchlist entry count for the mode-toggle badge; 0 hides it. */
+    scratchlistCount: Int = 0,
+    /** null ⇒ the scratchlist mode toggle is hidden (no store wired). */
+    onToggleScratchlist: (() -> Unit)? = null,
 ) {
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -146,10 +171,10 @@ fun ChatComposer(
     // An open panel stays interactive while the tray fills (the clock button
     // alone only disables the *entry*): every pick in it would arm the
     // illegal schedule+attachments combo, so the panel closes the moment a
-    // chip appears. The ViewModel rejects the transition regardless — this
-    // keeps the UI from offering it.
-    LaunchedEffect(attachments.isNotEmpty()) {
-        if (attachments.isNotEmpty()) schedulePickerOpen = false
+    // chip appears or promoted attachments begin rehydrating. The ViewModel
+    // rejects the transition regardless — this keeps the UI from offering it.
+    LaunchedEffect(attachments.isNotEmpty(), state.isRestoringAttachments) {
+        if (attachments.isNotEmpty() || state.isRestoringAttachments) schedulePickerOpen = false
     }
     LaunchedEffect(state.focusRequest) {
         if (state.focusRequest != handledFocusRequest) {
@@ -158,27 +183,23 @@ fun ChatComposer(
             keyboard?.show()
         }
     }
-    // The field owns the caret; the text stays VM-driven (draft prefill,
-    // send-clear, slash/mention inserts). External text edits adopt the VM's
-    // resting caret ([ComposerUiState.caretPosition] — a mention insert lands
-    // mid-draft, other programmatic sets rest at the tail); user edits and
-    // caret moves never adopt, so typing mid-draft keeps its position.
-    var field by remember { mutableStateOf(TextFieldValue(state.text)) }
-    LaunchedEffect(state.text) {
-        if (field.text != state.text) {
-            val caret = if (state.caretPosition >= 0) {
-                state.caretPosition.coerceIn(0, state.text.length)
-            } else {
-                state.text.length
-            }
-            field = TextFieldValue(state.text, TextRange(caret))
-        }
+    // Restore the VM caret on creation and sync explicit VM edits. Otherwise
+    // the field owns the live selection so typing mid-draft keeps its position.
+    fun fieldFromState(): TextFieldValue {
+        val caret = if (state.caretPosition >= 0) state.caretPosition.coerceIn(0, state.text.length) else state.text.length
+        return TextFieldValue(state.text, TextRange(caret))
+    }
+    var field by remember { mutableStateOf(fieldFromState()) }
+    val requestedCaret = state.caretPosition.takeIf { state.adoptCaret }
+    LaunchedEffect(state.text, requestedCaret) {
+        if (field.text != state.text || requestedCaret != null) field = fieldFromState()
     }
     val gate = composerSendGate(state, attachments)
     val recording = dictation as? DictationState.Recording
     val dictationBusy = dictation is DictationState.Starting || dictation is DictationState.Transcribing
     val collapsed = !focused && state.text.isEmpty() && attachments.isEmpty() && !hasSchedule &&
-        !schedulePickerOpen && recording == null && !dictationBusy && !state.isImportingShare
+        !schedulePickerOpen && !state.scratchlistMode && !state.isRestoringAttachments &&
+        recording == null && !dictationBusy && !state.isImportingShare
     val composerSurface = MaterialTheme.hapi.composerSurface
 
     // Opaque strip, deliberately not a Surface: Surface clips its content, which
@@ -186,10 +207,25 @@ fun ChatComposer(
     Box(modifier = modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
         Column(modifier = Modifier.padding(top = 6.dp, bottom = 8.dp)) {
             if (slashSuggestions.isNotEmpty()) {
-                SlashCommandDropdown(
+                TextSuggestionDropdown(
                     suggestions = slashSuggestions,
+                    prefix = '/',
+                    nameOf = SlashCommand::name,
+                    descriptionOf = SlashCommand::description,
+                    keyOf = { "${it.source}:${it.name}" },
                     onSelect = onSlashCommandSelected,
                     modifier = Modifier.padding(bottom = 8.dp),
+                )
+            } else if (skillSuggestions.isNotEmpty()) {
+                val label = stringResource(R.string.chat_skill_suggestions)
+                TextSuggestionDropdown(
+                    suggestions = skillSuggestions,
+                    prefix = '$',
+                    nameOf = { it.skill.name },
+                    descriptionOf = { it.skill.description },
+                    keyOf = { it.skill.name },
+                    onSelect = onSkillSelected,
+                    modifier = Modifier.padding(bottom = 8.dp).semantics { contentDescription = label },
                 )
             } else if (mentionSuggestions.isNotEmpty()) {
                 MentionDropdown(
@@ -207,6 +243,11 @@ fun ChatComposer(
                     },
                     modifier = Modifier.padding(bottom = 6.dp),
                 )
+            }
+            // Scratchlist mode banner (web drawer header twin): while Send
+            // parks instead of delivering, an amber hint rides above the card.
+            if (state.routesToScratchlist) {
+                ScratchlistModeHint(modifier = Modifier.padding(bottom = 6.dp))
             }
             val dark = MaterialTheme.hapi.isDark
             Surface(
@@ -228,15 +269,109 @@ fun ChatComposer(
                         )
                     }
                     if (attachments.isNotEmpty()) {
+                        // Long-press-drag reorders chips live (web twin:
+                        // SortableComposerAttachments.tsx). pointerInput sits
+                        // AFTER padding in the chain so pointer positions share
+                        // the content-origin coordinate space with
+                        // visibleItemsInfo offsets; keyed on Unit + updated
+                        // callbacks so upload-status list churn never cancels
+                        // a drag mid-gesture. The dragged chip's slot is the
+                        // issue-time anchor (ReorderDragAnchor), never re-read
+                        // from layoutInfo: the layout lags a just-issued move
+                        // by a frame, and reading the stale order made the
+                        // next event over the same slot fire the move again —
+                        // swapping the pair straight back. A move is further
+                        // gated on the pointer CROSSING the target's midpoint
+                        // in the drag direction: with unequal chip widths the
+                        // displaced neighbor slides back under the pointer
+                        // after a move, and index equality alone would issue
+                        // the reverse move on the very next event.
+                        val listState = rememberLazyListState()
+                        var draggingId by remember { mutableStateOf<String?>(null) }
+                        val dragAnchor = remember { ReorderDragAnchor() }
+                        val currentOnMove by rememberUpdatedState(onAttachmentMove)
+                        val currentIsRtl by rememberUpdatedState(LocalLayoutDirection.current == LayoutDirection.Rtl)
+                        val haptics = LocalHapticFeedback.current
+
+                        fun itemUnder(x: Float) =
+                            listState.layoutInfo.visibleItemsInfo.firstOrNull {
+                                x >= it.offset && x < it.offset + it.size
+                            }
+
                         LazyRow(
+                            state = listState,
+                            userScrollEnabled = draggingId == null,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 10.dp, end = 10.dp, top = 10.dp),
+                                .padding(start = 10.dp, end = 10.dp, top = 10.dp)
+                                .testTag("chat-composer-attachments")
+                                .pointerInput(Unit) {
+                                    fun axisX(x: Float) =
+                                        if (currentIsRtl) size.width - x else x
+                                    // Observe down/hold passively on Initial so taps and
+                                    // normal horizontal scrolling pass through untouched
+                                    // (even when inner Surface/scrollable consumes Press on
+                                    // Main); once long-press activates, consume moves/up on
+                                    // Initial so LazyRow's inner scrollable cannot steal the
+                                    // drag and releasing never triggers chip click/remove.
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(
+                                            requireUnconsumed = false,
+                                            pass = PointerEventPass.Initial,
+                                        )
+                                        var pointerX = down.position.x
+                                        val longPressed = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                val change = event.changes.firstOrNull { it.id == down.id }
+                                                if (change == null || !change.pressed) {
+                                                    return@withTimeoutOrNull false
+                                                }
+                                                if (event.changes.any { it.id != down.id && it.pressed }) {
+                                                    return@withTimeoutOrNull false
+                                                }
+                                                if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                                                    return@withTimeoutOrNull false
+                                                }
+                                                pointerX = change.position.x
+                                            }
+                                            @Suppress("UNREACHABLE_CODE")
+                                            false
+                                        } ?: true
+                                        if (!longPressed) return@awaitEachGesture
+
+                                        val picked = itemUnder(axisX(pointerX))
+                                        val pickedId = picked?.key as? String
+                                        if (picked == null || pickedId == null) return@awaitEachGesture
+
+                                        draggingId = pickedId
+                                        dragAnchor.start(picked.index)
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        try {
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                change.consume()
+                                                if (!change.pressed) break
+                                                val x = axisX(change.position.x)
+                                                val target = itemUnder(x) ?: continue
+                                                // Swap on crossing; keyed items keep
+                                                // identity across swaps (no animateItem).
+                                                dragAnchor.enterSlot(target.index, target.offset, target.offset + target.size, x)
+                                                    ?.let { (from, to) -> currentOnMove(from, to) }
+                                            }
+                                        } finally {
+                                            draggingId = null
+                                            dragAnchor.reset()
+                                        }
+                                    }
+                                },
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             items(attachments, key = { it.id }) { attachment ->
                                 ComposerAttachmentChip(
                                     attachment = attachment,
+                                    dragging = attachment.id == draggingId,
                                     onRetry = { onAttachmentRetry(attachment.id) },
                                     onRemove = { onAttachmentRemove(attachment.id) },
                                 )
@@ -286,7 +421,16 @@ fun ChatComposer(
                                 .focusRequester(focusRequester)
                                 .onFocusChanged { focused = it.isFocused }
                                 .onPreviewKeyEvent { event ->
-                                    val submit = event.key == Key.Enter && (event.isCtrlPressed || event.isMetaPressed)
+                                    // Hardware-keyboard paste-to-attach (web handlePaste):
+                                    // consume Ctrl/Cmd+V only when the clipboard carried
+                                    // attachable files; the callback returns false otherwise so
+                                    // the default text paste runs.
+                                    val modifier = event.isCtrlPressed || event.isMetaPressed
+                                    if (!state.isImportingShare && event.type == KeyEventType.KeyDown && modifier && event.key == Key.V) {
+                                        val paste = onPasteFromClipboard
+                                        if (paste != null && paste()) return@onPreviewKeyEvent true
+                                    }
+                                    val submit = event.key == Key.Enter && modifier
                                     if (!submit) return@onPreviewKeyEvent false
                                     // Consume both edges so no newline lands; act on key-down only.
                                     if (event.type == KeyEventType.KeyDown && gate.action == ComposerPrimaryAction.Send && gate.canSubmit) {
@@ -322,6 +466,7 @@ fun ChatComposer(
                                 gate = gate,
                                 onSend = onSend,
                                 onSendSteer = onSendSteer,
+                                onSendQueue = onSendQueue,
                                 onAbort = onAbort,
                                 modifier = Modifier.padding(end = 3.dp),
                             )
@@ -353,9 +498,21 @@ fun ChatComposer(
                                 iconRes = R.drawable.ic_sym_schedule,
                                 contentDescription = stringResource(R.string.chat_schedule_send),
                                 onClick = { schedulePickerOpen = !schedulePickerOpen },
-                                enabled = !state.isSending && attachments.isEmpty(),
+                                enabled = !state.isSending && !state.isRestoringAttachments && attachments.isEmpty(),
                                 tint = if (hasSchedule || schedulePickerOpen) MaterialTheme.colorScheme.primary else null,
                             )
+                            // Scratchlist mode (web `ToolbarItemSlot item="scratchlist"`):
+                            // while on, Send parks the draft instead of delivering.
+                            if (onToggleScratchlist != null) {
+                                ScratchlistToggleButton(
+                                    // The toggle shows and flips the mode itself
+                                    // (web aria-pressed={scratchlistMode}); the
+                                    // routing only drives Send and the banner.
+                                    active = state.scratchlistMode,
+                                    count = scratchlistCount,
+                                    onToggle = onToggleScratchlist,
+                                )
+                            }
                             if (dictation != null) {
                                 MicButton(state = dictation, onToggle = onDictationToggle)
                             }
@@ -365,6 +522,7 @@ fun ChatComposer(
                                 gate = gate,
                                 onSend = onSend,
                                 onSendSteer = onSendSteer,
+                                onSendQueue = onSendQueue,
                                 onAbort = onAbort,
                             )
                         }
@@ -397,7 +555,11 @@ internal fun composerSendGate(state: ComposerUiState, attachments: List<Composer
     // allows an attachments-only send (wire: text or attachments required).
     val attachmentsBusy = attachments.any { it.status != ComposerAttachmentStatus.Ready }
     val attachmentsReady = attachments.isNotEmpty() && !attachmentsBusy
-    val canSubmit = (hasText || attachmentsReady) && !attachmentsBusy && !state.isSending && !state.isImportingShare
+    // Promoted attachments still rehydrating hold the text hostage: no chip
+    // exists yet, so only this flag keeps the text-only draft unsent.
+    val restoring = state.isRestoringAttachments
+    val canSubmit = (hasText || attachmentsReady) && !attachmentsBusy && !restoring &&
+        !state.isSending && !state.isImportingShare
     val action = when {
         state.isSending || state.isImportingShare -> ComposerPrimaryAction.Sending
         state.canSteer && !hasDraft -> ComposerPrimaryAction.Stop
@@ -411,11 +573,13 @@ internal fun composerSendGate(state: ComposerUiState, attachments: List<Composer
 /**
  * One tray chip: 36 dp thumb (image preview / MIME symbol, spinner while
  * uploading), filename + status line, × to remove. A failed chip tints error
- * and taps to retry.
+ * and taps to retry. [dragging] lifts + dims the chip under a reorder drag
+ * (web dims the dragged chip, SortableComposerAttachments.tsx).
  */
 @Composable
 private fun ComposerAttachmentChip(
     attachment: ComposerAttachmentUi,
+    dragging: Boolean = false,
     onRetry: () -> Unit,
     onRemove: () -> Unit,
 ) {
@@ -433,12 +597,15 @@ private fun ComposerAttachmentChip(
         },
         shape = RoundedCornerShape(12.dp),
         border = if (failed) null else BorderStroke(0.5.dp, MaterialTheme.hapi.divider),
+        shadowElevation = if (dragging) 6.dp else 0.dp,
         onClick = { if (failed) onRetry() },
         enabled = failed,
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(start = 6.dp, top = 6.dp, bottom = 6.dp),
+            modifier = Modifier
+                .graphicsLayer { alpha = if (dragging) 0.65f else 1f }
+                .padding(start = 6.dp, top = 6.dp, bottom = 6.dp),
         ) {
             ChipThumb(attachment)
             Column(modifier = Modifier.padding(start = 8.dp).widthIn(max = 132.dp)) {
@@ -450,7 +617,17 @@ private fun ComposerAttachmentChip(
                 )
                 Text(
                     text = when (attachment.status) {
-                        ComposerAttachmentStatus.Uploading -> stringResource(R.string.chat_attachment_uploading)
+                        ComposerAttachmentStatus.Uploading -> {
+                            val progress = attachment.uploadProgress
+                            if (progress != null) {
+                                stringResource(
+                                    R.string.chat_attachment_uploading_percent,
+                                    (progress * 100f).toInt().coerceIn(0, 100),
+                                )
+                            } else {
+                                stringResource(R.string.chat_attachment_uploading)
+                            }
+                        }
                         ComposerAttachmentStatus.Failed -> stringResource(R.string.chat_attachment_failed_retry)
                         ComposerAttachmentStatus.Ready -> formatChipSize(attachment.sizeBytes)
                     },
@@ -503,7 +680,16 @@ private fun ChipThumb(attachment: ComposerAttachmentUi) {
             )
         }
         if (attachment.status == ComposerAttachmentStatus.Uploading) {
-            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            val progress = attachment.uploadProgress
+            if (progress != null && progress > 0f) {
+                CircularProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                )
+            } else {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            }
         }
     }
 }
@@ -630,6 +816,115 @@ private fun ComposerFilledButton(
     }
 }
 
+// ------------------------------------------------------- scratchlist mode --
+
+/**
+ * Scratchlist composer-mode toggle (web `ScratchlistToggleButton`): a bare
+ * sticky-note symbol like the other tools while off; while on, the same 34dp
+ * filled circle as the Send key in `warningFill` — the mode is a state, and
+ * state is color. The entry count rides as a small amber badge (99+ cap).
+ * [active] is the raw mode and is also published as `toggleableState`, the
+ * counterpart of the web button's `aria-pressed`.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ScratchlistToggleButton(
+    active: Boolean,
+    count: Int,
+    onToggle: () -> Unit,
+) {
+    val label = stringResource(R.string.chat_composer_scratchlist_toggle)
+    val pressed = Modifier.semantics {
+        toggleableState = if (active) ToggleableState.On else ToggleableState.Off
+    }
+    Box {
+        if (active) {
+            ComposerFilledButton(
+                contentDescription = label,
+                onClick = onToggle,
+                color = MaterialTheme.hapi.warningFill,
+                modifier = pressed,
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_sym_sticky_note),
+                    contentDescription = null,
+                    tint = MaterialTheme.hapi.onWarningFill,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        } else {
+            ComposerToolButton(
+                iconRes = R.drawable.ic_sym_sticky_note,
+                contentDescription = label,
+                onClick = onToggle,
+                modifier = pressed,
+            )
+        }
+        if (count > 0) {
+            Surface(
+                color = MaterialTheme.hapi.warningFill,
+                contentColor = MaterialTheme.hapi.onWarningFill,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.align(Alignment.TopEnd),
+            ) {
+                Text(
+                    text = if (count > 99) "99+" else count.toString(),
+                    style = HapiTypography.caption,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Mode banner above the composer card while Send parks instead of delivering
+ * (the web drawer's amber border + "held — not sent" pill, compacted).
+ */
+@Composable
+private fun ScratchlistModeHint(modifier: Modifier = Modifier) {
+    val amber = MaterialTheme.hapi.warning
+    Surface(
+        color = MaterialTheme.hapi.warningFill.copy(alpha = 0.12f),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, amber.copy(alpha = 0.55f)),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        ) {
+            Icon(
+                painterResource(R.drawable.ic_sym_sticky_note),
+                contentDescription = null,
+                tint = amber,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = stringResource(R.string.chat_scratchlist_mode_hint),
+                style = HapiTypography.caption,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 8.dp),
+            )
+            Surface(
+                color = MaterialTheme.hapi.warningFill,
+                contentColor = MaterialTheme.hapi.onWarningFill,
+                shape = RoundedCornerShape(8.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.chat_scratchlist_held_label),
+                    style = HapiTypography.caption,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                )
+            }
+        }
+    }
+}
+
 // -------------------------------------------------------- slash dropdown --
 
 private val PopupShape = RoundedCornerShape(16.dp)
@@ -653,36 +948,37 @@ private fun SuggestionPopup(modifier: Modifier = Modifier, content: @Composable 
     )
 }
 
-/**
- * Filtered command list above the input (web `Autocomplete.tsx` twin):
- * monospaced name + description rows, tap inserts `/name `.
- */
+/** Scrollable name/description rows for slash commands and skills above the input. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SlashCommandDropdown(
-    suggestions: List<SlashCommand>,
-    onSelect: (SlashCommand) -> Unit,
+private fun <T> TextSuggestionDropdown(
+    suggestions: List<T>,
+    prefix: Char,
+    nameOf: (T) -> String,
+    descriptionOf: (T) -> String?,
+    keyOf: (T) -> String,
+    onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     SuggestionPopup(modifier) {
         LazyColumn(modifier = Modifier.heightIn(max = 232.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
-            itemsIndexed(suggestions, key = { _, command -> "${command.source}:${command.name}" }) { index, command ->
+            itemsIndexed(suggestions, key = { _, suggestion -> keyOf(suggestion) }) { index, suggestion ->
                 if (index > 0) HorizontalDivider(color = MaterialTheme.hapi.divider, modifier = Modifier.padding(start = 16.dp))
                 Column(
                     verticalArrangement = Arrangement.Center,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
-                        .combinedClickable(onClick = { onSelect(command) })
+                        .combinedClickable(onClick = { onSelect(suggestion) })
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                 ) {
                     Text(
-                        text = "/${command.name}",
+                        text = "$prefix${nameOf(suggestion)}",
                         style = HapiTypography.code.copy(fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    command.description?.takeIf { it.isNotBlank() }?.let { description ->
+                    descriptionOf(suggestion)?.takeIf { it.isNotBlank() }?.let { description ->
                         Text(
                             text = description,
                             style = HapiTypography.rowSubtitle,
@@ -838,11 +1134,13 @@ private fun PrimaryActionButton(
     gate: ComposerSendGate,
     onSend: () -> Unit,
     onSendSteer: () -> Unit,
+    onSendQueue: (() -> Unit)?,
     onAbort: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var steerMenuOpen by remember { mutableStateOf(false) }
     val canSubmit = gate.canSubmit
+    val routesToScratchlist = state.routesToScratchlist
     Box(modifier) {
         when (gate.action) {
             ComposerPrimaryAction.Sending -> {
@@ -878,20 +1176,38 @@ private fun PrimaryActionButton(
                 )
             }
             ComposerPrimaryAction.Send -> ComposerFilledButton(
-                contentDescription = stringResource(R.string.chat_composer_send),
+                contentDescription = stringResource(
+                    if (routesToScratchlist) {
+                        R.string.chat_composer_send_to_scratchlist
+                    } else {
+                        R.string.chat_composer_send
+                    },
+                ),
                 onClick = onSend,
-                onLongClick = if (state.canSteer && canSubmit) {
+                // Steering cannot coexist with the park routing (the web
+                // interceptor runs before any intent handling).
+                onLongClick = if (state.canSteer && canSubmit && !routesToScratchlist) {
                     { steerMenuOpen = true }
                 } else {
                     null
                 },
                 enabled = canSubmit,
-                color = if (canSubmit) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
+                // Amber while Send parks instead of delivering (web
+                // `bg-amber-500`): the single visual signal for the mode.
+                color = when {
+                    !canSubmit -> MaterialTheme.colorScheme.surfaceContainerHighest
+                    routesToScratchlist -> MaterialTheme.hapi.warningFill
+                    else -> MaterialTheme.colorScheme.primary
+                },
             ) {
                 Icon(
                     painterResource(R.drawable.ic_sym_arrow_upward),
                     contentDescription = null,
-                    tint = if (canSubmit) MaterialTheme.colorScheme.onPrimary else MaterialTheme.hapi.hint,
+                    tint = when {
+                        !canSubmit -> MaterialTheme.hapi.hint
+                        routesToScratchlist -> MaterialTheme.hapi.onWarningFill
+                        else -> MaterialTheme.colorScheme.onPrimary
+                    },
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -905,6 +1221,15 @@ private fun PrimaryActionButton(
                         onSendSteer()
                     },
                 )
+                if (onSendQueue != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.chat_send_queue)) },
+                        onClick = {
+                            steerMenuOpen = false
+                            onSendQueue()
+                        },
+                    )
+                }
             }
         }
     }
@@ -952,6 +1277,18 @@ private fun ChatComposerPreview() {
                             status = ComposerAttachmentStatus.Ready,
                         ),
                     ),
+                )
+                ChatComposer(
+                    state = ComposerUiState(
+                        text = "Holding this thought until the tests pass",
+                        isSending = false,
+                        canSteer = false,
+                        scratchlistMode = true,
+                        routesToScratchlist = true,
+                    ),
+                    onTextChange = { _, _, _ -> }, onSend = {}, onSendSteer = {}, onAbort = {},
+                    scratchlistCount = 120,
+                    onToggleScratchlist = {},
                 )
             }
         }

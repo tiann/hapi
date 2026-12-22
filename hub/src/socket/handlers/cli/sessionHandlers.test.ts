@@ -1,4 +1,4 @@
-import { describe, expect, it, mock } from 'bun:test'
+import { afterEach, describe, expect, it, mock } from 'bun:test'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { Store, type StoredSession } from '../../../store'
 import type { SyncEvent } from '../../../sync/syncEngine'
@@ -47,6 +47,242 @@ it('does not rebroadcast stored messages and retains repeated consumption acknow
     expect(progress).toHaveBeenCalledTimes(1)
     expect(store.messages.getAllMessages(session.id)).toHaveLength(1)
     store.close()
+})
+
+describe('a locally handled command does not answer the agent (#1717)', () => {
+    function harness() {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('local-command', {}, null, 'default')
+        const socket = new FakeSocket()
+        const delivered = mock((_sid: string, _at: number) => {})
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {},
+            onWebappEvent() {}, onPromptDelivered: delivered
+        })
+        return { store, session, socket, delivered }
+    }
+
+    function sendPrompt(socket: FakeSocket, sid: string, localId: string): void {
+        socket.trigger('message', {
+            sid, localId, message: { role: 'user', content: { type: 'text', text: '/status' } }
+        })
+    }
+
+    it('clears the blocker when the prompt actually reaches the agent', () => {
+        // Positive control: the same shape WITHOUT the local-handler flag must
+        // still clear, or the assertion below would pass on a handler that
+        // never fires at all.
+        const { socket, session, delivered, store } = harness()
+        sendPrompt(socket, session.id, 'answer-1')
+        socket.trigger('messages-consumed', { sid: session.id, localIds: ['answer-1'] })
+
+        expect(delivered).toHaveBeenCalledTimes(1)
+        store.close()
+    })
+
+    it('reports the maintenance turn UP to the hub, not just hub-side', () => {
+        // My previous test for this called `markMaintenanceTurn` on the cache
+        // directly, so it could not see that the callback was declared in both
+        // option types and supplied by `startHub` but never forwarded to this
+        // handler — the fix was dead on arrival in production. Asserting the
+        // callback actually fires is what pins the wiring.
+        const { socket, session, store } = harness()
+        const maintenance: string[] = []
+        const socket2 = new FakeSocket()
+        registerSessionHandlers(socket2 as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: session }),
+            emitAccessError() {},
+            onWebappEvent() {},
+            onMaintenanceTurn: (sid) => { maintenance.push(sid) }
+        })
+        socket2.trigger('message', {
+            sid: session.id,
+            localId: 'compact-wire',
+            message: { role: 'user', content: { type: 'text', text: '/compact' } }
+        })
+        socket2.trigger('messages-consumed', {
+            sid: session.id, localIds: ['compact-wire'], maintenance: true
+        })
+
+        expect(maintenance).toEqual([session.id])
+        void socket
+        store.close()
+    })
+
+    it('leaves the blocker alone for a maintenance command, which keeps its grace', () => {
+        // OpenCode acknowledges /compact when it DEQUEUES the command, before
+        // compaction starts, and that consumed a command rather than
+        // delivering a prompt. It cannot reuse `clearQueuedThinkingGrace`,
+        // because /compact must KEEP that grace for the prompts queued behind
+        // it — so without a separate flag the hub cleared an unanswered
+        // blocker, and a cancellation during setup consumed no rows, leaving
+        // the blocker gone for good.
+        const { socket, session, delivered, store } = harness()
+        sendPrompt(socket, session.id, 'compact-1')
+        socket.trigger('messages-consumed', {
+            sid: session.id, localIds: ['compact-1'], maintenance: true
+        })
+
+        expect(delivered).not.toHaveBeenCalled()
+        store.close()
+    })
+
+    it('leaves the blocker alone for a command the CLI handled itself', () => {
+        // Copilot `/model`, Pi `/stats`, a rejected or aborted message, a
+        // failed steer: the CLI consumes the row and returns without ever
+        // prompting the agent. The operator typed something, so the row is
+        // genuinely consumed — but the question the agent asked is still
+        // unanswered, and clearing here dropped it out of the Blocked section
+        // with nobody having answered it.
+        const { socket, session, delivered, store } = harness()
+        sendPrompt(socket, session.id, 'slash-1')
+        socket.trigger('messages-consumed', {
+            sid: session.id, localIds: ['slash-1'], clearQueuedThinkingGrace: true
+        })
+
+        expect(delivered).not.toHaveBeenCalled()
+        store.close()
+    })
+})
+
+describe('hub arrival survives the socket hop into ingestion (#1717)', () => {
+    function footerText(status: string): string {
+        return `Prose.\n\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+            version: 1, status, summary: `s-${status}`
+        })}`
+    }
+
+    it('carries receivedAt on the emitted event, so ingestion does not fall back to the runner clock', () => {
+        // The handler builds the event by hand, and dropping `receivedAt` there
+        // silently defeated the whole boundary: ingestion fell back to
+        // `createdAt`, which is the agent runner's clock. A slow-clock runner's
+        // genuine blocked footer then looked older than the hub's delivery
+        // stamp and was rejected — the session never appeared in Blocked.
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('arrival-hop', {}, null, 'default')
+        const socket = new FakeSocket()
+        const events: SyncEvent[] = []
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store, resolveSessionAccess: () => ({ ok: true, value: session }), emitAccessError() {},
+            onWebappEvent: event => events.push(event)
+        })
+
+        // Runner clock an hour behind the hub.
+        const runnerStamp = Date.now() - 3_600_000
+        socket.trigger('message', {
+            sid: session.id,
+            message: {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: { type: 'assistant', message: { content: [{ type: 'text', text: footerText('blocked') }] } }
+                }
+            },
+            createdAt: runnerStamp
+        })
+
+        const received = events.find(event => event.type === 'message-received') as
+            { message: { createdAt: number; receivedAt?: number | null } } | undefined
+        expect(received).toBeTruthy()
+        expect(received!.message.createdAt).toBe(runnerStamp)
+        // The arrival is the hub's own, not the runner's — that is the whole
+        // point, so assert they actually differ.
+        expect(received!.message.receivedAt).toBeGreaterThan(runnerStamp)
+        store.close()
+    })
+})
+
+describe('blocked chrome through the real socket-to-ingestion path (#1717)', () => {
+    // stop() before close: SyncEngine's 5s inactivity tick otherwise outlives
+    // the store and throws "Cannot use a closed database" between tests (#2970).
+    const live: Array<{ engine: { stop(): void }; store: Store }> = []
+    afterEach(() => {
+        for (const { engine, store } of live.splice(0)) {
+            engine.stop()
+            store.close()
+        }
+    })
+
+    function footerText(status: string): string {
+        return `Prose.\n\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+            version: 1, status, summary: `s-${status}`
+        })}`
+    }
+
+    async function wire(tag: string) {
+        const { SyncEngine } = await import('../../../sync/syncEngine')
+        const { RpcRegistry } = await import('../../rpcRegistry')
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        live.push({ engine, store })
+        const session = engine.getOrCreateSession(tag, { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
+        const stored = store.sessions.getSessionByNamespace(session.id, 'default')!
+        const socket = new FakeSocket()
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: stored }),
+            emitAccessError() {},
+            onWebappEvent: (event) => engine.handleRealtimeEvent(event as SyncEvent),
+            onPromptDelivered: (sid, at) => engine.clearSessionLastNotifyOnDelivery(sid, at)
+        })
+        return { store, engine, session, socket }
+    }
+
+    function sendFooter(socket: FakeSocket, sid: string, status: string, createdAt: number): void {
+        socket.trigger('message', {
+            sid,
+            message: {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: { type: 'assistant', message: { content: [{ type: 'text', text: footerText(status) }] } }
+                }
+            },
+            createdAt
+        })
+    }
+
+    function deliverPrompt(socket: FakeSocket, sid: string, localId: string): void {
+        socket.trigger('message', {
+            sid, localId, message: { role: 'user', content: { type: 'text', text: 'carry on' } }
+        })
+        socket.trigger('messages-consumed', { sid, localIds: [localId] })
+    }
+
+    it('shows a slow-clock runner blocked after the prompt that provoked it', async () => {
+        // The runner is an hour behind, so its footer's author time predates
+        // the hub's delivery stamp for the prompt that caused it. Only the
+        // footer's hub ARRIVAL can tell the truth here, and it has to survive
+        // the socket hop to be available at all.
+        const { engine, session, socket } = await wire('socket-slow-clock')
+        deliverPrompt(socket, session.id, 'prompt-1')
+
+        sendFooter(socket, session.id, 'blocked', Date.now() - 3_600_000)
+
+        expect(engine.getSession(session.id)?.lastNotify?.status).toBe('blocked')
+    })
+
+    it('does not readmit a delayed footer from the turn the prompt answered', async () => {
+        // The other direction, and the reason arrival alone is not enough: this
+        // footer was authored BEFORE the reply but reaches the hub after it, so
+        // its arrival is genuinely later. The author time of the footer the
+        // delivery superseded is what rejects it.
+        const { engine, session, socket } = await wire('socket-delayed-sibling')
+        const runnerNow = Date.now()
+
+        sendFooter(socket, session.id, 'blocked', runnerNow - 10_000)
+        expect(engine.getSession(session.id)?.lastNotify?.status).toBe('blocked')
+
+        deliverPrompt(socket, session.id, 'prompt-1')
+        expect(engine.getSession(session.id)?.lastNotify ?? null).toBeNull()
+
+        // Late output from that same, already-answered turn.
+        sendFooter(socket, session.id, 'blocked', runnerNow - 20_000)
+
+        expect(engine.getSession(session.id)?.lastNotify ?? null).toBeNull()
+    })
 })
 
 function redundantGoalStatusContent(message: string): unknown {
@@ -489,6 +725,78 @@ describe('cli session handlers', () => {
         expect(data?.updatedAt).toBeGreaterThanOrEqual(session.updatedAt)
     })
 
+    it('stores, acknowledges and broadcasts answered requests without copied tool inputs', () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('compact-completed', { path: '/tmp', host: 'h', flavor: 'claude' }, null, 'default')
+        const socket = new FakeSocket()
+        const webEvents: SyncEvent[] = []
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: session as StoredSession }),
+            emitAccessError: () => {
+                throw new Error('unexpected access error')
+            },
+            onWebappEvent: (event) => {
+                webEvents.push(event)
+            }
+        })
+        const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
+        const asyncQuestion = { ...question, isBlocking: false }
+        const plan = { plan: '# Steps' }
+        const acks: unknown[] = []
+        for (const [id, input] of [['call-ask', question], ['call-sync-rui', { ...question, isBlocking: true }]] as const) {
+            store.messages.addMessage(session.id, {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: {
+                        type: 'assistant',
+                        message: {
+                            role: 'assistant',
+                            content: [{ type: 'tool_use', id, name: 'AskUserQuestion', input }]
+                        }
+                    }
+                }
+            })
+        }
+
+        socket.trigger('update-state', {
+            sid: session.id,
+            expectedVersion: session.agentStateVersion,
+            agentState: {
+                requests: { 'call-pending': { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true, createdAt: 2 } },
+                completedRequests: {
+                    'call-ask': { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true, createdAt: 1, completedAt: 2, status: 'approved', answers: { 0: ['A'] } },
+                    'call-sync-rui': { tool: 'request_user_input', arguments: { ...question, isBlocking: true }, inputInTranscript: true, createdAt: 1, completedAt: 2, status: 'approved' },
+                    'call-async-rui': { tool: 'request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'resolved' },
+                    'call-fn-async-rui': { tool: 'functions.request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'resolved' },
+                    'call-acp-edit': { tool: 'Edit', arguments: { file_path: '/repo/file.ts', old_string: 'before', new_string: 'after' }, createdAt: 1, completedAt: 2, status: 'approved' },
+                    'call-cursor-plan': { tool: 'CursorCreatePlan', arguments: plan, createdAt: 1, completedAt: 2, status: 'approved' },
+                    'call-cursor-ask': { tool: 'CursorAskQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+                }
+            }
+        }, (response) => acks.push(response))
+
+        const expected = {
+            requests: { 'call-pending': { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true, createdAt: 2 } },
+            completedRequests: {
+                'call-ask': { tool: 'AskUserQuestion', arguments: null, inputInTranscript: true, createdAt: 1, completedAt: 2, status: 'approved', answers: { 0: ['A'] } },
+                'call-sync-rui': { tool: 'request_user_input', arguments: { ...question, isBlocking: true }, inputInTranscript: true, createdAt: 1, completedAt: 2, status: 'approved' },
+                'call-async-rui': { tool: 'request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'resolved' },
+                'call-fn-async-rui': { tool: 'functions.request_user_input', arguments: asyncQuestion, createdAt: 1, completedAt: 2, status: 'resolved' },
+                'call-acp-edit': { tool: 'Edit', arguments: { file_path: '/repo/file.ts', old_string: 'before', new_string: 'after' }, createdAt: 1, completedAt: 2, status: 'approved' },
+                'call-cursor-plan': { tool: 'CursorCreatePlan', arguments: plan, createdAt: 1, completedAt: 2, status: 'approved' },
+                'call-cursor-ask': { tool: 'CursorAskQuestion', arguments: question, createdAt: 1, completedAt: 2, status: 'approved' }
+            }
+        }
+        expect(store.sessions.getSession(session.id)?.agentState).toEqual(expected)
+        expect(acks).toEqual([{ result: 'success', version: session.agentStateVersion + 1, agentState: expected }])
+        const cliUpdate = socket.roomEvents.find((entry) => entry.event === 'update')?.data as { body: { agentState: { value: unknown } } }
+        expect(cliUpdate.body.agentState.value).toEqual(expected)
+        const webUpdate = webEvents.find((event) => event.type === 'session-updated')
+        expect((webUpdate?.data as { agentState?: { value: unknown } }).agentState?.value).toEqual(expected)
+    })
+
     it('update-metadata broadcasts the merged value, not the pre-merge payload', () => {
         const store = new Store(':memory:')
         const session = store.sessions.getOrCreateSession(
@@ -598,6 +906,7 @@ it.each([
         ['jobsAcceptedFromSessionIds', ['foreign-session']],
         ['jobsTransferredToSessionId', 'foreign-session'],
         ['jobKeyRedirects', { 'foreign-session/beets': 'beets.foreign' }],
+        ['groupLeaderId', 'foreign-session'],
     ] as const)(
         'ignores a forged hub-owned %s addition from CLI metadata',
         (field, forged) => {
@@ -620,6 +929,29 @@ it.each([
             expect(store.sessions.getSessionByNamespace(session.id, 'default')?.metadata).not.toHaveProperty(field)
         }
     )
+
+    it.each([
+        ['replace', 'other-leader'],
+        ['clear', null],
+    ] as const)('keeps the hub-set group leader when CLI metadata tries to %s it', (_name, forged) => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession(
+            'group-member', { path: '/tmp/project', groupLeaderId: 'leader-1' }, null, 'default'
+        )
+        const socket = new FakeSocket()
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: session as StoredSession }),
+            emitAccessError: () => { throw new Error('unexpected access error') }
+        })
+        socket.trigger('update-metadata', {
+            sid: session.id,
+            expectedVersion: session.metadataVersion,
+            metadata: { path: '/tmp/project', groupLeaderId: forged }
+        }, () => {})
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.metadata)
+            .toMatchObject({ groupLeaderId: 'leader-1' })
+    })
 
     it('rejects malformed waiting without wiping prior metadata (#2616)', () => {
         const store = new Store(':memory:')
@@ -852,5 +1184,56 @@ it.each([
         expect(updatedBody.message.seq).toBe(firstSeq)
         expect((updatedBody.message.content as { content: { data: Record<string, unknown> } }).content.data.status).toBe('in_progress')
         store.close()
+    })
+})
+
+describe('updates sent without an acknowledgement', () => {
+    function registered() {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('ackless-update', { path: '/tmp', host: 'h' }, null, 'default')
+        const socket = new FakeSocket()
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: session as StoredSession }),
+            emitAccessError: () => {
+                throw new Error('unexpected access error')
+            }
+        })
+        return { store, session, socket }
+    }
+
+    // A client that leaves out the acknowledgement is wrong; each of these used to throw inside the
+    // socket handler, which ends the hub process.
+    it('are applied all the same: update-state and update-metadata', () => {
+        const { store, session, socket } = registered()
+
+        expect(() => socket.trigger('update-state', {
+            sid: session.id,
+            expectedVersion: session.agentStateVersion,
+            agentState: { controlledByUser: true }
+        })).not.toThrow()
+        expect(() => socket.trigger('update-metadata', {
+            sid: session.id,
+            expectedVersion: session.metadataVersion,
+            metadata: { path: '/elsewhere', host: 'h' }
+        })).not.toThrow()
+
+        const after = store.sessions.getSession(session.id)
+        expect(after?.agentState).toMatchObject({ controlledByUser: true })
+        expect(after?.metadata).toMatchObject({ path: '/elsewhere' })
+    })
+
+    it('are refused without throwing when the payload is malformed or the version is stale', () => {
+        const { store, session, socket } = registered()
+
+        expect(() => socket.trigger('update-state', {})).not.toThrow()
+        expect(() => socket.trigger('update-metadata', {})).not.toThrow()
+        expect(() => socket.trigger('update-state', {
+            sid: session.id,
+            expectedVersion: 99,
+            agentState: { controlledByUser: true }
+        })).not.toThrow()
+
+        expect(store.sessions.getSession(session.id)?.agentState).toBeNull()
     })
 })
