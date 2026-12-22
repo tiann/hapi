@@ -501,13 +501,23 @@ export function getCachedCursorModelIds(): string[] {
     return [...ids];
 }
 
+function catalogAvailableModelIds(response: ListCursorModelsResponse): string {
+    return (response.availableModels ?? []).map((row) => row.modelId).join('\0');
+}
+
 export function seedCursorModelsCache(response: ListCursorModelsResponse): void {
     if ((response.availableModels?.length ?? 0) > 0) {
         writeSharedCursorModelsCache(response);
     }
-    // The live write above already stamped capture identity. The async SKU
-    // follow-up must not clobber a newer shared snapshot that landed meanwhile.
-    void applyInMemoryCache(response, 'enrichment');
+    const sourceEnvelope = readSharedCursorModelsCacheEnvelope();
+    // An older session's live write is skipped when a newer capture is already
+    // on disk. SKU follow-up must enrich that surviving snapshot, not republish
+    // the skipped rows under the newer capture metadata.
+    const enrichResponse = sourceEnvelope
+        && catalogAvailableModelIds(sourceEnvelope.response) !== catalogAvailableModelIds(response)
+        ? sourceEnvelope.response
+        : response;
+    void applyInMemoryCache(enrichResponse, 'enrichment', sourceEnvelope);
 }
 
 export function _resetCursorModelsCacheForTests(): void {
