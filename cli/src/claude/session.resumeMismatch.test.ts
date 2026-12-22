@@ -253,7 +253,11 @@ describe('Session.onSessionFound resume mismatch (#1933)', () => {
         expect(session.getClaudeRewindProofSessionId()).toBe(requested)
     })
 
-    it('proves rewind against the live session id when no durable resume pointer is set', () => {
+    it('does not prove rewind against a live session id when no durable resume pointer is set', () => {
+        // Production never lands here: constructor, adopt, confirm, mismatch,
+        // and /clear keep live sessionId and durableResumeId in lockstep except
+        // after mismatch, when durable stays A. Assigning sessionId without
+        // adopt is fixture-only and must not reintroduce proof against B.
         const { session } = makeSession({
             sessionId: null,
             claudeArgs: ['--resume', 'native-a']
@@ -261,7 +265,7 @@ describe('Session.onSessionFound resume mismatch (#1933)', () => {
         session.sessionId = 'native-a'
 
         expect(session.getClaudeResumeSessionId()).toBeNull()
-        expect(session.getClaudeRewindProofSessionId()).toBe('native-a')
+        expect(session.getClaudeRewindProofSessionId()).toBeNull()
     })
 
     it('ignores stale metadata.claudeSessionId immediately after /clear', () => {

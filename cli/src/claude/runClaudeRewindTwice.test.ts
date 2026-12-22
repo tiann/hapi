@@ -274,7 +274,10 @@ function createRunnerSession(mode: 'local' | 'remote' = 'remote'): Session {
         client: harness.sessionStub,
         path: '/tmp/hapi-rewind-test',
         logPath: '/tmp/hapi-rewind-test.log',
-        sessionId: null,
+        // Reopen shape: loop() seeds Session.sessionId from resumeSessionId, so
+        // durableResumeId is set. sessionId: null plus a later live assignment
+        // is not a production path.
+        sessionId: 'native-a',
         claudeEnvVars: {},
         claudeArgs: ['--resume', 'native-a'],
         mcpServers: {},

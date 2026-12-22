@@ -178,15 +178,13 @@ export class Session extends AgentSessionBase<EnhancedMode> {
 
     /**
      * Transcript whose turns can prove a rewind. After a resume mismatch the
-     * live sessionId follows minted B, but the next launch still resumes A.
+     * live sessionId follows minted B, but the next launch still resumes A,
+     * so proof binds to the durable pointer only. Production Session paths
+     * (constructor, adopt, confirm, mismatch, /clear) never leave a live id
+     * with durable unset.
      */
     getClaudeRewindProofSessionId = (): string | null => {
-        const durable = this.getClaudeResumeSessionId();
-        if (durable) return durable;
-        if (typeof this.sessionId === 'string' && this.sessionId.trim().length > 0) {
-            return this.sessionId.trim();
-        }
-        return null;
+        return this.getClaudeResumeSessionId();
     };
 
     /**
