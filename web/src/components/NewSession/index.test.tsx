@@ -1416,9 +1416,10 @@ describe('NewSession launch preferences', () => {
 
     it.each([
         // A family is for new sessions: the hub keeps the transcript's model when the request has none.
-        ['keeps its own model under a family default', 'latest:terra', undefined],
-        ['takes an exact version', 'gpt-5.6-terra', 'gpt-5.6-terra'],
-    ])('imported Codex history %s', async (_case, hubModel, requestModel) => {
+        ['keeps its own model under a family default', 'latest:terra', [], undefined],
+        ['takes an exact version', 'gpt-5.6-terra', [], 'gpt-5.6-terra'],
+        ['can go back to its own model after another pick', 'latest:terra', ['gpt-5.6-sol', 'import:keep-model'], undefined],
+    ])('imported Codex history %s', async (_case, hubModel, picks, requestModel) => {
         savePreferredAgent('codex')
         const codexApi = {
             getCodexSessions: vi.fn().mockResolvedValue({
@@ -1440,11 +1441,16 @@ describe('NewSession launch preferences', () => {
         await waitFor(() => expect(screen.getByTestId('select-codex-history')).toBeEnabled())
         fireEvent.click(screen.getByTestId('select-codex-history'))
         await waitFor(() => expect(screen.getByTestId('model-options')).not.toHaveTextContent('modelPolicy.latest'))
+        for (const pick of picks) {
+            mocks.nextModelValue = pick
+            fireEvent.click(screen.getByTestId('model'))
+            expect(screen.getByTestId('model')).toHaveTextContent(pick)
+            expect(screen.getByTestId('model-options')).toHaveTextContent('newSession.model.keepImported')
+        }
         fireEvent.click(screen.getByTestId('create'))
 
         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('hapi-codex-1'))
         expect(vi.mocked(codexApi.syncCodexSession).mock.calls[0]![0]!.model).toBe(requestModel)
-        expect(screen.getByTestId('model-options').textContent?.includes('newSession.model.keepImported')).toBe(requestModel === undefined)
     })
 
     it('imports the selected Claude history with the chosen launch settings before reopening it', async () => {
