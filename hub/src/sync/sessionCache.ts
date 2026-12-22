@@ -829,7 +829,7 @@ export class SessionCache {
         // After restart the in-memory map is empty — recover from transcript
         // so clipped / legacy action-only display forms can still match the
         // original footer. Never use the incoming row as the prior source.
-        if (priorSourceKey == null && prior) {
+        if (priorSourceKey == null && prior && prior.at === signal.at) {
             const notesDiffer = (prior.note ?? null) !== (signal.note ?? null)
             if (notesDiffer || isClippedDisplayNotifyNote(prior.note)) {
                 priorSourceKey = this.recoverNotifySourceKeyFromTranscript(
@@ -847,7 +847,7 @@ export class SessionCache {
             ?? this.recoverCurrentNotifyMessageIdFromTranscript(sessionId, signal)
         const priorMessageId = this.lastNotifyMessageIds.get(sessionId)
             ?? stored?.lastNotifyMessageId
-            ?? (prior
+            ?? (prior && prior.at === signal.at
                 ? this.recoverNotifyMessageIdFromTranscript(
                     sessionId,
                     prior,
@@ -855,7 +855,8 @@ export class SessionCache {
                 ) ?? this.recoverCurrentNotifyMessageIdFromTranscript(
                     sessionId,
                     prior,
-                    options?.excludeMessageId
+                    options?.excludeMessageId,
+                    stored?.lastNotifyReceivedAt
                 )
                 : null)
         let sameOccurrence = prior != null
@@ -975,7 +976,8 @@ export class SessionCache {
     private recoverCurrentNotifyMessageIdFromTranscript(
         sessionId: string,
         notify: { status: string; at: number; note: string | null },
-        excludeMessageId?: string
+        excludeMessageId?: string,
+        receivedAt?: number | null
     ): string | null {
         const messages = this.messagesForNotifyFooterRecovery(sessionId, notify.at)
         return findCurrentMatchingNotifyMessageId(
@@ -985,9 +987,12 @@ export class SessionCache {
                 at: notify.at,
                 note: notify.note
             },
-            excludeMessageId
-                ? { excludeMessageIds: new Set([excludeMessageId]) }
-                : undefined
+            {
+                ...(excludeMessageId
+                    ? { excludeMessageIds: new Set([excludeMessageId]) }
+                    : {}),
+                ...(receivedAt != null ? { receivedAt } : {})
+            }
         )
     }
 
@@ -1022,7 +1027,10 @@ export class SessionCache {
     private dropBlockedAckKey(
         sessionId: string,
         key: string,
-        options?: { retainOccurrenceBindings?: boolean }
+        options?: {
+            retainOccurrenceBindings?: boolean
+            survivingMessageIds?: ReadonlySet<string>
+        }
     ): void {
         const session = this.sessions.get(sessionId)
         if (!session) return
@@ -1030,7 +1038,11 @@ export class SessionCache {
         const existing = stored?.blockedAckKeys ?? []
         const notifyAt = /^notify:(\d+)$/.exec(key)?.[1]
         const retainBindings = options?.retainOccurrenceBindings === true
-        const bindingPrefix = !retainBindings && notifyAt != null
+        const survivingMessageIds = options?.survivingMessageIds
+        // Live same-at replacement keeps companion keys so a later rewind
+        // can restore the earlier row. Rewind drops nfs always, and keeps
+        // nfi only for rows that survived the truncate (#2998).
+        const bindingPrefix = notifyAt != null && (!retainBindings || survivingMessageIds)
             ? notifyFooterAckBindingPrefix(Number(notifyAt))
             : null
         const occurrencePrefix = !retainBindings && notifyAt != null
@@ -1039,6 +1051,12 @@ export class SessionCache {
         const next = existing.filter((entry) => {
             if (entry === key) return false
             if (bindingPrefix && entry.startsWith(bindingPrefix)) return false
+            if (retainBindings && survivingMessageIds) {
+                const decoded = decodeNotifyFooterOccurrenceAckKey(entry)
+                if (decoded && decoded.at === Number(notifyAt)) {
+                    return survivingMessageIds.has(decoded.messageId)
+                }
+            }
             if (occurrencePrefix && entry.startsWith(occurrencePrefix)) return false
             return true
         })
@@ -1207,7 +1225,12 @@ export class SessionCache {
             const messageId = this.lastNotifyMessageIds.get(sessionId)
                 ?? storedNotify?.lastNotifyMessageId
                 ?? this.recoverNotifyMessageIdFromTranscript(sessionId, session.lastNotify)
-                ?? this.recoverCurrentNotifyMessageIdFromTranscript(sessionId, session.lastNotify)
+                ?? this.recoverCurrentNotifyMessageIdFromTranscript(
+                    sessionId,
+                    session.lastNotify,
+                    undefined,
+                    storedNotify?.lastNotifyReceivedAt
+                )
             if (messageId) {
                 bindingKeys.push(notifyFooterOccurrenceAckKey(session.lastNotify.at, messageId))
             }
@@ -1370,6 +1393,13 @@ export class SessionCache {
                     .filter((entry): entry is { at: number; messageId: string } =>
                         entry != null && entry.at === signal.at
                     )
+                const survivingMessageIds = new Set(
+                    this.store.messages.getAllMessages(sessionId).map((message) => message.id)
+                )
+                const retainSurviving = {
+                    retainOccurrenceBindings: true,
+                    survivingMessageIds
+                }
                 if (
                     !storedKeys.includes(key)
                     && restoredMessageId != null
@@ -1386,7 +1416,10 @@ export class SessionCache {
                         const belongsToRestored = restoredMessageId != null
                             && occurrenceBindings.some((entry) => entry.messageId === restoredMessageId)
                         if (!belongsToRestored) {
-                            this.dropBlockedAckKey(sessionId, key)
+                            // Keep sibling occurrence bindings whose rows
+                            // survived. A later rewind onto a dismissed
+                            // same-`at` row still needs them (#2998).
+                            this.dropBlockedAckKey(sessionId, key, retainSurviving)
                         }
                     } else if (bindings.length > 0) {
                         const restoredFingerprint = recovered != null
@@ -1395,15 +1428,13 @@ export class SessionCache {
                         const belongsToRestored = restoredFingerprint != null
                             && bindings.some((entry) => entry.fingerprint === restoredFingerprint)
                         if (!belongsToRestored) {
-                            this.dropBlockedAckKey(sessionId, key)
+                            this.dropBlockedAckKey(sessionId, key, retainSurviving)
                         }
-                    } else if (
-                        restoredMessageId != null
-                        && (!previous || previous.at === signal.at)
-                    ) {
+                    } else if (restoredMessageId != null) {
                         // Dismissed occurrence was never bound. A restored
-                        // transcript row at this timestamp must surface
-                        // rather than inherit notify:<at> (#2998).
+                        // transcript row must surface rather than inherit
+                        // notify:<at>, even when the previous projection
+                        // was a later timestamp (#2998).
                         this.dropBlockedAckKey(sessionId, key)
                     } else {
                         const sameProjectedFooter = !!previous

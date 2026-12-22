@@ -1008,12 +1008,15 @@ export function findCurrentMatchingNotifyMessageId(
         seq?: number
     }>,
     notify: { status: string; at: number; note?: string | null },
-    options?: { excludeMessageIds?: ReadonlySet<string> }
+    options?: { excludeMessageIds?: ReadonlySet<string>; receivedAt?: number | null }
 ): string | null {
     const expectedStatus = normalizeNotifyStatus(notify.status)
     if (!expectedStatus) return null
 
+    const requiredReceivedAt = options?.receivedAt
+    const constrainReceipt = typeof requiredReceivedAt === 'number'
     let best: { id: string; receivedAt: number; seq: number } | null = null
+    const receiptMatches: string[] = []
     const expectedNote = typeof notify.note === 'string' ? notify.note.trim() : ''
     for (const message of messages) {
         if (!message.id) continue
@@ -1032,6 +1035,10 @@ export function findCurrentMatchingNotifyMessageId(
             continue
         }
         const receivedAt = messageReceivedAt(message)
+        if (constrainReceipt) {
+            if (receivedAt === requiredReceivedAt) receiptMatches.push(message.id)
+            continue
+        }
         const seq = typeof message.seq === 'number' ? message.seq : 0
         if (
             best === null
@@ -1040,6 +1047,9 @@ export function findCurrentMatchingNotifyMessageId(
         ) {
             best = { id: message.id, receivedAt, seq }
         }
+    }
+    if (constrainReceipt) {
+        return receiptMatches.length === 1 ? receiptMatches[0]! : null
     }
     return best?.id ?? null
 }

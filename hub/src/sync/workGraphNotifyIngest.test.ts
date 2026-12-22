@@ -1385,6 +1385,22 @@ describe('extractSessionNotifySignal (#1717 blocked session-list chrome)', () =>
             { status: 'blocked', at: ts, note: 'Waiting on acme/app#42' },
             { excludeMessageIds: new Set(['msg-b']) }
         )).toBe('msg-a')
+        expect(findCurrentMatchingNotifyMessageId(
+            [
+                { id: 'msg-a', content: footer, createdAt: ts, receivedAt: ts, seq: 1 },
+                { id: 'msg-b', content: footer, createdAt: ts, receivedAt: ts + 5, seq: 2 }
+            ],
+            { status: 'blocked', at: ts, note: 'Waiting on acme/app#42' },
+            { receivedAt: ts }
+        )).toBe('msg-a')
+        expect(findCurrentMatchingNotifyMessageId(
+            [
+                { id: 'msg-a', content: footer, createdAt: ts, receivedAt: ts, seq: 1 },
+                { id: 'msg-b', content: footer, createdAt: ts, receivedAt: ts, seq: 2 }
+            ],
+            { status: 'blocked', at: ts, note: 'Waiting on acme/app#42' },
+            { receivedAt: ts }
+        )).toBeNull()
     })
 
     it('findMatchingNotifySummaryInMessages admits legacy action-only display notes', () => {
