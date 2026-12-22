@@ -1,5 +1,6 @@
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, render, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useConciseChatMode } from '@/hooks/useConciseChatMode'
 import { I18nProvider } from '@/lib/i18n-context'
 import { applyLiveText } from '@/lib/live-text-store'
 import { hideLiveSummaryFooter, LiveText } from './LiveText'
@@ -25,6 +26,20 @@ describe('LiveText', () => {
         })
         expect(container.querySelector('a')?.textContent).toBe('setup')
         expect(container.textContent).not.toContain('example.com')
+    })
+
+    it('leaves reasoning out of the concise view', () => {
+        const { result } = renderHook(() => useConciseChatMode())
+        const { container } = render(<I18nProvider><LiveText sessionId="c" /></I18nProvider>)
+        act(() => {
+            applyLiveText('c', { streamId: 'r', kind: 'reasoning', offset: 0, text: 'thinking' })
+            applyLiveText('c', { streamId: 'a', kind: 'text', offset: 0, text: 'answer' })
+            vi.advanceTimersByTime(200)
+        })
+        expect(container.textContent).toContain('thinking')
+        act(() => result.current.setConciseChatMode(true))
+        expect(container.textContent).toBe('answer')
+        act(() => result.current.setConciseChatMode(false))
     })
 
     it('shows finished and open blocks, and keeps them while hidden', () => {

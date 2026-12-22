@@ -71,7 +71,7 @@ describe('LiveTextRelay', () => {
     })
 
     it('skips frames for a backed-up viewer and then sends the full text', async () => {
-        const { relay, connect, delta } = setup()
+        const { tracker, sse, relay, connect, delta } = setup()
         let release = () => {}
         let blocked = true
         const viewer = connect('slow', {
@@ -81,6 +81,10 @@ describe('LiveTextRelay', () => {
         const big = 'x'.repeat(40_000)
         delta(0, big)
         delta(big.length, 'skipped ')
+        for (const visibility of ['hidden', 'visible'] as const) {
+            tracker.setVisibility('slow', 'default', visibility)
+            sse.refreshLive('slow')
+        }
         expect(viewer.texts()).toHaveLength(1)
         blocked = false
         release()

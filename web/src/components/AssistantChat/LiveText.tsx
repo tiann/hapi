@@ -3,6 +3,7 @@ import { stripNotifySummaryFooter } from '@hapi/protocol/messages'
 import { useAuiState } from '@assistant-ui/react'
 import { MarkdownRenderer } from '@/components/MarkdownRenderer'
 import { ReasoningPanel } from '@/components/assistant-ui/reasoning'
+import { useConciseChatMode } from '@/hooks/useConciseChatMode'
 import { useSessionSummaryInChat } from '@/hooks/useSessionSummaryInChat'
 import type { HappyChatMessageMetadata } from '@/lib/assistant-runtime'
 import { getLiveText, reportLiveTextRenderCost, resetLiveText, subscribeLiveText, type LiveTextView } from '@/lib/live-text-store'
@@ -63,6 +64,7 @@ function LiveStream({ view }: { view: LiveTextView }) {
  */
 export function LiveText({ sessionId, hidden = false }: { sessionId: string; hidden?: boolean }) {
     const startedAt = performance.now()
+    const { conciseChatMode } = useConciseChatMode()
     const views = useSyncExternalStore(
         useCallback((listener) => subscribeLiveText(sessionId, listener), [sessionId]),
         useCallback(() => getLiveText(sessionId), [sessionId])
@@ -89,7 +91,8 @@ export function LiveText({ sessionId, hidden = false }: { sessionId: string; hid
     useEffect(() => () => resetLiveText(sessionId), [sessionId])
 
     const shown = shownIds.split(' ')
-    const visible = views.filter((view) => !view.completedBy || !shown.includes(view.completedBy))
+    const visible = views.filter((view) => (!view.completedBy || !shown.includes(view.completedBy))
+        && !(conciseChatMode && view.kind === 'reasoning'))
     if (hidden || visible.length === 0) return null
     return (
         <div data-testid="live-text" className="mt-3 flex min-w-0 max-w-full flex-col gap-3 overflow-x-hidden px-1">

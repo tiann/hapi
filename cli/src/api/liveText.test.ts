@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { applyLiveTextDelta, type LiveTextDelta } from '@hapi/protocol/liveText'
+import { applyLiveTextDelta, LIVE_TEXT_MAX_CHARS, type LiveTextDelta } from '@hapi/protocol/liveText'
 import { LiveTextPublisher } from './liveText'
 
 describe('LiveTextPublisher', () => {
@@ -57,6 +57,18 @@ describe('LiveTextPublisher', () => {
         state.ready = true
         vi.advanceTimersByTime(100)
         expect(end.mock.calls).toEqual([['r']])
+    })
+
+    it('stops an oversized stream but still returns its text when interrupted', () => {
+        const { sent, end, live } = setup()
+        live.setWatched(true)
+        live.append('a', 'text', 'x'.repeat(LIVE_TEXT_MAX_CHARS))
+        vi.advanceTimersByTime(100)
+        live.append('a', 'text', 'y')
+        expect(end.mock.calls).toEqual([['a']])
+        live.setWatched(true)
+        expect(sent).toHaveLength(1)
+        expect(live.interrupt()[0]?.text).toHaveLength(LIVE_TEXT_MAX_CHARS)
     })
 
     it('returns unfinished answer text and ends unfinished reasoning', () => {

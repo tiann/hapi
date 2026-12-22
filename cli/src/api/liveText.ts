@@ -56,7 +56,8 @@ export class LiveTextPublisher {
         if (stream.muted) return
         if (stream.text.length + text.length > LIVE_TEXT_MAX_CHARS) {
             this.sendEnd(streamId, stream)
-            Object.assign(stream, { text: '', pending: '', sent: null, muted: true })
+            // Keep the text: an interrupted turn still has to store what was shown.
+            Object.assign(stream, { pending: '', sent: null, muted: true })
             return
         }
         stream.text += text
@@ -137,6 +138,7 @@ export class LiveTextPublisher {
         }
         this.sendPendingEnds()
         for (const [streamId, stream] of this.streams) {
+            if (stream.muted) continue
             const offset = stream.sent ?? 0
             let text = stream.sent === null ? stream.text : stream.pending
             // Hold back half of a surrogate pair until the rest arrives.

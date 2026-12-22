@@ -362,7 +362,10 @@ export class SSEManager {
         if (live === connection.live) return
         connection.live = live
         this.liveSource.onViewersChanged(connection.sessionId, this.countViewers(connection.sessionId))
-        if (live) this.sendLiveSnapshot(connection)
+        if (!live) return
+        // While backed up, the snapshot follows when the earlier writes drain.
+        if (connection.inflightBytes > LIVE_BACKLOG_BYTES) connection.liveStale = true
+        else this.sendLiveSnapshot(connection)
     }
 
     /** Frames carry no id and skip the replay buffer: reconnects get a snapshot instead. */
