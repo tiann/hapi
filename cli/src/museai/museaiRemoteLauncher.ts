@@ -1033,15 +1033,26 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
                 } else {
                     // runMuseai.ts optimistically displays the requested mode
                     // before this RPC runs (session.setOperatingMode(preferredMode)),
-                    // so "leave it as-is" on a rejected explicit override would
-                    // show a mode the adapter just refused as if it applied.
-                    // Fall back to what the adapter actually reports; if even
-                    // that's unavailable, there is still no safe mode to
-                    // assert, so the display is left alone rather than guessed.
+                    // so leaving the display untouched on failure would show a
+                    // mode the adapter just refused as if it applied. Prefer
+                    // the adapter's own report of its current mode — but only
+                    // when it differs from the mode that was just rejected: an
+                    // observation equal to the failed request is not evidence
+                    // (the config option may simply echo the input rather than
+                    // confirm applied state, and this backend's successful
+                    // setMode calls don't update it either — session/load is
+                    // the only point it's known fresh). With nothing
+                    // trustworthy to show, fall back to the same guaranteed
+                    // default as a fresh session: still a guess for an
+                    // established conversation, but a documented one, not a
+                    // silently-wrong confirmation.
                     const observed = backend.getConfigOptionByCategory(acpSessionId, 'mode')?.currentValue
-                    if (observed === 'cloud_muse' || observed === 'local_coding') {
+                    if ((observed === 'cloud_muse' || observed === 'local_coding') && observed !== mode) {
                         this.currentOperatingMode = observed
                         this.session.setOperatingMode(observed)
+                    } else {
+                        this.currentOperatingMode = 'cloud_muse'
+                        this.session.setOperatingMode('cloud_muse')
                     }
                 }
             }

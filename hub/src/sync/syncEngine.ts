@@ -6928,7 +6928,16 @@ export class SyncEngine {
                 undefined,
                 undefined,
                 undefined,
-                session.museaiMode ?? session.metadata?.preferredMuseaiMode
+                // Ordinary reopen has no per-call explicit mode choice (this
+                // function's opts only carries permissionMode) — session.museaiMode
+                // /preferredMuseaiMode is a carried-forward belief, not a fresh
+                // instruction, and runMuseai.ts's own metadata fallback already
+                // reads the same preferredMuseaiMode for an existing-session
+                // bootstrap. Passing it here landed as opts.museaiMode, which
+                // the CLI (correctly, for a real --museai-mode flag) treats as
+                // an explicit override that beats the adapter's observed state —
+                // reapplying a stale belief on every ordinary reopen.
+                undefined
             )
 
             if (spawnResult.type !== 'success') {
