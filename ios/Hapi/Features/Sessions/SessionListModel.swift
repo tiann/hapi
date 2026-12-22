@@ -1314,6 +1314,7 @@ final class SessionListModel {
         interactionVersion += 1
         let store = sessionStore
         let dissolveStore = self.dissolveStore
+        let retrySnapshot = dissolveStore.captureSnapshot(sessionId: sessionId)
         let retryOnly = store.sessions.first { $0.id == sessionId }?.active == false
             && dissolveStore.isUnconfirmed(sessionId)
         Task {
@@ -1323,7 +1324,7 @@ final class SessionListModel {
                 } else {
                     try await store.archiveSession(sessionId: sessionId)
                 }
-                dissolveStore.clearUnconfirmed(sessionId: sessionId)
+                dissolveStore.clearCaptured(retrySnapshot)
             } catch {
                 self.actionErrorTitle = nil
                 self.actionError = String(

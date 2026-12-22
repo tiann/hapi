@@ -386,4 +386,46 @@ final class SessionGroupListTests: XCTestCase {
         XCTAssertTrue(dissolveStore.allUnconfirmedSessionIds.isEmpty)
         XCTAssertEqual(model.rows.map(\.id), [detached.id])
     }
+
+    func testDelayedStandaloneArchiveSuccessPreservesNewerRetry() async throws {
+        let active = summary("s1", name: "Reopened peer", active: true)
+        let sessions = HomeFilterTestSessions([active])
+        let dissolveStore = SessionGroupDissolveStore(scope: "test", defaults: nil)
+        // Pre-existing retry should be cleared when the archive that saw it succeeds.
+        dissolveStore.markUnconfirmed(sessionId: "s1", leaderId: "old-leader")
+
+        var releaseArchive: CheckedContinuation<Void, Never>?
+        var archiveStarted = false
+        sessions.onArchiveSession = { _ in
+            archiveStarted = true
+            await withCheckedContinuation { continuation in
+                releaseArchive = continuation
+            }
+        }
+
+        let model = SessionListModel(
+            sessionStore: sessions,
+            machineStore: HomeFilterTestMachines(),
+            lastSeenStore: LastSeenStore(),
+            dissolveStore: dissolveStore,
+            nowMs: { 10_000 },
+            hubUrl: "test"
+        )
+
+        model.archiveSession(sessionId: "s1")
+        await waitUntil { archiveStarted }
+
+        // While the first archive response is delayed, the session reopens in place
+        // and a later dissolve under a new leader records an unconfirmed retry.
+        dissolveStore.markUnconfirmed(sessionId: "s1", leaderId: "heir")
+        XCTAssertEqual(dissolveStore.unconfirmedIds(forLeaderId: "old-leader"), ["s1"])
+        XCTAssertEqual(dissolveStore.unconfirmedIds(forLeaderId: "heir"), ["s1"])
+
+        releaseArchive?.resume()
+        releaseArchive = nil
+        await waitUntil { dissolveStore.unconfirmedIds(forLeaderId: "old-leader").isEmpty }
+
+        XCTAssertTrue(dissolveStore.isUnconfirmed("s1"))
+        XCTAssertEqual(dissolveStore.unconfirmedIds(forLeaderId: "heir"), ["s1"])
+    }
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import { Hono } from 'hono'
+import { SessionGroupStartingConflictError } from '../../store/sessions'
 import { SessionGroupArchiveConflictError, type Session, type SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { createSessionsRoutes } from './sessions'
@@ -2424,6 +2425,30 @@ describe('sessions routes', () => {
             expect(await response.json()).toEqual({
                 error: 'Session archive is in progress; retry after it finishes',
                 code: 'session-archive-in-progress'
+            })
+        })
+
+        it('returns 409 session-starting when promoting a preallocated peer that has not connected yet', async () => {
+            const session = createSession({
+                active: false,
+                metadata: { path: '/tmp/project', host: 'localhost', flavor: 'claude', groupLeaderId: 'leader-1' }
+            })
+            const { app } = createApp(session, {
+                setSessionGroup: () => {
+                    throw new SessionGroupStartingConflictError()
+                }
+            })
+
+            const response = await app.request('/api/sessions/session-1/group', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ action: 'lead' })
+            })
+
+            expect(response.status).toBe(409)
+            expect(await response.json()).toEqual({
+                error: 'Session is still starting; retry after it connects',
+                code: 'session-starting'
             })
         })
     })

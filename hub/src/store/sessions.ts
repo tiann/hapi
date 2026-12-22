@@ -692,6 +692,14 @@ function groupLeaderOfMetadata(metadata: unknown): string | undefined {
     return typeof id === 'string' && id.trim().length > 0 ? id.trim() : undefined
 }
 
+/** Thrown when a client attempts to promote a machine-spawn preallocation row before the agent adopts it. */
+export class SessionGroupStartingConflictError extends Error {
+    constructor(message = 'Session is still starting; retry after it connects') {
+        super(message)
+        this.name = 'SessionGroupStartingConflictError'
+    }
+}
+
 /**
  * Atomically updates group membership for a `leave` or `lead` regroup in one
  * SQLite transaction. Every metadata write must succeed; any error rolls back
@@ -712,6 +720,11 @@ export function setSessionGroup(
         const oldLeader = groupLeaderOfMetadata(target.metadata)
         if (!oldLeader) {
             throw new Error('Session is not in a group')
+        }
+        // A failed pre-exec machine spawn deletes an unadopted stub row; never
+        // let other group members point at a stub the hub may still delete.
+        if (action === 'lead' && isMachineSpawnPreallocatedStub(target)) {
+            throw new SessionGroupStartingConflictError()
         }
 
         const updates: Array<{ stored: StoredSession; nextLeaderId: string | null }> = [

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import { Store } from '../store'
+import { SessionGroupStartingConflictError } from '../store/sessions'
 import { RpcRegistry } from '../socket/rpcRegistry'
 import type { EventPublisher } from './eventPublisher'
 import type { RpcGateway } from './rpcGateway'
@@ -165,5 +166,102 @@ describe('setSessionGroup', () => {
         // After archive finishes, sibling can still leave cleanly.
         engine.setSessionGroup(sibling.id, 'leave')
         expect(engine.getSession(sibling.id)?.metadata?.groupLeaderId).toBeUndefined()
+    })
+
+    it('rejects promoting a still-starting preallocated peer until the agent adopts it', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        const oldLeader = engine.getOrCreateSession(
+            'old-lead',
+            { path: '/tmp/project', host: 'localhost', flavor: 'claude' },
+            null,
+            'default'
+        )
+        const sibling = engine.getOrCreateSession(
+            'sibling',
+            { path: '/tmp/project', host: 'localhost', flavor: 'claude', groupLeaderId: oldLeader.id },
+            null,
+            'default'
+        )
+
+        let spawnEntered!: () => void
+        const spawnStarted = new Promise<void>(resolve => { spawnEntered = resolve })
+        let finishSpawn!: (result: { type: 'error'; message: string; childStarted: false }) => void
+        const spawnGate = new Promise<{ type: 'error'; message: string; childStarted: false }>(resolve => {
+            finishSpawn = resolve
+        })
+
+        const rpc = (engine as unknown as { rpcGateway: RpcGateway }).rpcGateway
+        rpc.spawnSession = async () => {
+            spawnEntered()
+            return await spawnGate
+        }
+
+        // Start a peer spawn; hub preallocates a stub row before the Runner replies.
+        const spawnPromise = engine.spawnSession(
+            'machine-1',
+            '/tmp/project',
+            'claude',
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            'default',
+            undefined,
+            oldLeader.id
+        )
+        await spawnStarted
+
+        const pendingPeer = engine.getSessions().find(
+            s => s.metadata?.groupLeaderId === oldLeader.id && s.id !== sibling.id
+        )
+        expect(pendingPeer).toBeDefined()
+
+        // Promoting the preallocated stub while the Runner response is pending must fail.
+        expect(() => engine.setSessionGroup(pendingPeer!.id, 'lead')).toThrow(SessionGroupStartingConflictError)
+        expect(engine.getSession(oldLeader.id)?.metadata?.groupLeaderId).toBeUndefined()
+        expect(engine.getSession(sibling.id)?.metadata?.groupLeaderId).toBe(oldLeader.id)
+
+        // When the Runner rejects before starting a child, the hub deletes the stub
+        // without orphaning the leader or sibling.
+        finishSpawn({ type: 'error', message: 'runner refused', childStarted: false })
+        await spawnPromise
+        expect(engine.getSession(pendingPeer!.id)).toBeUndefined()
+        expect(engine.getSession(oldLeader.id)?.metadata?.groupLeaderId).toBeUndefined()
+        expect(engine.getSession(sibling.id)?.metadata?.groupLeaderId).toBe(oldLeader.id)
+
+        // Once another preallocated peer is adopted by its CLI, promotion succeeds cleanly.
+        const adoptedId = 'peer-adopted'
+        engine.getOrCreateSession(
+            `machine-spawn:${adoptedId}`,
+            { path: '/tmp/project', host: 'localhost', flavor: 'claude', groupLeaderId: oldLeader.id },
+            null,
+            'default',
+            undefined,
+            undefined,
+            undefined,
+            adoptedId
+        )
+        expect(() => engine.setSessionGroup(adoptedId, 'lead')).toThrow(SessionGroupStartingConflictError)
+        store.sessions.adoptPreallocatedSession(
+            adoptedId,
+            'live-peer-tag',
+            { path: '/tmp/project', host: 'localhost', flavor: 'claude', groupLeaderId: oldLeader.id },
+            null,
+            'default'
+        )
+        engine.setSessionGroup(adoptedId, 'lead')
+        expect(engine.getSession(adoptedId)?.metadata?.groupLeaderId).toBeUndefined()
+        expect(engine.getSession(oldLeader.id)?.metadata?.groupLeaderId).toBe(adoptedId)
+        expect(engine.getSession(sibling.id)?.metadata?.groupLeaderId).toBe(adoptedId)
     })
 })

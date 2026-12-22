@@ -323,14 +323,22 @@ public final class SessionGroupDissolveStore {
         var sessionId: String
     }
 
+    /// Retry records present for a session when an archive request starts so
+    /// a delayed success clears only those records (and its own attempt)
+    /// without erasing retries created later after an in-place reopen.
+    public struct CleanupSnapshot: Equatable, Sendable {
+        fileprivate let tokens: Set<UUID>
+    }
+
     @ObservationIgnored private let defaults: UserDefaults?
     @ObservationIgnored private let storageKey: String
     /// In-flight dissolve archive attempts keyed by attempt token so completion
     /// resolves to the attempt's current `(leaderId, sessionId)` even after
     /// `moveLeader` migrates a reopened leader ID.
     @ObservationIgnored private var activeAttempts: [UUID: AttemptRecord] = [:]
-    /// Persisted or failed cleanup retries keyed by leader → session IDs.
-    @ObservationIgnored private var failedRetries: [String: Set<String>] = [:]
+    /// Persisted or failed cleanup retries keyed by attempt token so delayed
+    /// archive successes preserve retries recorded after the request began.
+    @ObservationIgnored private var failedRetries: [UUID: AttemptRecord] = [:]
 
     public static let keyPrefix = "hapi.dissolve-unconfirmed.v1:"
 
@@ -340,7 +348,13 @@ public final class SessionGroupDissolveStore {
         self.storageKey = Self.keyPrefix + scope
         let loaded = Self.load(from: defaults, key: self.storageKey)
         self.unconfirmedByLeader = loaded
-        self.failedRetries = loaded
+        var retries: [UUID: AttemptRecord] = [:]
+        for (leaderId, ids) in loaded {
+            for sessionId in ids {
+                retries[UUID()] = AttemptRecord(leaderId: leaderId, sessionId: sessionId)
+            }
+        }
+        self.failedRetries = retries
     }
 
     public var allUnconfirmedSessionIds: Set<String> {
@@ -359,110 +373,99 @@ public final class SessionGroupDissolveStore {
         unconfirmedByLeader[leaderId] ?? []
     }
 
+    /// Captures all active attempts and failed retries currently present for
+    /// `sessionId` when an archive request starts.
+    public func captureSnapshot(sessionId: String) -> CleanupSnapshot {
+        var tokens: Set<UUID> = []
+        for (token, record) in activeAttempts where record.sessionId == sessionId {
+            tokens.insert(token)
+        }
+        for (token, record) in failedRetries where record.sessionId == sessionId {
+            tokens.insert(token)
+        }
+        return CleanupSnapshot(tokens: tokens)
+    }
+
     @discardableResult
     public func markUnconfirmed(sessionId: String, leaderId: String) -> Bool {
-        var failed = failedRetries[leaderId] ?? []
-        failed.insert(sessionId)
-        failedRetries[leaderId] = failed
-        var ids = unconfirmedByLeader[leaderId] ?? []
-        guard ids.insert(sessionId).inserted else { return false }
-        unconfirmedByLeader[leaderId] = ids
-        persist()
-        return true
+        let wasPresent = unconfirmedByLeader[leaderId]?.contains(sessionId) ?? false
+        failedRetries[UUID()] = AttemptRecord(leaderId: leaderId, sessionId: sessionId)
+        rebuildUnconfirmedByLeader()
+        return !wasPresent
     }
 
     public func beginAttempt(sessionId: String, leaderId: String) -> UUID {
         let token = UUID()
         activeAttempts[token] = AttemptRecord(leaderId: leaderId, sessionId: sessionId)
-        var ids = unconfirmedByLeader[leaderId] ?? []
-        if ids.insert(sessionId).inserted {
-            unconfirmedByLeader[leaderId] = ids
-            persist()
-        }
+        rebuildUnconfirmedByLeader()
         return token
+    }
+
+    /// Completes an archive attempt on success, clearing only its own token and
+    /// the retries captured when the request started.
+    public func completeAttempt(token: UUID, snapshot: CleanupSnapshot) {
+        activeAttempts.removeValue(forKey: token)
+        failedRetries.removeValue(forKey: token)
+        for capturedToken in snapshot.tokens {
+            activeAttempts.removeValue(forKey: capturedToken)
+            failedRetries.removeValue(forKey: capturedToken)
+        }
+        rebuildUnconfirmedByLeader()
+    }
+
+    /// Clears only the retries captured when a standalone archive request started.
+    public func clearCaptured(_ snapshot: CleanupSnapshot) {
+        guard !snapshot.tokens.isEmpty else { return }
+        for capturedToken in snapshot.tokens {
+            activeAttempts.removeValue(forKey: capturedToken)
+            failedRetries.removeValue(forKey: capturedToken)
+        }
+        rebuildUnconfirmedByLeader()
     }
 
     public func failAttempt(token: UUID) {
         guard let record = activeAttempts.removeValue(forKey: token) else { return }
-        var failed = failedRetries[record.leaderId] ?? []
-        failed.insert(record.sessionId)
-        failedRetries[record.leaderId] = failed
-        var ids = unconfirmedByLeader[record.leaderId] ?? []
-        if ids.insert(record.sessionId).inserted {
-            unconfirmedByLeader[record.leaderId] = ids
-            persist()
-        }
+        failedRetries[token] = record
+        rebuildUnconfirmedByLeader()
     }
 
     public func rejectAttempt(token: UUID) {
-        guard let record = activeAttempts.removeValue(forKey: token) else { return }
-        let stillActive = activeAttempts.values.contains {
-            $0.leaderId == record.leaderId && $0.sessionId == record.sessionId
-        }
-        let hasFailedRetry = failedRetries[record.leaderId]?.contains(record.sessionId) ?? false
-        guard !stillActive && !hasFailedRetry else { return }
-        clearUnconfirmed(sessionId: record.sessionId, leaderId: record.leaderId)
+        guard activeAttempts.removeValue(forKey: token) != nil else { return }
+        rebuildUnconfirmedByLeader()
     }
 
     public func clearUnconfirmed(sessionId: String, leaderId: String) {
-        if var failed = failedRetries[leaderId] {
-            failed.remove(sessionId)
-            if failed.isEmpty {
-                failedRetries.removeValue(forKey: leaderId)
-            } else {
-                failedRetries[leaderId] = failed
-            }
-        }
         activeAttempts = activeAttempts.filter {
             !($0.value.leaderId == leaderId && $0.value.sessionId == sessionId)
         }
-        guard var ids = unconfirmedByLeader[leaderId], ids.remove(sessionId) != nil else { return }
-        if ids.isEmpty {
-            unconfirmedByLeader.removeValue(forKey: leaderId)
-        } else {
-            unconfirmedByLeader[leaderId] = ids
+        failedRetries = failedRetries.filter {
+            !($0.value.leaderId == leaderId && $0.value.sessionId == sessionId)
         }
-        persist()
+        rebuildUnconfirmedByLeader()
     }
 
     public func clearUnconfirmed(sessionId: String) {
         activeAttempts = activeAttempts.filter { $0.value.sessionId != sessionId }
-        for (leaderId, var failed) in failedRetries {
-            if failed.remove(sessionId) != nil {
-                if failed.isEmpty {
-                    failedRetries.removeValue(forKey: leaderId)
-                } else {
-                    failedRetries[leaderId] = failed
-                }
-            }
-        }
-        var changed = false
-        for (leaderId, var ids) in unconfirmedByLeader {
-            if ids.remove(sessionId) != nil {
-                changed = true
-                if ids.isEmpty {
-                    unconfirmedByLeader.removeValue(forKey: leaderId)
-                } else {
-                    unconfirmedByLeader[leaderId] = ids
-                }
-            }
-        }
-        guard changed else { return }
-        persist()
+        failedRetries = failedRetries.filter { $0.value.sessionId != sessionId }
+        rebuildUnconfirmedByLeader()
     }
 
     public func moveLeader(from oldLeaderId: String, to newLeaderId: String) {
         guard oldLeaderId != newLeaderId else { return }
-        if var bucket = failedRetries.removeValue(forKey: oldLeaderId) {
-            if bucket.remove(oldLeaderId) != nil {
-                bucket.insert(newLeaderId)
-            }
-            failedRetries[newLeaderId, default: []].formUnion(bucket)
-        }
-        for (leaderId, var ids) in failedRetries {
-            if ids.remove(oldLeaderId) != nil {
-                ids.insert(newLeaderId)
-                failedRetries[leaderId] = ids
+        for token in Array(failedRetries.keys) {
+            if var record = failedRetries[token] {
+                var updated = false
+                if record.leaderId == oldLeaderId {
+                    record.leaderId = newLeaderId
+                    updated = true
+                }
+                if record.sessionId == oldLeaderId {
+                    record.sessionId = newLeaderId
+                    updated = true
+                }
+                if updated {
+                    failedRetries[token] = record
+                }
             }
         }
         for token in Array(activeAttempts.keys) {
@@ -481,22 +484,19 @@ public final class SessionGroupDissolveStore {
                 }
             }
         }
-        var changed = false
-        if var bucket = unconfirmedByLeader.removeValue(forKey: oldLeaderId) {
-            if bucket.remove(oldLeaderId) != nil {
-                bucket.insert(newLeaderId)
-            }
-            unconfirmedByLeader[newLeaderId, default: []].formUnion(bucket)
-            changed = true
+        rebuildUnconfirmedByLeader()
+    }
+
+    private func rebuildUnconfirmedByLeader() {
+        var next: [String: Set<String>] = [:]
+        for record in failedRetries.values {
+            next[record.leaderId, default: []].insert(record.sessionId)
         }
-        for (leaderId, var ids) in unconfirmedByLeader {
-            if ids.remove(oldLeaderId) != nil {
-                ids.insert(newLeaderId)
-                unconfirmedByLeader[leaderId] = ids
-                changed = true
-            }
+        for record in activeAttempts.values {
+            next[record.leaderId, default: []].insert(record.sessionId)
         }
-        guard changed else { return }
+        guard next != unconfirmedByLeader else { return }
+        unconfirmedByLeader = next
         persist()
     }
 
@@ -571,11 +571,15 @@ public enum GroupDissolver {
         // Members first. A member that could not be stopped may still be
         // working, and its reply reaches the operator through the leader,
         // so the leader keeps running until every member is archived.
-        // Recorded per attempt before each request and cleared across all
-        // buckets on success, or removing only this attempt on membership mismatch.
-        var attemptTokens: [String: UUID] = [:]
+        // Snapshot pre-existing retries and record a per-attempt token before
+        // each request so a delayed success clears only those retries and its
+        // own attempt without erasing retries created after an in-place reopen,
+        // while a 409 removes only this attempt's token.
+        var memberAttempts: [String: (token: UUID, snapshot: SessionGroupDissolveStore.CleanupSnapshot)] = [:]
         for member in targets.members {
-            attemptTokens[member.id] = store.beginAttempt(sessionId: member.id, leaderId: leader.id)
+            let snapshot = store.captureSnapshot(sessionId: member.id)
+            let token = store.beginAttempt(sessionId: member.id, leaderId: leader.id)
+            memberAttempts[member.id] = (token: token, snapshot: snapshot)
         }
 
         var failed = 0
@@ -600,15 +604,17 @@ public enum GroupDissolver {
                 for await (id, result) in group {
                     switch result {
                     case .succeeded:
-                        store.clearUnconfirmed(sessionId: id)
+                        if let attempt = memberAttempts[id] {
+                            store.completeAttempt(token: attempt.token, snapshot: attempt.snapshot)
+                        }
                     case .membershipChanged:
-                        if let token = attemptTokens[id] {
-                            store.rejectAttempt(token: token)
+                        if let attempt = memberAttempts[id] {
+                            store.rejectAttempt(token: attempt.token)
                         }
                         membershipChanged = true
                     case .failed:
-                        if let token = attemptTokens[id] {
-                            store.failAttempt(token: token)
+                        if let attempt = memberAttempts[id] {
+                            store.failAttempt(token: attempt.token)
                         }
                         failed += 1
                     }
@@ -655,10 +661,11 @@ public enum GroupDissolver {
             return .membersRunning(count: running)
         }
 
+        let leaderSnapshot = store.captureSnapshot(sessionId: leader.id)
         let leaderToken = store.beginAttempt(sessionId: leader.id, leaderId: leader.id)
         do {
             try await archiveSession(leader.id, .leader)
-            store.clearUnconfirmed(sessionId: leader.id)
+            store.completeAttempt(token: leaderToken, snapshot: leaderSnapshot)
             await refreshSessions()
             return .succeeded
         } catch {

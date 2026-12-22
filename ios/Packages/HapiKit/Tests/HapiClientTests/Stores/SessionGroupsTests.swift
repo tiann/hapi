@@ -635,4 +635,114 @@ struct SessionGroupsTests {
         )
         #expect(third == .nothingToDissolve)
     }
+
+    @Test func delayedMemberArchiveSuccessPreservesNewerRetryAfterReopenAndPromotion() async {
+        let oldLeader = makeSession("old-leader", active: true)
+        let member = makeSession("member-a", active: true, groupLeaderId: "old-leader")
+        let heir = makeSession("heir", active: true)
+        let movedMember = makeSession("member-a", active: true, groupLeaderId: "heir")
+        let demotedOldLeader = makeSession("old-leader", active: true, groupLeaderId: "heir")
+
+        let store = SessionGroupDissolveStore(scope: "test", defaults: nil)
+        let gate = OverlapGate()
+        let firstRecorder = ArchiveRecorder()
+        let secondFailRecorder = ArchiveRecorder(failIds: ["member-a"])
+
+        // 1. First dissolve starts for member-a under old-leader and pauses before HTTP response returns.
+        let firstTask = Task {
+            await GroupDissolver.dissolve(
+                leader: oldLeader,
+                allMembers: [member],
+                store: store,
+                archiveSession: { id, expected in
+                    if id == "member-a" {
+                        await gate.pauseOldAttempt()
+                    }
+                    try await firstRecorder.archive(id, expectedGroup: expected)
+                },
+                fetchSessions: { [demotedOldLeader, self.archived(movedMember)] },
+                refreshSessions: {}
+            )
+        }
+        await gate.waitUntilOldStarted()
+
+        // 2. Hub archived member-a, another client reopened it in place and promoted heir,
+        // and a second dissolve under heir fails cleanup for the reopened member-a.
+        let secondOutcome = await GroupDissolver.dissolve(
+            leader: heir,
+            allMembers: [movedMember],
+            store: store,
+            archiveSession: { id, expected in try await secondFailRecorder.archive(id, expectedGroup: expected) },
+            fetchSessions: { [heir, movedMember] },
+            refreshSessions: {}
+        )
+        #expect(secondOutcome == .membersFailed(failed: 1, total: 1))
+        #expect(store.unconfirmedIds(forLeaderId: "heir") == ["member-a"])
+
+        // 3. First dissolve's delayed success arrives; it must not clear heir's newer retry.
+        await gate.releaseOld()
+        let firstOutcome = await firstTask.value
+        #expect(firstOutcome == .membershipChanged)
+        #expect(store.unconfirmedIds(forLeaderId: "heir") == ["member-a"])
+        #expect(store.allUnconfirmedSessionIds == ["member-a"])
+
+        // 4. Subsequent dissolve under heir still retries archived-looking member-a and clears it.
+        let retryRecorder = ArchiveRecorder()
+        let archivedMoved = archived(movedMember)
+        let retryOutcome = await GroupDissolver.dissolve(
+            leader: heir,
+            allMembers: [archivedMoved],
+            store: store,
+            archiveSession: { id, expected in try await retryRecorder.archive(id, expectedGroup: expected) },
+            fetchSessions: { [heir, archivedMoved] },
+            refreshSessions: {}
+        )
+        #expect(retryOutcome == .succeeded)
+        #expect(await retryRecorder.attempted == ["member-a", "heir"])
+        #expect(store.allUnconfirmedSessionIds.isEmpty)
+    }
+
+    @Test func delayedLeaderArchiveSuccessPreservesNewerRetryAfterReopen() async {
+        let leader = makeSession("leader", active: true)
+        let memberA = makeSession("member-a", active: true, groupLeaderId: "leader")
+        let store = SessionGroupDissolveStore(scope: "test", defaults: nil)
+        let gate = OverlapGate()
+        let firstRecorder = ArchiveRecorder()
+        let secondFailRecorder = ArchiveRecorder(failIds: ["leader"])
+
+        // 1. First dissolve archives member-a and pauses during the leader archive response.
+        let firstTask = Task {
+            await GroupDissolver.dissolve(
+                leader: leader,
+                allMembers: [memberA],
+                store: store,
+                archiveSession: { id, expected in
+                    if id == "leader" {
+                        await gate.pauseOldAttempt()
+                    }
+                    try await firstRecorder.archive(id, expectedGroup: expected)
+                },
+                fetchSessions: { [leader, self.archived(memberA)] },
+                refreshSessions: {}
+            )
+        }
+        await gate.waitUntilOldStarted()
+
+        // 2. Leader is reopened in place under the same ID and a second dissolve fails leader cleanup.
+        let secondOutcome = await GroupDissolver.dissolve(
+            leader: leader,
+            allMembers: [archived(memberA)],
+            store: store,
+            archiveSession: { id, expected in try await secondFailRecorder.archive(id, expectedGroup: expected) },
+            fetchSessions: { [leader, self.archived(memberA)] },
+            refreshSessions: {}
+        )
+        #expect(secondOutcome == .leaderFailed(total: 1))
+
+        // 3. First dissolve's delayed leader success arrives; the newer failed retry survives.
+        await gate.releaseOld()
+        let firstOutcome = await firstTask.value
+        #expect(firstOutcome == .succeeded)
+        #expect(store.allUnconfirmedSessionIds == ["leader"])
+    }
 }

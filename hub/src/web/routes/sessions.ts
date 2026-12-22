@@ -53,6 +53,7 @@ import type { SlashCommand } from '@hapi/protocol/apiTypes'
 import { Hono, type Context } from 'hono'
 import { getConfiguration } from '../../configuration'
 import { bodyLimit } from 'hono/body-limit'
+import { SessionGroupStartingConflictError } from '../../store/sessions'
 import { SessionGroupArchiveConflictError, type SyncEngine, type Session } from '../../sync/syncEngine'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
 import type { WebAppEnv } from '../middleware/auth'
@@ -1865,6 +1866,9 @@ export function createSessionsRoutes(
         } catch (error) {
             if (error instanceof SessionGroupArchiveConflictError) {
                 return c.json({ error: error.message, code: 'session-archive-in-progress' }, 409)
+            }
+            if (error instanceof SessionGroupStartingConflictError) {
+                return c.json({ error: error.message, code: 'session-starting' }, 409)
             }
             const message = error instanceof Error ? error.message : 'Failed to change the session group'
             return c.json({ error: message }, message === 'Session is not in a group' ? 409 : 500)

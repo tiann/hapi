@@ -84,7 +84,7 @@ Source: `hub/src/web/routes/sessions.ts`; request schemas in `shared/src/apiType
 | `PATCH /api/sessions/:id` | `{name?, titleLocked?}` (at least one; name: 1–255 chars; lock: boolean) | `{ok: true}` (rename) |
 | `PATCH /api/sessions/:id/summary` | `{text, titleLocked?}` (text: 1–255 chars; lock: boolean) | `{ok: true}` |
 | `PUT /api/sessions/:id/pin` | `{mode: 'none'\|'project'\|'global'}` | `{ok: true}` |
-| `POST /api/sessions/:id/group` | `{action: 'leave'\|'lead'}` (member only; `lead` moves the old leader and the other members under it) | `{ok: true}`; 409 when the session is not in a group, or 409 `session-archive-in-progress` while an archive is in flight for an affected session |
+| `POST /api/sessions/:id/group` | `{action: 'leave'\|'lead'}` (member only; `lead` moves the old leader and the other members under it) | `{ok: true}`; 409 when the session is not in a group, 409 `session-archive-in-progress` while an archive is in flight for an affected session, or 409 `session-starting` when promoting a still-starting preallocated peer |
 | `POST /api/sessions/:id/switch` | `{}` | `{ok: true}` — hands terminal-controlled session over to remote control |
 | `POST /api/sessions/:id/clear` | `{}` | `{sessionId}` — shared sessions only; resume inactive sessions through the Runner first, then create a new root; navigate only the initiating view |
 | `POST /api/sessions/:id/title-suggestion` | — | `{title}`; errors pass through 422/429/500/503 |
