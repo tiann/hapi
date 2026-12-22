@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, test } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -8,6 +8,7 @@ import {
     writeSharedCursorModelsCache,
     _resetCursorCatalogCaptureForTests,
     _resetSharedCursorModelsCacheForTests,
+    _setOnBeforeSharedCursorModelsCacheRenameForTests,
     _setSharedCursorModelsCacheCapturedAtForTests
 } from './cursorModelsSharedCache';
 
@@ -19,6 +20,7 @@ const testHapiHome = mkdtempSync(join(tmpdir(), 'hapi-cursor-models-shared-cache
 process.env.HAPI_HOME = testHapiHome;
 
 afterEach(() => {
+    _setOnBeforeSharedCursorModelsCacheRenameForTests(null);
     _resetSharedCursorModelsCacheForTests();
 });
 
@@ -88,6 +90,50 @@ describe('cursorModelsSharedCache', () => {
         });
 
         expect(readSharedCursorModelsCacheEnvelope()?.capturedAt).not.toBe(sourceCapturedAt);
+
+        expect(readSharedCursorModelsCache()?.availableModels?.map((row) => row.modelId)).toEqual([
+            'composer-2.5[fast=true]',
+            'gpt-5.6[fast=true]'
+        ]);
+    });
+
+    test('does not restore a superseded catalog after the capture comparison', () => {
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=true]'
+        });
+        const sourceCapturedAt = readSharedCursorModelsCacheEnvelope()?.capturedAt;
+        const cachePath = join(testHapiHome, 'cache', 'cursor-models.json');
+        _setOnBeforeSharedCursorModelsCacheRenameForTests(() => {
+            const current = JSON.parse(readFileSync(cachePath, 'utf8')) as {
+                version: number;
+                capturedAt?: number;
+                cursorExecutable?: { path: string; mtimeMs: number } | null;
+            };
+            writeFileSync(cachePath, JSON.stringify({
+                ...current,
+                capturedAt: Date.now() + 1_000,
+                response: {
+                    success: true,
+                    availableModels: [
+                        { modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' },
+                        { modelId: 'gpt-5.6[fast=true]', name: 'gpt-5.6' }
+                    ],
+                    currentModelId: 'gpt-5.6[fast=true]'
+                }
+            }), 'utf8');
+        });
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=true]',
+            cliModelSkus: [{ modelId: 'composer-2.5', name: 'Composer 2.5' }]
+        }, {
+            preserveCapture: true,
+            expectedCapturedAt: sourceCapturedAt
+        });
 
         expect(readSharedCursorModelsCache()?.availableModels?.map((row) => row.modelId)).toEqual([
             'composer-2.5[fast=true]',

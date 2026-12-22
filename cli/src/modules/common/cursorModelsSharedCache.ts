@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { CursorModelsResponse } from '@hapi/protocol/apiTypes';
 import { getAgentLaunchCommand, resolveExecutable } from '@/agent/agentLaunchCommand';
@@ -43,6 +43,8 @@ export type WriteSharedCursorModelsCacheOptions = {
     preserveCapture?: boolean;
     /** Skip the write when the on-disk snapshot is no longer this capture. */
     expectedCapturedAt?: number;
+    /** Used when a legacy envelope has no capture timestamp. */
+    expectedAvailableModelIds?: string;
 };
 
 export type SharedCursorModelsCacheEnvelope = {
@@ -160,6 +162,92 @@ export function getSharedCursorModelsCacheAgeMs(): number | null {
     }
 }
 
+function availableModelIds(response: CursorModelsResponse): string {
+    return (response.availableModels ?? []).map((row) => row.modelId).join('\0');
+}
+
+function snapshotMatchesExpected(
+    existing: SharedCacheEnvelope | null,
+    options: WriteSharedCursorModelsCacheOptions
+): boolean {
+    if (options.expectedCapturedAt !== undefined) {
+        return Boolean(existing && existing.capturedAt === options.expectedCapturedAt);
+    }
+    if (options.expectedAvailableModelIds !== undefined) {
+        return Boolean(existing && availableModelIds(existing.response) === options.expectedAvailableModelIds);
+    }
+    return true;
+}
+
+function getSharedCacheLockPath(): string {
+    return `${getSharedCachePath()}.lock`;
+}
+
+function isPidAlive(pid: number): boolean {
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function sleepMs(ms: number): void {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+let sharedCacheLockDepth = 0;
+
+function withSharedCursorModelsCacheLock(fn: () => void): void {
+    if (sharedCacheLockDepth > 0) {
+        sharedCacheLockDepth += 1;
+        try {
+            fn();
+        } finally {
+            sharedCacheLockDepth -= 1;
+        }
+        return;
+    }
+
+    const lockPath = getSharedCacheLockPath();
+    mkdirSync(dirname(lockPath), { recursive: true });
+    const deadline = Date.now() + 2_000;
+    while (Date.now() < deadline) {
+        try {
+            const fd = openSync(lockPath, 'wx');
+            try {
+                writeSync(fd, String(process.pid));
+                sharedCacheLockDepth = 1;
+                fn();
+            } finally {
+                sharedCacheLockDepth = 0;
+                closeSync(fd);
+                try {
+                    unlinkSync(lockPath);
+                } catch {
+                    // Best effort unlock.
+                }
+            }
+            return;
+        } catch (error) {
+            const code = (error as NodeJS.ErrnoException).code;
+            if (code !== 'EEXIST') {
+                throw error;
+            }
+            try {
+                const owner = Number(readFileSync(lockPath, 'utf8'));
+                if (!Number.isFinite(owner) || !isPidAlive(owner)) {
+                    unlinkSync(lockPath);
+                    continue;
+                }
+            } catch {
+                // Lock disappeared between EEXIST and the owner read.
+            }
+            sleepMs(10);
+        }
+    }
+}
+
 export function writeSharedCursorModelsCache(
     response: CursorModelsResponse,
     options: WriteSharedCursorModelsCacheOptions = {}
@@ -170,38 +258,50 @@ export function writeSharedCursorModelsCache(
 
     const path = getSharedCachePath();
     try {
-        mkdirSync(dirname(path), { recursive: true });
-        const existing = readSharedCacheEnvelope();
-        if (
-            options.expectedCapturedAt !== undefined
-            && existing
-            && existing.capturedAt !== options.expectedCapturedAt
-        ) {
-            return;
-        }
-        const live = liveCatalogCapture();
-        const capturedAt = options.preserveCapture
-            ? (existing?.capturedAt ?? (existing ? statSync(path).mtimeMs : live.capturedAt))
-            : live.capturedAt;
-        if (
-            !options.preserveCapture
-            && typeof existing?.capturedAt === 'number'
-            && existing.capturedAt > capturedAt
-        ) {
-            // An older session must not replace a newer live capture.
-            return;
-        }
-        const envelope: SharedCacheEnvelope = {
-            version: SHARED_CACHE_VERSION,
-            capturedAt,
-            cursorExecutable: options.preserveCapture
-                ? (existing?.cursorExecutable ?? null)
-                : live.cursorExecutable,
-            response
-        };
-        const tmp = `${path}.${process.pid}.tmp`;
-        writeFileSync(tmp, JSON.stringify(envelope), 'utf8');
-        renameSync(tmp, path);
+        withSharedCursorModelsCacheLock(() => {
+            mkdirSync(dirname(path), { recursive: true });
+            const existing = readSharedCacheEnvelope();
+            if (!snapshotMatchesExpected(existing, options)) {
+                return;
+            }
+            const live = liveCatalogCapture();
+            const capturedAt = options.preserveCapture
+                ? (existing?.capturedAt ?? (existing ? statSync(path).mtimeMs : live.capturedAt))
+                : live.capturedAt;
+            if (
+                !options.preserveCapture
+                && typeof existing?.capturedAt === 'number'
+                && existing.capturedAt > capturedAt
+            ) {
+                // An older session must not replace a newer live capture.
+                return;
+            }
+            const envelope: SharedCacheEnvelope = {
+                version: SHARED_CACHE_VERSION,
+                capturedAt,
+                cursorExecutable: options.preserveCapture
+                    ? (existing?.cursorExecutable ?? null)
+                    : live.cursorExecutable,
+                response
+            };
+            const tmp = `${path}.${process.pid}.tmp`;
+            writeFileSync(tmp, JSON.stringify(envelope), 'utf8');
+            onBeforeSharedCacheRenameForTests?.();
+            const latest = readSharedCacheEnvelope();
+            if (!snapshotMatchesExpected(latest, options)) {
+                rmSync(tmp, { force: true });
+                return;
+            }
+            if (
+                !options.preserveCapture
+                && typeof latest?.capturedAt === 'number'
+                && latest.capturedAt > capturedAt
+            ) {
+                rmSync(tmp, { force: true });
+                return;
+            }
+            renameSync(tmp, path);
+        });
     } catch {
         // Best effort — in-process cache still works in the session child.
     }
@@ -220,9 +320,14 @@ export function _resetSharedCursorModelsCacheForTests(): void {
     catalogOriginExecutable = undefined;
     catalogCapturedAt = undefined;
     onSharedCacheReadForTests = null;
+    onBeforeSharedCacheRenameForTests = null;
     const path = getSharedCachePath();
     if (existsSync(path)) {
         rmSync(path, { force: true });
+    }
+    const lockPath = `${path}.lock`;
+    if (existsSync(lockPath)) {
+        rmSync(lockPath, { force: true });
     }
 }
 
@@ -230,6 +335,12 @@ let onSharedCacheReadForTests: (() => void) | null = null;
 
 export function _setOnSharedCursorModelsCacheReadForTests(hook: (() => void) | null): void {
     onSharedCacheReadForTests = hook;
+}
+
+let onBeforeSharedCacheRenameForTests: (() => void) | null = null;
+
+export function _setOnBeforeSharedCursorModelsCacheRenameForTests(hook: (() => void) | null): void {
+    onBeforeSharedCacheRenameForTests = hook;
 }
 
 export function _setSharedCursorModelsCacheCapturedAtForTests(capturedAt: number): void {
