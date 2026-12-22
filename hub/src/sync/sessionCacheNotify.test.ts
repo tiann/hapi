@@ -4013,6 +4013,367 @@ describe('transferBlockedAck across a merge that copies its own messages (#1717)
         store.close()
     })
 
+    it('does not rebind a missing persisted footer to a different eligible row (#2998)', async () => {
+        // Merge can keep B's row id on the projection after discarding B as a
+        // content duplicate of canonical A with a different local id. If A
+        // shares B's receipt time and is still eligible, recovery must not
+        // treat the missing stored id as a license to bind A.
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
+        const canonical = store.sessions.getOrCreateSession(
+            'canon-missing-persist',
+            { codexSessionId: 'codex-thread-missing-persist', path: '/tmp', host: 'h' },
+            {},
+            'default'
+        )
+        const duplicate = store.sessions.getOrCreateSession(
+            'dup-missing-persist',
+            { codexSessionId: 'codex-thread-missing-persist', path: '/tmp', host: 'h' },
+            {},
+            'default'
+        )
+        const at = 1_700_000_000_271
+        const action = 'Waiting on acme/app#42'
+        const footerContent = {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: {
+                        content: [{
+                            type: 'text',
+                            text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                version: 1,
+                                status: 'blocked',
+                                action
+                            })}`
+                        }]
+                    }
+                }
+            }
+        }
+        for (let i = 0; i < 6; i += 1) {
+            store.messages.addImportedMessage(canonical.id, {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: { type: 'assistant', message: { content: [{ type: 'text', text: `pad ${i}` }] } }
+                }
+            }, `missing-persist-pad-${i}`, at - 10_000)
+        }
+        const canonicalFooter = store.messages.addImportedMessage(
+            canonical.id, footerContent, 'canon-footer-eligible', at
+        ).message
+        store.messages.addImportedMessage(canonical.id, {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: {
+                        content: [{
+                            type: 'text',
+                            text: `All done.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                version: 1,
+                                status: 'done'
+                            })}`
+                        }]
+                    }
+                }
+            }
+        }, 'canon-done-eligible', at + 2_000)
+        const duplicateFooter = store.messages.addImportedMessage(
+            duplicate.id, footerContent, 'dup-footer-eligible', at
+        ).message
+        const cache = engine['sessionCache'] as SessionCache
+        cache.getOrCreateSession('dup-missing-persist', { path: '/tmp', host: 'h' }, null, 'default')
+        cache.setSessionLastNotify(duplicate.id, {
+            status: 'blocked',
+            at,
+            note: action,
+            receivedAt: at,
+            messageId: duplicateFooter.id
+        })
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createCodexDesktopRoutes({ store, getSyncEngine: () => engine }))
+        const response = await app.request('/api/codex/merge-duplicate-sessions', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionIds: ['codex-thread-missing-persist'] })
+        })
+        expect(response.status).toBe(200)
+
+        expect(store.messages.getMessageById(canonical.id, duplicateFooter.id)).toBeNull()
+        expect(store.messages.getMessageById(canonical.id, canonicalFooter.id)?.id)
+            .toBe(canonicalFooter.id)
+
+        const db = (store as unknown as { db: { prepare(sql: string): { run(...args: unknown[]): unknown } } }).db
+        db.prepare(`UPDATE sessions SET last_notify_status = 'blocked', last_notify_at = ?, last_notify_note = ?, last_notify_received_at = ?, last_notify_message_id = ? WHERE id = ?`)
+            .run(at, action, at, duplicateFooter.id, canonical.id)
+        cache.refreshSession(canonical.id)
+        expect(cache.getSession(canonical.id)?.lastNotify?.status).toBe('blocked')
+        expect(store.sessions.getSessionByNamespace(canonical.id, 'default')?.lastNotifyMessageId)
+            .toBe(duplicateFooter.id)
+
+        cache.setSessionBlockedAck(
+            canonical.id,
+            'handled out of band',
+            at + 3_000,
+            `notify:${at}`,
+            cache.getSession(canonical.id)?.notifyUpdatedAt
+        )
+        const dismissedKeys = store.sessions.getSessionByNamespace(canonical.id, 'default')?.blockedAckKeys ?? []
+        expect(dismissedKeys).toContain(`notify:${at}`)
+        expect(dismissedKeys).not.toContain(notifyFooterOccurrenceAckKey(at, canonicalFooter.id))
+        engine.stop()
+        store.close()
+    })
+
+    it('keeps a copied winning footer dismissal when an earlier footer shares its timestamp (#2998)', async () => {
+        // Untimestamped source import stamps earlier footer A and dismissed
+        // winning footer B with one createdAt. A deduplicates against a
+        // canonical copy with a different stamp; B is copied. Remapping B's
+        // visible notify key from A's surviving timestamp reopens B.
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
+        const canonical = store.sessions.getOrCreateSession(
+            'canon-footer-stamp',
+            { codexSessionId: 'codex-thread-footer-stamp', path: '/tmp', host: 'h' },
+            {},
+            'default'
+        )
+        const duplicate = store.sessions.getOrCreateSession(
+            'dup-footer-stamp',
+            { codexSessionId: 'codex-thread-footer-stamp', path: '/tmp', host: 'h' },
+            {},
+            'default'
+        )
+        const canonicalAt = 1_700_000_000_281
+        const sourceAt = canonicalAt + 5_000
+        const actionA = 'Waiting on acme/app#41'
+        const actionB = 'Waiting on acme/app#42'
+        const footerA = {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: {
+                        content: [{
+                            type: 'text',
+                            text: `Stuck A.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                version: 1,
+                                status: 'blocked',
+                                action: actionA
+                            })}`
+                        }]
+                    }
+                }
+            }
+        }
+        const footerB = {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: {
+                        content: [{
+                            type: 'text',
+                            text: `Stuck B.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                version: 1,
+                                status: 'blocked',
+                                action: actionB
+                            })}`
+                        }]
+                    }
+                }
+            }
+        }
+        for (let i = 0; i < 6; i += 1) {
+            store.messages.addImportedMessage(canonical.id, {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: { type: 'assistant', message: { content: [{ type: 'text', text: `pad ${i}` }] } }
+                }
+            }, `footer-stamp-pad-${i}`, canonicalAt - 10_000)
+        }
+        store.messages.addImportedMessage(canonical.id, footerA, 'shared-footer-a', canonicalAt)
+        store.messages.addImportedMessage(canonical.id, {
+            role: 'user',
+            content: { type: 'text', text: 'thanks, continuing' },
+            meta: { sentFrom: 'webapp' }
+        }, 'canon-reply-footer-stamp', canonicalAt + 1_000)
+        store.messages.addImportedMessage(duplicate.id, footerA, 'shared-footer-a', sourceAt)
+        const duplicateFooterB = store.messages.addImportedMessage(
+            duplicate.id, footerB, 'dup-footer-b', sourceAt
+        ).message
+        const cache = engine['sessionCache'] as SessionCache
+        cache.getOrCreateSession('dup-footer-stamp', { path: '/tmp', host: 'h' }, null, 'default')
+        cache.setSessionLastNotify(duplicate.id, {
+            status: 'blocked',
+            at: sourceAt,
+            note: actionB,
+            messageId: duplicateFooterB.id
+        })
+        cache.setSessionBlockedAck(
+            duplicate.id,
+            'handled out of band',
+            sourceAt + 1_000,
+            `notify:${sourceAt}`,
+            cache.getSession(duplicate.id)?.notifyUpdatedAt
+        )
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createCodexDesktopRoutes({ store, getSyncEngine: () => engine }))
+        const response = await app.request('/api/codex/merge-duplicate-sessions', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionIds: ['codex-thread-footer-stamp'] })
+        })
+        expect(response.status).toBe(200)
+
+        const merged = store.sessions.getSessionByNamespace(canonical.id, 'default')
+        expect(merged?.lastNotifyAt).toBe(sourceAt)
+        expect(merged?.lastNotifyNote).toBe(actionB)
+        expect(merged?.blockedAckKeys ?? []).toContain(`notify:${sourceAt}`)
+        expect(merged?.blockedAckKeys ?? []).not.toContain(`notify:${canonicalAt}`)
+        engine.stop()
+        store.close()
+    })
+
+    it('keeps a legacy dismissal when reimport appends an older footer (#2998)', async () => {
+        const { importLocalTranscript } = await import('../web/routes/localSessions/importLocalTranscript')
+        const { CODEX_LOCAL_SESSION_SOURCE } = await import('../web/routes/localSessions/sources')
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
+        const at = 1_700_000_000_291
+        const footer = 'Stuck.\nAGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({ version: 1, status: 'blocked', action: 'Waiting on acme/app#42' })
+        const olderFooter = 'Older wait.\nAGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({ version: 1, status: 'blocked', action: 'Waiting on acme/app#7' })
+        const transcript = {
+            flavor: 'codex' as const,
+            id: 'codex-append-older-footer',
+            title: 'Codex append older footer',
+            lastUserMessage: 'run the tests',
+            cwd: '/tmp/project',
+            file: '/tmp/thread.jsonl',
+            modifiedAt: at,
+            messages: [{
+                id: 'codex-desktop:codex-append-older-footer:0',
+                createdAt: at,
+                content: {
+                    role: 'agent' as const,
+                    content: {
+                        type: 'output' as const,
+                        data: {
+                            type: 'assistant',
+                            message: { content: [{ type: 'text' as const, text: footer }] }
+                        }
+                    },
+                    meta: { sentFrom: 'cli' as const }
+                }
+            }]
+        }
+        const machine = {
+            id: 'm-1',
+            namespace: 'default',
+            seq: 1,
+            createdAt: 1,
+            updatedAt: 1,
+            active: true,
+            activeAt: 1,
+            metadata: { host: 'm-1.local', platform: 'darwin', happyCliVersion: 'test', workspaceRoots: ['/tmp/project'] },
+            metadataVersion: 1,
+            runnerState: null,
+            runnerStateVersion: 1,
+            health: null
+        }
+        const first = await importLocalTranscript({
+            store,
+            engine,
+            namespace: 'default',
+            source: CODEX_LOCAL_SESSION_SOURCE,
+            transcript,
+            machine: machine as never
+        })
+        expect(first.action).toBe('created')
+        const sessionId = first.hapiSessionId
+        expect(sessionId).toBeTruthy()
+        const cache = engine['sessionCache'] as SessionCache
+        const live = cache.refreshSession(sessionId!)
+        expect(live?.lastNotify?.status).toBe('blocked')
+        const notifyAt = live!.lastNotify!.at
+        cache.setSessionBlockedAck(
+            sessionId!,
+            'handled out of band',
+            notifyAt + 1_000,
+            `notify:${notifyAt}`,
+            live?.notifyUpdatedAt
+        )
+        const dismissed = store.sessions.getSessionByNamespace(sessionId!, 'default')
+        expect(dismissed?.blockedAckKeys ?? []).toContain(`notify:${notifyAt}`)
+        store.sessions.setSessionBlockedAck(sessionId!, {
+            at: dismissed!.blockedAckAt ?? notifyAt,
+            reason: dismissed!.blockedAckReason ?? 'handled out of band',
+            keys: [`notify:${notifyAt}`]
+        }, 'default')
+
+        const second = await importLocalTranscript({
+            store,
+            engine,
+            namespace: 'default',
+            source: CODEX_LOCAL_SESSION_SOURCE,
+            transcript: {
+                ...transcript,
+                modifiedAt: at + 1_000,
+                messages: [
+                    ...transcript.messages,
+                    {
+                        id: 'codex-desktop:codex-append-older-footer:1',
+                        createdAt: at - 5_000,
+                        content: {
+                            role: 'agent' as const,
+                            content: {
+                                type: 'output' as const,
+                                data: {
+                                    type: 'assistant',
+                                    message: { content: [{ type: 'text' as const, text: olderFooter }] }
+                                }
+                            },
+                            meta: { sentFrom: 'cli' as const }
+                        }
+                    }
+                ]
+            },
+            machine: machine as never
+        })
+        expect(second).toMatchObject({ action: 'updated', appended: 1 })
+        expect(store.sessions.getSessionByNamespace(sessionId!, 'default')?.blockedAckKeys ?? [])
+            .toContain(`notify:${notifyAt}`)
+        expect(cache.refreshSession(sessionId!)?.lastNotify?.at).toBe(notifyAt)
+        engine.stop()
+        store.close()
+    })
+
     it('rewrites a cleared notify projection in one acknowledgement write (#2998)', () => {
         const events: SyncEvent[] = []
         const store = new Store(':memory:')

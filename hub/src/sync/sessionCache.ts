@@ -1322,7 +1322,13 @@ export class SessionCache {
                 : null
             let messageId = persistedRow ? persistedMessageId : null
             let allowFingerprint = true
-            if (!messageId) {
+            // A stored row id that no longer resolves is occurrence evidence,
+            // not a missing id. Recovering from the retained transcript can
+            // bind a different eligible sibling that shares the receipt time
+            // (#2998).
+            if (persistedMessageId && !persistedRow) {
+                allowFingerprint = false
+            } else if (!messageId) {
                 messageId = receivedAt != null
                     ? this.recoverCurrentNotifyMessageIdFromTranscript(
                         sessionId,

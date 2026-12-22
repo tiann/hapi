@@ -848,7 +848,6 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
     }
     const messageIdRemap = new Map<string, string>()
     const survivingAtByMessageId = new Map<string, number>()
-    const footerAtRemap = new Map<number, number>()
     const removedSessionIds: string[] = []
     let latestActivity = canonical.updatedAt
 
@@ -908,13 +907,6 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
                 ) {
                     messageIdRemap.set(message.id, surviving.id)
                     survivingAtByMessageId.set(surviving.id, surviving.createdAt)
-                    // Untimestamped imports stamp a prompt and its footer
-                    // with one createdAt. Remapping notify:<at> from a
-                    // discarded prompt would move the visible dismissal
-                    // off the copied footer (#2998).
-                    if (extractSessionNotifySignal(surviving.content, surviving.createdAt)) {
-                        footerAtRemap.set(message.createdAt, surviving.createdAt)
-                    }
                 }
                 continue
             }
@@ -982,25 +974,11 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
     // per-source replay makes it the final word rather than something a
     // replay can clobber.
     if (engine && precomputedNotify) {
-        const remapKey = (key: string) => {
-            const remappedOccurrence = remapNotifyOccurrenceAckKey(
-                key,
-                messageIdRemap,
-                survivingAtByMessageId
-            )
-            if (remappedOccurrence !== key) return remappedOccurrence
-            const notifyAt = /^notify:(\d+)$/.exec(key)?.[1]
-            if (notifyAt != null) {
-                const nextAt = footerAtRemap.get(Number(notifyAt))
-                return nextAt != null ? `notify:${nextAt}` : key
-            }
-            const binding = decodeNotifyFooterAckBindingKey(key)
-            if (binding) {
-                const nextAt = footerAtRemap.get(binding.at)
-                return nextAt != null ? `nfs:${nextAt}:${binding.fingerprint}` : key
-            }
-            return key
-        }
+        const remapOccurrenceKey = (key: string) => remapNotifyOccurrenceAckKey(
+            key,
+            messageIdRemap,
+            survivingAtByMessageId
+        )
         const remappedMessageId = precomputedNotify.signal?.messageId
             ? (messageIdRemap.get(precomputedNotify.signal.messageId) ?? precomputedNotify.signal.messageId)
             : precomputedNotify.signal?.messageId
@@ -1010,6 +988,28 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
         const survivingSignal = survivingFooter
             ? extractSessionNotifySignal(survivingFooter.content, survivingFooter.createdAt)
             : null
+        const winningSourceAt = precomputedNotify.signal?.at ?? null
+        const winningSurvivingAt = survivingSignal?.at ?? survivingFooter?.createdAt ?? null
+        const remapSourceKey = (key: string) => {
+            const remappedOccurrence = remapOccurrenceKey(key)
+            if (remappedOccurrence !== key) return remappedOccurrence
+            // Visible keys follow the verified surviving row for the winning
+            // footer. A timestamp map keyed by any discarded row can move
+            // another footer's dismissal when untimestamped imports share a
+            // createdAt (#2998).
+            if (
+                winningSourceAt != null
+                && winningSurvivingAt != null
+                && winningSourceAt !== winningSurvivingAt
+            ) {
+                if (key === `notify:${winningSourceAt}`) return `notify:${winningSurvivingAt}`
+                const binding = decodeNotifyFooterAckBindingKey(key)
+                if (binding?.at === winningSourceAt) {
+                    return `nfs:${winningSurvivingAt}:${binding.fingerprint}`
+                }
+            }
+            return key
+        }
         const remappedSignal = precomputedNotify.signal
             ? {
                 ...precomputedNotify.signal,
@@ -1024,17 +1024,17 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
             pendingCanonicalAckEdit: precomputedNotify.pendingCanonicalAckEdit?.kind === 'set'
                 ? {
                     ...precomputedNotify.pendingCanonicalAckEdit,
-                    keys: precomputedNotify.pendingCanonicalAckEdit.keys.map(remapKey)
+                    keys: precomputedNotify.pendingCanonicalAckEdit.keys.map(remapOccurrenceKey)
                 }
                 : precomputedNotify.pendingCanonicalAckEdit,
             pendingAckTransfer: precomputedNotify.pendingAckTransfer
                 ? {
                     ...precomputedNotify.pendingAckTransfer,
-                    winningKey: remapKey(precomputedNotify.pendingAckTransfer.winningKey),
+                    winningKey: remapSourceKey(precomputedNotify.pendingAckTransfer.winningKey),
                     sourceSnapshot: {
                         ...precomputedNotify.pendingAckTransfer.sourceSnapshot,
                         blockedAckKeys: precomputedNotify.pendingAckTransfer.sourceSnapshot.blockedAckKeys
-                            ?.map(remapKey) ?? null
+                            ?.map(remapSourceKey) ?? null
                     }
                 }
                 : precomputedNotify.pendingAckTransfer
