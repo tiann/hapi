@@ -65,15 +65,6 @@ const HAPI_SEARCH_PEERS_TOOL_NAMES = new Set([
     'mcp__happy__search_peers'
 ]);
 
-const HAPI_SEARCH_CONTENT_TOOL_NAMES = new Set([
-    'search_content',
-    'search session transcripts',
-    'hapi_search_content',
-    'happy__search_content',
-    'mcp__hapi__search_content',
-    'mcp__happy__search_content'
-]);
-
 function isVerifiedHapiLinkPrTool(toolName: string, context?: AutoApprovalContext): boolean {
     if (!HAPI_LINK_PR_TOOL_NAMES.has(toolName.toLowerCase())) {
         return false
@@ -91,16 +82,6 @@ function isVerifiedHapiSearchPeersTool(toolName: string, context?: AutoApprovalC
     // ACP titles are spoofable — never auto-approve search_peers on display title /
     // name alone. Claude --allowedTools and Codex tools-map approve without this
     // path; ACP/elicitation must carry trusted HAPI MCP provenance.
-    return context?.trustedHapiMcp === true
-}
-
-function isVerifiedHapiSearchContentTool(toolName: string, context?: AutoApprovalContext): boolean {
-    if (!HAPI_SEARCH_CONTENT_TOOL_NAMES.has(toolName.toLowerCase())) {
-        return false
-    }
-    // search_content returns transcript snippets (message bodies), a more
-    // sensitive payload than search_peers' title/path — same provenance bar:
-    // ACP titles are spoofable, so name/title alone is not enough.
     return context?.trustedHapiMcp === true
 }
 
@@ -133,6 +114,11 @@ const SENSITIVE_TOOL_NAME_HINTS = [
     'inspect peer',
     'spawn_peer',
     'spawn peer',
+    // Returns transcript snippets (message bodies) — the same sensitive
+    // payload inspect_peer reads. Unlike search_peers' title/path-only
+    // results, trusted provenance alone must not bypass confirmation.
+    'search_content',
+    'search session transcripts',
 ];
 const AUTO_APPROVE_WRITE_TOOL_HINTS = [
     'write',
@@ -170,14 +156,6 @@ export function resolveToolAutoApprovalDecision(
         return null;
     }
 
-    // search_content returns peer message bodies, the same sensitive payload
-    // inspect_peer reads — read-only mode requires confirmation for that
-    // content regardless of transport, so trusted provenance must not bypass
-    // it here the way it does for search_peers' title/path-only results.
-    if (HAPI_SEARCH_CONTENT_TOOL_NAMES.has(lowerTool) && mode === 'read-only') {
-        return null;
-    }
-
     if (isVerifiedHapiLinkPrTool(lowerTool, context)) {
         return decisionForMode;
     }
@@ -186,9 +164,12 @@ export function resolveToolAutoApprovalDecision(
         return decisionForMode;
     }
 
-    if (isVerifiedHapiSearchContentTool(lowerTool, context)) {
-        return decisionForMode;
-    }
+    // search_content deliberately has no isVerifiedHapi*Tool bypass here: it
+    // returns peer message bodies, the same sensitive payload inspect_peer
+    // reads, so it falls through to the generic mode-based rules below (via
+    // SENSITIVE_TOOL_NAME_HINTS) exactly like inspect_peer does — trusted
+    // provenance must not grant it a lighter policy than search_peers'
+    // title/path-only results get above.
 
     // Paint-only Cursor MCP tool — trusted HAPI MCP elicitation only.
     // ACP permission titles are not provenance; keep the operator prompt.

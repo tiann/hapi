@@ -378,15 +378,22 @@ const CLAUDE_MANUAL_APPROVAL_HAPI_TOOLS = new Set([
     'display_video',
     'ping_peer',
     'inspect_peer',
-    'spawn_peer'
+    'spawn_peer',
+    // Returns peer transcript snippets — the same sensitive payload inspect_peer
+    // reads. A native --allowedTools entry would bypass the permission-mode
+    // check in BasePermissionHandler before it ever runs, same hazard as
+    // ping_peer/inspect_peer/spawn_peer, unlike search_peers' title/path-only
+    // results below.
+    'search_content'
 ]);
 
 /**
  * Map HAPI MCP tool names to Claude `--allowedTools` entries.
  * Keeps `display_media` / `display_video` (arbitrary local-path readers), `ping_peer`,
- * `inspect_peer`, and `spawn_peer` off the auto-allow list so they still prompt.
- * `list_peers` / `search_peers` / `search_content` stay allowed (discovery
- * shortlist / keyword inventory / transcript search — all read-only hub REST).
+ * `inspect_peer`, `spawn_peer`, and `search_content` off the auto-allow list so they
+ * still prompt (subject to BasePermissionHandler's permission-mode policy).
+ * `list_peers` / `search_peers` stay allowed (discovery shortlist / keyword
+ * inventory — read-only hub REST over title/path/metadata, not message content).
  */
 export function toClaudeAllowedHapiMcpTools(toolNames: string[]): string[] {
     return toolNames

@@ -154,14 +154,11 @@ export async function buildHapiMcpBridge(
             approval_mode: 'approve'
         };
     }
-    // Transcript fleet search — same trust and kill-switch as search_peers;
-    // returns transcript snippets from other sessions, so it is gated the
-    // same way rather than treated as pure local discovery.
-    if (!isPeerToolsDisabled() && enabledTools.has('search_content')) {
-        tools.search_content = {
-            approval_mode: 'approve'
-        };
-    }
+    // Transcript fleet search returns transcript snippets from other sessions —
+    // the same sensitive payload inspect_peer reads. No approval_mode entry here
+    // (same as ping_peer/inspect_peer/spawn_peer below): Codex defaults to
+    // prompting, subject to BasePermissionHandler's permission-mode policy,
+    // rather than search_peers' lighter title/path-only treatment above.
     // Own-session progress meter (tiann/hapi#1404) — hub REST, not peer inject.
     if (enabledTools.has('session_job')) {
         tools.session_job = {

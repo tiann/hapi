@@ -1177,7 +1177,7 @@ describe('startHappyServer change_title', () => {
     })
 })
 describe('toClaudeAllowedHapiMcpTools', () => {
-    it('keeps local-path and peer tools registered but out of Claude --allowedTools', () => {
+    it('keeps local-path, peer, and search_content tools registered but out of Claude --allowedTools', () => {
         expect(toClaudeAllowedHapiMcpTools([
             'change_title',
             'display_image',
@@ -1197,13 +1197,13 @@ describe('toClaudeAllowedHapiMcpTools', () => {
             'mcp__hapi__display_image',
             'mcp__hapi__list_peers',
             'mcp__hapi__search_peers',
-            'mcp__hapi__search_content',
             'mcp__hapi__session_job',
             'mcp__hapi__session_waiting',
             'mcp__hapi__skill_lookup'
         ])
         expect(toClaudeAllowedHapiMcpTools(['display_video'])).not.toContain('mcp__hapi__display_video')
         expect(toClaudeAllowedHapiMcpTools(['display_media'])).not.toContain('mcp__hapi__display_media')
+        expect(toClaudeAllowedHapiMcpTools(['search_content'])).not.toContain('mcp__hapi__search_content')
     })
 })
 
