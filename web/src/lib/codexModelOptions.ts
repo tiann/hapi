@@ -17,16 +17,20 @@ export function resolveCodexLaunchChoice(choice: string, catalog: readonly Codex
  * Create-session model options for Codex (`auto` = Follow CLI): families that
  * follow new versions, then exact versions. A selection the catalog cannot
  * match stays selectable and says so, so the form never silently replaces it.
+ *
+ * Families are for new sessions. An imported conversation keeps its own model,
+ * so a selected family reads as that instead.
  */
 export function getCodexLaunchModelOptions(
     catalog: readonly CodexModelSummary[],
     selected: string,
-    t: Translate
+    t: Translate,
+    isImport = false
 ): Array<{ value: string; label: string }> {
     const latest = (selector: string) => `${getCodexModelFamilyLabel(selector)} · ${t('modelPolicy.latest')}`
     const pinned = (label: string) => `${label} · ${t('modelPolicy.pinned')}`
     const options = [
-        ...listCodexModelFamilies(catalog).map(({ selector, model }) => ({
+        ...(isImport ? [] : listCodexModelFamilies(catalog)).map(({ selector, model }) => ({
             value: selector,
             label: `${latest(selector)} → ${model.displayName}`
         })),
@@ -34,6 +38,10 @@ export function getCodexLaunchModelOptions(
     ]
     if (selected !== 'auto' && !options.some((option) => option.value === selected)) {
         const isFamily = isCodexModelFamilySelector(selected)
+        if (isFamily && isImport) {
+            options.unshift({ value: selected, label: t('newSession.model.keepImported') })
+            return [{ value: 'auto', label: t('modelPolicy.followCli') }, ...options]
+        }
         const label = isFamily ? latest(selected) : pinned(selected)
         const reason = t(isFamily ? 'modelPolicy.noMatch' : 'newSession.claudeModel.notListed')
         options.unshift({ value: selected, label: catalog.length > 0 ? `${label} (${reason})` : label })

@@ -519,6 +519,7 @@ export default {
   'newSession.effort': 'Уровень рассуждений',
   'newSession.model.optional': 'необязательно',
   'newSession.model.default': 'По умолчанию',
+  'newSession.model.keepImported': 'Модель из диалога',
   'newSession.claudeModel.notListed': 'больше нет в списке',
   'modelPolicy.followCli': 'Как в CLI',
   'modelPolicy.latest': 'Последняя',

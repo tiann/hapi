@@ -155,7 +155,7 @@ Each agent has one dropdown. For Claude and Codex it separates three choices:
 
 For Claude, **HAPI default** clears the setting and goes back to HAPI's stock `sonnet` alias. The dropdown shows the version a family resolves to on one machine and names that machine; another machine can resolve it differently.
 
-A Codex family never resolves to a preview, a specialized variant, or another family. If the runner has no match or cannot read its model list, the session does not start and the error says why. A runner that predates Codex families must be upgraded first. Existing version ids stay pinned, and running or resumed sessions keep their model.
+A Codex family never resolves to a preview, a specialized variant, or another family. If the runner has no match or cannot read its model list, the session does not start and the error says why. A runner that predates Codex families must be upgraded first. Existing version ids stay pinned, and running or resumed sessions keep their model. A Codex conversation imported from New Session also keeps its own model unless you pick an exact version.
 
 ## Which agents get the tools
 

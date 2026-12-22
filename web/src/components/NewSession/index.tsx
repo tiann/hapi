@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
 import { apiErrorMessage } from '@/api/client'
 import type { CodexDuplicateSessionGroup, CodexLocalSessionSummary, Machine, OpencodeLocalSessionSummary, PiLocalSessionSummary } from '@/types/api'
-import { CREATABLE_AGENT_FLAVORS, usesNativePermissionSelect, usesSharedPermissionModeState, getEffortRequestWireField, isEffortLaunchGatedBySelectedModel, getAgyModelChoices, splitAgyModelSelection, getClaudeEffortLevelsForModel, resolveClaudeEffortForModel } from '@hapi/protocol'
+import { CREATABLE_AGENT_FLAVORS, isCodexModelFamilySelector, usesNativePermissionSelect, usesSharedPermissionModeState, getEffortRequestWireField, isEffortLaunchGatedBySelectedModel, getAgyModelChoices, splitAgyModelSelection, getClaudeEffortLevelsForModel, resolveClaudeEffortForModel } from '@hapi/protocol'
 import type { AgentAvailabilityEntry, CodexCollaborationMode, PermissionModeOf, Flavors, PermissionMode, CopilotAgentMode } from '@hapi/protocol'
 import { codexModelAdvertisesFastTier } from '@/components/AssistantChat/codexFastMode'
 import { usePlatform } from '@/hooks/usePlatform'
@@ -500,13 +500,14 @@ export function NewSession(props: {
         () => formatRunnerSpawnError(selectedMachine),
         [selectedMachine]
     )
+    const isCodexImport = selectedCodexImportSessionId !== null
     const codexModelOptions = useMemo(
-        () => getCodexLaunchModelOptions(codexModelsState.models, model, t),
-        [codexModelsState.models, model, t]
+        () => getCodexLaunchModelOptions(codexModelsState.models, model, t, isCodexImport),
+        [codexModelsState.models, isCodexImport, model, t]
     )
     const codexCatalogModel = useMemo(
-        () => resolveCodexLaunchChoice(model, codexModelsState.models),
-        [codexModelsState.models, model]
+        () => isCodexImport ? model : resolveCodexLaunchChoice(model, codexModelsState.models),
+        [codexModelsState.models, isCodexImport, model]
     )
     const codexSupportedReasoningEfforts = useMemo(
         () => getCodexModelReasoningEfforts(codexModelsState.models, codexCatalogModel),
@@ -2076,7 +2077,8 @@ export function NewSession(props: {
                     sessionIds: [selectedCodexImportSession.id],
                     cwd: selectedCodexImportSession.cwd ?? trimmedDirectory,
                     machineId: codexImportMachineId ?? machineId,
-                    model: resolvedModel ?? null,
+                    // A family is for new sessions; without a model the hub keeps the transcript's.
+                    model: isCodexModelFamilySelector(resolvedModel) ? undefined : resolvedModel ?? null,
                     modelReasoningEffort: resolvedModelReasoningEffort ?? null,
                     serviceTier: resolvedServiceTier,
                     collaborationMode: resolvedCollaborationMode ?? 'default',

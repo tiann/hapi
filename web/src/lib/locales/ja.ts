@@ -594,6 +594,7 @@ export default {
   'newSession.effort': '推論強度',
   'newSession.model.optional': '任意',
   'newSession.model.default': 'デフォルト',
+  'newSession.model.keepImported': '会話のモデルを維持',
   'newSession.model.loadFailed': 'モデルを読み込めませんでした',
   'newSession.model.selectVariant': 'バリアントを選択',
   'newSession.model.cursorUnavailable': 'Cursor のモデルはまだありません。Cursor セッションを一度開始するか、Auto を使用してください。',

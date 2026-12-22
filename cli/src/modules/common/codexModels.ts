@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import type { CodexModelsResponse, CodexModelSummary } from '@hapi/protocol/apiTypes';
 import { CodexAppServerClient } from '@/codex/codexAppServerClient';
 import { resolveModelCatalogArgs } from '@/codex/utils/modelCatalog';
+import { resolveCodexCommand } from '@/codex/utils/codexExecutable';
 import { resolveCodexHome } from '@/codex/utils/codexHome';
 import { getErrorMessage } from './rpcResponses';
 
@@ -114,13 +115,13 @@ async function readOptionalFile(path: string): Promise<Buffer | null> {
  * Codex rewrites the file every few minutes without changing them.
  */
 async function readCodexCachedModelIds(home: string): Promise<string | null> {
-    const raw = await readOptionalFile(join(home, 'models_cache.json'));
-    if (!raw) return null;
     try {
-        const { models } = JSON.parse(raw.toString('utf8')) as { models: Array<{ slug: unknown; visibility?: unknown }> };
+        const raw = await readFile(join(home, 'models_cache.json'), 'utf8');
+        const { models } = JSON.parse(raw) as { models: Array<{ slug: unknown; visibility?: unknown }> };
         return JSON.stringify(models.map(({ slug, visibility }) => [slug, visibility]));
     } catch {
-        // Another program's file, possibly read mid-write: it only decides when to look again.
+        // Another program's file, possibly missing, unreadable, or read mid-write.
+        // It only decides when to look again, so it must not stop a lookup.
         return null;
     }
 }
@@ -182,7 +183,9 @@ export async function listCodexModels(includeHidden: boolean = false): Promise<C
 async function fetchCodexModelsFromAppServer(includeHidden: boolean): Promise<CodexModelSummary[]> {
     // Model discovery is account-scoped. Never inherit a session/runner cwd:
     // project config or a deleted worktree must not alter or break the catalog.
-    const client = new CodexAppServerClient({ cwd: homedir() });
+    // Ask the executable sessions launch (`resolveSharedCodex`): another install
+    // on this machine can offer different models.
+    const client = new CodexAppServerClient({ cwd: homedir(), command: resolveCodexCommand() });
 
     try {
         await client.connect();

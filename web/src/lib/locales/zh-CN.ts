@@ -667,6 +667,7 @@ export default {
   'newSession.effort': '推理强度',
   'newSession.model.optional': '可选',
   'newSession.model.default': '默认',
+  'newSession.model.keepImported': '沿用对话原本的模型',
   'newSession.model.loadFailed': '加载模型失败',
   'newSession.claudeModel.notListed': '已不在列表中',
   'modelPolicy.followCli': '跟随 CLI',
