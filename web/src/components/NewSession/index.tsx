@@ -30,7 +30,7 @@ import { useRecentPaths } from '@/hooks/useRecentPaths'
 import { useTranslation } from '@/lib/use-translation'
 import { queryKeys } from '@/lib/query-keys'
 import { getCodexModelReasoningEfforts } from '@/lib/codexModelCapabilities'
-import { getCodexLaunchModelOptions, resolveCodexLaunchChoice } from '@/lib/codexModelOptions'
+import { getCodexLaunchModelOptions, KEEP_IMPORTED_MODEL, resolveCodexLaunchChoice } from '@/lib/codexModelOptions'
 import {
     buildNewSessionCursorModelCatalog,
     buildNewSessionCursorPickerState,
@@ -501,13 +501,21 @@ export function NewSession(props: {
         [selectedMachine]
     )
     const isCodexImport = selectedCodexImportSessionId !== null
+    const [keepsImportedModelByChoice, setKeepsImportedModelByChoice] = useState(false)
+    useEffect(() => {
+        if (!isCodexImport) setKeepsImportedModelByChoice(false)
+    }, [isCodexImport])
+    // `model` stays what a new session would use, so clearing the import restores it.
+    const codexModelChoice = isCodexImport && (keepsImportedModelByChoice || isCodexModelFamilySelector(model))
+        ? KEEP_IMPORTED_MODEL
+        : model
     const codexModelOptions = useMemo(
-        () => getCodexLaunchModelOptions(codexModelsState.models, model, t, isCodexImport),
-        [codexModelsState.models, isCodexImport, model, t]
+        () => getCodexLaunchModelOptions(codexModelsState.models, codexModelChoice, t, isCodexImport),
+        [codexModelChoice, codexModelsState.models, isCodexImport, t]
     )
     const codexCatalogModel = useMemo(
-        () => isCodexImport ? model : resolveCodexLaunchChoice(model, codexModelsState.models),
-        [codexModelsState.models, isCodexImport, model]
+        () => resolveCodexLaunchChoice(codexModelChoice, codexModelsState.models),
+        [codexModelChoice, codexModelsState.models]
     )
     const codexSupportedReasoningEfforts = useMemo(
         () => getCodexModelReasoningEfforts(codexModelsState.models, codexCatalogModel),
@@ -532,7 +540,7 @@ export function NewSession(props: {
 
     const showCodexFastMode = agent === 'codex'
         && !codexModelsState.error
-        && codexModelAdvertisesFastTier(model === 'auto' ? null : codexCatalogModel, codexModelsState.models)
+        && codexModelAdvertisesFastTier(codexModelChoice === 'auto' ? null : codexCatalogModel, codexModelsState.models)
 
     useEffect(() => {
         // Wait for the Codex model catalog to settle before clearing Fast;
@@ -2077,8 +2085,8 @@ export function NewSession(props: {
                     sessionIds: [selectedCodexImportSession.id],
                     cwd: selectedCodexImportSession.cwd ?? trimmedDirectory,
                     machineId: codexImportMachineId ?? machineId,
-                    // A family is for new sessions; without a model the hub keeps the transcript's.
-                    model: isCodexModelFamilySelector(resolvedModel) ? undefined : resolvedModel ?? null,
+                    // Without a model the hub keeps the transcript's; null would reset it.
+                    model: codexModelChoice === KEEP_IMPORTED_MODEL ? undefined : resolvedModel ?? null,
                     modelReasoningEffort: resolvedModelReasoningEffort ?? null,
                     serviceTier: resolvedServiceTier,
                     collaborationMode: resolvedCollaborationMode ?? 'default',
@@ -2555,7 +2563,7 @@ export function NewSession(props: {
                 ) : (
                     <ModelSelector
                         agent={agent}
-                        model={model}
+                        model={agent === 'codex' ? codexModelChoice : model}
                         options={
                             agent === 'codex'
                                 ? codexModelOptions
@@ -2595,7 +2603,8 @@ export function NewSession(props: {
                                     : null}
                         onModelChange={(value) => {
                             editedModelRef.current = true
-                            setModel(value)
+                            setKeepsImportedModelByChoice(value === KEEP_IMPORTED_MODEL)
+                            if (value !== KEEP_IMPORTED_MODEL) setModel(value)
                         }}
                     />
                 )
