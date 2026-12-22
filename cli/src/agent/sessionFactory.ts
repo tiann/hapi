@@ -174,6 +174,12 @@ function pickExistingSessionMetadata(metadata: Metadata | null | undefined): Par
         if (metadata[field] !== undefined) preserved[field] = metadata[field]
     }
     if (metadata.claudeSessionIdHistory !== undefined) preserved.claudeSessionIdHistory = metadata.claudeSessionIdHistory
+    // Fresh SessionStart can persist an id before the first transcript exists.
+    // Dropping this on reopen would make the hub treat that id as a missing
+    // resume target and refuse to spawn.
+    if (metadata.claudeAwaitingTranscript !== undefined) {
+        preserved.claudeAwaitingTranscript = metadata.claudeAwaitingTranscript
+    }
     if (metadata.codexRuntime !== undefined) preserved.codexRuntime = metadata.codexRuntime
     if (metadata.codexSourceSessionId !== undefined) preserved.codexSourceSessionId = metadata.codexSourceSessionId
     if (metadata.cursorSessionProtocol !== undefined) preserved.cursorSessionProtocol = metadata.cursorSessionProtocol

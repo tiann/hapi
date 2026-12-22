@@ -4001,6 +4001,65 @@ describe('session model', () => {
         }
     })
 
+    it('reopens a Claude session that ended before its first transcript existed', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+
+        try {
+            const session = engine.getOrCreateSession(
+                'claude-unmaterialized-fresh',
+                {
+                    path: '/tmp/project',
+                    host: 'claude-host',
+                    machineId: 'claude-machine',
+                    homeDir: '/home/claude-owner',
+                    flavor: 'claude',
+                    claudeSessionId: 'c66b46bc-7647-491a-9cd4-06ba640b9910',
+                    claudeAwaitingTranscript: true
+                },
+                null,
+                'default'
+            )
+            engine.getOrCreateMachine(
+                'claude-machine',
+                { host: 'claude-host', platform: 'linux', happyCliVersion: '0.1.0' },
+                null,
+                'default'
+            )
+            engine.handleMachineAlive({ machineId: 'claude-machine', time: Date.now() })
+
+            let capturedResumeSessionId: string | undefined = 'unset'
+            ;(engine as any).rpcGateway.getClaudeTranscriptStatus = async () => ({ onDisk: false })
+            ;(engine as any).rpcGateway.spawnSession = async (
+                _machineId: string,
+                _directory: string,
+                _agent: string,
+                _model?: string,
+                _modelReasoningEffort?: string,
+                _yolo?: boolean,
+                _sessionType?: 'simple' | 'worktree',
+                _worktreeName?: string,
+                resumeSessionId?: string
+            ) => {
+                capturedResumeSessionId = resumeSessionId
+                return { type: 'success', sessionId: session.id }
+            }
+            ;(engine as any).waitForSessionActive = async () => true
+
+            const result = await engine.resumeSession(session.id, 'default')
+
+            expect(result).toEqual({ type: 'success', sessionId: session.id })
+            expect(capturedResumeSessionId).toBeUndefined()
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('soft-fails Cursor reopen when chat-store probe throws (missing handler / skew)', async () => {
         const store = new Store(':memory:')
         const engine = new SyncEngine(

@@ -363,6 +363,38 @@ describe('bootstrapExistingSession', () => {
         )
     })
 
+    it('preserves the awaiting-transcript flag when reopening a fresh Claude session', async () => {
+        const session = createSession()
+        const existingMetadata = session.metadata
+        if (!existingMetadata) throw new Error('expected test session metadata')
+
+        session.metadata = {
+            ...existingMetadata,
+            flavor: 'claude',
+            claudeSessionId: 'c66b46bc-7647-491a-9cd4-06ba640b9910',
+            claudeAwaitingTranscript: true
+        }
+        const sessionClient = {
+            updateMetadata: vi.fn(),
+            flushMetadata: vi.fn(async () => true)
+        }
+        getSessionMock.mockResolvedValue(session)
+        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
+        sessionSyncClientMock.mockReturnValue(sessionClient)
+        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
+
+        const result = await bootstrapExistingSession({
+            sessionId: 'hapi-session-1',
+            flavor: 'claude',
+            workingDirectory: '/tmp/project'
+        })
+
+        expect(result.metadata.claudeAwaitingTranscript).toBe(true)
+        expect(result.metadata.claudeSessionId).toBe('c66b46bc-7647-491a-9cd4-06ba640b9910')
+        const updateHandler = sessionClient.updateMetadata.mock.calls[0][0]
+        expect(updateHandler(session.metadata).claudeAwaitingTranscript).toBe(true)
+    })
+
     it.each([
         { name: 'marks a pre-shared Codex row for legacy turn capture', stored: {}, expected: {} },
         { name: 'does not mark a hub-created row no launcher ran (archived-fork child)', stored: { hostPid: undefined, forkedFrom: 'source' }, expected: undefined },

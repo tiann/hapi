@@ -10,7 +10,11 @@ function makeSession(opts: {
         claudeSessionId: opts.sessionId ?? undefined
     }
     const updateMetadata = vi.fn((handler: (meta: Record<string, unknown>) => Record<string, unknown>) => {
-        Object.assign(metadata, handler(metadata))
+        const next = handler({ ...metadata })
+        for (const key of Object.keys(metadata)) {
+            delete metadata[key]
+        }
+        Object.assign(metadata, next)
         return metadata
     })
     const sendSessionEvent = vi.fn()
@@ -424,5 +428,62 @@ describe('Session.onSessionFound resume mismatch (#1933)', () => {
         expect(metadata.claudeSessionId).not.toBeUndefined()
         expect(session.getClaudeResumeSessionId()).toBe(afterClear)
         expect(metadata.claudeSessionIdHistory).toEqual([previous])
+    })
+
+    it('persists that a fresh mint is still awaiting its first transcript', () => {
+        const fresh = 'cccccccc-3333-4333-8333-333333333333'
+        const { session, metadata } = makeSession({ sessionId: null })
+
+        session.armResumeGuard(null)
+        session.onSessionFound(fresh)
+
+        expect(session.hasUnmaterializedFreshId(fresh)).toBe(true)
+        expect(metadata.claudeAwaitingTranscript).toBe(true)
+        expect(metadata.claudeSessionId).toBe(fresh)
+    })
+
+    it('clears the awaiting-transcript flag once the transcript exists', () => {
+        const fresh = 'cccccccc-3333-4333-8333-333333333333'
+        const { session, metadata } = makeSession({ sessionId: null })
+
+        session.armResumeGuard(null)
+        session.onSessionFound(fresh)
+        session.markFreshMaterialized()
+
+        expect(session.hasUnmaterializedFreshId(fresh)).toBe(false)
+        expect(metadata.claudeAwaitingTranscript).toBeUndefined()
+        expect(metadata.claudeSessionId).toBe(fresh)
+    })
+
+    it('restores an unmaterialized fresh id after the wrapper restarts', () => {
+        const fresh = 'cccccccc-3333-4333-8333-333333333333'
+        const metadata: Record<string, unknown> = {
+            claudeSessionId: fresh,
+            claudeAwaitingTranscript: true
+        }
+        const session = new Session({
+            api: {} as never,
+            client: {
+                updateMetadata: vi.fn((handler: (meta: Record<string, unknown>) => Record<string, unknown>) => {
+                    Object.assign(metadata, handler(metadata))
+                    return metadata
+                }),
+                keepAlive() {},
+                emitMessagesConsumed() {},
+                sendSessionEvent: vi.fn(),
+                getMetadata: () => metadata
+            } as never,
+            path: '/tmp',
+            logPath: '/tmp/test.log',
+            sessionId: fresh,
+            mcpServers: {},
+            messageQueue: { onBatchConsumed: null } as never,
+            onModeChange: () => {},
+            startedBy: 'runner',
+            startingMode: 'remote',
+            hookSettingsPath: '/tmp/hooks.json'
+        })
+
+        expect(session.hasUnmaterializedFreshId(fresh)).toBe(true)
     })
 })

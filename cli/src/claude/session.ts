@@ -108,7 +108,7 @@ export class Session extends AgentSessionBase<EnhancedMode> {
             mode: opts.mode,
             sessionLabel: 'Session',
             sessionIdLabel: 'Claude Code',
-            applySessionIdToMetadata: (metadata, sessionId) => {
+            applySessionIdToMetadata: (metadata, sessionId, extras) => {
                 // Keep rotated-away ids so a later resume by an older Claude id
                 // still finds this HAPI session (hub resume-target-by-agent).
                 const history = appendClaudeSessionIdHistory(
@@ -117,7 +117,11 @@ export class Session extends AgentSessionBase<EnhancedMode> {
                     sessionId
                 );
                 const next = withNativeSessionId(metadata, 'claude', sessionId);
-                return history.length > 0 ? { ...next, claudeSessionIdHistory: history } : next;
+                const withHistory = history.length > 0 ? { ...next, claudeSessionIdHistory: history } : next;
+                if (extras?.claudeAwaitingTranscript === true) {
+                    return { ...withHistory, claudeAwaitingTranscript: true };
+                }
+                return omitClaudeAwaitingTranscript(withHistory);
             },
             permissionMode: opts.permissionMode,
             model: opts.model,
@@ -141,6 +145,14 @@ export class Session extends AgentSessionBase<EnhancedMode> {
         this.resumeGuardId = resolveClaudeResumeGuardId(opts.sessionId, opts.claudeArgs);
         this.durableResumeId = resolveClaudeResumeGuardId(opts.sessionId, opts.claudeArgs);
         this.awaitingFreshAdopt = this.durableResumeId == null;
+        const persisted = opts.client.getMetadata?.();
+        if (
+            typeof opts.sessionId === 'string'
+            && persisted?.claudeAwaitingTranscript === true
+            && persisted.claudeSessionId === opts.sessionId
+        ) {
+            this.unmaterializedFreshId = opts.sessionId;
+        }
     }
 
     /**
@@ -175,11 +187,15 @@ export class Session extends AgentSessionBase<EnhancedMode> {
             return;
         }
         const freshMint = this.awaitingFreshAdopt && this.resumeGuardId == null;
-        this.commitSessionId(decision.sessionId, extras);
+        const keepAwaiting = freshMint || this.unmaterializedFreshId === decision.sessionId;
+        this.unmaterializedFreshId = keepAwaiting ? decision.sessionId : null;
+        this.commitSessionId(
+            decision.sessionId,
+            keepAwaiting ? { ...extras, claudeAwaitingTranscript: true } : extras
+        );
         this.durableResumeId = decision.sessionId;
         this.resumeGuardId = null;
         this.awaitingFreshAdopt = false;
-        this.unmaterializedFreshId = freshMint ? decision.sessionId : null;
     };
 
     /** True when this id was minted on a fresh launch and may lack a transcript. */
@@ -191,7 +207,22 @@ export class Session extends AgentSessionBase<EnhancedMode> {
 
     /** The fresh id now has a usable transcript; later launches must resume it. */
     markFreshMaterialized = (): void => {
+        const awaiting = this.unmaterializedFreshId != null
+            || this.client.getMetadata?.()?.claudeAwaitingTranscript === true;
         this.unmaterializedFreshId = null;
+        if (!awaiting) {
+            return;
+        }
+        this.client.updateMetadata((metadata) => omitClaudeAwaitingTranscript(metadata));
+    };
+
+    /**
+     * Missing transcript of a never-materialized fresh id starts without
+     * `--resume`. The next SessionStart is another unguarded mint.
+     */
+    beginUnmaterializedFreshStart = (forkRequested = false): void => {
+        this.armResumeGuard(null, forkRequested);
+        this.awaitingFreshAdopt = true;
     };
 
     /**
@@ -328,11 +359,11 @@ export class Session extends AgentSessionBase<EnhancedMode> {
                 previous,
                 ''
             );
-            return {
+            return omitClaudeAwaitingTranscript({
                 ...metadata,
                 claudeSessionId: undefined,
                 ...(history.length > 0 ? { claudeSessionIdHistory: history } : {})
-            };
+            });
         });
         logger.debug('[Session] Session ID cleared');
     };
@@ -360,7 +391,8 @@ export class Session extends AgentSessionBase<EnhancedMode> {
                 sessionId
             );
             const next = withNativeSessionId(metadata, 'claude', sessionId);
-            return history.length > 0 ? { ...next, claudeSessionIdHistory: history } : next;
+            const withHistory = history.length > 0 ? { ...next, claudeSessionIdHistory: history } : next;
+            return omitClaudeAwaitingTranscript(withHistory);
         });
         logger.debug(`[Session] Context reset adopted ${sessionId}`);
         this.notifySessionFoundListeners(sessionId);
@@ -397,4 +429,12 @@ export class Session extends AgentSessionBase<EnhancedMode> {
             this.startupResumeSessionAt = undefined;
         }
     }
+}
+
+function omitClaudeAwaitingTranscript(metadata: Metadata): Metadata {
+    if (metadata.claudeAwaitingTranscript === undefined) {
+        return metadata;
+    }
+    const { claudeAwaitingTranscript: _cleared, ...rest } = metadata;
+    return rest;
 }

@@ -211,6 +211,10 @@ export const MetadataSchema = z.object({
     translateInput: z.boolean().optional(),
     machineId: z.string().optional(),
     claudeSessionId: z.string().optional(),
+    // Fresh SessionStart persisted this id before Claude wrote a usable
+    // transcript. Hub reopen must start without a resume token until the
+    // first turn materializes the conversation.
+    claudeAwaitingTranscript: z.boolean().optional(),
     // Earlier Claude session ids of this HAPI session (Claude rotates the id on
     // some resumes / local↔remote switches). Lets a resume by an older Claude
     // id find the same HAPI session instead of minting a duplicate.

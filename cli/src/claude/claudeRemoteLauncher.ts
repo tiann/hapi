@@ -643,9 +643,15 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     modeHash = claudeBatchModeHash(resumeAtBootstrapMode);
                     mode = resumeAtBootstrapMode;
                 }
-                const resetSession = () => {
+                const resetSession = (replacementId?: string) => {
                     logger.debug('[remote]: Session reset');
-                    session.clearSessionId();
+                    // Known replacement lands with retired history in one write.
+                    // clearSessionId is only for resets that have no new id yet.
+                    if (typeof replacementId === 'string' && replacementId.trim().length > 0) {
+                        session.acceptContextReset(replacementId);
+                    } else {
+                        session.clearSessionId();
+                    }
                     permissionHandler.reset();
                     sdkToLogConverter.resetParentChain();
                     backgroundWork.reset();
@@ -658,8 +664,10 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     const clearInFlight = inFlightMessage && getClaudeNativeSlashCommand(inFlightMessage.deliveredText) === 'clear';
                     if (!clearInFlight && !awaitingLateClearHook) return false;
                     if (sessionId !== session.sessionId) {
-                        resetSession();
-                        session.onSessionFound(sessionId);
+                        resetSession(sessionId);
+                        if (session.sessionId !== sessionId) {
+                            session.onSessionFound(sessionId);
+                        }
                         clearHookSessionId = sessionId;
                         awaitingLateClearHook = false;
                         inFlightMessage = null;
@@ -681,7 +689,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         sessionId: resumeSessionId,
                         allowUnmaterializedFresh,
                         onResumeTranscriptFound: () => session.markFreshMaterialized(),
-                        onUnmaterializedFreshStart: () => session.armResumeGuard(null, forkRequested),
+                        onUnmaterializedFreshStart: () => session.beginUnmaterializedFreshStart(forkRequested),
                         path: session.path,
                         claudeArgs: spawnArgs,
                         allowedTools: session.allowedTools ?? [],
@@ -872,8 +880,10 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         },
                         getClearHookSessionId: () => clearHookSessionId,
                         onSessionReset: (sessionId) => {
-                            if (sessionId === undefined || sessionId !== session.sessionId) {
+                            if (sessionId === undefined) {
                                 resetSession();
+                            } else if (sessionId !== session.sessionId) {
+                                resetSession(sessionId);
                             }
                         },
                         onReady: async (completionEvent?: string, compactSummary?: CompactSummaryPayload, compactContextTokens?: number) => {

@@ -6857,10 +6857,17 @@ export class SyncEngine {
                     resumeToken
                 )
                 if (!transcriptStatus.onDisk) {
-                    return {
-                        type: 'error',
-                        message: 'Claude session transcript is no longer available on the recorded machine',
-                        code: 'resume_unavailable'
+                    // Fresh SessionStart can persist an id before the first
+                    // turn writes a transcript. Reopen that window as a new
+                    // start; a previously materialized miss still hard-fails.
+                    if (session.metadata?.claudeAwaitingTranscript === true) {
+                        resumeToken = undefined
+                    } else {
+                        return {
+                            type: 'error',
+                            message: 'Claude session transcript is no longer available on the recorded machine',
+                            code: 'resume_unavailable'
+                        }
                     }
                 }
             } catch (error) {
