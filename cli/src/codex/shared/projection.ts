@@ -57,6 +57,8 @@ export class SharedCodexProjection {
     private readonly emitted = new Set<string>();
     /** Items whose start was seen live, so their deltas have no gap in front. */
     private readonly liveItems = new Set<string>();
+    /** Stored unfinished text by stream id, until its full item arrives. Native history cannot replay it. */
+    private readonly partials = new Map<string, Record<string, unknown>>();
     private readonly turns = new Map<string, string>();
     private readonly turnModels = new Map<string, string>();
     // Unlike transcript emission, title side effects survive reset/replay.
@@ -94,11 +96,18 @@ export class SharedCodexProjection {
      * Only an app-server reconnect may drop the ledger (reset), because the
      * resumed turn re-announces itself and re-measures from its own start.
      */
-    resetAfterHubReconnect(): void { this.converter = new AppServerEventConverter(); this.emitted.clear(); }
+    resetAfterHubReconnect(): void {
+        this.converter = new AppServerEventConverter(); this.emitted.clear();
+        for (const streamId of this.partials.keys()) this.sendPartial(streamId);
+    }
+    private sendPartial(streamId: string): void {
+        this.session.sendAgentMessage(this.partials.get(streamId), `${streamId}:partial`);
+    }
     private send(body: Record<string, unknown>, key: string): void {
         if (this.emitted.has(key)) return;
         this.emitted.add(key);
         const id = this.messageId(key);
+        this.partials.delete(id);
         if (!this.parentThreadId) this.session.liveText.complete([id]);
         this.session.sendAgentMessage(this.parentThreadId && !String(body.type).startsWith('agent-run-') ? {
             type: 'agent-run-trace', agentId: this.threadId, cardId: `codex-agent:${this.threadId}`, message: { ...body, id }, id,
@@ -152,8 +161,9 @@ export class SharedCodexProjection {
         const prefix = this.messageId('');
         for (const { streamId, text } of this.session.liveText.interrupt(prefix + turnPrefix)) {
             const turnId = streamId.slice(prefix.length, streamId.indexOf(':', prefix.length));
-            this.session.sendAgentMessage({ type: 'message', message: text, id: streamId, streamSnapshot: true, live: true,
-                ...(turnId !== 'thread' ? { turn_id: turnId } : {}) }, `${streamId}:partial`);
+            this.partials.set(streamId, { type: 'message', message: text, id: streamId, streamSnapshot: true, live: true,
+                ...(turnId !== 'thread' ? { turn_id: turnId } : {}) });
+            this.sendPartial(streamId);
         }
     }
 

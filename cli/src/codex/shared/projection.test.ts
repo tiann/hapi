@@ -171,9 +171,16 @@ describe('shared history projection', () => {
         await delta('three', 'partial');
         await notify('turn/completed', { turn: { id: 'turn', status: 'interrupted' } });
         expect(send.mock.lastCall![1]).toBe('codex:thread:turn:three:agent_message:partial');
+        // The hub may have missed the snapshot when its connection dropped.
+        send.mockClear();
+        projection.resetAfterHubReconnect();
+        expect(send.mock.calls.map(([body]) => body.message)).toEqual(['shown', 'partial']);
         // The end of the turn can arrive before the full item: the final id must stay free for it.
         await projection.history({ turns: [{ id: 'turn', status: 'completed', items: [{ type: 'agentMessage', id: 'three', text: 'partial and the rest' }] }] });
         expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ message: 'partial and the rest' }), 'codex:thread:turn:three:agent_message');
+        send.mockClear();
+        projection.resetAfterHubReconnect();
+        expect(send.mock.calls.map(([body]) => body.message)).toEqual(['shown']);
     });
     it.each([undefined, 'root'])('projects async questions as actionable cards, including active snapshots (parent: %s)', async parentThreadId => {
         const send = vi.fn();
