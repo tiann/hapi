@@ -17,11 +17,18 @@ function getCachedModelCatalog(agent: AgentFlavor, cwd?: string): string[] {
  * Fail-closed guard against spawning a child that would die at agent handshake
  * because the requested model does not exist (e.g. `--agent cursor --model gpt-5`),
  * leaving an archived session with no turns behind.
+ *
+ * Applies to fresh spawns only. Hub reopen forwards the saved model and a native
+ * resume id; rejecting that resume from a later catalog would block a previously
+ * working session. Cursor's handshake still validates the model on resume.
  */
 export function checkSpawnModel(
     agent: AgentFlavor,
     model: string | null | undefined,
-    options: { cwd?: string } = {}
+    options: { cwd?: string; resumeSessionId?: string } = {}
 ): SpawnModelValidation {
+    if (options.resumeSessionId?.trim()) {
+        return { ok: true };
+    }
     return validateSpawnModelAgainstCatalog(agent, model, getCachedModelCatalog(agent, options.cwd));
 }
