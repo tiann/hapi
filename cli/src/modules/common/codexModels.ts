@@ -128,10 +128,10 @@ async function readCodexCachedModels(home: string): Promise<string | null> {
     }
 }
 
-/** The installed version, asked rather than read from disk: `codex` may be a shim that an upgrade leaves unchanged. */
+/** The installed version, asked rather than read from disk: `codex` may be a shim that an upgrade leaves unchanged. Runs where discovery does, since a shim can pick by directory. */
 async function readCodexVersion({ command, args }: CodexCommand): Promise<string | null> {
     try {
-        const { stdout } = await promisify(execFile)(command, [...args, '--version'], { timeout: 10_000, windowsHide: true });
+        const { stdout } = await promisify(execFile)(command, [...args, '--version'], { cwd: homedir(), timeout: 10_000, windowsHide: true });
         return stdout.trim();
     } catch {
         // The lookup itself reports an executable that does not run.
