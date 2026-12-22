@@ -1,4 +1,4 @@
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -61,7 +61,7 @@ function cursorAgentFixtureName(): string {
 function writeCursorAgentFixture(dir: string): string {
     const windows = process.platform === 'win32';
     const path = join(dir, cursorAgentFixtureName());
-    writeFileSync(path, windows ? '@echo off\r\npowershell -File "%~dp0cursor-agent.ps1" %*\r\n' : '#!/bin/sh\nexit 0\n');
+    writeFileSync(path, windows ? '@echo off\r\npowershell -File "%~dp0cursor-agent.ps1" %*\r\n' : '#!/bin/sh\nSCRIPT_DIR="$(dirname "$0")"\nNODE_BIN="$SCRIPT_DIR/node"\nexec "$NODE_BIN" "$SCRIPT_DIR/index.js" "$@"\n');
     if (!windows) {
         chmodSync(path, 0o755);
         writeFileSync(join(dir, 'node'), 'node');
@@ -602,8 +602,9 @@ describe('checkSpawnModel', () => {
             mkdirSync(secondDir, { recursive: true });
             const first = join(firstDir, 'agent');
             const second = join(secondDir, 'agent');
-            writeFileSync(first, '#!/bin/sh\nexit 0\n');
-            writeFileSync(second, '#!/bin/sh\nexit 0\n');
+            const launcher = '#!/bin/sh\nSCRIPT_DIR="$(dirname "$0")"\nNODE_BIN="$SCRIPT_DIR/node"\nexec "$NODE_BIN" "$SCRIPT_DIR/index.js" "$@"\n';
+            writeFileSync(first, launcher);
+            writeFileSync(second, launcher);
             writeFileSync(join(firstDir, 'node'), 'node-a');
             writeFileSync(join(firstDir, 'index.js'), 'payload-a');
             writeFileSync(join(secondDir, 'node'), 'node-b');
@@ -681,6 +682,28 @@ describe('checkSpawnModel', () => {
             else process.env.CURSOR_CONFIG_DIR = previousConfig;
             fake.restore();
             rmSync(otherProfile, { recursive: true, force: true });
+        }
+    });
+
+    it('rejects a missing Cursor model once a compiled workspace path exists', async () => {
+        const fake = installFakeCursorAgent();
+        const parent = mkdtempSync(join(tmpdir(), 'hapi-cursor-new-workspace-'));
+        const workspace = join(parent, 'fresh');
+        const projectPath = await import('@/projectPath');
+        const compiled = vi.spyOn(projectPath, 'isBunCompiled').mockReturnValue(true);
+        try {
+            seedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[thinking]' }],
+                currentModelId: 'composer-2.5[thinking]'
+            });
+            expect(checkSpawnModel('cursor', 'gpt-5', { cwd: workspace })).toEqual({ ok: true });
+            mkdirSync(workspace, { recursive: true });
+            expect(checkSpawnModel('cursor', 'gpt-5', { cwd: workspace }).ok).toBe(false);
+        } finally {
+            compiled.mockRestore();
+            fake.restore();
+            rmSync(parent, { recursive: true, force: true });
         }
     });
 

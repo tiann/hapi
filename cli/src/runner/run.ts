@@ -51,6 +51,7 @@ import { readWindowsProcessTable } from '@/utils/windowsProcessStop';
 import { coalesceStopRequests } from './stopSessionRequests';
 import { scheduleCursorModelsPrewarm } from '@/modules/common/cursorModelsPrewarm';
 import { checkSpawnModel } from './spawnModelPreflight';
+import { pinCursorResolveCwdToProcess } from '@/agent/agentLaunchCommand';
 import { isLinkedGitWorktree } from '@/utils/isLinkedGitWorktree';
 import { agentUnavailableMessage, getAgentAvailability } from '@/agent/agentAvailability';
 import { copyCodexConfigFile, resolveCodexHome } from '@/codex/utils/codexHome';
@@ -172,6 +173,7 @@ export function drainChildStdout(child: ChildProcess): void {
 }
 
 export async function startRunner(options: { workspaceRoots?: string[] } = {}): Promise<void> {
+  pinCursorResolveCwdToProcess();
   // We don't have cleanup function at the time of server construction
   // Control flow is:
   // 1. Create promise that will resolve when shutdown is requested
@@ -660,6 +662,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
       const { directory, sessionId, machineId, approvedNewDirectoryCreation = true } = options;
       const agent = options.agent ?? 'claude';
+      const cursorResolveCwd = pinCursorResolveCwdToProcess();
       const availability = getAgentAvailability(agent);
       if (!availability.available) {
         const errorMessage = agentUnavailableMessage(availability);
@@ -838,21 +841,24 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         await cleanupWorktree();
       };
 
-      if (spawnDirectory !== directory) {
-        const worktreeModelCheck = checkSpawnModel(agent, options.model, {
+      // Recheck after workspace creation / worktree setup. A compiled runner
+      // cannot trust a catalog against a path that does not exist yet, and the
+      // first check therefore cannot be the last word.
+      {
+        const settledModelCheck = checkSpawnModel(agent, options.model, {
           cwd: spawnDirectory,
           resumeSessionId: options.resumeSessionId
         });
-        if (!worktreeModelCheck.ok) {
-          logger.debug(`[RUNNER RUN] Model preflight failed: ${worktreeModelCheck.message}`);
+        if (!settledModelCheck.ok) {
+          logger.debug(`[RUNNER RUN] Model preflight failed: ${settledModelCheck.message}`);
           reportSpawnOutcomeToHub?.({
             type: 'error',
-            details: { message: worktreeModelCheck.message }
+            details: { message: settledModelCheck.message }
           });
           await cleanupWorktree();
           return {
             type: 'error',
-            errorMessage: worktreeModelCheck.message,
+            errorMessage: settledModelCheck.message,
             code: 'model_unavailable',
             agent,
             childStarted: false,
@@ -901,7 +907,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         extraEnv = {
           ...extraEnv,
           // Keep relative PATH lookup on the runner cwd after the child enters the workspace.
-          HAPI_CURSOR_RESOLVE_CWD: process.cwd()
+          HAPI_CURSOR_RESOLVE_CWD: cursorResolveCwd
         };
 
         const args = buildCliArgs(agent, options, yolo);

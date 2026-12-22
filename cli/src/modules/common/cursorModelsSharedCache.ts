@@ -302,7 +302,7 @@ function resolveCursorIdentityTarget(resolved: string): string | null {
         }
         return officialWindowsCursorPayload(dirname(ps1));
     }
-    const unixPayload = cursorPayloadIndex(dirname(realPath));
+    const unixPayload = invokedOfficialUnixCursorPayload(realPath);
     if (unixPayload) {
         // Official Unix cursor-agent is a shell script that execs sibling
         // node + index.js. Date the payload, not the wrapper.
@@ -314,6 +314,26 @@ function resolveCursorIdentityTarget(resolved: string): string | null {
         return null;
     }
     return realPath;
+}
+
+function invokedOfficialUnixCursorPayload(realPath: string): string | null {
+    if (!fileLooksLikeShebang(realPath)) {
+        return null;
+    }
+    const text = readLauncherText(realPath);
+    if (!text) {
+        return null;
+    }
+    // Layout alone is not enough: unused sibling node/index.js can sit
+    // beside a wrapper that execs a different install.
+    const resolvesOwnDir = /\bSCRIPT_DIR=/.test(text) && /\$0/.test(text);
+    const invokesSiblingNode = /NODE_BIN=["']?\$SCRIPT_DIR\/node\b/.test(text)
+        || /["']\$SCRIPT_DIR\/node["']/.test(text);
+    const invokesSiblingIndex = /\$SCRIPT_DIR\/index\.js\b/.test(text);
+    if (!resolvesOwnDir || !invokesSiblingNode || !invokesSiblingIndex) {
+        return null;
+    }
+    return cursorPayloadIndex(dirname(realPath));
 }
 
 function fileLooksLikeShebang(filePath: string): boolean {

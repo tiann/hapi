@@ -260,7 +260,7 @@ describe('cursorModelsSharedCache', () => {
             mkdirSync(payloadDir, { recursive: true });
             const binary = join(payloadDir, 'cursor-agent');
             const payload = join(payloadDir, 'index.js');
-            writeFileSync(binary, '#!/bin/sh\nexit 0\n');
+            writeFileSync(binary, '#!/bin/sh\nSCRIPT_DIR="$(dirname "$0")"\nNODE_BIN="$SCRIPT_DIR/node"\nexec "$NODE_BIN" "$SCRIPT_DIR/index.js" "$@"\n');
             writeFileSync(join(payloadDir, 'node'), 'node');
             writeFileSync(payload, 'index');
             const identity = cursorExecutableIdentityFromResolvedPath(binary);
@@ -281,6 +281,19 @@ describe('cursorModelsSharedCache', () => {
         }
     });
 
+    test('refuses identity for an opaque Unix wrapper beside an unused payload', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-unix-wrapper-payload-'));
+        try {
+            const wrapper = join(root, 'agent');
+            writeFileSync(wrapper, '#!/bin/sh\nexec /opt/cursor/agent "$@"\n');
+            writeFileSync(join(root, 'node'), 'node');
+            writeFileSync(join(root, 'index.js'), 'unused-payload');
+            expect(cursorExecutableIdentityFromResolvedPath(wrapper)).toBeNull();
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
     test('dates Unix identity from the payload when the launcher script stays put', () => {
         const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-unix-payload-'));
         try {
@@ -288,7 +301,7 @@ describe('cursorModelsSharedCache', () => {
             mkdirSync(payloadDir, { recursive: true });
             const launcher = join(payloadDir, 'cursor-agent');
             const payload = join(payloadDir, 'index.js');
-            writeFileSync(launcher, '#!/bin/sh\nexit 0\n');
+            writeFileSync(launcher, '#!/bin/sh\nSCRIPT_DIR="$(dirname "$0")"\nNODE_BIN="$SCRIPT_DIR/node"\nexec "$NODE_BIN" "$SCRIPT_DIR/index.js" "$@"\n');
             writeFileSync(join(payloadDir, 'node'), 'node-v1');
             writeFileSync(payload, 'payload-v1');
             const before = cursorExecutableIdentityFromResolvedPath(launcher);

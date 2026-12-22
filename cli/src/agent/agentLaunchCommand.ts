@@ -81,6 +81,13 @@ export function getCursorResolveCwd(
     return process.cwd()
 }
 
+/** Pin lookup to this process cwd so an inherited session value cannot diverge. */
+export function pinCursorResolveCwdToProcess(): string {
+    const cwd = process.cwd()
+    process.env[HAPI_CURSOR_RESOLVE_CWD_ENV] = cwd
+    return cwd
+}
+
 /**
  * PATH-resolved absolute Cursor binary, or null when it cannot be verified.
  *
