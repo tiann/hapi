@@ -73,6 +73,9 @@ public struct PushPayload: Equatable, Sendable {
     public var notifySummary: PushNotifySummary?
     /// Hub coalescing tag (`FcmSendPayload.tag`), when present.
     public var tag: String?
+    /// Stable UUID identifying the originating hub for O(1) multi-hub routing.
+    /// Absent on pushes sent by older hubs.
+    public var hubId: String?
 
     /// The contract version this client implements.
     public static let contractVersion = "1"
@@ -145,7 +148,8 @@ public struct PushPayload: Equatable, Sendable {
         severity: PushSeverity? = nil,
         contractVersion: String? = nil,
         notifySummary: PushNotifySummary? = nil,
-        tag: String? = nil
+        tag: String? = nil,
+        hubId: String? = nil
     ) {
         self.type = type
         self.rawType = rawType
@@ -159,6 +163,7 @@ public struct PushPayload: Equatable, Sendable {
         self.contractVersion = contractVersion
         self.notifySummary = notifySummary
         self.tag = tag
+        self.hubId = hubId
     }
 
     // MARK: - Parsing
@@ -183,7 +188,8 @@ public struct PushPayload: Equatable, Sendable {
             severity: data["severity"].flatMap(PushSeverity.init(rawValue:)),
             contractVersion: nonBlank(data["contractVersion"]),
             notifySummary: data["notifySummary"].flatMap(parseNotifySummary),
-            tag: nonBlank(data["tag"])
+            tag: nonBlank(data["tag"]),
+            hubId: nonBlank(data["hubId"])
         )
     }
 

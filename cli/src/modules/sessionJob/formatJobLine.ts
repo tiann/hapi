@@ -1,4 +1,4 @@
-import { stripVTControlCharacters } from 'node:util'
+import { stripTerminalControls } from '@hapi/protocol/peerDisplayTitle'
 
 /**
  * Job fields can carry agent- or repo-supplied text. Strip VT/ANSI and remaining
@@ -6,8 +6,7 @@ import { stripVTControlCharacters } from 'node:util'
  * OSC clipboard / title escapes into agent or operator terminals.
  */
 export function terminalText(value: string): string {
-    // stripVT removes ESC-based VT; also scrub C0 + DEL + C1 (incl. 8-bit OSC/ST).
-    return stripVTControlCharacters(value).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    return stripTerminalControls(value)
 }
 
 export type FormatJobLineJob = {
@@ -22,6 +21,8 @@ export type FormatJobLineJob = {
     runId?: string
     heartbeatAt?: number
     startedAt?: number
+    /** Set by the hub list: running without a heartbeat for `staleMs`. */
+    stale?: boolean
 }
 
 export type FormatJobLineOptions = {
@@ -36,6 +37,7 @@ export function formatJobLine(
 ): string {
     const unit = job.unit ? ` ${terminalText(job.unit)}` : ''
     const parts = [terminalText(job.key), terminalText(job.label), terminalText(job.status)]
+    if (job.stale) parts.push('stale')
     if (job.remaining !== undefined) {
         parts.push(`${job.remaining}${unit} left`)
     } else if (job.done !== undefined && job.total !== undefined) {

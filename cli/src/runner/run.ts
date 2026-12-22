@@ -1,4 +1,5 @@
 import fs from 'fs/promises';
+import type { ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import os from 'os';
 
@@ -33,7 +34,7 @@ import {
     wrapperHasActiveSiblingRoots,
 } from '@/runner/sharedSessionStop';
 import { PERMISSION_MODES } from '@hapi/protocol/modes';
-import { RUNNER_CAPABILITIES } from '@hapi/protocol';
+import { getRewindStopPreparation, RUNNER_CAPABILITIES } from '@hapi/protocol';
 import { monotonicTimeMs, withRetry } from '@/utils/time';
 import { isRetryableConnectionError } from '@/utils/errorUtils';
 
@@ -159,6 +160,14 @@ export function releaseRecoveredSpawnDedupe(
   if (!existingSessionId) return;
   spawnSession.onChildExited(existingSessionId);
   existingSessionIdByChildPid.delete(pid);
+}
+
+export function drainChildStdout(child: ChildProcess): void {
+  // The CLI logger writes info and warnings to stdout. When nothing reads a
+  // child's stdout pipe, a wrapper that logs enough blocks once the pipe
+  // buffer fills and stops answering reopens. The runner does not need the
+  // output, so keep the pipe flowing and discard it.
+  child.stdout?.on('data', () => {});
 }
 
 export async function startRunner(options: { workspaceRoots?: string[] } = {}): Promise<void> {
@@ -887,6 +896,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         happyProcess.stderr?.on('data', (data) => {
           stderrTail = appendTail(stderrTail, data);
         });
+        drainChildStdout(happyProcess);
 
         let spawnErrorBeforePidCheck: Error | null = null;
         const captureSpawnErrorBeforePidCheck = (error: Error) => {
@@ -1248,7 +1258,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         if (!isProcessAlive(pid)) return true;
         const flavor = pidToTrackedSession.get(pid)?.happySessionMetadataFromLocalWebhook?.flavor
           ?? persistedResumeProcesses.get(pid)?.flavor;
-        if (flavor && flavor !== 'opencode') return true;
+        if (flavor && getRewindStopPreparation(flavor) !== 'prepare-lease') return true;
         const marker = expectedMarker ?? getProcessStartMarker(pid);
         if (!marker) return false;
         try {
@@ -1448,7 +1458,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           const logicalId = tracked?.happySessionId ?? pidToConfirmedSessionId.get(pid)
             ?? persistedResumeProcesses.get(pid)?.confirmedSessionId ?? pidToRequestedSessionId.get(pid);
           const flavor = tracked?.happySessionMetadataFromLocalWebhook?.flavor;
-          if (logicalId && (!flavor || flavor === 'opencode')
+          if (logicalId && (!flavor || getRewindStopPreparation(flavor) === 'prepare-lease')
             && !await prepareSessionStop(logicalId, pid, opts?.processStartMarker)) return 'still_alive';
           // Preparation can outlive the target generation. Recheck after that
           // await before signalling a raw PID that the OS may have reused.

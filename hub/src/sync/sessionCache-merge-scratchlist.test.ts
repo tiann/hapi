@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test'
+import type { Database } from 'bun:sqlite'
 import type { SyncEvent } from '@hapi/protocol/types'
 import { Store } from '../store'
 import type { EventPublisher } from './eventPublisher'
@@ -239,6 +240,38 @@ describe('mergeSessionHistory (deleteOldSession=false) - scratchlist transfer', 
             .map((e) => e.type === 'session-updated' ? e.sessionId : '')
         expect(ids).toContain(oldSession.id)
         expect(ids).not.toContain(newSession.id)
+    })
+})
+
+describe('scratchlist transfer transaction nesting', () => {
+    it('rolls back a failed nested transfer without aborting the outer transaction', () => {
+        const { store, cache } = setup()
+        const { oldSession: source, newSession: target } = makeSessions(cache)
+        store.scratchlist.create(source.id, 'source only', { entryId: 'source-only' })
+        store.scratchlist.create(source.id, 'source copy', { entryId: 'shared' })
+        store.scratchlist.create(target.id, 'target copy', { entryId: 'shared' })
+        const db = (store as unknown as { db: Database }).db
+        db.exec(`
+            CREATE TRIGGER fail_scratchlist_transfer_cleanup
+            BEFORE DELETE ON session_scratchlist
+            WHEN OLD.session_id = '${source.id}'
+            BEGIN
+                SELECT RAISE(ABORT, 'forced scratchlist transfer failure');
+            END
+        `)
+
+        store.runInTransaction(() => {
+            expect(() => store.scratchlist.transfer(source.id, target.id))
+                .toThrow('forced scratchlist transfer failure')
+            const outerWrite = store.scratchlist.create(target.id, 'outer write', { entryId: 'outer-write' })
+            expect(outerWrite.outcome).toBe('created')
+        })
+
+        expect(store.scratchlist.list(source.id).map((entry) => entry.entryId).sort())
+            .toEqual(['shared', 'source-only'])
+        expect(store.scratchlist.list(target.id).map((entry) => entry.entryId).sort())
+            .toEqual(['outer-write', 'shared'])
+        expect(store.scratchlist.get(target.id, 'shared')?.text).toBe('target copy')
     })
 })
 

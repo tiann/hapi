@@ -25,6 +25,13 @@ export interface Settings {
     corsOrigins?: string[]
     /** Opt-in GitHub PR awareness for sessions (tiann/hapi#1162). Default off. */
     githubPrAwareness?: boolean
+    /**
+     * Hub-owned GitHub credential for PR/issue awareness (tiann/hapi#2969).
+     * Settings-backed only — distinct from the GITHUB_TOKEN/GH_TOKEN env
+     * credential the blocker-resolution sweep reads. See
+     * hub/src/config/githubCredential.ts for validation/recheck logic.
+     */
+    githubCredential?: import('./githubCredential').StoredGithubCredential
     // Push delivery (FCM + iOS/APNs) — persisted from env like the rest of
     // this section; interpreted by fcmConfig.ts / iosPushConfig.ts.
     androidPushMode?: string
@@ -43,6 +50,13 @@ export interface Settings {
      * into supported flavor system / developer instructions. Default off.
      */
     sessionSummaryContract?: boolean
+    /**
+     * Agent session-title policy (tiann/hapi#271).
+     * `allow_rename` (default): sparing renames + per-session padlock.
+     * `name_once`: first durable title sticks; hub auto-locks against further
+     * agent renames (unlock padlock to allow one more).
+     */
+    agentTitlePolicy?: 'allow_rename' | 'name_once'
     /** Hub-wide defaults for MCP/CLI spawn_peer (Layer 0 A2A). */
     peerSpawnDefaults?: import('@hapi/protocol/peerSpawnDefaults').PeerSpawnDefaults
     /**
@@ -60,6 +74,8 @@ export interface Settings {
      * `metadata.translateInput` follow it. Default off.
      */
     translateInputByDefault?: boolean
+    /** Hub-wide delivery for `deliveryMode: 'default'` messages sent during a turn. Default steer. */
+    followUpDefault?: 'queue' | 'steer'
     /**
      * Hub-side provider API keys / endpoints managed from Settings.
      * Env vars still win when set at process start (ops override).
@@ -78,14 +94,30 @@ export function getSettingsFile(dataDir: string): string {
 
 /**
  * Read settings from file, preserving all existing fields.
- * Returns null if file exists but cannot be parsed (to avoid data loss).
+ * Returns null if the file cannot be read or parsed (to avoid data loss).
+ *
+ * Reads the file directly rather than `existsSync`-checking first: `existsSync`
+ * swallows EVERY stat failure into a single `false`, not just "genuinely
+ * missing" -- a permission-denied or otherwise-inaccessible settings
+ * directory also reads as `false`, and the old code treated that exactly
+ * like a fresh install (returning `{}`), hiding a real I/O problem behind
+ * an empty, legitimate-looking settings object. Only ENOENT means "never
+ * written yet"; every other read failure (permissions, a directory where
+ * a file should be, etc.) is as unreadable as malformed JSON and must be
+ * surfaced the same way.
  */
 export async function readSettings(settingsFile: string): Promise<Settings | null> {
-    if (!existsSync(settingsFile)) {
-        return {}
+    let content: string
+    try {
+        content = await readFile(settingsFile, 'utf8')
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+            return {}
+        }
+        console.error(`[WARN] Failed to read ${settingsFile}: ${error}`)
+        return null
     }
     try {
-        const content = await readFile(settingsFile, 'utf8')
         return JSON.parse(content)
     } catch (error) {
         // Return null to signal parse error - caller should not overwrite
@@ -276,6 +308,15 @@ export async function withSettingsLock<T>(
     settingsFile: string,
     work: () => Promise<T>
 ): Promise<T> {
+    // The cross-process lock is itself a `mkdir` next to the settings file, so
+    // the parent has to exist before we try to take it. `writeSettingsUnlocked`
+    // creates the directory, but it runs INSIDE the lock — on a fresh data dir
+    // the lock's own mkdir therefore failed with ENOENT and retried until the
+    // attempt budget ran out (50 x 100ms, the ~5s failure seen in CI).
+    const dir = dirname(settingsFile)
+    if (!existsSync(dir)) {
+        await mkdir(dir, { recursive: true, mode: 0o700 })
+    }
     return withInProcessSettingsLock(settingsFile, () => withSettingsFileLock(settingsFile, work))
 }
 

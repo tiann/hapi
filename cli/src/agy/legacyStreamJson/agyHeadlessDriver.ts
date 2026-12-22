@@ -20,6 +20,7 @@ import { AgyStreamProcess } from './agyStreamProcess';
 import { sendAgyTranscriptEntry } from './agyTranscript';
 import { AGY_EFFORT_LEVELS, AGY_MODEL_LABELS, splitAgyModelSelection, type AgyEffortLevel } from '@hapi/protocol';
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
+import { AGY_KEYRING_FAILURE_MESSAGE, agySignInGuidance } from '../agySignIn';
 
 const AGY_PRINT_TIMEOUT = '30m';
 
@@ -344,8 +345,8 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
 
     private describeFailure(code: number | null, stderrTail: string): string {
         const stderr = stderrTail.trim();
-        if (/authentication|not signed in|keyring/i.test(stderr)) {
-            return 'agy failed to authenticate. Ensure the login keyring is unlocked.';
+        if (/keyring/i.test(stderr)) {
+            return AGY_KEYRING_FAILURE_MESSAGE;
         }
         if (/quota|limit/i.test(stderr)) {
             return 'Antigravity quota reached';
@@ -537,12 +538,22 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
                     && await isHistoricalAgyError(historicalErrorCandidate.conversationId, historicalErrorCandidate.userStep, historicalErrorCandidate.responseStep, historicalErrorCandidate.error, historicalErrorCandidate.response)) {
                     resultFailure = null;
                 }
+                const authFailure = sawResult ? null : agySignInGuidance([stream.stderrTail]);
                 if (signal.aborted) {
                     if (!sawResult) this.session.client.sendSessionEvent({ type: 'message', message: 'Turn aborted' });
                 } else if (resultFailure) {
                     this.session.client.sendSessionEvent({ type: 'error', message: resultFailure });
+                } else if (!accepted && authFailure && stream.failureKind === 'write') {
+                    // The child closed with a recognized keyring or sign-in
+                    // reason before accepting the prompt; prefer that over the
+                    // resulting stdin write error (for example, EPIPE).
+                    this.session.client.sendSessionEvent({ type: 'error', message: authFailure });
                 } else if (!sawResult && stream.failure) {
                     this.session.client.sendSessionEvent({ type: 'error', message: stream.failure });
+                } else if (authFailure) {
+                    // A locked keyring keeps its own message regardless of exit
+                    // code; a plain sign-in failure names the sign-in reason.
+                    this.session.client.sendSessionEvent({ type: 'error', message: authFailure });
                 } else if (!sawResult && code !== undefined && code !== 0) {
                     this.session.client.sendSessionEvent({ type: 'error', message: this.describeFailure(code, stream.stderrTail) });
                 } else if (accepted && !sawResult) {

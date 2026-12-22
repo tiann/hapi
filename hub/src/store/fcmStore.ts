@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite'
 
-import type { NativeDevicePlatform, StoredFcmDevice } from './types'
+import type { NativeDevicePlatform, NativePushPreferencesInput, StoredFcmDevice } from './types'
 import { getFcmDevicesByNamespace, removeFcmDeviceByToken, upsertFcmDevice } from './fcmDevices'
 
 /**
@@ -15,7 +15,13 @@ export class FcmStore {
 
     upsertDevice(
         namespace: string,
-        device: { token: string; platform: NativeDevicePlatform; deviceId: string; pushKey?: string }
+        device: {
+            token: string
+            platform: NativeDevicePlatform
+            deviceId: string
+            pushKey?: string
+            preferences?: NativePushPreferencesInput
+        }
     ): void {
         upsertFcmDevice(this.db, namespace, device)
     }

@@ -26,10 +26,10 @@ The hub terminal (when started with `--relay`) prints two QR codes; the web app'
 
 | QR | Format | Params |
 |----|--------|--------|
-| Web direct-access | `https://app.hapi.run/?hub=<url>&token=<accessToken>` | `hub`, `token` |
+| Web direct-access | `https://app.hapi.run/#hub=<url>&token=<accessToken>` | `hub`, `token` (in `#fragment`; legacy `?query` still accepted) |
 | Companion deeplink | `hapicompanion://bind?hub=<url>&code=<accessToken>` | `hub`, `code` |
 
-Native clients register the `hapicompanion://` scheme and parse `bind` links: `hub` is the hub base URL, `code` is the access token. Note the param-name mismatch: the web QR carries the same value under `token=`, the companion deeplink under `code=`. A robust scanner may accept both forms; the deeplink form is the canonical one for natives. Always provide a manual fallback (type hub URL + access token) for `--relay`-less local hubs.
+The web direct-access link places `hub` and `token` in the URL `#fragment` so credentials never appear in HTTP request paths, proxy logs or `Referer` headers; web and native parsers prefer fragment parameters and fall back to legacy `?hub=…&token=…` query parameters. Native clients register the `hapicompanion://` scheme and parse `bind` links: `hub` is the hub base URL, `code` is the access token. Note the param-name mismatch: the web QR carries the same value under `token=`, the companion deeplink under `code=`. A robust scanner may accept both forms; the deeplink form is the canonical one for natives. Always provide a manual fallback (type hub URL + access token) for `--relay`-less local hubs.
 
 Both repository apps accept both QR forms in their in-app scanners. Android
 requires HTTPS for the hub and web-QR URL, and disables cleartext traffic in

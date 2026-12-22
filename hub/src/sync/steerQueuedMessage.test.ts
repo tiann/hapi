@@ -55,7 +55,7 @@ describe('SyncEngine.steerQueuedMessage', () => {
             expect(await engine.steerQueuedMessage(session.id, message.id)).toEqual({
                 status: 'steered', localId: 'original-local'
             })
-            expect(steer).toHaveBeenCalledWith(session.id, 'original-local')
+            expect(steer).toHaveBeenCalledWith(session.id, 'original-local', undefined)
         } finally {
             steer.mockRestore()
             engine.stop()

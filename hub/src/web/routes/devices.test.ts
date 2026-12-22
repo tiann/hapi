@@ -209,4 +209,67 @@ describe('devices routes', () => {
         expect(unregister.status).toBe(200)
         expect(store.fcm.getDevicesByNamespace('default', ['ios'])).toHaveLength(0)
     })
+
+    it('accepts per-device push preferences, preserves them when omitted, and returns hubId when provided', async () => {
+        const store = new Store(':memory:')
+        const app = new Hono<WebAppEnv>()
+        app.use('*', createAuthMiddleware(JWT_SECRET))
+        app.route('/api', createDevicesRoutes(store, 'hub-uuid-1234'))
+        const headers = { ...await authHeaders(), 'content-type': 'application/json' }
+        const pushKey = Buffer.alloc(32, 6).toString('base64')
+
+        const first = await app.request('/api/devices/register', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+                token: 'apns-pref-1',
+                platform: 'ios',
+                deviceId: 'iphone-pref',
+                pushKey,
+                preferences: { ready: false, permissionRequest: true, inputRequest: false, modelError: true }
+            })
+        })
+        expect(first.status).toBe(200)
+        expect(await first.json()).toEqual({ ok: true, hubId: 'hub-uuid-1234' })
+        expect(store.fcm.getDevicesByNamespace('default', ['ios'])[0].preferences).toEqual({
+            ready: false,
+            permissionRequest: true,
+            inputRequest: false,
+            modelError: true
+        })
+
+        // Omitting preferences keeps the previously registered preferences intact.
+        const second = await app.request('/api/devices/register', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+                token: 'apns-pref-2',
+                platform: 'ios',
+                deviceId: 'iphone-pref',
+                pushKey
+            })
+        })
+        expect(second.status).toBe(200)
+        expect(store.fcm.getDevicesByNamespace('default', ['ios'])[0].preferences).toEqual({
+            ready: false,
+            permissionRequest: true,
+            inputRequest: false,
+            modelError: true
+        })
+
+        // Rejects malformed preference values.
+        const bad = await app.request('/api/devices/register', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+                token: 'apns-pref-2',
+                platform: 'ios',
+                deviceId: 'iphone-pref',
+                pushKey,
+                preferences: { ready: 'no' }
+            })
+        })
+        expect(bad.status).toBe(400)
+        store.close()
+    })
 })

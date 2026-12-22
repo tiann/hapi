@@ -236,6 +236,7 @@
           {
             "metadata": {
               "capabilities": {
+                "automaticSteer": true,
                 "conversationHistory": {
                   "forkAtMessage": true,
                   "forkCurrent": true,
@@ -271,6 +272,7 @@
             "expectedVersion": 3,
             "metadata": {
               "capabilities": {
+                "automaticSteer": true,
                 "conversationHistory": {
                   "forkAtMessage": true,
                   "forkCurrent": true,
@@ -307,6 +309,7 @@
           {
             "metadata": {
               "capabilities": {
+                "automaticSteer": true,
                 "conversationHistory": {
                   "forkAtMessage": true,
                   "forkCurrent": true,
@@ -343,6 +346,7 @@
             "expectedVersion": 4,
             "metadata": {
               "capabilities": {
+                "automaticSteer": true,
                 "conversationHistory": {
                   "forkAtMessage": true,
                   "forkCurrent": true,
@@ -380,6 +384,7 @@
           {
             "metadata": {
               "capabilities": {
+                "automaticSteer": true,
                 "conversationHistory": {
                   "forkAtMessage": true,
                   "forkCurrent": true,
@@ -422,6 +427,7 @@
             "expectedVersion": 5,
             "metadata": {
               "capabilities": {
+                "automaticSteer": true,
                 "conversationHistory": {
                   "forkAtMessage": true,
                   "forkCurrent": true,
@@ -603,6 +609,7 @@
           {
             "metadata": {
               "capabilities": {
+                "automaticSteer": true,
                 "conversationHistory": {
                   "forkAtMessage": true,
                   "forkCurrent": true,
@@ -651,6 +658,7 @@
             "expectedVersion": 6,
             "metadata": {
               "capabilities": {
+                "automaticSteer": true,
                 "conversationHistory": {
                   "forkAtMessage": true,
                   "forkCurrent": true,
@@ -700,6 +708,7 @@
           {
             "metadata": {
               "capabilities": {
+                "automaticSteer": true,
                 "conversationHistory": {
                   "forkAtMessage": true,
                   "forkCurrent": true,
@@ -749,6 +758,7 @@
             "expectedVersion": 7,
             "metadata": {
               "capabilities": {
+                "automaticSteer": true,
                 "conversationHistory": {
                   "forkAtMessage": true,
                   "forkCurrent": true,
@@ -834,6 +844,7 @@
                     "command": "echo parity"
                   },
                   "createdAt": "<ts>",
+                  "inputInTranscript": true,
                   "tool": "Bash"
                 }
               },
@@ -855,6 +866,7 @@
                     "command": "echo parity"
                   },
                   "createdAt": "<ts>",
+                  "inputInTranscript": true,
                   "tool": "Bash"
                 }
               },
@@ -1065,6 +1077,7 @@
           {
             "metadata": {
               "capabilities": {
+                "automaticSteer": true,
                 "conversationHistory": {
                   "forkAtMessage": true,
                   "forkCurrent": true,
@@ -1118,6 +1131,7 @@
             "expectedVersion": 8,
             "metadata": {
               "capabilities": {
+                "automaticSteer": true,
                 "conversationHistory": {
                   "forkAtMessage": true,
                   "forkCurrent": true,
@@ -1180,6 +1194,7 @@
                   },
                   "completedAt": "<ts>",
                   "createdAt": "<ts>",
+                  "inputInTranscript": true,
                   "status": "approved",
                   "tool": "Bash"
                 }
@@ -1204,6 +1219,7 @@
                   },
                   "completedAt": "<ts>",
                   "createdAt": "<ts>",
+                  "inputInTranscript": true,
                   "status": "approved",
                   "tool": "Bash"
                 }
@@ -1231,6 +1247,7 @@
                   },
                   "completedAt": "<ts>",
                   "createdAt": "<ts>",
+                  "inputInTranscript": true,
                   "status": "approved",
                   "tool": "Bash"
                 }
@@ -1255,6 +1272,7 @@
                   },
                   "completedAt": "<ts>",
                   "createdAt": "<ts>",
+                  "inputInTranscript": true,
                   "status": "approved",
                   "tool": "Bash"
                 }
@@ -1327,6 +1345,7 @@
               "archiveReason": "Hub restart",
               "archivedBy": "cli",
               "capabilities": {
+                "automaticSteer": true,
                 "conversationHistory": {
                   "forkAtMessage": true,
                   "forkCurrent": true,
@@ -1382,6 +1401,7 @@
               "archiveReason": "Hub restart",
               "archivedBy": "cli",
               "capabilities": {
+                "automaticSteer": true,
                 "conversationHistory": {
                   "forkAtMessage": true,
                   "forkCurrent": true,
@@ -1504,13 +1524,13 @@
         "stream-json",
         "--verbose",
         "--append-system-prompt",
-        "Set the chat title once with mcp__hapi__change_title when the task is clear; rename only if the goal changes substantially.\n/sessions/<id> (bare, linked, or in a copied reference) is another HAPI session, not a file: read it with mcp__hapi__inspect_peer. Message only peers tied to your current task: a session the user cited, your Parent, or peers you spawned or were handed off to.\n\nWhen making commit messages, you SHOULD also give credit to HAPI like so:\n\n<main commit message>\n\nvia [HAPI](https://hapi.run)\n\nCo-Authored-By: HAPI <noreply@hapi.run>\n\nSession jobs (`hapi job run`): default is NOT to use them; only for a process that must outlive your turn, never tests or builds. See `hapi job --help`.",
+        "Set the chat title once with mcp__hapi__change_title when the task is clear; rename only if the goal changes substantially.\n/sessions/<id> (bare, linked, or in a copied reference) is another HAPI session, not a file: read it with mcp__hapi__inspect_peer. Message only peers tied to your current task: a session the user cited, your Parent, or peers you spawned or were handed off to.\n\nWhen making commit messages, you SHOULD also give credit to HAPI like so:\n\n<main commit message>\n\nvia [HAPI](https://hapi.run)\n\nCo-Authored-By: HAPI <noreply@hapi.run>\n\nSession jobs (`hapi job run`): opt-in beyond this turn, never tests or builds. --wake-on-terminal only for completion/failure follow-up; no approval. hapi job --help",
         "--permission-prompt-tool",
         "stdio",
         "--settings",
         "<tmp>/hapi/tmp/hooks/session-hook-<pid>.json",
         "--allowedTools",
-        "mcp__hapi__change_title,mcp__hapi__link_pr,mcp__hapi__display_image,mcp__hapi__list_peers,mcp__hapi__session_job,mcp__hapi__session_waiting",
+        "mcp__hapi__change_title,mcp__hapi__link_pr,mcp__hapi__display_image,mcp__hapi__list_peers,mcp__hapi__search_peers,mcp__hapi__session_job,mcp__hapi__session_waiting",
         "--add-dir",
         "<tmp>/hapi-blobs",
         "--permission-mode",

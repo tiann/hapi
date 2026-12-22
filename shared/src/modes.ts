@@ -13,7 +13,7 @@ export {
     isSteeringSupportedForFlavor,
     isSteeringSupportedForSession
 } from './flavors'
-export type { AgentFlavor, PermissionModeOf } from './flavors'
+export type { AgentFlavor, LaunchPermissionTraits, PermissionModeOf } from './flavors'
 
 /**
  * @description The legacy payload type identifier used for all generic agent messages.

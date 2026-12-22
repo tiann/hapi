@@ -1,9 +1,10 @@
 import type { AgentEvent, CodexReview, CodexReviewFinding, NormalizedAgentContent, NormalizedMessage, RoundModelUsage, RoundSummary, ToolResultPermission, UsageData } from '@/chat/types'
 import { inlineMediaSourceFromWire } from '@/chat/inlineMediaSource'
-import { AGENT_MESSAGE_PAYLOAD_TYPE, asNumber, asString, isObject } from '@hapi/protocol'
+import { AGENT_MESSAGE_PAYLOAD_TYPE, asNumber, asString, isObject, safeParseDisplayLinksInput } from '@hapi/protocol'
 import { getAgyTaskLogId, isClaudeChatVisibleMessage, stripAgyEchoedTaskResult } from '@hapi/protocol/messages'
 export { stripAgyEchoedTaskResult } from '@hapi/protocol/messages'
 import { parseAgentTimestampMs } from '@/chat/agentTimestamp'
+import { asBackgroundWorkRef } from '@/chat/backgroundWork'
 
 function normalizeToolResultPermissions(value: unknown): ToolResultPermission | undefined {
     if (!isObject(value)) return undefined
@@ -261,14 +262,15 @@ function normalizeCodexTokenUsage(value: unknown, data?: Record<string, unknown>
     }
 }
 
-function normalizePlanStatus(value: unknown): 'pending' | 'in_progress' | 'completed' {
+function normalizePlanStatus(value: unknown): 'pending' | 'in_progress' | 'completed' | 'cancelled' {
     const raw = typeof value === 'string' ? value.trim().toLowerCase().replace(/[\s-]/g, '_') : ''
+    if (raw === 'cancelled') return 'cancelled'
     if (raw === 'completed' || raw === 'complete' || raw === 'done') return 'completed'
     if (raw === 'in_progress' || raw === 'inprogress' || raw === 'active' || raw === 'running') return 'in_progress'
     return 'pending'
 }
 
-function normalizePlanEntries(value: unknown): Array<{ step: string; status: 'pending' | 'in_progress' | 'completed' }> {
+function normalizePlanEntries(value: unknown): Array<{ step: string; status: 'pending' | 'in_progress' | 'completed' | 'cancelled' }> {
     const record = isObject(value) ? value : null
     const entries = Array.isArray(value)
         ? value
@@ -280,7 +282,7 @@ function normalizePlanEntries(value: unknown): Array<{ step: string; status: 'pe
                     ? record.steps
                     : []
 
-    const plan: Array<{ step: string; status: 'pending' | 'in_progress' | 'completed' }> = []
+    const plan: Array<{ step: string; status: 'pending' | 'in_progress' | 'completed' | 'cancelled' }> = []
     for (const entry of entries) {
         if (typeof entry === 'string') {
             plan.push({ step: entry, status: 'pending' })
@@ -550,6 +552,7 @@ function normalizeUserOutput(
 
                 const permissions = normalizeToolResultPermissions(block.permissions)
 
+                const background = asBackgroundWorkRef(block.background)
                 blocks.push({
                     type: 'tool-result',
                     tool_use_id: block.tool_use_id,
@@ -557,7 +560,8 @@ function normalizeUserOutput(
                     is_error: isError,
                     uuid,
                     parentUUID,
-                    permissions
+                    permissions,
+                    ...(background ? { background } : {})
                 })
             }
         }
@@ -1132,6 +1136,26 @@ export function normalizeAgentRecord(
             }
         }
 
+        if (data.type === 'display-links') {
+            const urls = safeParseDisplayLinksInput(data.urls)
+            if (urls.length === 0) return null
+            const uuid = asString(data.id) ?? messageId
+            return {
+                id: messageId,
+                localId,
+                createdAt,
+                role: 'agent',
+                isSidechain: false,
+                content: [{
+                    type: 'display-links',
+                    urls,
+                    uuid,
+                    parentUUID: null,
+                }],
+                meta
+            }
+        }
+
         if (data.type === 'generated-image') {
             const imageId = asString(data.imageId ?? data.image_id)
             if (!imageId) return null
@@ -1372,6 +1396,7 @@ export function normalizeAgentRecord(
                 || Boolean(command.error)
             )
             const duration = command?.duration_ms
+            const background = asBackgroundWorkRef(data.background)
             const commandExecution = command ? {
                 input: Object.fromEntries(['command', 'cwd', 'command_actions', 'command_source']
                     .filter(key => command[key] !== undefined).map(key => [key, command[key]])),
@@ -1389,6 +1414,7 @@ export function normalizeAgentRecord(
                     content: data.output,
                     is_error: Boolean(data.is_error) || commandFailed,
                     ...(commandExecution ? { commandExecution } : {}),
+                    ...(background ? { background } : {}),
                     uuid,
                     parentUUID: null
                 }],
@@ -1397,8 +1423,10 @@ export function normalizeAgentRecord(
         }
 
         if (data.type === 'plan') {
-            const plan = normalizePlanEntries(data.entries ?? data.items ?? data)
-            if (plan.length === 0) return null
+            const entries = data.entries ?? data.items ?? data
+            const plan = normalizePlanEntries(entries)
+            // An explicitly empty list clears the card; anything else unparseable is dropped.
+            if (plan.length === 0 && !(Array.isArray(entries) && entries.length === 0)) return null
             const uuid = asString(data.id) ?? messageId
             return {
                 id: messageId,

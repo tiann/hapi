@@ -60,7 +60,7 @@ Messages you sent from HAPI after the import stay in place — re-importing merg
 An import is refused when:
 
 - **The HAPI session is active** and the native history has new messages. Stop the HAPI session first; HAPI never interleaves imported messages into a live session.
-- **The native history diverged** from what was imported (for example, it was rewound or edited elsewhere). Review the session before continuing; Pi marks such sessions **Needs attention**.
+- **The native history diverged** from what was imported (for example, it was rewound or edited elsewhere). Review the session before continuing; Pi marks such sessions **Needs attention**. For Codex, the existing session on that machine is left unchanged; to import the new history as a separate session, delete the existing one first.
 - **The session already lives in HAPI.** A conversation that was started in HAPI has nothing to import.
 
 Concurrent imports of the same native session run one after another, so the second sees nothing new.
@@ -72,6 +72,7 @@ In the session list, sessions from these four agents are de-duplicated per machi
 - The picker lists at most the **200** most recent sessions per agent on a machine.
 - One import request accepts at most **200** sessions; more is rejected.
 - For Codex, a batch stops at the first failed session. For Claude, OpenCode and Pi, failures are reported per session and the rest continue.
+- A forked Codex session is imported with the history it inherited from its parent sessions (including archived ones). If a parent's file is gone, is shorter than when the fork was made, or belongs to a different working directory, that session is not imported (*transcript not found*) rather than imported with only its tail.
 - Token usage recorded in imported transcripts is not counted in the [token usage dashboard](./usage-and-quotas.md#token-usage-dashboard).
 
 ## Codex: import vs. shared sessions

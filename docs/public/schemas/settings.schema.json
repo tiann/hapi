@@ -176,6 +176,12 @@
       "default": false,
       "description": "Cursor sessions automatically enqueue a one-shot bridge after a transient model error. Editable in web Settings."
     },
+    "followUpDefault": {
+      "type": "string",
+      "enum": ["steer", "queue"],
+      "default": "steer",
+      "description": "How a message sent during a running turn is delivered: steered into the turn, or queued until it ends. Editable in web Settings."
+    },
     "peerSpawnDefaults": {
       "type": "object",
       "description": "Hub-wide defaults for spawn_peer / hapi spawn-peer. Unset fields fall back to agent=claude, permissionMode=yolo, models={claude: sonnet}. Editable in web Settings.",
@@ -238,6 +244,74 @@
         "type": "string"
       },
       "description": "Hub-managed voice and dictation provider credentials, keyed by env var name (OPENAI_API_KEY, ELEVENLABS_API_KEY, DEEPGRAM_API_KEY, GROQ_API_KEY, TRANSCRIPTION_BASE_URL, TRANSCRIPTION_MODEL, TRANSCRIPTION_API_KEY, GEMINI_API_KEY, GOOGLE_API_KEY, DASHSCOPE_API_KEY, QWEN_API_KEY). Managed from web Settings; process environment variables win over settings-backed values."
+    },
+    "githubCredential": {
+      "type": "object",
+      "description": "Hub-managed GitHub personal access token for session PR/issue awareness, set and cleared from web Settings. Every property is optional: clearing the credential leaves only `revision` behind, and a never-configured hub omits this key entirely. Not meant to be hand-edited; the stored `token` is the real credential value, not a masked hint.",
+      "properties": {
+        "token": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "lastRecheckAttemptAt": {
+          "type": "string"
+        },
+        "confirmedExpiresAt": {
+          "type": ["string", "null"]
+        },
+        "confirmedInvalidBeforeExpiry": {
+          "type": "boolean"
+        },
+        "confirmedExpiredWithoutDate": {
+          "type": "boolean"
+        },
+        "check": {
+          "type": "object",
+          "properties": {
+            "result": {
+              "type": "string",
+              "enum": ["valid", "invalid", "expired", "rate_limited", "error"]
+            },
+            "expiredReason": {
+              "type": ["string", "null"],
+              "enum": ["confirmed", "inferred", null]
+            },
+            "login": {
+              "type": ["string", "null"]
+            },
+            "expiresAt": {
+              "type": ["string", "null"]
+            },
+            "visibleRepoCount": {
+              "type": ["integer", "null"]
+            },
+            "visibleRepos": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "hasMoreRepos": {
+              "type": "boolean"
+            },
+            "visibleReposError": {
+              "type": ["string", "null"]
+            },
+            "classicScopes": {
+              "type": ["array", "null"],
+              "items": { "type": "string" }
+            },
+            "error": {
+              "type": ["string", "null"]
+            },
+            "checkedAt": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
     }
   },
   "additionalProperties": false

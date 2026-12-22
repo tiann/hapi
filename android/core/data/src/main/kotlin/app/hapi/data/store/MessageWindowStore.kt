@@ -173,6 +173,7 @@ class MessageWindowStore(
     }
 
     private fun startTailSyncLocked(allowingHistoryReset: Boolean = false): Deferred<Unit> {
+        val superseded = running
         val epoch = controllerEpoch
         val run = TailRun(
             prefersLatest = _state.value.preferLatestOnActivation,
@@ -184,6 +185,9 @@ class MessageWindowStore(
         // run it replaces cannot commit another page in between.
         run.job = scope.async(start = CoroutineStart.UNDISPATCHED) { runTailSync(allowingHistoryReset) }
         running = run
+        // Cancel the superseded sync job so its in-flight OkHttp call aborts
+        // immediately instead of competing for weak-network bandwidth.
+        superseded?.job?.cancel()
         run.job.invokeOnCompletion {
             synchronized(controllerLock) {
                 if (controllerEpoch != epoch || running !== run) return@invokeOnCompletion
@@ -769,11 +773,14 @@ class MessageWindowStore(
 
     /** Web `clearMessageWindow`: forget everything but keep generations poisoned. */
     suspend fun clear() {
-        synchronized(controllerLock) {
+        val superseded = synchronized(controllerLock) {
             controllerEpoch += 1
+            val current = running
             running = null
             trailingRequested = false
+            current
         }
+        superseded?.job?.cancel()
         snapshots?.delete(sessionId)
         update { previous ->
             MessageWindowLogic.createState(sessionId).copy(
@@ -791,14 +798,28 @@ class MessageWindowStore(
      */
     suspend fun seedFrom(source: MessageWindowStore) {
         if (source.sessionId == sessionId) return
-        synchronized(controllerLock) {
+        val superseded = synchronized(controllerLock) {
             controllerEpoch += 1
+            val current = running
             running = null
             trailingRequested = false
+            current
         }
+        superseded?.job?.cancel()
         val sourceState = source.state.value
         update { target -> MessageWindowLogic.seededState(sourceState, target) }
         persist()
+    }
+
+    /** Immediately flush any debounced disk snapshot for this session. */
+    suspend fun flushSnapshots() {
+        snapshots?.flush(sessionId)
+    }
+
+    /** Fire-and-forget flush on the store's hub scope (e.g., when closing a chat screen). */
+    fun flushSnapshotsAsync() {
+        if (snapshots == null) return
+        scope.launch { snapshots.flush(sessionId) }
     }
 
     // -------------------------------------------------------------- internals --

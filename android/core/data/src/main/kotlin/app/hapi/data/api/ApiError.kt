@@ -45,3 +45,11 @@ class ApiError(
         }
     }
 }
+
+/**
+ * The request went out and the client stopped waiting for its answer (web
+ * `ApiTimeoutError`): thrown by [HapiApi] when an endpoint's graded
+ * `callTimeout` expires, carrying how many seconds it waited.
+ */
+class RequestTimedOutException(val seconds: Long) :
+    java.io.IOException("No answer from the hub within ${seconds}s")

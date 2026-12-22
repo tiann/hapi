@@ -2,10 +2,15 @@ package app.hapi.protocol.wire
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.test.assertFalse
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Full-payload decoding for [Session], [SessionSummary] and [MessagesResponse]
@@ -117,6 +122,107 @@ class SessionDecodingTest {
             HapiJson.decodeFromString(Session.serializer(), patchLike)
         }
         assertTrue(result.isFailure)
+    }
+
+    @Test
+    fun `decodes conversation history points and divergence flags`() {
+        val session = HapiJson.decodeFromString(
+            Session.serializer(),
+            """
+            {
+              "id": "sess-2",
+              "namespace": "default",
+              "seq": 3,
+              "createdAt": 1,
+              "updatedAt": 2,
+              "active": false,
+              "metadata": {
+                "path": "/data/github/hapi",
+                "host": "devbox",
+                "capabilities": {"conversationHistory": {"forkCurrent": false, "forkAtMessage": true, "rewindToMessage": true}},
+                "conversationHistoryPoints": {"msg-local-1": true, "msg-local-2": true},
+                "conversationHistoryDiverged": true
+              },
+              "metadataVersion": 1,
+              "agentStateVersion": 1,
+              "thinking": false,
+              "thinkingAt": 5
+            }
+            """
+        )
+        val metadata = assertNotNull(session.metadata)
+        val history = assertNotNull(metadata.capabilities?.conversationHistory)
+        // Nullable booleans — gate with `== true` (batch-16 merge lesson).
+        assertEquals(false, history.forkCurrent)
+        assertEquals(true, history.forkAtMessage)
+        assertEquals(true, history.rewindToMessage)
+        assertEquals(mapOf("msg-local-1" to true, "msg-local-2" to true), metadata.conversationHistoryPoints)
+        assertEquals(true, metadata.conversationHistoryDiverged)
+    }
+
+    /**
+     * `metadata.claudeRewind` — the CLI's durable re-arm record for a Claude
+     * native rewind. The client branches on presence only (web
+     * `isConversationHistoryBlocked`: `Boolean(metadata.claudeRewind)`), so the
+     * value is kept as an opaque element; it must be absent (not an error, not
+     * a stale value) once the rewind has settled and the CLI clears it.
+     */
+    @Test
+    fun `decodes a pending Claude rewind intent and leaves it absent once settled`() {
+        val pending = HapiJson.decodeFromString(
+            Session.serializer(),
+            """
+            {
+              "id": "sess-3",
+              "namespace": "default",
+              "seq": 7,
+              "createdAt": 1,
+              "updatedAt": 2,
+              "active": true,
+              "metadata": {
+                "path": "/data/github/hapi",
+                "host": "devbox",
+                "claudeRewind": {
+                  "targetLocalId": "msg-local-1",
+                  "truncateFromLocalId": "msg-local-2",
+                  "keepBoundary": "msg-local-1",
+                  "droppedPrompts": ["prompt 2", "prompt 3"],
+                  "hubCutApplied": true,
+                  "discardedThroughSeq": 6
+                }
+              },
+              "metadataVersion": 4,
+              "agentStateVersion": 1,
+              "thinking": false,
+              "thinkingAt": 5
+            }
+            """
+        )
+        val intent = assertNotNull(assertNotNull(pending.metadata).claudeRewind, "a pending intent must decode")
+        assertTrue(intent is JsonObject, "the intent is an object; presence is what gates")
+        val fields = intent.jsonObject
+        assertEquals("msg-local-2", fields["truncateFromLocalId"]?.jsonPrimitive?.content)
+        assertEquals(true, fields["hubCutApplied"]?.jsonPrimitive?.booleanOrNull)
+
+        val settled = HapiJson.decodeFromString(
+            Session.serializer(),
+            """
+            {
+              "id": "sess-3",
+              "namespace": "default",
+              "seq": 9,
+              "createdAt": 1,
+              "updatedAt": 2,
+              "active": true,
+              "metadata": {"path": "/data/github/hapi", "host": "devbox"},
+              "metadataVersion": 6,
+              "agentStateVersion": 1,
+              "thinking": false,
+              "thinkingAt": 5
+            }
+            """
+        )
+        assertNull(assertNotNull(settled.metadata).claudeRewind)
     }
 
     @Test
@@ -282,5 +388,72 @@ class SessionDecodingTest {
             """{"translateInput":false}""",
             HapiJson.encodeToString(SetSessionTranslateInputRequest.serializer(), SetSessionTranslateInputRequest(false)),
         )
+    }
+
+    // --------------------------- slice C: cursor migration + chat store --
+
+    @Test
+    fun `decodes cursorMigrationState from session metadata`() {
+        val session = HapiJson.decodeFromString(
+            Session.serializer(),
+            """
+            {
+              "id": "sess-cu", "namespace": "default", "seq": 1,
+              "createdAt": 1755000000000, "updatedAt": 1755000005000,
+              "active": false,
+              "metadata": {
+                "path": "/w", "host": "devbox", "flavor": "cursor",
+                "cursorSessionId": "cu-1",
+                "cursorMigrationState": "in_progress"
+              },
+              "metadataVersion": 4, "agentStateVersion": 1,
+              "thinking": false, "thinkingAt": 0
+            }
+            """
+        )
+        assertEquals("in_progress", session.metadata?.cursorMigrationState)
+    }
+
+    @Test
+    fun `cursorMigrationState is null when absent — older hubs stay decodable`() {
+        val session = HapiJson.decodeFromString(
+            Session.serializer(),
+            """
+            {
+              "id": "sess-cu", "namespace": "default", "seq": 1,
+              "createdAt": 1755000000000, "updatedAt": 1755000005000,
+              "active": false,
+              "metadata": {"path": "/w", "host": "devbox", "flavor": "cursor"},
+              "metadataVersion": 4, "agentStateVersion": 1,
+              "thinking": false, "thinkingAt": 0
+            }
+            """
+        )
+        assertNull(session.metadata?.cursorMigrationState)
+    }
+
+    @Test
+    fun `decodes cursor chat-store probe responses`() {
+        val present = HapiJson.decodeFromString(
+            CursorChatStoreStatus.serializer(),
+            """{"onDisk": true, "store": "legacy"}""",
+        )
+        assertTrue(present.onDisk)
+        assertEquals("legacy", present.store)
+
+        val gone = HapiJson.decodeFromString(
+            CursorChatStoreStatus.serializer(),
+            """{"onDisk": false, "store": null}""",
+        )
+        assertFalse(gone.onDisk)
+        assertNull(gone.store)
+
+        // `store` is optional — a hub that only answers the boolean must decode.
+        val minimal = HapiJson.decodeFromString(
+            CursorChatStoreStatus.serializer(),
+            """{"onDisk": true}""",
+        )
+        assertTrue(minimal.onDisk)
+        assertNull(minimal.store)
     }
 }

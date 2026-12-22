@@ -358,7 +358,7 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
                     signal.removeEventListener('abort', abortHandler);
                     reject(error);
                 }
-            });
+            }, undefined, { inputInTranscript: true });
 
             logger.debug(`Permission request sent for tool call ${id}: ${toolName}`);
         });
@@ -494,6 +494,10 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
 
         // Tool call is not aborted
         return false;
+    }
+
+    hasPendingRequests(): boolean {
+        return this.pendingRequests.size > 0;
     }
 
     /**

@@ -258,6 +258,15 @@ export const knownTools: Record<string, {
         },
         minimal: (opts) => opts.childrenCount === 0
     },
+    CursorTask: {
+        icon: () => <RocketIcon className={DEFAULT_ICON_CLASS} />,
+        title: ({ input }) => getInputStringAny(input, ['title', 'description']) ?? 'Task',
+        subtitle: ({ input }) => {
+            const prompt = getInputStringAny(input, ['prompt'])
+            return prompt ? truncate(prompt, 120) : null
+        },
+        minimal: true
+    },
     TeamCreate: {
         icon: () => <UsersIcon className={DEFAULT_ICON_CLASS} />,
         title: (opts) => {
@@ -655,6 +664,12 @@ export const knownTools: Record<string, {
     exit_plan_mode: {
         icon: () => <ClipboardIcon className={DEFAULT_ICON_CLASS} />,
         title: () => 'Plan proposal',
+        minimal: false
+    },
+    CursorCreatePlan: {
+        icon: () => <ClipboardIcon className={DEFAULT_ICON_CLASS} />,
+        title: () => 'Plan proposal',
+        subtitle: ({ input }) => getInputStringAny(input, ['name']),
         minimal: false
     },
     AskUserQuestion: askUserQuestionPresentation,

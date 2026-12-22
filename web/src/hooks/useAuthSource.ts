@@ -24,8 +24,12 @@ function getTelegramInitData(): string | null {
 
 function getTokenFromUrlParams(): string | null {
     if (typeof window === 'undefined') return null
+    const hash = new URLSearchParams(window.location.hash.slice(1))
+    if (hash.has('token')) {
+        return hash.get('token') || null
+    }
     const query = new URLSearchParams(window.location.search)
-    return query.get('token')
+    return query.get('token') || null
 }
 
 function getAccessTokenKey(baseUrl: string): string {
@@ -120,7 +124,11 @@ export function useAuthSource(baseUrl: string): {
 
         // Check if we're in a Telegram environment before polling
         if (ignoreLaunchCredentialsRef.current || !isTelegramEnvironment()) {
-            // Plain browser - show login prompt immediately
+            // Plain browser: try Cloudflare Access silently on the page's own origin (the only one that
+            // receives the Access cookie); a failure falls back to the login prompt
+            if (!ignoreLaunchCredentialsRef.current && baseUrl === window.location.origin) {
+                setAuthSource({ type: 'cloudflareAccess' })
+            }
             setIsLoading(false)
             return
         }
@@ -150,7 +158,7 @@ export function useAuthSource(baseUrl: string): {
         return () => {
             clearInterval(interval)
         }
-    }, [accessTokenKey, passkeySessionKey])
+    }, [accessTokenKey, passkeySessionKey, baseUrl])
 
     const setAccessToken = useCallback((token: string) => {
         storeAccessToken(accessTokenKey, token)

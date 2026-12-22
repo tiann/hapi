@@ -17,7 +17,7 @@ type Poll = {
     active?: boolean
 }
 
-function hub(options: { polls?: Poll[]; scheduled?: string; canceled?: boolean; offPage?: boolean } = {}) {
+function hub(options: { polls?: Poll[]; scheduled?: string; canceled?: boolean; offPage?: boolean; oldHub?: boolean } = {}) {
     const posts: Array<{ url: string; body: any }> = []
     const polls = [...(options.polls ?? [])]
     let current = polls[0]
@@ -26,6 +26,7 @@ function hub(options: { polls?: Poll[]; scheduled?: string; canceled?: boolean; 
             posts.push({ url, body })
             if (url.endsWith('/api/auth')) return { status: 200, data: { token: 'jwt' } }
             if (url.endsWith('/queued-state')) return { status: 200, data: { queuedLocalIds: [], indeterminateLocalIds: [], invokedLocalMessages: options.offPage ? [{ localId: 'task-1', invokedAt: 10 }] : [] } }
+            if (options.oldHub && body.deliveryMode) return { status: 400, data: { error: 'Invalid body' } }
             return { status: 200, data: { ok: true } }
         },
         get: async (url: string, config?: { params?: Record<string, number> }) => {
@@ -76,6 +77,17 @@ async function forwarded(polls: Poll[], scheduled?: string, canceled?: boolean, 
 
 describe('forwardPeerReply', () => {
     const done = (reply?: string): Poll => ({ thinking: false, invoked: true, reply, ready: true })
+
+    it.each([
+        ['asks the Hub to apply its follow-up default', false, ['default']],
+        ['queues on a retry when an older Hub rejects that', true, ['default', undefined]],
+    ])('%s', async (_name, oldHub, modes) => {
+        const { posts, auth } = hub({ polls: [done('ok'), done('ok')], oldHub })
+        await forwardPeerReply({ ...auth, peerSessionId: 'peer-1', taskLocalId: 'task-1', callerSessionId: 'caller', sleep: async () => {} })
+        const sends = posts.filter((p) => p.url.endsWith('/sessions/caller/messages'))
+        expect(sends.map((p) => p.body.deliveryMode)).toEqual(modes)
+        expect(new Set(sends.map((p) => p.body.localId)).size).toBe(1)
+    })
 
     it('posts the full reply once the turn after the task ends', async () => {
         const long = `line 1\n\n${'x'.repeat(2_000)}`

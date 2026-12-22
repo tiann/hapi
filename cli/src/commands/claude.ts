@@ -12,10 +12,14 @@ import { spawnHappyCLI } from '@/utils/spawnHappyCLI'
 import { maybeAutoStartServer } from '@/utils/autoStartServer'
 import { extractErrorInfo } from '@/utils/errorUtils'
 import type { CommandDefinition } from './types'
-import type { PermissionModeOf } from '@hapi/protocol/types'
 import { getInvokedCwd } from '@/utils/invokedCwd'
 import { parseClaudeResumeArgs, resolveClaudeResume } from '@/claude/resumeIdentity'
 import { claudeCheckSession } from '@/claude/utils/claudeCheckSession'
+import { parseFlavorPermissionMode, permissionModeForFlag } from './agentCommandOptions'
+
+const CLAUDE_PERMISSION_MODE_FLAGS = [
+    { flag: '--dangerously-skip-permissions', mode: 'bypassPermissions' }
+] as const
 
 /**
  * Terminal `hapi claude --resume/--continue`: when HAPI already owns the
@@ -30,7 +34,7 @@ async function applyClaudeResumeIdentity(options: StartOptions, machineId: strin
     if (!parsed.request) return
 
     const { ApiClient } = await import('@/api/api')
-    const { prepareLocalResume, selectResumableSession } = await import('./resume')
+    const { prepareLocalResume, selectResumableSession, storedMode } = await import('./resume')
     const api = await ApiClient.create()
     const workingDirectory = options.workingDirectory ?? getInvokedCwd()
     const resolution = await resolveClaudeResume(parsed.request, {
@@ -66,7 +70,7 @@ async function applyClaudeResumeIdentity(options: StartOptions, machineId: strin
     options.startingMode = 'local'
     options.claudeArgs = parsed.remainingArgs.length > 0 ? parsed.remainingArgs : undefined
     // Explicit CLI flags win; otherwise keep the session's own settings.
-    options.permissionMode ??= target.permissionMode as PermissionModeOf<typeof Flavors.claude> | undefined
+    options.permissionMode ??= storedMode(Flavors.claude, target.permissionMode)
     options.model ??= target.model ?? undefined
     if (options.effort === undefined && target.effort) {
         options.effort = target.effort
@@ -124,6 +128,9 @@ export const claudeCommand: CommandDefinition = {
 
         for (let i = 0; i < args.length; i++) {
             const arg = args[i]
+            const flagMode = permissionModeForFlag(arg, Flavors.claude, CLAUDE_PERMISSION_MODE_FLAGS)
+            const isPermissionModeFlag = arg === '--yolo'
+                || CLAUDE_PERMISSION_MODE_FLAGS.some((flag) => flag.flag === arg)
 
             if (arg === '--') {
                 unknownArgs.push(...args.slice(i))
@@ -131,17 +138,16 @@ export const claudeCommand: CommandDefinition = {
             } else if (arg === '--hapi-starting-mode') {
                 options.startingMode = z.enum(['local', 'remote']).parse(args[++i])
             } else if (arg === '--permission-mode') {
-                const mode = args[++i]
-                if (!mode || !Flavors.claude.allowsPermissionMode(mode)) {
-                    throw new Error(`Invalid --permission-mode value: ${mode ?? '(missing)'}`)
-                }
-                options.permissionMode = mode as StartOptions['permissionMode']
+                const parsed = parseFlavorPermissionMode(args, i, Flavors.claude)
+                options.permissionMode = parsed.mode
+                i = parsed.nextIndex
                 hasExplicitPermissionMode = true
-            } else if (arg === '--yolo' || arg === '--dangerously-skip-permissions') {
-                // Not forwarded: Claude lets this flag override --permission-mode,
-                // so a later switch away from Yolo could never reach the TUI.
-                if (!hasExplicitPermissionMode) {
-                    options.permissionMode = 'bypassPermissions'
+            } else if (isPermissionModeFlag) {
+                // Consumed but never forwarded: Claude lets this flag override
+                // --permission-mode, so a later switch away from Yolo could
+                // never reach the TUI.
+                if (!hasExplicitPermissionMode && flagMode !== undefined) {
+                    options.permissionMode = flagMode
                 }
             } else if (arg === '--model') {
                 const model = args[++i]

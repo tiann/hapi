@@ -7,9 +7,10 @@ import { z } from 'zod'
 
 import { hasUnreadMessageContent, getLiveReasoningStreamId, getReasoningStreamId, getTextLiveStreamId, getTextStreamId, getToolCallId, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
+import { mergeBackgroundWorkRef } from '@hapi/protocol/backgroundWork'
 
 import type { StoredMessage } from './types'
-import { decodeMessageContent, encodeMessageContent, truncateOversizedMessageContent } from './contentCodec'
+import { decodeMessageContent, encodeMessageContent, TRUNCATE_MARKER, truncateOversizedMessageContent } from './contentCodec'
 import {
     indexMessageContent,
     invalidateMessageContentSearchInjectedTurnCache,
@@ -27,6 +28,9 @@ type DbMessageRow = {
     seq: number
     local_id: string | null
     invoked_at: number | null
+    swept_at?: number | null
+    received_at?: number | null
+    agent_delivered?: number | null
     scheduled_at: number | null
     delivery_state: string | null
 }
@@ -80,15 +84,25 @@ export function addImportedMessage(
         const canonicalContent = truncateOversizedMessageContent(content)
         prepareCached(db, `
             INSERT INTO messages (
-                id, session_id, content, created_at, seq, local_id, invoked_at, scheduled_at
+                id, session_id, content, created_at, received_at, seq, local_id, invoked_at, scheduled_at
             ) VALUES (
-                @id, @session_id, @content, @created_at, @seq, @local_id, @invoked_at, NULL
+                @id, @session_id, @content, @created_at, @received_at, @seq, @local_id, @invoked_at, NULL
             )
         `).run({
             id,
             session_id: sessionId,
             content: encodeMessageContent(canonicalContent),
             created_at: stampedAt,
+            // An IMPORTED row is stamped with the TRANSCRIPT's own time, not
+            // import time (#1717). Its `invoked_at` just below is historical
+            // too, so stamping arrival at `now` put the two halves of one row
+            // in different regimes: an imported footer then looked newer than
+            // the imported reply that answered it, and a rewind retaining that
+            // prefix reopened a blocker the transcript had already closed.
+            // Within one transcript everything shares a clock; against live
+            // rows both are real-world times and the historical gap dwarfs any
+            // skew between them.
+            received_at: stampedAt,
             seq: msgSeqRow.nextSeq,
             local_id: localId,
             invoked_at: stampedAt
@@ -102,7 +116,7 @@ export function addImportedMessage(
             invokedAt: stampedAt
         })
         recordUserMessage(db, sessionId, content, stampedAt)
-        if (previousHead && stampedAt < previousHead.at) bumpMessageEpoch(db, sessionId)
+        if (previousHead && stampedAt < previousHead.at) bumpAppendEpoch(db, sessionId)
         const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(id) as DbMessageRow | undefined
         if (!row) throw new Error('Failed to create imported message')
         invalidateLiveTail(db, sessionId)
@@ -119,6 +133,9 @@ function toStoredMessage(row: DbMessageRow): StoredMessage {
         seq: row.seq,
         localId: row.local_id,
         invokedAt: row.invoked_at ?? null,
+        sweptAt: row.swept_at ?? null,
+        receivedAt: row.received_at ?? null,
+        agentDelivered: row.agent_delivered ?? null,
         scheduledAt: row.scheduled_at ?? null,
         ...(row.delivery_state && row.delivery_state !== 'queued' ? { deliveryState: 'indeterminate' as const } : {}),
         ...(row.delivery_state === 'dispatching' ? { deliveryPending: true as const } : {})
@@ -128,7 +145,7 @@ function toStoredMessage(row: DbMessageRow): StoredMessage {
 export type CopyStoredMessageInput = Pick<
     StoredMessage,
     'content' | 'createdAt' | 'localId' | 'invokedAt' | 'scheduledAt' | 'deliveryState'
->
+> & Partial<Pick<StoredMessage, 'receivedAt' | 'agentDelivered'>>
 
 export function addMessage(
     db: Database,
@@ -136,7 +153,8 @@ export function addMessage(
     content: unknown,
     localId?: string,
     scheduledAt?: number | null,
-    createdAt?: number
+    createdAt?: number,
+    receivedAt?: number
 ): StoredMessage {
     const now = Date.now()
     // Client-provided origin timestamp (e.g. a Claude transcript entry's own
@@ -185,15 +203,20 @@ export function addMessage(
         const previousHead = getNewestMessagePosition(db, sessionId)
         prepareCached(db, `
             INSERT INTO messages (
-                id, session_id, content, created_at, seq, local_id, invoked_at, scheduled_at
+                id, session_id, content, created_at, received_at, seq, local_id, invoked_at, scheduled_at
             ) VALUES (
-                @id, @session_id, @content, @created_at, @seq, @local_id, @invoked_at, @scheduled_at
+                @id, @session_id, @content, @created_at, @received_at, @seq, @local_id, @invoked_at, @scheduled_at
             )
         `).run({
             id,
             session_id: sessionId,
             content: encoded,
             created_at: stampedAt,
+            // Hub arrival, not the runner's clock: the key the delivery
+            // boundary is measured against (#1717). Defaults to now because
+            // this runs when the hub receives the message — including for a
+            // replayed transcript, whose `created_at` is deliberately older.
+            received_at: receivedAt ?? Date.now(),
             seq: msgSeq,
             local_id: localId ?? null,
             invoked_at: invokedAt,
@@ -214,7 +237,7 @@ export function addMessage(
         }
         recordUserMessage(db, sessionId, content, stampedAt)
         const positionAt = invokedAt ?? stampedAt
-        if (previousHead && positionAt < previousHead.at) bumpMessageEpoch(db, sessionId)
+        if (previousHead && positionAt < previousHead.at) bumpAppendEpoch(db, sessionId)
         const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(id) as DbMessageRow | undefined
         if (!row) throw new Error('Failed to create message')
         updateLiveTailAfterAppend(db, sessionId, row.id, row.seq, canonicalContent)
@@ -311,6 +334,7 @@ type SessionLiveTail = {
 }
 
 const liveTailByDb = new WeakMap<Database, Map<string, SessionLiveTail>>()
+const claudeToolUseScansByDb = new WeakMap<Database, Map<string, { seq: number; notFound: Set<string> }>>()
 
 function getCurrentTailHead(db: Database, sessionId: string): { id: string | null; seq: number } {
     const row = prepareCached(db,
@@ -321,6 +345,10 @@ function getCurrentTailHead(db: Database, sessionId: string): { id: string | nul
 
 function invalidateLiveTail(db: Database, sessionId: string): void {
     liveTailByDb.get(db)?.delete(sessionId)
+}
+
+export function invalidateClaudeToolUseScans(db: Database, sessionId: string): void {
+    claudeToolUseScansByDb.get(db)?.delete(sessionId)
 }
 
 function classifyTailRow(id: string, seq: number, decoded: unknown): TailRowMeta {
@@ -466,8 +494,9 @@ function updateLiveTailAfterAppend(
  *  independently; a null/absent one keeps the stored value, so a later
  *  status-only tick cannot erase the input or title an earlier tick carried.
  *  `status` merges by progression rank so a re-emitted pending never regresses
- *  a running or terminal call. `progress` follows the web's latest-wins
- *  rendering of that transient (reducerTools.ensureToolBlock). */
+ *  a running or terminal call. `background` follows the shared descriptor
+ *  rank so a re-emitted start never hides a completion. `progress` follows the
+ *  web's latest-wins rendering of that transient (reducerTools.ensureToolBlock). */
 function mergeToolCallContent(stored: unknown, incoming: unknown): unknown {
     const envelope = unwrapRoleWrappedRecordEnvelope(stored)
     const incomingEnvelope = unwrapRoleWrappedRecordEnvelope(incoming)
@@ -483,6 +512,8 @@ function mergeToolCallContent(stored: unknown, incoming: unknown): unknown {
     }
     const mergedStatus = mergeToolCallStatus(storedData.status, incomingData.status)
     if (mergedStatus !== null && mergedStatus !== undefined) mergedData.status = mergedStatus
+    const mergedBackground = mergeBackgroundWorkRef(storedData.background, incomingData.background)
+    if (mergedBackground !== undefined) mergedData.background = mergedBackground
     if (incomingData.progress !== null && incomingData.progress !== undefined) {
         mergedData.progress = incomingData.progress
     }
@@ -542,6 +573,46 @@ function collectClaudeToolResultIds(data: Record<string, unknown>, into: Set<str
             found = true
         }
     }
+    return found
+}
+
+/** Return which of `toolCallIds` already appear with untruncated input as
+ *  Claude assistant `tool_use` blocks in this session's stored rows. */
+export function findStoredClaudeToolUseIds(
+    db: Database,
+    sessionId: string,
+    toolCallIds: ReadonlySet<string>
+): Set<string> {
+    const found = new Set<string>()
+    if (toolCallIds.size === 0) return found
+    const sessions = claudeToolUseScansByDb.get(db) ?? new Map<string, { seq: number; notFound: Set<string> }>()
+    claudeToolUseScansByDb.set(db, sessions)
+    const previous = sessions.get(sessionId)
+    let maxScanned = previous && [...toolCallIds].every((id) => previous.notFound.has(id)) ? previous.seq : 0
+    const statement = db.prepare(`
+        SELECT seq, content FROM messages
+        WHERE session_id = ? AND seq > ?
+        ORDER BY seq DESC
+    `)
+    try {
+        for (const row of statement.iterate(sessionId, maxScanned) as Iterable<{ seq: number; content: string | Uint8Array }>) {
+            if (row.seq > maxScanned) maxScanned = row.seq
+            const data = claudeOutputData(decodeMessageContent(row.content))
+            if (data?.type !== 'assistant') continue
+            for (const block of claudeMessageBlocks(data) ?? []) {
+                if (!isRecord(block) || block.type !== 'tool_use') continue
+                if (typeof block.id === 'string'
+                    && toolCallIds.has(block.id)
+                    && !JSON.stringify(block.input ?? null).includes(TRUNCATE_MARKER)) found.add(block.id)
+            }
+            if (found.size === toolCallIds.size) break
+        }
+    } finally {
+        statement.finalize()
+    }
+    const notFound = new Set(toolCallIds)
+    for (const id of found) notFound.delete(id)
+    sessions.set(sessionId, { seq: maxScanned, notFound })
     return found
 }
 
@@ -738,9 +809,11 @@ export function copyMessageToSession(
         const id = randomUUID()
         prepareCached(db, `
             INSERT INTO messages (
-                id, session_id, content, created_at, seq, local_id, invoked_at, scheduled_at, delivery_state
+                id, session_id, content, created_at, received_at, agent_delivered,
+                seq, local_id, invoked_at, scheduled_at, delivery_state
             ) VALUES (
-                @id, @session_id, @content, @created_at, @seq, @local_id, @invoked_at, @scheduled_at, @delivery_state
+                @id, @session_id, @content, @created_at, @received_at, @agent_delivered,
+                @seq, @local_id, @invoked_at, @scheduled_at, @delivery_state
             )
         `).run({
             id,
@@ -749,6 +822,14 @@ export function copyMessageToSession(
             // sessions, so no truncation here even for pre-codec oversized rows.
             content: encodeMessageContent(message.content),
             created_at: createdAt,
+            // Carried, not re-stamped (#1717). A copy moves existing history
+            // between sessions, so its hub arrival and its delivery
+            // disposition belong to the original event — re-stamping arrival
+            // at copy time made every copied row look like it reached the hub
+            // now, which put a copied footer after the copied reply that
+            // answered it. Falls back to `created_at` for pre-column history.
+            received_at: message.receivedAt ?? createdAt,
+            agent_delivered: message.agentDelivered ?? null,
             seq: nextSeq,
             local_id: localId ?? null,
             invoked_at: invokedAt ?? null,
@@ -777,6 +858,7 @@ export function copyMessageToSession(
         return toStoredMessage(row)
     })
 }
+
 /**
  * Batch-hydrate a fork child: one transaction, contiguous seq allocation,
  * single epoch bump. Avoids O(n) max-seq lookups and epoch writes.
@@ -792,9 +874,11 @@ export function copyMessagesToSession(
         let nextSeq = getMaxSeq(db, sessionId) + 1
         const insert = prepareCached(db, `
             INSERT INTO messages (
-                id, session_id, content, created_at, seq, local_id, invoked_at, scheduled_at, delivery_state
+                id, session_id, content, created_at, received_at, agent_delivered,
+                seq, local_id, invoked_at, scheduled_at, delivery_state
             ) VALUES (
-                @id, @session_id, @content, @created_at, @seq, @local_id, @invoked_at, @scheduled_at, @delivery_state
+                @id, @session_id, @content, @created_at, @received_at, @agent_delivered,
+                @seq, @local_id, @invoked_at, @scheduled_at, @delivery_state
             )
         `)
         const collisionCheck = prepareCached(db,
@@ -820,6 +904,13 @@ export function copyMessagesToSession(
                 session_id: sessionId,
                 content: encodeMessageContent(message.content),
                 created_at: createdAt,
+                // Carried, not re-stamped — same reasoning as the single-row
+                // copy above: a batch copy (fork hydration) also moves
+                // EXISTING history, so its hub arrival and delivery
+                // disposition belong to the original event, not to the
+                // moment it was copied (#1717 cold-review round 34).
+                received_at: message.receivedAt ?? createdAt,
+                agent_delivered: message.agentDelivered ?? null,
                 seq: nextSeq,
                 local_id: localId ?? null,
                 invoked_at: invokedAt ?? null,
@@ -868,6 +959,28 @@ export function getAllMessages(
     return rows.map(toStoredMessage)
 }
 
+/**
+ * Every message the agent was actually handed, oldest first (#1717).
+ *
+ * For "has anything answered this blocker?". A recency-bounded scan cannot
+ * answer that across a merge: `mergeSessionMessages` shifts the destination's
+ * seqs above every source row, so the newest-by-seq window can hold nothing but
+ * destination messages while the reply that answered the blocker sits below it.
+ * `invoked_at IS NOT NULL` is a necessary condition for a delivered reply, and
+ * delivered operator prompts are a small fraction of a transcript, so this is
+ * selective enough to take unbounded and exact rather than bounded and wrong.
+ */
+export function getInvokedMessages(
+    db: Database,
+    sessionId: string
+): StoredMessage[] {
+    const rows = prepareCached(db,
+        'SELECT * FROM messages WHERE session_id = ? AND invoked_at IS NOT NULL ORDER BY seq ASC'
+    ).all(sessionId) as DbMessageRow[]
+
+    return rows.map(toStoredMessage)
+}
+
 export function getMessagesAfterSeq(
     db: Database,
     sessionId: string,
@@ -876,6 +989,27 @@ export function getMessagesAfterSeq(
     const rows = prepareCached(db,
         'SELECT * FROM messages WHERE session_id = ? AND seq > ? ORDER BY seq ASC'
     ).all(sessionId, afterSeq) as DbMessageRow[]
+
+    return rows.map(toStoredMessage)
+}
+
+/**
+ * One bounded page of a transcript, oldest-of-the-page first (#1717).
+ *
+ * For a caller reading an entire long transcript who wants to yield the
+ * event loop between chunks rather than decode everything in one
+ * synchronous pass — see `getMessagesAfterSeq` for the unbounded
+ * equivalent used where exactness within one call is required instead.
+ */
+export function getMessagesPage(
+    db: Database,
+    sessionId: string,
+    afterSeq: number,
+    limit: number
+): StoredMessage[] {
+    const rows = prepareCached(db,
+        'SELECT * FROM messages WHERE session_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?'
+    ).all(sessionId, afterSeq, limit) as DbMessageRow[]
 
     return rows.map(toStoredMessage)
 }
@@ -985,6 +1119,7 @@ export function deleteLiveReasoningSnapshots(
                 && getLiveReasoningStreamId(decodeMessageContent(row.content)) === streamId)
             .map((row) => row.id)
         if (staleIds.length === 0) return 0
+        invalidateClaudeToolUseScans(db, sessionId)
 
         const placeholders = staleIds.map(() => '?').join(', ')
         const result = prepareCached(db,
@@ -999,6 +1134,7 @@ export function deleteLiveReasoningSnapshots(
 
     const staleIds = Array.from(streamIds).filter((id) => id !== keepMessageId)
     if (staleIds.length === 0) return 0
+    invalidateClaudeToolUseScans(db, sessionId)
 
     const placeholders = staleIds.map(() => '?').join(', ')
     const result = prepareCached(db,
@@ -1067,6 +1203,7 @@ export function deleteLiveTextSnapshots(
             && getTextLiveStreamId(decodeMessageContent(row.content)) === streamId)
         .map((row) => row.id)
     if (staleIds.length === 0) return 0
+    invalidateClaudeToolUseScans(db, sessionId)
 
     const placeholders = staleIds.map(() => '?').join(', ')
     const result = prepareCached(db,
@@ -1105,12 +1242,20 @@ export function addMessageSweepingLiveSnapshots(
         const message = addMessage(db, sessionId, content, localId, scheduledAt, createdAt)
         let sweptSnapshots = 0
         const reasoningStreamId = getReasoningStreamId(content)
+        const textStreamId = getTextStreamId(content)
+        const headSeq = reasoningStreamId !== null || textStreamId !== null
+            ? getMaxSeq(db, sessionId)
+            : message.seq
         if (reasoningStreamId !== null) {
             sweptSnapshots += deleteLiveReasoningSnapshots(db, sessionId, reasoningStreamId, message.id)
         }
-        const textStreamId = getTextStreamId(content)
         if (textStreamId !== null) {
             sweptSnapshots += deleteLiveTextSnapshots(db, sessionId, textStreamId, message.id)
+        }
+        // A duplicate local ID can return an older row while the sweep
+        // deletes the current head. Invalidate cursors before seq is reused.
+        if (sweptSnapshots > 0 && message.seq < headSeq && getMaxSeq(db, sessionId) < headSeq) {
+            bumpMessageEpoch(db, sessionId)
         }
         return { message, updated: false as const, sweptSnapshots }
     })()
@@ -1204,12 +1349,37 @@ export function getMessageEpoch(db: Database, sessionId: string): number {
 
 export function bumpMessageEpoch(db: Database, sessionId: string): number {
     invalidateLiveTail(db, sessionId)
+    invalidateClaudeToolUseScans(db, sessionId)
     prepareCached(db, `
         INSERT INTO message_epochs (session_id, epoch)
         VALUES (?, 1)
         ON CONFLICT(session_id) DO UPDATE SET epoch = epoch + 1
     `).run(sessionId)
     return getMessageEpoch(db, sessionId)
+}
+
+// The display epoch must change for a backdated append, but usage indexing
+// walks by seq. Retain valid persisted cursors and identify consecutive
+// append epochs so in-flight scans can finish their original sequence range.
+function bumpAppendEpoch(db: Database, sessionId: string): void {
+    const current = bumpMessageEpoch(db, sessionId)
+    const previous = current - 1
+    prepareCached(db, `
+        INSERT INTO usage_append_epochs (session_id, first_epoch, last_epoch)
+        VALUES (?, ?, ?)
+        ON CONFLICT(session_id) DO UPDATE SET
+            first_epoch = CASE WHEN usage_append_epochs.last_epoch = excluded.first_epoch
+                THEN usage_append_epochs.first_epoch ELSE excluded.first_epoch END,
+            last_epoch = excluded.last_epoch
+    `).run(sessionId, previous, current)
+    prepareCached(db, 'UPDATE usage_scan_state SET message_epoch = ? WHERE session_id = ? AND message_epoch = ?')
+        .run(current, sessionId, previous)
+}
+
+export function getMessageRewriteEpoch(db: Database, sessionId: string, messageEpoch: number): number {
+    const row = prepareCached(db, 'SELECT first_epoch FROM usage_append_epochs WHERE session_id = ? AND last_epoch = ?')
+        .get(sessionId, messageEpoch) as { first_epoch: number } | null
+    return row?.first_epoch ?? messageEpoch
 }
 
 /** Returns user messages that have a localId but no invoked_at.
@@ -1594,28 +1764,60 @@ export function deleteQueuedMessageById(
  *  First-write-wins: rows with a non-NULL invoked_at are not updated.  A duplicate
  *  ack (e.g. a CLI re-emit) would otherwise re-stamp the timestamp and shuffle
  *  the message's position in the byPosition-ordered thread. */
+/** Mark rows invoked by the session-end sweep, not by a runtime ACK (#1717). */
+export function markMessagesSwept(
+    db: Database,
+    sessionId: string,
+    localIds: string[],
+    sweptAt: number
+): number {
+    if (localIds.length === 0) return 0
+    const placeholders = localIds.map(() => '?').join(', ')
+    return prepareCached(db,
+        `UPDATE messages SET swept_at = ?
+         WHERE session_id = ? AND local_id IN (${placeholders})`
+    ).run(sweptAt, sessionId, ...localIds).changes
+}
+
 export function markMessagesInvoked(
     db: Database,
     sessionId: string,
     localIds: string[],
-    invokedAt: number
+    invokedAt: number,
+    options?: { agentDelivered?: boolean }
 ): number {
     if (localIds.length === 0) return 0
     return runInTransaction(db, () => {
+        const previousHead = getNewestMessagePosition(db, sessionId)
         const placeholders = localIds.map(() => '?').join(', ')
         const changes = prepareCached(db,
             `UPDATE messages
-             SET invoked_at = ?, delivery_state = 'queued'
+             SET invoked_at = ?,
+                 agent_delivered = ?,
+                 delivery_state = 'queued'
              WHERE session_id = ?
                AND local_id IN (${placeholders})
                AND invoked_at IS NULL`
-        ).run(invokedAt, sessionId, ...localIds).changes
+        ).run(
+            invokedAt,
+            options?.agentDelivered === false ? 0 : 1,
+            sessionId,
+            ...localIds
+        ).changes
         if (changes > 0) {
             const rows = prepareCached(db, `
                 SELECT id, session_id, content, created_at, seq, invoked_at
                 FROM messages
                 WHERE session_id = ? AND local_id IN (${placeholders}) AND invoked_at IS NOT NULL
             `).all(sessionId, ...localIds) as DbMessageRow[]
+            // A confirmation can place a row below the head: an agy steer is
+            // stamped with its send time, behind later rows. Full (position,
+            // seq) order decides ties, and a row confirmed in place is no move.
+            if (previousHead && rows.some((row) => row.invoked_at === invokedAt
+                && (invokedAt < previousHead.at
+                    || (invokedAt === previousHead.at && row.seq < previousHead.seq)))) {
+                bumpMessageEpoch(db, sessionId)
+            }
             for (const row of rows) {
                 indexMessageContent(db, {
                     id: row.id,
@@ -1820,10 +2022,11 @@ export function mergeSessionMessages(
     const oldMaxSeq = getMaxSeq(db, fromSessionId)
     const newMaxSeq = getMaxSeq(db, toSessionId)
 
-    try {
-        db.exec('BEGIN')
-
+    return db.transaction(() => {
         if (newMaxSeq > 0 && oldMaxSeq > 0) {
+            // Only `seq` moves. Nothing the notify ordering depends on is a
+            // position any more, precisely because this renumbering makes
+            // cross-session positions synthetic rather than real (#1717).
             prepareCached(db,
                 'UPDATE messages SET seq = seq + ? WHERE session_id = ?'
             ).run(oldMaxSeq, toSessionId)
@@ -1844,9 +2047,19 @@ export function mergeSessionMessages(
             // (markMessagesInvoked matches by local_id), so leaving invoked_at
             // NULL would strand the row in the queued floating bar forever.
             // Use COALESCE so an already-invoked row keeps its server timestamp.
+            //
+            // A row synthesized this way was never actually handed to the
+            // agent — it is settled purely to unstick the floating bar, not
+            // because anything happened. Without agent_delivered = 0, it
+            // still passes isDeliveredOperatorReply and can stand in as the
+            // reply that answered a footer nothing ever actually answered
+            // (#1717 cold-review round 36). Only for rows that were still
+            // queued: an already-invoked row's recorded delivery state is
+            // real evidence and must not be overwritten.
             prepareCached(db,
                 `UPDATE messages
                  SET local_id = NULL,
+                     agent_delivered = CASE WHEN invoked_at IS NULL THEN 0 ELSE agent_delivered END,
                      invoked_at = COALESCE(invoked_at, created_at)
                  WHERE session_id = ? AND local_id IN (${placeholders})`
             ).run(fromSessionId, ...localIds)
@@ -1887,12 +2100,8 @@ export function mergeSessionMessages(
             bumpMessageEpoch(db, toSessionId)
         }
 
-        db.exec('COMMIT')
         return { moved: result.changes, oldMaxSeq, newMaxSeq }
-    } catch (error) {
-        db.exec('ROLLBACK')
-        throw error
-    }
+    })()
 }
 
 /**
