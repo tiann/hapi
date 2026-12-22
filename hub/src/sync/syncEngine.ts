@@ -5881,7 +5881,15 @@ export class SyncEngine {
 
     private finishAbortedOpenCodeClear(sessionId: string, replacementId: string, namespace: string, refreshSource = false): void {
         // Make the committed abort visible to the inactivity sweep even if claiming it fails.
-        if (refreshSource) this.sessionCache.refreshSession(sessionId)
+        // A failed refresh must not skip the claim: the abort is committed and nothing else
+        // publishes its invalidations once the worker is gone.
+        if (refreshSource) {
+            try {
+                this.sessionCache.refreshSession(sessionId)
+            } catch (error) {
+                console.error('[SyncEngine] OpenCode clear abort refresh failed:', error)
+            }
+        }
         const pending = this.store.takeOpenCodeClearAbortInvalidation(sessionId, replacementId, namespace)
         if (pending) {
             // Claim first so retries cannot clear an open chat twice.
