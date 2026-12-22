@@ -969,7 +969,7 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
             // The adapter's own default on a fresh session; no RPC needed to confirm it.
             this.currentOperatingMode = mode
             this.session.setOperatingMode(mode)
-        } else {
+        } else if (mode === 'local_coding') {
             try {
                 await backend.setMode(acpSessionId, mode)
                 this.currentOperatingMode = mode
