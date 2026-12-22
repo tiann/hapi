@@ -1,3 +1,4 @@
+import { win32 } from 'node:path'
 import { AcpSdkBackend } from '@/agent/backends/acp'
 import { grokSubprocess, requireGrokExecutable } from '@/agent/grokCommand'
 import { assertSafeWindowsShellArg } from './windowsShellArgs'
@@ -57,10 +58,13 @@ export function createGrokBackend(opts: {
     })
 }
 
-export function formatGrokError(error: unknown): string {
+export function formatGrokError(error: unknown, command = 'grok'): string {
     const message = stripAnsi(error instanceof Error ? error.message : String(error))
     if (/authentication required|no auth method id provided/i.test(message)) {
-        return 'Grok authentication required. Run `grok login --device-auth` (or `agent login` if Grok Build is installed as `agent`) on this machine, or configure XAI_API_KEY.'
+        // win32.parse accepts both separators, so it names a POSIX path too.
+        const { name } = win32.parse(command)
+        const login = name === 'agent' || name === 'cursor-agent' ? `${name} login` : 'grok login --device-auth'
+        return `Grok authentication required. Run \`${login}\` on this machine, or configure XAI_API_KEY.`
     }
     return message
 }

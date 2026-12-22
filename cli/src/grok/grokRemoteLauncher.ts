@@ -154,7 +154,7 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
                 return
             }
             logger.debug('[grok-remote] stderr error', error)
-            const message = formatGrokError(error.message)
+            const message = formatGrokError(error.message, this.opts.command)
             session.sendSessionEvent({ type: 'message', message })
             this.messageBuffer.addMessage(message, 'status')
         })
@@ -198,7 +198,7 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
             }
         } catch (error) {
             if (this.shouldExit) return
-            const message = formatGrokError(error)
+            const message = formatGrokError(error, this.opts.command)
             session.sendSessionEvent({ type: 'message', message })
             throw new Error(message, { cause: error })
         }
@@ -530,7 +530,7 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
                 }
             } catch (error) {
                 if (this.shouldExit) break
-                const message = formatGrokError(error)
+                const message = formatGrokError(error, this.opts.command)
                 logger.warn('[grok-remote] prompt failed', error)
                 session.sendSessionEvent({ type: 'message', message: `Grok prompt failed: ${message}` })
                 this.messageBuffer.addMessage(`Grok prompt failed: ${message}`, 'status')

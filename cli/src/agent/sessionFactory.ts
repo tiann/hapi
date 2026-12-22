@@ -1,3 +1,4 @@
+import { requireGrokExecutable } from './grokCommand'
 import os from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
@@ -448,6 +449,9 @@ export async function bootstrapExistingSession(options: {
     if (options.flavor === 'codex' && sessionInfo.metadata?.codexArchivedFork) {
         throw new Error(`HAPI session ${options.sessionId} has a pending archived fork; retry that fork before resuming the source`)
     }
+    // Fail before the startup webhook, or the caller sees a successful reopen
+    // followed by a crashed session.
+    if (options.flavor === 'grok') requireGrokExecutable(sessionInfo.metadata?.grokCommand)
     // #1911 M1 belt: match hub merge-preserve scope — only hub-authored archive.
     // CLI self-archive (archivedBy=cli) must still reopen; hub clears before spawn
     // for intentional revive. CAS closed hub-side (success+preserve + ack EXIT).

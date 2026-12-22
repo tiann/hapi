@@ -93,6 +93,14 @@ describe('formatGrokError', () => {
             .toContain('grok login --device-auth')
     })
 
+    it.each([
+        ['/opt/unified/cursor-agent', '`cursor-agent login`'],
+        ['C:\\Grok Build\\agent.cmd', '`agent login`'],
+        ['/opt/grok/bin/grok', '`grok login --device-auth`']
+    ])('names the installed command %s in the login hint', (command, hint) => {
+        expect(formatGrokError(new Error('Authentication required'), command)).toContain(hint)
+    })
+
     it('preserves unrelated Grok errors', () => {
         expect(formatGrokError(new Error('Payment Required'))).toBe('Payment Required')
     })
