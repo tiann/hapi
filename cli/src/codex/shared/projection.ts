@@ -153,8 +153,9 @@ export class SharedCodexProjection {
 
     /** Runs after the item or turn produced its messages, which complete their own streams. */
     private closeLiveText(method: string, params: Record<string, unknown>, turnId: string | undefined): void {
-        const itemId = string(record(params.item).id);
-        if (method === 'item/completed' && itemId) {
+        const item = record(params.item);
+        const itemId = string(item.id);
+        if (method === 'item/completed' && itemId && (item.type === 'agentMessage' || item.type === 'reasoning')) {
             this.liveItems.delete(itemId);
             for (const type of ['agent_message', 'agent_reasoning']) {
                 this.session.liveText.discard(this.messageId(`${turnId ?? 'thread'}:${itemId}:${type}`));
