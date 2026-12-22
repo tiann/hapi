@@ -89,6 +89,12 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
              * server reads it only at spawn and has no runtime mode RPC. */
             permissionMode?: string
             operatingMode?: string
+            /** Set only when MUSEAI_MODE or --museai-mode was given for THIS
+             * invocation, as opposed to operatingMode's stored-preference
+             * fallback. Wins over a reopened session's adapter-observed
+             * mode — an explicit choice right now outranks a stale belief,
+             * the adapter's included. */
+            explicitOperatingMode?: string
             onModelRollback?: (model: string | null) => void
             onConfigDiscovered?: (model: string | null) => void
             /** A reasoning-effort switch failed (or the model exposes no
@@ -981,16 +987,22 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
      * first tries to read the adapter's own report of its current mode
      * (session/load's response populates the `mode` config option's
      * currentValue, same mechanism already used for `model`) rather than
-     * trust stored metadata that might be behind. Only when that isn't
-     * available does it fall back to confirming the stored/requested value
-     * through the RPC, in either direction.
+     * trust stored metadata that might be behind. The one exception: an
+     * explicit MUSEAI_MODE/--museai-mode choice for the LAUNCH that is
+     * establishing this backend for the first time (currentOperatingMode
+     * still null — a later respawn is not a fresh user request) always
+     * wins over the observed value too; the user asked for this right now,
+     * which outranks even the adapter's own truth. Only when neither the
+     * explicit choice nor the observed value apply does it fall back to
+     * confirming the stored/requested value through the RPC.
      */
     private async applyStoredOperatingMode(
         backend: ReturnType<typeof createMuseaiBackend>,
         acpSessionId: string,
         resumed: boolean
     ): Promise<void> {
-        if (resumed) {
+        const explicitMode = this.currentOperatingMode === null ? this.opts.explicitOperatingMode : undefined
+        if (resumed && explicitMode === undefined) {
             const observed = backend.getConfigOptionByCategory(acpSessionId, 'mode')?.currentValue
             if (observed === 'cloud_muse' || observed === 'local_coding') {
                 this.currentOperatingMode = observed
@@ -999,7 +1011,7 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
                 return
             }
         }
-        const mode = this.currentOperatingMode ?? this.opts.operatingMode ?? 'cloud_muse'
+        const mode = explicitMode ?? this.currentOperatingMode ?? this.opts.operatingMode ?? 'cloud_muse'
         if (mode === 'cloud_muse' && !resumed) {
             // The adapter's own default on a fresh session; no RPC needed to confirm it.
             this.currentOperatingMode = mode
