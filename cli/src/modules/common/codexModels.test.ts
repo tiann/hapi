@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -47,7 +47,7 @@ describe('listCodexModels cwd', () => {
 
         await listCodexModels();
 
-        expect(constructorOptions).toEqual([{ cwd: '/neutral-home' }]);
+        expect(constructorOptions).toEqual([expect.objectContaining({ cwd: '/neutral-home' })]);
     });
 
     it('caches the model list within the TTL so repeat calls skip the app-server spawn', async () => {
@@ -138,6 +138,17 @@ describe('listCodexModels cwd', () => {
         await writeCache('3', 'gpt-6.3-astra', 'gpt-6.2-astra');
         await listCodexModels();
         expect(constructorOptions).toHaveLength(2);
+    });
+
+    it('still lists models when Codex\'s own cache file cannot be read', async () => {
+        const home = await mkdtemp(join(tmpdir(), 'hapi-codex-models-'));
+        temporaryHomes.push(home);
+        vi.stubEnv('CODEX_HOME', home);
+        // Unreadable for any user, unlike a chmod that root ignores.
+        await mkdir(join(home, 'models_cache.json'));
+        listModelsMock.mockResolvedValue({ data: [{ id: 'gpt-6.2-astra' }] });
+
+        await expect(listCodexModels()).resolves.toHaveLength(1);
     });
 
     it('invalidates successful discovery when the local catalog or auth changes', async () => {

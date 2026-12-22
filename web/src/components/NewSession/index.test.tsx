@@ -212,7 +212,11 @@ vi.mock('../../utils/formatRunnerSpawnError', () => ({
     formatRunnerSpawnError: () => null
 }))
 vi.mock('@/components/CodexSessionSyncDialog', () => ({
-    CodexSessionSyncDialog: () => null
+    CodexSessionSyncDialog: (props: { isOpen: boolean; sessions: Array<{ id: string }>; onConfirm: (ids: string[]) => Promise<void> }) => props.isOpen ? (
+        <button type="button" data-testid="select-codex-history" disabled={props.sessions.length === 0} onClick={() => void props.onConfirm(props.sessions.map((session) => session.id))}>
+            select codex history
+        </button>
+    ) : null
 }))
 vi.mock('@/components/PiSessionImportDialog', () => ({
     PiSessionImportDialog: (props: { isOpen: boolean; sessions: Array<{ id: string }>; onClose: () => void; onConfirm: (ids: string[]) => Promise<void> }) => props.isOpen ? (
@@ -1408,6 +1412,39 @@ describe('NewSession launch preferences', () => {
         })
         expect(piApi.reopenSession).toHaveBeenCalledWith('hapi-imported-1')
         expect(mocks.spawnSession).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        // A family is for new sessions: the hub keeps the transcript's model when the request has none.
+        ['keeps its own model under a family default', 'latest:terra', undefined],
+        ['takes an exact version', 'gpt-5.6-terra', 'gpt-5.6-terra'],
+    ])('imported Codex history %s', async (_case, hubModel, requestModel) => {
+        savePreferredAgent('codex')
+        const codexApi = {
+            getCodexSessions: vi.fn().mockResolvedValue({
+                success: true,
+                machineId: 'machine-1',
+                sessions: [{ id: 'codex-native-1', title: 'Existing', cwd: 'C:\\repo', file: 'C:\\codex-native-1.jsonl', modifiedAt: 1 }]
+            }),
+            syncCodexSession: vi.fn().mockResolvedValue({ success: true, hapiSessionIds: ['hapi-codex-1'] }),
+            resumeSession: vi.fn().mockResolvedValue('hapi-codex-1')
+        } as unknown as ApiClient
+        renderWithQuery(
+            <NewSession api={codexApi} machines={[machine]} initialMachineId="machine-1"
+                initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />,
+            { models: { codex: hubModel } }
+        )
+
+        await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent(hubModel))
+        fireEvent.click(screen.getByRole('button', { name: 'codexSync.newSessionInline.choose' }))
+        await waitFor(() => expect(screen.getByTestId('select-codex-history')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('select-codex-history'))
+        await waitFor(() => expect(screen.getByTestId('model-options')).not.toHaveTextContent('modelPolicy.latest'))
+        fireEvent.click(screen.getByTestId('create'))
+
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('hapi-codex-1'))
+        expect(vi.mocked(codexApi.syncCodexSession).mock.calls[0]![0]!.model).toBe(requestModel)
+        expect(screen.getByTestId('model-options').textContent?.includes('newSession.model.keepImported')).toBe(requestModel === undefined)
     })
 
     it('imports the selected Claude history with the chosen launch settings before reopening it', async () => {
