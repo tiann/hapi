@@ -968,6 +968,9 @@ class ChatViewModel(
     private val liveText = MutableStateFlow(LiveText())
     private var storedInputs: PipelineInputs? = null
     private var storedState: ChatUiState? = null
+    private var replacedIn: MessageWindowState? = null
+    private var replacedOf = emptyList<String>()
+    private var replaced = emptyMap<String, String>()
     private var liveStreams = emptyList<LiveTextStream>()
     private var liveBlocks = emptyList<VisibleChatBlock>()
     private var liveRowIds = emptyMap<String, String>()
@@ -3697,7 +3700,7 @@ class ChatViewModel(
         when (val sync = (event as EngineEvent.Sync).event) {
             is SyncEvent.MessageDelta -> if (sync.sessionId == sessionId) liveText.update { it.apply(sync) }
             is SyncEvent.MessageDeltaEnd -> if (sync.sessionId == sessionId) liveText.update { it.end(sync.streamId) }
-            is SyncEvent.MessageReceived -> {
+            is SyncEvent.MessageReceived -> if (sync.sessionId == sessionId) {
                 val replaced = completedLiveStreamIds(sync.message.content)
                 if (liveText.value.streams.any { it.id in replaced }) {
                     updateLiveTextLater { live -> replaced.fold(live, LiveText::end) }
@@ -3723,7 +3726,13 @@ class ChatViewModel(
         // Live text changes up to ten times a second; the stored part is reused.
         val stored = storedState?.takeIf { storedInputs == inputs }
             ?: buildStoredState(inputs).also { storedInputs = inputs; storedState = it }
-        val replaced = live.replacements(inputs.window.messages)
+        // Only a new message or a new stream changes this, not the text itself.
+        val streamIds = live.streams.map { it.id }
+        if (replacedIn !== inputs.window || replacedOf != streamIds) {
+            replacedIn = inputs.window
+            replacedOf = streamIds
+            replaced = live.replacements(inputs.window.messages)
+        }
         adoptLiveRows(replaced, stored.blocks)
         // A trimmed window ends before the newest messages, so live text
         // would follow the wrong row.

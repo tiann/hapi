@@ -26,9 +26,9 @@ internal class MarkdownRenderCache(private val maxCost: Long = 8L * 1024 * 1024)
         }
     }
 
-    fun document(text: String): ParsedMarkdown {
-        synchronized(this) { entries[text] }?.let { return it }
-        val parsed = cached(text) ?: prepareDocument(text)
+    fun document(text: String): ParsedMarkdown = cached(text) ?: store(text, prepareDocument(text))
+
+    private fun store(text: String, parsed: ParsedMarkdown): ParsedMarkdown {
         synchronized(this) {
             entries[text]?.let { return it }
             val size = costOf(text)
@@ -48,7 +48,7 @@ internal class MarkdownRenderCache(private val maxCost: Long = 8L * 1024 * 1024)
 
     fun prepare(sources: Set<String>) {
         for (text in sources) {
-            if (costOf(text) <= maxCost) document(text)
+            if (costOf(text) <= maxCost) store(text, cached(text) ?: prepareDocument(text))
         }
     }
 
