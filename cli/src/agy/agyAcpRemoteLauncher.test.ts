@@ -3225,6 +3225,60 @@ describe('AgyAcpRemoteLauncher steer confirmed from the transcript', () => {
         await endTurn(backend, client, queue, run, release);
     });
 
+    it('does not let a late-flushed steer row from the previous turn confirm an identical steer in the next turn', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        const releases: Array<() => void> = [];
+        backend.promptScripts.push(
+            async (onUpdate) => {
+                onUpdate({ type: 'tool_call', id: 't1', name: 'run_command', input: {}, status: 'in_progress' });
+                await new Promise<void>((resolve) => { releases.push(resolve); });
+            },
+            async (onUpdate) => {
+                onUpdate({ type: 'tool_call', id: 't2', name: 'run_command', input: {}, status: 'in_progress' });
+                await new Promise<void>((resolve) => { releases.push(resolve); });
+            }
+        );
+
+        queue.push('first prompt', REVIEW, 'turn-1');
+        const { run } = launch(session, [backend], { brainDir });
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+
+        // Turn 1 writes its prompt row, takes a steer, and ends cleanly BEFORE agy flushes the steer row.
+        writeSteps([userInput('first prompt'), modelStep()]);
+        queue.push('also lint', REVIEW, 'steer-turn-1');
+        expect(await steer(client, 'steer-turn-1')).toEqual({ steered: true });
+        releases[0]!();
+        backend.steerCompletions[0]!.resolve('end_turn');
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        expect(consumedSteer(client, 'steer-turn-1')).toBe(1);
+
+        // Turn 2 starts and dispatches an identical steer before its own prompt row is flushed.
+        queue.push('second prompt', REVIEW, 'turn-2');
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
+        queue.push('also lint', REVIEW, 'steer-turn-2');
+        expect(await steer(client, 'steer-turn-2')).toEqual({ steered: true });
+
+        // Turn 1's delayed steer row flushes ahead of Turn 2's prompt row.
+        writeSteps([userInput('also lint')]);
+        await new Promise((resolve) => setTimeout(resolve, 1_600));
+        expect(consumedSteer(client, 'steer-turn-2')).toBe(0);
+
+        // Stop before agy takes Turn 2's steer: it must stay unconfirmed (indeterminate), not delivered.
+        backend.onCancel = () => {
+            backend.steerCompletions[1]!.resolve('cancelled');
+            releases[1]!();
+        };
+        await (client.rpcHandlerManager.handlers as Handlers).get(RPC_METHODS.Abort)!();
+        await vi.waitFor(() => expect(
+            sessionEvents(client).filter((e) => (e as { type?: string } | null)?.type === 'ready')
+        ).toHaveLength(2));
+        expect(consumedSteer(client, 'steer-turn-2')).toBe(0);
+        expect(client.emitSteerIndeterminate).toHaveBeenCalledWith(['steer-turn-2']);
+        queue.close();
+        await run;
+    });
+
     it('confirms each steer agy folds into one step, and leaves a missing one to the turn end', async () => {
         const backend = new FakeAgyBackend();
         const { queue, client, run, release } = await heldTurn(backend);
