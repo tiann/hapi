@@ -2,8 +2,9 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-/** Set once agy was signed out of its default storage; the latest check wins. */
+/** Set when agy is signed out of its default storage; the latest check wins. */
 let useTokenFile = false;
+/** Whether a check has settled useTokenFile, so the first agy start need not. */
 let chosen = false;
 
 function hasTokenFile(env: NodeJS.ProcessEnv): boolean {
@@ -32,12 +33,18 @@ export async function checkAgyTokenStorages<T>(
     status: (result: T) => 'signed-in' | 'signed-out' | 'inconclusive'
 ): Promise<T> {
     const result = await check(false);
-    if (status(result) === 'signed-in') useTokenFile = false;
+    if (status(result) === 'signed-in') {
+        useTokenFile = false;
+        chosen = true;
+    }
     if (status(result) !== 'signed-out' || !hasTokenFile(env)) return result;
 
-    const fromFile = await check(true).catch(() => result);
-    useTokenFile = status(fromFile) === 'signed-in';
-    return useTokenFile ? fromFile : result;
+    // An inconclusive or failed file check must not read as signed out.
+    useTokenFile = true;
+    chosen = true;
+    const fromFile = await check(true);
+    useTokenFile = status(fromFile) !== 'signed-out';
+    return fromFile;
 }
 
 /** Only the default storage is asked: a rejected file surfaces as a failed start. */

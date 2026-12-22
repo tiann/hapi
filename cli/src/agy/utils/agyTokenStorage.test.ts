@@ -52,6 +52,21 @@ describe('agy token storage choice', () => {
     }
     const signal = () => new AbortController().signal
 
+    it('does not ask agy without a token file', async () => {
+        rmSync(join(home.path, '.gemini'), { recursive: true })
+        await chooseAgyTokenStorage(signal())
+        expect(spawnMock).not.toHaveBeenCalled()
+        expect(buildAgyAcpEnv().AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBeUndefined()
+    })
+
+    it('chooses once before the first agy start', async () => {
+        fakeAgy('file')
+        await chooseAgyTokenStorage(signal())
+        await chooseAgyTokenStorage(signal())
+        expect(spawnMock).toHaveBeenCalledTimes(1)
+        expect(buildAgyAcpEnv().AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('true')
+    })
+
     it.each([
         { signedIn: ['file'] as const, status: 'signed-in', file: 'true' },
         { signedIn: ['default'] as const, status: 'signed-in', file: undefined },
@@ -67,19 +82,14 @@ describe('agy token storage choice', () => {
         expect(env.SSH_CONNECTION).toBeUndefined()
     })
 
-    it('does not ask agy without a token file', async () => {
-        rmSync(join(home.path, '.gemini'), { recursive: true })
-        await chooseAgyTokenStorage(signal())
-        expect(spawnMock).not.toHaveBeenCalled()
-        expect(buildAgyAcpEnv().AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBeUndefined()
-    })
-
-    it('chooses once before the first agy start', async () => {
-        fakeAgy('file')
-        await chooseAgyTokenStorage(signal())
-        await chooseAgyTokenStorage(signal())
-        expect(spawnMock).toHaveBeenCalledTimes(1)
-        expect(buildAgyAcpEnv().AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('true')
+    it('does not report signed out when the token file check is inconclusive', async () => {
+        fakeAgy()
+        const signedOut = spawnMock.getMockImplementation()!
+        spawnMock.mockImplementation((command, args, options) => {
+            if (options.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE) throw new Error('spawn failed')
+            return signedOut(command, args, options)
+        })
+        expect(await probeAgySignIn(signal())).toBe('inconclusive')
     })
 
     it('keeps an explicit user override', async () => {
