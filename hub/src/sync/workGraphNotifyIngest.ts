@@ -842,7 +842,7 @@ export function extractSessionNotifySignal(
     return {
         status,
         at: ts,
-        note: blocked ? pickNotifyNote(notify) : null,
+        note: isBlockedNotifyStatus(status) ? pickNotifyNote(notify) : null,
         // Hub-only: unclamped action+summary so clipped display notes can
         // still distinguish same-`at` replacements (#2967).
         ...(blocked
@@ -874,6 +874,13 @@ function footerMatchesStoredDisplayNote(
     if (action != null && action.trim() === expectedNote) return true
     const summary = clampNotifyNote(footer.summary)
     if (summary != null && summary.trim() === expectedNote) return true
+    // Stored notes may still be the joined action+summary form even though
+    // display now prefers action alone. Matching that form recovers both
+    // original fields without treating it as a new display policy.
+    if (action && summary && action !== summary) {
+        const joined = clampNotifyNote(`${action}\n${summary}`)
+        if (joined != null && joined.trim() === expectedNote) return true
+    }
     return false
 }
 
@@ -986,49 +993,71 @@ export function findUniqueMatchingNotifyMessageId(
 }
 
 /**
- * Who cleared a blocked footer (#1717 / #2888 / #2966).
+ * Current transcript occurrence for a stored footer (#2998).
  *
- * One typed discriminator drives source_kind, source_ref, provenance, and
- * principal — do not add a parallel free-string provenance override. Defaults
- * to `{ kind: 'web' }` so existing callers are unchanged.
- *
- * - `web`: human clicked Mark unblocked (#1717)
- * - `agent`: the session cleared its own block via CLI/MCP (#2888)
- * - `hub`: hub auto-resolution when a cited blocker cleared (#2966)
+ * When two rows share timestamp and identical text, unique recovery fails.
+ * The live projection is the newest matching row, which is the occurrence a
+ * fresh dismissal is acknowledging.
  */
-export type OperatorUnblockClearedBy =
-    | { kind: 'web' }
-    | { kind: 'agent'; sessionId: string }
-    | { kind: 'hub' }
+export function findCurrentMatchingNotifyMessageId(
+    messages: ReadonlyArray<{
+        id?: string
+        content: unknown
+        createdAt: number
+        receivedAt?: number | null
+        seq?: number
+    }>,
+    notify: { status: string; at: number; note?: string | null },
+    options?: { excludeMessageIds?: ReadonlySet<string> }
+): string | null {
+    const expectedStatus = normalizeNotifyStatus(notify.status)
+    if (!expectedStatus) return null
+
+    let best: { id: string; receivedAt: number; seq: number } | null = null
+    const expectedNote = typeof notify.note === 'string' ? notify.note.trim() : ''
+    for (const message of messages) {
+        if (!message.id) continue
+        if (options?.excludeMessageIds?.has(message.id)) continue
+        if (message.createdAt !== notify.at) continue
+        if (extractSessionNotifySignal(message.content, message.createdAt) == null) continue
+
+        const agentBody = unwrapRoleWrappedRecordEnvelope(message.content)
+        const agentContent = agentBody?.role === 'agent' ? agentBody.content : message.content
+        const plainText = extractAssistantPlainText(agentContent)
+        if (!plainText) continue
+        const footer = extractNotifySummary(plainText)
+        if (!footer) continue
+        if (normalizeNotifyStatus(footer.status) !== expectedStatus) continue
+        if (expectedNote.length > 0 && !footerMatchesStoredDisplayNote(footer, expectedNote)) {
+            continue
+        }
+        const receivedAt = messageReceivedAt(message)
+        const seq = typeof message.seq === 'number' ? message.seq : 0
+        if (
+            best === null
+            || receivedAt > best.receivedAt
+            || (receivedAt === best.receivedAt && seq > best.seq)
+        ) {
+            best = { id: message.id, receivedAt, seq }
+        }
+    }
+    return best?.id ?? null
+}
 
 /**
- * Provenance strings keyed by clearedBy.kind. A Record (not a switch) so a
- * fourth kind is a compile error rather than a silent fall-through to web.
- */
-export const CLEARED_BY_PROVENANCE = {
-    web: 'hapi-web/session-action-menu',
-    agent: 'hapi-cli/ack-blocked',
-    hub: 'hapi-hub/blocker-resolution'
-} as const satisfies Record<OperatorUnblockClearedBy['kind'], string>
-
-/** Stable hub identity for #2966 auto-resolution ledger rows (actor + provenance). */
-export const HUB_BLOCKER_RESOLUTION_ID = 'hapi-hub/blocker-resolution'
-
-/**
- * Ledger event for an unblock (#1717).
+ * Ledger event for an operator's manual unblock (#1717).
  *
  * Pure so the recorded payload is testable without standing
- * up a SyncEngine. Carries the agent's prior claim alongside the clearer's
+ * up a SyncEngine. Carries the agent's prior claim alongside the operator's
  * rationale, so a reader can distinguish "operator disagreed with the agent"
- * from "resolved elsewhere" / "hub inferred the blocker gone" — those have
- * very different implications for whether the agent's judgement should be
- * trusted next time.
+ * from "operator resolved it elsewhere" — the two have very different
+ * implications for whether the agent's judgement should be trusted next time.
  */
 export function buildOperatorUnblockEvent(input: {
     sessionId: string
     ownerUserId: string | number
     reason: string
-    /** When the clearer decided — hub now, NOT the blocker's own
+    /** When the operator made this decision — hub now, NOT the blocker's own
      *  timestamp. The session event log sorts by event time, so stamping a
      *  days-old blocker's time filed today's rationale among last week's
      *  activity, or outside a recent-events window entirely. */
@@ -1036,65 +1065,23 @@ export function buildOperatorUnblockEvent(input: {
     /** The dismissed blocker's own timestamp, kept as a detail rather than as
      *  the event's position in the log. */
     observedAt?: number | null
-    /** Identity of the blocker that was dismissed. Recorded even when the
+    /** Identity of the blocker the operator dismissed. Recorded even when the
      *  footer it named has since been replaced, so the event can still be
      *  matched back to what was actually reviewed. */
     observedKey?: string | null
     priorNotify: NotifySummary | SessionNotifySignal | null
-    /**
-     * Who cleared the block. Defaults to web. Hub auto-resolution (#2966)
-     * passes `{ kind: 'hub' }`; agent self-clear (#2888) passes
-     * `{ kind: 'agent', sessionId }`.
-     */
-    clearedBy?: OperatorUnblockClearedBy
 }): WorkGraphEventCreate {
     const principalId = String(input.ownerUserId)
     const prior = input.priorNotify
-    const clearedBy = input.clearedBy ?? { kind: 'web' as const }
-    const provenance = CLEARED_BY_PROVENANCE[clearedBy.kind]
-
-    // One discriminator → four ledger fields. Keep them in lockstep.
-    // Hub: principal.kind 'service' (A2A already has it for non-human
-    // non-agent actors). source_ref is the hub actor identity — not the
-    // accountable owner (that is on_behalf_of) and not the resolved
-    // GitHub/session ref that justified the clear (that lives in the
-    // auto-resolved: reason). Stretching 'agent' to cover the hub would
-    // collapse "a session acted" and "a non-human acted" into one token.
-    const attribution = clearedBy.kind === 'agent'
-        ? {
-            source_kind: 'agent' as const,
-            source_ref: clearedBy.sessionId,
-            principal: {
-                kind: 'agent' as const,
-                id: clearedBy.sessionId,
-                on_behalf_of: principalId
-            }
-        }
-        : clearedBy.kind === 'hub'
-            ? {
-                source_kind: 'hub' as const,
-                source_ref: HUB_BLOCKER_RESOLUTION_ID,
-                principal: {
-                    kind: 'service' as const,
-                    id: HUB_BLOCKER_RESOLUTION_ID,
-                    on_behalf_of: principalId
-                }
-            }
-            : {
-                source_kind: 'operator' as const,
-                source_ref: principalId,
-                principal: { kind: 'human' as const, id: principalId }
-            }
-
     return {
-        source_kind: attribution.source_kind,
-        source_ref: attribution.source_ref,
+        source_kind: 'operator',
+        source_ref: principalId,
         sink_kind: 'session',
         sink_ref: input.sessionId,
         event_type: 'operator_unblock',
         summary: clampUtf8(input.reason, WORK_GRAPH_MAX_SUMMARY),
         related_session_id: input.sessionId,
-        provenance,
+        provenance: 'hapi-web/session-action-menu',
         payload_json: {
             reason: clampJsonUtf8(input.reason, WORK_GRAPH_MAX_STRING),
             acknowledged_at: input.acknowledgedAt,
@@ -1111,6 +1098,6 @@ export function buildOperatorUnblockEvent(input: {
             prior_note: (prior && 'note' in prior ? prior.note : null) ?? null,
             prior_at: (prior && 'at' in prior ? prior.at : null) ?? null
         },
-        principal: attribution.principal
+        principal: { kind: 'human', id: principalId }
     }
 }

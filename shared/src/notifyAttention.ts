@@ -133,7 +133,6 @@ export type SessionBlockedAck = {
     keys?: string[] | null
 }
 
-
 /** Stable identity for a self-reported footer. */
 export function notifyBlockerKey(at: number): string {
     return `notify:${at}`
@@ -180,19 +179,11 @@ export function clampNotifyNote(note: string | null | undefined): string | null 
 
 /**
  * Pick the operator-facing note from a notify footer.
- *
- * When both `action` and `summary` are present and differ, keep both: either
- * field can carry a distinct wait condition, and dropping one lets
- * blocker-resolution clear on a partial dependency (#2966 / #2967).
- * A lone `action` (or lone `summary`) still stands alone for display.
+ * `action` ("what remains", <=12 words) is more actionable than the prose
+ * `summary`, so it wins when present.
  */
 export function pickNotifyNote(
     footer: { action?: string; summary?: string }
 ): string | null {
-    const action = clampNotifyNote(footer.action)
-    const summary = clampNotifyNote(footer.summary)
-    if (action && summary && action !== summary) {
-        return clampNotifyNote(`${action}\n${summary}`)
-    }
-    return action ?? summary
+    return clampNotifyNote(footer.action) ?? clampNotifyNote(footer.summary)
 }

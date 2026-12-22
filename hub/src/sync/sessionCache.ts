@@ -12,6 +12,7 @@ import { extractTodoWriteTodosFromMessageContent, TodosSchema } from './todos'
 import { InvalidExternalRefsError } from './externalRefErrors'
 import { resolveSessionIdleTimeoutMs, shouldClearKeepaliveIdle, shouldMarkKeepaliveIdle } from './sessionIdle'
 import {
+    findCurrentMatchingNotifyMessageId,
     findMatchingNotifySummaryInMessages,
     findUniqueMatchingNotifyMessageId,
     isDeliveredOperatorReply,
@@ -825,9 +826,20 @@ export class SessionCache {
         const nextMessageId = signal.messageId
             ?? options?.excludeMessageId
             ?? this.recoverNotifyMessageIdFromTranscript(sessionId, signal)
+            ?? this.recoverCurrentNotifyMessageIdFromTranscript(sessionId, signal)
         const priorMessageId = this.lastNotifyMessageIds.get(sessionId)
             ?? stored?.lastNotifyMessageId
-            ?? null
+            ?? (prior
+                ? this.recoverNotifyMessageIdFromTranscript(
+                    sessionId,
+                    prior,
+                    options?.excludeMessageId
+                ) ?? this.recoverCurrentNotifyMessageIdFromTranscript(
+                    sessionId,
+                    prior,
+                    options?.excludeMessageId
+                )
+                : null)
         let sameOccurrence = prior != null
             && isCompatibleNotifyFooterEvolution(prior, signal, priorSourceKey, nextSourceKey)
         if (sameOccurrence && priorMessageId && nextMessageId && priorMessageId !== nextMessageId) {
@@ -910,6 +922,26 @@ export class SessionCache {
     ): string | null {
         const messages = this.store.messages.getMessagesByCreatedAt(sessionId, notify.at)
         return findUniqueMatchingNotifyMessageId(
+            messages,
+            {
+                status: notify.status,
+                at: notify.at,
+                note: notify.note
+            },
+            excludeMessageId
+                ? { excludeMessageIds: new Set([excludeMessageId]) }
+                : undefined
+        )
+    }
+
+    /** Newest matching transcript row for the current projection (#2998). */
+    private recoverCurrentNotifyMessageIdFromTranscript(
+        sessionId: string,
+        notify: { status: string; at: number; note: string | null },
+        excludeMessageId?: string
+    ): string | null {
+        const messages = this.store.messages.getMessagesByCreatedAt(sessionId, notify.at)
+        return findCurrentMatchingNotifyMessageId(
             messages,
             {
                 status: notify.status,
@@ -1078,6 +1110,7 @@ export class SessionCache {
             const messageId = this.lastNotifyMessageIds.get(sessionId)
                 ?? storedNotify?.lastNotifyMessageId
                 ?? this.recoverNotifyMessageIdFromTranscript(sessionId, session.lastNotify)
+                ?? this.recoverCurrentNotifyMessageIdFromTranscript(sessionId, session.lastNotify)
             if (messageId) {
                 bindingKeys.push(notifyFooterOccurrenceAckKey(session.lastNotify.at, messageId))
             }

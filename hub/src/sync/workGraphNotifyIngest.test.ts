@@ -9,7 +9,9 @@ import {
     buildOperatorUnblockEvent,
     buildWorkAdFromNotify,
     extractSessionNotifySignal,
+    findCurrentMatchingNotifyMessageId,
     findMatchingNotifySummaryInMessages,
+    findUniqueMatchingNotifyMessageId,
     ingestNotifySummaryFromMessage,
     isDeliveredOperatorReply,
     isOperatorReplyMessage,
@@ -1256,17 +1258,15 @@ describe('extractSessionNotifySignal (#1717 blocked session-list chrome)', () =>
 
     const ts = 1_700_000_000_000
 
-    it('lowercases the status and keeps action+summary in the operator note', () => {
+    it('lowercases the status and prefers action for the note', () => {
         const signal = extractSessionNotifySignal(
             assistantOutput('Stuck.\nAGENT_NOTIFY_SUMMARY {"version":1,"status":"BLOCKED","action":"need prod creds","summary":"cannot deploy"}'),
             ts
         )
-        // Both fields can carry distinct wait conditions for blocker-resolution
-        // (#2966) — dropping summary hid approvals behind a single-cite action.
         expect(signal).toEqual({
             status: 'blocked',
             at: ts,
-            note: 'need prod creds\ncannot deploy',
+            note: 'need prod creds',
             sourceKey: 'need prod creds\ncannot deploy'
         })
     })
@@ -1341,6 +1341,50 @@ describe('extractSessionNotifySignal (#1717 blocked session-list chrome)', () =>
             action: 'Waiting on acme/app#41',
             summary: 'Still open'
         })
+    })
+
+    it('findUniqueMatchingNotifyMessageId fails closed when identical same-at rows collide', () => {
+        const footer = assistantOutput(
+            'AGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({
+                version: 1,
+                status: 'blocked',
+                action: 'Waiting on acme/app#42'
+            })
+        )
+        expect(findUniqueMatchingNotifyMessageId(
+            [
+                { id: 'msg-a', content: footer, createdAt: ts },
+                { id: 'msg-b', content: footer, createdAt: ts }
+            ],
+            { status: 'blocked', at: ts, note: 'Waiting on acme/app#42' }
+        )).toBeNull()
+    })
+
+    it('findCurrentMatchingNotifyMessageId picks the newest identical same-at row', () => {
+        const footer = assistantOutput(
+            'AGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({
+                version: 1,
+                status: 'blocked',
+                action: 'Waiting on acme/app#42'
+            })
+        )
+        expect(findCurrentMatchingNotifyMessageId(
+            [
+                { id: 'msg-a', content: footer, createdAt: ts, receivedAt: ts, seq: 1 },
+                { id: 'msg-b', content: footer, createdAt: ts, receivedAt: ts, seq: 2 }
+            ],
+            { status: 'blocked', at: ts, note: 'Waiting on acme/app#42' }
+        )).toBe('msg-b')
+        expect(findCurrentMatchingNotifyMessageId(
+            [
+                { id: 'msg-a', content: footer, createdAt: ts, receivedAt: ts, seq: 1 },
+                { id: 'msg-b', content: footer, createdAt: ts, receivedAt: ts, seq: 2 }
+            ],
+            { status: 'blocked', at: ts, note: 'Waiting on acme/app#42' },
+            { excludeMessageIds: new Set(['msg-b']) }
+        )).toBe('msg-a')
     })
 
     it('findMatchingNotifySummaryInMessages admits legacy action-only display notes', () => {
@@ -1666,7 +1710,7 @@ describe('buildOperatorUnblockEvent (#1717 posterity record)', () => {
         expect(event.payload_json).toMatchObject({ prior_status: null, prior_note: null, prior_at: null })
     })
 
-    it('defaults clearedBy to web and maps hub / agent attribution (#2888 / #2966)', () => {
+    it('records a manual web dismissal as a human principal', () => {
         const web = buildOperatorUnblockEvent({
             sessionId: 'sess-1',
             ownerUserId: 1,
@@ -1680,42 +1724,5 @@ describe('buildOperatorUnblockEvent (#1717 posterity record)', () => {
             provenance: 'hapi-web/session-action-menu',
             principal: { kind: 'human', id: '1' }
         })
-
-        const hub = buildOperatorUnblockEvent({
-            sessionId: 'sess-1',
-            ownerUserId: 1,
-            reason: 'auto-resolved:tiann/hapi#987: status corrected, session not resumed',
-            acknowledgedAt: 2,
-            priorNotify: { status: 'blocked', at: 1, note: 'Waiting on tiann/hapi#987' },
-            clearedBy: { kind: 'hub' }
-        })
-        expect(hub).toMatchObject({
-            source_kind: 'hub',
-            source_ref: 'hapi-hub/blocker-resolution',
-            provenance: 'hapi-hub/blocker-resolution',
-            principal: {
-                kind: 'service',
-                id: 'hapi-hub/blocker-resolution',
-                on_behalf_of: '1'
-            }
-        })
-        expect(hub.summary?.startsWith('auto-resolved:')).toBe(true)
-        expect(WorkGraphEventCreateSchema.safeParse(hub).success).toBe(true)
-
-        const agent = buildOperatorUnblockEvent({
-            sessionId: 'sess-1',
-            ownerUserId: 42,
-            reason: 'resolved myself',
-            acknowledgedAt: 3,
-            priorNotify: null,
-            clearedBy: { kind: 'agent', sessionId: 'sess-1' }
-        })
-        expect(agent).toMatchObject({
-            source_kind: 'agent',
-            source_ref: 'sess-1',
-            provenance: 'hapi-cli/ack-blocked',
-            principal: { kind: 'agent', id: 'sess-1', on_behalf_of: '42' }
-        })
-        expect(WorkGraphEventCreateSchema.safeParse(agent).success).toBe(true)
     })
 })
