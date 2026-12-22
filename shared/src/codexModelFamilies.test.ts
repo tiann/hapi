@@ -17,7 +17,8 @@ describe('Codex model families', () => {
     it('ignores previews, specialized variants, and other providers', () => {
         expect(resolveCodexModelFamily('latest:astra', [
             ...catalog('gpt-6-astra', 'gpt-7-astra-preview', 'gpt-7-astra-mini', 'openai/gpt-7-astra', 'claude-7-astra', 'gpt-20261201-astra'),
-            { id: 'gpt-8-astra', displayName: 'GPT-8-Astra (Preview)' }
+            { id: 'gpt-8-astra', displayName: 'GPT-8-Astra (Preview)' },
+            { id: 'gpt-9-astra', displayName: 'GPT-9-Astra Mini' }
         ])?.id).toBe('gpt-6-astra')
     })
 

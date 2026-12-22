@@ -84,11 +84,22 @@ describe('PeerDefaultModels', () => {
         // Claude keeps its stock default and the CLI's own default apart.
         const claude = screen.getByRole('combobox', { name: 'Default models: claude' })
         expect([...claude.querySelectorAll('option')].map((option) => [option.value, option.textContent])).toEqual([
-            ['', 'HAPI default (Sonnet · Latest)'],
+            ['', 'Sonnet · Latest (HAPI default)'],
             ['auto', 'Follow CLI'],
             ['opus', 'Opus · Latest']
         ])
         expect(screen.getByText(/Versions shown are from builder/)).toBeInTheDocument()
+    })
+
+    it('shows the stock Claude model as one choice, before and after clearing the row', async () => {
+        renderRows({
+            ...api,
+            getMachineClaudeModels: vi.fn().mockResolvedValue({ success: true, availableModels: [{ value: 'sonnet', displayName: 'Sonnet 5.6' }] })
+        } as unknown as ApiClient, { claude: 'sonnet' })
+        // The hub answers a cleared row with the stock model, so both read the same.
+        const claude = await screen.findByRole('combobox', { name: 'Default models: claude' })
+        expect(claude).toHaveDisplayValue('Sonnet · Latest → Sonnet 5.6 (HAPI default)')
+        expect(claude.querySelectorAll('option')).toHaveLength(2)
     })
 
     it('keeps a draft when an earlier save lands while typing', async () => {

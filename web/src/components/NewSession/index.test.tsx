@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
         'agy', 'claude', 'codex', 'dsh', 'copilot', 'cursor', 'grok', 'kimi', 'opencode', 'pi'
     ].map((agent) => ({ agent, available: true })) as AgentAvailabilityEntry[],
     codexModelsLoading: false,
+    codexModelsError: null as string | null,
     agyModelsLoading: false,
     agyModels: [{ modelId: 'gemini-3.6-flash-low', name: 'Gemini 3.6 Flash (Low)' }],
     dshModels: [] as Array<{ modelId: string; name?: string }>,
@@ -101,7 +102,7 @@ vi.mock('@/hooks/useActiveSuggestions', () => ({
 }))
 vi.mock('@/hooks/queries/useCodexModels', () => ({
     useCodexModels: () => ({
-        models: mocks.codexModelsLoading ? [] : [
+        models: mocks.codexModelsLoading || mocks.codexModelsError ? [] : [
             {
                 id: 'gpt-5.6-sol',
                 displayName: 'GPT-5.6 Sol',
@@ -117,7 +118,7 @@ vi.mock('@/hooks/queries/useCodexModels', () => ({
             }
         ],
         isLoading: mocks.codexModelsLoading,
-        error: null
+        error: mocks.codexModelsError
     })
 }))
 vi.mock('@/hooks/queries/useAgyModels', () => ({
@@ -321,10 +322,11 @@ vi.mock('./ModelSelector', () => ({
     ModelSelector: (props: {
         model: string
         options?: Array<{ value: string; label: string }>
+        isDisabled: boolean
         onModelChange: (model: string) => void
     }) => (
         <>
-            <button type="button" data-testid="model" onClick={() => props.onModelChange(mocks.nextModelValue)}>
+            <button type="button" data-testid="model" disabled={props.isDisabled} onClick={() => props.onModelChange(mocks.nextModelValue)}>
                 {props.model}
             </button>
             <div data-testid="model-options">{props.options?.map((option) => option.label).join(',')}</div>
@@ -403,6 +405,7 @@ describe('NewSession launch preferences', () => {
                 .map((agent) => ({ agent, available: true })) as AgentAvailabilityEntry[]
         )
         mocks.codexModelsLoading = false
+        mocks.codexModelsError = null
         mocks.agyModelsLoading = false
         mocks.agyModels = [{ modelId: 'gemini-3.6-flash-low', name: 'Gemini 3.6 Flash (Low)' }]
         mocks.directoryExists = true
@@ -578,6 +581,22 @@ describe('NewSession launch preferences', () => {
         await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
         fireEvent.click(screen.getByTestId('create'))
         await waitFor(() => expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ agent: 'codex', model })))
+    })
+
+    it('lets a family default give way to Follow CLI when the machine cannot list Codex models', async () => {
+        mocks.codexModelsError = 'offline'
+        mocks.nextModelValue = 'auto'
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'session-1' })
+        renderWithQuery(
+            <NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+                initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />,
+            { models: { codex: 'latest:astra' } }
+        )
+        await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent('latest:astra'))
+        fireEvent.click(screen.getByTestId('model'))
+        await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent('auto'))
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ agent: 'codex', model: undefined })))
     })
 
     it('checks a Codex family\'s effort against the model it currently resolves to', async () => {
@@ -1415,10 +1434,10 @@ describe('NewSession launch preferences', () => {
     })
 
     it.each([
-        // A family is for new sessions: the hub keeps the transcript's model when the request has none.
-        ['keeps its own model under a family default', 'latest:terra', [], undefined],
+        // Without a model Codex resumes a conversation on the model it recorded.
+        ['keeps its own model under a family default', 'latest:terra', [], null],
         ['takes an exact version', 'gpt-5.6-terra', [], 'gpt-5.6-terra'],
-        ['can go back to its own model after another pick', 'latest:terra', ['gpt-5.6-sol', 'import:keep-model'], undefined],
+        ['can go back to its own model after another pick', 'latest:terra', ['gpt-5.6-sol', 'auto'], null],
     ])('imported Codex history %s', async (_case, hubModel, picks, requestModel) => {
         savePreferredAgent('codex')
         const codexApi = {
@@ -1441,6 +1460,7 @@ describe('NewSession launch preferences', () => {
         await waitFor(() => expect(screen.getByTestId('select-codex-history')).toBeEnabled())
         fireEvent.click(screen.getByTestId('select-codex-history'))
         await waitFor(() => expect(screen.getByTestId('model-options')).not.toHaveTextContent('modelPolicy.latest'))
+        expect(screen.getByTestId('model-options')).not.toHaveTextContent('modelPolicy.followCli')
         for (const pick of picks) {
             mocks.nextModelValue = pick
             fireEvent.click(screen.getByTestId('model'))

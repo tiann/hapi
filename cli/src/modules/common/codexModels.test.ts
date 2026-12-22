@@ -123,9 +123,9 @@ describe('listCodexModels cwd', () => {
         const home = await mkdtemp(join(tmpdir(), 'hapi-codex-models-'));
         temporaryHomes.push(home);
         vi.stubEnv('CODEX_HOME', home);
-        const writeCache = (fetchedAt: string, ...slugs: string[]) => writeFile(
+        const writeCache = (fetchedAt: string, ...names: string[]) => writeFile(
             join(home, 'models_cache.json'),
-            JSON.stringify({ fetched_at: fetchedAt, models: slugs.map(slug => ({ slug, visibility: 'list' })) })
+            JSON.stringify({ fetched_at: fetchedAt, models: names.map(name => ({ slug: name.split(' ')[0], display_name: name, visibility: 'list' })) })
         );
         listModelsMock.mockResolvedValue({ data: [{ id: 'gpt-6.2-astra' }] });
         await writeCache('1', 'gpt-6.2-astra');
@@ -135,9 +135,14 @@ describe('listCodexModels cwd', () => {
         await listCodexModels();
         expect(constructorOptions).toHaveLength(1);
 
-        await writeCache('3', 'gpt-6.3-astra', 'gpt-6.2-astra');
+        await writeCache('3', 'gpt-6.3-astra (Preview)', 'gpt-6.2-astra');
         await listCodexModels();
         expect(constructorOptions).toHaveLength(2);
+
+        // The same id leaving preview makes it eligible for its family.
+        await writeCache('4', 'gpt-6.3-astra', 'gpt-6.2-astra');
+        await listCodexModels();
+        expect(constructorOptions).toHaveLength(3);
     });
 
     it('still lists models when Codex\'s own cache file cannot be read', async () => {
