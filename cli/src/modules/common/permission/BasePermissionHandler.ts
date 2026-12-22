@@ -1,5 +1,6 @@
 import type { AgentState } from "@/api/types";
 import type { PermissionMode } from "@hapi/protocol/types";
+import { isHapiDisplayLinksToolName } from '@hapi/protocol';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 
 type RpcHandlerManagerLike = {
@@ -55,6 +56,15 @@ const HAPI_LINK_PR_TOOL_NAMES = new Set([
     'mcp__happy__link_pr'
 ]);
 
+const HAPI_SEARCH_PEERS_TOOL_NAMES = new Set([
+    'search_peers',
+    'search peer sessions',
+    'hapi_search_peers',
+    'happy__search_peers',
+    'mcp__hapi__search_peers',
+    'mcp__happy__search_peers'
+]);
+
 function isVerifiedHapiLinkPrTool(toolName: string, context?: AutoApprovalContext): boolean {
     if (!HAPI_LINK_PR_TOOL_NAMES.has(toolName.toLowerCase())) {
         return false
@@ -64,9 +74,32 @@ function isVerifiedHapiLinkPrTool(toolName: string, context?: AutoApprovalContex
     }
     return false
 }
-// session_job is intentionally NOT in this name-only allowlist: ACP titles are
-// spoofable (tool-name derivation prefers backend title). Auto-approve only via
-// trusted HAPI bridge config (Codex tools map / Claude --allowedTools).
+
+function isVerifiedHapiSearchPeersTool(toolName: string, context?: AutoApprovalContext): boolean {
+    if (!HAPI_SEARCH_PEERS_TOOL_NAMES.has(toolName.toLowerCase())) {
+        return false
+    }
+    // ACP titles are spoofable — never auto-approve search_peers on display title /
+    // name alone. Claude --allowedTools and Codex tools-map approve without this
+    // path; ACP/elicitation must carry trusted HAPI MCP provenance.
+    return context?.trustedHapiMcp === true
+}
+
+/**
+ * Auto-approve display_links only with trusted HAPI MCP elicitation provenance.
+ * ACP titles / rawInput names are spoofable (same as session_job / link_pr) —
+ * matching HAPI_SESSION_ID's per-session tool name is not proof of origin.
+ */
+function isVerifiedHapiDisplayLinksTool(toolName: string, context?: AutoApprovalContext): boolean {
+    if (!isHapiDisplayLinksToolName(toolName)) {
+        return false
+    }
+    return context?.trustedHapiMcp === true
+}
+// session_job / search_peers are intentionally NOT in the name-only allowlist:
+// ACP titles are spoofable (tool-name derivation prefers backend title).
+// Auto-approve only via trusted HAPI bridge config (Codex tools map /
+// Claude --allowedTools / trustedHapiMcp elicitation).
 // ping_peer / inspect_peer / spawn_peer intentionally omitted from always-approve:
 // they can resume+inject into another session, read peer histories, or create a
 // new session with an injected remit, so permission modes must still gate them.
@@ -119,6 +152,16 @@ export function resolveToolAutoApprovalDecision(
     }
 
     if (isVerifiedHapiLinkPrTool(lowerTool, context)) {
+        return decisionForMode;
+    }
+
+    if (isVerifiedHapiSearchPeersTool(lowerTool, context)) {
+        return decisionForMode;
+    }
+
+    // Paint-only Cursor MCP tool — trusted HAPI MCP elicitation only.
+    // ACP permission titles are not provenance; keep the operator prompt.
+    if (isVerifiedHapiDisplayLinksTool(toolName, context)) {
         return decisionForMode;
     }
 
@@ -181,7 +224,7 @@ export type CancelPendingRequestOptions = {
      * unscoped behavior every existing caller (session-teardown cancelAll)
      * relies on.
      */
-    filter?: (toolName: string) => boolean;
+    filter?: (toolName: string, id: string) => boolean;
 };
 
 export abstract class BasePermissionHandler<TResponse extends { id: string }, TResult> {
@@ -228,7 +271,8 @@ export abstract class BasePermissionHandler<TResponse extends { id: string }, TR
         toolName: string,
         input: unknown,
         handlers: { resolve: (value: TResult) => void; reject: (error: Error) => void },
-        toolCallId?: string
+        toolCallId?: string,
+        options: { inputInTranscript?: boolean } = {}
     ): void {
         this.pendingRequests.set(id, { ...handlers, toolName, input });
         this.onRequestRegistered(id, toolName, input);
@@ -240,6 +284,7 @@ export abstract class BasePermissionHandler<TResponse extends { id: string }, TR
                     tool: toolName,
                     ...(toolCallId ? { toolCallId } : {}),
                     arguments: input,
+                    ...(options.inputInTranscript ? { inputInTranscript: true } : {}),
                     createdAt: Date.now()
                 }
             }
@@ -286,7 +331,7 @@ export abstract class BasePermissionHandler<TResponse extends { id: string }, TR
         const { filter } = options;
 
         for (const [id, pending] of this.pendingRequests.entries()) {
-            if (filter && !filter(pending.toolName)) continue;
+            if (filter && !filter(pending.toolName, id)) continue;
             pending.reject(new Error(options.rejectMessage));
             this.pendingRequests.delete(id);
         }
@@ -297,7 +342,7 @@ export abstract class BasePermissionHandler<TResponse extends { id: string }, TR
             const nextRequests: typeof pendingRequests = {};
 
             for (const [id, request] of Object.entries(pendingRequests)) {
-                if (filter && !filter(request.tool)) {
+                if (filter && !filter(request.tool, id)) {
                     nextRequests[id] = request;
                     continue;
                 }
