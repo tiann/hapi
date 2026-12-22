@@ -794,4 +794,51 @@ describe('listCursorModels', () => {
             fake.restore()
         }
     })
+
+    test('does not let an older seed restore the previous current model', async () => {
+        const fake = installFakeCursorAgent()
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('composer-2.5-fast - Composer 2.5 Fast\n'));
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0);
+                }
+            }),
+            kill: vi.fn()
+        }))
+        try {
+            writeSharedCursorModelsCache({
+                success: true,
+                availableModels: [
+                    { modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' },
+                    { modelId: 'gpt-5.6[fast=false]', name: 'gpt-5.6' }
+                ],
+                currentModelId: 'gpt-5.6[fast=false]'
+            })
+            _setCursorCatalogCaptureCapturedAtForTests(Date.now() - 60_000)
+            seedCursorModelsCache({
+                success: true,
+                availableModels: [
+                    { modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' },
+                    { modelId: 'gpt-5.6[fast=false]', name: 'gpt-5.6' }
+                ],
+                currentModelId: 'composer-2.5[fast=false]'
+            })
+            await vi.waitFor(() => {
+                expect(spawnMock).toHaveBeenCalled()
+            })
+            await new Promise((resolve) => setTimeout(resolve, 30))
+
+            expect(readSharedCursorModelsCache()?.currentModelId).toBe('gpt-5.6[fast=false]')
+        } finally {
+            fake.restore()
+        }
+    })
 })

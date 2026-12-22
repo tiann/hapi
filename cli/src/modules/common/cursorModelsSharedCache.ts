@@ -206,36 +206,6 @@ function readSharedCacheLockOwner(lockPath: string): SharedCacheLockOwner | null
     }
 }
 
-function recoverDeadSharedCacheLock(lockPath: string, observed: SharedCacheLockOwner): void {
-    const current = readSharedCacheLockOwner(lockPath);
-    if (!current || current.token !== observed.token || isPidAlive(current.pid)) {
-        return;
-    }
-    const recoveryPath = `${lockPath}.${observed.token}.dead`;
-    try {
-        renameSync(lockPath, recoveryPath);
-    } catch {
-        return;
-    }
-    try {
-        const recovered = readSharedCacheLockOwner(recoveryPath);
-        if (!recovered || recovered.token !== observed.token || isPidAlive(recovered.pid)) {
-            try {
-                linkSync(recoveryPath, lockPath);
-            } catch {
-                // A successor already published a new lock.
-            }
-            return;
-        }
-    } finally {
-        try {
-            unlinkSync(recoveryPath);
-        } catch {
-            // Best effort cleanup of the recovery path.
-        }
-    }
-}
-
 function getSharedCacheLockPath(): string {
     return `${getSharedCachePath()}.lock`;
 }
@@ -247,6 +217,19 @@ function isPidAlive(pid: number): boolean {
     } catch {
         return false;
     }
+}
+
+function isSharedCacheLockAbandoned(lockPath: string): boolean {
+    if (!existsSync(lockPath)) {
+        return false;
+    }
+    const owner = readSharedCacheLockOwner(lockPath);
+    return !owner || !isPidAlive(owner.pid);
+}
+
+/** A leftover lock from a crashed writer must not keep a catalog authoritative. */
+export function isSharedCursorModelsCacheLockAbandoned(): boolean {
+    return isSharedCacheLockAbandoned(getSharedCacheLockPath());
 }
 
 function sleepMs(ms: number): void {
@@ -284,10 +267,11 @@ function withSharedCursorModelsCacheLock(fn: () => void): void {
                 if (code !== 'EEXIST') {
                     throw error;
                 }
-                const existing = readSharedCacheLockOwner(lockPath);
-                if (existing && !isPidAlive(existing.pid)) {
-                    recoverDeadSharedCacheLock(lockPath, existing);
-                    continue;
+                // Stale/dead locks fail closed. Pathname check-then-rename can
+                // move a successor's live lock under concurrent recoverers.
+                // Catalog writes are best-effort and skip rather than steal.
+                if (isSharedCacheLockAbandoned(lockPath)) {
+                    return;
                 }
             } finally {
                 rmSync(candidate, { force: true });
