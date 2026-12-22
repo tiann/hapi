@@ -223,9 +223,17 @@ function invokedOfficialCursorPowerShellLauncher(shimPath: string): string | nul
     const shimDir = dirname(realpathSync(shimPath));
     const hadDirToken = /%~dp0|%SCRIPT_DIR%/i.test(raw);
     const stripped = raw.replace(/%~dp0/gi, '').replace(/%SCRIPT_DIR%[\\/]?/gi, '');
-    const resolved = hadDirToken || (!isAbsolute(stripped) && !win32.isAbsolute(stripped))
-        ? join(shimDir, stripped.replace(/^[\\/]+/, ''))
-        : stripped;
+    // PowerShell -File resolves a plain relative path from the invocation cwd.
+    // Cursor ACP launches with the workspace as cwd, so only shim-relative
+    // tokens or an absolute sibling path can date the catalog.
+    let resolved: string;
+    if (hadDirToken) {
+        resolved = join(shimDir, stripped.replace(/^[\\/]+/, ''));
+    } else if (isAbsolute(stripped) || win32.isAbsolute(stripped)) {
+        resolved = stripped;
+    } else {
+        return null;
+    }
     if (!existsSync(resolved) || !statSync(resolved).isFile()) {
         return null;
     }
