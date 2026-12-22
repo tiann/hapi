@@ -526,9 +526,18 @@ export function NewSession(props: {
         [codexSupportedReasoningEfforts]
     )
 
+    // An import's model only narrows what this launch sends: effort and Fast mode
+    // stay stored, so clearing the import brings the new-session choices back.
+    const launchReasoningEffort = isCodexImport
+        && codexSupportedReasoningEfforts
+        && !codexSupportedReasoningEfforts.includes(modelReasoningEffort)
+        ? 'default'
+        : modelReasoningEffort
+
     useEffect(() => {
         if (
             agent !== 'codex'
+            || isCodexImport
             || modelReasoningEffort === 'default'
             || !codexSupportedReasoningEfforts
             || codexSupportedReasoningEfforts.includes(modelReasoningEffort)
@@ -536,7 +545,7 @@ export function NewSession(props: {
             return
         }
         setModelReasoningEffort('default')
-    }, [agent, codexSupportedReasoningEfforts, modelReasoningEffort])
+    }, [agent, codexSupportedReasoningEfforts, isCodexImport, modelReasoningEffort])
 
     const showCodexFastMode = agent === 'codex'
         && !codexModelsState.error
@@ -547,14 +556,13 @@ export function NewSession(props: {
         // Wait for the Codex model catalog to settle before clearing Fast;
         // otherwise Browse → remount restores serviceTier: 'fast' and this
         // effect would wipe it while models are still loading.
-        // An import only hides Fast, so clearing it brings the choice back.
-        if (agent === 'codex' && (codexModelsState.isLoading || keepsImportedCodexModel)) {
+        if (agent === 'codex' && (codexModelsState.isLoading || isCodexImport)) {
             return
         }
         if (!showCodexFastMode && serviceTier !== 'standard') {
             setServiceTier('standard')
         }
-    }, [agent, codexModelsState.isLoading, keepsImportedCodexModel, showCodexFastMode, serviceTier])
+    }, [agent, codexModelsState.isLoading, isCodexImport, showCodexFastMode, serviceTier])
     const cursorModelsState = useCursorModelsForMachine({
         api: props.api,
         machineId,
@@ -2066,13 +2074,13 @@ export function NewSession(props: {
                     && (!selectedModelSupportedEfforts || selectedModelSupportedEfforts.some((level) => level === effort))))
                 ? effort
                 : undefined
-            const resolvedModelReasoningEffort = effortWireField === 'modelReasoningEffort' && modelReasoningEffort !== 'default'
-                ? modelReasoningEffort
+            const resolvedModelReasoningEffort = effortWireField === 'modelReasoningEffort' && launchReasoningEffort !== 'default'
+                ? launchReasoningEffort
                 : undefined
             const preferredLaunchSettings = {
                 effort,
                 modelReasoningEffort,
-                ...(agent === 'codex' && (showCodexFastMode || keepsImportedCodexModel) ? { serviceTier } : {})
+                ...(agent === 'codex' && (showCodexFastMode || isCodexImport) ? { serviceTier } : {})
             }
             const resolvedServiceTier = agent === 'codex' && showCodexFastMode
                 ? serviceTier
@@ -2617,7 +2625,7 @@ export function NewSession(props: {
                     agent={agent}
                     effort={effort}
                     onEffortChange={setEffort}
-                    reasoningEffort={modelReasoningEffort}
+                    reasoningEffort={launchReasoningEffort}
                     onReasoningEffortChange={setModelReasoningEffort}
                     isDisabled={isFormDisabled || (agent === 'codex' && codexModelsState.isLoading)}
                     grokOptions={agent === 'grok' ? grokEffortOptions : undefined}
