@@ -687,7 +687,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           type: 'error',
           errorMessage: modelCheck.message,
           code: 'model_unavailable',
-          agent
+          agent,
+          // Preflight runs before exec; hub may delete the preallocated stub.
+          childStarted: false,
         };
       }
       if (options.validateDirectory && !(await options.validateDirectory(directory))) {
