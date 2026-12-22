@@ -39,6 +39,12 @@ type CachedUnconfirmedScope = {
 /** In-memory fallback per scope (`attemptId -> sessionId`) when storage is unavailable. */
 const unsavedAttemptsByScope = new Map<string, Map<string, string>>()
 const cachedUnconfirmedByScope = new Map<string, CachedUnconfirmedScope>()
+/**
+ * Attempt IDs currently in flight inside this tab so a concurrent standalone
+ * archive or dissolve success never deletes another live request's key before
+ * it settles.
+ */
+const inFlightAttemptIds = new Set<string>()
 const unconfirmedListeners = new Set<() => void>()
 let storageListenerAttached = false
 
@@ -187,9 +193,10 @@ export type UnconfirmedArchiveSnapshot = {
 }
 
 /**
- * Captures the retry records that already exist for `sessionId` when an
+ * Captures the failed retry records that already exist for `sessionId` when an
  * archive request begins so a delayed success clears only those records (and
- * its own) without erasing retries created later after an in-place reopen.
+ * its own) without erasing other live in-flight attempts or retries created
+ * later after an in-place reopen.
  */
 export function captureUnconfirmedArchiveSnapshot(
     scope: string | null,
@@ -202,7 +209,9 @@ export function captureUnconfirmedArchiveSnapshot(
     const unsaved = unsavedAttemptsByScope.get(scope ?? '')
     if (unsaved) {
         for (const [attemptId, sid] of unsaved.entries()) {
-            if (sid === sessionId) unsavedAttemptIds.push(attemptId)
+            if (sid === sessionId && !inFlightAttemptIds.has(attemptId)) {
+                unsavedAttemptIds.push(attemptId)
+            }
         }
     }
 
@@ -212,6 +221,8 @@ export function captureUnconfirmedArchiveSnapshot(
             for (let i = 0; i < localStorage.length; i += 1) {
                 const key = localStorage.key(i)
                 if (!key || !key.startsWith(prefix)) continue
+                const attemptId = key.slice(prefix.length)
+                if (inFlightAttemptIds.has(attemptId)) continue
                 if (localStorage.getItem(key) === sessionId) {
                     attemptKeys.push(key)
                 }
@@ -227,20 +238,14 @@ export function captureUnconfirmedArchiveSnapshot(
     return { scope, sessionId, attemptKeys, unsavedAttemptIds, hadLegacyEntry }
 }
 
-function beginUnconfirmedArchiveAttempt(
-    scope: string | null,
-    sessionId: string
-): { attemptId: string; snapshot: UnconfirmedArchiveSnapshot } {
-    const snapshot = captureUnconfirmedArchiveSnapshot(scope, sessionId)
-    const attemptId = randomId()
+function storeUnconfirmedRetryRecord(scope: string | null, attemptId: string, sessionId: string): { key?: string; unsavedId?: string } {
     if (scope) {
         const key = attemptKeyPrefix(scope) + attemptId
         try {
             localStorage.setItem(key, sessionId)
-            snapshot.attemptKeys.push(key)
             invalidateScopeCache(scope)
             notifyUnconfirmedChange()
-            return { attemptId, snapshot }
+            return { key }
         } catch { /* e.g. quota: keep the retry for this page at least */ }
     }
     const scopeKey = scope ?? ''
@@ -250,13 +255,40 @@ function beginUnconfirmedArchiveAttempt(
         unsavedAttemptsByScope.set(scopeKey, map)
     }
     map.set(attemptId, sessionId)
-    snapshot.unsavedAttemptIds.push(attemptId)
     invalidateScopeCache(scope)
     notifyUnconfirmedChange()
+    return { unsavedId: attemptId }
+}
+
+function beginUnconfirmedArchiveAttempt(
+    scope: string | null,
+    sessionId: string
+): { attemptId: string; snapshot: UnconfirmedArchiveSnapshot } {
+    const snapshot = captureUnconfirmedArchiveSnapshot(scope, sessionId)
+    const attemptId = randomId()
+    inFlightAttemptIds.add(attemptId)
+    const stored = storeUnconfirmedRetryRecord(scope, attemptId, sessionId)
+    if (stored.key) snapshot.attemptKeys.push(stored.key)
+    if (stored.unsavedId) snapshot.unsavedAttemptIds.push(stored.unsavedId)
     return { attemptId, snapshot }
 }
 
+function completeUnconfirmedArchiveAttempt(attemptId: string, snapshot: UnconfirmedArchiveSnapshot): void {
+    inFlightAttemptIds.delete(attemptId)
+    clearCapturedUnconfirmedArchive(snapshot)
+}
+
+function failUnconfirmedArchiveAttempt(scope: string | null, attemptId: string, sessionId: string): void {
+    inFlightAttemptIds.delete(attemptId)
+    // Remove the in-flight key (if still present) and write a fresh failed-retry
+    // key so even if a standalone archive from another tab overtook this request
+    // and removed the old key before an in-place reopen, this failure survives.
+    removeUnconfirmedArchiveAttempt(scope, attemptId)
+    storeUnconfirmedRetryRecord(scope, randomId(), sessionId)
+}
+
 function removeUnconfirmedArchiveAttempt(scope: string | null, attemptId: string): void {
+    inFlightAttemptIds.delete(attemptId)
     let changed = false
     const scopeKey = scope ?? ''
     const unsaved = unsavedAttemptsByScope.get(scopeKey)
@@ -410,10 +442,12 @@ export function DissolveGroupDialog(props: {
                 })
                 try {
                     await observer.mutate()
-                    clearCapturedUnconfirmedArchive(snapshot)
+                    completeUnconfirmedArchiveAttempt(attemptId, snapshot)
                 } catch (error) {
                     if (isGroupMembershipChangedError(error)) {
                         removeUnconfirmedArchiveAttempt(scope, attemptId)
+                    } else {
+                        failUnconfirmedArchiveAttempt(scope, attemptId, session.id)
                     }
                     throw error
                 } finally {

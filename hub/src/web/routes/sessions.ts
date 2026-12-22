@@ -1852,9 +1852,18 @@ export function createSessionsRoutes(
         if (engine instanceof Response) {
             return engine
         }
+        const rawId = c.req.param('id') ?? ''
         const sessionResult = requireSessionFromParam(c, engine)
         if (sessionResult instanceof Response) {
             return sessionResult
+        }
+        // A merged-away peer may redirect to a surviving row in a different
+        // group; reject redirected targets instead of mutating another group.
+        if (sessionResult.sessionId !== rawId) {
+            return c.json(
+                { error: 'Session group membership changed', code: 'group-membership-changed' },
+                409
+            )
         }
         const parsed = SessionGroupRequestSchema.safeParse(await c.req.json().catch(() => null))
         if (!parsed.success) {

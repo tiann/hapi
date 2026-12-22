@@ -2451,6 +2451,36 @@ describe('sessions routes', () => {
                 code: 'session-starting'
             })
         })
+
+        it('rejects a merged-session redirect on POST /sessions/:id/group instead of regrouping another group', async () => {
+            const calls: unknown[] = []
+            const survivor = createSession({
+                id: 'survivor-session',
+                active: true,
+                metadata: { path: '/tmp/project', host: 'localhost', flavor: 'claude', groupLeaderId: 'other-leader' }
+            })
+            const { app } = createApp(survivor, {
+                setSessionGroup: (...args) => {
+                    calls.push(args)
+                }
+            })
+
+            const response = await app.request('/api/sessions/stale-merged-id/group', {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    'x-hapi-follow-session-redirects': '1'
+                },
+                body: JSON.stringify({ action: 'lead' })
+            })
+
+            expect(response.status).toBe(409)
+            expect(await response.json()).toEqual({
+                error: 'Session group membership changed',
+                code: 'group-membership-changed'
+            })
+            expect(calls).toEqual([])
+        })
     })
 
     it('dispatches an archived source fork to the engine without requiring an active CLI', async () => {

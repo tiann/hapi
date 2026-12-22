@@ -615,4 +615,60 @@ describe('DissolveGroupDialog', () => {
         render(<RowProbe sessionId="member-b" />)
         expect(screen.getByTestId('remount-probe-member-b')).toHaveTextContent('retry')
     })
+
+    it('preserves a pending dissolve failure retry when a standalone archive overtakes it before an in-place reopen', async () => {
+        const leader = makeSummary({ id: 'leader-1' })
+        const member = makeSummary({
+            id: 'member-a',
+            metadata: { path: '/work/app', name: 'Member A', groupLeaderId: 'leader-1' }
+        })
+
+        let failDissolve!: (error: Error) => void
+        const dissolveArchive = vi.fn(() => new Promise<void>((_resolve, reject) => {
+            failDissolve = reject
+        }))
+
+        render(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <DissolveGroupDialog
+                            leader={leader}
+                            members={[member]}
+                            leaderTitle="Leader"
+                            api={{
+                                archiveSession: dissolveArchive,
+                                getSessions: vi.fn(async () => ({ sessions: [leader, member] })),
+                                getReadStateScope: () => 'scope-1'
+                            } as unknown as ApiClient}
+                            onClose={vi.fn()}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+
+        // 1. Dissolve starts and records its in-flight attempt key before reaching the hub.
+        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(dissolveArchive).toHaveBeenCalledTimes(1))
+        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
+
+        // 2a. Same-tab standalone archive overtakes and finishes first: snapshot skips live in-flight attempt.
+        const sameTabSnapshot = captureUnconfirmedArchiveSnapshot('scope-1', 'member-a')
+        clearCapturedUnconfirmedArchive(sameTabSnapshot)
+        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
+
+        // 2b. Even if a second tab's standalone archive cleared the old key in localStorage
+        // before an in-place reopen, the delayed dissolve's failure writes a fresh retry key.
+        window.localStorage.clear()
+        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(false)
+
+        // 3. Reopened member fails cleanup when the delayed dissolve finally arrives at the hub.
+        failDissolve(new Error('Runner cleanup unconfirmed'))
+        await waitFor(() => expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true))
+
+        // 4. Subsequent confirmed standalone archive clears the failed retry cleanly.
+        clearUnconfirmedArchive('scope-1', 'member-a')
+        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(false)
+    })
 })

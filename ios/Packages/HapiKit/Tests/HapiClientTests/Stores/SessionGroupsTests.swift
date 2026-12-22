@@ -745,4 +745,46 @@ struct SessionGroupsTests {
         #expect(firstOutcome == .succeeded)
         #expect(store.allUnconfirmedSessionIds == ["leader"])
     }
+
+    @Test func standaloneArchiveOvertakingPendingDissolvePreservesFailureRetry() async {
+        let leader = makeSession("leader", active: true)
+        let member = makeSession("member-a", active: true, groupLeaderId: "leader")
+        let store = SessionGroupDissolveStore(scope: "test", defaults: nil)
+        let gate = OverlapGate()
+        let failRecorder = ArchiveRecorder(failIds: ["member-a"])
+
+        // 1. Dissolve starts for member-a and pauses before reaching the hub.
+        let dissolveTask = Task {
+            await GroupDissolver.dissolve(
+                leader: leader,
+                allMembers: [member],
+                store: store,
+                archiveSession: { id, expected in
+                    await gate.pauseOldAttempt()
+                    try await failRecorder.archive(id, expectedGroup: expected)
+                },
+                fetchSessions: { [leader, member] },
+                refreshSessions: {}
+            )
+        }
+        await gate.waitUntilOldStarted()
+
+        // 2. Standalone archive overtakes the pending dissolve and succeeds first.
+        let standaloneSnapshot = store.captureSnapshot(sessionId: "member-a")
+        store.clearCaptured(standaloneSnapshot)
+        #expect(store.isUnconfirmed("member-a"))
+
+        // 3. Member reopens in place, delayed dissolve arrives and fails cleanup;
+        // its attempt token is still intact so failAttempt persists the retry.
+        await gate.releaseOld()
+        let outcome = await dissolveTask.value
+        #expect(outcome == .membersFailed(failed: 1, total: 1))
+        #expect(store.unconfirmedIds(forLeaderId: "leader") == ["member-a"])
+        #expect(store.allUnconfirmedSessionIds == ["member-a"])
+
+        // 4. Subsequent standalone archive captures and clears the failed retry cleanly.
+        let retrySnapshot = store.captureSnapshot(sessionId: "member-a")
+        store.clearCaptured(retrySnapshot)
+        #expect(store.allUnconfirmedSessionIds.isEmpty)
+    }
 }

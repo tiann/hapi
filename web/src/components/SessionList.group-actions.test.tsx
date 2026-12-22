@@ -101,4 +101,36 @@ describe('group member actions', () => {
         openMenu('member')
         expect(screen.queryByRole('menuitem', { name: 'Archive' })).toBeNull()
     })
+
+    it('invalidates the session list query when regrouping fails with a stale membership conflict', async () => {
+        const queryClient = new QueryClient()
+        const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+        const setSessionGroup = vi.fn(async () => {
+            throw new Error('Session group membership changed')
+        })
+        render(
+            <QueryClientProvider client={queryClient}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionList
+                            sessions={[makeSession({ id: 'member', metadata: { path: '/work/app', name: 'Member', groupLeaderId: 'old-lead' } })]}
+                            selectedSessionId={null}
+                            onSelect={vi.fn()}
+                            onNewSession={vi.fn()}
+                            onRefresh={vi.fn()}
+                            isLoading={false}
+                            renderHeader={false}
+                            api={{ setSessionGroup } as unknown as ApiClient}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+
+        openMenu('member')
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Make group leader' }))
+
+        await waitFor(() => expect(setSessionGroup).toHaveBeenCalledWith('member', 'lead'))
+        await waitFor(() => expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sessions'] }))
+    })
 })

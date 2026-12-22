@@ -373,13 +373,12 @@ public final class SessionGroupDissolveStore {
         unconfirmedByLeader[leaderId] ?? []
     }
 
-    /// Captures all active attempts and failed retries currently present for
-    /// `sessionId` when an archive request starts.
+    /// Captures all failed retries currently present for `sessionId` when an
+    /// archive request starts, intentionally excluding other live in-flight
+    /// attempts so an overtaking archive success cannot erase a pending
+    /// dissolve that later fails after an in-place reopen.
     public func captureSnapshot(sessionId: String) -> CleanupSnapshot {
         var tokens: Set<UUID> = []
-        for (token, record) in activeAttempts where record.sessionId == sessionId {
-            tokens.insert(token)
-        }
         for (token, record) in failedRetries where record.sessionId == sessionId {
             tokens.insert(token)
         }
@@ -402,22 +401,20 @@ public final class SessionGroupDissolveStore {
     }
 
     /// Completes an archive attempt on success, clearing only its own token and
-    /// the retries captured when the request started.
+    /// the failed retries captured when the request started.
     public func completeAttempt(token: UUID, snapshot: CleanupSnapshot) {
         activeAttempts.removeValue(forKey: token)
         failedRetries.removeValue(forKey: token)
         for capturedToken in snapshot.tokens {
-            activeAttempts.removeValue(forKey: capturedToken)
             failedRetries.removeValue(forKey: capturedToken)
         }
         rebuildUnconfirmedByLeader()
     }
 
-    /// Clears only the retries captured when a standalone archive request started.
+    /// Clears only the failed retries captured when a standalone archive request started.
     public func clearCaptured(_ snapshot: CleanupSnapshot) {
         guard !snapshot.tokens.isEmpty else { return }
         for capturedToken in snapshot.tokens {
-            activeAttempts.removeValue(forKey: capturedToken)
             failedRetries.removeValue(forKey: capturedToken)
         }
         rebuildUnconfirmedByLeader()

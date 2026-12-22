@@ -17,7 +17,8 @@ import { useLongPress } from '@/hooks/useLongPress'
 import { useLowRateAnimation } from '@/hooks/useLowRateAnimation'
 import { usePlatform } from '@/hooks/usePlatform'
 import { sessionArchiveMutationKey, sessionPinMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
-import { useMutationState } from '@tanstack/react-query'
+import { queryKeys } from '@/lib/query-keys'
+import { useMutationState, useQueryClient } from '@tanstack/react-query'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
@@ -2386,11 +2387,13 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         : false
     // A member can leave its group or take it over, without archiving anything.
     const groupLeaderId = s.metadata?.groupLeaderId
+    const queryClient = useQueryClient()
     const handleSetGroup = async (action: 'leave' | 'lead') => {
         if (!api) return
         try {
             await api.setSessionGroup(s.id, action)
         } catch (error) {
+            void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
             addToast({
                 title: t('session.group.failed'),
                 body: error instanceof Error ? error.message : t('dialog.error.default'),
