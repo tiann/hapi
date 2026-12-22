@@ -507,14 +507,17 @@ type AgyTurn = {
         afterStepIndex: number | null;
         echoed: boolean;
         recorded: boolean;
+        cancelled: boolean;
     }>;
     // Transcript step before this turn's prompt was sent (null until verified),
     // the last contiguous step checked for steers, the verified step_index of
-    // this turn's own prompt row once observed, already-ingested user steps,
-    // and rows awaiting attribution.
+    // this turn's own prompt row once observed, whether agy explicitly refused
+    // the main prompt before recording it, already-ingested user steps, and
+    // rows awaiting attribution.
     promptAfterStepIndex: number | null;
     steerTranscriptCursor: number;
     promptStepIndex: number | null;
+    promptRefused: boolean;
     ingestedUserStepIndices: Set<number>;
     pendingSteerTranscriptRows: Array<{
         stepIndex: number;
@@ -1603,6 +1606,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             promptAfterStepIndex: null,
             steerTranscriptCursor: -1,
             promptStepIndex: null,
+            promptRefused: false,
             ingestedUserStepIndices: new Set(),
             pendingSteerTranscriptRows: [],
             steerTranscriptTimer: null,
@@ -1751,7 +1755,18 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 }
             } catch (error) {
                 logger.warn('[agy-acp] prompt failed', error);
-                if (isAcpIndeterminateError(error)) this.backendLost = true;
+                if (isAcpIndeterminateError(error)) {
+                    this.backendLost = true;
+                } else if (
+                    !turn.aborted
+                    && !turn.sawActivity
+                    && turn.steersTaken === 0
+                    && turn.promptEcho.echo.length === 0
+                ) {
+                    // Explicit JSON-RPC refusal before any echo, output, or
+                    // steer: agy never recorded this prompt in its transcript.
+                    turn.promptRefused = true;
+                }
                 if (!turn.aborted) {
                     this.reportTurnError(`Antigravity prompt failed: ${errorMessage(error)}`);
                 }
@@ -2120,15 +2135,17 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         forgetEcho = () => {
             turn.steerSignals = turn.steerSignals.filter((entry) => entry.accept !== accept);
         };
-        turn.steerSignals.push({
+        const steerSignal: AgyTurn['steerSignals'][number] = {
             text: normalizeEcho(promptTextForEcho(steerPrompt)),
             echo: '',
             accept,
             transcriptText: promptTextForTranscript(steerPrompt),
             afterStepIndex: steerAfterStepIndex,
             echoed: false,
-            recorded: false
-        });
+            recorded: false,
+            cancelled: false
+        };
+        turn.steerSignals.push(steerSignal);
         turn.abandonSteers.push(markIndeterminate);
         this.watchSteerTranscript(turn);
 
@@ -2144,11 +2161,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
 
         void steer.completed.then((stopReason) => {
-            // Stop answers an open steer with `cancelled`; keep it eligible to
-            // own its own transcript row until final turn reconciliation so a
-            // staggered cancel cannot transfer its row to a later identical
-            // steer. Remaining unconfirmed steers are held for Retry/Cancel.
+            // Stop answers an open steer with `cancelled`; mark it cancelled so
+            // an ambiguous late echo cannot commit it ahead of a still-pending
+            // identical steer, while keeping it eligible for final turn
+            // transcript reconciliation. Remaining unconfirmed steers stay held
+            // for Retry/Cancel.
             if (stopReason === 'cancelled') {
+                steerSignal.cancelled = true;
                 if (this.turn === turn) turn.cancelledSteers.push(markIndeterminate);
                 else markIndeterminate();
                 return;
@@ -2160,6 +2179,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             else accept();
         }, (error) => {
             if (isAcpIndeterminateError(error)) {
+                steerSignal.cancelled = true;
                 if (this.turn === turn) {
                     this.backendLost = true;
                     turn.cancelledSteers.push(markIndeterminate);
@@ -2377,7 +2397,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
      */
     private recordUnseenTurnUserRows(turn: AgyTurn): void {
         const acpSessionId = this.acpSessionId;
-        if (turn.sentAt !== null && turn.promptStepIndex === null && acpSessionId && turn.promptAfterStepIndex !== null) {
+        if (turn.sentAt !== null && !turn.promptRefused && turn.promptStepIndex === null && acpSessionId && turn.promptAfterStepIndex !== null) {
             const read = readFreshAgyTranscriptStepsAfter(
                 this.brainDir,
                 acpSessionId,
@@ -2435,7 +2455,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 }
             }
         }
-        if (turn.sentAt !== null && turn.promptStepIndex === null) {
+        if (turn.sentAt !== null && !turn.promptRefused && turn.promptStepIndex === null) {
             if (turn.promptTranscriptText) {
                 this.priorTurnUnseenUserTexts.set(
                     turn.promptTranscriptText,
@@ -2644,11 +2664,35 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         for (const entry of unechoed()) {
             entry.echo = normalizeEcho(`${entry.echo} ${text}`).slice(-windowSize);
         }
+        const countNonOverlapping = (haystack: string, needle: string): number => {
+            let count = 0;
+            let pos = 0;
+            for (;;) {
+                const found = haystack.indexOf(needle, pos);
+                if (found === -1) return count;
+                count += 1;
+                pos = found + needle.length;
+            }
+        };
         for (;;) {
             const pending = unechoed();
             const match = pending
                 .filter((entry) => {
                     if (!entry.text || !entry.echo.includes(entry.text)) return false;
+                    // When a cancelled/indeterminate steer shares the same echo text
+                    // with another pending steer and fewer echoes have arrived than
+                    // competing steers, ownership is ambiguous: defer echo-based
+                    // commits so we do not commit a dropped steer instead of the
+                    // one agy actually took (transcript reconciliation still sees both).
+                    const competing = pending.filter(
+                        (other) => other.text === entry.text && other.echo.includes(entry.text)
+                    );
+                    if (competing.length > 1 && competing.some((other) => other.cancelled)) {
+                        const echoedCount = Math.min(
+                            ...competing.map((other) => countNonOverlapping(other.echo, entry.text))
+                        );
+                        if (echoedCount < competing.length) return false;
+                    }
                     // If every echoed occurrence of this steer could still be part
                     // of a longer pending steer (including a coalesced or partial
                     // image caption), wait until that longer steer's remaining

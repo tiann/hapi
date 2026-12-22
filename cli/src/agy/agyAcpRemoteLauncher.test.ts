@@ -3520,6 +3520,84 @@ describe('AgyAcpRemoteLauncher steer confirmed from the transcript', () => {
         }
     });
 
+    it('does not commit a cancelled steer from an ambiguous late echo belonging to a second identical steer', async () => {
+        const backend = new FakeAgyBackend();
+        const { queue, client, run, release } = await heldTurn(backend);
+
+        writeSteps([userInput('run the tests'), modelStep()]);
+        // Advance the prompt echo state so subsequent user_message_chunk echoes match steers.
+        backend.echo?.('run the tests');
+
+        queue.push('also lint', REVIEW, 'steer-1');
+        queue.push('also lint', REVIEW, 'steer-2');
+        expect(await steer(client, 'steer-1')).toEqual({ steered: true });
+        expect(await steer(client, 'steer-2')).toEqual({ steered: true });
+
+        // Stop cancels steer-1 first; then a single late echo arrives while steer-2 is still open.
+        backend.onCancel = () => {
+            backend.steerCompletions[0]!.resolve('cancelled');
+            setTimeout(() => {
+                backend.echo?.('also lint');
+                setTimeout(() => {
+                    backend.steerCompletions[1]!.resolve('cancelled');
+                    release();
+                }, 40);
+            }, 20);
+        };
+
+        await (client.rpcHandlerManager.handlers as Handlers).get(RPC_METHODS.Abort)!();
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+
+        // Neither steer may be falsely committed from the ambiguous single echo; both stay indeterminate.
+        expect(consumedSteer(client, 'steer-1')).toBe(0);
+        expect(consumedSteer(client, 'steer-2')).toBe(0);
+        expect(client.emitSteerIndeterminate).toHaveBeenCalledWith(['steer-1']);
+        expect(client.emitSteerIndeterminate).toHaveBeenCalledWith(['steer-2']);
+
+        queue.close();
+        await run;
+    });
+
+    it('confirms a steer before turn end on a verbatim retry after agy explicitly refuses the main prompt', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        let releaseRetry!: () => void;
+        backend.promptScripts.push(
+            async () => {
+                throw new Error('Model temporarily refused prompt');
+            },
+            async (onUpdate) => {
+                onUpdate({ type: 'tool_call', id: 't2', name: 'run_command', input: {}, status: 'in_progress' });
+                await new Promise<void>((resolve) => { releaseRetry = resolve; });
+            }
+        );
+
+        queue.push('run the build', REVIEW, 'turn-1');
+        const { run } = launch(session, [backend], { brainDir });
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+
+        // Resend the refused prompt verbatim and steer with a different message.
+        queue.push('run the build', REVIEW, 'turn-2');
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
+        writeSteps([userInput('run the build'), modelStep()]);
+
+        queue.push('also check lint', REVIEW, 'steer-retry');
+        expect(await steer(client, 'steer-retry')).toEqual({ steered: true });
+        writeSteps([userInput('also check lint')]);
+
+        await vi.waitFor(() => expect(consumedSteer(client, 'steer-retry')).toBe(1), { timeout: 3_000 });
+
+        releaseRetry();
+        backend.steerCompletions[0]!.resolve('end_turn');
+        await vi.waitFor(() => expect(
+            sessionEvents(client).filter((e) => (e as { type?: string } | null)?.type === 'ready')
+        ).toHaveLength(2));
+        expect(client.emitSteerIndeterminate).not.toHaveBeenCalled();
+        queue.close();
+        await run;
+    });
+
     it('confirms each steer agy folds into one step, and leaves a missing one to the turn end', async () => {
         const backend = new FakeAgyBackend();
         const { queue, client, run, release } = await heldTurn(backend);
