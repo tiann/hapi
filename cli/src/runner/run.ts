@@ -896,6 +896,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           };
         }
 
+        extraEnv = {
+          ...extraEnv,
+          // Keep relative PATH lookup on the runner cwd after the child enters the workspace.
+          HAPI_CURSOR_RESOLVE_CWD: process.cwd()
+        };
+
         // --cursor-worktree only when Cursor itself creates the worktree.
         const args = buildCliArgs(agent, cursorNativeWorktree ? options : { ...options, sessionType: 'simple' }, yolo);
 

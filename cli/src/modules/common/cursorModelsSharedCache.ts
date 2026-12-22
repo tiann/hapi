@@ -3,9 +3,9 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import lockfile from 'proper-lockfile';
 import type { CursorModelsResponse } from '@hapi/protocol/apiTypes';
-import { getAgentLaunchCommand, resolveExecutable } from '@/agent/agentLaunchCommand';
+import { resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
 import { resolveHapiHomeDir } from '@/configuration';
-import { getInvokedCwd } from '@/utils/invokedCwd';
+import { isBunCompiled, projectPath } from '@/projectPath';
 
 function getHapiHomeDir(): string {
     return resolveHapiHomeDir();
@@ -118,15 +118,14 @@ function readSharedCacheEnvelope(): SharedCacheEnvelope | null {
 
 /** Resolved Cursor binary identity, or null when it cannot be verified. */
 export function getResolvedCursorExecutableIdentity(
-    options: { cwd?: string } = {}
+    _options: { cwd?: string } = {}
 ): CursorExecutableIdentity | null {
-    const cwd = options.cwd ?? getInvokedCwd();
-    const resolved = resolveExecutable(getAgentLaunchCommand('cursor'), { cwd });
+    const resolved = resolveCursorLaunchCommand();
     if (!resolved) {
         return null;
     }
     try {
-        const path = resolve(cwd, resolved);
+        const path = resolved;
         const realPath = realpathSync(path);
         const stats = statSync(realPath);
         return {
@@ -156,8 +155,19 @@ export function readSharedCursorModelsCacheExecutableIdentity(): CursorExecutabl
     return identity;
 }
 
+/**
+ * Session-child cwd used by Cursor overlay / relative profile resolution.
+ * Compiled runners start the child in the workspace; source-mode Bun keeps
+ * `--cwd` at the CLI project root.
+ */
+export function getCursorSessionChildCwd(spawnDirectory: string): string {
+    return isBunCompiled() ? spawnDirectory : projectPath();
+}
+
 /** Effective Cursor profile directory used for catalog provenance. */
-export function getCursorCatalogProfileDir(): string {
+export function getCursorCatalogProfileDir(
+    options: { cwd?: string } = {}
+): string {
     const fromEnv = (typeof process.env.CURSOR_CONFIG_DIR === 'string'
         && process.env.CURSOR_CONFIG_DIR.length > 0
         ? process.env.CURSOR_CONFIG_DIR
@@ -166,7 +176,12 @@ export function getCursorCatalogProfileDir(): string {
             && process.env.HAPI_CURSOR_MCP_CONFIG_DIR.length > 0
             ? process.env.HAPI_CURSOR_MCP_CONFIG_DIR
             : undefined);
-    return resolve(getInvokedCwd(), fromEnv ?? join(homedir(), '.cursor'));
+    const candidate = resolve(options.cwd ?? process.cwd(), fromEnv ?? join(homedir(), '.cursor'));
+    try {
+        return realpathSync(candidate);
+    } catch {
+        return candidate;
+    }
 }
 
 /** Cross-process catalog for New Session while an ACP lock blocks `agent --list-models`. */
