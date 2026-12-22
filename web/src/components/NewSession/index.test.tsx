@@ -583,6 +583,23 @@ describe('NewSession launch preferences', () => {
         await waitFor(() => expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ agent: 'codex', model })))
     })
 
+    it('keeps a Codex family default when the machine or agent changes', async () => {
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'session-1' })
+        renderWithQuery(
+            <NewSession api={api} machines={[machine, { ...machine, id: 'machine-2' }]} initialMachineId="machine-1"
+                initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />,
+            { models: { codex: 'latest:terra' } }
+        )
+        await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent('latest:terra'))
+        fireEvent.change(screen.getByLabelText('machine-selector'), { target: { value: 'machine-2' } })
+        await waitFor(() => expect(screen.getByLabelText('machine-selector')).toHaveValue('machine-2'))
+        expect(screen.getByTestId('model')).toHaveTextContent('latest:terra')
+        fireEvent.click(screen.getByDisplayValue('claude'))
+        await waitFor(() => expect(screen.getByTestId('model')).not.toHaveTextContent('latest:terra'))
+        fireEvent.click(screen.getByDisplayValue('codex'))
+        await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent('latest:terra'))
+    })
+
     it('lets a family default give way to Follow CLI when the machine cannot list Codex models', async () => {
         mocks.codexModelsError = 'offline'
         mocks.nextModelValue = 'auto'
@@ -1496,6 +1513,20 @@ describe('NewSession launch preferences', () => {
 
         await selectCodexHistory()
         expect(screen.getByTestId('model')).toHaveTextContent('auto')
+    })
+
+    it('restores effort and Fast once an import with a less capable model is cleared', async () => {
+        savePreferredLaunchSettings('machine-1', 'codex', { effort: 'auto', modelReasoningEffort: 'xhigh', serviceTier: 'fast' })
+        const spawned = mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'session-1' })
+        await chooseCodexHistory('latest:sol')
+        pickModel('gpt-5.6-terra')
+        expect(screen.getByTestId('reasoning')).toHaveTextContent('default')
+        fireEvent.click(screen.getByRole('button', { name: 'codexSync.newSessionInline.clear' }))
+        await waitFor(() => expect(screen.getByTestId('reasoning')).toHaveTextContent('xhigh'))
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(spawned).toHaveBeenCalledWith(
+            expect.objectContaining({ model: 'latest:sol', modelReasoningEffort: 'xhigh', serviceTier: 'fast' })
+        ))
     })
 
     it('remembers Fast for new sessions across an import that could not offer it', async () => {
