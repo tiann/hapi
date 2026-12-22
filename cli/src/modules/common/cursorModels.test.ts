@@ -72,7 +72,7 @@ import { _resetAgentCliSpawnLeaseForTests } from '@hapi/protocol/agentCliSpawnLe
 
 function cursorAgentIdentityPath(agentPath: string): string {
     if (process.platform !== 'win32') {
-        return agentPath
+        return join(agentPath, '..', 'index.js')
     }
     return join(agentPath, '..', 'versions', '2026.01.01-aaaaaaa', 'index.js')
 }
@@ -90,6 +90,8 @@ function installFakeCursorAgent(): { path: string; restore: () => void } {
     writeFileSync(path, windows ? '@echo off\r\npowershell -File "%~dp0cursor-agent.ps1" %*\r\n' : '#!/bin/sh\nexit 0\n')
     if (!windows) {
         chmodSync(path, 0o755)
+        writeFileSync(join(binDir, 'node'), 'node')
+        writeFileSync(join(binDir, 'index.js'), 'v1')
     } else {
         writeFileSync(join(binDir, 'cursor-agent.ps1'), '# official launcher\n')
         const payloadDir = join(binDir, 'versions', '2026.01.01-aaaaaaa')

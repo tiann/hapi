@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import spawn from 'cross-spawn';
 import { resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
 import type { CursorModelsResponse, CursorModelSummary } from '@hapi/protocol/apiTypes';
@@ -459,6 +460,11 @@ function isEnvelopeTrusted(
         return false;
     }
     const profileCwd = cwd ? getCursorSessionChildCwd(cwd) : process.cwd();
+    try {
+        realpathSync(profileCwd);
+    } catch {
+        return false;
+    }
     if (!envelope.cursorProfile || envelope.cursorProfile !== getCursorCatalogProfileDir({ cwd: profileCwd })) {
         return false;
     }

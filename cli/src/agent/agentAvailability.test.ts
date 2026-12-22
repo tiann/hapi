@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import * as codexExecutable from '@/codex/utils/codexExecutable'
-import { executableCandidates, getAgentLaunchCommand, resolveCursorLaunchCommand, resolveExecutable } from './agentLaunchCommand'
+import { executableCandidates, getAgentLaunchCommand, isAbsoluteLaunchPath, resolveCursorLaunchCommand, resolveExecutable } from './agentLaunchCommand'
 import { getAgentAvailability } from './agentAvailability'
 
 async function makeExecutable(directory: string, name: string): Promise<string> {
@@ -104,6 +104,13 @@ describe('agent executable resolution', () => {
             HAPI_CURSOR_PATH: 'bin/agent',
             PATH: join(workspace, 'bin'),
         })).toEqual({ agent: 'cursor', available: false, reason: 'invalid_configuration' })
+    })
+
+    it('accepts a Windows forward-slash UNC HAPI_CURSOR_PATH', async () => {
+        expect(isAbsoluteLaunchPath('//server/share/Cursor/agent.exe', 'win32')).toBe(true)
+        expect(isAbsoluteLaunchPath('\\\\server\\share\\Cursor\\agent.exe', 'win32')).toBe(true)
+        expect(isAbsoluteLaunchPath('/opt/cursor/agent', 'win32')).toBe(false)
+        expect(isAbsoluteLaunchPath('C:/Tools/agent.exe', 'win32')).toBe(true)
     })
 
     it('fails closed when HAPI_CURSOR_PATH is absolute only on the other OS', async () => {

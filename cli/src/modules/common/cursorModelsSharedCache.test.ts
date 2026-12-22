@@ -1,9 +1,10 @@
 import { afterAll, afterEach, describe, expect, test } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
     cursorExecutableIdentityFromResolvedPath,
+    getCursorCatalogProfileDir,
     readSharedCursorModelsCache,
     readSharedCursorModelsCacheEnvelope,
     writeSharedCursorModelsCache,
@@ -252,18 +253,72 @@ describe('cursorModelsSharedCache', () => {
         }
     });
 
-    test('keeps Unix identity on the versioned cursor-agent binary', () => {
+    test('keeps Unix identity on the versioned cursor-agent payload', () => {
         const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-unix-identity-'));
         try {
             const payloadDir = join(root, 'versions', '2026.01.01-aaaaaaa');
             mkdirSync(payloadDir, { recursive: true });
             const binary = join(payloadDir, 'cursor-agent');
+            const payload = join(payloadDir, 'index.js');
             writeFileSync(binary, '#!/bin/sh\nexit 0\n');
             writeFileSync(join(payloadDir, 'node'), 'node');
-            writeFileSync(join(payloadDir, 'index.js'), 'index');
+            writeFileSync(payload, 'index');
             const identity = cursorExecutableIdentityFromResolvedPath(binary);
-            expect(identity?.realPath).toBe(binary);
+            expect(identity?.realPath).toBe(payload);
         } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    test('refuses identity for an opaque Unix wrapper', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-unix-wrapper-'));
+        try {
+            const wrapper = join(root, 'agent');
+            writeFileSync(wrapper, '#!/bin/sh\nexec /opt/cursor/agent "$@"\n');
+            expect(cursorExecutableIdentityFromResolvedPath(wrapper)).toBeNull();
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    test('dates Unix identity from the payload when the launcher script stays put', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-unix-payload-'));
+        try {
+            const payloadDir = join(root, 'install');
+            mkdirSync(payloadDir, { recursive: true });
+            const launcher = join(payloadDir, 'cursor-agent');
+            const payload = join(payloadDir, 'index.js');
+            writeFileSync(launcher, '#!/bin/sh\nexit 0\n');
+            writeFileSync(join(payloadDir, 'node'), 'node-v1');
+            writeFileSync(payload, 'payload-v1');
+            const before = cursorExecutableIdentityFromResolvedPath(launcher);
+            writeFileSync(payload, 'payload-v2-changed');
+            const after = cursorExecutableIdentityFromResolvedPath(launcher);
+            expect(before?.realPath).toBe(payload);
+            expect(after?.realPath).toBe(payload);
+            expect(after?.size).not.toBe(before?.size);
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    test('canonicalizes a symlinked workspace before resolving a relative Cursor profile', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-symlink-profile-'));
+        const previousConfig = process.env.CURSOR_CONFIG_DIR;
+        try {
+            const realWorkspace = join(root, 'data', 'repo');
+            const linkParent = join(root, 'work');
+            mkdirSync(realWorkspace, { recursive: true });
+            mkdirSync(linkParent, { recursive: true });
+            const profile = join(root, 'data', 'cursor-profile');
+            mkdirSync(profile, { recursive: true });
+            const link = join(linkParent, 'repo');
+            symlinkSync(realWorkspace, link);
+            process.env.CURSOR_CONFIG_DIR = '../cursor-profile';
+            expect(getCursorCatalogProfileDir({ cwd: link })).toBe(realpathSync(profile));
+        } finally {
+            if (previousConfig === undefined) delete process.env.CURSOR_CONFIG_DIR;
+            else process.env.CURSOR_CONFIG_DIR = previousConfig;
             rmSync(root, { recursive: true, force: true });
         }
     });
