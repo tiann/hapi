@@ -98,11 +98,15 @@ export function endLiveText(sessionId: string, streamId: string): void {
 /** Marks streams as replaced. They stay visible until the chat shows `message`. */
 export function completeLiveText(sessionId: string, message: { id: string; content: unknown }): void {
     const session = sessions.get(sessionId)
-    if (!session || session.streams.size === 0) return
+    if (!session) return
     let completed = false
     for (const streamId of getCompletedLiveStreamIds(message.content)) {
         const stream = session.streams.get(streamId)
-        if (!stream) continue
+        if (!stream) {
+            // A reconnect dropped the stream, but its last view can still be on screen.
+            completed ||= session.views.some((view) => view.streamId === streamId)
+            continue
+        }
         completed = true
         stream.completedBy = message.id
         messagesShownLive.add(message.id)
