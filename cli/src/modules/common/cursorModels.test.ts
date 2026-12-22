@@ -1,4 +1,4 @@
-import { afterAll, afterEach, describe, expect, test, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { setCursorAcpModelsSnapshot } from '@/cursor/utils/cursorAcpModelsBridge'
 import { chmodSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -158,6 +158,19 @@ composer-2.5 - Composer 2.5
 })
 
 describe('listCursorModels', () => {
+    let fakeAgent: { path: string; restore: () => void } | null = null
+
+    beforeEach(() => {
+        // CI has no Cursor install. The probe now refuses to spawn a bare
+        // `agent`, so list-models tests need a resolvable binary on PATH.
+        fakeAgent = installFakeCursorAgent()
+    })
+
+    afterEach(() => {
+        fakeAgent?.restore()
+        fakeAgent = null
+    })
+
     test('does not spawn agent --list-models while ACP transport is active', async () => {
         vi.mocked(isAgentAcpTransportActive).mockReturnValue(true)
         writeSharedCursorModelsCache({
