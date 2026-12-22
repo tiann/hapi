@@ -210,6 +210,14 @@ function readLauncherText(filePath: string): string | null {
     }
 }
 
+function shimAssignsScriptDirFromOwnDirectory(text: string): boolean {
+    const assignments = [...text.matchAll(/^\s*set\s+"?SCRIPT_DIR"?\s*=\s*"?([^"\r\n]*)"?/gim)];
+    if (assignments.length === 0) {
+        return false;
+    }
+    return assignments.every((match) => /^%~dp0\\?$/i.test(match[1].trim()));
+}
+
 function invokedOfficialCursorPowerShellLauncher(shimPath: string): string | null {
     const text = readLauncherText(shimPath) ?? readLauncherText(realpathSync(shimPath));
     if (!text) {
@@ -221,7 +229,12 @@ function invokedOfficialCursorPowerShellLauncher(shimPath: string): string | nul
         return null;
     }
     const shimDir = dirname(realpathSync(shimPath));
-    const hadDirToken = /%~dp0|%SCRIPT_DIR%/i.test(raw);
+    const usesDp0 = /%~dp0/i.test(raw);
+    const usesScriptDir = /%SCRIPT_DIR%/i.test(raw);
+    if (usesScriptDir && !shimAssignsScriptDirFromOwnDirectory(text)) {
+        return null;
+    }
+    const hadDirToken = usesDp0 || usesScriptDir;
     const stripped = raw.replace(/%~dp0/gi, '').replace(/%SCRIPT_DIR%[\\/]?/gi, '');
     // PowerShell -File resolves a plain relative path from the invocation cwd.
     // Cursor ACP launches with the workspace as cwd, so only shim-relative
