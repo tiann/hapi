@@ -45,6 +45,15 @@ describe('Grok command selection', () => {
         expect(grokLoop).toHaveBeenCalledWith(expect.objectContaining({ command: '/opt/unified/agent' }))
     })
 
+    it('reports a missing CLI before creating a HAPI session', async () => {
+        vi.mocked(resolveNewGrokCommand).mockReturnValue(undefined)
+        vi.mocked(requireGrokExecutable).mockImplementation(() => { throw new Error('not installed') })
+
+        await expect(runGrok()).rejects.toThrow('not installed')
+
+        expect(bootstrapSession).not.toHaveBeenCalled()
+    })
+
     it.each([
         [undefined, undefined],
         ['hapi-session', undefined],

@@ -39,6 +39,9 @@ export async function runGrok(opts: {
     logger.debug(`[grok] Starting with options: startedBy=${startedBy}, startingMode=${startingMode}`)
 
     const newCommand = opts.existingSessionId || opts.resumeSessionId ? undefined : resolveNewGrokCommand()
+    // Without a HAPI row yet, a missing CLI fails here, before one is created.
+    const newExecutable = newCommand?.executable
+        ?? (opts.existingSessionId || opts.reservedSessionId ? undefined : requireGrokExecutable())
     const initialState: AgentState = { controlledByUser: false }
     const bootstrap = opts.existingSessionId
         ? await bootstrapExistingSession({
@@ -127,7 +130,7 @@ export async function runGrok(opts: {
     try {
         await grokLoop({
             path: workingDirectory,
-            command: newCommand?.executable ?? requireGrokExecutable(bootstrap.metadata.grokCommand),
+            command: newExecutable ?? requireGrokExecutable(bootstrap.metadata.grokCommand),
             hapiSessionId: sessionInfo.id,
             startingMode,
             startedBy,
