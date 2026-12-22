@@ -376,10 +376,10 @@ const museai = defineFlavor({
     nativeIdentityBinding: null,
     nativeTranscriptImport: null,
     nativeChatStore: null,
-    // museai-acp is installed and logged in per runner host, like the other
-    // locally-launched ACP CLIs (agy/grok/kimi/pi/dsh) rather than a
-    // cloud-API flavor like gemini.
-    machineScopedNativeId: true,
+    // museai-acp ids are account-global (`sess-…`), not per-install, so the
+    // same id on another machine is the same conversation — like gemini,
+    // unlike the other locally-launched ACP CLIs (agy/grok/kimi/pi/dsh).
+    machineScopedNativeId: false,
     nativeIdRecoveryFromMessages: null,
     // museai-acp never advertises `rewindToMessage` (no rewind-related code
     // exists anywhere under cli/src/museai), so it carries the same

@@ -359,13 +359,15 @@ describe('resolveNativeIdDedupIdentity', () => {
 
 describe('native id declaration table', () => {
     // The same native id on another machine is a separate conversation for
-    // machine-scoped flavors. Only gemini keeps one identity across machines.
+    // machine-scoped flavors. gemini and museai keep one identity across
+    // machines — gemini by design, museai because its ids are account-global
+    // (`sess-…`) rather than per-install.
     const TABLE = [
         ['agy', 'agySessionId', 'native-id', true, null, null, null, null],
         ['claude', 'claudeSessionId', 'native-id', true, 'claude', null, null, null],
         ['codex', 'codexSessionId', 'native-id', true, 'codex', 'codex', null, 'codex-runtime'],
         ['dsh', 'dshSessionId', 'confirmed-dsh', true, null, null, null, null],
-        ['museai', 'museaiSessionId', null, true, null, null, null, null],
+        ['museai', 'museaiSessionId', null, false, null, null, null, null],
         ['copilot', 'copilotSessionId', 'native-id', true, null, null, null, null],
         ['cursor', 'cursorSessionId', 'native-id', true, null, null, 'cursor', null],
         ['gemini', 'geminiSessionId', 'native-id', false, null, null, null, null],
