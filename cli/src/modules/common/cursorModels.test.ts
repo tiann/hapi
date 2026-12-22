@@ -87,7 +87,7 @@ function installFakeCursorAgent(): { path: string; restore: () => void } {
             .find((entry) => entry.toLowerCase() === '.cmd') ?? '.cmd')
         : ''
     const path = join(binDir, windows ? `agent${pathExtCmd}` : 'agent')
-    writeFileSync(path, windows ? '@echo off\r\npowershell -File "%~dp0cursor-agent.ps1" %*\r\n' : '#!/bin/sh\nexit 0\n')
+    writeFileSync(path, windows ? '@echo off\r\npowershell -File "%~dp0cursor-agent.ps1" %*\r\n' : '#!/bin/sh\nSCRIPT_DIR="$(dirname "$0")"\nNODE_BIN="$SCRIPT_DIR/node"\nexec "$NODE_BIN" "$SCRIPT_DIR/index.js" "$@"\n')
     if (!windows) {
         chmodSync(path, 0o755)
         writeFileSync(join(binDir, 'node'), 'node')

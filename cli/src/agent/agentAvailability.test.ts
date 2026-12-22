@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import * as codexExecutable from '@/codex/utils/codexExecutable'
-import { executableCandidates, getAgentLaunchCommand, isAbsoluteLaunchPath, resolveCursorLaunchCommand, resolveExecutable } from './agentLaunchCommand'
+import { executableCandidates, getAgentLaunchCommand, getCursorResolveCwd, isAbsoluteLaunchPath, pinCursorResolveCwdToProcess, resolveCursorLaunchCommand, resolveExecutable } from './agentLaunchCommand'
 import { getAgentAvailability } from './agentAvailability'
 
 async function makeExecutable(directory: string, name: string): Promise<string> {
@@ -111,6 +111,18 @@ describe('agent executable resolution', () => {
         expect(isAbsoluteLaunchPath('\\\\server\\share\\Cursor\\agent.exe', 'win32')).toBe(true)
         expect(isAbsoluteLaunchPath('/opt/cursor/agent', 'win32')).toBe(false)
         expect(isAbsoluteLaunchPath('C:/Tools/agent.exe', 'win32')).toBe(true)
+    })
+
+    it('pins Cursor lookup to the runner cwd over an inherited resolve directory', () => {
+        const previous = process.env.HAPI_CURSOR_RESOLVE_CWD
+        process.env.HAPI_CURSOR_RESOLVE_CWD = '/tmp/inherited-session-cwd'
+        try {
+            expect(pinCursorResolveCwdToProcess()).toBe(process.cwd())
+            expect(getCursorResolveCwd()).toBe(process.cwd())
+        } finally {
+            if (previous === undefined) delete process.env.HAPI_CURSOR_RESOLVE_CWD
+            else process.env.HAPI_CURSOR_RESOLVE_CWD = previous
+        }
     })
 
     it('fails closed when HAPI_CURSOR_PATH is absolute only on the other OS', async () => {
