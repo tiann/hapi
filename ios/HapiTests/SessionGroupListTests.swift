@@ -520,7 +520,7 @@ final class SessionGroupListTests: XCTestCase {
 
         // SSE reopens the leader in place while the dissolve alert is still open.
         sessions.sessions[0].active = true
-        sessions.sessions[0].metadata?.lifecycleState = SessionLifecycle.active
+        sessions.sessions[0].metadata?.lifecycleState = SessionLifecycle.running
         sessions.sessions[0].metadata?.archiveCleanupUnconfirmed = nil
 
         model.dissolveGroup(
@@ -550,7 +550,7 @@ final class SessionGroupListTests: XCTestCase {
 
         // Simulate SSE reopening the session in place while the row menu is open.
         sessions.sessions[0].active = true
-        sessions.sessions[0].metadata?.lifecycleState = SessionLifecycle.active
+        sessions.sessions[0].metadata?.lifecycleState = SessionLifecycle.running
         sessions.sessions[0].metadata?.archiveCleanupUnconfirmed = nil
 
         model.archiveSession(sessionId: "s1", cleanupOnly: true)

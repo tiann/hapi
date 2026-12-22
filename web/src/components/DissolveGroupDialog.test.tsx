@@ -801,7 +801,7 @@ describe('DissolveGroupDialog', () => {
         const reopenedLeader = makeSummary({
             id: 'leader-1',
             active: true,
-            metadata: { path: '/work/app', name: 'Leader', lifecycleState: 'active' }
+            metadata: { path: '/work/app', name: 'Leader', lifecycleState: 'running' }
         })
         const activeMember = makeSummary({
             id: 'member-1',
@@ -890,7 +890,7 @@ describe('DissolveGroupDialog', () => {
         const reopenedLeader = makeSummary({
             id: 'leader-1',
             active: true,
-            metadata: { path: '/work/app', name: 'Leader', lifecycleState: 'active' }
+            metadata: { path: '/work/app', name: 'Leader', lifecycleState: 'running' }
         })
         const archivedMember = makeSummary({
             id: 'member-1',

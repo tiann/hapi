@@ -223,7 +223,7 @@ describe('group member actions', () => {
             metadata: {
                 path: '/work/app',
                 name: 'Cleanup row',
-                lifecycleState: 'active',
+                lifecycleState: 'running',
                 groupLeaderId: 'leader-1'
             }
         })
