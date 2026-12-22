@@ -19,11 +19,17 @@ const DEFAULT_COMMANDS: Record<AgentFlavor, string> = {
     pi: 'pi',
 }
 
-function isAbsoluteLaunchPath(value: string): boolean {
-    if (process.platform === 'win32') {
+export function isAbsoluteLaunchPath(
+    value: string,
+    platform: NodeJS.Platform = process.platform
+): boolean {
+    if (platform === 'win32') {
         // Drive-qualified or UNC only. Current-drive `\foo` / `/foo` would
-        // change meaning if the child changes directories.
-        return /^[a-zA-Z]:[\\/]/.test(value) || value.startsWith('\\\\')
+        // change meaning if the child changes directories. Windows accepts
+        // UNC roots with either slash style.
+        return /^[a-zA-Z]:[\\/]/.test(value)
+            || value.startsWith('\\\\')
+            || value.startsWith('//')
     }
     return isAbsolute(value)
 }

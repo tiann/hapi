@@ -42,7 +42,7 @@ function writeWindowsCursorPayload(installRoot: string, stamp = 'v1'): string {
 
 function cursorAgentIdentityPath(agentPath: string): string {
     if (process.platform !== 'win32') {
-        return agentPath;
+        return join(agentPath, '..', 'index.js');
     }
     return join(agentPath, '..', 'versions', '2026.01.01-aaaaaaa', 'index.js');
 }
@@ -64,6 +64,8 @@ function writeCursorAgentFixture(dir: string): string {
     writeFileSync(path, windows ? '@echo off\r\npowershell -File "%~dp0cursor-agent.ps1" %*\r\n' : '#!/bin/sh\nexit 0\n');
     if (!windows) {
         chmodSync(path, 0o755);
+        writeFileSync(join(dir, 'node'), 'node');
+        writeFileSync(join(dir, 'index.js'), 'v1');
     } else {
         writeWindowsCursorPayload(dir);
     }
@@ -594,10 +596,18 @@ describe('checkSpawnModel', () => {
         const versions = mkdtempSync(join(tmpdir(), 'hapi-cursor-symlink-ver-'));
         const previousPath = process.env.PATH;
         try {
-            const first = join(versions, 'agent-a');
-            const second = join(versions, 'agent-b');
+            const firstDir = join(versions, 'a');
+            const secondDir = join(versions, 'b');
+            mkdirSync(firstDir, { recursive: true });
+            mkdirSync(secondDir, { recursive: true });
+            const first = join(firstDir, 'agent');
+            const second = join(secondDir, 'agent');
             writeFileSync(first, '#!/bin/sh\nexit 0\n');
             writeFileSync(second, '#!/bin/sh\nexit 0\n');
+            writeFileSync(join(firstDir, 'node'), 'node-a');
+            writeFileSync(join(firstDir, 'index.js'), 'payload-a');
+            writeFileSync(join(secondDir, 'node'), 'node-b');
+            writeFileSync(join(secondDir, 'index.js'), 'payload-b');
             chmodSync(first, 0o755);
             chmodSync(second, 0o755);
             const stamp = new Date('2026-01-01T00:00:00Z');

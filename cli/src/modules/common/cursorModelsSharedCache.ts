@@ -302,7 +302,27 @@ function resolveCursorIdentityTarget(resolved: string): string | null {
         }
         return officialWindowsCursorPayload(dirname(ps1));
     }
+    const unixPayload = cursorPayloadIndex(dirname(realPath));
+    if (unixPayload) {
+        // Official Unix cursor-agent is a shell script that execs sibling
+        // node + index.js. Date the payload, not the wrapper.
+        return unixPayload;
+    }
+    if (fileLooksLikeShebang(realPath)) {
+        // Opaque wrappers can exec a separately updated install. Unknown
+        // provenance cannot reject a model.
+        return null;
+    }
     return realPath;
+}
+
+function fileLooksLikeShebang(filePath: string): boolean {
+    try {
+        const text = readFileSync(filePath, 'utf8');
+        return text.startsWith('#!');
+    } catch {
+        return false;
+    }
 }
 
 function uniqueExistingFiles(paths: string[]): string[] {
@@ -418,7 +438,13 @@ export function getCursorCatalogProfileDir(
             && process.env.HAPI_CURSOR_MCP_CONFIG_DIR.length > 0
             ? process.env.HAPI_CURSOR_MCP_CONFIG_DIR
             : undefined);
-    const candidate = resolve(options.cwd ?? process.cwd(), fromEnv ?? join(homedir(), '.cursor'));
+    let cwd = options.cwd ?? process.cwd();
+    try {
+        cwd = realpathSync(cwd);
+    } catch {
+        // Keep the unresolved cwd; callers that cannot verify it skip rejection.
+    }
+    const candidate = resolve(cwd, fromEnv ?? join(homedir(), '.cursor'));
     try {
         return realpathSync(candidate);
     } catch {
