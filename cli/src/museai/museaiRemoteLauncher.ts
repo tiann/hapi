@@ -957,15 +957,28 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
      * (re)established backend. A fresh session's adapter default is
      * cloud_muse, so a stored cloud_muse needs no RPC to confirm. A RESUMED
      * session may already be running whatever mode it was last switched to
-     * — the metadata write for a mode switch can lag behind it — so resumed
-     * sessions always confirm through the RPC, in either direction, instead
-     * of trusting a default that only holds for fresh sessions.
+     * — the metadata write for a mode switch can lag behind it — so a resume
+     * first tries to read the adapter's own report of its current mode
+     * (session/load's response populates the `mode` config option's
+     * currentValue, same mechanism already used for `model`) rather than
+     * trust stored metadata that might be behind. Only when that isn't
+     * available does it fall back to confirming the stored/requested value
+     * through the RPC, in either direction.
      */
     private async applyStoredOperatingMode(
         backend: ReturnType<typeof createMuseaiBackend>,
         acpSessionId: string,
         resumed: boolean
     ): Promise<void> {
+        if (resumed) {
+            const observed = backend.getConfigOptionByCategory(acpSessionId, 'mode')?.currentValue
+            if (observed === 'cloud_muse' || observed === 'local_coding') {
+                this.currentOperatingMode = observed
+                this.session.setOperatingMode(observed)
+                this.session.pushKeepAlive()
+                return
+            }
+        }
         const mode = this.currentOperatingMode ?? this.opts.operatingMode ?? 'cloud_muse'
         if (mode === 'cloud_muse' && !resumed) {
             // The adapter's own default on a fresh session; no RPC needed to confirm it.
