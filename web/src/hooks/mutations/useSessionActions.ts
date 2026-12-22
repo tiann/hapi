@@ -6,7 +6,7 @@ import type { CodexCollaborationMode, CopilotAgentMode, PermissionMode, SessionR
 import type { ReopenSessionResponse } from '@hapi/protocol/apiTypes'
 import { queryKeys } from '@/lib/query-keys'
 import { clearMessageWindow } from '@/lib/message-window-store'
-import { clearUnconfirmedArchive } from '@/components/DissolveGroupDialog'
+import { clearCapturedUnconfirmedArchive, captureUnconfirmedArchiveSnapshot } from '@/components/DissolveGroupDialog'
 import { isKnownFlavor } from '@hapi/protocol'
 
 export const sessionModelMutationKey = (sessionId: string) => ['session-model', sessionId] as const
@@ -103,14 +103,11 @@ export function useSessionActions(
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')
             }
+            const snapshot = captureUnconfirmedArchiveSnapshot(api.getReadStateScope?.() ?? null, sessionId)
             await api.archiveSession(sessionId)
+            clearCapturedUnconfirmedArchive(snapshot)
         },
-        onSuccess: () => {
-            if (sessionId) {
-                clearUnconfirmedArchive(api?.getReadStateScope?.() ?? null, sessionId)
-            }
-            void invalidateSession()
-        },
+        onSuccess: () => void invalidateSession(),
     })
 
     const reopenMutation = useMutation<ReopenSessionResponse, Error, void>({

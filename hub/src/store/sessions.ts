@@ -701,7 +701,8 @@ export function setSessionGroup(
     db: Database,
     sessionId: string,
     action: 'leave' | 'lead',
-    namespace: string
+    namespace: string,
+    beforeUpdate?: (affectedSessionIds: readonly string[]) => void
 ): string[] {
     return db.transaction((): string[] => {
         const target = getSessionByNamespace(db, sessionId, namespace)
@@ -730,6 +731,14 @@ export function setSessionGroup(
             if (priorLeader && priorLeader.id !== sessionId) {
                 updates.push({ stored: priorLeader, nextLeaderId: sessionId })
             }
+        }
+
+        if (beforeUpdate) {
+            const affectedIds = updates.map(({ stored }) => stored.id)
+            if (action === 'lead' && oldLeader !== sessionId && !affectedIds.includes(oldLeader)) {
+                affectedIds.push(oldLeader)
+            }
+            beforeUpdate(affectedIds)
         }
 
         const changed: string[] = []

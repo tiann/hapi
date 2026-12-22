@@ -356,6 +356,14 @@ function ownsSingleWorkerSteerDelivery(flavor: string | null | undefined): boole
     return flavor === 'opencode' || flavor === 'claude' || flavor === 'grok'
 }
 
+/** Thrown when a client attempts to regroup a session while an archive is in flight for it or its group. */
+export class SessionGroupArchiveConflictError extends Error {
+    constructor(message = 'Session archive is in progress; retry after it finishes') {
+        super(message)
+        this.name = 'SessionGroupArchiveConflictError'
+    }
+}
+
 export class SyncEngine {
     private readonly archiveRequests = new Map<string, Promise<void>>()
     // KillSession's beforeKill drain completes before the CLI's async cleanup
@@ -5486,7 +5494,13 @@ export class SyncEngine {
 
     /** A group member leaves its group, or takes it over. */
     setSessionGroup(sessionId: string, action: 'leave' | 'lead'): void {
-        this.sessionCache.setSessionGroup(sessionId, action)
+        this.sessionCache.setSessionGroup(sessionId, action, (affectedIds) => {
+            for (const id of affectedIds) {
+                if (this.archiveRequests.has(id)) {
+                    throw new SessionGroupArchiveConflictError()
+                }
+            }
+        })
     }
 
     async suggestSessionTitle(sessionId: string): Promise<string> {

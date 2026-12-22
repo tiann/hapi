@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import { Hono } from 'hono'
-import type { Session, SyncEngine } from '../../sync/syncEngine'
+import { SessionGroupArchiveConflictError, type Session, type SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { createSessionsRoutes } from './sessions'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
@@ -2401,6 +2401,30 @@ describe('sessions routes', () => {
                 code: 'group-membership-changed'
             })
             expect(calls).toEqual([])
+        })
+
+        it('returns 409 session-archive-in-progress when regrouping conflicts with an in-flight archive', async () => {
+            const session = createSession({
+                active: true,
+                metadata: { path: '/tmp/project', host: 'localhost', flavor: 'claude', groupLeaderId: 'leader-1' }
+            })
+            const { app } = createApp(session, {
+                setSessionGroup: () => {
+                    throw new SessionGroupArchiveConflictError()
+                }
+            })
+
+            const response = await app.request('/api/sessions/session-1/group', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ action: 'lead' })
+            })
+
+            expect(response.status).toBe(409)
+            expect(await response.json()).toEqual({
+                error: 'Session archive is in progress; retry after it finishes',
+                code: 'session-archive-in-progress'
+            })
         })
     })
 

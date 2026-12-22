@@ -190,8 +190,13 @@ export class SessionStore {
         return setSessionPinMode(this.db, id, mode, namespace)
     }
 
-    setSessionGroup(id: string, action: 'leave' | 'lead', namespace: string): string[] {
-        return setSessionGroup(this.db, id, action, namespace)
+    setSessionGroup(
+        id: string,
+        action: 'leave' | 'lead',
+        namespace: string,
+        beforeUpdate?: (affectedSessionIds: readonly string[]) => void
+    ): string[] {
+        return setSessionGroup(this.db, id, action, namespace, beforeUpdate)
     }
 
     touchSessionUpdatedAt(id: string, updatedAt: number, namespace: string): boolean {

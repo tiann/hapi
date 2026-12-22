@@ -6,7 +6,14 @@ import type { SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider } from '@/lib/toast-context'
 import { queryKeys } from '@/lib/query-keys'
-import { clearUnconfirmedArchive, DissolveGroupDialog, hasUnconfirmedArchive, useHasUnconfirmedArchive } from './DissolveGroupDialog'
+import {
+    captureUnconfirmedArchiveSnapshot,
+    clearCapturedUnconfirmedArchive,
+    clearUnconfirmedArchive,
+    DissolveGroupDialog,
+    hasUnconfirmedArchive,
+    useHasUnconfirmedArchive
+} from './DissolveGroupDialog'
 
 afterEach(() => cleanup())
 beforeEach(() => window.localStorage.clear())
@@ -522,5 +529,90 @@ describe('DissolveGroupDialog', () => {
         await waitFor(() => expect(screen.getByTestId('probe-member-a')).toHaveTextContent('none'))
         expect(targetRenders).toBe(3)
         expect(unrelatedRenders).toBe(1)
+    })
+
+    it('preserves retries recorded after an in-place reopen when an earlier archive response succeeds late', async () => {
+        const leader = makeSummary({ id: 'leader-1' })
+        const member = makeSummary({
+            id: 'member-a',
+            metadata: { path: '/work/app', name: 'Member A', groupLeaderId: 'leader-1' }
+        })
+
+        // Pre-existing retry key from before the delayed archive started.
+        const olderKey = 'hapi.dissolve-unconfirmed.v1:scope-1:attempt:older-attempt'
+        window.localStorage.setItem(olderKey, 'member-a')
+
+        let finishDelayedArchive!: () => void
+        const archiveSession = vi.fn(() => new Promise<void>((resolve) => {
+            finishDelayedArchive = resolve
+        }))
+
+        const view = render(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <DissolveGroupDialog
+                            leader={leader}
+                            members={[member]}
+                            leaderTitle="Leader"
+                            api={{
+                                archiveSession,
+                                getSessions: vi.fn(async () => ({ sessions: [leader, { ...member, active: false }] })),
+                                getReadStateScope: () => 'scope-1'
+                            } as unknown as ApiClient}
+                            onClose={vi.fn()}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(archiveSession).toHaveBeenCalledTimes(1))
+
+        // While Tab 1's HTTP response is delayed, Tab 2 reopens member-a in place and
+        // later leaves a new unconfirmed cleanup attempt key for the reopened process.
+        const reopenedAttemptKey = 'hapi.dissolve-unconfirmed.v1:scope-1:attempt:reopened-attempt'
+        window.localStorage.setItem(reopenedAttemptKey, 'member-a')
+
+        // Tab 1's delayed success arrives: clears olderKey and its own key, NOT reopenedAttemptKey.
+        finishDelayedArchive()
+        await waitFor(() => expect(window.localStorage.getItem(olderKey)).toBeNull())
+        expect(window.localStorage.getItem(reopenedAttemptKey)).toBe('member-a')
+        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
+
+        view.unmount()
+
+        // Standalone archive snapshot clearing also preserves keys recorded after capture.
+        const standaloneSnapshot = captureUnconfirmedArchiveSnapshot('scope-1', 'member-a')
+        const evenLaterKey = 'hapi.dissolve-unconfirmed.v1:scope-1:attempt:even-later'
+        window.localStorage.setItem(evenLaterKey, 'member-a')
+        clearCapturedUnconfirmedArchive(standaloneSnapshot)
+        expect(window.localStorage.getItem(reopenedAttemptKey)).toBeNull()
+        expect(window.localStorage.getItem(evenLaterKey)).toBe('member-a')
+        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
+    })
+
+    it('re-reads storage after rows unmount and remount even when another tab replaces a retry key with the same key count', () => {
+        function RowProbe(props: { sessionId: string }) {
+            const hasRetry = useHasUnconfirmedArchive('scope-1', props.sessionId)
+            return <div data-testid={`remount-probe-${props.sessionId}`}>{hasRetry ? 'retry' : 'none'}</div>
+        }
+
+        const oldKey = 'hapi.dissolve-unconfirmed.v1:scope-1:attempt:old-peer'
+        window.localStorage.setItem(oldKey, 'member-a')
+
+        // Mount row for member-b while member-a has the only retry key (localStorage.length === 1).
+        const firstMount = render(<RowProbe sessionId="member-b" />)
+        expect(screen.getByTestId('remount-probe-member-b')).toHaveTextContent('none')
+        firstMount.unmount()
+
+        // While no rows are subscribed, another tab removes member-a's key and adds member-b's key
+        // (same key count === 1 and same legacyRaw === null).
+        window.localStorage.removeItem(oldKey)
+        window.localStorage.setItem('hapi.dissolve-unconfirmed.v1:scope-1:attempt:new-peer', 'member-b')
+
+        render(<RowProbe sessionId="member-b" />)
+        expect(screen.getByTestId('remount-probe-member-b')).toHaveTextContent('retry')
     })
 })

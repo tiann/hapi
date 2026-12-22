@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'bun:test'
 import { Store } from '../store'
+import { RpcRegistry } from '../socket/rpcRegistry'
 import type { EventPublisher } from './eventPublisher'
+import type { RpcGateway } from './rpcGateway'
 import { SessionCache } from './sessionCache'
+import { SessionGroupArchiveConflictError, SyncEngine } from './syncEngine'
 
 /** A member leaves its group, or takes it over (`POST /api/sessions/:id/group`). */
 function setup() {
@@ -106,5 +109,61 @@ describe('setSessionGroup', () => {
         expect(cache.getSession(heir.id)?.metadata?.groupLeaderId).toBeUndefined()
         expect(cache.getSession(sibling.id)?.metadata?.groupLeaderId).toBe(heir.id)
         expect(cache.getSession(oldLeader.id)?.metadata?.groupLeaderId).toBe(heir.id)
+    })
+
+    it('rejects regrouping while an archive is already in flight for the promoted member or group', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        const oldLeader = engine.getOrCreateSession(
+            'old-lead',
+            { path: '/tmp/project', host: 'localhost', flavor: 'claude' },
+            null,
+            'default'
+        )
+        const heir = engine.getOrCreateSession(
+            'heir',
+            { path: '/tmp/project', host: 'localhost', flavor: 'claude', groupLeaderId: oldLeader.id },
+            null,
+            'default'
+        )
+        const sibling = engine.getOrCreateSession(
+            'sibling',
+            { path: '/tmp/project', host: 'localhost', flavor: 'claude', groupLeaderId: oldLeader.id },
+            null,
+            'default'
+        )
+
+        let killEntered!: () => void
+        const killStarted = new Promise<void>(resolve => { killEntered = resolve })
+        let finishKill!: () => void
+        const killGate = new Promise<void>(resolve => { finishKill = resolve })
+
+        const rpc = (engine as unknown as { rpcGateway: RpcGateway }).rpcGateway
+        rpc.killSession = async () => {
+            killEntered()
+            await killGate
+            return {}
+        }
+
+        // Archive starts first (accepted by dissolve membership check) and waits on stop RPC.
+        const archivePromise = engine.archiveSession(heir.id)
+        await killStarted
+
+        // Promoting or detaching the archiving member while its stop RPC is in flight must fail.
+        expect(() => engine.setSessionGroup(heir.id, 'lead')).toThrow(SessionGroupArchiveConflictError)
+        expect(() => engine.setSessionGroup(heir.id, 'leave')).toThrow(SessionGroupArchiveConflictError)
+        // Promoting a sibling whose takeover would re-point the archiving member must also fail.
+        expect(() => engine.setSessionGroup(sibling.id, 'lead')).toThrow(SessionGroupArchiveConflictError)
+
+        // Group membership remains unchanged while archive completes.
+        expect(engine.getSession(heir.id)?.metadata?.groupLeaderId).toBe(oldLeader.id)
+        expect(engine.getSession(sibling.id)?.metadata?.groupLeaderId).toBe(oldLeader.id)
+        expect(engine.getSession(oldLeader.id)?.metadata?.groupLeaderId).toBeUndefined()
+
+        finishKill()
+        await archivePromise
+        // After archive finishes, sibling can still leave cleanly.
+        engine.setSessionGroup(sibling.id, 'leave')
+        expect(engine.getSession(sibling.id)?.metadata?.groupLeaderId).toBeUndefined()
     })
 })

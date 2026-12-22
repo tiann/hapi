@@ -4154,12 +4154,16 @@ export class SessionCache {
      * leader with one of its members; the old leader and the other members
      * join it. Groups stay two levels.
      */
-    setSessionGroup(sessionId: string, action: 'leave' | 'lead'): void {
+    setSessionGroup(
+        sessionId: string,
+        action: 'leave' | 'lead',
+        beforeUpdate?: (affectedSessionIds: readonly string[]) => void
+    ): void {
         const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
         if (!session) {
             throw new Error('Session not found')
         }
-        const changed = this.store.sessions.setSessionGroup(sessionId, action, session.namespace)
+        const changed = this.store.sessions.setSessionGroup(sessionId, action, session.namespace, beforeUpdate)
         for (const id of changed) {
             this.refreshSession(id)
         }

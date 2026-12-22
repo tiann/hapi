@@ -74,11 +74,13 @@ function syncStorageListener(): void {
     if (typeof window === 'undefined') return
     const shouldAttach = unconfirmedListeners.size > 0
     if (shouldAttach && !storageListenerAttached) {
+        cachedUnconfirmedByScope.clear()
         window.addEventListener('storage', handleStorageEvent)
         storageListenerAttached = true
     } else if (!shouldAttach && storageListenerAttached) {
         window.removeEventListener('storage', handleStorageEvent)
         storageListenerAttached = false
+        cachedUnconfirmedByScope.clear()
     }
 }
 
@@ -122,7 +124,8 @@ function scanScopeIds(scope: string | null): ReadonlySet<string> {
         return unsaved && unsaved.size > 0 ? new Set(unsaved.values()) : EMPTY_IDS
     }
 
-    const cached = cachedUnconfirmedByScope.get(scope)
+    const useCache = storageListenerAttached
+    const cached = useCache ? cachedUnconfirmedByScope.get(scope) : undefined
     if (cached && cached.storageLength === storageLength && cached.legacyRaw === legacyRaw) {
         return cached.ids
     }
@@ -145,7 +148,9 @@ function scanScopeIds(scope: string | null): ReadonlySet<string> {
         }
     } catch { /* ignore storage read failure */ }
 
-    cachedUnconfirmedByScope.set(scope, { storageLength, legacyRaw, ids })
+    if (useCache) {
+        cachedUnconfirmedByScope.set(scope, { storageLength, legacyRaw, ids })
+    }
     return ids
 }
 
@@ -173,14 +178,69 @@ export function useHasUnconfirmedArchive(scope: string | null, sessionId: string
     )
 }
 
-function recordUnconfirmedArchiveAttempt(scope: string | null, sessionId: string): string {
+export type UnconfirmedArchiveSnapshot = {
+    scope: string | null
+    sessionId: string
+    attemptKeys: string[]
+    unsavedAttemptIds: string[]
+    hadLegacyEntry: boolean
+}
+
+/**
+ * Captures the retry records that already exist for `sessionId` when an
+ * archive request begins so a delayed success clears only those records (and
+ * its own) without erasing retries created later after an in-place reopen.
+ */
+export function captureUnconfirmedArchiveSnapshot(
+    scope: string | null,
+    sessionId: string
+): UnconfirmedArchiveSnapshot {
+    const attemptKeys: string[] = []
+    const unsavedAttemptIds: string[] = []
+    let hadLegacyEntry = false
+
+    const unsaved = unsavedAttemptsByScope.get(scope ?? '')
+    if (unsaved) {
+        for (const [attemptId, sid] of unsaved.entries()) {
+            if (sid === sessionId) unsavedAttemptIds.push(attemptId)
+        }
+    }
+
+    if (scope) {
+        const prefix = attemptKeyPrefix(scope)
+        try {
+            for (let i = 0; i < localStorage.length; i += 1) {
+                const key = localStorage.key(i)
+                if (!key || !key.startsWith(prefix)) continue
+                if (localStorage.getItem(key) === sessionId) {
+                    attemptKeys.push(key)
+                }
+            }
+            const legacyRaw = localStorage.getItem(legacyStorageKey(scope))
+            if (legacyRaw !== null) {
+                const legacy = parseLegacyBuckets(legacyRaw)
+                hadLegacyEntry = Object.values(legacy).some(ids => ids.includes(sessionId))
+            }
+        } catch { /* ignore */ }
+    }
+
+    return { scope, sessionId, attemptKeys, unsavedAttemptIds, hadLegacyEntry }
+}
+
+function beginUnconfirmedArchiveAttempt(
+    scope: string | null,
+    sessionId: string
+): { attemptId: string; snapshot: UnconfirmedArchiveSnapshot } {
+    const snapshot = captureUnconfirmedArchiveSnapshot(scope, sessionId)
     const attemptId = randomId()
     if (scope) {
+        const key = attemptKeyPrefix(scope) + attemptId
         try {
-            localStorage.setItem(attemptKeyPrefix(scope) + attemptId, sessionId)
+            localStorage.setItem(key, sessionId)
+            snapshot.attemptKeys.push(key)
             invalidateScopeCache(scope)
             notifyUnconfirmedChange()
-            return attemptId
+            return { attemptId, snapshot }
         } catch { /* e.g. quota: keep the retry for this page at least */ }
     }
     const scopeKey = scope ?? ''
@@ -190,9 +250,10 @@ function recordUnconfirmedArchiveAttempt(scope: string | null, sessionId: string
         unsavedAttemptsByScope.set(scopeKey, map)
     }
     map.set(attemptId, sessionId)
+    snapshot.unsavedAttemptIds.push(attemptId)
     invalidateScopeCache(scope)
     notifyUnconfirmedChange()
-    return attemptId
+    return { attemptId, snapshot }
 }
 
 function removeUnconfirmedArchiveAttempt(scope: string | null, attemptId: string): void {
@@ -217,50 +278,43 @@ function removeUnconfirmedArchiveAttempt(scope: string | null, attemptId: string
     notifyUnconfirmedChange()
 }
 
-export function clearUnconfirmedArchive(scope: string | null, sessionId: string): void {
+export function clearCapturedUnconfirmedArchive(snapshot: UnconfirmedArchiveSnapshot): void {
+    const { scope, sessionId } = snapshot
     let changed = false
     const scopeKey = scope ?? ''
     const unsaved = unsavedAttemptsByScope.get(scopeKey)
-    if (unsaved) {
-        for (const [attemptId, sid] of [...unsaved.entries()]) {
-            if (sid === sessionId) {
-                unsaved.delete(attemptId)
-                changed = true
-            }
+    if (unsaved && snapshot.unsavedAttemptIds.length > 0) {
+        for (const attemptId of snapshot.unsavedAttemptIds) {
+            if (unsaved.delete(attemptId)) changed = true
         }
         if (unsaved.size === 0) unsavedAttemptsByScope.delete(scopeKey)
     }
 
     if (scope) {
-        const prefix = attemptKeyPrefix(scope)
         try {
-            const keysToRemove: string[] = []
-            for (let i = 0; i < localStorage.length; i += 1) {
-                const key = localStorage.key(i)
-                if (!key || !key.startsWith(prefix)) continue
+            for (const key of snapshot.attemptKeys) {
                 if (localStorage.getItem(key) === sessionId) {
-                    keysToRemove.push(key)
+                    localStorage.removeItem(key)
+                    changed = true
                 }
-            }
-            for (const key of keysToRemove) {
-                localStorage.removeItem(key)
-                changed = true
             }
 
-            const lKey = legacyStorageKey(scope)
-            const legacyRaw = localStorage.getItem(lKey)
-            if (legacyRaw !== null) {
-                const current = parseLegacyBuckets(legacyRaw)
-                let legacyChanged = false
-                const next: Record<string, string[]> = {}
-                for (const [leaderId, ids] of Object.entries(current)) {
-                    const filtered = ids.filter(id => id !== sessionId)
-                    if (filtered.length !== ids.length) legacyChanged = true
-                    if (filtered.length > 0) next[leaderId] = filtered
-                }
-                if (legacyChanged) {
-                    localStorage.setItem(lKey, JSON.stringify(next))
-                    changed = true
+            if (snapshot.hadLegacyEntry) {
+                const lKey = legacyStorageKey(scope)
+                const legacyRaw = localStorage.getItem(lKey)
+                if (legacyRaw !== null) {
+                    const current = parseLegacyBuckets(legacyRaw)
+                    let legacyChanged = false
+                    const next: Record<string, string[]> = {}
+                    for (const [leaderId, ids] of Object.entries(current)) {
+                        const filtered = ids.filter(id => id !== sessionId)
+                        if (filtered.length !== ids.length) legacyChanged = true
+                        if (filtered.length > 0) next[leaderId] = filtered
+                    }
+                    if (legacyChanged) {
+                        localStorage.setItem(lKey, JSON.stringify(next))
+                        changed = true
+                    }
                 }
             }
         } catch { /* ignore */ }
@@ -269,6 +323,10 @@ export function clearUnconfirmedArchive(scope: string | null, sessionId: string)
     if (!changed) return
     invalidateScopeCache(scope)
     notifyUnconfirmedChange()
+}
+
+export function clearUnconfirmedArchive(scope: string | null, sessionId: string): void {
+    clearCapturedUnconfirmedArchive(captureUnconfirmedArchiveSnapshot(scope, sessionId))
 }
 
 /** A spawned session the hub has created whose agent has not connected yet. */
@@ -341,17 +399,18 @@ export function DissolveGroupDialog(props: {
             // waiting-for-archive guard see each request.
             // Recorded under a unique per-attempt key before the request so
             // concurrent tabs never overwrite each other; confirmed success
-            // clears every key for that session while a 409 deletes only this
-            // attempt's key.
+            // clears only the keys present when this request started plus its
+            // own key (preserving retries recorded after an in-place reopen),
+            // while a 409 deletes only this attempt's key.
             const archive = async (session: SessionSummary, expectedGroupLeaderId: string | null) => {
-                const attemptId = recordUnconfirmedArchiveAttempt(scope, session.id)
+                const { attemptId, snapshot } = beginUnconfirmedArchiveAttempt(scope, session.id)
                 const observer = new MutationObserver(queryClient, {
                     mutationKey: sessionArchiveMutationKey(session.id),
                     mutationFn: () => api.archiveSession(session.id, { expectedGroupLeaderId })
                 })
                 try {
                     await observer.mutate()
-                    clearUnconfirmedArchive(scope, session.id)
+                    clearCapturedUnconfirmedArchive(snapshot)
                 } catch (error) {
                     if (isGroupMembershipChangedError(error)) {
                         removeUnconfirmedArchiveAttempt(scope, attemptId)
