@@ -15,6 +15,9 @@ enum TranscriptRow: Identifiable, Equatable {
     /// actions. Same identity and rhythm as the wrapped row, so the action
     /// row never changes the transcript's item count or anchors.
     indirect case withActions(TranscriptRow, MessageFooter)
+    /// A stored message in the place of the live text it replaced. It keeps
+    /// the live row's identity, so the list neither jumps nor re-estimates.
+    indirect case replacingLiveText(TranscriptRow, liveID: String)
 
     static let historyID = "chat-history-control"
     static let thinkingID = "chat-thinking-footer"
@@ -23,6 +26,7 @@ enum TranscriptRow: Identifiable, Equatable {
         case .history: .history
         case .thinking: .content
         case .withActions(let row, _): row.role
+        case .replacingLiveText(let row, _): row.role
         case .group: .tool
         case .message(.toolGroup, _): .tool
         case .message(.block(.userText), _): .user
@@ -37,6 +41,7 @@ enum TranscriptRow: Identifiable, Equatable {
         case .message(let block, _): block.stableId
         case .group(let group): group.id
         case .withActions(let row, _): row.id
+        case .replacingLiveText(_, let liveID): liveID
         }
     }
 
@@ -53,7 +58,8 @@ enum TranscriptRow: Identifiable, Equatable {
         case .history: return "history"
         case .thinking: return "thinking"
         case .group: return "tool-group"
-        case .withActions(let inner, _): return inner.reuseIdentifier(markdownCache: markdownCache)
+        case .withActions(let inner, _), .replacingLiveText(let inner, _):
+            return inner.reuseIdentifier(markdownCache: markdownCache)
         case .message(.toolGroup, _): return "tool-group"
         case .message(.block(let block), _):
             switch block {
@@ -122,6 +128,7 @@ struct ChatTranscriptView: View {
     }
 
     private func rowView(_ row: TranscriptRow) -> AnyView {
+        if case .replacingLiveText(let message, _) = row { return rowView(message) }
         guard case .withActions(let content, let footer) = row else { return AnyView(plainRowView(row)) }
         return AnyView(VStack(alignment: .leading, spacing: 2) {
             plainRowView(content)
@@ -162,7 +169,7 @@ struct ChatTranscriptView: View {
             ToolGroupBlockView(presentation: presentation)
         case .thinking(let startedAtMs):
             ActiveTurnFooterView(startedAtMs: startedAtMs)
-        case .withActions:
+        case .withActions, .replacingLiveText:
             // Unwrapped by `rowView`; rows are never nested twice.
             EmptyView()
         }
