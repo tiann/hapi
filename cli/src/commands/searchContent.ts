@@ -54,10 +54,13 @@ export function parseSearchContentArgs(args: string[]): ParsedSearchContentArgs 
             continue
         }
         if (!endOfOptions && arg === '--limit') {
-            const value = args[++i]
-            if (!value) {
+            const value = args[i + 1]
+            // A following flag (e.g. `--limit --session-id x`) is a missing
+            // value, not the value — don't consume it as one.
+            if (!value || value.startsWith('-')) {
                 throw new SearchContentError('bad_args', '--limit requires a number')
             }
+            i++
             result.limit = Number(value)
             continue
         }
@@ -66,10 +69,13 @@ export function parseSearchContentArgs(args: string[]): ParsedSearchContentArgs 
             continue
         }
         if (!endOfOptions && arg === '--session-id') {
-            const value = args[++i]
-            if (!value) {
+            const value = args[i + 1]
+            // A following flag (e.g. `--session-id --limit 10`) is a missing
+            // value, not the value — don't consume it as a literal session id.
+            if (!value || value.startsWith('-')) {
                 throw new SearchContentError('bad_args', '--session-id requires a uuid')
             }
+            i++
             result.sessionId = value
             continue
         }

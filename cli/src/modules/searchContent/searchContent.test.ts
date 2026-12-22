@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+    HUB_MAX_LIMIT,
     SearchContentError,
     exitCodeForSearchContentError,
     searchSessionContent,
@@ -151,6 +152,24 @@ describe('formatSearchContentMatches', () => {
             { query: 'hello' }
         )
         expect(text).toContain('raise limit')
+    })
+
+    it('gives actionable guidance (narrow the query) instead of "raise limit" at the hub\'s own cap', () => {
+        const matches = Array.from({ length: HUB_MAX_LIMIT }, (_, i) => makeMatch({ sessionId: `s${i}` }))
+        const text = formatSearchContentMatches(
+            {
+                matches,
+                total: HUB_MAX_LIMIT,
+                hasPotentiallyIncompleteResults: false,
+                requestedLimit: HUB_MAX_LIMIT,
+                scopedSessionCount: null
+            },
+            { query: 'hello', maxRows: HUB_MAX_LIMIT }
+        )
+        // "raise limit" cannot help once already at the hub's absolute cap.
+        expect(text).not.toContain('raise limit')
+        expect(text).toContain(`hub's own cap of ${HUB_MAX_LIMIT}`)
+        expect(text).toContain('narrow the query')
     })
 
     it('prints the full session id, not a truncated prefix, so it can be pasted into inspect_peer', () => {

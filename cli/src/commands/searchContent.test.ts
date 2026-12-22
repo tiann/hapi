@@ -61,6 +61,28 @@ describe('parseSearchContentArgs', () => {
     it('still rejects a dash-prefixed token before --', () => {
         expect(() => parseSearchContentArgs(['--not-a-flag'])).toThrow(SearchContentError)
     })
+
+    it('rejects --limit followed by another flag instead of swallowing it as the value', () => {
+        // Without the startsWith('-') guard this would silently set limit = NaN
+        // from Number('--session-id') and consume the flag as a limit value.
+        expect(() => parseSearchContentArgs(['q', '--limit', '--session-id', 'abc'])).toThrow(SearchContentError)
+        expect(() => parseSearchContentArgs(['q', '--limit', '--session-id', 'abc'])).toThrow('--limit requires a number')
+    })
+
+    it('rejects a trailing --limit with nothing after it', () => {
+        expect(() => parseSearchContentArgs(['q', '--limit'])).toThrow('--limit requires a number')
+    })
+
+    it('rejects --session-id followed by another flag instead of swallowing it as the value', () => {
+        // Without the startsWith('-') guard this would silently set
+        // sessionId = '--limit' and consume the real limit value as sessionId's arg.
+        expect(() => parseSearchContentArgs(['q', '--session-id', '--limit', '10'])).toThrow(SearchContentError)
+        expect(() => parseSearchContentArgs(['q', '--session-id', '--limit', '10'])).toThrow('--session-id requires a uuid')
+    })
+
+    it('rejects a trailing --session-id with nothing after it', () => {
+        expect(() => parseSearchContentArgs(['q', '--session-id'])).toThrow('--session-id requires a uuid')
+    })
 })
 
 describe('handleSearchContentCommand', () => {

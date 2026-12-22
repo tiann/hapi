@@ -110,6 +110,8 @@ const TRIGRAM_HINT =
 export const MAX_QUERY_CHARS = 200
 /** Matches the hub's own indexed-query floor (MIN_INDEXED_QUERY_LENGTH) — below this, FTS never indexed the term at all. */
 export const MIN_QUERY_CHARS = 2
+/** Hub's own absolute cap on `limit` — raising past this is not possible, so "raise limit" cannot be the advice at this value. */
+export const HUB_MAX_LIMIT = 100
 
 /**
  * Code points, not .length (UTF-16 code units) — a surrogate-pair-heavy query
@@ -328,7 +330,7 @@ export async function searchSessionContent(
     const jwt = await exchangeJwtForContentSearch(apiUrl, accessToken, http)
 
     const limitRaw = options.limit ?? 50
-    const limit = Math.min(100, Math.max(1, Math.floor(limitRaw)))
+    const limit = Math.min(HUB_MAX_LIMIT, Math.max(1, Math.floor(limitRaw)))
 
     const sessionIds = [
         ...(options.sessionId ? [options.sessionId] : []),
@@ -405,9 +407,16 @@ export function formatSearchContentMatches(
     // the scope is exhausted, not that the limit hid anything.
     const limitCouldHideMore = result.scopedSessionCount === null
         || result.scopedSessionCount > result.requestedLimit
+    // "raise limit" is not actionable once requestedLimit is already the
+    // hub's own absolute cap — there is nowhere higher to raise it to.
+    // Narrowing the query or scoping to specific sessions is the only lever
+    // left at that point.
     const fullPage = result.matches.length === result.requestedLimit && limitCouldHideMore
-        ? `\n(this page is full at the requested limit of ${result.requestedLimit} — ` +
-          `the hub does not report a true total, so more sessions may match; raise limit if you expect more)`
+        ? result.requestedLimit >= HUB_MAX_LIMIT
+            ? `\n(this page is full at the hub's own cap of ${HUB_MAX_LIMIT} — ` +
+              `the hub does not report a true total, so more sessions may match; narrow the query or scope to specific sessions)`
+            : `\n(this page is full at the requested limit of ${result.requestedLimit} — ` +
+              `the hub does not report a true total, so more sessions may match; raise limit if you expect more)`
         : ''
     // Different from `incomplete` above: this is a specific row the hub DID
     // return, whose own snippet came from a truncated index — the row is
