@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isBlockedNotifyStatus, isMachineScopedNativeIdField, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, type NativeIdDedupIdentity, type NativeSessionIdField } from '@hapi/protocol'
+import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, type NativeIdDedupIdentity, type NativeSessionIdField } from '@hapi/protocol'
 import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
 import type { ScratchlistAttachmentMetadata } from '@hapi/protocol'
 import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
@@ -1354,39 +1354,13 @@ export class SessionCache {
                 if (transcript.length > 0 && messageId) {
                     const derived = deriveNotifyStateFromMessages(transcript).signal
                     const derivedMessageId = derived?.messageId ?? null
-                    const derivedStillBlocked = derived != null
-                        && isBlockedNotifyStatus(derived.status)
-                    const recoveredRow = this.store.messages.getMessageById(sessionId, messageId)
-                    const projectedNotify = session.lastNotify
-                    const receiptMatches = receivedAt == null || projectedNotify == null
-                        ? []
-                        : transcript.filter((row) =>
-                            messageReceivedAt(row) === receivedAt
-                            && findMatchingNotifySummaryInMessages(
-                                [row],
-                                projectedNotify
-                            ) != null
-                        )
-                    const uniqueReceipt = receiptMatches.length === 1
-                        && receiptMatches[0]!.id === messageId
-                    const derivedSameAt = derived != null
-                        && recoveredRow != null
-                        && derived.at === recoveredRow.createdAt
-                    // Unique receipt can identify a still-present footer
-                    // after a later same-`at` sibling. A later blocker at a
-                    // different stamp, or a discarded sibling that shared
-                    // that receipt, leaves the source row unestablished
-                    // (#2998).
+                    // Receipt, status, and display text are not occurrence
+                    // identity. When derivation selected a different row,
+                    // leave the dismissal unbound rather than attaching it
+                    // to a discarded footer's sibling (#2998).
                     if (
                         !isNotifyFooterEligible(transcript, messageId)
-                        || (
-                            derivedMessageId !== messageId
-                            && (
-                                !derivedStillBlocked
-                                || !uniqueReceipt
-                                || !derivedSameAt
-                            )
-                        )
+                        || derivedMessageId !== messageId
                     ) {
                         messageId = null
                         allowFingerprint = false

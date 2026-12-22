@@ -10,6 +10,7 @@ import { matchAnchored } from './matchAnchored'
 import { collectImportCandidates, matchContentPrefix } from './matchContentPrefix'
 import type { HubLocalSessionSource } from './sources'
 import { deriveNotifyStateFromMessages } from '../../../sync/workGraphNotifyIngest'
+import { decodeNotifyFooterOccurrenceAckKey } from '../../../sync/sessionCache'
 
 /**
  * Generic local-session importer: owns target lookup, delta
@@ -381,6 +382,7 @@ export function runLocalImportSync(options: {
             const priorAckKeys = target?.blockedAckKeys ?? []
             const priorAckAt = target?.blockedAckAt ?? null
             const priorAckReason = target?.blockedAckReason ?? ''
+            const priorNotifyMessageId = target?.lastNotifyMessageId ?? null
             const committed = store.runInTransaction(() => {
                 let stored: StoredSession
                 if (target) {
@@ -522,9 +524,17 @@ export function runLocalImportSync(options: {
             // legacy `notify:<at>` before derivation selects the original
             // row again. Restore that dismissal when the selected row did
             // not change (#2998).
+            const priorAckTiedToDerived = nextDerivedMessageId != null
+                && (
+                    priorNotifyMessageId === nextDerivedMessageId
+                    || priorAckKeys.some((key) =>
+                        decodeNotifyFooterOccurrenceAckKey(key)?.messageId === nextDerivedMessageId
+                    )
+                )
             if (
                 priorDerivedMessageId != null
                 && priorDerivedMessageId === nextDerivedMessageId
+                && priorAckTiedToDerived
                 && priorAckAt != null
                 && priorAckKeys.length > 0
             ) {

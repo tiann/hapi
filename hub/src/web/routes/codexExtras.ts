@@ -1070,15 +1070,23 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
                     && (!timestampRemapped || sourceDismissedWinner)
                 )
                 if (!winnerBound && stored) {
-                    options.store.sessions.setSessionBlockedAck(
-                        canonical.sessionId,
-                        {
-                            at: stored.blockedAckAt ?? Date.now(),
-                            reason: stored.blockedAckReason ?? '',
-                            keys: keys.filter((key) => key !== winnerKey)
-                        },
-                        options.namespace
-                    )
+                    const remaining = keys.filter((key) => key !== winnerKey)
+                    if (remaining.length === 0) {
+                        options.store.sessions.clearSessionBlockedAck(
+                            canonical.sessionId,
+                            options.namespace
+                        )
+                    } else {
+                        options.store.sessions.setSessionBlockedAck(
+                            canonical.sessionId,
+                            {
+                                at: stored.blockedAckAt ?? Date.now(),
+                                reason: stored.blockedAckReason ?? '',
+                                keys: remaining
+                            },
+                            options.namespace
+                        )
+                    }
                 }
             }
         }
