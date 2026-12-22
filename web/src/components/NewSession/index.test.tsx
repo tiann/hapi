@@ -982,7 +982,7 @@ describe('NewSession launch preferences', () => {
         saveNewSessionFormDraft({
             agent: 'agy', model: 'gemini-3.6-flash-low', cursorSelectedBase: 'auto', machineId: 'machine-1',
             effort: 'auto', modelReasoningEffort: 'default', serviceTier: 'standard', collaborationMode: 'default',
-            copilotAgentMode: 'interactive', yoloMode: false, nativePermissionMode: 'default',
+            copilotAgentMode: 'interactive', museaiMode: 'cloud_muse', yoloMode: false, nativePermissionMode: 'default',
             grokPermissionMode: 'default', sessionType: 'simple', worktreeName: ''
         })
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
@@ -994,7 +994,7 @@ describe('NewSession launch preferences', () => {
         saveNewSessionFormDraft({
             agent: 'agy', model: 'removed-model', cursorSelectedBase: 'auto', machineId: 'machine-1',
             effort: 'auto', modelReasoningEffort: 'default', serviceTier: 'standard', collaborationMode: 'default',
-            copilotAgentMode: 'interactive', yoloMode: false, nativePermissionMode: 'default',
+            copilotAgentMode: 'interactive', museaiMode: 'cloud_muse', yoloMode: false, nativePermissionMode: 'default',
             grokPermissionMode: 'default', sessionType: 'simple', worktreeName: ''
         })
         renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
@@ -1645,6 +1645,7 @@ describe('NewSession launch preferences', () => {
             serviceTier: 'standard',
             collaborationMode: 'default',
             copilotAgentMode: 'interactive',
+            museaiMode: 'cloud_muse',
             yoloMode: false,
             nativePermissionMode: 'default',
             grokPermissionMode: 'default',

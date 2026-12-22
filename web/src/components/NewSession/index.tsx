@@ -357,6 +357,7 @@ export function NewSession(props: {
         setServiceTier(draft.serviceTier)
         setCollaborationMode(draft.collaborationMode)
         setCopilotAgentMode(draft.copilotAgentMode)
+        setMuseaiMode(draft.museaiMode)
         setYoloMode(draft.yoloMode)
         setNativePermissionMode(draft.nativePermissionMode)
         setGrokPermissionMode(draft.grokPermissionMode)
@@ -1903,6 +1904,7 @@ export function NewSession(props: {
             serviceTier,
             collaborationMode,
             copilotAgentMode,
+            museaiMode,
             yoloMode,
             nativePermissionMode,
             grokPermissionMode,
@@ -1924,6 +1926,7 @@ export function NewSession(props: {
         serviceTier,
         collaborationMode,
         copilotAgentMode,
+        museaiMode,
         yoloMode,
         nativePermissionMode,
         grokPermissionMode,
