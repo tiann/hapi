@@ -237,6 +237,27 @@ struct AgentSessionConfigTests {
             == CatalogOption(value: "gpt-5.5-high-fast", label: "gpt-5.5-high-fast"))
     }
 
+    @Test func cursorGroupsKeepAdvertisedNamesWithoutABareRow() {
+        let response = AgentModelsResponse(success: true, availableModels: [
+            AgentModelSummary(modelId: "opus[effort=high]", name: "Claude Opus 4.8"),
+            AgentModelSummary(modelId: "opus[effort=low]", name: "Claude Opus 4.8"),
+            AgentModelSummary(modelId: "gpt[fast=false]", name: "GPT-5.5"),
+            AgentModelSummary(modelId: "gpt[fast=true]", name: "GPT-5.5 Fast"),
+        ])
+        let options = AgentModelCatalog.sessionModelOptions(flavor: .cursor, response: response, currentModel: "auto")
+        #expect(options == [
+            CatalogOption(value: "auto", label: "Auto"),
+            CatalogOption(value: "opus", label: "Claude Opus 4.8", variants: [
+                CatalogOption(value: "opus[effort=high]", label: "effort=high"),
+                CatalogOption(value: "opus[effort=low]", label: "effort=low"),
+            ]),
+            CatalogOption(value: "gpt", label: "gpt", variants: [
+                CatalogOption(value: "gpt[fast=false]", label: "GPT-5.5 · fast=false"),
+                CatalogOption(value: "gpt[fast=true]", label: "GPT-5.5 Fast · fast=true"),
+            ]),
+        ])
+    }
+
     @Test func discoveredFlavorsStayHiddenUntilLoadedAndWhileInactive() {
         let idle = buildSessionConfigState(detail: detail(flavor: "kimi"), summary: nil, codexModels: .idle)
         #expect(idle.modelOptions == nil)

@@ -312,16 +312,26 @@ public enum AgentModelCatalog {
             if variants.count == 1 {
                 return CatalogOption(value: variants[0].modelId, label: modelLabel(variants[0], flavor: .cursor))
             }
+            // Without a named bare row, a name every variant shares names the group.
+            let names = Set(variants.map(\.name))
+            let groupName = variants.first { $0.modelId == base }?.name
+                ?? (names.count == 1 ? variants[0].name : nil)
             return CatalogOption(
                 value: base,
-                label: variants.first { $0.modelId == base }?.name ?? base,
+                label: groupName ?? base,
                 variants: variants.map { variant in
-                    // `base[params]` rows show their params; the bare base its name.
+                    // `base[params]` rows show their params, after their own name
+                    // when the group does not carry it (search matches labels).
                     let params = variant.modelId.dropFirst(base.count).trimmingCharacters(in: ["[", "]"])
-                    return CatalogOption(
-                        value: variant.modelId,
-                        label: params.isEmpty ? modelLabel(variant, flavor: .cursor) : params
-                    )
+                    let label: String
+                    if params.isEmpty {
+                        label = modelLabel(variant, flavor: .cursor)
+                    } else if let name = variant.name, name != groupName {
+                        label = "\(name) · \(params)"
+                    } else {
+                        label = params
+                    }
+                    return CatalogOption(value: variant.modelId, label: label)
                 }
             )
         }
