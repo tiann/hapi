@@ -538,6 +538,16 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
                     // batch exactly once; a failure here surfaces and falls
                     // through — the loop stays alive and the next message
                     // attempts a fresh respawn.
+                    //
+                    // KNOWN GAP (tiann/hapi#3035, declined on #3033 after
+                    // review): an indeterminate failure means the request
+                    // never got a JSON-RPC reply, not that the adapter never
+                    // processed it. If it did process it before the transport
+                    // died, this retry resubmits the same prompt and can
+                    // repeat side effects. Inherited verbatim from
+                    // dshRemoteLauncher.ts's identical reconnect-retry shape;
+                    // fixing it needs a shared idempotency/dedup mechanism
+                    // across both flavors, not a museai-only patch.
                     let revived = false
                     try {
                         await this.respawnBackend()
@@ -603,6 +613,16 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
+    /**
+     * KNOWN GAP (tiann/hapi#3035, declined on #3033 after review): any
+     * resume/load failure below falls back to a fresh session and the
+     * caller persists its id, discarding the old one — whether the failure
+     * was the session genuinely being gone (fresh start is correct) or
+     * transient (where discarding the id forecloses a retry that might have
+     * worked). Inherited verbatim from dshRemoteLauncher.ts's identical
+     * restore-or-fresh shape; fixing it needs the same failure-mode
+     * distinction there, not a museai-only patch.
+     */
     private async restoreStoredMuseaiSession(
         backend: ReturnType<typeof createMuseaiBackend>
     ): Promise<{ id: string; resumed: boolean; attempted: boolean }> {
@@ -1014,6 +1034,13 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
         if (!this.backend || !this.acpSessionId) {
             throw new Error('Muse.ai session is not ready for mode switching')
         }
+        // KNOWN GAP (tiann/hapi#3035, declined on #3033 after review): a
+        // client-side timeout here is indistinguishable from a genuine
+        // server-side rejection — if the adapter actually applied the switch
+        // before our timeout fired, this throws and the caller reports
+        // failure while the adapter is already on the new mode. Same
+        // indeterminate-outcome family as the reconnect-retry gap above;
+        // needs the same protocol-level fix, not a one-off guess here.
         await this.backend.setMode(this.acpSessionId, mode)
         this.currentOperatingMode = mode
         this.session.setOperatingMode(mode)

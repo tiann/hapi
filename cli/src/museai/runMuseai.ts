@@ -38,6 +38,15 @@ export async function runMuseai(opts: {
         startingMode
     }
 
+    // KNOWN GAP (tiann/hapi#3035, declined on #3033 after review): when
+    // existingSessionId is unset, this always bootstraps a NEW HAPI session
+    // row, even if opts.resumeSessionId (below) points at a native
+    // conversation some other HAPI row already owns — there is no
+    // lookup-by-native-id before creating the row. museai's
+    // nativeIdDedupPolicy is null by design (no hub dedup resolver exists
+    // for this flavor), and runDsh.ts has the identical bootstrap shape, so
+    // fixing this needs dedup built out for both flavors, not a museai-only
+    // patch.
     const bootstrap = opts.existingSessionId
         ? await bootstrapExistingSession({
             sessionId: opts.existingSessionId,
