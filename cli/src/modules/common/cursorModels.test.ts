@@ -383,6 +383,55 @@ describe('listCursorModels', () => {
             'gpt-5.5-high'
         ]);
         expect(spawnMock).toHaveBeenCalled();
+        // Enrichment discovered while idle must survive onto disk. Otherwise a
+        // later request under the ACP lease reads the partial shared catalog,
+        // skips the probe, and the picker loses the newly found variants.
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId)).toEqual([
+            'gpt-5.5-medium',
+            'gpt-5.5-high-fast',
+            'gpt-5.5-high'
+        ]);
+    });
+
+    test('keeps idle-discovered SKUs after the ACP lease becomes active', async () => {
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]',
+            cliModelSkus: [
+                { modelId: 'gpt-5.5-medium', name: 'GPT-5.5 1M' }
+            ]
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from(
+                            'gpt-5.5-high-fast - GPT-5.5 High Fast\n'
+                            + 'gpt-5.5-high - GPT-5.5 High\n'
+                        ));
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0);
+                }
+            }),
+            kill: vi.fn()
+        }));
+
+        await listCursorModels();
+        vi.mocked(isAgentAcpTransportActive).mockReturnValue(true);
+
+        const locked = await listCursorModels();
+        expect(locked.cliModelSkus?.map((row) => row.modelId)).toEqual([
+            'gpt-5.5-medium',
+            'gpt-5.5-high-fast',
+            'gpt-5.5-high'
+        ]);
+        expect(spawnMock).toHaveBeenCalledTimes(1);
     });
 
     test('prefers ACP wire probe over CLI slug probe when cache is empty', async () => {

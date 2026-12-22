@@ -34,6 +34,16 @@ describe('validateSpawnModelAgainstCatalog', () => {
         expect(validateSpawnModelAgainstCatalog('cursor', 'grok-4.5', ['cursor-grok-4.5-fast'])).toEqual({ ok: true });
     });
 
+    it('accepts a Grok 4.6 CLI sku against the ACP catalog name (#1818)', () => {
+        // Cursor --list-models advertises cursor-grok-4.6-high while the cached
+        // ACP catalog holds grok-4.6 wires. The 4.5 alias table does not cover
+        // this pair; cursorModelBaseMatches already treats the cursor- prefix
+        // as the same family.
+        const acpCatalog = ['grok-4.6[fast=false]', 'grok-4.6[fast=true]'];
+        expect(validateSpawnModelAgainstCatalog('cursor', 'cursor-grok-4.6-high', acpCatalog)).toEqual({ ok: true });
+        expect(validateSpawnModelAgainstCatalog('cursor', 'grok-4.6', ['cursor-grok-4.6-high'])).toEqual({ ok: true });
+    });
+
     it('matches catalog ids case-insensitively', () => {
         expect(validateSpawnModelAgainstCatalog('cursor', 'Composer-2.5', CURSOR_CATALOG)).toEqual({ ok: true });
     });

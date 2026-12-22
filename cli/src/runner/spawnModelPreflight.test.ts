@@ -1,10 +1,13 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync, utimesSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setCursorAcpModelsSnapshot } from '@/cursor/utils/cursorAcpModelsBridge';
 import { _resetCursorModelsCacheForTests, listCursorModels, seedCursorModelsCache } from '@/modules/common/cursorModels';
-import { writeSharedCursorModelsCache } from '@/modules/common/cursorModelsSharedCache';
+import {
+    writeSharedCursorModelsCache,
+    _setSharedCursorModelsCacheCapturedAtForTests
+} from '@/modules/common/cursorModelsSharedCache';
 import { checkSpawnModel } from './spawnModelPreflight';
 
 // Isolate the on-disk cursor-models cache to this file's own HAPI_HOME so
@@ -14,8 +17,27 @@ const testHapiHome = mkdtempSync(join(tmpdir(), 'hapi-spawn-model-preflight-'));
 process.env.HAPI_HOME = testHapiHome;
 
 function ageSharedCache(ageMs: number): void {
-    const when = new Date(Date.now() - ageMs);
+    const capturedAt = Date.now() - ageMs;
+    const when = new Date(capturedAt);
     utimesSync(join(testHapiHome, 'cache', 'cursor-models.json'), when, when);
+    _setSharedCursorModelsCacheCapturedAtForTests(capturedAt);
+}
+
+function installFakeCursorAgent(): { path: string; restore: () => void } {
+    const binDir = mkdtempSync(join(tmpdir(), 'hapi-fake-cursor-agent-'));
+    const path = join(binDir, 'agent');
+    writeFileSync(path, '#!/bin/sh\nexit 0\n');
+    chmodSync(path, 0o755);
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${binDir}:${previousPath ?? ''}`;
+    return {
+        path,
+        restore: () => {
+            if (previousPath === undefined) delete process.env.PATH;
+            else process.env.PATH = previousPath;
+            rmSync(binDir, { recursive: true, force: true });
+        }
+    };
 }
 
 afterEach(() => {
@@ -74,6 +96,41 @@ describe('checkSpawnModel', () => {
         ageSharedCache(2 * 24 * 60 * 60 * 1000);
 
         expect(checkSpawnModel('cursor', 'gpt-5')).toEqual({ ok: true });
+    });
+
+    it('allows a missing model when the Cursor executable is newer than a still-fresh catalog', () => {
+        const fake = installFakeCursorAgent();
+        try {
+            seedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[thinking]' }],
+                currentModelId: 'composer-2.5[thinking]'
+            });
+            expect(checkSpawnModel('cursor', 'gpt-5').ok).toBe(false);
+
+            const upgraded = new Date(Date.now() + 5_000);
+            utimesSync(fake.path, upgraded, upgraded);
+
+            // A catalog captured just before a Cursor upgrade must not reject a
+            // model the new executable now accepts; the preflight goes dormant.
+            expect(checkSpawnModel('cursor', 'gpt-5')).toEqual({ ok: true });
+        } finally {
+            fake.restore();
+        }
+    });
+
+    it('still rejects a missing base when the Cursor executable is unchanged', () => {
+        const fake = installFakeCursorAgent();
+        try {
+            seedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[thinking]' }],
+                currentModelId: 'composer-2.5[thinking]'
+            });
+            expect(checkSpawnModel('cursor', 'gpt-5').ok).toBe(false);
+        } finally {
+            fake.restore();
+        }
     });
 
     it('does not let a cache read renew the freshness of a stale catalog', async () => {
