@@ -285,4 +285,33 @@ describe('SessionList open-session scroll tick', () => {
         await flushTick()
         expect(tickTop()).toBe(expectedTop(layout))
     })
+
+    it('keeps the tick visible when a pinned project header covers the open row, and hides it once clear (#2639 ambiguity)', async () => {
+        renderList()
+        const { container, row } = listParts()
+        const header = container.querySelector<HTMLElement>('.sticky')
+        expect(header).toBeTruthy()
+
+        stubLayout(container, row, { scrollHeight: 1000, rowTop: 300 })
+
+        // The row is geometrically inside the viewport (would read as fully
+        // visible on its own), but the project header is pinned at the
+        // container's top edge and its bottom edge still overlaps the row —
+        // the header, not the row, is what the user actually sees there.
+        Object.defineProperty(container, 'scrollTop', { configurable: true, get: () => 0 })
+        row.getBoundingClientRect = () => ({ top: 10, bottom: 10 + STUB_ROW_HEIGHT, height: STUB_ROW_HEIGHT }) as DOMRect
+        header!.getBoundingClientRect = () => ({ top: 0, bottom: 30, height: 30 }) as DOMRect
+        resize(container)
+        await flushTick()
+        expect(document.querySelector(TICK_SELECTOR)).toBeTruthy()
+
+        // The row moves clear of the header (still pinned) while staying
+        // inside the viewport: now it's genuinely visible, so the mark hides.
+        row.getBoundingClientRect = () => ({ top: 40, bottom: 40 + STUB_ROW_HEIGHT, height: STUB_ROW_HEIGHT }) as DOMRect
+        act(() => {
+            container.dispatchEvent(new Event('scroll'))
+        })
+        await flushTick()
+        expect(document.querySelector(TICK_SELECTOR)).toBeNull()
+    })
 })

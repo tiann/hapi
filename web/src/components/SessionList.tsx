@@ -1519,6 +1519,28 @@ export function isSessionRowFullyVisible(
     return rowRect.top >= containerRect.top && rowRect.bottom <= containerRect.bottom
 }
 
+/**
+ * Project group headers are `sticky top-0`: once scrolled to, they pin at the
+ * container's own top edge and visually cover whatever scrolls underneath,
+ * even though that content's `getBoundingClientRect()` still reports it as
+ * sitting inside the container's geometric bounds. A header only occludes
+ * while it is actually pinned there (`rect.top <= containerTop`) — one still
+ * in normal flow further down the list doesn't count. Returns the lowest
+ * point still covered, so the effective visible area starts below it.
+ */
+export function computeEffectiveViewportTop(
+    containerTop: number,
+    stickyHeaderRects: Array<{ top: number; bottom: number }>
+): number {
+    let effectiveTop = containerTop
+    for (const rect of stickyHeaderRects) {
+        if (rect.top <= containerTop && rect.bottom > effectiveTop) {
+            effectiveTop = rect.bottom
+        }
+    }
+    return effectiveTop
+}
+
 /** True when the row sits inside any closed `.collapsible-panel` ancestor (group collapsed). */
 export function isSessionRowInsideCollapsedPanel(row: Element): boolean {
     return row.closest('.collapsible-panel:not([data-open])') != null
@@ -4815,7 +4837,19 @@ export function SessionList(props: {
                 const row = marked?.closest<HTMLElement>('.session-list-item') ?? marked
                 const insideCollapsedPanel = row ? isSessionRowInsideCollapsedPanel(row) : false
                 const rowFullyVisible = row
-                    ? isSessionRowFullyVisible(container.getBoundingClientRect(), row.getBoundingClientRect())
+                    ? (() => {
+                        const containerRect = container.getBoundingClientRect()
+                        // `.sticky` only matches the pinned project-group headers in
+                        // this container (see computeEffectiveViewportTop).
+                        const stickyHeaderRects = Array.from(
+                            container.querySelectorAll<HTMLElement>('.sticky')
+                        ).map((el) => el.getBoundingClientRect())
+                        const effectiveTop = computeEffectiveViewportTop(containerRect.top, stickyHeaderRects)
+                        return isSessionRowFullyVisible(
+                            { top: effectiveTop, bottom: containerRect.bottom },
+                            row.getBoundingClientRect()
+                        )
+                    })()
                     : false
                 const tickRatio = row && !insideCollapsedPanel
                     ? computeOpenSessionTickRatio({

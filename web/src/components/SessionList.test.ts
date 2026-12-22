@@ -5,6 +5,7 @@ import { sessionIsUnread } from '@/lib/sessionAttention'
 import {
     chooseBlockedJumpTarget,
     collectOffscreenBlockers,
+    computeEffectiveViewportTop,
     computeOpenSessionTickRatio,
     deduplicateSessionsByAgentId,
     isSessionRowFullyVisible,
@@ -1875,5 +1876,27 @@ describe('isSessionRowFullyVisible', () => {
         expect(isSessionRowFullyVisible(container, { top: -10, bottom: 30 })).toBe(false)
         expect(isSessionRowFullyVisible(container, { top: 380, bottom: 420 })).toBe(false)
         expect(isSessionRowFullyVisible(container, { top: 500, bottom: 540 })).toBe(false)
+    })
+})
+
+describe('computeEffectiveViewportTop', () => {
+    it('extends past a sticky header currently pinned at the container top', () => {
+        // Header is pinned exactly at the container's top edge and extends
+        // 40px down — anything above 40px is covered, not visible.
+        expect(computeEffectiveViewportTop(0, [{ top: 0, bottom: 40 }])).toBe(40)
+    })
+
+    it('ignores a sticky header that is not currently pinned (still in normal flow, scrolled past)', () => {
+        // The header's natural position is below the container top, so it
+        // isn't stuck there yet and covers nothing.
+        expect(computeEffectiveViewportTop(0, [{ top: 120, bottom: 160 }])).toBe(0)
+    })
+
+    it('takes the lowest covered point across multiple pinned headers', () => {
+        expect(computeEffectiveViewportTop(0, [{ top: 0, bottom: 40 }, { top: -5, bottom: 75 }])).toBe(75)
+    })
+
+    it('is a no-op with no sticky headers', () => {
+        expect(computeEffectiveViewportTop(10, [])).toBe(10)
     })
 })
