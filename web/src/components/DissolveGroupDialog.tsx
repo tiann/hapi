@@ -30,7 +30,6 @@ const UNCONFIRMED_STORAGE_PREFIX = 'hapi.dissolve-unconfirmed.v1:'
 const ATTEMPT_KEY_MARKER = ':attempt:'
 const PENDING_KEY_MARKER = ':pending:'
 const PENDING_HEARTBEAT_MS = 30_000
-const PENDING_STALE_MS = 5 * 60_000
 const EMPTY_IDS: ReadonlySet<string> = new Set()
 
 type CachedUnconfirmedScope = {
@@ -374,16 +373,16 @@ export type UnconfirmedArchiveSnapshot = {
 }
 
 /**
- * Captures the failed retry records (and any abandoned pending records) that
- * already exist for `sessionId` when an archive request begins. Live cross-tab
- * `:pending:` attempts are skipped (verified via Web Locks when available, or
- * via heartbeat staleness otherwise) so an overtaking archive never erases
- * another tab's live dissolve before it settles or reloads.
+ * Captures the failed retry records (and any lock-verified abandoned pending
+ * records) that already exist for `sessionId` when an archive request begins.
+ * Cross-tab `:pending:` attempts whose abandonment cannot be proved via Web
+ * Locks (e.g. plain HTTP where `navigator.locks` is unavailable and a suspended
+ * tab cannot heartbeat) stay protected until their owner settles or promotes
+ * them on `pagehide`/`beforeunload`.
  */
 export async function captureUnconfirmedArchiveSnapshot(
     scope: string | null,
-    sessionId: string,
-    now = Date.now()
+    sessionId: string
 ): Promise<UnconfirmedArchiveSnapshot> {
     const attemptKeys: string[] = []
     const pendingKeys: CapturedPendingKey[] = []
@@ -432,8 +431,6 @@ export async function captureUnconfirmedArchiveSnapshot(
             if (record.lockOwned && hasWebLocks) {
                 if (await isPendingLockHeld(key)) continue
                 pendingKeys.push({ key, updatedAt: record.updatedAt, lockOwned: true })
-            } else if (now - record.updatedAt >= PENDING_STALE_MS) {
-                pendingKeys.push({ key, updatedAt: record.updatedAt, lockOwned: record.lockOwned })
             }
         }
     }
@@ -529,8 +526,7 @@ function removeUnconfirmedArchiveAttempt(scope: string | null, attemptId: string
 }
 
 export async function clearCapturedUnconfirmedArchive(
-    snapshot: UnconfirmedArchiveSnapshot,
-    now = Date.now()
+    snapshot: UnconfirmedArchiveSnapshot
 ): Promise<void> {
     const { scope, sessionId } = snapshot
     let changed = false
@@ -554,30 +550,19 @@ export async function clearCapturedUnconfirmedArchive(
                 }
             }
             for (const { key, updatedAt, lockOwned } of snapshot.pendingKeys) {
+                if (!lockOwned || !locks) continue
                 const attemptId = key.slice(pendingPrefix.length)
                 if (inFlightPendingAttempts.has(attemptId)) continue
-                if (lockOwned && locks) {
-                    try {
-                        await locks.request(key, { ifAvailable: true }, (lock) => {
-                            if (!lock) return
-                            const latest = parsePendingValue(localStorage.getItem(key))
-                            if (latest?.sessionId === sessionId && latest.updatedAt === updatedAt) {
-                                localStorage.removeItem(key)
-                                changed = true
-                            }
-                        })
-                    } catch { /* ignore */ }
-                } else {
-                    const latest = parsePendingValue(localStorage.getItem(key))
-                    if (
-                        latest?.sessionId === sessionId
-                        && latest.updatedAt === updatedAt
-                        && now - latest.updatedAt >= PENDING_STALE_MS
-                    ) {
-                        localStorage.removeItem(key)
-                        changed = true
-                    }
-                }
+                try {
+                    await locks.request(key, { ifAvailable: true }, (lock) => {
+                        if (!lock) return
+                        const latest = parsePendingValue(localStorage.getItem(key))
+                        if (latest?.sessionId === sessionId && latest.updatedAt === updatedAt) {
+                            localStorage.removeItem(key)
+                            changed = true
+                        }
+                    })
+                } catch { /* ignore */ }
             }
 
             if (snapshot.hadLegacyEntry) {

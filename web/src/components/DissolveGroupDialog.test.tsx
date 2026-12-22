@@ -787,12 +787,14 @@ describe('DissolveGroupDialog', () => {
             const crossTabKey = 'hapi.dissolve-unconfirmed.v1:scope-1:pending:other-tab-live'
             window.localStorage.setItem(crossTabKey, rawValue)
 
-            // Another tab's standalone archive sees the fresh heartbeat timestamp and must NOT clear it.
+            // Another tab's standalone archive must NOT clear a pending key whose ownership
+            // cannot be verified (no Web Locks on plain HTTP).
             await clearCapturedUnconfirmedArchive(await captureUnconfirmedArchiveSnapshot('scope-1', 'member-a'))
             expect(window.localStorage.getItem(crossTabKey)).not.toBeNull()
             expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
 
-            // Once heartbeats stop (tab crashed) for > 5 minutes, a confirmed retry can clean it up.
+            // Even after heartbeats stop for > 5 minutes (e.g. a suspended tab on plain HTTP),
+            // another tab's archive still preserves the unverified pending key.
             window.localStorage.removeItem(crossTabKey)
             finishMemberDissolve()
             await vi.advanceTimersByTimeAsync(0)
@@ -801,38 +803,40 @@ describe('DissolveGroupDialog', () => {
             window.localStorage.setItem(crossTabKey, rawValue)
             await vi.advanceTimersByTimeAsync(6 * 60_000)
             await clearCapturedUnconfirmedArchive(await captureUnconfirmedArchiveSnapshot('scope-1', 'member-a'))
-            expect(window.localStorage.getItem(crossTabKey)).toBeNull()
+            expect(window.localStorage.getItem(crossTabKey)).not.toBeNull()
+            expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
         } finally {
             vi.useRealTimers()
         }
     })
 
-    it('does not delete another tab pending retry if that tab resumes and renews its heartbeat before cleanup runs', async () => {
-        const key = 'hapi.dissolve-unconfirmed.v1:scope-1:pending:tab-a-suspended'
-        const initialTime = 1_000_000
-        const staleCheckTime = initialTime + 6 * 60_000
-        const renewedTime = staleCheckTime + 5_000
+    it('preserves another tab pending retry when that tab is suspended without Web Locks and its heartbeat stays stale during cleanup', async () => {
+        const key = 'hapi.dissolve-unconfirmed.v1:scope-1:pending:tab-a-suspended-http'
+        const staleTime = Date.now() - 10 * 60_000
 
-        // Tab A wrote a pending retry and was suspended for > 5 minutes.
+        // Tab A wrote a non-lock-owned pending retry (HTTP tailnet) and remained suspended
+        // with a stale heartbeat throughout Tab B's standalone archive.
         window.localStorage.setItem(key, JSON.stringify({
             sessionId: 'member-a',
-            updatedAt: initialTime,
+            updatedAt: staleTime,
             lockOwned: false
         }))
 
-        // Tab B starts an archive while Tab A is suspended and captures the stale pending key.
-        const tabBSnapshot = await captureUnconfirmedArchiveSnapshot('scope-1', 'member-a', staleCheckTime)
-        expect(tabBSnapshot.pendingKeys).toHaveLength(1)
+        const tabBSnapshot = await captureUnconfirmedArchiveSnapshot('scope-1', 'member-a')
+        expect(tabBSnapshot.pendingKeys).toEqual([])
+        await clearCapturedUnconfirmedArchive(tabBSnapshot)
+        expect(window.localStorage.getItem(key)).not.toBeNull()
+        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
 
-        // Before Tab B's archive finishes, Tab A resumes and renews its heartbeat.
-        window.localStorage.setItem(key, JSON.stringify({
+        // Even if a pre-populated snapshot references an unverified pending key, clearing skips it.
+        await clearCapturedUnconfirmedArchive({
+            scope: 'scope-1',
             sessionId: 'member-a',
-            updatedAt: renewedTime,
-            lockOwned: false
-        }))
-
-        // Tab B's archive finishes: rechecking updatedAt preserves Tab A's renewed pending retry.
-        await clearCapturedUnconfirmedArchive(tabBSnapshot, renewedTime + 1_000)
+            attemptKeys: [],
+            pendingKeys: [{ key, updatedAt: staleTime, lockOwned: false }],
+            unsavedAttemptIds: [],
+            hadLegacyEntry: false
+        })
         expect(window.localStorage.getItem(key)).not.toBeNull()
         expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
     })
@@ -865,7 +869,6 @@ describe('DissolveGroupDialog', () => {
         try {
             const key = 'hapi.dissolve-unconfirmed.v1:scope-1:pending:tab-a-locked'
             const t0 = 1_000_000
-            const tFrozen = t0 + 15 * 60_000
             window.localStorage.setItem(key, JSON.stringify({
                 sessionId: 'member-a',
                 updatedAt: t0,
@@ -874,9 +877,9 @@ describe('DissolveGroupDialog', () => {
             // Tab A still holds its Web Lock even after being frozen for 15 minutes with no heartbeat.
             heldLocks.add(key)
 
-            const whileHeld = await captureUnconfirmedArchiveSnapshot('scope-1', 'member-a', tFrozen)
+            const whileHeld = await captureUnconfirmedArchiveSnapshot('scope-1', 'member-a')
             expect(whileHeld.pendingKeys).toEqual([])
-            await clearCapturedUnconfirmedArchive(whileHeld, tFrozen)
+            await clearCapturedUnconfirmedArchive(whileHeld)
             expect(window.localStorage.getItem(key)).not.toBeNull()
 
             // Even a snapshot captured before lock re-acquisition cannot clear while the lock is held.
@@ -887,14 +890,14 @@ describe('DissolveGroupDialog', () => {
                 pendingKeys: [{ key, updatedAt: t0, lockOwned: true }],
                 unsavedAttemptIds: [],
                 hadLegacyEntry: false
-            }, tFrozen)
+            })
             expect(window.localStorage.getItem(key)).not.toBeNull()
 
             // Once Tab A crashes and the browser releases the Web Lock, Tab B verifies abandonment and clears it.
             heldLocks.delete(key)
-            const afterCrash = await captureUnconfirmedArchiveSnapshot('scope-1', 'member-a', tFrozen)
+            const afterCrash = await captureUnconfirmedArchiveSnapshot('scope-1', 'member-a')
             expect(afterCrash.pendingKeys).toHaveLength(1)
-            await clearCapturedUnconfirmedArchive(afterCrash, tFrozen)
+            await clearCapturedUnconfirmedArchive(afterCrash)
             expect(window.localStorage.getItem(key)).toBeNull()
             expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(false)
         } finally {

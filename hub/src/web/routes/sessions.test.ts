@@ -2404,6 +2404,34 @@ describe('sessions routes', () => {
             expect(calls).toEqual([])
         })
 
+        it('rejects a merged-session redirect on guarded archive (including expectedGroupLeaderId null) without calling archiveSession', async () => {
+            const calls: string[] = []
+            const survivorRoot = createSession({
+                id: 'survivor-root',
+                active: true,
+                metadata: { path: '/tmp/project', host: 'localhost', flavor: 'claude' }
+            })
+            const { app } = createApp(survivorRoot, {
+                archiveSession: async (sessionId: string) => { calls.push(sessionId) }
+            })
+
+            const response = await app.request('/api/sessions/merged-leader/archive', {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    'x-hapi-follow-session-redirects': '1'
+                },
+                body: JSON.stringify({ expectedGroupLeaderId: null })
+            })
+
+            expect(response.status).toBe(409)
+            expect(await response.json()).toEqual({
+                error: 'Session group membership changed',
+                code: 'group-membership-changed'
+            })
+            expect(calls).toEqual([])
+        })
+
         it('returns 409 session-archive-in-progress when regrouping conflicts with an in-flight archive', async () => {
             const session = createSession({
                 active: true,

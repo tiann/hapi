@@ -1248,12 +1248,22 @@ export function createSessionsRoutes(
             return c.json({ error: 'Invalid body' }, 400)
         }
 
+        const rawId = c.req.param('id') ?? ''
         const sessionResult = requireSessionFromParam(c, engine)
         if (sessionResult instanceof Response) {
             return sessionResult
         }
 
         if (parsed.data.expectedGroupLeaderId !== undefined) {
+            // A merged-away session may redirect to a surviving root or peer
+            // whose own group membership happens to match; bind guarded
+            // archives strictly to the original session ID.
+            if (sessionResult.sessionId !== rawId) {
+                return c.json({
+                    error: 'Session group membership changed',
+                    code: 'group-membership-changed'
+                }, 409)
+            }
             const rawLeader = sessionResult.session.metadata?.groupLeaderId
             const currentLeader = typeof rawLeader === 'string' && rawLeader.trim().length > 0
                 ? rawLeader.trim()
