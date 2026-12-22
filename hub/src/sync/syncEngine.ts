@@ -4567,11 +4567,13 @@ export class SyncEngine {
         truncateFromLocalId: string,
         discardedThroughSeq?: number
     ): void {
-        this.store.messages.truncateMessagesFromLocalId(sessionId, truncateFromLocalId, [], discardedThroughSeq)
-        this.scrubHistoryLocators(sessionId, namespace)
-        this.sessionCache.rebuildTodosFromTranscript(sessionId)
-        this.reconcileNotifySignalAfterTruncate(sessionId)
-        this.markClaudeRewindCutApplied(sessionId, namespace, truncateFromLocalId)
+        this.store.runInTransaction(() => {
+            this.store.messages.truncateMessagesFromLocalId(sessionId, truncateFromLocalId, [], discardedThroughSeq)
+            this.scrubHistoryLocators(sessionId, namespace)
+            this.sessionCache.rebuildTodosFromTranscript(sessionId)
+            this.reconcileNotifySignalAfterTruncate(sessionId)
+            this.markClaudeRewindCutApplied(sessionId, namespace, truncateFromLocalId)
+        })
         this.eventPublisher.emit({
             type: 'messages-invalidated',
             sessionId,

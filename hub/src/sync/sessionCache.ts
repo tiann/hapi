@@ -963,13 +963,23 @@ export class SessionCache {
             .filter((entry) => entry.startsWith(bindingPrefix))
             .map(decodeNotifyFooterAckBindingKey)
             .filter((entry): entry is { at: number; fingerprint: string } => entry != null)
-        if (bindings.length > 0 && prior != null && prior.at === signal.at) {
+        // Status or row mismatch already rules out a replay. A done footer
+        // has no source key, so recovering one from the transcript here
+        // decoded every over-cap same-`at` row on import (#2998).
+        if (
+            sameOccurrence
+            && bindings.length > 0
+            && prior != null
+            && prior.at === signal.at
+        ) {
             const incomingSourceKey = nextSourceKey
-                ?? this.recoverNotifySourceKeyFromTranscript(
-                    sessionId,
-                    signal,
-                    options?.excludeMessageId
-                )
+                ?? (nextMessageId
+                    ? this.recoverNotifySourceKeyFromMessage(sessionId, nextMessageId, signal)
+                    : this.recoverNotifySourceKeyFromTranscript(
+                        sessionId,
+                        signal,
+                        options?.excludeMessageId
+                    ))
             if (incomingSourceKey) {
                 const incomingFp = notifyFooterAckFingerprint(signal.status, incomingSourceKey)
                 if (!bindings.some((entry) => entry.fingerprint === incomingFp)) {
@@ -1023,27 +1033,40 @@ export class SessionCache {
                     && !occurrenceBindings.some((entry) => entry.messageId === nextMessageId))
                 || (occurrenceBindings.length === 0 && !sameOccurrence)
             )
-        if (this.store.sessions.setSessionLastNotify(
-            sessionId,
-            { ...signal, messageId: nextMessageId },
-            session.namespace
-        )) {
-            this.applyLastNotifyToCache(session, signal)
-            if (nextSourceKey) this.lastNotifySourceKeys.set(sessionId, nextSourceKey)
-            else this.lastNotifySourceKeys.delete(sessionId)
-            if (nextMessageId) this.lastNotifyMessageIds.set(sessionId, nextMessageId)
-            else this.lastNotifyMessageIds.delete(sessionId)
-            if (sameAtReplacement || leftoverDismissal) {
-                // Drop only the shared timestamp key so the replacement
-                // surfaces. Keep occurrence bindings for earlier same-`at`
-                // rows that still exist in the transcript (#2998).
-                this.dropBlockedAckKey(
+        let wrote = false
+        try {
+            this.store.runInTransaction(() => {
+                if (!this.store.sessions.setSessionLastNotify(
                     sessionId,
-                    dismissedKey,
-                    { retainOccurrenceBindings: true }
-                )
-            }
+                    { ...signal, messageId: nextMessageId },
+                    session.namespace
+                )) {
+                    return
+                }
+                wrote = true
+                if (sameAtReplacement || leftoverDismissal) {
+                    // Drop only the shared timestamp key so the replacement
+                    // surfaces. Keep occurrence bindings for earlier same-`at`
+                    // rows that still exist in the transcript (#2998).
+                    if (!this.dropBlockedAckKey(
+                        sessionId,
+                        dismissedKey,
+                        { retainOccurrenceBindings: true, publish: false }
+                    )) {
+                        throw new Error('notify replacement ack write failed')
+                    }
+                }
+            })
+        } catch {
+            this.refreshSession(sessionId)
+            return
         }
+        if (!wrote) return
+        this.applyLastNotifyToCache(session, signal)
+        if (nextSourceKey) this.lastNotifySourceKeys.set(sessionId, nextSourceKey)
+        else this.lastNotifySourceKeys.delete(sessionId)
+        if (nextMessageId) this.lastNotifyMessageIds.set(sessionId, nextMessageId)
+        else this.lastNotifyMessageIds.delete(sessionId)
     }
 
     /**
@@ -1700,9 +1723,9 @@ export class SessionCache {
                 }
                 if (!ackOk) throw new Error('notify rewind ack write failed')
             })
-        } catch {
+        } catch (error) {
             this.refreshSession(sessionId)
-            return
+            throw error
         }
         // Rewind restores an earlier footer — drop any post-rewind sourceKey
         // (e.g. footer B) so replay of A cannot look like a replacement and
