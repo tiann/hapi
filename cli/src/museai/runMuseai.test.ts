@@ -1,0 +1,176 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const harness = vi.hoisted(() => {
+    const session = {
+        rpcHandlerManager: { registerHandler: vi.fn() },
+        keepAlive: vi.fn(),
+        updateMetadata: vi.fn(),
+        getMetadata: vi.fn(() => ({})),
+        onUserMessage: vi.fn(),
+        onCancelQueuedMessage: vi.fn()
+    }
+    const lifecycle = {
+        registerProcessHandlers: vi.fn(),
+        cleanupAndExit: vi.fn(async () => {}),
+        markCrash: vi.fn(),
+        setSessionEndReason: vi.fn()
+    }
+
+    return {
+        session,
+        lifecycle,
+        bootstrapExistingSession: vi.fn(),
+        bootstrapSession: vi.fn(),
+        setControlledByUser: vi.fn(),
+        createRunnerLifecycle: vi.fn(() => lifecycle),
+        registerKillSessionHandler: vi.fn(),
+        registerLocalHandoffHandler: vi.fn(),
+        launcherLaunch: vi.fn(async () => {}),
+        launcherConstructor: vi.fn(),
+        museaiSessionConstructor: vi.fn()
+    }
+})
+
+vi.mock('@/agent/sessionFactory', () => ({
+    bootstrapExistingSession: harness.bootstrapExistingSession,
+    bootstrapSession: harness.bootstrapSession
+}))
+vi.mock('@/agent/runnerLifecycle', () => ({
+    createRunnerLifecycle: harness.createRunnerLifecycle,
+    setControlledByUser: harness.setControlledByUser
+}))
+vi.mock('@/claude/registerKillSessionHandler', () => ({
+    registerKillSessionHandler: harness.registerKillSessionHandler
+}))
+vi.mock('@/agent/localHandoff', () => ({
+    registerLocalHandoffHandler: harness.registerLocalHandoffHandler
+}))
+vi.mock('@/agent/sessionConfigRpc', () => ({
+    resolveSessionConfigPermissionMode: vi.fn((mode: unknown) => mode)
+}))
+vi.mock('@/utils/invokedCwd', () => ({
+    getInvokedCwd: vi.fn(() => '/tmp/project')
+}))
+vi.mock('@/ui/logger', () => ({
+    logger: {
+        getLogPath: vi.fn(() => '/tmp/museai-test/hapi.log'),
+        debug: vi.fn(),
+        warn: vi.fn()
+    }
+}))
+vi.mock('./museaiRemoteLauncher', () => ({
+    MuseaiRemoteLauncher: class {
+        constructor(...args: unknown[]) {
+            harness.launcherConstructor(...args)
+        }
+
+        async launch(): Promise<void> {
+            await harness.launcherLaunch()
+        }
+
+        async kill(): Promise<void> {}
+        async applyOperatingMode(): Promise<void> {}
+    }
+}))
+vi.mock('./session', () => ({
+    MuseaiSession: class {
+        constructor(...args: unknown[]) {
+            harness.museaiSessionConstructor(...args)
+        }
+
+        setModel(): void {}
+        setModelReasoningEffort(): void {}
+        pushKeepAlive(): void {}
+        stopKeepAlive(): void {}
+        setPermissionMode(): void {}
+        setOperatingMode(): void {}
+    }
+}))
+
+import { runMuseai } from './runMuseai'
+
+describe('runMuseai', () => {
+    beforeEach(() => {
+        harness.session.rpcHandlerManager.registerHandler.mockClear()
+        harness.bootstrapExistingSession.mockReset()
+        harness.bootstrapSession.mockReset()
+        harness.setControlledByUser.mockClear()
+        harness.createRunnerLifecycle.mockClear()
+        harness.registerKillSessionHandler.mockClear()
+        harness.registerLocalHandoffHandler.mockClear()
+        harness.launcherLaunch.mockClear()
+        harness.launcherConstructor.mockClear()
+        harness.museaiSessionConstructor.mockClear()
+        harness.session.getMetadata.mockReturnValue({})
+        harness.bootstrapSession.mockResolvedValue({
+            api: {},
+            session: harness.session,
+            sessionInfo: { id: 'hapi-session-fresh', metadata: {} },
+            machineId: 'm1'
+        })
+    })
+
+    it('rejects a bare native-ID resume without an existing HAPI session id', async () => {
+        await expect(runMuseai({ resumeSessionId: 'museai-native-1', workingDirectory: '/tmp/project' }))
+            .rejects.toThrow('--resume without --existing-session-id is not supported')
+        expect(harness.bootstrapSession).not.toHaveBeenCalled()
+        expect(harness.bootstrapExistingSession).not.toHaveBeenCalled()
+    })
+
+    it('rejects a supplied native ID that disagrees with the existing session\'s own conversation', async () => {
+        harness.bootstrapExistingSession.mockResolvedValue({
+            api: {},
+            session: harness.session,
+            sessionInfo: {
+                id: 'hapi-session-1',
+                metadata: { flavor: 'museai', machineId: 'm1', museaiSessionId: 'museai-native-owned' }
+            },
+            machineId: 'm1'
+        })
+
+        await expect(runMuseai({
+            existingSessionId: 'hapi-session-1',
+            resumeSessionId: 'museai-native-other',
+            workingDirectory: '/tmp/project'
+        })).rejects.toThrow('Supplied --resume ID does not match')
+        expect(harness.launcherConstructor).not.toHaveBeenCalled()
+    })
+
+    it('proceeds when the supplied native ID matches the existing session\'s own conversation', async () => {
+        harness.bootstrapExistingSession.mockResolvedValue({
+            api: {},
+            session: harness.session,
+            sessionInfo: {
+                id: 'hapi-session-1',
+                metadata: { flavor: 'museai', machineId: 'm1', museaiSessionId: 'museai-native-owned' }
+            },
+            machineId: 'm1'
+        })
+
+        await runMuseai({
+            existingSessionId: 'hapi-session-1',
+            resumeSessionId: 'museai-native-owned',
+            workingDirectory: '/tmp/project'
+        })
+
+        expect(harness.launcherConstructor).toHaveBeenCalledOnce()
+        expect(harness.launcherLaunch).toHaveBeenCalledOnce()
+    })
+
+    it('proceeds on an ordinary reopen with no resumeSessionId supplied', async () => {
+        harness.bootstrapExistingSession.mockResolvedValue({
+            api: {},
+            session: harness.session,
+            sessionInfo: {
+                id: 'hapi-session-1',
+                metadata: { flavor: 'museai', machineId: 'm1', museaiSessionId: 'museai-native-owned' }
+            },
+            machineId: 'm1'
+        })
+
+        await runMuseai({ existingSessionId: 'hapi-session-1', workingDirectory: '/tmp/project' })
+
+        expect(harness.launcherConstructor).toHaveBeenCalledOnce()
+        expect(harness.launcherLaunch).toHaveBeenCalledOnce()
+    })
+})
