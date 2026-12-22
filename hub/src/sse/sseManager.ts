@@ -18,6 +18,11 @@ type SSEConnection = SSESubscription & {
     inflight: number
     inflightBytes: number
     pendingBytes: number
+    /** Counted as a viewer: handshake done, session-scoped and visible. */
+    live: boolean
+    liveReady: boolean
+    /** Skipped a live frame while backed up; needs a full copy next. */
+    liveStale: boolean
     /**
      * Non-null while a resumed connection is still writing its replay: live
      * broadcasts land here instead of on the wire so replayed events keep
@@ -41,7 +46,17 @@ const EVENT_BUFFER_CAPACITY = 256
  */
 const EVENT_BUFFER_MAX_BYTES = 2 * 1024 * 1024
 
+/** Above this backlog a connection skips live text frames and catches up later. */
+const LIVE_BACKLOG_BYTES = 64 * 1024
+
+type LiveTextSource = {
+    onViewersChanged: (sessionId: string, viewers: number) => void
+    /** Every open stream of the session, each as one offset-0 frame. */
+    snapshot: (sessionId: string) => SyncEvent[]
+}
+
 export class SSEManager {
+    private liveSource: LiveTextSource | null = null
     private readonly connections: Map<string, SSEConnection> = new Map()
     private heartbeatTimer: NodeJS.Timeout | null = null
     private readonly heartbeatMs: number
@@ -91,6 +106,9 @@ export class SSEManager {
             inflight: 0,
             inflightBytes: 0,
             pendingBytes: 0,
+            live: false,
+            liveReady: false,
+            liveStale: false,
             pending: null
         }
 
@@ -217,8 +235,12 @@ export class SSEManager {
     }
 
     unsubscribe(id: string): void {
+        const connection = this.connections.get(id)
         this.connections.delete(id)
         this.visibilityTracker.removeConnection(id)
+        if (connection?.live && connection.sessionId) {
+            this.liveSource?.onViewersChanged(connection.sessionId, this.countViewers(connection.sessionId))
+        }
         if (this.connections.size === 0) {
             this.stopHeartbeat()
         }
@@ -292,21 +314,84 @@ export class SSEManager {
                 connection.close?.()
                 continue
             }
-            try {
-                const result = connection.send(event, eventId, serialized)
-                if (result) {
-                    connection.inflight++
-                    connection.inflightBytes += eventBytes
-                    void Promise.resolve(result).catch(() => {
-                        this.unsubscribe(connection.id)
-                        connection.close?.()
-                    }).finally(() => { connection.inflight--; connection.inflightBytes -= eventBytes })
-                }
-            } catch {
-                this.unsubscribe(connection.id)
-                connection.close?.()
-            }
+            this.write(connection, event, serialized, eventId)
         }
+    }
+
+    private write(connection: SSEConnection, event: SyncEvent, serialized: string, eventId?: string): void {
+        const eventBytes = serialized.length * 2
+        try {
+            const result = connection.send(event, eventId, serialized)
+            if (result) {
+                connection.inflight++
+                connection.inflightBytes += eventBytes
+                void Promise.resolve(result).catch(() => {
+                    this.unsubscribe(connection.id)
+                    connection.close?.()
+                }).finally(() => { connection.inflight--; connection.inflightBytes -= eventBytes })
+            }
+        } catch {
+            this.unsubscribe(connection.id)
+            connection.close?.()
+        }
+    }
+
+    setLiveSource(source: LiveTextSource): void {
+        this.liveSource = source
+    }
+
+    /** Call once the handshake and any replay are on the wire. */
+    startLive(id: string): void {
+        const connection = this.connections.get(id)
+        if (!connection) return
+        connection.liveReady = true
+        this.refreshLive(id)
+    }
+
+    /** Re-evaluate a connection after its visibility changed. */
+    refreshLive(id: string): void {
+        const connection = this.connections.get(id)
+        if (!connection?.sessionId || !this.liveSource) return
+        const live = connection.liveReady && this.visibilityTracker.isVisibleConnection(id)
+        if (live === connection.live) return
+        connection.live = live
+        this.liveSource.onViewersChanged(connection.sessionId, this.countViewers(connection.sessionId))
+        if (live) this.sendLiveSnapshot(connection)
+    }
+
+    /** Frames carry no id and skip the replay buffer: reconnects get a snapshot instead. */
+    broadcastLive(sessionId: string, event: SyncEvent): void {
+        let serialized: string | undefined
+        for (const connection of this.connections.values()) {
+            if (!connection.live || connection.sessionId !== sessionId) continue
+            if (event.type === 'message-delta') {
+                if (connection.inflightBytes > LIVE_BACKLOG_BYTES) {
+                    connection.liveStale = true
+                    continue
+                }
+                if (connection.liveStale) {
+                    this.sendLiveSnapshot(connection)
+                    continue
+                }
+            }
+            serialized ??= JSON.stringify(event)
+            this.write(connection, event, serialized)
+        }
+    }
+
+    private sendLiveSnapshot(connection: SSEConnection): void {
+        connection.liveStale = false
+        for (const event of this.liveSource?.snapshot(connection.sessionId!) ?? []) {
+            this.write(connection, event, JSON.stringify(event))
+        }
+    }
+
+    private countViewers(sessionId: string): number {
+        let viewers = 0
+        for (const connection of this.connections.values()) {
+            if (connection.live && connection.sessionId === sessionId) viewers++
+        }
+        return viewers
     }
 
     stop(): void {

@@ -1,3 +1,4 @@
+import { idleLiveText } from '@/test/idleLiveText'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { MessageQueue2 } from '@/utils/MessageQueue2'
@@ -100,6 +101,7 @@ function createClientStub() {
         emitMessagesConsumed: vi.fn(),
         emitSteerIndeterminate: vi.fn(),
         setSteerDeliveryState: vi.fn(async () => true),
+        liveText: idleLiveText(),
         sendClaudeSessionMessage: () => {},
         sendSessionEvent: (_event: unknown) => {},
         sendAgentMessage: vi.fn(),

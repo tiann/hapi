@@ -1,0 +1,59 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { applyLiveTextDelta, type LiveTextDelta } from '@hapi/protocol/liveText'
+import { LiveTextPublisher } from './liveText'
+
+describe('LiveTextPublisher', () => {
+    beforeEach(() => { vi.useFakeTimers() })
+    afterEach(() => { vi.useRealTimers() })
+
+    function setup() {
+        const sent: LiveTextDelta[] = []
+        const state = { ready: true }
+        const end = vi.fn()
+        const live = new LiveTextPublisher({ ready: () => state.ready, delta: (delta) => sent.push(delta), end })
+        const received = () => sent.reduce<string | undefined>((text, delta) => applyLiveTextDelta(text, delta) ?? 'gap', undefined)
+        return { sent, state, end, live, received }
+    }
+
+    it('sends nothing until someone watches, then a full copy and merged deltas', () => {
+        const { sent, live, received } = setup()
+        live.append('a', 'text', 'One ')
+        vi.advanceTimersByTime(1_000)
+        expect(sent).toEqual([])
+        live.setWatched(true)
+        for (const word of ['two ', 'three ', 'four']) live.append('a', 'text', word)
+        vi.advanceTimersByTime(100)
+        expect(sent.map((delta) => [delta.offset, delta.text])).toEqual([[0, 'One '], [4, 'two three four']])
+        live.setWatched(false)
+        live.append('a', 'text', '!')
+        live.setWatched(true)
+        expect(received()).toBe('One two three four!')
+    })
+
+    it('merges while the socket is backed up and never splits a surrogate pair', () => {
+        const { sent, state, live, received } = setup()
+        live.setWatched(true)
+        state.ready = false
+        live.append('a', 'text', 'x\ud83d')
+        vi.advanceTimersByTime(500)
+        expect(sent).toEqual([])
+        state.ready = true
+        vi.advanceTimersByTime(100)
+        expect(sent.at(-1)?.text).toBe('x')
+        live.append('a', 'text', '\ude00')
+        vi.advanceTimersByTime(100)
+        expect(received()).toBe('x😀')
+    })
+
+    it('returns unfinished answer text and ends unfinished reasoning', () => {
+        const { end, live } = setup()
+        live.setWatched(true)
+        live.append('r', 'reasoning', 'hmm')
+        live.append('a', 'text', 'partial')
+        live.append('done', 'text', 'done')
+        vi.advanceTimersByTime(100)
+        live.complete(['done'])
+        expect(live.interrupt()).toEqual([{ streamId: 'a', text: 'partial' }])
+        expect(end.mock.calls).toEqual([['r']])
+    })
+})

@@ -5,6 +5,7 @@ import {
     type ReasoningMessagePartComponent,
 } from '@assistant-ui/react'
 import { MarkdownTextPrimitive } from '@assistant-ui/react-markdown'
+import { wasShownLive } from '@/lib/live-text-store'
 import { cn } from '@/lib/utils'
 import { consumeCodeWrapScroll } from '@/lib/code-wrap-scroll'
 import { useReasoningCollapse } from '@/hooks/useReasoningCollapse'
@@ -49,7 +50,8 @@ function ShimmerDot() {
     )
 }
 
-export const Reasoning: ReasoningMessagePartComponent = ({ text, status }) => {
+export const Reasoning: ReasoningMessagePartComponent = (props) => {
+    const { text, status } = props
     const previousTextRef = useRef(text)
     const runStartedWithRunningRef = useRef(status.type === 'running')
     const hasTextChangedDuringRunRef = useRef(false)
@@ -68,6 +70,7 @@ export const Reasoning: ReasoningMessagePartComponent = ({ text, status }) => {
     }
     const smooth = status.type === 'running'
         && (runStartedWithRunningRef.current || hasTextChangedDuringRunRef.current)
+        && !wasShownLive((props as { sourceMessageId?: string }).sourceMessageId)
 
     previousTextRef.current = text
 
@@ -95,6 +98,14 @@ export const ReasoningGroup: FC<HappyReasoningGroupProps> = ({
     startIndex = 0,
     endIndex,
 }) => {
+    const isStreaming = useAuiState((state) => {
+        const parts = state.message.parts.slice(startIndex, endIndex === undefined ? undefined : endIndex + 1)
+        return parts.some((part) => part.type === 'reasoning' && part.status.type === 'running')
+    })
+    return <ReasoningPanel streaming={isStreaming}>{children}</ReasoningPanel>
+}
+
+export function ReasoningPanel({ streaming: isStreaming, children }: PropsWithChildren<{ streaming: boolean }>) {
     const { reasoningCollapsed } = useReasoningCollapse()
     const [isOpen, setIsOpen] = useState(() => !reasoningCollapsed)
     const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -102,11 +113,6 @@ export const ReasoningGroup: FC<HappyReasoningGroupProps> = ({
     const pointerActiveRef = useRef(false)
     const pointerCleanupRef = useRef<(() => void) | null>(null)
     const followSyncFrameRef = useRef<number | null>(null)
-
-    const isStreaming = useAuiState((state) => {
-        const parts = state.message.parts.slice(startIndex, endIndex === undefined ? undefined : endIndex + 1)
-        return parts.some((part) => part.type === 'reasoning' && part.status.type === 'running')
-    })
     const chatContext = useOptionalHappyChatContext()
 
     useEffect(() => {

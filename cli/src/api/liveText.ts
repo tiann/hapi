@@ -1,0 +1,137 @@
+import { LIVE_TEXT_MAX_CHARS, LIVE_TEXT_MAX_STREAMS, type LiveTextDelta, type LiveTextKind } from '@hapi/protocol/liveText'
+
+const FLUSH_INTERVAL_MS = 100
+
+type LiveStream = {
+    kind: LiveTextKind
+    text: string
+    /** Not sent yet. Unused while the stream still owes an offset-0 frame. */
+    pending: string
+    /** UTF-16 units the hub has, or null when the next frame must start over. */
+    sent: number | null
+    /** Over a limit: stay silent until the completed message. */
+    muted: boolean
+}
+
+type LiveTextTransport = {
+    /** False while disconnected or backed up; text then waits and merges. */
+    ready: () => boolean
+    delta: (delta: LiveTextDelta) => void
+    end: (streamId: string) => void
+}
+
+/**
+ * Collects the text an agent is still writing and sends only what is new, at
+ * most every 100 ms, and only while someone is looking at the session.
+ */
+export class LiveTextPublisher {
+    private readonly streams = new Map<string, LiveStream>()
+    private watched = false
+    private timer: ReturnType<typeof setTimeout> | null = null
+    private lastFlushAt = -Infinity
+
+    constructor(private readonly transport: LiveTextTransport) {}
+
+    setWatched(watched: boolean): void {
+        this.watched = watched
+        this.restart()
+        if (watched) this.flush()
+    }
+
+    /** The hub may have lost its copy, so every open stream starts over. */
+    restart(): void {
+        for (const stream of this.streams.values()) stream.sent = null
+    }
+
+    append(streamId: string, kind: LiveTextKind, text: string): void {
+        if (!text) return
+        let stream = this.streams.get(streamId)
+        if (!stream) {
+            stream = { kind, text: '', pending: '', sent: null, muted: this.streams.size >= LIVE_TEXT_MAX_STREAMS }
+            this.streams.set(streamId, stream)
+        }
+        if (stream.muted) return
+        if (stream.text.length + text.length > LIVE_TEXT_MAX_CHARS) {
+            this.sendEnd(streamId, stream)
+            Object.assign(stream, { text: '', pending: '', sent: null, muted: true })
+            return
+        }
+        stream.text += text
+        if (!this.watched) return
+        if (stream.sent !== null) stream.pending += text
+        this.schedule()
+    }
+
+    has(streamId: string): boolean {
+        return this.streams.has(streamId)
+    }
+
+    /** The completed message is on its way and replaces these streams. */
+    complete(streamIds: Iterable<string>): void {
+        for (const streamId of streamIds) this.streams.delete(streamId)
+    }
+
+    /** No completed message will follow. */
+    discard(streamId: string): void {
+        const stream = this.streams.get(streamId)
+        if (!stream) return
+        this.streams.delete(streamId)
+        this.sendEnd(streamId, stream)
+    }
+
+    /**
+     * Close every stream after an interrupted turn. Returns the answer text
+     * that the caller must store so that it does not vanish from the chat.
+     */
+    interrupt(): Array<{ streamId: string; text: string }> {
+        const unfinished: Array<{ streamId: string; text: string }> = []
+        for (const [streamId, stream] of [...this.streams]) {
+            if (stream.kind === 'text' && stream.text.trim()) {
+                unfinished.push({ streamId, text: stream.text })
+                this.streams.delete(streamId)
+            } else {
+                this.discard(streamId)
+            }
+        }
+        return unfinished
+    }
+
+    private sendEnd(streamId: string, stream: LiveStream): void {
+        if (this.watched && stream.sent !== null && this.transport.ready()) this.transport.end(streamId)
+    }
+
+    private schedule(): void {
+        if (this.timer) return
+        const wait = FLUSH_INTERVAL_MS - (Date.now() - this.lastFlushAt)
+        if (wait <= 0) {
+            this.flush()
+            return
+        }
+        this.timer = setTimeout(() => {
+            this.timer = null
+            this.flush()
+        }, wait)
+        this.timer.unref?.()
+    }
+
+    private flush(): void {
+        if (!this.watched) return
+        this.lastFlushAt = Date.now()
+        if (!this.transport.ready()) {
+            if (this.streams.size > 0) this.schedule()
+            return
+        }
+        for (const [streamId, stream] of this.streams) {
+            const offset = stream.sent ?? 0
+            let text = stream.sent === null ? stream.text : stream.pending
+            // Hold back half of a surrogate pair until the rest arrives.
+            const last = text.charCodeAt(text.length - 1)
+            const held = last >= 0xd800 && last <= 0xdbff ? text.slice(-1) : ''
+            if (held) text = text.slice(0, -1)
+            if (!text) continue
+            this.transport.delta({ streamId, kind: stream.kind, offset, text })
+            stream.sent = offset + text.length
+            stream.pending = held
+        }
+    }
+}

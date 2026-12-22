@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { CodexCollaborationMode, PermissionMode } from './modes'
 import type { CopilotAgentMode } from './copilotModes'
 import type { SessionEndReason } from './schemas'
+import type { LiveTextDelta } from './liveText'
 export { SessionEndReasonSchema, type SessionEndReason } from './schemas'
 
 export type SocketErrorReason = 'namespace-missing' | 'access-denied' | 'not-found'
@@ -249,6 +250,8 @@ export interface ServerToClientEvents {
     // Sent to the CLI when the last agent-terminal viewer leaves, so it stops
     // streaming PTY output to the hub until someone subscribes again.
     'agent-terminal:idle': (data: AgentTerminalRefreshPayload) => void
+    // Whether anyone is looking at the session. The CLI sends live text only while true.
+    'live-text:watch': (data: { sessionId: string; active: boolean }) => void
     error: (data: { message: string; code?: SocketErrorReason; scope?: 'session' | 'machine'; id?: string }) => void
 }
 
@@ -258,6 +261,9 @@ export interface ClientToServerEvents {
     // only honored by the hub for agent messages (no localId) — see
     // messages.ts addMessage. Absent -> hub falls back to Date.now().
     message: (data: { sid: string; message: unknown; localId?: string; createdAt?: number }) => void
+    'live-text': (data: LiveTextDelta & { sid: string }) => void
+    /** The stream was dropped without a completed message. */
+    'live-text-end': (data: { sid: string; streamId: string }) => void
     'session-alive': (data: {
         sid: string
         time: number
