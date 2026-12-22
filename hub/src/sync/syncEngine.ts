@@ -6927,6 +6927,15 @@ export class SyncEngine {
         }
         let piResumeSucceeded = false
         let ptyResumeSucceeded = false
+        let clearedArchiveSnapshot: {
+            lifecycleState?: string
+            archivedBy?: string
+            archiveReason?: string
+            lifecycleStateSince?: number
+            archiveCleanupUnconfirmed?: boolean
+            archiveCleanupConfirmed?: boolean
+        } | null = null
+        let outcome: ResumeSessionResult = { type: 'error', message: 'Resume failed', code: 'resume_failed' }
         try {
             // #1911 M1: clear archived lifecycle immediately before spawn so the
             // CLI is not refused / cannot CAS-resurrect. Pi/PTY attempt rows
@@ -6934,15 +6943,25 @@ export class SyncEngine {
             const liveBeforeSpawn = this.sessionCache.getSessionByNamespace(access.sessionId, namespace)
                 ?? this.sessionCache.refreshSession(access.sessionId)
             if (liveBeforeSpawn?.metadata?.lifecycleState === 'archived') {
+                const beforeClear = liveBeforeSpawn.metadata
                 try {
                     await this.sessionCache.clearSessionArchiveMetadata(access.sessionId)
                 } catch (error) {
                     const message = error instanceof Error ? error.message : 'Failed to clear archive metadata'
                     return { type: 'error', message, code: 'resume_failed' }
                 }
+                clearedArchiveSnapshot = {
+                    lifecycleState: beforeClear.lifecycleState,
+                    archivedBy: beforeClear.archivedBy,
+                    archiveReason: beforeClear.archiveReason,
+                    lifecycleStateSince: beforeClear.lifecycleStateSince,
+                    archiveCleanupUnconfirmed: beforeClear.archiveCleanupUnconfirmed,
+                    archiveCleanupConfirmed: beforeClear.archiveCleanupConfirmed,
+                }
             }
 
-            if (flavor === 'codex' && resumeToken) {
+            outcome = await (async (): Promise<ResumeSessionResult> => {
+                if (flavor === 'codex' && resumeToken) {
                 this.sessionReadyIds.delete(access.sessionId)
                 this.writeCodexResumePending(access.sessionId, namespace, { machineId: targetMachine.id, nativeSessionId: resumeToken })
             }
@@ -7163,6 +7182,8 @@ export class SyncEngine {
                 }
             }
             return { type: 'success', sessionId: spawnResult.sessionId }
+            })()
+            return outcome
         } finally {
             if (resumedStartingMode === 'pty') {
                 this.ptyResumeInFlightIds.delete(access.sessionId)
@@ -7185,6 +7206,22 @@ export class SyncEngine {
                 }
                 if (piResumeSucceeded) {
                     this.triggerDedupIfNeeded(access.sessionId)
+                }
+            }
+            if (
+                clearedArchiveSnapshot
+                && outcome.type === 'error'
+                && outcome.rollbackSafe !== false
+                && resumedStartingMode !== 'pty'
+                && !requiresPiNativeReady
+            ) {
+                const current = this.sessionCache.getSessionByNamespace(access.sessionId, namespace)
+                if (current && !current.active) {
+                    try {
+                        await this.sessionCache.restoreSessionArchiveMetadata(access.sessionId, clearedArchiveSnapshot)
+                    } catch {
+                        // Swallow restore failures — the resume error is the primary signal.
+                    }
                 }
             }
         }

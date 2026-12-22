@@ -804,8 +804,9 @@ struct SessionGroupsTests {
 
     @Test func hubUnconfirmedMarkerDrivesRetryAndBlocksLeaderDissolveWithoutLocalState() async {
         let leader = makeSession("leader", active: true)
-        var hubUnconfirmedMember = archived(makeSession("member-a", groupLeaderId: "leader"))
-        hubUnconfirmedMember.metadata?.archiveCleanupUnconfirmed = true
+        var hubUnconfirmedMemberDraft = archived(makeSession("member-a", groupLeaderId: "leader"))
+        hubUnconfirmedMemberDraft.metadata?.archiveCleanupUnconfirmed = true
+        let hubUnconfirmedMember = hubUnconfirmedMemberDraft
         let activeMember = makeSession("member-b", active: true, groupLeaderId: "leader")
 
         let store = SessionGroupDissolveStore(scope: "hub:ns", defaults: nil)
@@ -823,8 +824,9 @@ struct SessionGroupsTests {
 
         // Next dissolve retries the archived-looking hub-unconfirmed member and then stops the leader.
         let retryRecorder = ArchiveRecorder()
-        var confirmedMember = hubUnconfirmedMember
-        confirmedMember.metadata?.archiveCleanupUnconfirmed = nil
+        var confirmedMemberDraft = hubUnconfirmedMember
+        confirmedMemberDraft.metadata?.archiveCleanupUnconfirmed = nil
+        let confirmedMember = confirmedMemberDraft
         let retryOutcome = await GroupDissolver.dissolve(
             leader: leader,
             allMembers: [hubUnconfirmedMember],

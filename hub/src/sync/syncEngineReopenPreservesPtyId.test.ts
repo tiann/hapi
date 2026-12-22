@@ -241,6 +241,36 @@ describe('SyncEngine reopen/resume PTY session id preservation', () => {
         expect(metadata?.archiveCleanupUnconfirmed).toBe(true)
     })
 
+    it('restores archiveCleanupUnconfirmed when a direct non-PTY Claude resume fails before execution', async () => {
+        const sessionId = insertSession(
+            'claude-session-direct-resume-unconfirmed',
+            baseMetadata({
+                flavor: 'claude',
+                agySessionId: undefined,
+                claudeSessionId: 'claude-native-1',
+                lifecycleState: 'archived',
+                archivedBy: 'hub',
+                archiveReason: 'inactivity',
+                archiveCleanupUnconfirmed: true,
+            }),
+            { startingMode: 'remote' }
+        ).id
+        ;(engine as any).rpcGateway.spawnSession = async () => ({
+            type: 'error',
+            message: 'runner rejected spawn before child start',
+            childStarted: false,
+        })
+
+        const result = await engine.resumeSession(sessionId, NAMESPACE)
+
+        expect(result).toMatchObject({ type: 'error', code: 'resume_failed' })
+        const metadata = engine.getSessionByNamespace(sessionId, NAMESPACE)?.metadata as any
+        expect(metadata?.lifecycleState).toBe('archived')
+        expect(metadata?.archivedBy).toBe('hub')
+        expect(metadata?.archiveReason).toBe('inactivity')
+        expect(metadata?.archiveCleanupUnconfirmed).toBe(true)
+    })
+
     it('restores archive from a persisted PTY quarantine snapshot when the child is already gone', async () => {
         const sessionId = insertSession(
             'pty-session-archive-restore-persisted',

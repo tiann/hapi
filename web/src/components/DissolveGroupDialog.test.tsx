@@ -947,4 +947,96 @@ describe('DissolveGroupDialog', () => {
         await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
         expect(calls).toEqual([['leader-1', { expectedGroupLeaderId: null, cleanupOnly: true }]])
     })
+
+    it('updates impact warnings from latest summaries while keeping confirmed target cleanupOnly flags frozen', async () => {
+        const archivedLeader = makeSummary({
+            id: 'leader-1',
+            active: false,
+            metadata: {
+                path: '/work/app',
+                name: 'Leader',
+                lifecycleState: 'archived',
+                archiveCleanupUnconfirmed: true
+            }
+        })
+        const idleMember = makeSummary({
+            id: 'member-1',
+            active: true,
+            thinking: false,
+            pendingRequestsCount: 0,
+            metadata: { path: '/work/app', name: 'Member', groupLeaderId: 'leader-1' }
+        })
+        const waitingMember = makeSummary({
+            id: 'member-1',
+            active: true,
+            thinking: false,
+            pendingRequestsCount: 1,
+            metadata: { path: '/work/app', name: 'Member', groupLeaderId: 'leader-1' }
+        })
+        const reopenedLeader = makeSummary({
+            id: 'leader-1',
+            active: true,
+            metadata: { path: '/work/app', name: 'Leader', lifecycleState: 'running' }
+        })
+
+        const queryClient = new QueryClient()
+        const calls: Array<[string, { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean } | undefined]> = []
+        const onClose = vi.fn()
+        const api = {
+            archiveSession: vi.fn(async (id: string, opts?: { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean }) => {
+                calls.push([id, opts])
+                if (id === 'leader-1') {
+                    throw new ApiError('Session is active; cleanup retry aborted', 409, 'session-reopened')
+                }
+            }),
+            getSessions: vi.fn(async () => ({
+                sessions: [archivedLeader, { ...waitingMember, active: false, metadata: { ...waitingMember.metadata!, lifecycleState: 'archived' } }]
+            })),
+            getReadStateScope: () => 'scope-1'
+        } as unknown as ApiClient
+
+        const view = render(
+            <QueryClientProvider client={queryClient}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <DissolveGroupDialog
+                            leader={archivedLeader}
+                            members={[idleMember]}
+                            leaderTitle="Leader"
+                            api={api}
+                            onClose={onClose}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+
+        expect(screen.queryByText(/waiting for your answer/i)).toBeNull()
+
+        // While the dialog stays open, the member starts waiting for approval and the leader reopens.
+        view.rerender(
+            <QueryClientProvider client={queryClient}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <DissolveGroupDialog
+                            leader={reopenedLeader}
+                            members={[waitingMember]}
+                            leaderTitle="Leader"
+                            api={api}
+                            onClose={onClose}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+
+        expect(screen.getByText(/1 waiting for your answer/i)).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+        expect(calls).toEqual([
+            ['member-1', { expectedGroupLeaderId: 'leader-1' }],
+            ['leader-1', { expectedGroupLeaderId: null, cleanupOnly: true }]
+        ])
+    })
 })

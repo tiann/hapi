@@ -9,7 +9,14 @@ import { queryKeys } from '@/lib/query-keys'
 import { summarizeGroupDissolve } from '@/lib/sessionGroups'
 import { sessionArchiveMutationKey } from '@/hooks/mutations/useSessionActions'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
-import { isArchivable } from '@/components/ProjectGroupRow'
+
+// Same liveness the hub archive route accepts, including hub-persisted
+// unconfirmed Runner archive cleanup so no client skips a pending retry.
+export function isArchivable(session: SessionSummary): boolean {
+    return session.active
+        || isLiveLifecycleState(session.metadata?.lifecycleState)
+        || session.metadata?.archiveCleanupUnconfirmed === true
+}
 
 function isGroupMembershipChangedError(error: unknown): boolean {
     return error instanceof ApiError && error.status === 409 && error.code === 'group-membership-changed'
@@ -30,7 +37,7 @@ function isCleanupOnlyTarget(session: SessionSummary): boolean {
 }
 
 type DissolveTarget = {
-    session: SessionSummary
+    id: string
     cleanupOnly: boolean
 }
 
@@ -371,23 +378,32 @@ export function DissolveGroupDialog(props: {
     const addToast = useAddToast()
     const queryClient = useQueryClient()
     const scope = api?.getReadStateScope?.() ?? null
-    // Freeze targets and cleanup-only flags when the dialog opens so an SSE
-    // in-place reopen while waiting for confirmation cannot drop `cleanupOnly`.
+    // Freeze target IDs and cleanup-only flags when the dialog opens so an SSE
+    // in-place reopen while waiting for confirmation cannot drop `cleanupOnly`,
+    // while computing impact warnings from the latest summaries for those IDs.
     const [initialTargets] = useState(() => {
         const targets = getGroupDissolveTargets(leader, props.members, scope)
         return {
             members: targets.members.map((session): DissolveTarget => ({
-                session,
+                id: session.id,
                 cleanupOnly: isCleanupOnlyTarget(session)
             })),
             leader: targets.leader.map((session): DissolveTarget => ({
-                session,
+                id: session.id,
                 cleanupOnly: isCleanupOnlyTarget(session)
             })),
-            live: targets.live
+            initialById: new Map(targets.live.map((session) => [session.id, session])),
+            liveIds: targets.live.map((session) => session.id),
         }
     })
-    const { members: targetMembers, leader: liveLeader, live } = initialTargets
+    const { members: targetMembers, leader: liveLeader, initialById, liveIds } = initialTargets
+    const latestById = new Map<string, SessionSummary>([[leader.id, leader]])
+    for (const member of props.members) {
+        latestById.set(member.id, member)
+    }
+    const live = liveIds
+        .map((id) => latestById.get(id) ?? initialById.get(id))
+        .filter((session): session is SessionSummary => session !== undefined)
 
     const dissolve = useMutation({
         mutationFn: async () => {
@@ -399,25 +415,25 @@ export function DissolveGroupDialog(props: {
             // transient in-memory state covers in-flight requests and hubs that
             // predate the hub marker.
             const archive = async (target: DissolveTarget, expectedGroupLeaderId: string | null) => {
-                const { session, cleanupOnly } = target
-                const { attemptToken, snapshot } = beginUnconfirmedArchiveAttempt(scope, session.id)
+                const { id, cleanupOnly } = target
+                const { attemptToken, snapshot } = beginUnconfirmedArchiveAttempt(scope, id)
                 const options = cleanupOnly
                     ? { expectedGroupLeaderId, cleanupOnly: true }
                     : { expectedGroupLeaderId }
                 const observer = new MutationObserver(queryClient, {
-                    mutationKey: sessionArchiveMutationKey(session.id),
-                    mutationFn: () => api.archiveSession(session.id, options)
+                    mutationKey: sessionArchiveMutationKey(id),
+                    mutationFn: () => api.archiveSession(id, options)
                 })
                 try {
                     await observer.mutate()
-                    completeUnconfirmedArchiveAttempt(scope, session.id, attemptToken, snapshot)
+                    completeUnconfirmedArchiveAttempt(scope, id, attemptToken, snapshot)
                 } catch (error) {
                     if (isGroupMembershipChangedError(error)) {
-                        rejectUnconfirmedArchiveAttempt(scope, session.id, attemptToken)
+                        rejectUnconfirmedArchiveAttempt(scope, id, attemptToken)
                     } else if (isSessionReopenedError(error)) {
-                        completeUnconfirmedArchiveAttempt(scope, session.id, attemptToken, snapshot)
+                        completeUnconfirmedArchiveAttempt(scope, id, attemptToken, snapshot)
                     } else {
-                        failUnconfirmedArchiveAttempt(scope, session.id, attemptToken)
+                        failUnconfirmedArchiveAttempt(scope, id, attemptToken)
                     }
                     throw error
                 } finally {
