@@ -1019,6 +1019,9 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
                 messageId: remappedMessageId
             }
             : null
+        const sourceAckKeys = precomputedNotify.pendingAckTransfer?.sourceSnapshot.blockedAckKeys ?? []
+        const sourceDismissedWinner = winningSourceAt != null
+            && sourceAckKeys.includes(`notify:${winningSourceAt}`)
         engine.applyReconciledNotifyState(canonical.sessionId, options.namespace, {
             ...precomputedNotify,
             signal: remappedSignal,
@@ -1041,9 +1044,9 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
                 : precomputedNotify.pendingAckTransfer
         })
         // Transfer can copy an older source `notify:<at>` onto the winner's
-        // remapped timestamp. Keep that visible key only when an occurrence
-        // binding names the surviving winner; retain the other row bindings
-        // for rewind (#2998).
+        // remapped timestamp. A timestamp remap is a collision: keep the
+        // visible key only when the source dismissed the winner or an
+        // occurrence binding names the surviving row (#2998).
         if (remappedSignal?.messageId && remappedSignal.at != null) {
             const stored = options.store.sessions.getSessionByNamespace(
                 canonical.sessionId,
@@ -1057,8 +1060,15 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
                     .filter((entry): entry is { at: number; messageId: string } =>
                         entry != null && entry.at === remappedSignal.at
                     )
-                const winnerBound = occurrenceBindings.length === 0
-                    || occurrenceBindings.some((entry) => entry.messageId === remappedSignal.messageId)
+                const timestampRemapped = winningSourceAt != null
+                    && winningSurvivingAt != null
+                    && winningSourceAt !== winningSurvivingAt
+                const winnerBound = occurrenceBindings.some(
+                    (entry) => entry.messageId === remappedSignal.messageId
+                ) || (
+                    occurrenceBindings.length === 0
+                    && (!timestampRemapped || sourceDismissedWinner)
+                )
                 if (!winnerBound && stored) {
                     options.store.sessions.setSessionBlockedAck(
                         canonical.sessionId,

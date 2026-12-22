@@ -1356,15 +1356,36 @@ export class SessionCache {
                     const derivedMessageId = derived?.messageId ?? null
                     const derivedStillBlocked = derived != null
                         && isBlockedNotifyStatus(derived.status)
-                    // A receipt-identified live footer can still own the
-                    // projection after a later blocked sibling arrives.
-                    // A later `done` footer means the recovered sibling
-                    // did not produce the current derived state (#2998).
+                    const recoveredRow = this.store.messages.getMessageById(sessionId, messageId)
+                    const projectedNotify = session.lastNotify
+                    const receiptMatches = receivedAt == null || projectedNotify == null
+                        ? []
+                        : transcript.filter((row) =>
+                            messageReceivedAt(row) === receivedAt
+                            && findMatchingNotifySummaryInMessages(
+                                [row],
+                                projectedNotify
+                            ) != null
+                        )
+                    const uniqueReceipt = receiptMatches.length === 1
+                        && receiptMatches[0]!.id === messageId
+                    const derivedSameAt = derived != null
+                        && recoveredRow != null
+                        && derived.at === recoveredRow.createdAt
+                    // Unique receipt can identify a still-present footer
+                    // after a later same-`at` sibling. A later blocker at a
+                    // different stamp, or a discarded sibling that shared
+                    // that receipt, leaves the source row unestablished
+                    // (#2998).
                     if (
                         !isNotifyFooterEligible(transcript, messageId)
                         || (
                             derivedMessageId !== messageId
-                            && !derivedStillBlocked
+                            && (
+                                !derivedStillBlocked
+                                || !uniqueReceipt
+                                || !derivedSameAt
+                            )
                         )
                     ) {
                         messageId = null

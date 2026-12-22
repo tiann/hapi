@@ -378,6 +378,9 @@ export function runLocalImportSync(options: {
                 ? deriveNotifyStateFromMessages(store.messages.getAllMessages(target.id))
                     .signal?.messageId ?? null
                 : null
+            const priorAckKeys = target?.blockedAckKeys ?? []
+            const priorAckAt = target?.blockedAckAt ?? null
+            const priorAckReason = target?.blockedAckReason ?? ''
             const committed = store.runInTransaction(() => {
                 let stored: StoredSession
                 if (target) {
@@ -514,6 +517,27 @@ export function runLocalImportSync(options: {
                 && projectionMatchesDerived
             if (!skipUnchangedReconcile) {
                 engine.reconcileNotifySignalAfterImport(hapiSessionId)
+            }
+            // Replay can briefly project a same-`at` sibling and drop a
+            // legacy `notify:<at>` before derivation selects the original
+            // row again. Restore that dismissal when the selected row did
+            // not change (#2998).
+            if (
+                priorDerivedMessageId != null
+                && priorDerivedMessageId === nextDerivedMessageId
+                && priorAckAt != null
+                && priorAckKeys.length > 0
+            ) {
+                const after = store.sessions.getSessionByNamespace(hapiSessionId, namespace)
+                const afterKeys = after?.blockedAckKeys ?? []
+                const restoredKeys = Array.from(new Set([...afterKeys, ...priorAckKeys]))
+                if (restoredKeys.length !== afterKeys.length) {
+                    store.sessions.setSessionBlockedAck(hapiSessionId, {
+                        at: after?.blockedAckAt ?? priorAckAt,
+                        reason: after?.blockedAckReason || priorAckReason,
+                        keys: restoredKeys
+                    }, namespace)
+                }
             }
             engine.handleRealtimeEvent({ type: 'session-updated', sessionId: hapiSessionId })
             return outcome
