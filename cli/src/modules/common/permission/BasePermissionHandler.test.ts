@@ -186,6 +186,20 @@ describe('resolveToolAutoApprovalDecision search_content', () => {
             { trustedHapiMcp: false }
         )).toBeNull()
     })
+
+    it('requires confirmation in read-only mode even with trusted provenance — same policy as inspect_peer', () => {
+        // search_content returns peer message bodies, the same sensitive
+        // payload inspect_peer reads; read-only must not let provenance
+        // bypass that confirmation the way it does for search_peers'
+        // title/path-only results.
+        expect(resolveToolAutoApprovalDecision(
+            'read-only',
+            'search_content',
+            'call-1',
+            undefined,
+            { trustedHapiMcp: true }
+        )).toBeNull()
+    })
 })
 
 describe('resolveToolAutoApprovalDecision display_links', () => {

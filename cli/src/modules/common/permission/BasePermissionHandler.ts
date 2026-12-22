@@ -170,6 +170,14 @@ export function resolveToolAutoApprovalDecision(
         return null;
     }
 
+    // search_content returns peer message bodies, the same sensitive payload
+    // inspect_peer reads — read-only mode requires confirmation for that
+    // content regardless of transport, so trusted provenance must not bypass
+    // it here the way it does for search_peers' title/path-only results.
+    if (HAPI_SEARCH_CONTENT_TOOL_NAMES.has(lowerTool) && mode === 'read-only') {
+        return null;
+    }
+
     if (isVerifiedHapiLinkPrTool(lowerTool, context)) {
         return decisionForMode;
     }
