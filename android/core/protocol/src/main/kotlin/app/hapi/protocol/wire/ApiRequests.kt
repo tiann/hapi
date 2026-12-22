@@ -15,11 +15,23 @@ import kotlinx.serialization.json.JsonElement
  * `HapiApi` instead of living here.
  */
 
-/** `POST /api/auth` (`AuthRequestSchema`, accessToken variant — natives never use `initData`). */
+/**
+ * `POST /api/auth` (`AuthRequestSchema`). Natives send exactly one of
+ * [accessToken] (pairing secret) or [passkeySession] (refresh credential from
+ * `POST /api/passkey/login/verify`); never `initData`. Null fields are
+ * omitted on the wire ([HapiJson] skips defaults).
+ */
 @Serializable
 data class AuthRequest(
-    val accessToken: String,
-)
+    val accessToken: String? = null,
+    val passkeySession: String? = null,
+) {
+    init {
+        require((accessToken == null) != (passkeySession == null)) {
+            "AuthRequest needs exactly one of accessToken / passkeySession"
+        }
+    }
+}
 
 /**
  * `POST /api/sessions/:id/messages` (`SendMessageRequestSchema`).
@@ -34,7 +46,11 @@ data class SendMessageRequest(
     val localId: String? = null,
     val attachments: List<AttachmentMetadata>? = null,
     val scheduledAt: Long? = null,
-    /** `'queue' | 'steer'` (`MessageDeliveryModeSchema`); absent = hub default (queue). */
+    /**
+     * `'queue' | 'steer' | 'default'`; absent = queue. `default` applies the
+     * hub's `followUpDefault` — older hubs reject it with 400, so send it only
+     * when `GET /api/hub-settings` advertised that field.
+     */
     val deliveryMode: String? = null,
 )
 
@@ -76,10 +92,36 @@ data class ResumeSessionRequest(
     val permissionMode: String? = null,
 )
 
+/**
+ * `POST /api/sessions/:id/fork` (`ForkConversationRequestSchema`).
+ * `messageLocalId` absent/null = fork the current conversation head;
+ * a value forks at that history boundary (hub re-validates it was invoked).
+ */
+@Serializable
+data class ForkConversationRequest(
+    val messageLocalId: String? = null,
+)
+
+/**
+ * `POST /api/sessions/:id/rewind` (`RewindConversationRequestSchema`).
+ * The boundary `messageLocalId` is required and must be an invoked history
+ * boundary (`conversationHistoryPoints[localId] === true`).
+ */
+@Serializable
+data class RewindConversationRequest(
+    val messageLocalId: String,
+)
+
 /** `PATCH /api/sessions/:id` (`RenameSessionRequestSchema`, 1–255 chars). */
 @Serializable
 data class RenameSessionRequest(
     val name: String,
+)
+
+/** `PATCH /api/sessions/:id {translateInput}` — 400 when enabling on a hub without a provider. */
+@Serializable
+data class SetSessionTranslateInputRequest(
+    val translateInput: Boolean,
 )
 
 /** `PATCH /api/sessions/:id/summary` (`UpdateSessionSummaryRequestSchema`, 1–255 chars). */

@@ -6,7 +6,7 @@ import Observation
 /// Android `ChatViewModel`'s interaction half, kept in HapiKit so the whole
 /// surface runs under `swift test`:
 ///
-/// - **Composer** (``composer``/``setComposerText(_:)``/``sendMessage(steer:)``):
+/// - **Composer** (``composer``/``setComposerText(_:)``/``sendMessage(as:)``):
 ///   optimistic send (`appendOptimistic` → POST → status settle), queue by
 ///   default with an explicit long-press steer intent
 ///   (`messageDelivery.ts` semantics), failed rows retried via
@@ -38,6 +38,9 @@ import Observation
 ///   ``setEffort(_:)``/``setCollaborationMode(_:)``/``loadModelOptions()``): catalog pickers with
 ///   optimistic detail updates, rolled forward to server truth on error;
 ///   codex model catalog fetched per session.
+/// - **Lifecycle** (``renameSession(_:)``/``deleteSession()``/
+///   ``reopenSession()``): store-side optimistic rename/delete; a
+///   superseding reopen follows the send-resume hand-off.
 ///
 /// `@Observable` computed surfaces (``composer``, ``queuedRows``, ``config``,
 /// ``permissionOverrides``) read the observable `SessionListStore` and this
@@ -49,10 +52,12 @@ public final class ChatInteractor {
     public let sessionId: String
 
     /// Composer attachment tray (A-M3f). The screen feeds prepared picks in
-    /// and renders `attachments.items`; ``sendMessage(steer:)`` consumes the
-    /// Ready set. Lives (and dies) with this interactor — see the tray's own
-    /// docs for the discard-on-deallocation semantics.
+    /// and renders `attachments.items`; ``sendMessage(as:)`` consumes the
+    /// Ready set. Lives with this interactor, or is handed to its replacement
+    /// when upload recovery changes the session ID. See the tray's own docs
+    /// for discard-on-deallocation semantics.
     public let attachments: ComposerAttachments
+    public let mentionFiles: ComposerMentionFiles
 
     // MARK: Observable storage
 
@@ -64,9 +69,27 @@ public final class ChatInteractor {
     public private(set) var windowState: MessageWindowState?
     /// Codex model catalog load state (feeds ``config``).
     public private(set) var codexModels: CodexModelsState = .idle
+    /// Discovered-agent model catalog (feeds ``config``).
+    public private(set) var agentModels: AgentCatalogLoadState = .idle
+    /// Grok/opencode in-session effort options (feeds ``config``).
+    public private(set) var agentEfforts: ReasoningEffortOptionsResponse?
+    /// `GET /slash-commands` result: nil until loaded; a failure retries on
+    /// the next `/`.
+    private var slashCommandsFetched: [SlashCommand]?
+    private var slashCommandsLoading = false
     /// One config POST at a time (compare-and-set, like the Android
     /// `configOpPending`); exposed so the sheet can render a busy state.
     public private(set) var configOpPending = false
+    /// One delete/reopen at a time (the Android `sessionOpPending`).
+    public private(set) var sessionOpPending = false
+    /// One fork/rewind at a time (web `historyActionPending`).
+    public private(set) var historyActionPending = false
+    /// A rewind the hub refused as an ambiguous native boundary; the
+    /// screen offers a fork from the same point instead.
+    public private(set) var rewindForkFallbackLocalId: String?
+
+    /// Send time for the next chat send; cleared once that send dispatches.
+    public private(set) var pendingSchedule: PendingSchedule?
 
     /// Local focus intent, observed by the composer without changing its draft.
     public private(set) var composerFocusRequest = 0
@@ -92,6 +115,13 @@ public final class ChatInteractor {
     private var codexPlanErrors: [String: String] = [:]
 
     private var queuedOpPending = false
+    /// Sends dispatched while the agent was idle: the CLI consumes them right
+    /// away, so they render in the thread instead of flashing through the
+    /// queued bar while `invokedAt` is still null. Each entry expires
+    /// ``directSendGrace`` after the POST settles; a row still uninvoked by
+    /// then is genuinely waiting and moves to the bar.
+    public private(set) var directSendLocalIds: Set<String> = []
+    private let directSendGrace: Duration
     /// Raw override map; the published view prunes settled requests.
     private var overridesStore: [String: PermissionRowOverride] = [:]
 
@@ -99,10 +129,19 @@ public final class ChatInteractor {
     /// owning screen model; replaced wholesale on re-activation.
     @ObservationIgnored public var onEvent: (@MainActor (ChatInteractionEvent) -> Void)?
 
+    /// ``directSendLocalIds`` changed; the screen re-runs the thread pipeline.
+    @ObservationIgnored public var onDirectSendsChanged: (@MainActor () -> Void)?
+
+    /// The host defers source-session removal while /resume is in flight,
+    /// and retains the tray before navigating to a replacement session.
+    @ObservationIgnored public var onAttachmentSessionRecovery: (@MainActor (Bool) -> Void)?
+    @ObservationIgnored public var onAttachmentSessionSuperseded: (@MainActor (String, ChatInteractor) -> Void)?
+
     // MARK: Wiring
 
     private let api: APIClient
     private let sessionStore: SessionListStore
+    private let machineStore: MachineStore?
     private let windows: MessageWindowControllers
     private let drafts: (any ChatDrafts)?
     private let draftSaveDebounce: Duration
@@ -121,19 +160,63 @@ public final class ChatInteractor {
         sessionStore: SessionListStore,
         windows: MessageWindowControllers,
         drafts: (any ChatDrafts)? = nil,
+        machineStore: MachineStore? = nil,
+        attachments: ComposerAttachments? = nil,
         draftSaveDebounce: Duration = .milliseconds(300),
+        directSendGrace: Duration = .seconds(5),
         now: @escaping () -> Int = { Int(Date().timeIntervalSince1970 * 1000) },
         makeLocalId: @escaping () -> String = { "local-\(UUID().uuidString)" }
     ) {
         self.sessionId = sessionId
         self.api = api
         self.sessionStore = sessionStore
+        self.machineStore = machineStore
+        self.mentionFiles = ComposerMentionFiles { query in
+            try await api.searchSessionFiles(sessionId: sessionId, query: query, limit: 50)
+        }
         self.windows = windows
         self.drafts = drafts
         self.draftSaveDebounce = draftSaveDebounce
+        self.directSendGrace = directSendGrace
         self.now = now
         self.makeLocalId = makeLocalId
-        self.attachments = ComposerAttachments(api: api, sessionId: sessionId)
+        self.attachments = attachments ?? ComposerAttachments(api: api, sessionId: sessionId)
+        self.attachments.resumeInactiveSession = { [weak self] source in
+            guard let self else { throw CancellationError() }
+            return try await self.resumeForAttachmentUpload(from: source)
+        }
+    }
+
+    /// Like text-send recovery, but preserve the entire unsent composer. The
+    /// tray single-flights concurrent 409s and retries each upload only once.
+    private func resumeForAttachmentUpload(from source: String) async throws -> String {
+        onAttachmentSessionRecovery?(true)
+        defer { onAttachmentSessionRecovery?(false) }
+        let target = try await api.resumeSession(id: source, permissionMode: sessionStore.detail(for: source)?.permissionMode)
+        if target != source {
+            await windows.seed(fromSessionId: source, toSessionId: target)
+            flushPendingDraft()
+            drafts?.move(fromSessionId: source, toSessionId: target)
+        }
+        scratchlistSendTarget = target
+        attachments.retarget(to: target)
+        sessionStore.updateDetailLocal(target) { $0.active = true }
+        sessionStore.scheduleRefresh()
+        if target != sessionId {
+            // Store the live tray before the event: navigation constructs a
+            // new interactor, while pending uploads still belong to this tray.
+            onAttachmentSessionSuperseded?(target, self)
+            emit(.sessionSuperseded(sessionId: target))
+        }
+        return target
+    }
+
+    /// Read at replacement-screen creation, not at /resume completion: the
+    /// user may still type before navigation runs. Cancel the source's draft
+    /// debounce so it cannot later resurrect a draft cleared by the new chat.
+    public func prepareComposerHandoff() -> (attachments: ComposerAttachments, text: String) {
+        flushPendingDraft()
+        return (attachments, composerText)
     }
 
     // MARK: - Lifecycle (paired with the screen's appear/disappear)
@@ -184,11 +267,108 @@ public final class ChatInteractor {
         )
     }
 
+    public func setPendingSchedule(_ schedule: PendingSchedule?) {
+        pendingSchedule = schedule
+    }
+
+    /// A scheduled send is text-only and queued (the hub rejects
+    /// attachments and steer with `scheduledAt`); the time resolves and is
+    /// validated at Send, and the schedule clears once dispatched.
+    private func sendScheduled(_ schedule: PendingSchedule) {
+        guard attachments.items.isEmpty else {
+            emit(.notice("Scheduled messages can't include attachments — remove them or send now"))
+            return
+        }
+        let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        let createdAt = now()
+        let scheduledAt = schedule.resolve(now: createdAt)
+        switch PendingSchedule.validate(scheduledAt, now: createdAt) {
+        case .past:
+            emit(.notice("Scheduled time must be in the future"))
+            return
+        case .tooFar:
+            emit(.notice("Scheduled sends can be at most 7 days ahead"))
+            return
+        case nil:
+            break
+        }
+        composerText = ""
+        draftTask?.cancel()
+        draftTask = nil
+        pendingSchedule = nil
+        isSending = true
+        let localId = makeLocalId()
+        Task { [weak self] in
+            guard let self else { return }
+            self.drafts?.clear(sessionId: self.sessionId)
+            await self.performSend(
+                text: text,
+                localId: localId,
+                createdAt: createdAt,
+                deliveryMode: .queue,
+                attachments: nil,
+                scheduledAt: scheduledAt,
+                isRetry: false
+            )
+        }
+    }
+
+    public var mentionFlavor: String { currentFlavor() ?? "claude" }
+
+    /// Read the live, same-hub roster on every render; file results must match
+    /// the current query and flavor before they can supplement session hits.
+    public func mentionSuggestions(selection: NSRange) -> [ComposerMentionSuggestion] {
+        guard composerDestination == .chat,
+              let query = ComposerMentionSuggestions.query(in: composerText, selection: selection) else { return [] }
+        let sessions = ComposerMentionSuggestions.sessions(sessionStore.sessions, query: query.search, excluding: sessionId) { id in
+            guard let id else { return String(localized: "Unknown machine") }
+            let metadata = self.machineStore?.machines.first { $0.id == id }?.metadata
+            let name = metadata?.displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !name.isEmpty { return name }
+            return metadata?.host ?? String(id.prefix(8))
+        }
+        return sessions + mentionFiles.suggestions(for: .init(query: query.search, flavor: mentionFlavor))
+    }
+
+    /// Only replace the active @ range; retain surrounding text and return
+    /// the caret for UIKit. The serialized reference uses ordinary draft saves.
+    public func selectMention(_ suggestion: ComposerMentionSuggestion, selection: NSRange) -> NSRange? {
+        guard composerDestination == .chat,
+              mentionSuggestions(selection: selection).contains(suggestion),
+              let edit = ComposerMentionSuggestions.inserting(suggestion, into: composerText, selection: selection) else { return nil }
+        setComposerText(edit.text)
+        return edit.selection
+    }
+
+    /// Slash-command dropdown rows: non-empty only while the composer is a
+    /// lone `/token`; metadata names merged with the RPC list (RPC wins).
+    public var slashSuggestions: [SlashCommand] {
+        guard composerDestination == .chat,
+              let query = SlashCommandSuggestions.query(of: composerText) else { return [] }
+        let names = sessionStore.detail(for: sessionId)?.metadata?.slashCommands
+        return SlashCommandSuggestions.filter(
+            SlashCommandSuggestions.merge(metadataNames: names, fetched: slashCommandsFetched),
+            query: query
+        )
+    }
+
+    /// Dropdown tap: replace the token with `/name ` ready for arguments.
+    public func selectSlashCommand(_ command: SlashCommand) {
+        setComposerText("/\(command.name) ")
+    }
+
     public func setComposerText(_ text: String) {
+        // Fetch on the transition INTO slash mode (web refetches when the
+        // menu opens) — never per keystroke, so a wedged CLI is not hammered.
+        if SlashCommandSuggestions.query(of: text) != nil,
+           SlashCommandSuggestions.query(of: composerText) == nil {
+            loadSlashCommands()
+        }
         composerText = text
         draftTask?.cancel()
         guard let drafts else { return }
-        let sessionId = sessionId
+        let sessionId = scratchlistSendTarget ?? sessionId
         let debounce = draftSaveDebounce
         // Inherits main-actor isolation, so capturing the drafts store is safe.
         draftTask = Task {
@@ -198,18 +378,24 @@ public final class ChatInteractor {
         }
     }
 
-    /// Submit the composer. Delivery defaults to durable queue; `steer` is
-    /// the explicit long-press intent that delivers into the active turn
-    /// (`deliveryMode: "steer"` — attachments may ride a steer, only
-    /// `scheduledAt` excludes them).
+    /// Submit the composer. An ordinary send (`nil`) follows the hub's
+    /// follow-up default when the hub advertised one (`deliveryMode:
+    /// "default"`), else durable queue; `.steer`/`.queue` are the explicit
+    /// long-press intents (attachments may ride a steer, only `scheduledAt`
+    /// excludes them).
     ///
     /// Ready attachments are consumed into `SendMessageRequest.attachments`;
     /// an unsettled chip (uploading/failed) blocks the send with a notice.
     /// Text may be empty when attachments exist (wire: text OR attachments).
-    public func sendMessage(steer: Bool = false) {
+    public func sendMessage(as mode: MessageDeliveryMode? = nil) {
         guard !isSending, !scratchlistBusy else { return }
         if composerDestination == .scratchlist {
             parkComposerDraft()
+            return
+        }
+        let deliveryMode = mode ?? (followUpDefault == nil ? .queue : .default)
+        if let schedule = pendingSchedule {
+            sendScheduled(schedule)
             return
         }
         if attachments.hasUnsettled {
@@ -217,7 +403,7 @@ public final class ChatInteractor {
             return
         }
         if attachments.hasScratchlistAttachments {
-            sendComposerWithScratchlistAttachments(steer: steer)
+            sendComposerWithScratchlistAttachments(deliveryMode: deliveryMode)
             return
         }
         let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -229,10 +415,10 @@ public final class ChatInteractor {
         isSending = true
         let localId = makeLocalId()
         let createdAt = now()
-        let deliveryMode: MessageDeliveryMode = steer ? .steer : .queue
         Task { [weak self] in
             guard let self else { return }
             self.drafts?.clear(sessionId: self.sessionId)
+            if let target = self.scratchlistSendTarget { self.drafts?.clear(sessionId: target) }
             if attachmentMetadata == nil && (text == "/clear" || text == "/new")
                 && self.sessionStore.detail(for: self.sessionId)?.metadata?.capabilities?.concurrentClients == true {
                 defer { self.isSending = false }
@@ -262,6 +448,29 @@ public final class ChatInteractor {
     /// `appendTranscript`).
     public func appendDictatedText(_ transcript: String) {
         setComposerText(appendTranscript(composerText, transcript: transcript))
+    }
+
+    /// Send an explicit prompt (e.g., formatted diff review comments) through
+    /// the optimistic send pipeline without disturbing any unsent composer draft.
+    /// A replacement session remains the draft's destination even if the retry fails.
+    public func sendPromptText(
+        _ rawText: String, as mode: MessageDeliveryMode? = nil
+    ) async -> (accepted: Bool, sessionId: String) {
+        guard !isSending, !scratchlistBusy else { return (false, scratchlistSendTarget ?? sessionId) }
+        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return (false, scratchlistSendTarget ?? sessionId) }
+        let deliveryMode = mode ?? (followUpDefault == nil ? .queue : .default)
+        isSending = true
+        let acceptedSession = await performSend(
+            text: text,
+            localId: makeLocalId(),
+            createdAt: now(),
+            deliveryMode: deliveryMode,
+            attachments: nil,
+            scheduledAt: nil,
+            isRetry: false
+        )
+        return (acceptedSession != nil, acceptedSession ?? scratchlistSendTarget ?? sessionId)
     }
 
     /// Screen-level notices (attachment prep failures, mic permission) ride
@@ -354,7 +563,12 @@ public final class ChatInteractor {
         targetSessionId: String? = nil
     ) async -> String? {
         defer { isSending = false }
-        let target = targetSessionId ?? sessionId
+        let target = targetSessionId ?? scratchlistSendTarget ?? sessionId
+        // Decide before the POST: the hub flips `thinking` on as soon as it
+        // queues the message, so the state afterwards says nothing.
+        let direct = scheduledAt == nil && !currentSessionState().thinking
+        if direct { setDirectSend(localId, true) }
+        defer { if direct { expireDirectSend(localId) } }
         let store = target == sessionId ? await windowController() : await windows.open(sessionId: target)
         if isRetry {
             await store.updateStatus(localId: localId, status: .sending)
@@ -377,13 +591,30 @@ public final class ChatInteractor {
         )
         do {
             try await api.sendMessage(sessionId: target, request)
-            await store.updateStatus(localId: localId, status: successStatus())
+            // SSE can report a steer (consumed or indeterminate) before the POST returns.
+            await store.updateStatus(localId: localId, status: successStatus(), onlyFrom: .sending)
             return target
         } catch let error as APIError where error.status == 409 && error.code == "session_inactive" {
             return await resumeAndRetry(store: store, request: request, localId: localId, fromSessionId: target)
         } catch {
-            await store.updateStatus(localId: localId, status: .failed)
+            // SSE can already have echoed/consumed the message before the HTTP request fails/times out.
+            await store.updateStatus(localId: localId, status: .failed, onlyFrom: .sending)
             return nil
+        }
+    }
+
+    private func setDirectSend(_ localId: String, _ isDirect: Bool) {
+        let changed = isDirect
+            ? directSendLocalIds.insert(localId).inserted
+            : directSendLocalIds.remove(localId) != nil
+        if changed { onDirectSendsChanged?() }
+    }
+
+    private func expireDirectSend(_ localId: String) {
+        let grace = directSendGrace
+        Task { [weak self] in
+            try? await Task.sleep(for: grace)
+            self?.setDirectSend(localId, false)
         }
     }
 
@@ -410,7 +641,7 @@ public final class ChatInteractor {
                 permissionMode: sessionStore.detail(for: fromSessionId)?.permissionMode
             )
         } catch {
-            await store.updateStatus(localId: localId, status: .failed)
+            await store.updateStatus(localId: localId, status: .failed, onlyFrom: .sending)
             emit(.notice("Session is inactive and could not be resumed"))
             return nil
         }
@@ -437,10 +668,10 @@ public final class ChatInteractor {
         var accepted = false
         do {
             try await api.sendMessage(sessionId: targetSessionId, request)
-            await targetStore.updateStatus(localId: localId, status: successStatus())
+            await targetStore.updateStatus(localId: localId, status: successStatus(), onlyFrom: .sending)
             accepted = true
         } catch {
-            await targetStore.updateStatus(localId: localId, status: .failed)
+            await targetStore.updateStatus(localId: localId, status: .failed, onlyFrom: .sending)
         }
         if targetSessionId != sessionId {
             emit(.sessionSuperseded(sessionId: targetSessionId))
@@ -455,7 +686,9 @@ public final class ChatInteractor {
     public var queuedRows: [QueuedMessageRow] {
         guard let windowState else { return [] }
         let thinking = currentSessionState().thinking
-        let queued = windowState.messages.filter { $0.isQueuedForInvocation }
+        let queued = windowState.messages.filter {
+            $0.isQueuedForInvocation && $0.localId.map(directSendLocalIds.contains) != true
+        }
         let sorted = queued.enumerated().sorted { lhs, rhs in
             let lhsScheduled = lhs.element.scheduledAt != nil
             let rhsScheduled = rhs.element.scheduledAt != nil
@@ -633,6 +866,30 @@ public final class ChatInteractor {
         )
     }
 
+    /// Recent non-empty user prompts in this window (newest first) for hardware
+    /// keyboard `↑`/`↓` recall. Prefers `translatedFrom` when a prompt was
+    /// auto-translated so the user recalls what they actually typed.
+    public var sentUserPrompts: [String] {
+        guard let messages = windowState?.messages, !messages.isEmpty else { return [] }
+        var prompts: [String] = []
+        prompts.reserveCapacity(min(messages.count, 50))
+        for row in messages.reversed() {
+            if row.isQueuedForInvocation { continue }
+            guard let normalized = normalizeDecryptedMessage(row.asDecryptedMessage),
+                  case .user(let text, _) = normalized.content else { continue }
+            let original = normalized.meta?.objectValue?["translatedFrom"]?.stringValue?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let candidate = (original?.isEmpty == false ? original : nil)
+                ?? text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !candidate.isEmpty else { continue }
+            if prompts.last != candidate {
+                prompts.append(candidate)
+                if prompts.count >= 50 { break }
+            }
+        }
+        return prompts
+    }
+
     // MARK: - Permissions
 
     /// Per-request optimistic permission state. A settled request (gone from
@@ -714,7 +971,9 @@ public final class ChatInteractor {
         buildSessionConfigState(
             detail: sessionStore.detail(for: sessionId),
             summary: sessionStore.sessions.first { $0.id == sessionId },
-            codexModels: codexModels
+            codexModels: codexModels,
+            agentModels: agentModels,
+            agentEfforts: agentEfforts
         )
     }
 
@@ -741,13 +1000,35 @@ public final class ChatInteractor {
         )
     }
 
-    /// `POST /model` — nil clears back to the agent default.
+    /// `POST /model` — nil clears back to the agent default. Pi switches
+    /// with a `{provider, modelId}` reference; grok/opencode efforts are
+    /// per model, so their options reload afterwards.
     public func setModel(_ model: String?) {
         let api = api
         let sessionId = sessionId
+        let agent = currentFlavor().map(AgentFlavor.init(rawValue:))
+        var selection = model.map(ModelSelection.id)
+        var reference: PiModelReference?
+        if agent == .pi, let model, case .loaded(let response) = agentModels,
+           let row = AgentModelCatalog.selectedModel(response, flavor: .pi, value: model),
+           let provider = row.provider {
+            reference = PiModelReference(provider: provider, modelId: row.modelId)
+            selection = .catalogReference(provider: provider, modelId: row.modelId)
+        }
+        let wireSelection = selection
         runConfigChange(
-            optimistic: { $0.model = model },
-            call: { try await api.setModel(sessionId: sessionId, model: model.map(ModelSelection.id)) }
+            optimistic: { session in
+                if let reference {
+                    session.model = reference.modelId
+                    session.metadata?.piSelectedModel = reference
+                } else {
+                    session.model = model
+                }
+            },
+            call: { try await api.setModel(sessionId: sessionId, model: wireSelection) },
+            onSuccess: { [weak self] in
+                if agent == .grok || agent == .opencode { self?.loadEffortOptions(force: true) }
+            }
         )
     }
 
@@ -779,8 +1060,15 @@ public final class ChatInteractor {
         )
     }
 
-    /// Fetch the codex model catalog for the picker (no-op for other flavors).
+    /// Fetch the model catalog for the picker: codex per session, the
+    /// discovered agents per session (agy per machine), plus grok/opencode
+    /// effort options. Live sessions only for discovered agents; grok and
+    /// copilot also skip terminal-controlled ones (web query gates).
     public func loadModelOptions() {
+        if let flavor = currentFlavor(), flavor != "codex" {
+            loadAgentModels(AgentFlavor(rawValue: flavor))
+            return
+        }
         guard currentFlavor() == "codex" else { return }
         switch codexModels {
         case .loading, .loaded:
@@ -806,9 +1094,68 @@ public final class ChatInteractor {
         }
     }
 
+    private func loadAgentModels(_ agent: AgentFlavor) {
+        guard AgentModelCatalog.scope(for: agent) != nil, catalogQueriesAllowed(agent) else { return }
+        loadEffortOptions(force: false)
+        switch agentModels {
+        case .loading, .loaded:
+            return
+        case .idle, .failed:
+            break
+        }
+        let machineId = sessionStore.detail(for: sessionId)?.metadata?.machineId
+            ?? sessionStore.sessions.first { $0.id == sessionId }?.metadata?.machineId
+        // agy has no session route; its catalog is the machine's.
+        if agent == .agy, machineId == nil { return }
+        agentModels = .loading
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let response = if agent == .agy, let machineId {
+                    try await self.api.machineAgentModels(machineId: machineId, flavor: .agy)
+                } else {
+                    try await self.api.sessionAgentModels(sessionId: self.sessionId, flavor: agent)
+                }
+                if response.success {
+                    self.agentModels = .loaded(response)
+                } else {
+                    self.emit(.notice(response.error ?? "Failed to load models"))
+                    self.agentModels = .failed
+                }
+            } catch {
+                self.emit(.notice(Self.errorMessage(error, fallback: "Failed to load models")))
+                self.agentModels = .failed
+            }
+        }
+    }
+
+    /// Grok/opencode effort options; best effort (a failure hides the field).
+    private func loadEffortOptions(force: Bool) {
+        guard let agent = currentFlavor().map(AgentFlavor.init(rawValue:)),
+              agent == .grok || agent == .opencode,
+              catalogQueriesAllowed(agent),
+              force || agentEfforts == nil else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            self.agentEfforts = try? await self.api.sessionReasoningEffortOptions(
+                sessionId: self.sessionId,
+                flavor: agent
+            )
+        }
+    }
+
+    private func catalogQueriesAllowed(_ agent: AgentFlavor) -> Bool {
+        let detail = sessionStore.detail(for: sessionId)
+        guard currentSessionState().active else { return false }
+        let controlledByUser = detail?.agentState?.controlledByUser == true
+            && detail?.metadata?.capabilities?.concurrentClients != true
+        return !(controlledByUser && (agent == .grok || agent == .copilot))
+    }
+
     private func runConfigChange(
         optimistic: (inout Session) -> Void,
-        call: @escaping @Sendable () async throws -> Void
+        call: @escaping @Sendable () async throws -> Void,
+        onSuccess: (@MainActor () -> Void)? = nil
     ) {
         guard !configOpPending else { return }
         configOpPending = true
@@ -818,11 +1165,186 @@ public final class ChatInteractor {
             defer { self.configOpPending = false }
             do {
                 try await call()
+                onSuccess?()
             } catch {
                 // Roll back by rolling forward to server truth (an SSE patch
                 // may have moved other fields since the optimistic write).
                 _ = try? await self.sessionStore.loadSessionDetail(self.sessionId)
                 self.emit(.notice(Self.errorMessage(error, fallback: "Failed to update session")))
+            }
+        }
+    }
+
+    // MARK: - Slash commands
+
+    /// Once per screen (near-static list); RPC failure is silent — the
+    /// metadata names still populate the menu.
+    private func loadSlashCommands() {
+        guard slashCommandsFetched == nil, !slashCommandsLoading else { return }
+        slashCommandsLoading = true
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.slashCommandsLoading = false }
+            guard let response = try? await self.api.slashCommands(sessionId: self.sessionId),
+                  response.success, let commands = response.commands else { return }
+            self.slashCommandsFetched = commands
+        }
+    }
+
+    // MARK: - Conversation history
+
+    private var historyCapabilities: ConversationHistoryCapabilities? {
+        sessionStore.detail(for: sessionId)?.metadata?.capabilities?.conversationHistory
+    }
+
+    /// Fork from the current conversation: the agent advertises
+    /// `forkCurrent`, the session is live, and no Codex turn is running
+    /// (web fork-current gate).
+    public var canForkCurrentConversation: Bool {
+        let live = currentSessionState()
+        return historyCapabilities?.forkCurrent == true && live.active
+            && !(live.thinking && currentFlavor() == "codex")
+    }
+
+    /// Message-level history actions for a user message with a native
+    /// history point (`metadata.conversationHistoryPoints`).
+    public func historyActions(forMessageLocalId localId: String?) -> (fork: Bool, rewind: Bool) {
+        guard let localId, !localId.isEmpty,
+              let detail = sessionStore.detail(for: sessionId), detail.active,
+              detail.metadata?.conversationHistoryPoints?[localId] == true else { return (false, false) }
+        let running = detail.thinking
+        let fork = historyCapabilities?.forkAtMessage == true && (!running || currentFlavor() == "codex")
+        let rewind = historyCapabilities?.rewindToMessage == true && !running
+        return (fork, rewind)
+    }
+
+    /// `POST /fork` (from `messageLocalId`, else the current conversation);
+    /// the new session opens in place of this one.
+    public func forkConversation(fromMessageLocalId localId: String? = nil) {
+        guard !historyActionPending else { return }
+        historyActionPending = true
+        rewindForkFallbackLocalId = nil
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.historyActionPending = false }
+            do {
+                let forked = try await self.api.forkConversation(sessionId: self.sessionId, messageLocalId: localId)
+                self.sessionStore.scheduleRefresh()
+                self.emit(.sessionSuperseded(sessionId: forked))
+            } catch {
+                self.emit(.notice(hubErrorMessage(error) ?? "Failed to fork conversation"))
+            }
+        }
+    }
+
+    /// `POST /rewind`. The hub's history event resets the message window;
+    /// an ambiguous Codex boundary arms ``rewindForkFallbackLocalId``.
+    public func rewindConversation(toMessageLocalId localId: String) {
+        guard !historyActionPending else { return }
+        historyActionPending = true
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.historyActionPending = false }
+            do {
+                try await self.api.rewindConversation(sessionId: self.sessionId, messageLocalId: localId)
+                if let controller = self.controller {
+                    await controller.syncTail(ensureAfterCurrent: true, allowingHistoryReset: true)
+                }
+            } catch let error as APIError where error.code == "ambiguous_native_boundary_fork_safe" {
+                self.rewindForkFallbackLocalId = localId
+            } catch {
+                self.emit(.notice(hubErrorMessage(error) ?? "Failed to rewind conversation"))
+            }
+        }
+    }
+
+    public func dismissRewindForkFallback() {
+        rewindForkFallbackLocalId = nil
+    }
+
+    // MARK: - Session lifecycle
+
+    /// `PATCH /sessions/:id` rename — the store applies the name
+    /// optimistically and rolls forward to server truth on failure.
+    public func renameSession(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.sessionStore.renameSession(sessionId: self.sessionId, name: trimmed)
+            } catch {
+                self.emit(.notice("Failed to rename session"))
+            }
+        }
+    }
+
+    /// Hub-wide `translateInputByDefault` (`GET /api/hub-settings`), set by
+    /// the chat shell once the hub reports a translation provider.
+    public var translateInputByDefault = false
+
+    /// Hub-wide `followUpDefault` (`GET /api/hub-settings`), set by the chat
+    /// shell; nil ⇒ an older hub that only understands queue/steer.
+    public var followUpDefault: MessageDeliveryMode?
+
+    /// Effective input translation: the session's explicit hub-owned
+    /// `metadata.translateInput` wins; absent ⇒ the hub default (web
+    /// `resolveInputTranslationEnabled`).
+    public var translateInputEnabled: Bool {
+        sessionStore.detail(for: sessionId)?.metadata?.translateInput ?? translateInputByDefault
+    }
+
+    /// `PATCH /sessions/:id {translateInput}` (web `SessionHeader`
+    /// toggle). Optimistic on the detail; a failure (e.g. 400 when the hub
+    /// has no translation provider) surfaces the hub's error as a notice.
+    public func setTranslateInput(_ enabled: Bool) {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.sessionStore.setTranslateInput(sessionId: self.sessionId, enabled: enabled)
+            } catch {
+                self.emit(.notice(hubErrorMessage(error) ?? "Failed to update session"))
+            }
+        }
+    }
+
+    /// `DELETE /sessions/:id` for an inactive session. Success removes the
+    /// row and fires the store's removal callback, which closes this chat;
+    /// a 409 means the session became active again.
+    public func deleteSession() {
+        guard !sessionOpPending else { return }
+        sessionOpPending = true
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.sessionOpPending = false }
+            do {
+                try await self.sessionStore.deleteSession(sessionId: self.sessionId)
+            } catch {
+                self.emit(.notice(isActiveSessionConflict(error)
+                    ? "Active sessions can't be deleted — archive first"
+                    : "Failed to delete session"))
+            }
+        }
+    }
+
+    /// `POST /sessions/:id/reopen` for an inactive session. A superseding id
+    /// gets the send-resume treatment: window seed + draft move +
+    /// ``ChatInteractionEvent/sessionSuperseded(sessionId:)``.
+    public func reopenSession() {
+        guard !sessionOpPending else { return }
+        sessionOpPending = true
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.sessionOpPending = false }
+            do {
+                let response = try await self.sessionStore.reopenSession(sessionId: self.sessionId)
+                guard response.sessionId != self.sessionId else { return }
+                await self.windows.seed(fromSessionId: self.sessionId, toSessionId: response.sessionId)
+                self.flushPendingDraft()
+                self.drafts?.move(fromSessionId: self.sessionId, toSessionId: response.sessionId)
+                self.emit(.sessionSuperseded(sessionId: response.sessionId))
+            } catch {
+                self.emit(.notice(formatReopenError(error) ?? "Failed to reopen session"))
             }
         }
     }
@@ -928,7 +1450,7 @@ public final class ChatInteractor {
         draftTask?.cancel()
         draftTask = nil
         guard pending, let drafts else { return }
-        drafts.save(sessionId: sessionId, text: composerText)
+        drafts.save(sessionId: scratchlistSendTarget ?? sessionId, text: composerText)
     }
 
     private func emit(_ event: ChatInteractionEvent) {
@@ -1153,7 +1675,7 @@ public final class ChatInteractor {
         if let target = scratchlistSendTarget, target != sessionId { emit(.sessionSuperseded(sessionId: target)) }
     }
 
-    private func sendComposerWithScratchlistAttachments(steer: Bool) {
+    private func sendComposerWithScratchlistAttachments(deliveryMode: MessageDeliveryMode) {
         let text = composerText
         let snapshot = attachments.snapshot
         isSending = true
@@ -1173,7 +1695,7 @@ public final class ChatInteractor {
                 }
                 setComposerText("")
                 attachments.consumePrepared(snapshot)
-                _ = await performSend(text: text, localId: makeLocalId(), createdAt: now(), deliveryMode: steer ? .steer : .queue,
+                _ = await performSend(text: text, localId: makeLocalId(), createdAt: now(), deliveryMode: deliveryMode,
                     attachments: staged, scheduledAt: nil, isRetry: false, targetSessionId: target)
                 navigateAfterScratchlistSend()
             } catch {

@@ -23,6 +23,46 @@ describe('getAssistantCopyText', () => {
         expect(getAssistantCopyText(parts)).toBe('')
     })
 
+    it('includes DisplayLinks artifacts with full hrefs in copy text', () => {
+        const linkOnly = [
+            {
+                type: 'tool-call',
+                toolCallId: 'links-1',
+                toolName: 'DisplayLinks',
+                args: {},
+                argsText: '',
+                artifact: {
+                    kind: 'display-links',
+                    id: 'links-1',
+                    urls: [
+                        { href: 'https://example.com/a', title: 'Alpha' },
+                        { href: 'https://example.com/b' },
+                    ],
+                },
+            },
+        ] as unknown as ThreadAssistantMessagePart[]
+        expect(getAssistantCopyText(linkOnly)).toBe(
+            'Alpha: https://example.com/a\nhttps://example.com/b',
+        )
+
+        const mixed = [
+            { type: 'text', text: 'See also:' },
+            {
+                type: 'tool-call',
+                toolCallId: 'links-2',
+                toolName: 'DisplayLinks',
+                args: {},
+                argsText: '',
+                artifact: {
+                    kind: 'display-links',
+                    id: 'links-2',
+                    urls: [{ href: 'https://example.com/report' }],
+                },
+            },
+        ] as unknown as ThreadAssistantMessagePart[]
+        expect(getAssistantCopyText(mixed)).toBe('See also:\n\nhttps://example.com/report')
+    })
+
     it('strips trailing AGENT_NOTIFY_SUMMARY when stripNotifySummary is on', () => {
         const parts = [
             {

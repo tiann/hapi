@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { I18nProvider } from '@/lib/i18n-context'
+import { ToastProvider } from '@/lib/toast-context'
 import { clearDraft, getDraft } from '@/lib/composer-drafts'
 import { encodeBase64 } from '@/lib/utils'
 import FilesPage from './files'
@@ -10,6 +11,7 @@ const mocks = vi.hoisted(() => ({
     navigate: vi.fn(),
     fileSearch: vi.fn(),
     sessionId: 'session-1',
+    workspacePath: '/workspace/project' as string | undefined,
     transferComposerDraftThenNavigate: vi.fn(async (
         _source: string,
         _target: string,
@@ -21,6 +23,12 @@ const mocks = vi.hoisted(() => ({
         onSessionReopened?: (newSessionId: string) => void | Promise<void>
     },
     search: {} as { tab?: 'changes' | 'directories'; query?: string },
+    fileSearchResult: null as null | {
+        files: Array<{ fileName: string; filePath: string; fullPath: string; fileType: 'file' }>
+        error: string | null
+        isPathSearch: boolean
+        isLoading: boolean
+    },
     gitStatus: {
         status: null as null | Record<string, unknown>,
         error: null as null | string,
@@ -51,7 +59,7 @@ vi.mock('@/hooks/queries/useSession', () => ({
     useSession: () => ({
         session: {
             id: mocks.sessionId,
-            metadata: { path: '/workspace/project' },
+            metadata: { path: mocks.workspacePath },
         },
     }),
 }))
@@ -63,6 +71,12 @@ vi.mock('@/hooks/queries/useGitStatusFiles', () => ({
 vi.mock('@/hooks/queries/useSessionFileSearch', () => ({
     useSessionFileSearch: (...args: unknown[]) => {
         mocks.fileSearch(...args)
+        if (mocks.fileSearchResult) {
+            return {
+                ...mocks.fileSearchResult,
+                refetch: vi.fn(),
+            }
+        }
         return {
             files: [{
                 fileName: '感言.ts',
@@ -71,6 +85,7 @@ vi.mock('@/hooks/queries/useSessionFileSearch', () => ({
                 fileType: 'file' as const,
             }],
             error: null,
+            isPathSearch: false,
             isLoading: false,
             refetch: vi.fn(),
         }
@@ -84,8 +99,12 @@ vi.mock('@/components/SessionHeader', () => ({
     },
 }))
 
-vi.mock('@/components/SessionFiles/DirectoryTree', () => ({
-    DirectoryTree: () => null,
+vi.mock('@/hooks/queries/useSessionDirectory', () => ({
+    useSessionDirectory: (_api: unknown, _sessionId: string, path: string) => ({
+        entries: path ? [] : [{ name: 'src', type: 'directory' }],
+        isLoading: false,
+        error: null,
+    }),
 }))
 
 function renderFilesPage() {
@@ -98,7 +117,9 @@ function renderFilesPage() {
     return render(
         <QueryClientProvider client={queryClient}>
             <I18nProvider>
-                <FilesPage />
+                <ToastProvider>
+                    <FilesPage />
+                </ToastProvider>
             </I18nProvider>
         </QueryClientProvider>
     )
@@ -107,6 +128,8 @@ function renderFilesPage() {
 // Most tests do not render git rows; only the changes-row suite installs a status.
 beforeEach(() => {
     mocks.gitStatus = { status: null, error: null, isLoading: false, refetch: vi.fn() }
+    mocks.fileSearchResult = null
+    mocks.workspacePath = '/workspace/project'
 })
 
 describe('FilesPage search navigation', () => {
@@ -114,6 +137,7 @@ describe('FilesPage search navigation', () => {
         vi.clearAllMocks()
         mocks.sessionId = 'session-1'
         mocks.search = { tab: 'directories', query: '感' }
+        mocks.fileSearchResult = null
         window.localStorage.clear()
         window.sessionStorage.clear()
     })
@@ -168,6 +192,21 @@ describe('FilesPage search navigation', () => {
             replace: true,
             resetScroll: false,
         })
+    })
+
+    it('uses path-specific empty copy for an empty path search', () => {
+        mocks.search.query = 'src/nope.ts'
+        mocks.fileSearchResult = {
+            files: [],
+            error: null,
+            isPathSearch: true,
+            isLoading: false,
+        }
+
+        renderFilesPage()
+
+        expect(screen.getByText('No files match your search in this path.')).toBeInTheDocument()
+        expect(screen.queryByText('No files match your search.')).not.toBeInTheDocument()
     })
 })
 
@@ -263,6 +302,37 @@ describe('FilesPage reopen draft transfer', () => {
     })
 })
 
+describe('FilesPage change errors', () => {
+    beforeEach(() => {
+        vi.clearAllMocks()
+        mocks.gitStatus = { status: null, error: null, isLoading: false, refetch: vi.fn() }
+        mocks.search = { tab: 'changes', query: undefined }
+        window.localStorage.clear()
+        window.sessionStorage.clear()
+    })
+
+    it('collapses long Git status errors until clicked', () => {
+        const tail = 'FULL GIT STATUS ERROR TAIL'
+        const longError = `Command failed: git status --porcelain=v2 --branch --untracked-files=all ${'diagnostic '.repeat(30)}${tail}`
+        mocks.gitStatus.error = longError
+
+        renderFilesPage()
+
+        const errorToggle = screen.getByRole('button', { name: /Show full error/ })
+        expect(errorToggle).toHaveAttribute('aria-expanded', 'false')
+        expect(errorToggle).toHaveTextContent('…')
+        expect(errorToggle).not.toHaveTextContent(tail)
+
+        fireEvent.click(errorToggle)
+        expect(errorToggle).toHaveAttribute('aria-expanded', 'true')
+        expect(errorToggle).toHaveTextContent(longError)
+
+        fireEvent.click(errorToggle)
+        expect(errorToggle).toHaveAttribute('aria-expanded', 'false')
+        expect(errorToggle).not.toHaveTextContent(tail)
+    })
+})
+
 describe('FilesPage file context menu', () => {
     beforeEach(() => {
         vi.clearAllMocks()
@@ -271,6 +341,57 @@ describe('FilesPage file context menu', () => {
         window.localStorage.clear()
         window.sessionStorage.clear()
         clearDraft('session-1')
+    })
+
+    it('uses dot for the workspace root and keeps its absolute path intact', () => {
+        mocks.search = { tab: 'directories' }
+        renderFilesPage()
+
+        fireEvent.contextMenu(screen.getByRole('button', { name: 'project' }))
+        expect(screen.getByRole('menuitem', { name: 'Copy path' })).toHaveAttribute('title', '.')
+        expect(screen.getByRole('menuitem', { name: 'Copy absolute path' })).toHaveAttribute('title', '/workspace/project')
+
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Add to composer' }))
+        expect(getDraft('session-1')).toBe('`.`')
+    })
+
+    it.each(['Escape', 'Copy path', 'Copy absolute path'])('returns focus to the folder after %s', async (action) => {
+        mocks.search = { tab: 'directories' }
+        renderFilesPage()
+        const root = screen.getByRole('button', { name: 'project' })
+        root.focus()
+        fireEvent.contextMenu(root)
+        const item = screen.getByRole('menuitem', { name: 'Copy path' })
+        await vi.waitFor(() => expect(item).toHaveFocus())
+
+        // Shift+Tab back into the tree and open another folder's menu without closing the first.
+        const folder = screen.getByRole('button', { name: 'src' })
+        folder.focus()
+        fireEvent.contextMenu(folder)
+        expect(item).toHaveAttribute('title', 'src')
+        await vi.waitFor(() => expect(item).toHaveFocus())
+        if (action === 'Escape') {
+            fireEvent.keyDown(item, { key: 'Escape' })
+        } else {
+            const copy = screen.getByRole('menuitem', { name: action })
+            copy.focus()
+            fireEvent.click(copy, { detail: 0 })
+        }
+
+        expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+        expect(folder).toHaveFocus()
+    })
+
+    it('omits absolute copy when the session has no workspace path', () => {
+        mocks.search = { tab: 'directories' }
+        mocks.workspacePath = undefined
+        renderFilesPage()
+
+        fireEvent.contextMenu(screen.getByRole('button', { name: 'session-1' }))
+        expect(screen.queryByRole('menuitem', { name: 'Copy absolute path' })).not.toBeInTheDocument()
+        expect(screen.getByRole('menuitem', { name: 'Copy path' })).toHaveAttribute('title', '.')
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Add to composer' }))
+        expect(getDraft('session-1')).toBe('`.`')
     })
 
     it('adds a file to the composer draft and navigates back to the chat', () => {

@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import type { ApiClient } from '@/api/client'
-import type { Machine, PiModelSummary } from '@/types/api'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import type { ReactElement } from 'react'
+import { ApiError, type ApiClient } from '@/api/client'
+import type { AgentAvailabilityEntry, ClaudeModelSummary, Machine, PiModelSummary } from '@/types/api'
+import { queryKeys } from '@/lib/query-keys'
 import { saveNewSessionFormDraft } from './newSessionFormDraft'
 import {
     loadPreferredLaunchSettings,
@@ -17,10 +20,12 @@ const mocks = vi.hoisted(() => ({
     checkPathsExists: vi.fn(),
     availableAgents: [
         'agy', 'claude', 'codex', 'dsh', 'copilot', 'cursor', 'grok', 'kimi', 'opencode', 'pi'
-    ].map((agent) => ({ agent, available: true })),
+    ].map((agent) => ({ agent, available: true })) as AgentAvailabilityEntry[],
     codexModelsLoading: false,
     agyModelsLoading: false,
     agyModels: [{ modelId: 'gemini-3.6-flash-low', name: 'Gemini 3.6 Flash (Low)' }],
+    dshModels: [] as Array<{ modelId: string; name?: string }>,
+    dshModelsLoading: false,
     directoryExists: undefined as boolean | undefined,
     copilotModels: [] as Array<{ modelId: string; name?: string }>,
     copilotModelsLoading: false,
@@ -34,9 +39,11 @@ const mocks = vi.hoisted(() => ({
     opencodeVariantsLoading: false,
     opencodeVariantsEnabled: false,
     piDialogSelection: ['pi-native-1'] as string[],
+    claudeDialogSelection: ['claude-native-1'] as string[],
     piModels: [] as PiModelSummary[],
     piModelsLoading: false,
     piModelsError: null as string | null,
+    claudeModels: [] as ClaudeModelSummary[],
     nextModelValue: 'gpt-5.6-terra',
     refetchSessions: vi.fn(),
     addToast: vi.fn()
@@ -71,14 +78,15 @@ vi.mock('@/hooks/useRecentPaths', () => ({
 }))
 vi.mock('@/hooks/useMachinePathsExists', () => ({
     useMachinePathsExists: () => ({
-        pathExistence: { 'C:\\repo': mocks.directoryExists },
+        pathExistence: { 'C:\\repo': mocks.directoryExists, 'C:\\other': mocks.directoryExists },
         outsideWorkspaceRoots: new Set<string>(),
         checkPathsExists: mocks.checkPathsExists
     })
 }))
 vi.mock('@/hooks/queries/useAgentAvailability', () => ({
-    useAgentAvailability: () => ({
-        agents: mocks.availableAgents,
+    // Mirror the real hook: no machineId → query disabled → empty agents, not loading.
+    useAgentAvailability: (args: { machineId: string | null }) => ({
+        agents: args.machineId ? mocks.availableAgents : [],
         isLoading: false,
         error: null,
         upgradeRequired: false,
@@ -93,11 +101,12 @@ vi.mock('@/hooks/useActiveSuggestions', () => ({
 }))
 vi.mock('@/hooks/queries/useCodexModels', () => ({
     useCodexModels: () => ({
-        models: [
+        models: mocks.codexModelsLoading ? [] : [
             {
                 id: 'gpt-5.6-sol',
                 displayName: 'GPT-5.6 Sol',
                 isDefault: true,
+                serviceTiers: ['fast'],
                 supportedReasoningEfforts: ['low', 'high', 'xhigh']
             },
             {
@@ -118,6 +127,23 @@ vi.mock('@/hooks/queries/useAgyModels', () => ({
         isLoading: mocks.agyModelsLoading,
         error: null,
         refetch: vi.fn()
+    })
+}))
+vi.mock('@/hooks/queries/useClaudeModels', () => ({
+    useClaudeModels: () => ({ availableModels: mocks.claudeModels })
+}))
+vi.mock('@/hooks/queries/useDshModels', () => ({
+    useDshModelsForMachine: () => ({
+        availableModels: mocks.dshModels,
+        currentModelId: null,
+        isLoading: mocks.dshModelsLoading,
+        error: null
+    }),
+    useDshModelsForSession: () => ({
+        availableModels: mocks.dshModels,
+        currentModelId: null,
+        isLoading: mocks.dshModelsLoading,
+        error: null
     })
 }))
 vi.mock('@/hooks/queries/useCursorModelsForMachine', () => ({
@@ -199,7 +225,18 @@ vi.mock('@/components/PiSessionImportDialog', () => ({
         </>
     ) : null
 }))
-vi.mock('./DirectorySection', () => ({ DirectorySection: () => null }))
+vi.mock('@/components/ClaudeSessionImportDialog', () => ({
+    ClaudeSessionImportDialog: (props: { isOpen: boolean; sessions: Array<{ id: string }>; onConfirm: (ids: string[]) => Promise<void> }) => props.isOpen ? (
+        <button type="button" data-testid="select-claude-history" disabled={props.sessions.length === 0} onClick={() => void props.onConfirm(mocks.claudeDialogSelection)}>
+            select claude history
+        </button>
+    ) : null
+}))
+vi.mock('./DirectorySection', () => ({
+    DirectorySection: (props: { onDirectoryChange: (value: string) => void }) => (
+        <button type="button" data-testid="change-directory" onClick={() => props.onDirectoryChange('C:\\other')} />
+    )
+}))
 vi.mock('./MachineSelector', () => ({
     MachineSelector: (props: { machines: Machine[]; machineId: string | null; isDisabled: boolean; onChange: (machineId: string) => void }) => (
         <select
@@ -229,6 +266,12 @@ vi.mock('./PermissionField', () => ({
             <button type="button" data-testid="permission-mode-plan" onClick={() => props.onNativeChange('plan')}>
                 {props.nativeValue}
             </button>
+            <button type="button" data-testid="permission-mode-default" onClick={() => props.onNativeChange('default')}>
+                {props.nativeValue}
+            </button>
+            <button type="button" data-testid="yolo-toggle" onClick={() => props.onYoloToggle(!props.yoloMode)}>
+                {props.yoloMode ? 'yolo-on' : 'yolo-off'}
+            </button>
         </>
     )
 }))
@@ -243,16 +286,26 @@ vi.mock('./OpencodeModelSelector', () => ({
     )
 }))
 vi.mock('./AgyModelSelector', () => ({
-    AgyModelSelector: (props: { selectedModel: string | null; onModelChange: (model: string | null) => void }) => (
+    AgyModelSelector: (props: { selectedModel: string | null; availableModels: Array<{ modelId: string; name?: string }>; onModelChange: (model: string | null) => void }) => (
+        <>
+        <select data-testid="agy-model-select" value={props.selectedModel ?? ''} onChange={(event) => props.onModelChange(event.target.value || null)}>
+            <option value="">Default</option>
+            {props.availableModels.map((model) => <option key={model.modelId} value={model.modelId}>{model.name}</option>)}
+        </select>
         <button type="button" data-testid="agy-model" onClick={() => props.onModelChange('gemini-3.6-flash-low')}>
             {props.selectedModel ?? 'auto'}
         </button>
+        </>
     )
 }))
 vi.mock('./EffortField', () => ({
-    EffortField: (props: { effort: string; reasoningEffort: string; opencodeVariantOptions?: string[] | null; onReasoningEffortChange: (v: string) => void }) => (
+    EffortField: (props: { effort: string; reasoningEffort: string; agyOptions?: Array<{ value: string; label: string }>; onEffortChange: (value: string) => void; opencodeVariantOptions?: string[] | null; onReasoningEffortChange: (v: string) => void }) => (
         <>
             <div data-testid="launch-effort">{props.effort}</div>
+            {props.agyOptions?.length ? <select data-testid="agy-effort-options" value={props.effort} onChange={(event) => props.onEffortChange(event.target.value)}>
+                <option value="auto">Default</option>
+                {props.agyOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </select> : null}
             <div data-testid="opencode-variants">{props.opencodeVariantOptions?.join(',') ?? 'static'}</div>
             <button type="button" data-testid="reasoning" onClick={() => props.onReasoningEffortChange('max')}>
                 {props.reasoningEffort}
@@ -275,9 +328,10 @@ vi.mock('./ModelSelector', () => ({
     )
 }))
 vi.mock('./ActionButtons', () => ({
-    ActionButtons: (props: { onCreate: () => void; onChooseFolder?: () => void; canCreate: boolean }) => (
+    ActionButtons: (props: { onCreate: () => void; onCancel: () => void; onChooseFolder?: () => void; canCreate: boolean }) => (
         <>
             <button type="button" data-testid="create" disabled={!props.canCreate} onClick={props.onCreate}>create</button>
+            <button type="button" data-testid="cancel" onClick={props.onCancel}>cancel</button>
             {props.onChooseFolder ? <button type="button" data-testid="browse" onClick={props.onChooseFolder}>browse</button> : null}
         </>
     )
@@ -286,7 +340,46 @@ vi.mock('./ActionButtons', () => ({
 import { NewSession } from './index'
 
 const machine = { id: 'machine-1' } as Machine
-const api = {} as ApiClient
+const api = {
+    getHubSettings: vi.fn().mockResolvedValue({
+        sessionSummaryContract: false,
+        sessionSummaryInChat: false,
+        // Neutral defaults so launch-preference tests control New Session via UI /
+        // sticky localStorage (bypassPermissions here would seed YOLO and skew asserts).
+        peerSpawnDefaults: {
+            agent: 'claude',
+            permissionMode: 'default',
+            models: { claude: 'sonnet' }
+        }
+    })
+} as unknown as ApiClient
+
+type HubDefaults = { agent: string; permissionMode: string; models: Partial<Record<string, string>> }
+
+function renderWithQuery(ui: ReactElement, hub?: Partial<HubDefaults>) {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    // Pre-seed hub settings so useQuery is warm on first paint — a late resolve
+    // re-runs the preferred-launch effect and can wipe an in-test model pick.
+    // Fresh for staleTime, so api.getHubSettings is not consulted.
+    client.setQueryData(queryKeys.hubSettings, {
+        sessionSummaryContract: false,
+        sessionSummaryInChat: false,
+        peerSpawnDefaults: {
+            agent: 'claude',
+            permissionMode: 'default',
+            models: { claude: 'sonnet' },
+            ...hub
+        }
+    })
+    const wrap = (node: ReactElement) => (
+        <QueryClientProvider client={client}>{node}</QueryClientProvider>
+    )
+    const result = render(wrap(ui))
+    return {
+        ...result,
+        rerender: (node: ReactElement) => result.rerender(wrap(node))
+    }
+}
 
 describe('NewSession launch preferences', () => {
     beforeEach(() => {
@@ -303,7 +396,7 @@ describe('NewSession launch preferences', () => {
             0,
             mocks.availableAgents.length,
             ...['agy', 'claude', 'codex', 'dsh', 'copilot', 'cursor', 'grok', 'kimi', 'opencode', 'pi']
-                .map((agent) => ({ agent, available: true }))
+                .map((agent) => ({ agent, available: true })) as AgentAvailabilityEntry[]
         )
         mocks.codexModelsLoading = false
         mocks.agyModelsLoading = false
@@ -324,6 +417,7 @@ describe('NewSession launch preferences', () => {
         mocks.piModels = []
         mocks.piModelsLoading = false
         mocks.piModelsError = null
+        mocks.claudeModels = []
         mocks.nextModelValue = 'gpt-5.6-terra'
         mocks.refetchSessions.mockReset()
         mocks.refetchSessions.mockResolvedValue(undefined)
@@ -339,7 +433,7 @@ describe('NewSession launch preferences', () => {
             { agent: 'codex', available: true }
         )
 
-        render(
+        renderWithQuery(
             <NewSession
                 api={api}
                 machines={[machine]}
@@ -354,6 +448,64 @@ describe('NewSession launch preferences', () => {
         expect(screen.queryByDisplayValue('claude')).not.toBeInTheDocument()
     })
 
+    it('reveals unavailable Agents on demand and keeps them disabled', async () => {
+        mocks.availableAgents.splice(
+            0,
+            mocks.availableAgents.length,
+            { agent: 'claude', available: true },
+            { agent: 'codex', available: true },
+            { agent: 'agy', available: false, reason: 'not_found' }
+        )
+
+        renderWithQuery(
+            <NewSession
+                api={api}
+                machines={[machine]}
+                initialMachineId="machine-1"
+                initialDirectory="C:\\repo"
+                onSuccess={mocks.onSuccess}
+                onCancel={() => {}}
+            />
+        )
+
+        expect(screen.queryByDisplayValue('agy')).not.toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'newSession.moreAgents' }))
+        await waitFor(() => expect(screen.getByDisplayValue('agy')).toBeDisabled())
+        expect(screen.getByDisplayValue('agy')).toHaveAccessibleName(/newSession\.agentUnavailableReason\.notFound/)
+        expect(screen.getByDisplayValue('claude')).toBeEnabled()
+        expect(screen.getByTestId('create')).toBeEnabled()
+    })
+
+    it('does not claim Agents are missing when no machine is connected', () => {
+        renderWithQuery(
+            <NewSession
+                api={api}
+                machines={[]}
+                onSuccess={mocks.onSuccess}
+                onCancel={() => {}}
+            />
+        )
+
+        expect(screen.queryByText('newSession.noAvailableAgents')).not.toBeInTheDocument()
+    })
+
+    it('claims Agents are missing only after inspecting a connected machine', () => {
+        mocks.availableAgents.splice(0, mocks.availableAgents.length)
+
+        renderWithQuery(
+            <NewSession
+                api={api}
+                machines={[machine]}
+                initialMachineId="machine-1"
+                initialDirectory="C:\\repo"
+                onSuccess={mocks.onSuccess}
+                onCancel={() => {}}
+            />
+        )
+
+        expect(screen.getByText('newSession.noAvailableAgents')).toBeInTheDocument()
+    })
+
     it('refuses a directory rejected by workspace-root validation', async () => {
         mocks.checkPathsExists.mockImplementation(async ([path]: string[]) => ({
             exists: { [path]: false },
@@ -361,7 +513,7 @@ describe('NewSession launch preferences', () => {
         }))
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'unexpected' })
 
-        render(
+        renderWithQuery(
             <NewSession
                 api={api}
                 machines={[machine]}
@@ -379,16 +531,13 @@ describe('NewSession launch preferences', () => {
         expect(mocks.spawnSession).not.toHaveBeenCalled()
     })
 
-    it('restores the last successful model and reasoning effort for the machine and agent', async () => {
+    it('seeds the hub default model and restores the last reasoning effort for the machine and agent', async () => {
         savePreferredLaunchSettings('machine-1', 'codex', {
-            model: 'gpt-5.6-sol',
-            cursorSelectedBase: 'auto',
             effort: 'auto',
-            modelReasoningEffort: 'xhigh',
-            permissionMode: 'safe-yolo'
+            modelReasoningEffort: 'xhigh'
         })
 
-        render(
+        renderWithQuery(
             <NewSession
                 api={api}
                 machines={[machine]}
@@ -396,7 +545,8 @@ describe('NewSession launch preferences', () => {
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
                 onCancel={() => {}}
-            />
+            />,
+            { models: { codex: 'gpt-5.6-sol' } }
         )
 
         await waitFor(() => {
@@ -406,11 +556,82 @@ describe('NewSession launch preferences', () => {
         })
     })
 
+    it('remembers fast mode after a successful Codex launch and restores it on the same machine', async () => {
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'fast-session' })
+        const form = <NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />
+        const first = renderWithQuery(form)
+        const fast = await screen.findByRole('combobox', { name: 'newSession.fastMode' })
+        expect(fast).toHaveValue('standard')
+        fireEvent.change(fast, { target: { value: 'fast' } })
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ serviceTier: 'fast' })))
+        await waitFor(() => expect(loadPreferredLaunchSettings('machine-1', 'codex')?.serviceTier).toBe('fast'))
+        first.unmount()
+        renderWithQuery(form)
+        await waitFor(() => expect(screen.getByRole('combobox', { name: 'newSession.fastMode' })).toHaveValue('fast'))
+    })
+
+    it('does not carry fast mode to an unsupported model', async () => {
+        savePreferredLaunchSettings('machine-1', 'codex', {
+            effort: 'auto', modelReasoningEffort: 'default', serviceTier: 'fast'
+        })
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        await waitFor(() => expect(screen.getByRole('combobox', { name: 'newSession.fastMode' })).toHaveValue('fast'))
+        fireEvent.click(screen.getByTestId('model'))
+        await waitFor(() => expect(screen.queryByRole('combobox', { name: 'newSession.fastMode' })).toBeNull())
+        mocks.nextModelValue = 'gpt-5.6-sol'
+        fireEvent.click(screen.getByTestId('model'))
+        await waitFor(() => expect(screen.getByRole('combobox', { name: 'newSession.fastMode' })).toHaveValue('standard'))
+    })
+
+    it('preserves a remembered fast choice while the model catalog loads', async () => {
+        mocks.codexModelsLoading = true
+        savePreferredLaunchSettings('machine-1', 'codex', {
+            effort: 'auto', modelReasoningEffort: 'default', serviceTier: 'fast'
+        })
+        const form = <NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />
+        const view = renderWithQuery(form)
+        await waitFor(() => expect(screen.getByTestId('create')).toBeDisabled())
+        expect(screen.queryByRole('combobox', { name: 'newSession.fastMode' })).toBeNull()
+        mocks.codexModelsLoading = false
+        view.rerender(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        await waitFor(() => expect(screen.getByRole('combobox', { name: 'newSession.fastMode' })).toHaveValue('fast'))
+    })
+
+    it('remembers an explicit standard choice and does not overwrite preferences on failed launch', async () => {
+        savePreferredLaunchSettings('machine-1', 'codex', {
+            effort: 'auto', modelReasoningEffort: 'default', serviceTier: 'fast'
+        })
+        mocks.spawnSession.mockResolvedValueOnce({ type: 'error', message: 'failed' })
+            .mockResolvedValueOnce({ type: 'success', sessionId: 'standard-session' })
+        const form = <NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />
+        const first = renderWithQuery(form)
+        const fast = await screen.findByRole('combobox', { name: 'newSession.fastMode' })
+        await waitFor(() => expect(fast).toHaveValue('fast'))
+        fireEvent.change(fast, { target: { value: 'standard' } })
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.spawnSession).toHaveBeenCalledTimes(1))
+        expect(loadPreferredLaunchSettings('machine-1', 'codex')?.serviceTier).toBe('fast')
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(loadPreferredLaunchSettings('machine-1', 'codex')?.serviceTier).toBe('standard'))
+        first.unmount()
+        renderWithQuery(form)
+        await waitFor(() => expect(screen.getByRole('combobox', { name: 'newSession.fastMode' })).toHaveValue('standard'))
+    })
+
     it('does not migrate a legacy YOLO value owned by a non-Codex agent', async () => {
         savePreferredAgent('claude')
         savePreferredYoloMode(true)
 
-        render(
+        renderWithQuery(
             <NewSession
                 api={api}
                 machines={[machine]}
@@ -428,11 +649,11 @@ describe('NewSession launch preferences', () => {
         })
     })
 
-    it('migrates a legacy YOLO value when Codex was the preferred agent', async () => {
+    it('keeps the hub permission over a legacy YOLO value when Codex was the preferred agent', async () => {
         savePreferredAgent('codex')
         savePreferredYoloMode(true)
 
-        render(
+        renderWithQuery(
             <NewSession
                 api={api}
                 machines={[machine]}
@@ -440,11 +661,12 @@ describe('NewSession launch preferences', () => {
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
                 onCancel={() => {}}
-            />
+            />,
+            { permissionMode: 'read-only' }
         )
 
         await waitFor(() => {
-            expect(screen.getByTestId('permission-mode')).toHaveTextContent('yolo')
+            expect(screen.getByTestId('permission-mode')).toHaveTextContent('read-only')
         })
     })
 
@@ -454,7 +676,7 @@ describe('NewSession launch preferences', () => {
             { modelId: 'auto', name: 'Auto' }
         ]
 
-        render(
+        renderWithQuery(
             <NewSession
                 api={api}
                 machines={[machine]}
@@ -472,17 +694,11 @@ describe('NewSession launch preferences', () => {
         })
     })
 
-    it('disables creation while a remembered Copilot model is being validated', async () => {
+    it('disables creation while a hub default Copilot model is being validated', async () => {
         mocks.copilotModelsLoading = true
         savePreferredAgent('copilot')
-        savePreferredLaunchSettings('machine-1', 'copilot', {
-            model: 'gpt-5.6',
-            cursorSelectedBase: 'auto',
-            effort: 'auto',
-            modelReasoningEffort: 'default'
-        })
 
-        render(
+        renderWithQuery(
             <NewSession
                 api={api}
                 machines={[machine]}
@@ -490,7 +706,8 @@ describe('NewSession launch preferences', () => {
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
                 onCancel={() => {}}
-            />
+            />,
+            { models: { copilot: 'gpt-5.6' } }
         )
 
         await waitFor(() => expect(screen.getByTestId('create')).toBeDisabled())
@@ -504,7 +721,7 @@ describe('NewSession launch preferences', () => {
             { modelId: 'openrouter-union-alpha', provider: 'openrouter' }
         ]
 
-        render(
+        renderWithQuery(
             <NewSession
                 api={api}
                 machines={[machine]}
@@ -524,19 +741,15 @@ describe('NewSession launch preferences', () => {
         })
     })
 
-    it('restores a remembered Kimi alias instead of resetting it to Default', async () => {
-        mocks.kimiModels = [
-            { modelId: 'GLM-5.3-flash', provider: 'thehive' }
+    it('offers the machine Claude catalog and keeps a hub default model it no longer lists', async () => {
+        mocks.claudeModels = [
+            { value: 'default', displayName: 'Default (recommended)' },
+            { value: 'opus', displayName: 'Opus 5.5' },
+            { value: 'claude-opus-4-7', displayName: 'Opus 4.7' },
         ]
-        savePreferredAgent('kimi')
-        savePreferredLaunchSettings('machine-1', 'kimi', {
-            model: 'GLM-5.3-flash',
-            cursorSelectedBase: 'auto',
-            effort: 'auto',
-            modelReasoningEffort: 'default'
-        })
+        savePreferredAgent('claude')
 
-        render(
+        renderWithQuery(
             <NewSession
                 api={api}
                 machines={[machine]}
@@ -544,7 +757,100 @@ describe('NewSession launch preferences', () => {
                 initialDirectory={'C:\\repo'}
                 onSuccess={mocks.onSuccess}
                 onCancel={() => {}}
-            />
+            />,
+            { models: { claude: 'claude-opus-4-1' } }
+        )
+
+        await waitFor(() => {
+            expect(screen.getByTestId('model')).toHaveTextContent('claude-opus-4-1')
+        })
+        expect(screen.getByTestId('model-options').textContent?.split(',').slice(0, 4)).toEqual([
+            'Default',
+            'claude-opus-4-1 (newSession.claudeModel.notListed)',
+            'Opus 5.5',
+            'Opus 4.7',
+        ])
+    })
+
+    it('drops a launch effort the newly picked Claude model does not offer', async () => {
+        mocks.claudeModels = [
+            { value: 'opus', displayName: 'Opus 5.5', effortLevels: ['high', 'xhigh'] },
+            { value: 'haiku', displayName: 'Haiku 4.5', effortLevels: [] },
+        ]
+        mocks.nextModelValue = 'haiku'
+        savePreferredAgent('claude')
+        savePreferredLaunchSettings('machine-1', 'claude', {
+            effort: 'xhigh',
+            modelReasoningEffort: 'default'
+        })
+
+        renderWithQuery(
+            <NewSession
+                api={api}
+                machines={[machine]}
+                initialMachineId="machine-1"
+                initialDirectory={'C:\\repo'}
+                onSuccess={mocks.onSuccess}
+                onCancel={() => {}}
+            />,
+            { models: { claude: 'opus' } }
+        )
+
+        await waitFor(() => {
+            expect(screen.getByTestId('launch-effort')).toHaveTextContent('xhigh')
+        })
+        fireEvent.click(screen.getByTestId('model'))
+
+        await waitFor(() => {
+            expect(screen.getByTestId('model')).toHaveTextContent('haiku')
+            expect(screen.getByTestId('launch-effort')).toHaveTextContent('auto')
+        })
+    })
+
+    it('drops a remembered launch effort the hub default Claude model does not offer', async () => {
+        mocks.claudeModels = [
+            { value: 'haiku', displayName: 'Haiku 4.5', effortLevels: [] },
+        ]
+        savePreferredAgent('claude')
+        savePreferredLaunchSettings('machine-1', 'claude', {
+            effort: 'high',
+            modelReasoningEffort: 'default'
+        })
+
+        renderWithQuery(
+            <NewSession
+                api={api}
+                machines={[machine]}
+                initialMachineId="machine-1"
+                initialDirectory={'C:\\repo'}
+                onSuccess={mocks.onSuccess}
+                onCancel={() => {}}
+            />,
+            { models: { claude: 'haiku' } }
+        )
+
+        await waitFor(() => {
+            expect(screen.getByTestId('model')).toHaveTextContent('haiku')
+            expect(screen.getByTestId('launch-effort')).toHaveTextContent('auto')
+        })
+    })
+
+    it('keeps a hub default Kimi alias instead of resetting it to Default', async () => {
+        mocks.kimiModels = [
+            { modelId: 'GLM-5.3-flash', provider: 'thehive' }
+        ]
+        savePreferredAgent('kimi')
+
+        renderWithQuery(
+            <NewSession
+                api={api}
+                machines={[machine]}
+                initialMachineId="machine-1"
+                initialDirectory={'C:\\repo'}
+                onSuccess={mocks.onSuccess}
+                onCancel={() => {}}
+            />,
+            { models: { kimi: 'GLM-5.3-flash' } }
         )
 
         await waitFor(() => {
@@ -553,19 +859,13 @@ describe('NewSession launch preferences', () => {
         })
     })
 
-    it('resets a remembered Kimi alias that the dynamic catalog no longer lists', async () => {
+    it('resets a hub default Kimi alias that the dynamic catalog no longer lists', async () => {
         mocks.kimiModels = [
             { modelId: 'GLM-5.3-flash', provider: 'thehive' }
         ]
         savePreferredAgent('kimi')
-        savePreferredLaunchSettings('machine-1', 'kimi', {
-            model: 'retired-alias',
-            cursorSelectedBase: 'auto',
-            effort: 'auto',
-            modelReasoningEffort: 'default'
-        })
 
-        render(
+        renderWithQuery(
             <NewSession
                 api={api}
                 machines={[machine]}
@@ -573,7 +873,8 @@ describe('NewSession launch preferences', () => {
                 initialDirectory={'C:\\repo'}
                 onSuccess={mocks.onSuccess}
                 onCancel={() => {}}
-            />
+            />,
+            { models: { kimi: 'retired-alias' } }
         )
 
         await waitFor(() => {
@@ -585,20 +886,18 @@ describe('NewSession launch preferences', () => {
     it.each([
         ['model', 'gpt-5.6-sol', 'default'],
         ['reasoning effort', 'auto', 'xhigh']
-    ])('disables creation while a remembered dynamic %s is being validated', async (
+    ])('disables creation while a seeded dynamic %s is being validated', async (
         _setting,
         model,
         modelReasoningEffort
     ) => {
         mocks.codexModelsLoading = true
         savePreferredLaunchSettings('machine-1', 'codex', {
-            model,
-            cursorSelectedBase: 'auto',
             effort: 'auto',
             modelReasoningEffort
         })
 
-        render(
+        renderWithQuery(
             <NewSession
                 api={api}
                 machines={[machine]}
@@ -606,7 +905,8 @@ describe('NewSession launch preferences', () => {
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
                 onCancel={() => {}}
-            />
+            />,
+            { models: { codex: model } }
         )
 
         await waitFor(() => expect(screen.getByTestId('create')).toBeDisabled())
@@ -614,14 +914,10 @@ describe('NewSession launch preferences', () => {
 
     it.each([
         ['grok', {
-            model: 'grok-4',
-            cursorSelectedBase: 'auto',
             effort: 'high',
             modelReasoningEffort: 'default'
         }],
         ['opencode', {
-            model: 'provider/model',
-            cursorSelectedBase: 'auto',
             effort: 'auto',
             modelReasoningEffort: 'high'
         }]
@@ -633,7 +929,7 @@ describe('NewSession launch preferences', () => {
         savePreferredAgent(agent)
         savePreferredLaunchSettings('machine-1', agent, settings)
 
-        render(
+        renderWithQuery(
             <NewSession
                 api={api}
                 machines={[machine]}
@@ -650,7 +946,7 @@ describe('NewSession launch preferences', () => {
     it('saves changed launch settings only after creation succeeds', async () => {
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'session-1' })
 
-        render(
+        renderWithQuery(
             <NewSession
                 api={api}
                 machines={[machine]}
@@ -669,13 +965,15 @@ describe('NewSession launch preferences', () => {
         fireEvent.click(screen.getByTestId('create'))
 
         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('session-1'))
-        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ permissionMode: 'yolo' }))
-        expect(loadPreferredLaunchSettings('machine-1', 'codex')).toEqual({
+        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
             model: 'gpt-5.6-terra',
-            cursorSelectedBase: 'auto',
-            effort: 'auto',
             modelReasoningEffort: 'max',
             permissionMode: 'yolo'
+        }))
+        // Model and permission are per-launch only; they reseed from the hub (#2063).
+        expect(loadPreferredLaunchSettings('machine-1', 'codex')).toEqual({
+            effort: 'auto',
+            modelReasoningEffort: 'max'
         })
     })
 
@@ -687,7 +985,7 @@ describe('NewSession launch preferences', () => {
             copilotAgentMode: 'interactive', yoloMode: false, nativePermissionMode: 'default',
             grokPermissionMode: 'default', sessionType: 'simple', worktreeName: ''
         })
-        render(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
         await waitFor(() => expect(screen.getByTestId('agy-model')).toHaveTextContent('gemini-3.6-flash-low'))
     })
 
@@ -699,7 +997,7 @@ describe('NewSession launch preferences', () => {
             copilotAgentMode: 'interactive', yoloMode: false, nativePermissionMode: 'default',
             grokPermissionMode: 'default', sessionType: 'simple', worktreeName: ''
         })
-        render(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
         await waitFor(() => expect(screen.getByTestId('agy-model')).toHaveTextContent('auto'))
     })
 
@@ -708,7 +1006,7 @@ describe('NewSession launch preferences', () => {
         // change while the form is open. A model the user chose is theirs to
         // keep — unlike a restored one, which the two tests above drop.
         savePreferredAgent('agy')
-        const view = render(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        const view = renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
 
         fireEvent.click(screen.getByTestId('agy-model'))
         await waitFor(() => expect(screen.getByTestId('agy-model')).toHaveTextContent('gemini-3.6-flash-low'))
@@ -719,18 +1017,16 @@ describe('NewSession launch preferences', () => {
         await waitFor(() => expect(screen.getByTestId('agy-model')).toHaveTextContent('gemini-3.6-flash-low'))
     })
 
-    it('falls back to Default when a preferred AGY model is no longer advertised', async () => {
+    it('falls back to Default when a hub default AGY model is no longer advertised', async () => {
         savePreferredAgent('agy')
-        savePreferredLaunchSettings('machine-1', 'agy', { model: 'removed-model', cursorSelectedBase: 'auto', effort: 'auto', modelReasoningEffort: 'default' })
-        render(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />, { models: { agy: 'removed-model' } })
         await waitFor(() => expect(screen.getByTestId('agy-model')).toHaveTextContent('auto'))
     })
 
-    it('blocks Create while a remembered AGY model is awaiting catalog validation', async () => {
+    it('blocks Create while a hub default AGY model is awaiting catalog validation', async () => {
         savePreferredAgent('agy')
-        savePreferredLaunchSettings('machine-1', 'agy', { model: 'gemini-3.6-flash-low', cursorSelectedBase: 'auto', effort: 'auto', modelReasoningEffort: 'default' })
         mocks.agyModelsLoading = true
-        render(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />, { models: { agy: 'gemini-3.6-flash-low' } })
         await waitFor(() => expect(screen.getByTestId('create')).toBeDisabled())
     })
 
@@ -738,7 +1034,7 @@ describe('NewSession launch preferences', () => {
         savePreferredAgent('dsh')
         savePreferredYoloMode(true)
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'dsh-session' })
-        render(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
 
         fireEvent.click(screen.getByTestId('create'))
         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('dsh-session'))
@@ -749,10 +1045,84 @@ describe('NewSession launch preferences', () => {
         }))
     })
 
+    it('shows machine DSH models and forwards the opaque tuple on create', async () => {
+        savePreferredAgent('dsh')
+        mocks.dshModels = [
+            { modelId: '["deepseek-official","deepseek-flash"]', name: 'DeepSeek-V41-Flash' },
+            { modelId: '["deepseek-official","deepseek-v4-pro"]', name: 'DeepSeek-V4-Pro' },
+        ]
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'dsh-session' })
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+
+        await waitFor(() => {
+            expect(screen.getByTestId('model-options')).toHaveTextContent('DeepSeek-V4-Pro')
+        })
+        mocks.nextModelValue = '["deepseek-official","deepseek-v4-pro"]'
+        fireEvent.click(screen.getByTestId('model'))
+        fireEvent.click(screen.getByTestId('create'))
+
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('dsh-session'))
+        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+            agent: 'dsh',
+            model: '["deepseek-official","deepseek-v4-pro"]',
+            yolo: undefined
+        }))
+    })
+
+    it('spawns DSH without a model when Default stays selected', async () => {
+        savePreferredAgent('dsh')
+        mocks.dshModels = [{ modelId: '["deepseek-official","deepseek-flash"]', name: 'DeepSeek-V41-Flash' }]
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'dsh-session' })
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+
+        await waitFor(() => {
+            expect(screen.getByTestId('model-options')).toHaveTextContent('DeepSeek-V41-Flash')
+        })
+        fireEvent.click(screen.getByTestId('create'))
+
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('dsh-session'))
+        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+            agent: 'dsh',
+            model: undefined
+        }))
+    })
+
+    it('seeds a hub default DSH model that is still advertised and forwards it on create', async () => {
+        savePreferredAgent('dsh')
+        const hub = { models: { dsh: '["deepseek-official","deepseek-flash"]' } }
+        mocks.dshModels = [{ modelId: '["deepseek-official","deepseek-flash"]', name: 'DeepSeek-V41-Flash' }]
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'dsh-session' })
+        const view = renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />, hub)
+
+        await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent('deepseek-flash'))
+
+        // Remount: the hub tuple must come back (not just the in-form draft)
+        // and survive the catalog validation effect.
+        view.unmount()
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />, hub)
+        await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent('deepseek-flash'))
+
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('dsh-session'))
+        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+            agent: 'dsh',
+            model: '["deepseek-official","deepseek-flash"]',
+            yolo: undefined
+        }))
+    })
+
+    it('falls back to Default when a hub default DSH model is no longer advertised', async () => {
+        savePreferredAgent('dsh')
+        mocks.dshModels = [{ modelId: '["deepseek-official","deepseek-flash"]', name: 'DeepSeek-V41-Flash' }]
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />, { models: { dsh: '["deepseek-official","removed-model"]' } })
+
+        await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent('auto'))
+    })
+
     it('lets Claude create with a chosen permission mode instead of the global YOLO toggle', async () => {
         savePreferredAgent('claude')
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'claude-session' })
-        render(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
 
         fireEvent.click(screen.getByTestId('permission-mode-plan'))
         fireEvent.click(screen.getByTestId('create'))
@@ -768,7 +1138,7 @@ describe('NewSession launch preferences', () => {
     it('does not carry a permission mode picked under another flavor into the Claude spawn payload', async () => {
         savePreferredAgent('codex')
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'claude-session' })
-        render(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
 
         // Starts as codex; picking the mocked native-select button sets the
         // shared nativePermissionMode state to 'yolo', a value 'claude' does
@@ -786,17 +1156,6 @@ describe('NewSession launch preferences', () => {
         }))
     })
 
-    it('migrates a legacy YOLO value owned by Claude to bypassPermissions', async () => {
-        savePreferredAgent('claude')
-        savePreferredYoloMode(true)
-
-        render(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
-
-        await waitFor(() => {
-            expect(screen.getByTestId('permission-mode')).toHaveTextContent('bypassPermissions')
-        })
-    })
-
     it('does not preselect bypassPermissions for Claude from a legacy YOLO value owned by another flavor', async () => {
         // hapi:newSession:yolo is a flavor-agnostic global key. The legacyYoloAgent
         // snapshot (captured once at mount, see index.tsx) is what stops a YOLO
@@ -805,7 +1164,7 @@ describe('NewSession launch preferences', () => {
         savePreferredAgent('cursor')
         savePreferredYoloMode(true)
 
-        render(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
 
         await waitFor(() => expect(screen.getByDisplayValue('cursor')).toBeChecked())
         fireEvent.click(screen.getByDisplayValue('claude'))
@@ -818,7 +1177,7 @@ describe('NewSession launch preferences', () => {
     it('keeps an explicit OpenCode Default selection instead of restoring a concrete model', async () => {
         savePreferredAgent('opencode')
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'opencode-session' })
-        render(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
         // The catalog advertises a concrete default; the user picks Default.
         fireEvent.click(screen.getByTestId('opencode-model-default'))
         await waitFor(() => expect(screen.getByTestId('opencode-model')).toHaveTextContent('default'))
@@ -833,7 +1192,7 @@ describe('NewSession launch preferences', () => {
     it('uses the probed current model variants for an explicit OpenCode Default selection', async () => {
         savePreferredAgent('opencode')
         mocks.opencodeVariants = { 'provider/current': ['low', 'high'] }
-        render(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
 
         fireEvent.click(screen.getByTestId('opencode-model-default'))
         await waitFor(() => expect(screen.getByTestId('opencode-variants')).toHaveTextContent('low,high'))
@@ -843,7 +1202,7 @@ describe('NewSession launch preferences', () => {
     it('waits for OpenCode variants before launching a non-default effort', async () => {
         savePreferredAgent('opencode')
         mocks.opencodeVariantsLoading = true
-        const view = render(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        const view = renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
 
         fireEvent.click(screen.getByTestId('reasoning'))
         expect(screen.getByTestId('create')).toBeDisabled()
@@ -857,44 +1216,90 @@ describe('NewSession launch preferences', () => {
     it('does not probe OpenCode variants until the working directory is verified', () => {
         savePreferredAgent('opencode')
         mocks.directoryExists = undefined
-        render(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
 
         expect(mocks.opencodeVariantsEnabled).toBe(false)
     })
 
-    it('restores a remembered OpenCode model when it is still advertised', async () => {
+    it('keeps the hub default OpenCode model over the current model after the directory changes', async () => {
         savePreferredAgent('opencode')
-        savePreferredLaunchSettings('machine-1', 'opencode', { model: 'provider/model', cursorSelectedBase: 'auto', effort: 'auto', modelReasoningEffort: 'high' })
-        mocks.opencodeModels = [{ modelId: 'provider/model', name: 'Model' }]
-        render(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        mocks.opencodeModels = [{ modelId: 'provider/current', name: 'Current' }, { modelId: 'provider/model', name: 'Model' }]
+        mocks.opencodeCurrentModelId = 'provider/current'
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />, { models: { opencode: 'provider/model' } })
+        await waitFor(() => expect(screen.getByTestId('opencode-model')).toHaveTextContent('provider/model'))
+        fireEvent.click(screen.getByTestId('change-directory'))
         await waitFor(() => expect(screen.getByTestId('opencode-model')).toHaveTextContent('provider/model'))
     })
 
-    it('persists the selected AGY model only after a successful launch', async () => {
+    it('launches the selected AGY model and saves launch settings only after success', async () => {
         savePreferredAgent('agy')
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'agy-session' })
-        render(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
         fireEvent.click(screen.getByTestId('agy-model'))
+        expect(loadPreferredLaunchSettings('machine-1', 'agy')).toBeNull()
         fireEvent.click(screen.getByTestId('create'))
         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('agy-session'))
         expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ agent: 'agy', model: 'gemini-3.6-flash-low' }))
-        expect(loadPreferredLaunchSettings('machine-1', 'agy')?.model).toBe('gemini-3.6-flash-low')
+        expect(loadPreferredLaunchSettings('machine-1', 'agy')).toEqual({ effort: 'auto', modelReasoningEffort: 'default' })
     })
 
-    it('does not overwrite AGY model preference after a failed launch', async () => {
+    it('launches an AGY model family and effort independently and persists the effort', async () => {
         savePreferredAgent('agy')
-        savePreferredLaunchSettings('machine-1', 'agy', { model: 'gemini-3.5-flash-low', cursorSelectedBase: 'auto', effort: 'auto', modelReasoningEffort: 'default' })
+        mocks.agyModels = [
+            { modelId: 'gemini-4-argon-medium', name: 'Gemini 4 Argon (Medium)' },
+            { modelId: 'gemini-4-argon-high', name: 'Gemini 4 Argon (High)' },
+            { modelId: 'gpt-oss-120b-medium', name: 'GPT-OSS 120B (Medium)' },
+        ]
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'agy-session' })
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        fireEvent.change(screen.getByTestId('agy-model-select'), { target: { value: 'gemini-4-argon' } })
+        expect(screen.getByRole('option', { name: 'Gemini 4 Argon' })).toBeTruthy()
+        expect(screen.queryByRole('option', { name: 'Gemini 4 Argon (High)' })).toBeNull()
+        fireEvent.change(screen.getByTestId('agy-effort-options'), { target: { value: 'high' } })
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('agy-session'))
+        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ model: 'gemini-4-argon', effort: 'high' }))
+        expect(loadPreferredLaunchSettings('machine-1', 'agy')).toEqual({ effort: 'high', modelReasoningEffort: 'default' })
+    })
+
+    it.each([
+        ['gemini-4-argon-medium', 'auto', 'medium'],
+        ['gemini-4-argon-medium', 'high', 'high'],
+        ['gemini-4-argon', 'high', 'high'],
+    ])('seeds AGY hub default %s with saved effort %s as %s and clears it for a fixed model', async (hubModel, savedEffort, expectedEffort) => {
+        savePreferredAgent('agy')
+        savePreferredLaunchSettings('machine-1', 'agy', { effort: savedEffort, modelReasoningEffort: 'default' })
+        mocks.agyModels = [
+            { modelId: 'gemini-4-argon-medium', name: 'Gemini 4 Argon (Medium)' },
+            { modelId: 'gemini-4-argon-high', name: 'Gemini 4 Argon (High)' },
+            { modelId: 'gpt-oss-120b-medium', name: 'GPT-OSS 120B (Medium)' },
+        ]
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'agy-session' })
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />, { models: { agy: hubModel } })
+        await waitFor(() => expect(screen.getByTestId('agy-model-select')).toHaveValue('gemini-4-argon'))
+        expect(screen.getByTestId('agy-effort-options')).toHaveValue(expectedEffort)
+        fireEvent.change(screen.getByTestId('agy-model-select'), { target: { value: 'gpt-oss-120b-medium' } })
+        expect(screen.queryByTestId('agy-effort-options')).toBeNull()
+        expect(screen.getByTestId('launch-effort')).toHaveTextContent('auto')
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('agy-session'))
+        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ model: 'gpt-oss-120b-medium', effort: undefined }))
+    })
+
+    it('does not save AGY launch settings after a failed launch', async () => {
+        savePreferredAgent('agy')
         mocks.agyModels = [
             { modelId: 'gemini-3.5-flash-low', name: 'Gemini 3.5 Flash (Low)' },
             { modelId: 'gemini-3.6-flash-low', name: 'Gemini 3.6 Flash (Low)' }
         ]
         mocks.spawnSession.mockResolvedValue({ type: 'error', message: 'spawn failed' })
-        render(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />, { models: { agy: 'gemini-3.5-flash-low' } })
         await waitFor(() => expect(screen.getByTestId('agy-model')).toHaveTextContent('gemini-3.5-flash-low'))
         fireEvent.click(screen.getByTestId('agy-model'))
         fireEvent.click(screen.getByTestId('create'))
         await waitFor(() => expect(mocks.notification).toHaveBeenCalledWith('error'))
-        expect(loadPreferredLaunchSettings('machine-1', 'agy')?.model).toBe('gemini-3.5-flash-low')
+        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ agent: 'agy', model: 'gemini-3.6-flash-low' }))
+        expect(loadPreferredLaunchSettings('machine-1', 'agy')).toBeNull()
     })
 
     it('spawns only once when Create is activated twice during directory validation', async () => {
@@ -904,7 +1309,7 @@ describe('NewSession launch preferences', () => {
         }))
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'session-1' })
 
-        render(
+        renderWithQuery(
             <NewSession
                 api={api}
                 machines={[machine]}
@@ -948,7 +1353,7 @@ describe('NewSession launch preferences', () => {
             reopenSession: vi.fn().mockResolvedValue({ ok: true, sessionId: 'hapi-imported-1', resumed: true })
         } as unknown as ApiClient
 
-        render(
+        renderWithQuery(
             <NewSession
                 api={piApi}
                 machines={[machine]}
@@ -971,6 +1376,67 @@ describe('NewSession launch preferences', () => {
             machineId: 'machine-1'
         })
         expect(piApi.reopenSession).toHaveBeenCalledWith('hapi-imported-1')
+        expect(mocks.spawnSession).not.toHaveBeenCalled()
+    })
+
+    it('imports the selected Claude history with the chosen launch settings before reopening it', async () => {
+        savePreferredAgent('claude')
+        savePreferredLaunchSettings('machine-1', 'claude', { effort: 'high', modelReasoningEffort: 'default' })
+        const calls: string[] = []
+        const claudeApi = {
+            getClaudeSessions: vi.fn().mockResolvedValue({
+                success: true,
+                machineId: 'machine-1',
+                sessions: [{
+                    id: 'claude-native-1',
+                    title: 'Existing Claude session',
+                    cwd: 'C:\\repo',
+                    file: 'C:\\claude-native-1.jsonl',
+                    modifiedAt: 1,
+                    messageCount: 2
+                }]
+            }),
+            importClaudeSessions: vi.fn().mockImplementation(async () => {
+                calls.push('import')
+                return {
+                    success: true,
+                    machineId: 'machine-1',
+                    results: [{ claudeSessionId: 'claude-native-1', hapiSessionId: 'hapi-claude-1', action: 'created', appended: 2 }]
+                }
+            }),
+            reopenSession: vi.fn().mockImplementation(async () => {
+                calls.push('reopen')
+                return { ok: true, sessionId: 'hapi-claude-1', resumed: true }
+            })
+        } as unknown as ApiClient
+
+        renderWithQuery(
+            <NewSession
+                api={claudeApi}
+                machines={[machine]}
+                initialMachineId="machine-1"
+                initialDirectory="C:\\repo"
+                onSuccess={mocks.onSuccess}
+                onCancel={() => {}}
+            />
+        )
+
+        fireEvent.click(screen.getByTestId('permission-mode-plan'))
+        fireEvent.click(screen.getByRole('button', { name: 'claudeImport.inline.choose' }))
+        await waitFor(() => expect(screen.getByTestId('select-claude-history')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('select-claude-history'))
+        fireEvent.click(screen.getByTestId('create'))
+
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('hapi-claude-1'))
+        expect(claudeApi.importClaudeSessions).toHaveBeenCalledWith({
+            sessionIds: ['claude-native-1'],
+            cwd: 'C:\\repo',
+            machineId: 'machine-1',
+            model: 'sonnet',
+            effort: 'high',
+            permissionMode: 'plan'
+        })
+        expect(calls).toEqual(['import', 'reopen'])
         expect(mocks.spawnSession).not.toHaveBeenCalled()
     })
 
@@ -999,7 +1465,7 @@ describe('NewSession launch preferences', () => {
             reopenSession: vi.fn().mockResolvedValue({ ok: true, sessionId: 'hapi-machine-b', resumed: true })
         } as unknown as ApiClient
 
-        render(
+        renderWithQuery(
             <NewSession
                 api={piApi}
                 machines={[machineA, machineB]}
@@ -1071,7 +1537,7 @@ describe('NewSession launch preferences', () => {
             })
         } as unknown as ApiClient
 
-        render(
+        renderWithQuery(
             <NewSession
                 api={piApi}
                 machines={[machine]}
@@ -1095,10 +1561,55 @@ describe('NewSession launch preferences', () => {
         expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'piImport.failed.title' }))
     })
 
+    it('shows the hub error text, not the raw HTTP envelope, when a Pi bulk import fails', async () => {
+        savePreferredAgent('pi')
+        mocks.piDialogSelection = ['pi-native-1', 'pi-native-2']
+        const piApi = {
+            getPiSessions: vi.fn().mockResolvedValue({
+                success: true,
+                machineId: 'machine-1',
+                sessions: [1, 2].map((index) => ({
+                    id: `pi-native-${index}`,
+                    title: `Pi ${index}`,
+                    cwd: 'C:\\repo',
+                    file: `C:\\pi-${index}.jsonl`,
+                    modifiedAt: index,
+                    messageCount: 1
+                }))
+            }),
+            importPiSessions: vi.fn().mockRejectedValue(new ApiError(
+                'HTTP 503 Service Unavailable: {"success":false,"error":"Runner is offline"}',
+                503,
+                undefined,
+                '{"success":false,"error":"Runner is offline"}'
+            ))
+        } as unknown as ApiClient
+
+        renderWithQuery(
+            <NewSession
+                api={piApi}
+                machines={[machine]}
+                initialMachineId="machine-1"
+                initialDirectory="C:\\repo"
+                onSuccess={mocks.onSuccess}
+                onCancel={() => {}}
+            />
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: 'piImport.inline.choose' }))
+        await waitFor(() => expect(screen.getByTestId('select-pi-history')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('select-pi-history'))
+
+        await waitFor(() => expect(mocks.addToast).toHaveBeenCalledWith(expect.objectContaining({
+            title: 'piImport.failed.title',
+            body: 'Runner is offline'
+        })))
+    })
+
     it('does not save changed launch settings when creation fails', async () => {
         mocks.spawnSession.mockResolvedValue({ type: 'error', message: 'spawn failed' })
 
-        render(
+        renderWithQuery(
             <NewSession
                 api={api}
                 machines={[machine]}
@@ -1121,8 +1632,6 @@ describe('NewSession launch preferences', () => {
     it('keeps the browse-return draft ahead of the saved launch preference', async () => {
         savePreferredAgent('claude')
         savePreferredLaunchSettings('machine-1', 'codex', {
-            model: 'gpt-5.6-sol',
-            cursorSelectedBase: 'auto',
             effort: 'auto',
             modelReasoningEffort: 'xhigh'
         })
@@ -1143,7 +1652,7 @@ describe('NewSession launch preferences', () => {
             worktreeName: ''
         })
 
-        render(
+        renderWithQuery(
             <NewSession
                 api={api}
                 machines={[machine]}
@@ -1151,7 +1660,8 @@ describe('NewSession launch preferences', () => {
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
                 onCancel={() => {}}
-            />
+            />,
+            { models: { codex: 'gpt-5.6-sol' } }
         )
 
         await waitFor(() => {
@@ -1160,19 +1670,17 @@ describe('NewSession launch preferences', () => {
         })
     })
 
-    it('resets a restored Pi model that left the machine catalog', async () => {
+    it('resets a hub default Pi model that left the machine catalog', async () => {
         savePreferredAgent('pi')
         mocks.piModels = [
             { provider: 'openai-codex', modelId: 'gpt-5.6-sol' },
         ]
         savePreferredLaunchSettings('machine-1', 'pi', {
-            model: 'openai-codex/stale-model',
-            cursorSelectedBase: 'auto',
             effort: 'high',
             modelReasoningEffort: 'default',
         })
 
-        render(
+        renderWithQuery(
             <NewSession
                 api={api}
                 machines={[machine]}
@@ -1180,7 +1688,8 @@ describe('NewSession launch preferences', () => {
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
                 onCancel={() => {}}
-            />
+            />,
+            { models: { pi: 'openai-codex/stale-model' } }
         )
 
         await waitFor(() => {
@@ -1202,13 +1711,11 @@ describe('NewSession launch preferences', () => {
         // Default model (auto) renders the effort field without a map, which
         // hides xhigh — the restored hidden level must not survive into create.
         savePreferredLaunchSettings('machine-1', 'pi', {
-            model: 'auto',
-            cursorSelectedBase: 'auto',
             effort: 'xhigh',
             modelReasoningEffort: 'default',
         })
 
-        render(
+        renderWithQuery(
             <NewSession
                 api={api}
                 machines={[machine]}
@@ -1224,7 +1731,7 @@ describe('NewSession launch preferences', () => {
         })
     })
 
-    it('keeps a restored xhigh effort when the selected model map opts in', async () => {
+    it('keeps a restored xhigh effort when the hub default model map opts in', async () => {
         savePreferredAgent('pi')
         mocks.piModels = [
             {
@@ -1235,13 +1742,11 @@ describe('NewSession launch preferences', () => {
             },
         ]
         savePreferredLaunchSettings('machine-1', 'pi', {
-            model: 'openai-codex/gpt-5.6-sol',
-            cursorSelectedBase: 'auto',
             effort: 'xhigh',
             modelReasoningEffort: 'default',
         })
 
-        render(
+        renderWithQuery(
             <NewSession
                 api={api}
                 machines={[machine]}
@@ -1249,7 +1754,8 @@ describe('NewSession launch preferences', () => {
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
                 onCancel={() => {}}
-            />
+            />,
+            { models: { pi: 'openai-codex/gpt-5.6-sol' } }
         )
 
         await waitFor(() => {
@@ -1267,13 +1773,11 @@ describe('NewSession launch preferences', () => {
         mocks.piModels = []
         mocks.piModelsError = 'probe failed'
         savePreferredLaunchSettings('machine-1', 'pi', {
-            model: 'openai-codex/gpt-5.6-sol',
-            cursorSelectedBase: 'auto',
             effort: 'xhigh',
             modelReasoningEffort: 'default',
         })
 
-        render(
+        renderWithQuery(
             <NewSession
                 api={api}
                 machines={[machine]}
@@ -1281,7 +1785,8 @@ describe('NewSession launch preferences', () => {
                 initialDirectory="C:\\repo"
                 onSuccess={mocks.onSuccess}
                 onCancel={() => {}}
-            />
+            />,
+            { models: { pi: 'openai-codex/gpt-5.6-sol' } }
         )
 
         await waitFor(() => {
@@ -1307,7 +1812,7 @@ describe('NewSession launch preferences', () => {
             { provider: 'opencode-go', modelId: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro' },
         ]
 
-        render(
+        renderWithQuery(
             <NewSession
                 api={api}
                 machines={[machine]}
@@ -1336,6 +1841,810 @@ describe('NewSession launch preferences', () => {
         expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
             agent: 'pi',
             model: 'opencode-go/deepseek-v4-pro',
+        }))
+    })
+
+    it.each([
+        {
+            agent: 'claude',
+            stale: { model: 'auto', permissionMode: 'default' },
+            hub: { permissionMode: 'bypassPermissions', models: { claude: 'opus' } },
+            expected: { model: 'opus', permissionMode: 'bypassPermissions' }
+        },
+        {
+            agent: 'codex',
+            stale: { model: 'gpt-5.6-terra', permissionMode: 'yolo' },
+            hub: { permissionMode: 'read-only', models: { codex: 'gpt-5.6-sol' } },
+            expected: { model: 'gpt-5.6-sol', permissionMode: 'read-only' }
+        }
+    ] as const)('launches $agent with hub defaults over model and permission saved by older builds (#2063)', async ({ agent, stale, hub, expected }) => {
+        savePreferredAgent(agent)
+        localStorage.setItem(`hapi:newSession:launchSettings:v1:machine-1:${agent}`, JSON.stringify({
+            ...stale,
+            cursorSelectedBase: 'auto',
+            effort: 'auto',
+            modelReasoningEffort: 'default'
+        }))
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'session-1' })
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />, { agent, ...hub })
+
+        await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent(expected.model))
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('session-1'))
+        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ agent, ...expected }))
+    })
+
+    it('does not carry a model or permission picked for one launch into the next New Session (#2063)', async () => {
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'session-1' })
+        const hub = { models: { codex: 'gpt-5.6-sol' } }
+        const first = renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />, hub)
+        await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent('gpt-5.6-sol'))
+
+        fireEvent.click(screen.getByTestId('model'))
+        fireEvent.click(screen.getByTestId('permission-mode'))
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('session-1'))
+        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+            agent: 'codex',
+            model: 'gpt-5.6-terra',
+            permissionMode: 'yolo'
+        }))
+        first.unmount()
+
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />, hub)
+        await waitFor(() => {
+            expect(screen.getByTestId('model')).toHaveTextContent('gpt-5.6-sol')
+            expect(screen.getByTestId('permission-mode')).toHaveTextContent('default')
+        })
+    })
+
+    it('seeds Codex hub defaults on a fresh browser before sticky keys are written', async () => {
+        localStorage.clear()
+        let resolveSettings!: (value: unknown) => void
+        const deferred = new Promise((resolve) => {
+            resolveSettings = resolve
+        })
+        const slowApi = {
+            getHubSettings: vi.fn(() => deferred)
+        } as unknown as ApiClient
+
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        render(
+            <QueryClientProvider client={client}>
+                <NewSession
+                    api={slowApi}
+                    machines={[machine]}
+                    initialMachineId="machine-1"
+                    initialDirectory="C:\\repo"
+                    onSuccess={mocks.onSuccess}
+                    onCancel={() => {}}
+                />
+            </QueryClientProvider>
+        )
+
+        expect(screen.getByTestId('create')).toBeDisabled()
+
+        await act(async () => {
+            resolveSettings({
+                sessionSummaryContract: false,
+                sessionSummaryInChat: false,
+                peerSpawnDefaults: {
+                    agent: 'codex',
+                    permissionMode: 'read-only',
+                    models: { codex: 'gpt-5' }
+                }
+            })
+            await deferred
+        })
+
+        await waitFor(() => {
+            expect(screen.getByTestId('permission-mode')).toHaveTextContent('read-only')
+        })
+        expect(screen.getByTestId('create')).not.toBeDisabled()
+    })
+
+    it.each([
+        { agent: 'codex', permissionMode: 'read-only', cached: true },
+        { agent: 'codex', permissionMode: 'read-only', cached: false },
+        { agent: 'claude', permissionMode: 'plan', cached: true },
+        { agent: 'cursor', permissionMode: 'plan', cached: true }
+    ] as const)(
+        'preserves hub $agent/$permissionMode after cancel and remount (cached: $cached)',
+        async ({ agent, permissionMode, cached }) => {
+            localStorage.clear()
+            const settings = {
+                sessionSummaryContract: false,
+                sessionSummaryInChat: false,
+                peerSpawnDefaults: { agent, permissionMode, models: {} }
+            }
+            const sharedClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+            if (cached) sharedClient.setQueryData(queryKeys.hubSettings, settings)
+            const onCancel = vi.fn()
+            mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'session-1' })
+
+            for (const reopen of [false, true]) {
+                let resolveSettings!: (value: typeof settings) => void
+                const deferred = new Promise<typeof settings>((resolve) => {
+                    resolveSettings = resolve
+                })
+                const hubApi = {
+                    getHubSettings: vi.fn(() => cached ? Promise.resolve(settings) : deferred)
+                } as unknown as ApiClient
+                const client = cached
+                    ? sharedClient
+                    : new QueryClient({ defaultOptions: { queries: { retry: false } } })
+                const view = render(
+                    <QueryClientProvider client={client}>
+                        <NewSession
+                            api={hubApi}
+                            machines={[machine]}
+                            initialMachineId="machine-1"
+                            initialDirectory="C:\\repo"
+                            onSuccess={mocks.onSuccess}
+                            onCancel={onCancel}
+                        />
+                    </QueryClientProvider>
+                )
+                if (!cached) {
+                    expect(screen.getByTestId('create')).toBeDisabled()
+                    await act(async () => {
+                        resolveSettings(settings)
+                        await deferred
+                    })
+                }
+                await waitFor(() => {
+                    expect(screen.getByDisplayValue(agent)).toBeChecked()
+                    expect(screen.getByTestId('permission-mode')).toHaveTextContent(permissionMode)
+                    expect(screen.getByTestId('create')).toBeEnabled()
+                })
+                if (!reopen) {
+                    fireEvent.click(screen.getByTestId('cancel'))
+                    expect(onCancel).toHaveBeenCalledOnce()
+                    expect(mocks.spawnSession).not.toHaveBeenCalled()
+                    expect(loadPreferredLaunchSettings('machine-1', agent)).toBeNull()
+                    view.unmount()
+                } else {
+                    fireEvent.click(screen.getByTestId('create'))
+                    await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('session-1'))
+                    expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+                        agent,
+                        permissionMode
+                    }))
+                }
+            }
+            expect(localStorage.getItem('hapi:newSession:yolo')).toBeNull()
+        }
+    )
+
+    it('starts Antigravity on request-review and spawns it with the chosen mode', async () => {
+        savePreferredAgent('agy')
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'agy-session' })
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        await waitFor(() => expect(screen.getByTestId('permission-mode')).toHaveTextContent('request-review'))
+
+        fireEvent.click(screen.getByTestId('permission-mode-plan'))
+        fireEvent.click(screen.getByTestId('create'))
+
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('agy-session'))
+        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+            agent: 'agy',
+            permissionMode: 'plan',
+            yolo: undefined
+        }))
+    })
+
+    it('keeps Create disabled while getHubSettings is pending', async () => {
+        localStorage.clear()
+        const deferred = new Promise(() => {})
+        const slowApi = {
+            getHubSettings: vi.fn(() => deferred)
+        } as unknown as ApiClient
+
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        render(
+            <QueryClientProvider client={client}>
+                <NewSession
+                    api={slowApi}
+                    machines={[machine]}
+                    initialMachineId="machine-1"
+                    initialDirectory="C:\\repo"
+                    onSuccess={mocks.onSuccess}
+                    onCancel={() => {}}
+                />
+            </QueryClientProvider>
+        )
+
+        expect(screen.getByTestId('create')).toBeDisabled()
+        fireEvent.click(screen.getByTestId('create'))
+        expect(mocks.spawnSession).not.toHaveBeenCalled()
+    })
+
+    it('keeps an explicit Default permission when hub settings resolve after the edit', async () => {
+        localStorage.clear()
+        let resolveSettings!: (value: unknown) => void
+        const deferred = new Promise((resolve) => {
+            resolveSettings = resolve
+        })
+        const slowApi = {
+            getHubSettings: vi.fn(() => deferred)
+        } as unknown as ApiClient
+
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        render(
+            <QueryClientProvider client={client}>
+                <NewSession
+                    api={slowApi}
+                    machines={[machine]}
+                    initialMachineId="machine-1"
+                    initialDirectory="C:\\repo"
+                    onSuccess={mocks.onSuccess}
+                    onCancel={() => {}}
+                />
+            </QueryClientProvider>
+        )
+
+        // Explicit Default (same value as mount default) must still count as an edit.
+        fireEvent.click(screen.getByTestId('permission-mode-default'))
+        expect(screen.getByTestId('permission-mode')).toHaveTextContent('default')
+
+        await act(async () => {
+            resolveSettings({
+                sessionSummaryContract: false,
+                sessionSummaryInChat: false,
+                peerSpawnDefaults: {
+                    agent: 'claude',
+                    permissionMode: 'bypassPermissions',
+                    models: { claude: 'sonnet' }
+                }
+            })
+            await deferred
+        })
+
+        await waitFor(() => {
+            expect(screen.getByTestId('permission-mode')).toHaveTextContent('default')
+        })
+    })
+
+    it('keeps Cursor Plan when hub settings resolve late with a different agent default', async () => {
+        localStorage.clear()
+        let resolveSettings!: (value: unknown) => void
+        const deferred = new Promise((resolve) => {
+            resolveSettings = resolve
+        })
+        const slowApi = {
+            getHubSettings: vi.fn(() => deferred)
+        } as unknown as ApiClient
+
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        render(
+            <QueryClientProvider client={client}>
+                <NewSession
+                    api={slowApi}
+                    machines={[machine]}
+                    initialMachineId="machine-1"
+                    initialDirectory="C:\\repo"
+                    onSuccess={mocks.onSuccess}
+                    onCancel={() => {}}
+                />
+            </QueryClientProvider>
+        )
+
+        fireEvent.click(screen.getByDisplayValue('cursor'))
+        fireEvent.click(screen.getByTestId('permission-mode-plan'))
+        expect(screen.getByTestId('permission-mode')).toHaveTextContent('plan')
+
+        await act(async () => {
+            resolveSettings({
+                sessionSummaryContract: false,
+                sessionSummaryInChat: false,
+                peerSpawnDefaults: {
+                    agent: 'codex',
+                    permissionMode: 'yolo',
+                    models: { codex: 'gpt-5' }
+                }
+            })
+            await deferred
+        })
+
+        await waitFor(() => {
+            expect(screen.getByTestId('permission-mode')).toHaveTextContent('plan')
+        })
+
+        act(() => {
+            mocks.spawnSession.mockImplementation(async () => ({ type: 'success', sessionId: 'session-1' }))
+        })
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('session-1'))
+        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+            agent: 'cursor',
+            permissionMode: 'plan'
+        }))
+    })
+
+    it('seeds Grok Plan from delayed hub defaults after agent initialization', async () => {
+        localStorage.clear()
+        let resolveSettings!: (value: unknown) => void
+        const deferred = new Promise((resolve) => {
+            resolveSettings = resolve
+        })
+        const slowApi = {
+            getHubSettings: vi.fn(() => deferred)
+        } as unknown as ApiClient
+
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        render(
+            <QueryClientProvider client={client}>
+                <NewSession
+                    api={slowApi}
+                    machines={[machine]}
+                    initialMachineId="machine-1"
+                    initialDirectory="C:\\repo"
+                    onSuccess={mocks.onSuccess}
+                    onCancel={() => {}}
+                />
+            </QueryClientProvider>
+        )
+
+        await act(async () => {
+            resolveSettings({
+                sessionSummaryContract: false,
+                sessionSummaryInChat: false,
+                peerSpawnDefaults: {
+                    agent: 'grok',
+                    permissionMode: 'plan',
+                    models: {}
+                }
+            })
+            await deferred
+        })
+
+        await waitFor(() => {
+            expect(screen.getByTestId('permission-mode')).toHaveTextContent('plan')
+        })
+
+        act(() => {
+            mocks.spawnSession.mockImplementation(async () => ({ type: 'success', sessionId: 'session-1' }))
+        })
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('session-1'))
+        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+            agent: 'grok',
+            permissionMode: 'plan'
+        }))
+    })
+
+    it('applies delayed hub permission with a sticky agent and no launch prefs', async () => {
+        localStorage.clear()
+        savePreferredAgent('codex')
+        let resolveSettings!: (value: unknown) => void
+        const deferred = new Promise((resolve) => {
+            resolveSettings = resolve
+        })
+        const slowApi = {
+            getHubSettings: vi.fn(() => deferred)
+        } as unknown as ApiClient
+
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        render(
+            <QueryClientProvider client={client}>
+                <NewSession
+                    api={slowApi}
+                    machines={[machine]}
+                    initialMachineId="machine-1"
+                    initialDirectory="C:\\repo"
+                    onSuccess={mocks.onSuccess}
+                    onCancel={() => {}}
+                />
+            </QueryClientProvider>
+        )
+
+        expect(screen.getByTestId('permission-mode')).toHaveTextContent('default')
+
+        await act(async () => {
+            resolveSettings({
+                sessionSummaryContract: false,
+                sessionSummaryInChat: false,
+                peerSpawnDefaults: {
+                    agent: 'claude',
+                    permissionMode: 'read-only',
+                    models: { claude: 'sonnet' }
+                }
+            })
+            await deferred
+        })
+
+        await waitFor(() => {
+            expect(screen.getByTestId('permission-mode')).toHaveTextContent('read-only')
+        })
+        expect(screen.getByDisplayValue('codex')).toBeChecked()
+    })
+
+    it.each(['untouched', 'default', 'concrete'] as const)(
+        'seeds delayed DSH model defaults while preserving an %s selection',
+        async (selection) => {
+            savePreferredAgent('dsh')
+            const hubModel = '["deepseek-official","deepseek-flash"]'
+            const pickedModel = '["deepseek-official","deepseek-v4-pro"]'
+            mocks.dshModels = [
+                { modelId: hubModel, name: 'DeepSeek-V41-Flash' },
+                { modelId: pickedModel, name: 'DeepSeek-V4-Pro' }
+            ]
+            mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'dsh-session' })
+            let resolveSettings!: (value: unknown) => void
+            const deferred = new Promise((resolve) => {
+                resolveSettings = resolve
+            })
+            const slowApi = {
+                getHubSettings: vi.fn(() => deferred)
+            } as unknown as ApiClient
+            const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+            render(
+                <QueryClientProvider client={client}>
+                    <NewSession
+                        api={slowApi}
+                        machines={[machine]}
+                        initialMachineId="machine-1"
+                        initialDirectory="C:\\repo"
+                        onSuccess={mocks.onSuccess}
+                        onCancel={() => {}}
+                    />
+                </QueryClientProvider>
+            )
+
+            expect(screen.getByDisplayValue('dsh')).toBeChecked()
+            expect(screen.getByTestId('model')).toHaveTextContent('auto')
+            if (selection !== 'untouched') {
+                mocks.nextModelValue = selection === 'default' ? 'auto' : pickedModel
+                fireEvent.click(screen.getByTestId('model'))
+                expect(screen.getByTestId('model')).toHaveTextContent(mocks.nextModelValue)
+            }
+
+            await act(async () => {
+                resolveSettings({
+                    sessionSummaryContract: false,
+                    sessionSummaryInChat: false,
+                    peerSpawnDefaults: {
+                        agent: 'claude',
+                        permissionMode: 'default',
+                        models: { dsh: hubModel }
+                    }
+                })
+                await deferred
+            })
+
+            const expectedModel = selection === 'untouched'
+                ? hubModel
+                : selection === 'concrete' ? pickedModel : undefined
+            await waitFor(() => {
+                expect(screen.getByDisplayValue('dsh')).toBeChecked()
+                expect(screen.getByTestId('model')).toHaveTextContent(expectedModel ?? 'auto')
+            })
+            await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+            fireEvent.click(screen.getByTestId('create'))
+            await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('dsh-session'))
+            expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+                agent: 'dsh',
+                model: expectedModel
+            }))
+        }
+    )
+
+    it('seeds OpenCode model state from hub when no launch preference exists', async () => {
+        localStorage.clear()
+        mocks.opencodeModels = [
+            { modelId: 'provider/hub-model', name: 'Hub' },
+            { modelId: 'provider/current', name: 'Current' }
+        ]
+        mocks.opencodeCurrentModelId = 'provider/current'
+        const hubApi = {
+            getHubSettings: vi.fn().mockResolvedValue({
+                sessionSummaryContract: false,
+                sessionSummaryInChat: false,
+                peerSpawnDefaults: {
+                    agent: 'opencode',
+                    permissionMode: 'default',
+                    models: { opencode: 'provider/hub-model' }
+                }
+            })
+        } as unknown as ApiClient
+
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        client.setQueryData(queryKeys.hubSettings, {
+            sessionSummaryContract: false,
+            sessionSummaryInChat: false,
+            peerSpawnDefaults: {
+                agent: 'opencode',
+                permissionMode: 'default',
+                models: { opencode: 'provider/hub-model' }
+            }
+        })
+        render(
+            <QueryClientProvider client={client}>
+                <NewSession
+                    api={hubApi}
+                    machines={[machine]}
+                    initialMachineId="machine-1"
+                    initialDirectory="C:\\repo"
+                    onSuccess={mocks.onSuccess}
+                    onCancel={() => {}}
+                />
+            </QueryClientProvider>
+        )
+
+        await waitFor(() => {
+            expect(screen.getByTestId('opencode-model')).toHaveTextContent('provider/hub-model')
+        })
+    })
+
+    it('keeps hub yolo for Cursor over a stale YOLO=false toggle', async () => {
+        localStorage.clear()
+        savePreferredAgent('cursor')
+        savePreferredYoloMode(false)
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'session-1' })
+        const hubApi = {
+            getHubSettings: vi.fn().mockResolvedValue({
+                sessionSummaryContract: false,
+                sessionSummaryInChat: false,
+                peerSpawnDefaults: {
+                    agent: 'cursor',
+                    permissionMode: 'yolo',
+                    models: {}
+                }
+            })
+        } as unknown as ApiClient
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        client.setQueryData(queryKeys.hubSettings, {
+            sessionSummaryContract: false,
+            sessionSummaryInChat: false,
+            peerSpawnDefaults: {
+                agent: 'cursor',
+                permissionMode: 'yolo',
+                models: {}
+            }
+        })
+        render(
+            <QueryClientProvider client={client}>
+                <NewSession
+                    api={hubApi}
+                    machines={[machine]}
+                    initialMachineId="machine-1"
+                    initialDirectory="C:\\repo"
+                    onSuccess={mocks.onSuccess}
+                    onCancel={() => {}}
+                />
+            </QueryClientProvider>
+        )
+
+        await waitFor(() => {
+            expect(screen.getByDisplayValue('cursor')).toBeChecked()
+            expect(screen.getByTestId('permission-mode')).toHaveTextContent('yolo')
+        })
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('session-1'))
+        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+            agent: 'cursor',
+            permissionMode: 'yolo'
+        }))
+    })
+
+    it('does not apply Cursor YOLO migration after switching agent before hub settings', async () => {
+        localStorage.clear()
+        savePreferredAgent('cursor')
+        savePreferredYoloMode(true)
+        let resolveSettings!: (value: unknown) => void
+        const deferred = new Promise((resolve) => {
+            resolveSettings = resolve
+        })
+        const slowApi = {
+            getHubSettings: vi.fn(() => deferred)
+        } as unknown as ApiClient
+
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        render(
+            <QueryClientProvider client={client}>
+                <NewSession
+                    api={slowApi}
+                    machines={[machine]}
+                    initialMachineId="machine-1"
+                    initialDirectory="C:\\repo"
+                    onSuccess={mocks.onSuccess}
+                    onCancel={() => {}}
+                />
+            </QueryClientProvider>
+        )
+
+        fireEvent.click(screen.getByDisplayValue('codex'))
+        await waitFor(() => expect(screen.getByDisplayValue('codex')).toBeChecked())
+        expect(screen.getByTestId('permission-mode')).toHaveTextContent('default')
+
+        await act(async () => {
+            resolveSettings({
+                sessionSummaryContract: false,
+                sessionSummaryInChat: false,
+                peerSpawnDefaults: {
+                    agent: 'codex',
+                    permissionMode: 'read-only',
+                    models: {}
+                }
+            })
+            await deferred
+        })
+
+        await waitFor(() => {
+            expect(screen.getByDisplayValue('codex')).toBeChecked()
+            // Hub read-only — not Cursor sticky YOLO → yolo
+            expect(screen.getByTestId('permission-mode')).toHaveTextContent('read-only')
+        })
+    })
+
+    it('keeps an explicit Claude model when hub settings resolve late with Codex', async () => {
+        localStorage.clear()
+        let resolveSettings!: (value: unknown) => void
+        const deferred = new Promise((resolve) => {
+            resolveSettings = resolve
+        })
+        const slowApi = {
+            getHubSettings: vi.fn(() => deferred)
+        } as unknown as ApiClient
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'session-1' })
+
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        render(
+            <QueryClientProvider client={client}>
+                <NewSession
+                    api={slowApi}
+                    machines={[machine]}
+                    initialMachineId="machine-1"
+                    initialDirectory="C:\\repo"
+                    onSuccess={mocks.onSuccess}
+                    onCancel={() => {}}
+                />
+            </QueryClientProvider>
+        )
+
+        expect(screen.getByDisplayValue('claude')).toBeChecked()
+        fireEvent.click(screen.getByTestId('model'))
+        expect(screen.getByTestId('model')).toHaveTextContent(mocks.nextModelValue)
+
+        await act(async () => {
+            resolveSettings({
+                sessionSummaryContract: false,
+                sessionSummaryInChat: false,
+                peerSpawnDefaults: {
+                    agent: 'codex',
+                    permissionMode: 'read-only',
+                    models: { codex: 'gpt-5' }
+                }
+            })
+            await deferred
+        })
+
+        await waitFor(() => {
+            expect(screen.getByDisplayValue('claude')).toBeChecked()
+            expect(screen.getByTestId('model')).toHaveTextContent(mocks.nextModelValue)
+        })
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('session-1'))
+        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+            agent: 'claude',
+            model: mocks.nextModelValue
+        }))
+    })
+
+    it('keeps an explicit OpenCode Default when hub settings resolve late', async () => {
+        localStorage.clear()
+        mocks.opencodeModels = [
+            { modelId: 'provider/hub-model', name: 'Hub' },
+            { modelId: 'provider/current', name: 'Current' }
+        ]
+        mocks.opencodeCurrentModelId = 'provider/current'
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'session-1' })
+        let resolveSettings!: (value: unknown) => void
+        const deferred = new Promise((resolve) => {
+            resolveSettings = resolve
+        })
+        const slowApi = {
+            getHubSettings: vi.fn(() => deferred)
+        } as unknown as ApiClient
+
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        render(
+            <QueryClientProvider client={client}>
+                <NewSession
+                    api={slowApi}
+                    machines={[machine]}
+                    initialMachineId="machine-1"
+                    initialDirectory="C:\\repo"
+                    onSuccess={mocks.onSuccess}
+                    onCancel={() => {}}
+                />
+            </QueryClientProvider>
+        )
+
+        fireEvent.click(screen.getByDisplayValue('opencode'))
+        fireEvent.click(screen.getByTestId('opencode-model-default'))
+        expect(screen.getByTestId('opencode-model')).toHaveTextContent('default')
+
+        await act(async () => {
+            resolveSettings({
+                sessionSummaryContract: false,
+                sessionSummaryInChat: false,
+                peerSpawnDefaults: {
+                    agent: 'opencode',
+                    permissionMode: 'default',
+                    models: { opencode: 'provider/hub-model' }
+                }
+            })
+            await deferred
+        })
+
+        await waitFor(() => {
+            expect(screen.getByTestId('opencode-model')).toHaveTextContent('default')
+        })
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('session-1'))
+        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+            agent: 'opencode',
+            model: undefined
+        }))
+    })
+
+    it('seeds AGY spawn model from hub when no launch preference exists', async () => {
+        localStorage.clear()
+        mocks.agyModels = [
+            { modelId: 'hub-agy-model', name: 'Hub AGY' },
+            { modelId: 'gemini-3.6-flash-low', name: 'Gemini 3.6 Flash (Low)' }
+        ]
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'session-1' })
+        const hubApi = {
+            getHubSettings: vi.fn().mockResolvedValue({
+                sessionSummaryContract: false,
+                sessionSummaryInChat: false,
+                peerSpawnDefaults: {
+                    agent: 'agy',
+                    permissionMode: 'default',
+                    models: { agy: 'hub-agy-model' }
+                }
+            })
+        } as unknown as ApiClient
+
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        client.setQueryData(queryKeys.hubSettings, {
+            sessionSummaryContract: false,
+            sessionSummaryInChat: false,
+            peerSpawnDefaults: {
+                agent: 'agy',
+                permissionMode: 'default',
+                models: { agy: 'hub-agy-model' }
+            }
+        })
+        render(
+            <QueryClientProvider client={client}>
+                <NewSession
+                    api={hubApi}
+                    machines={[machine]}
+                    initialMachineId="machine-1"
+                    initialDirectory="C:\\repo"
+                    onSuccess={mocks.onSuccess}
+                    onCancel={() => {}}
+                />
+            </QueryClientProvider>
+        )
+
+        await waitFor(() => {
+            expect(screen.getByTestId('agy-model')).toHaveTextContent('hub-agy-model')
+        })
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('session-1'))
+        expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+            agent: 'agy',
+            model: 'hub-agy-model'
         }))
     })
 })

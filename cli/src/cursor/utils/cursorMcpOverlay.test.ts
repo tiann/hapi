@@ -6,6 +6,7 @@ import {
     lstatSync,
     mkdirSync,
     readFileSync,
+    realpathSync,
     readdirSync,
     rmSync,
     statSync,
@@ -17,8 +18,11 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir, tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
+import { resolveHapiHomeDir } from '@/configuration';
+import { readProcessStartTime } from './cursorOverlayOwner';
 import {
     CURSOR_HAPI_MCP_SERVER_ID,
+    HAPI_MCP_OVERLAY_HOME_ENV,
     HAPI_MCP_OVERLAY_PID_ENV,
     cursorHapiMcpServerId,
     HAPI_MCP_OVERLAY_SESSION_ENV,
@@ -43,10 +47,22 @@ describe('installCursorMcpOverlay', () => {
     const roots: string[] = [];
     /** Unit tests must not shell out to a real Cursor `agent` binary. */
     const noopEnable = () => ({ status: 0 });
+    const previousMcpConfigDir = process.env.HAPI_CURSOR_MCP_CONFIG_DIR;
+    const previousCursorConfigDir = process.env.CURSOR_CONFIG_DIR;
 
     afterEach(() => {
         for (const root of roots.splice(0)) {
             rmSync(root, { recursive: true, force: true });
+        }
+        if (previousMcpConfigDir === undefined) {
+            delete process.env.HAPI_CURSOR_MCP_CONFIG_DIR;
+        } else {
+            process.env.HAPI_CURSOR_MCP_CONFIG_DIR = previousMcpConfigDir;
+        }
+        if (previousCursorConfigDir === undefined) {
+            delete process.env.CURSOR_CONFIG_DIR;
+        } else {
+            process.env.CURSOR_CONFIG_DIR = previousCursorConfigDir;
         }
     });
 
@@ -61,9 +77,83 @@ describe('installCursorMcpOverlay', () => {
         return root;
     }
 
-    it('defaults MCP config dir to ~/.cursor (outside the project tree)', () => {
-        expect(resolveCursorMcpConfigDir()).toBe(join(homedir(), '.cursor'));
-        expect(resolveCursorMcpConfigDir(' /tmp/custom-cursor ')).toBe('/tmp/custom-cursor');
+    it('defaults MCP config dir to ~/.cursor (following a relocated home symlink)', () => {
+        delete process.env.HAPI_CURSOR_MCP_CONFIG_DIR;
+        delete process.env.CURSOR_CONFIG_DIR;
+        const homeCursor = join(homedir(), '.cursor');
+        const expected = existsSync(homeCursor) ? realpathSync(homeCursor) : homeCursor;
+        expect(resolveCursorMcpConfigDir()).toBe(expected);
+        expect(resolveCursorMcpConfigDir('/tmp/custom-cursor')).toBe('/tmp/custom-cursor');
+    });
+
+    it('resolves a relative CURSOR_CONFIG_DIR against the install cwd', () => {
+        const root = join(tmpdir(), `hapi-cursor-rel-${randomUUID()}`);
+        const configDir = join(root, 'cursor-home');
+        mkdirSync(configDir, { recursive: true });
+        roots.push(root);
+        const previousCwd = process.cwd();
+        try {
+            process.chdir(root);
+            process.env.CURSOR_CONFIG_DIR = 'cursor-home';
+            delete process.env.HAPI_CURSOR_MCP_CONFIG_DIR;
+            expect(resolveCursorMcpConfigDir()).toBe(configDir);
+            const sessionDir = join(root, 'session');
+            mkdirSync(sessionDir, { recursive: true });
+            process.chdir(sessionDir);
+            expect(resolveCursorMcpConfigDir(configDir)).toBe(configDir);
+        } finally {
+            process.chdir(previousCwd);
+        }
+    });
+
+    it('honors CURSOR_CONFIG_DIR over the legacy HAPI alias', () => {
+        const cursorNative = join(tmpdir(), `hapi-cursor-native-${randomUUID()}`);
+        const hapiAlias = join(tmpdir(), `hapi-cursor-alias-${randomUUID()}`);
+        mkdirSync(cursorNative, { recursive: true });
+        mkdirSync(hapiAlias, { recursive: true });
+        roots.push(cursorNative, hapiAlias);
+        process.env.CURSOR_CONFIG_DIR = cursorNative;
+        process.env.HAPI_CURSOR_MCP_CONFIG_DIR = hapiAlias;
+        expect(resolveCursorMcpConfigDir()).toBe(cursorNative);
+    });
+
+    it('honors HAPI_CURSOR_MCP_CONFIG_DIR when CURSOR_CONFIG_DIR is unset', () => {
+        const custom = join(tmpdir(), `hapi-cursor-mcp-env-${randomUUID()}`);
+        mkdirSync(custom, { recursive: true });
+        roots.push(custom);
+        delete process.env.CURSOR_CONFIG_DIR;
+        process.env.HAPI_CURSOR_MCP_CONFIG_DIR = custom;
+        expect(resolveCursorMcpConfigDir()).toBe(custom);
+    });
+
+    it('records an HAPI_HOME path that contains spaces as overlay configuration', () => {
+        const previousHome = process.env.HAPI_HOME;
+        const spacedHome = join(tmpdir(), 'Jane Doe', '.hapi');
+        process.env.HAPI_HOME = spacedHome;
+        try {
+            const cwd = makeProjectDir();
+            const serverId = CURSOR_HAPI_MCP_SERVER_ID;
+            const mcpPath = join(cwd, '.cursor', 'mcp.json');
+            const handle = installCursorMcpOverlay(cwd, {
+                command: '/bin/hapi',
+                args: ['mcp', '--url', 'http://127.0.0.1:12345/'],
+            }, {
+                serverId,
+                overlaySessionId: 'session-spaced-home',
+                enableCursorMcp: noopEnable,
+                mcpConfigDir: join(cwd, '.cursor'),
+            });
+            const merged = JSON.parse(readFileSync(mcpPath, 'utf-8')) as {
+                mcpServers: Record<string, { env?: Record<string, string> }>
+            };
+            expect(merged.mcpServers[serverId]?.env?.[HAPI_MCP_OVERLAY_HOME_ENV]).toBe(resolveHapiHomeDir());
+            expect(merged.mcpServers[serverId]?.env?.[HAPI_MCP_OVERLAY_HOME_ENV]).toContain('Jane Doe');
+            expect(merged.mcpServers[serverId]?.env?.HAPI_CURSOR_ORIGIN_SESSION_ID).toBeUndefined();
+            handle.cleanup();
+        } finally {
+            if (previousHome === undefined) delete process.env.HAPI_HOME;
+            else process.env.HAPI_HOME = previousHome;
+        }
     });
 
     it('writes the stable hapi mailbox into the project mcp.json and removes it on cleanup', () => {
@@ -94,6 +184,8 @@ describe('installCursorMcpOverlay', () => {
             args: ['mcp', '--url', 'http://127.0.0.1:12345/'],
             env: {
                 [HAPI_MCP_OVERLAY_PID_ENV]: String(process.pid),
+                HAPI_MCP_OVERLAY_PID_START: readProcessStartTime(process.pid),
+                [HAPI_MCP_OVERLAY_HOME_ENV]: resolveHapiHomeDir(),
                 [HAPI_MCP_OVERLAY_SESSION_ENV]: 'session-a',
             },
         });

@@ -1,10 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useTranslation } from '@/lib/use-translation'
 import { AgentFlavorIcon } from '@/components/AgentFlavorIcon'
+import { FullscreenExitIcon, FullscreenIcon } from '@/components/icons'
 import { ZoomableLightbox } from '@/components/ZoomableLightbox'
 import { safeCopyToClipboard } from '@/lib/clipboard'
 import type { ShareTurnMetadataItem } from '@/lib/shareTurnMetadata'
+import { cn } from '@/lib/utils'
 
 type ShareTurnDialogProps = {
     isOpen: boolean
@@ -16,6 +18,7 @@ type ShareTurnDialogProps = {
         role?: 'user' | 'assistant'
     }>
     sourceContentWidth?: number | null
+    getGeneratedMediaBlob?: (imageId: string) => Promise<Blob>
     onClose: () => void
 }
 
@@ -26,6 +29,24 @@ const SHARE_EXPORT_HORIZONTAL_PADDING = 40
 const SHARE_EXPORT_SCALE = 2
 const MAX_EXPORT_PIXELS = 24_000_000
 const SHARE_HIDDEN_CONTENT_SELECTOR = '[data-hapi-share-exclude="true"], .aui-reasoning-group'
+const SHARE_FULLSCREEN_STORAGE_KEY = 'hapi-share-preview-fullscreen'
+const SHARE_FULLSCREEN_VIEWPORT_HEIGHT = 'var(--tg-viewport-stable-height, var(--app-viewport-height, 100dvh))'
+
+function readShareFullscreenPreference(): boolean {
+    try {
+        return window.localStorage.getItem(SHARE_FULLSCREEN_STORAGE_KEY) === 'true'
+    } catch {
+        return false
+    }
+}
+
+function writeShareFullscreenPreference(value: boolean): void {
+    try {
+        window.localStorage.setItem(SHARE_FULLSCREEN_STORAGE_KEY, String(value))
+    } catch {
+        // Fullscreen still works when browser storage is unavailable.
+    }
+}
 
 function nextFrame(): Promise<void> {
     return new Promise((resolve) => {
@@ -61,13 +82,20 @@ function stripCaptureOnlyControls(root: HTMLElement): void {
         anchor.removeAttribute('href')
         anchor.removeAttribute('target')
         anchor.removeAttribute('rel')
+        if (anchor.matches('[data-hapi-generated-media-download="true"]')) {
+            anchor.classList.add('cursor-pointer')
+            anchor.setAttribute('role', 'button')
+            anchor.setAttribute('tabindex', '0')
+        }
     }
     for (const element of Array.from(root.querySelectorAll('[role="button"], [contenteditable="true"]'))) {
+        const isGeneratedMediaAction = element.tagName.toLowerCase() === 'a'
+            && element.matches('[data-hapi-generated-media-download="true"]')
         if (element.tagName.toLowerCase() !== 'a') {
             element.removeAttribute('role')
         }
         element.removeAttribute('contenteditable')
-        element.removeAttribute('tabindex')
+        if (!isGeneratedMediaAction) element.removeAttribute('tabindex')
     }
 }
 
@@ -88,6 +116,37 @@ function getPreviewCodeBody(control: HTMLElement): HTMLElement | null {
     const header = control.closest<HTMLElement>('[data-hapi-code-header="true"]')
     const body = header?.nextElementSibling
     return body instanceof HTMLElement && body.matches('[data-hapi-code-body="true"]') ? body : null
+}
+
+function getGeneratedMediaFileName(media: HTMLElement): string {
+    return media.dataset.hapiGeneratedMediaFileName
+        || media.querySelector<HTMLElement>('[data-hapi-generated-media-download="true"]')?.getAttribute('download')
+        || 'generated-file'
+}
+
+function revokePreviewMediaUrls(urls: Set<string>): void {
+    for (const url of urls) URL.revokeObjectURL(url)
+    urls.clear()
+}
+
+function replaceGeneratedMediaPrepareAction(action: HTMLElement, media: HTMLElement, url: string): void {
+    const link = document.createElement('a')
+    for (const attribute of Array.from(action.attributes)) {
+        if (attribute.name === 'type' || attribute.name === 'disabled' || attribute.name === 'aria-busy') continue
+        link.setAttribute(attribute.name, attribute.value)
+    }
+    link.href = url
+    link.download = getGeneratedMediaFileName(media)
+    link.dataset.hapiGeneratedMediaDownload = 'true'
+    link.dataset.hapiGeneratedMediaLoaded = 'true'
+    link.innerHTML = action.innerHTML
+    const label = link.querySelector<HTMLElement>('span')
+    if (label) {
+        label.textContent = `Download ${link.download}`
+    } else {
+        link.textContent = `Download ${link.download}`
+    }
+    action.replaceWith(link)
 }
 
 function setPreviewCodeWrap(control: HTMLElement, enabled: boolean): void {
@@ -186,6 +245,7 @@ function prepareExportElement(element: HTMLElement, exportWidth: number, preserv
     const style = document.createElement('style')
     style.textContent = `
         .hapi-share-export-root {
+            padding: 1rem !important;
             background: ${backgroundColor} !important;
             color: ${color} !important;
             box-sizing: border-box !important;
@@ -195,6 +255,11 @@ function prepareExportElement(element: HTMLElement, exportWidth: number, preserv
                 font-size: 14px !important;
                 line-height: 1.6 !important;
             `}
+        }
+        @media (min-width: 640px) {
+            .hapi-share-export-root {
+                padding: 1.25rem !important;
+            }
         }
         .hapi-share-export-root [data-hapi-share-exclude="true"],
         .hapi-share-export-root .aui-reasoning-group,
@@ -280,6 +345,12 @@ function prepareExportElement(element: HTMLElement, exportWidth: number, preserv
             scrollbar-width: none !important;
         }
         .hapi-share-export-root [data-hapi-code-body="true"]::-webkit-scrollbar {
+            display: none !important;
+        }
+        .hapi-share-export-root .aui-md-table-wrapper {
+            scrollbar-width: none !important;
+        }
+        .hapi-share-export-root .aui-md-table-wrapper::-webkit-scrollbar {
             display: none !important;
         }
     `
@@ -448,6 +519,54 @@ function copyLoadedStyleSheets(source: Document, target: Document): void {
     }
 }
 
+function readBlobAsDataUrl(blob: Blob): Promise<string> {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => {
+            if (typeof reader.result === 'string') {
+                resolve(reader.result)
+                return
+            }
+            reject(new Error('Failed to inline shared image'))
+        }
+        reader.onerror = () => reject(reader.error ?? new Error('Failed to inline shared image'))
+        reader.readAsDataURL(blob)
+    })
+}
+
+/**
+ * html2canvas-pro's foreign-object renderer omits blob-backed images even
+ * after they load. Keep that renderer for KaTeX and wrapped inline code, but
+ * inline the image bytes in the export clone first.
+ */
+export async function inlineBlobImageSources(root: HTMLElement): Promise<void> {
+    const dataUrls = new Map<string, Promise<string>>()
+    const images = Array.from(root.querySelectorAll<HTMLImageElement>('img'))
+
+    await Promise.all(images.map(async (image) => {
+        const source = image.currentSrc || image.src
+        if (!/^blob:/i.test(source)) return
+
+        let dataUrl = dataUrls.get(source)
+        if (!dataUrl) {
+            dataUrl = fetch(source)
+                .then((response) => {
+                    if (!response.ok) throw new Error(`Failed to inline shared image: ${response.status}`)
+                    return response.blob()
+                })
+                .then(readBlobAsDataUrl)
+            dataUrls.set(source, dataUrl)
+        }
+
+        try {
+            image.removeAttribute('srcset')
+            image.removeAttribute('sizes')
+            image.src = await dataUrl
+        } catch {
+            // Keep the original source so the normal image fallback still applies.
+        }
+    }))
+}
 async function waitForImages(root: HTMLElement): Promise<void> {
     const images = Array.from(root.querySelectorAll('img'))
     await Promise.all(images.map(async (image) => {
@@ -539,6 +658,7 @@ async function elementToPngBlob(
     frameDocument.body.appendChild(captureElement)
     let canvas: HTMLCanvasElement
     try {
+        await inlineBlobImageSources(captureElement)
         await waitForExportReady(captureElement)
         const captureWidth = captureElement.scrollWidth
         const captureHeight = captureElement.scrollHeight
@@ -546,13 +666,15 @@ async function elementToPngBlob(
         const scale = Math.min(SHARE_EXPORT_SCALE, maxScale)
         const backgroundColor = getComputedStyle(captureElement).backgroundColor || '#ffffff'
         const containsKaTeX = captureElement.querySelector('.katex') !== null
+        const containsInlineCode = Array.from(captureElement.querySelectorAll('code'))
+            .some((code) => !code.closest('pre'))
         const { default: html2canvas } = await import('html2canvas-pro')
         canvas = await html2canvas(captureElement, {
             backgroundColor,
-            // KaTeX relies on browser font metrics and nested CSS positioning
-            // for fractions, accents, delimiters, and aligned environments.
-            // Use Chromium's native foreignObject paint for those nodes.
-            foreignObjectRendering: containsKaTeX,
+            // KaTeX relies on browser font metrics and nested CSS positioning,
+            // while wrapped inline code needs browser fragment painting instead
+            // of one bounding rectangle in html2canvas-pro's canvas renderer.
+            foreignObjectRendering: containsKaTeX || containsInlineCode,
             imageTimeout: 15000,
             logging: false,
             removeContainer: true,
@@ -609,6 +731,7 @@ export function ShareTurnDialog(props: ShareTurnDialogProps) {
     const { t } = useTranslation()
     const captureRef = useRef<HTMLDivElement | null>(null)
     const bodyRef = useRef<HTMLDivElement | null>(null)
+    const previewMediaUrlsRef = useRef<Set<string>>(new Set())
     const [busy, setBusy] = useState<'copy' | 'download' | 'share' | null>(null)
     const [error, setError] = useState<string | null>(null)
     const [copied, setCopied] = useState(false)
@@ -616,6 +739,7 @@ export function ShareTurnDialog(props: ShareTurnDialogProps) {
     const [ready, setReady] = useState(false)
     const [preparedBlob, setPreparedBlob] = useState<Blob | null>(null)
     const [previewRevision, setPreviewRevision] = useState(0)
+    const [isFullScreen, setIsFullScreen] = useState(readShareFullscreenPreference)
     const [previewImage, setPreviewImage] = useState<{
         src: string
         label: string
@@ -635,6 +759,7 @@ export function ShareTurnDialog(props: ShareTurnDialogProps) {
         : SHARE_EXPORT_WIDTH
 
     useLayoutEffect(() => {
+        revokePreviewMediaUrls(previewMediaUrlsRef.current)
         setReady(false)
         if (!props.isOpen) return undefined
         const body = bodyRef.current
@@ -682,6 +807,10 @@ export function ShareTurnDialog(props: ShareTurnDialogProps) {
     }, [props.isOpen, props.sourceSnapshots, restoreTick])
 
     useEffect(() => {
+        return () => revokePreviewMediaUrls(previewMediaUrlsRef.current)
+    }, [])
+
+    useEffect(() => {
         const capture = captureRef.current
         if (!props.isOpen || !ready || !capture) {
             setPreparedBlob(null)
@@ -703,6 +832,48 @@ export function ShareTurnDialog(props: ShareTurnDialogProps) {
     const handlePreviewClick = (event: ReactMouseEvent<HTMLElement>) => {
         const target = event.target
         if (!(target instanceof Element)) return
+
+        const generatedMediaAction = target.closest<HTMLElement>('[data-hapi-generated-media-download="true"]')
+        if (generatedMediaAction) {
+            const media = generatedMediaAction.closest<HTMLElement>('[data-hapi-generated-media-id]')
+            const imageId = media?.dataset.hapiGeneratedMediaId
+            if (!imageId || !props.getGeneratedMediaBlob) return
+
+            // Once the preview has created a real object URL, let the browser
+            // handle the native download on the next click.
+            if (generatedMediaAction instanceof HTMLAnchorElement
+                && generatedMediaAction.getAttribute('href')) return
+
+            event.preventDefault()
+            event.stopPropagation()
+            if (generatedMediaAction.getAttribute('aria-busy') === 'true') return
+
+            const loaded = generatedMediaAction.dataset.hapiGeneratedMediaLoaded === 'true'
+            generatedMediaAction.setAttribute('aria-busy', 'true')
+            if (generatedMediaAction instanceof HTMLButtonElement) generatedMediaAction.disabled = true
+            void props.getGeneratedMediaBlob(imageId)
+                .then((blob) => {
+                    if (!generatedMediaAction.isConnected) return
+                    if (!loaded && generatedMediaAction instanceof HTMLButtonElement) {
+                        const url = URL.createObjectURL(blob)
+                        previewMediaUrlsRef.current.add(url)
+                        replaceGeneratedMediaPrepareAction(generatedMediaAction, media, url)
+                        setPreparedBlob(null)
+                        setPreviewRevision((revision) => revision + 1)
+                        return
+                    }
+                    downloadBlob(blob, getGeneratedMediaFileName(media))
+                })
+                .catch((err: unknown) => {
+                    setError(err instanceof Error ? err.message : 'Failed to download file')
+                })
+                .finally(() => {
+                    if (!generatedMediaAction.isConnected) return
+                    generatedMediaAction.removeAttribute('aria-busy')
+                    if (generatedMediaAction instanceof HTMLButtonElement) generatedMediaAction.disabled = false
+                })
+            return
+        }
 
         const wrapButton = target.closest<HTMLButtonElement>('[data-hapi-code-wrap-toggle="true"]')
         if (wrapButton) {
@@ -758,6 +929,18 @@ export function ShareTurnDialog(props: ShareTurnDialogProps) {
         }
     }
 
+    const handlePreviewKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return
+        const target = event.target
+        if (!(target instanceof Element)) return
+        const action = target.closest<HTMLAnchorElement>(
+            'a[data-hapi-generated-media-download="true"]:not([href])'
+        )
+        if (!action) return
+        event.preventDefault()
+        action.click()
+    }
+
     const runBlobAction = (
         blob: Blob,
         action: (prepared: Blob) => Promise<void> | void,
@@ -804,23 +987,89 @@ export function ShareTurnDialog(props: ShareTurnDialogProps) {
         }
     }
 
+    const toggleFullScreen = () => {
+        const nextFullScreen = !isFullScreen
+        setIsFullScreen(nextFullScreen)
+        writeShareFullscreenPreference(nextFullScreen)
+    }
+
     return (
         <Dialog open={props.isOpen} onOpenChange={(open) => { if (!open) props.onClose() }}>
             <DialogContent
-                className="max-h-[calc(100vh-24px)] max-w-3xl overflow-hidden p-4 [&>button:last-child]:top-4"
+                className={cn(
+                    'overflow-hidden p-4',
+                    isFullScreen
+                        ? 'flex flex-col rounded-none'
+                        : 'max-h-[calc(100vh-24px)] max-w-3xl'
+                )}
+                closeButtonClassName={isFullScreen
+                    ? 'top-[calc(0.5rem+env(safe-area-inset-top))] right-[calc(0.75rem+env(safe-area-inset-right))]'
+                    : 'top-2'}
+                style={isFullScreen ? {
+                    left: 0,
+                    top: 0,
+                    width: '100vw',
+                    maxWidth: 'none',
+                    height: SHARE_FULLSCREEN_VIEWPORT_HEIGHT,
+                    maxHeight: SHARE_FULLSCREEN_VIEWPORT_HEIGHT,
+                    paddingTop: 'calc(1rem + env(safe-area-inset-top))',
+                    paddingRight: 'calc(1rem + env(safe-area-inset-right))',
+                    paddingBottom: 'calc(1rem + env(safe-area-inset-bottom))',
+                    paddingLeft: 'calc(1rem + env(safe-area-inset-left))',
+                    transform: 'none',
+                    translate: '0 0'
+                } : undefined}
                 aria-describedby={undefined}
             >
-                <DialogHeader className="h-8 justify-center !px-10 text-center sm:text-center">
+                <button
+                    type="button"
+                    data-hapi-share-control="fullscreen"
+                    onClick={toggleFullScreen}
+                    disabled={!ready || busy !== null}
+                    className="absolute left-3 top-2 flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-hint)] transition-colors hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] disabled:pointer-events-none disabled:opacity-40"
+                    style={isFullScreen ? {
+                        top: 'calc(0.5rem + env(safe-area-inset-top))',
+                        left: 'calc(0.75rem + env(safe-area-inset-left))'
+                    } : undefined}
+                    aria-label={t(isFullScreen ? 'shareTurn.exitFullscreenPreview' : 'shareTurn.fullscreenPreview')}
+                    title={t(isFullScreen ? 'shareTurn.exitFullscreenPreview' : 'shareTurn.fullscreenPreview')}
+                >
+                        {isFullScreen
+                            ? <FullscreenExitIcon className="h-4 w-4" />
+                            : <FullscreenIcon className="h-4 w-4" />}
+                </button>
+                <DialogHeader className="h-4 justify-center !px-10 text-center sm:text-center">
                     <DialogTitle>{t('shareTurn.title')}</DialogTitle>
                 </DialogHeader>
 
-                <div className="mt-3 max-h-[58vh] overflow-auto rounded-2xl border border-[var(--app-border)] bg-[var(--app-bg)] p-2 sm:max-h-[65vh] sm:p-3">
+                <div className={cn(
+                    'hapi-share-preview-scroll mt-4 overflow-auto rounded-2xl border border-[var(--app-border)] bg-[var(--app-bg)] p-1 sm:pt-3 sm:pb-0 sm:px-0',
+                    isFullScreen
+                        ? 'min-h-0 flex-1 max-h-none'
+                        : 'max-h-[58vh] sm:max-h-[65vh]'
+                )}>
                     <div
                         ref={captureRef}
                         onClick={handlePreviewClick}
-                        className="hapi-share-preview-root mx-auto w-[720px] max-w-full rounded-[28px] bg-[var(--app-bg)] p-4 text-[var(--app-fg)] sm:p-5"
+                        onKeyDown={handlePreviewKeyDown}
+                        className={cn(
+                            'hapi-share-preview-root mx-auto rounded-[28px] bg-[var(--app-bg)] py-3 px-2 text-[var(--app-fg)] sm:py-3 sm:px-5 sm:mx-0',
+                            'w-[720px] max-w-full sm:w-full sm:max-w-none'
+                        )}
                     >
                         <style>{`
+                            @media (min-width: 640px) {
+                                .hapi-share-preview-scroll > .hapi-share-preview-root:not(.hapi-share-export-root) {
+                                    padding-top: 1px !important;
+                                    padding-left: 14px !important;
+                                    padding-right: 14px !important;
+                                }
+                            }
+                            @media (max-width: 639px) {
+                                .hapi-share-preview-scroll > .hapi-share-preview-root:not(.hapi-share-export-root) {
+                                    padding-bottom: 8px !important;
+                                }
+                            }
                             .hapi-share-preview-root .hapi-share-hidden-content-spacer {
                                 display: block !important;
                                 height: 0.75rem !important;
@@ -848,12 +1097,28 @@ export function ShareTurnDialog(props: ShareTurnDialogProps) {
                                 {props.metadataItems.length > 0 ? (
                                     <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-[var(--app-hint)]">
                                         {props.metadataItems.map((item) => item.key === 'agent' ? (
-                                            <span key={item.key} className="inline-flex items-center gap-1">
-                                                <AgentFlavorIcon flavor={item.flavor} className="h-3.5 w-3.5 shrink-0" />
-                                                {item.text}
+                                            <span
+                                                key={item.key}
+                                                role={item.showIcon !== false && item.showText === false ? 'img' : undefined}
+                                                aria-label={item.showIcon !== false && item.showText === false ? item.text : undefined}
+                                                className={`inline-flex items-center gap-1 ${item.showIcon !== false && item.showText === false ? '-mr-2' : ''}`}
+                                                title={item.title ?? undefined}
+                                            >
+                                                {item.showIcon !== false ? (
+                                                    <AgentFlavorIcon
+                                                        flavor={item.flavor}
+                                                        className="h-3.5 w-3.5 shrink-0"
+                                                        data-testid="share-turn-agent-icon"
+                                                    />
+                                                ) : null}
+                                                {item.showText !== false ? item.text : null}
                                             </span>
                                         ) : (
-                                            <span key={item.key} className={item.key === 'fastMode' ? 'text-[#34C759]' : undefined}>
+                                            <span
+                                                key={item.key}
+                                                className={item.key === 'fastMode' ? 'text-[#34C759]' : undefined}
+                                                title={item.title ?? undefined}
+                                            >
                                                 {item.text}
                                             </span>
                                         ))}
@@ -862,8 +1127,8 @@ export function ShareTurnDialog(props: ShareTurnDialogProps) {
                             </div>
                         </div>
                         <div ref={bodyRef} data-hapi-share-body="true" className="flex flex-col gap-3" />
-                        <div className="mt-4 border-t border-[var(--app-divider)] pt-3 text-right text-[10px] text-[var(--app-hint)]">
-                            {t('shareTurn.generated')}
+                        <div data-hapi-share-footer="true" className="mt-4 border-t border-[var(--app-divider)] pt-3 text-right text-[10px] text-[var(--app-hint)]">
+                            <span data-hapi-share-watermark="true">{t('shareTurn.generated')}</span>
                         </div>
                     </div>
                 </div>
@@ -896,6 +1161,7 @@ export function ShareTurnDialog(props: ShareTurnDialogProps) {
                 <div className="mt-4 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:justify-end">
                     <button
                         type="button"
+                        data-hapi-share-control="copy"
                         onClick={() => { void withPng(copyImageBlob, 'copy') }}
                         disabled={busy !== null || !ready}
                         className="hidden rounded-md border border-[var(--app-border)] px-3 py-2 text-sm text-[var(--app-fg)] hover:bg-[var(--app-secondary-bg)] disabled:opacity-50 sm:inline-block sm:w-32"
@@ -905,6 +1171,7 @@ export function ShareTurnDialog(props: ShareTurnDialogProps) {
                     {showNativeShareButton ? (
                         <button
                             type="button"
+                            data-hapi-share-control="share"
                             onClick={() => {
                                 if (preparedBlob) {
                                     runBlobAction(
@@ -922,6 +1189,7 @@ export function ShareTurnDialog(props: ShareTurnDialogProps) {
                     ) : null}
                     <button
                         type="button"
+                        data-hapi-share-control="download"
                         onClick={() => {
                             void withPng((blob) => downloadBlob(blob, getShareFileName(props.title)), 'download')
                         }}

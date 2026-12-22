@@ -3,7 +3,6 @@ package app.hapi.companion.feature.scratchlist
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -19,13 +18,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -48,32 +52,40 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import app.hapi.companion.R
 import app.hapi.companion.feature.sessions.localizedRelativeAge
+import app.hapi.companion.ui.components.ZoomableImage
+import app.hapi.companion.ui.components.ZoomableImageContent
+import app.hapi.companion.ui.components.ZoomableImageViewerDialog
 import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.companion.ui.theme.hapi
+import app.hapi.data.store.ScratchlistEntryOps
+import app.hapi.data.store.ScratchlistMoveDirection
 import app.hapi.protocol.wire.ScratchlistAttachment
 import app.hapi.protocol.wire.ScratchlistEntry
 import coil.ImageLoader
 import coil.compose.AsyncImage
+import kotlinx.coroutines.delay
 
 /**
  * Hub-scoped media plumbing for scratchlist attachments: the authed Coil
@@ -87,12 +99,17 @@ data class ScratchlistMedia(
 
 private fun isImageMime(mimeType: String): Boolean = mimeType.startsWith("image/")
 
+/** Web `COPIED_FEEDBACK_MS`: how long the copied checkmark stays up. */
+private const val COPIED_FEEDBACK_MS: Long = 1_500
+
 /**
  * Per-session scratchlist workbench (B-M4d): notes/drafts parked until the
  * operator promotes them. Entry cards (text preview, age, attachment thumbs)
- * open an edit sheet; the FAB drafts a new note; "To composer" inserts an
- * entry's text into the chat composer (wired by Navigation to the chat
- * ViewModel below this route).
+ * open an edit sheet; the FAB drafts a new note; "To composer" copies an
+ * entry (text + rehydrated attachments) into the chat composer and "Send to
+ * queue" delivers it as a durable-queue message (both wired by Navigation to
+ * the chat ViewModel below this route; a promote in flight disables the
+ * card's actions — web `busyEntryId`).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -103,11 +120,40 @@ fun ScratchlistScreen(
     modifier: Modifier = Modifier,
     /** null ⇒ the affordance is hidden (no chat composer below this route). */
     onSendToComposer: ((ScratchlistEntry) -> Unit)? = null,
+    /**
+     * "Send to queue" (web `handlePromoteToQueue`): stages attachments +
+     * queue-sends the entry; true = hub accepted (the entry is then deleted).
+     * null ⇒ hidden.
+     */
+    onSendToQueue: (suspend (ScratchlistEntry) -> Boolean)? = null,
 ) {
     val state by viewModel.uiState.collectAsState()
     val editorState by viewModel.editor.collectAsState()
+    val busyPromoteEntryId by viewModel.busyPromoteEntryId.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     var viewerAttachment by remember { mutableStateOf<ScratchlistAttachment?>(null) }
+
+    // Web `useCopiedFeedback`: single per-list copied entry, latest wins,
+    // auto-cleared after 1500 ms.
+    var copiedEntryId by remember { mutableStateOf<String?>(null) }
+    var copyGeneration by remember { mutableIntStateOf(0) }
+    LaunchedEffect(copyGeneration) {
+        if (copiedEntryId != null) {
+            delay(COPIED_FEEDBACK_MS)
+            copiedEntryId = null
+        }
+    }
+
+    // Web `shouldConfirmDelete`: long texts confirm before delete, short ones go.
+    var confirmDeleteEntryId by remember { mutableStateOf<String?>(null) }
+    val requestDelete: (String, String?) -> Unit = { entryId, text ->
+        val savedText = state.entries.firstOrNull { it.entryId == entryId }?.text
+        if (ScratchlistEntryOps.shouldConfirmDelete(savedText) || ScratchlistEntryOps.shouldConfirmDelete(text)) {
+            confirmDeleteEntryId = entryId
+        } else {
+            viewModel.deleteEntry(entryId)
+        }
+    }
 
     DisposableEffect(viewModel) {
         viewModel.start()
@@ -174,13 +220,35 @@ fun ScratchlistScreen(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(state.entries, key = { it.entryId }) { entry ->
+                    itemsIndexed(state.entries, key = { _, entry -> entry.entryId }) { index, entry ->
                         ScratchlistEntryCard(
                             entry = entry,
                             media = media,
+                            canMoveUp = index > 0,
+                            canMoveDown = index < state.entries.lastIndex,
+                            copied = copiedEntryId == entry.entryId,
+                            busy = busyPromoteEntryId == entry.entryId,
                             onOpen = { viewModel.openEditor(entry) },
                             onSendToComposer = onSendToComposer?.let { send -> { send(entry) } },
+                            onSendToQueue = onSendToQueue?.let { send ->
+                                { viewModel.promoteToQueue(entry) { send(it) } }
+                            },
                             onOpenAttachment = { viewerAttachment = it },
+                            onMoveUp = { viewModel.moveEntry(entry.entryId, ScratchlistMoveDirection.UP) },
+                            onMoveDown = { viewModel.moveEntry(entry.entryId, ScratchlistMoveDirection.DOWN) },
+                            onCopy = {
+                                // Web `safeCopyToClipboard(entry.text)`: text only,
+                                // never attachments; silent no-op on failure.
+                                val copied = runCatching {
+                                    context.getSystemService(ClipboardManager::class.java)
+                                        .setPrimaryClip(ClipData.newPlainText("HAPI", entry.text))
+                                }.isSuccess
+                                if (copied) {
+                                    copiedEntryId = entry.entryId
+                                    copyGeneration++
+                                }
+                            },
+                            onDelete = { requestDelete(entry.entryId, entry.text) },
                         )
                     }
                 }
@@ -195,7 +263,7 @@ fun ScratchlistScreen(
             onDismiss = viewModel::dismissEditor,
             onTextChange = viewModel::setEditorText,
             onSave = viewModel::saveEditor,
-            onDelete = editor.entryId?.let { id -> { viewModel.deleteEntry(id) } },
+            onDelete = editor.entryId?.let { id -> { requestDelete(id, editor.text) } },
             onAddAttachment = viewModel::addAttachment,
             onRemoveAttachment = viewModel::removeAttachment,
             onOpenAttachment = { viewerAttachment = it },
@@ -209,6 +277,33 @@ fun ScratchlistScreen(
             onDismiss = { viewerAttachment = null },
         )
     }
+
+    confirmDeleteEntryId?.let { entryId ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteEntryId = null },
+            title = { Text(stringResource(R.string.scratchlist_delete)) },
+            text = { Text(stringResource(R.string.scratchlist_confirm_delete)) },
+            confirmButton = {
+                TextButton(
+                    modifier = Modifier.testTag("scratchlist-confirm-delete"),
+                    onClick = {
+                        confirmDeleteEntryId = null
+                        viewModel.deleteEntry(entryId)
+                    },
+                ) {
+                    Text(stringResource(R.string.scratchlist_delete), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    modifier = Modifier.testTag("scratchlist-cancel-delete"),
+                    onClick = { confirmDeleteEntryId = null },
+                ) {
+                    Text(stringResource(R.string.scratchlist_cancel))
+                }
+            },
+        )
+    }
 }
 
 // ------------------------------------------------------------------- card --
@@ -217,15 +312,28 @@ fun ScratchlistScreen(
 private fun ScratchlistEntryCard(
     entry: ScratchlistEntry,
     media: ScratchlistMedia,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    copied: Boolean,
+    /** A "Send to queue" is in flight — every card action disables (web `isBusy`). */
+    busy: Boolean,
     onOpen: () -> Unit,
     onSendToComposer: (() -> Unit)?,
+    onSendToQueue: (() -> Unit)?,
     onOpenAttachment: (ScratchlistAttachment) -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
+    onCopy: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(14.dp),
         tonalElevation = 1.dp,
         onClick = onOpen,
+        // The busy card is frozen like its actions: opening the editor would
+        // allow edits that the in-flight send's accepted-delete would drop.
+        enabled = !busy,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
@@ -253,6 +361,42 @@ private fun ScratchlistEntryCard(
                     color = MaterialTheme.hapi.hint,
                 )
             }
+            // Web row actions: ↑/↓ (adjacent swap, disabled at the edges),
+            // copy (icon swaps to a check while copied), delete. All of them
+            // disable while a promote-to-queue for this entry is in flight.
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                IconButton(onClick = onMoveUp, enabled = canMoveUp && !busy) {
+                    Icon(
+                        Icons.Filled.KeyboardArrowUp,
+                        contentDescription = stringResource(R.string.scratchlist_action_move_up),
+                    )
+                }
+                IconButton(onClick = onMoveDown, enabled = canMoveDown && !busy) {
+                    Icon(
+                        Icons.Filled.KeyboardArrowDown,
+                        contentDescription = stringResource(R.string.scratchlist_action_move_down),
+                    )
+                }
+                IconButton(onClick = onCopy, enabled = !busy) {
+                    if (copied) {
+                        Icon(
+                            Icons.Filled.Check,
+                            contentDescription = stringResource(R.string.scratchlist_action_copied),
+                        )
+                    } else {
+                        Icon(
+                            painterResource(R.drawable.ic_content_copy),
+                            contentDescription = stringResource(R.string.scratchlist_action_copy),
+                        )
+                    }
+                }
+                IconButton(onClick = onDelete, enabled = !busy) {
+                    Icon(
+                        Icons.Filled.Delete,
+                        contentDescription = stringResource(R.string.scratchlist_delete),
+                    )
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = localizedRelativeAge(entry.updatedAt),
@@ -260,8 +404,27 @@ private fun ScratchlistEntryCard(
                     color = MaterialTheme.hapi.hint,
                 )
                 Spacer(modifier = Modifier.weight(1f))
+                if (onSendToQueue != null) {
+                    TextButton(
+                        onClick = onSendToQueue,
+                        enabled = !busy,
+                        modifier = Modifier.testTag("scratchlist-send-to-queue"),
+                    ) {
+                        if (busy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                        Text(
+                            stringResource(R.string.scratchlist_action_promote_to_queue),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
                 if (onSendToComposer != null) {
-                    TextButton(onClick = onSendToComposer) {
+                    TextButton(onClick = onSendToComposer, enabled = !busy) {
                         Text(stringResource(R.string.scratchlist_to_composer), style = MaterialTheme.typography.labelMedium)
                     }
                 }
@@ -398,7 +561,7 @@ private fun ScratchlistEditorSheet(
                 placeholder = { Text(stringResource(R.string.scratchlist_placeholder)) },
                 minLines = 3,
                 maxLines = 8,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().testTag("scratchlist-editor-text"),
             )
             Spacer(modifier = Modifier.height(10.dp))
             Row(
@@ -464,7 +627,7 @@ private fun ScratchlistEditorSheet(
 
 // ----------------------------------------------------------------- viewer --
 
-/** Full-screen attachment viewer (the generated-image viewer pattern). */
+/** Full-screen attachment viewer (the shared zoomable image viewer). */
 @Composable
 private fun AttachmentViewerDialog(
     attachment: ScratchlistAttachment,
@@ -476,28 +639,10 @@ private fun AttachmentViewerDialog(
         onDismiss()
         return
     }
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.92f))
-                .clickable { onDismiss() },
-            contentAlignment = Alignment.Center,
-        ) {
-            AsyncImage(
-                model = url,
-                imageLoader = media.imageLoader,
-                contentDescription = attachment.filename,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(8.dp),
-            )
-        }
-    }
+    ZoomableImageViewerDialog(
+        images = listOf(ZoomableImage(ZoomableImageContent.Loaded(url, media.imageLoader), attachment.filename)),
+        onDismiss = onDismiss,
+    )
 }
 
 // ----------------------------------------------------------------- states --
@@ -585,16 +730,34 @@ private fun ScratchlistEntryCardPreview() {
                 ScratchlistEntryCard(
                     entry = previewEntry,
                     media = ScratchlistMedia(imageLoader = null) { null },
+                    canMoveUp = true,
+                    canMoveDown = false,
+                    copied = false,
+                    busy = false,
                     onOpen = {},
                     onSendToComposer = {},
+                    onSendToQueue = {},
                     onOpenAttachment = {},
+                    onMoveUp = {},
+                    onMoveDown = {},
+                    onCopy = {},
+                    onDelete = {},
                 )
                 ScratchlistEntryCard(
                     entry = previewEntry.copy(entryId = "e2", text = "", attachments = emptyList()),
                     media = ScratchlistMedia(imageLoader = null) { null },
+                    canMoveUp = false,
+                    canMoveDown = true,
+                    copied = true,
+                    busy = false,
                     onOpen = {},
                     onSendToComposer = null,
+                    onSendToQueue = null,
                     onOpenAttachment = {},
+                    onMoveUp = {},
+                    onMoveDown = {},
+                    onCopy = {},
+                    onDelete = {},
                 )
             }
         }
@@ -623,6 +786,7 @@ internal fun scratchlistNoticeText(context: Context, notice: ScratchlistNotice):
         context.getString(R.string.scratchlist_notice_remove_attachment_failed)
     ScratchlistNotice.UploadTooLarge -> context.getString(R.string.scratchlist_notice_too_large)
     ScratchlistNotice.UploadFailed -> context.getString(R.string.scratchlist_notice_upload_failed)
+    ScratchlistNotice.PromoteToQueueFailed -> context.getString(R.string.scratchlist_notice_promote_failed)
     is ScratchlistNotice.ImportRejected -> when (val reason = notice.reason) {
         ScratchlistImportRejection.Unreadable -> context.getString(R.string.scratchlist_reject_unreadable)
         ScratchlistImportRejection.ImageTooLarge -> context.getString(R.string.scratchlist_reject_image_too_large)

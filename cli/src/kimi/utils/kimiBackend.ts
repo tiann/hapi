@@ -24,5 +24,7 @@ export function createKimiBackend(): AcpSdkBackend {
         args: ['acp'],
         env: filterEnv(process.env),
         flavor: 'kimi',
+        textChunkMode: 'delta',
+        configOptionUpdates: true,
     });
 }

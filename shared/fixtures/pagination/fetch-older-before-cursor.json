@@ -31,9 +31,10 @@
             "at": 9000,
             "seq": 9
         },
+        "readThroughRevision": 0,
         "viewMode": "tail"
     },
-    "fixtureVersion": 1,
+    "fixtureVersion": 2,
     "name": "fetch-older-before-cursor",
     "ops": [
         {

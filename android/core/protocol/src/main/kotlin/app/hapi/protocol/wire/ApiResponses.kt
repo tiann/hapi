@@ -24,13 +24,40 @@ data class MessagesPage(
     val snapshotHeadSeq: Long? = null,
     val snapshotHeadAt: Long? = null,
     val hasMore: Boolean,
+    val readThroughRevision: Long? = null,
 )
-
 /** `GET /api/sessions/:id/messages` — messages in ascending display order. */
 @Serializable
 data class MessagesResponse(
     val messages: List<DecryptedMessage>,
     val page: MessagesPage,
+)
+
+/**
+ * Cursor block of `GET /api/sessions/:id/messages/:messageId/context`
+ * (`MessageContextResponse['page']` in `shared/src/apiTypes.ts`): the bounded
+ * context window carries no direction/limit/reset keys.
+ */
+@Serializable
+data class MessageContextPage(
+    val epoch: Long,
+    val nextBeforeSeq: Long? = null,
+    val nextBeforeAt: Long? = null,
+    val snapshotHeadSeq: Long? = null,
+    val snapshotHeadAt: Long? = null,
+    val hasMore: Boolean,
+)
+
+/**
+ * `GET /api/sessions/:id/messages/:messageId/context` — a bounded history
+ * window centered on one message. The hub answers a bare JSON `null` when the
+ * message does not resolve (web `MessageContextResponse | null`).
+ */
+@Serializable
+data class MessageContextResponse(
+    val messages: List<DecryptedMessage>,
+    val targetMessageId: String,
+    val page: MessageContextPage,
 )
 
 /** `GET /api/sessions`. */
@@ -49,6 +76,12 @@ data class SessionResponse(
 @Serializable
 data class MachinesResponse(
     val machines: List<Machine>,
+)
+
+/** `POST /api/machines/:id/restart-runner` — hub ack (`{message}`). */
+@Serializable
+data class RestartRunnerResponse(
+    val message: String,
 )
 
 /** `POST /api/auth` success body (`AuthResponse`, `shared/src/apiTypes.ts`). */
@@ -95,6 +128,28 @@ data class ResumeSessionResponse(
 )
 
 /**
+ * `POST /api/sessions/:id/fork` — `{sessionId}` of the freshly spawned child
+ * session. Callers navigate to it; the current session is left untouched.
+ * Failure is HTTP 409 with a plain `{error}` body (no machine `code`).
+ */
+@Serializable
+data class ForkConversationResponse(
+    val sessionId: String,
+)
+
+/**
+ * `POST /api/sessions/:id/rewind` — `{success: true}` plus a `session`
+ * refresh. The authoritative transcript change also arrives via SSE
+ * (`messages-invalidated`); callers should force an authoritative reload.
+ * 409 bodies carry `{error, code?, hydrateFailed?}` — the only machine
+ * [code] is `ambiguous_native_boundary` (+ `_fork_safe` variant).
+ */
+@Serializable
+data class RewindConversationResponse(
+    val success: Boolean = true,
+)
+
+/**
  * `POST /api/sessions/:id/reopen` (`ReopenSessionResponseSchema`). Same
  * superseding-[sessionId] caveat as [ResumeSessionResponse].
  */
@@ -105,6 +160,31 @@ data class ReopenSessionResponse(
     val resumed: Boolean,
     /** `'acp' | 'stream-json'` (cursor only). */
     val cursorSessionProtocol: String? = null,
+)
+
+/**
+ * `GET /api/sessions/:id/cursor-chat-store` (`CursorChatStoreStatusSchema`,
+ * `shared/src/apiTypes.ts`) — the runner capability probe behind the Cursor
+ * reopen gate (`cursor-chat-store-status` RPC relayed through the hub). Only
+ * a definitive [onDisk] `false` blocks reopen; probe errors surface as
+ * soft-allow + unverified hint (#1084). Runners without the capability make
+ * the endpoint answer an error, which callers treat as "unknown".
+ */
+@Serializable
+data class CursorChatStoreStatus(
+    val onDisk: Boolean,
+    /** `'legacy' | 'acp'`; null when the store is gone. */
+    val store: String? = null,
+)
+
+/**
+ * `POST /api/sessions/:id/title-suggestion`
+ * (`SessionTitleSuggestionResponseSchema`, 1–255 chars). Hub-side AI title —
+ * gated by the hub health capability `titleSuggestion`.
+ */
+@Serializable
+data class SessionTitleSuggestionResponse(
+    val title: String,
 )
 
 /**
@@ -272,6 +352,195 @@ data class CodexModelSummary(
     val serviceTiers: List<String>? = null,
 )
 
+/**
+ * `GET /api/machines/:id/agy-models` — RPC-wrapped: check [success]. Also used
+ * with `?refresh=true` (client spends its once-per-load force refresh). Ported
+ * from `AgyModelsResponse` (`shared/src/apiTypes.ts`). `success:true` with a
+ * populated [error] is the stale sign-in warning the web selector renders
+ * amber; `success:false` means no catalog (the web UI prefixes the error with
+ * an "Authentication required" label).
+ */
+@Serializable
+data class AgyModelsResponse(
+    val success: Boolean,
+    val availableModels: List<AgyModelSummary>? = null,
+    val currentModelId: String? = null,
+    val error: String? = null,
+)
+
+/** `AgyModelSummary` (`shared/src/apiTypes.ts`). */
+@Serializable
+data class AgyModelSummary(
+    val modelId: String,
+    val name: String? = null,
+)
+
+/**
+ * `GET /api/machines/:id/opencode-models` — RPC-wrapped. Ported from
+ * `OpencodeModelsResponse` (`shared/src/apiTypes.ts`).
+ */
+@Serializable
+data class OpencodeModelsResponse(
+    val success: Boolean,
+    val availableModels: List<OpencodeModelSummary>? = null,
+    val cliModelSkus: List<OpencodeModelSummary>? = null,
+    val currentModelId: String? = null,
+    val error: String? = null,
+)
+
+/** `OpencodeModelSummary` (`shared/src/apiTypes.ts`). */
+@Serializable
+data class OpencodeModelSummary(
+    val modelId: String,
+    val name: String? = null,
+)
+
+/**
+ * `GET /api/machines/:id/opencode-model-variants` — RPC-wrapped. A model with
+ * no advertised variants is simply absent from the map. Ported from
+ * `OpencodeModelVariantsResponse` (`shared/src/apiTypes.ts`).
+ */
+@Serializable
+data class OpencodeModelVariantsResponse(
+    val success: Boolean,
+    val variants: Map<String, List<String>>? = null,
+    val error: String? = null,
+)
+
+/**
+ * `GET /api/machines/:id/grok-models` — RPC-wrapped. Ported from
+ * `GrokModelsResponse` (`shared/src/apiTypes.ts`).
+ */
+@Serializable
+data class GrokModelsResponse(
+    val success: Boolean,
+    val availableModels: List<GrokModelSummary>? = null,
+    val currentModelId: String? = null,
+    /**
+     * Nullable on purpose: the server may omit it, and the gate fires only on
+     * a literal `false` (web guards with `=== false`).
+     */
+    val autoPermissionModeSupported: Boolean? = null,
+    val error: String? = null,
+)
+
+/** `GrokModelSummary` (`shared/src/apiTypes.ts`). */
+@Serializable
+data class GrokModelSummary(
+    val modelId: String,
+    val name: String? = null,
+    val reasoningEfforts: List<GrokReasoningEffortOption>? = null,
+)
+
+/** `GrokReasoningEffortOption` (`shared/src/apiTypes.ts`). */
+@Serializable
+data class GrokReasoningEffortOption(
+    val value: String,
+    val name: String? = null,
+    val isDefault: Boolean? = null,
+)
+
+/**
+ * `GET /api/machines/:id/copilot-models` — RPC-wrapped. Ported from
+ * `CopilotModelsResponse` (`shared/src/apiTypes.ts`).
+ */
+@Serializable
+data class CopilotModelsResponse(
+    val success: Boolean,
+    val availableModels: List<CopilotModelSummary>? = null,
+    val currentModelId: String? = null,
+    val error: String? = null,
+)
+
+/** `CopilotModelSummary` (`shared/src/apiTypes.ts`). */
+@Serializable
+data class CopilotModelSummary(
+    val modelId: String,
+    val name: String? = null,
+)
+
+/**
+ * `GET /api/machines/:id/kimi-models` — RPC-wrapped. Ported from
+ * `KimiModelsResponse` (`shared/src/apiTypes.ts`).
+ */
+@Serializable
+data class KimiModelsResponse(
+    val success: Boolean,
+    val availableModels: List<KimiModelSummary>? = null,
+    val currentModelId: String? = null,
+    val error: String? = null,
+)
+
+/** `KimiModelSummary` (`shared/src/apiTypes.ts`). */
+@Serializable
+data class KimiModelSummary(
+    val modelId: String,
+    val name: String? = null,
+    val provider: String? = null,
+)
+
+/**
+ * `GET /api/machines/:id/pi-models` — RPC-wrapped. Ported from
+ * `PiModelsResponse` (`shared/src/apiTypes.ts`).
+ */
+@Serializable
+data class PiModelsResponse(
+    val success: Boolean,
+    val availableModels: List<PiModelSummary>? = null,
+    val currentModelId: String? = null,
+    val error: String? = null,
+)
+
+/**
+ * `PiModelSummary` (`shared/src/apiTypes.ts`). [thinkingLevelMap] mirrors the
+ * wire `thinkingLevelMap: Record<string, string | null>` — an explicit null
+ * value means "level not supported by this model".
+ */
+@Serializable
+data class PiModelSummary(
+    val provider: String,
+    val modelId: String,
+    val name: String? = null,
+    val contextWindow: Long? = null,
+    val reasoning: Boolean? = null,
+    val thinkingLevelMap: Map<String, String?>? = null,
+)
+
+/**
+ * `GET /api/sessions/:id/grok-reasoning-effort-options` — RPC-wrapped.
+ * Ported from `GrokReasoningEffortResponse` (`shared/src/apiTypes.ts`).
+ */
+@Serializable
+data class GrokReasoningEffortResponse(
+    val success: Boolean,
+    val options: List<GrokReasoningEffortOption>? = null,
+    val currentValue: String? = null,
+    val error: String? = null,
+)
+
+/** `OpencodeReasoningEffortOption` (`shared/src/apiTypes.ts`). */
+@Serializable
+data class OpencodeReasoningEffortOption(
+    val value: String,
+    val name: String? = null,
+)
+
+/**
+ * `GET /api/sessions/:id/opencode-reasoning-effort-options` — RPC-wrapped.
+ * [currentModelId] lets clients detect a pending model switch (the backend
+ * still reports the previous model's options). Ported from
+ * `OpencodeReasoningEffortResponse` (`shared/src/apiTypes.ts`).
+ */
+@Serializable
+data class OpencodeReasoningEffortResponse(
+    val success: Boolean,
+    val options: List<OpencodeReasoningEffortOption>? = null,
+    val currentValue: String? = null,
+    val currentModelId: String? = null,
+    val targetModelId: String? = null,
+    val error: String? = null,
+)
+
 /** `POST /api/sessions/:id/upload` (RPC-wrapped: check [success]). */
 @Serializable
 data class UploadFileResponse(
@@ -314,3 +583,57 @@ data class TranscriptionProviderInfo(
     /** Subset of `standard` / `realtime`; native dictation uses `standard`. */
     val modes: List<String>,
 )
+
+/**
+ * `GET /api/hub-settings` — only what the app reads (readable by every
+ * namespace). [translateInputByDefault] is the hub-wide input-translation
+ * default for sessions without an explicit `metadata.translateInput`;
+ * absent (older hub) ⇒ off. [followUpDefault] (`'steer' | 'queue'`) is absent
+ * on a hub that does not accept `deliveryMode: "default"`.
+ */
+@Serializable
+data class HubSettingsResponse(
+    val translateInputByDefault: Boolean = false,
+    val autoBridgeTransientModelErrors: Boolean? = null,
+    val followUpDefault: String? = null,
+    /** Hub opt-in for the AGENT_NOTIFY_SUMMARY prompt contract (web Settings → General). */
+    val sessionSummaryContract: Boolean? = null,
+    /** Show compact AGENT_NOTIFY_SUMMARY in chat (default off / hide). */
+    val sessionSummaryInChat: Boolean? = null,
+)
+
+/** `inputTranslation` in `GET /api/features` — true when the hub has a translation provider. */
+@Serializable
+data class InputTranslationFeature(
+    val available: Boolean = false,
+)
+
+/**
+ * `GET /api/features` — only the fields a native client branches on;
+ * `ignoreUnknownKeys` drops the rest (`githubPrAwareness`, `prChipDisplay`).
+ * [inputTranslation] is optional on the wire; absent ⇒ unavailable.
+ */
+@Serializable
+data class FeaturesResponse(
+    val inputTranslation: InputTranslationFeature? = null,
+) {
+    val inputTranslationAvailable: Boolean get() = inputTranslation?.available == true
+}
+
+/**
+ * `GET /api/sessions/:id/cursor-models` and `GET /api/machines/:id/cursor-models`
+ * (`CursorModelsResponse` in `shared/src/apiTypes.ts`). RPC-wrapped: check [success].
+ */
+@Serializable
+data class CursorModelsResponse(
+    val success: Boolean,
+    val availableModels: List<CursorModelSummary>? = null,
+    /** CLI `agent --list-models` skus; variant rows under the ACP bases. */
+    val cliModelSkus: List<CursorModelSummary>? = null,
+    val currentModelId: String? = null,
+    val parameterized: Boolean? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class CursorModelSummary(val modelId: String, val name: String? = null)

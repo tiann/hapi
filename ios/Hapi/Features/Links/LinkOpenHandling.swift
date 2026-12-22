@@ -10,7 +10,7 @@ import SwiftUI
 ///   when installed (the chat routes them into the A-M4a session file
 ///   viewer, full mode, cited line as a hint), else an explanatory alert;
 /// - `https` (and, after confirmation, `http`) → in-app
-///   `SFSafariViewController`;
+///   `SFSafariViewController` (the default browser on Mac);
 /// - other `HrefPolicy.allowed` schemes (`mailto`, …) → the system open;
 /// - `HrefPolicy.confirmFirst` schemes → alert first, then open.
 ///
@@ -21,6 +21,8 @@ struct LinkOpenHandling: ViewModifier {
     /// Routes workspace-file citations to a real destination; nil shows the
     /// informational alert (the root fallback outside any session).
     var openWorkspaceFile: ((FilePathLink) -> Void)?
+    /// Routes `/sessions/<id>` citations to that session's chat.
+    var openSession: ((String) -> Void)?
 
     @State private var safariURL: IdentifiedURL?
     @State private var confirmURL: IdentifiedURL?
@@ -88,6 +90,10 @@ struct LinkOpenHandling: ViewModifier {
 
     @MainActor
     private func handle(_ url: URL) {
+        if let sessionLink = SessionPathLink(url: url) {
+            openSession?(sessionLink.sessionId)
+            return
+        }
         if let fileLink = FilePathLink(url: url) {
             if let openWorkspaceFile {
                 openWorkspaceFile(fileLink)
@@ -108,12 +114,17 @@ struct LinkOpenHandling: ViewModifier {
 
     @MainActor
     private func open(_ url: URL) {
+        #if targetEnvironment(macCatalyst)
+        // Mac users expect their default browser, not an in-app sheet.
+        systemOpenURL(url)
+        #else
         let scheme = url.scheme?.lowercased()
         if scheme == "https" || scheme == "http" {
             safariURL = IdentifiedURL(url: url)
         } else {
             systemOpenURL(url)
         }
+        #endif
     }
 }
 
@@ -122,8 +133,11 @@ extension View {
     /// surfaces) for this subtree. Pass `openWorkspaceFile` to route
     /// `hapi-file://` citations into a real viewer instead of the fallback
     /// alert.
-    func handlesHapiLinks(openWorkspaceFile: ((FilePathLink) -> Void)? = nil) -> some View {
-        modifier(LinkOpenHandling(openWorkspaceFile: openWorkspaceFile))
+    func handlesHapiLinks(
+        openWorkspaceFile: ((FilePathLink) -> Void)? = nil,
+        openSession: ((String) -> Void)? = nil
+    ) -> some View {
+        modifier(LinkOpenHandling(openWorkspaceFile: openWorkspaceFile, openSession: openSession))
     }
 }
 

@@ -14,6 +14,7 @@ struct PushPayloadTests {
         "requestId": "req-9",
         "severity": "warning",
         "contractVersion": "1",
+        "hubId": "hub-uuid-7",
     ]
 
     @Test func parsesEveryContractField() throws {
@@ -28,8 +29,16 @@ struct PushPayloadTests {
         #expect(payload.requestId == "req-9")
         #expect(payload.severity == .warning)
         #expect(payload.contractVersion == "1")
+        #expect(payload.hubId == "hub-uuid-7")
         #expect(payload.supportsActions)
         #expect(payload.categoryIdentifier == "permission-request")
+    }
+
+    @Test func blankHubIdDecodesAsNil() throws {
+        var fields = fullFields
+        fields["hubId"] = "   "
+        let payload = try #require(PushPayload.parse(dictionary: fields))
+        #expect(payload.hubId == nil)
     }
 
     @Test func missingSessionIdDropsTheMessage() {
@@ -95,6 +104,34 @@ struct PushPayloadTests {
         #expect(!payload.supportsActions)
         #expect(payload.categoryIdentifier == nil)
         #expect(payload.displayTitle == "Permission needed")
+    }
+
+    @Test func modelErrorIsKnownTypeAndPrefersHubTag() throws {
+        let eventTag = "model-error-sess-1-evt-1710000000000"
+        let payload = try #require(PushPayload.parse(dictionary: [
+            "type": "model-error",
+            "sessionId": "sess-1",
+            "title": "Rate limited",
+            "body": "status 429",
+            "severity": "error",
+            "contractVersion": "1",
+            "tag": eventTag,
+        ]))
+        #expect(payload.type == .modelError)
+        #expect(payload.rawType == "model-error")
+        #expect(payload.notificationTag == eventTag)
+        #expect(!payload.supportsActions)
+        #expect(payload.categoryIdentifier == nil)
+        #expect(payload.severity == .error)
+    }
+
+    @Test func modelErrorWithoutHubTagFallsBackToTypeSessionId() throws {
+        let payload = try #require(PushPayload.parse(dictionary: [
+            "type": "model-error",
+            "sessionId": "sess-1",
+            "contractVersion": "1",
+        ]))
+        #expect(payload.notificationTag == "model-error-sess-1")
     }
 
     @Test func absentContractVersionCountsAsKnown() throws {

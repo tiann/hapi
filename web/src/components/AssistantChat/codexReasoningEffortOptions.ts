@@ -1,3 +1,5 @@
+import { requiresRuntimeEffortOptions, usesFixedEffortOptions } from '@hapi/protocol'
+
 export type CodexComposerReasoningEffortOption = {
     value: string | null
     label: string
@@ -18,6 +20,15 @@ const CODEX_REASONING_EFFORT_LABELS: Record<string, string> = {
     ultra: 'Ultra'
 }
 
+// The provider-default '' entry maps to the null Default option, so only
+// explicit levels are listed here.
+export const DSH_REASONING_EFFORT_PRESETS = ['off', 'low', 'high', 'max'] as const
+
+/** Source options for SessionChat's dsh picker (mirrors what the agent's config option advertises). */
+export function getDshReasoningEffortSourceOptions(): ComposerReasoningEffortSourceOption[] {
+    return DSH_REASONING_EFFORT_PRESETS.map((value) => ({ value }))
+}
+
 function normalizeCodexComposerReasoningEffort(effort?: string | null): string | null {
     const trimmedEffort = effort?.trim().toLowerCase()
     if (!trimmedEffort || trimmedEffort === 'default') {
@@ -36,7 +47,10 @@ function buildDynamicReasoningEffortOptions(
     currentEffort: string | null,
     dynamicOptions: ComposerReasoningEffortSourceOption[]
 ): CodexComposerReasoningEffortOption[] {
-    const optionValues = new Set(dynamicOptions.map((option) => option.value))
+    const filteredOptions = dynamicOptions.filter(
+        (option) => normalizeCodexComposerReasoningEffort(option.value) !== null
+    )
+    const optionValues = new Set(filteredOptions.map((option) => option.value))
     const options: CodexComposerReasoningEffortOption[] = [
         { value: null, label: 'Default' }
     ]
@@ -48,7 +62,7 @@ function buildDynamicReasoningEffortOptions(
         })
     }
 
-    options.push(...dynamicOptions.map((option) => ({
+    options.push(...filteredOptions.map((option) => ({
         value: option.value,
         label: option.name ?? formatCodexReasoningEffortLabel(option.value)
     })))
@@ -63,11 +77,18 @@ export function getCodexComposerReasoningEffortOptions(
 ): CodexComposerReasoningEffortOption[] {
     const normalizedCurrentEffort = normalizeCodexComposerReasoningEffort(currentEffort)
 
-    if (flavor === 'opencode') {
+    if (requiresRuntimeEffortOptions(flavor)) {
         if (!dynamicOptions || dynamicOptions.length === 0) {
             return []
         }
         return buildDynamicReasoningEffortOptions(normalizedCurrentEffort, dynamicOptions)
+    }
+
+    if (usesFixedEffortOptions(flavor)) {
+        const sourceOptions = dynamicOptions && dynamicOptions.length > 0
+            ? dynamicOptions
+            : getDshReasoningEffortSourceOptions()
+        return buildDynamicReasoningEffortOptions(normalizedCurrentEffort, sourceOptions)
     }
 
     if (dynamicOptions && dynamicOptions.length > 0) {

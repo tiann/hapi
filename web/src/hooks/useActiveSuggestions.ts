@@ -9,9 +9,17 @@ export interface Suggestion {
     source?: 'builtin' | 'user' | 'plugin' | 'project'
     /** When set, rich composer inserts an inline session atom instead of `text`. */
     sessionMention?: { id: string; title: string }
+    /** An interactive row that changes the menu instead of inserting text. */
+    action?: { expanded: boolean; onSelect: () => void }
 }
 
-type SuggestionHandler = (query: string) => Promise<Suggestion[]>
+export interface SuggestionRequestContext {
+    /** Replace the results for this query; stale requests are ignored. */
+    publish: (suggestions: Suggestion[]) => void
+    signal: AbortSignal
+}
+
+export type SuggestionHandler = (query: string, context: SuggestionRequestContext) => Promise<Suggestion[]>
 
 interface SuggestionInput {
     query: string | null
@@ -131,10 +139,13 @@ export function useActiveSuggestions(
     const [state, setState] = useState<{
         suggestions: Suggestion[]
         selected: number
+        /** True once the user has moved the highlight themselves. */
+        navigated: boolean
         input: SuggestionInput | null
     }>({
         suggestions: [],
         selected: -1,
+        navigated: false,
         input: null
     })
 
@@ -145,13 +156,13 @@ export function useActiveSuggestions(
             if (prev.selected <= 0) {
                 // At top or nothing selected
                 if (wrapAround) {
-                    return { ...prev, selected: prev.suggestions.length - 1 }
+                    return { ...prev, navigated: true, selected: prev.suggestions.length - 1 }
                 } else {
-                    return { ...prev, selected: 0 }
+                    return { ...prev, navigated: true, selected: 0 }
                 }
             }
             // Move up
-            return { ...prev, selected: prev.selected - 1 }
+            return { ...prev, navigated: true, selected: prev.selected - 1 }
         })
     }, [wrapAround])
 
@@ -162,33 +173,37 @@ export function useActiveSuggestions(
             if (prev.selected >= prev.suggestions.length - 1) {
                 // At bottom
                 if (wrapAround) {
-                    return { ...prev, selected: 0 }
+                    return { ...prev, navigated: true, selected: 0 }
                 } else {
-                    return { ...prev, selected: prev.suggestions.length - 1 }
+                    return { ...prev, navigated: true, selected: prev.suggestions.length - 1 }
                 }
             }
             // If nothing selected, select first
             if (prev.selected < 0) {
-                return { ...prev, selected: 0 }
+                return { ...prev, navigated: true, selected: 0 }
             }
             // Move down
-            return { ...prev, selected: prev.selected + 1 }
+            return { ...prev, navigated: true, selected: prev.selected + 1 }
         })
     }, [wrapAround])
 
+    const generationRef = useRef(0)
+    const abortRef = useRef<AbortController | null>(null)
+
     const clear = useCallback(() => {
-        setState({ suggestions: [], selected: -1, input: null })
+        generationRef.current += 1
+        abortRef.current?.abort()
+        setState({ suggestions: [], selected: -1, navigated: false, input: null })
     }, [])
 
     const syncRef = useRef<ValueSync<SuggestionRequest> | null>(null)
-    const generationRef = useRef(0)
-
     useEffect(() => {
         const sync = new ValueSync<SuggestionRequest>(async ({ input, generation }) => {
             const { query: nextQuery, handler: requestHandler } = input
             if (nextQuery === null || (!allowEmptyQuery && nextQuery === '')) return
 
-            const suggestions = await requestHandler(nextQuery)
+            const controller = new AbortController()
+            abortRef.current = controller
 
             const isCurrentRequest = () => {
                 const latest = latestInputRef.current
@@ -199,36 +214,46 @@ export function useActiveSuggestions(
 
             // ValueSync serializes work, but a previous request can still finish after a
             // newer query has been queued. Only the current query generation may publish.
-            if (!isCurrentRequest()) return
+            const publish = (suggestions: Suggestion[]) => {
+                if (!isCurrentRequest() || controller.signal.aborted) return
 
-            setState((prev) => {
-                // React may defer this updater until another query is current.
-                if (!isCurrentRequest()) return prev
+                setState((prev) => {
+                    // React may defer this updater until another query is current.
+                    if (!isCurrentRequest()) return prev
 
-                if (prev.selected >= 0 && prev.selected < prev.suggestions.length) {
-                    const previousKey = prev.suggestions[prev.selected].key
+                    // Only a highlight the user moved is worth keeping, and only for
+                    // the query they moved it in. Otherwise Enter must take the best
+                    // match, not whatever happened to be highlighted a keystroke ago.
+                    if (!prev.navigated || prev.input?.query !== input.query) {
+                        const selected = autoSelectFirst && suggestions.length > 0 ? 0 : -1
+                        return { suggestions, selected, navigated: false, input }
+                    }
+
+                    const previousKey = prev.suggestions[prev.selected]?.key
                     const newIndex = suggestions.findIndex(s => s.key === previousKey)
                     if (newIndex !== -1) {
                         // Preserve the user's logical selection across a refreshed or reordered list.
-                        return { suggestions, selected: newIndex, input }
+                        return { suggestions, selected: newIndex, navigated: true, input }
                     }
-                }
 
-                // The selected key disappeared (or there was no selection): retain the
-                // existing fallback semantics and clamp the index to the new list.
-                const clampedSelection = Math.min(prev.selected, suggestions.length - 1)
-                return {
-                    suggestions,
-                    selected: clampedSelection < 0 && suggestions.length > 0 && autoSelectFirst ? 0 : clampedSelection,
-                    input
-                }
-            })
+                    // The selected key disappeared: clamp the index to the new list.
+                    const clampedSelection = Math.min(prev.selected, suggestions.length - 1)
+                    return {
+                        suggestions,
+                        selected: clampedSelection < 0 && suggestions.length > 0 && autoSelectFirst ? 0 : clampedSelection,
+                        navigated: true,
+                        input
+                    }
+                })
+            }
+            publish(await requestHandler(nextQuery, { publish, signal: controller.signal }))
         })
 
         syncRef.current = sync
 
         return () => {
             sync.stop()
+            abortRef.current?.abort()
             generationRef.current += 1
             if (syncRef.current === sync) {
                 syncRef.current = null
@@ -237,6 +262,7 @@ export function useActiveSuggestions(
     }, [clampSelection, autoSelectFirst, allowEmptyQuery])
 
     useEffect(() => {
+        abortRef.current?.abort()
         const generation = ++generationRef.current
         const latestInput = latestInputRef.current
         syncRef.current?.setValue({

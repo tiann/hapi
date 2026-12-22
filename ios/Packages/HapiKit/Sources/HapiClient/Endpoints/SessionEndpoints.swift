@@ -2,8 +2,8 @@ import Foundation
 import HapiProtocol
 
 /// `order` query of `GET /api/sessions`. The default (absent) order is the
-/// hub's ranked one (globalPinned → pinned → active → pending requests →
-/// recency); `updatedAt` switches to pure recency.
+/// hub's ranked one (globalPinned → pinned → user-input recency);
+/// `updatedAt` explicitly requests pure activity recency.
 public enum SessionsListOrder: String, Sendable {
     case updatedAt
 }
@@ -11,6 +11,10 @@ public enum SessionsListOrder: String, Sendable {
 /// Session list, detail, and lifecycle endpoints
 /// (`docs/api/client-contract/rest.md`).
 extension APIClient {
+    public func updateSessionReadState(id: String, state: SessionReadStateRequest) async throws -> SessionReadStateResponse {
+        try await request(.put, "/api/sessions/\(encodePathComponent(id))/read-state", body: state)
+    }
+
     /// `GET /api/sessions`.
     public func listSessions(
         limit: Int? = nil,
@@ -128,6 +132,20 @@ extension APIClient {
         )
     }
 
+    /// `PATCH /api/sessions/:id {translateInput}` — the hub-owned
+    /// per-session input-translation toggle (400 when enabling on a hub
+    /// without a translation provider).
+    public func setSessionTranslateInput(id: String, enabled: Bool) async throws {
+        struct TranslateInputRequest: Encodable {
+            let translateInput: Bool
+        }
+        try await requestVoid(
+            .patch,
+            "/api/sessions/\(encodePathComponent(id))",
+            body: TranslateInputRequest(translateInput: enabled)
+        )
+    }
+
     /// `PATCH /api/sessions/:id/summary` (1–255 chars).
     public func updateSessionSummary(id: String, text: String) async throws {
         struct UpdateSummaryRequest: Encodable {
@@ -168,5 +186,49 @@ extension APIClient {
     /// catalog for the config sheet's model picker (A-M3ab).
     public func sessionCodexModels(sessionId: String) async throws -> CodexModelsResponse {
         try await request(.get, "/api/sessions/\(encodePathComponent(sessionId))/codex-models")
+    }
+
+    // MARK: - Content search & external refs
+
+    /// `GET /api/sessions/content-search?query=...&limit=...` — full-text
+    /// message search across all sessions in the current namespace.
+    public func searchSessionsContent(
+        query: String,
+        limit: Int = 30
+    ) async throws -> SessionsContentSearchResponse {
+        try await request(
+            .get,
+            "/api/sessions/content-search",
+            query: [
+                URLQueryItem(name: "query", value: query),
+                URLQueryItem(name: "limit", value: String(limit)),
+            ]
+        )
+    }
+
+    /// `GET /api/sessions/:id/content-search?query=...&limit=...` — full-text
+    /// message search within a single session.
+    public func searchSessionContent(
+        sessionId: String,
+        query: String,
+        limit: Int = 100
+    ) async throws -> SessionContentMatchesResponse {
+        try await request(
+            .get,
+            "/api/sessions/\(encodePathComponent(sessionId))/content-search",
+            query: [
+                URLQueryItem(name: "query", value: query),
+                URLQueryItem(name: "limit", value: String(limit)),
+            ]
+        )
+    }
+
+    /// `GET /api/sessions/:id/external-refs` — linked GitHub PRs and their cached status.
+    public func sessionExternalRefs(sessionId: String) async throws -> [ExternalRef] {
+        let response: SessionExternalRefsResponse = try await request(
+            .get,
+            "/api/sessions/\(encodePathComponent(sessionId))/external-refs"
+        )
+        return response.externalRefs
     }
 }

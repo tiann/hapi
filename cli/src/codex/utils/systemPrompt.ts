@@ -6,9 +6,19 @@
  */
 
 import { trimIdent } from '@/utils/trimIdent';
-import { buildSessionCitationSteerInstruction } from '@hapi/protocol/sessionCitation';
-import { DISPLAY_IMAGE_PROMPT_CODEX, DISPLAY_MEDIA_PROMPT_CODEX, DISPLAY_VIDEO_PROMPT_CODEX } from '@/modules/common/displayImagePrompt';
+import { buildSessionCitationSteerInstruction, SESSION_CITATION_DISABLED_STEER } from '@hapi/protocol/sessionCitation';
+import { isPeerToolsDisabled } from '@/modules/common/peerTools';
+import { buildAgentTitleSteer, isNameOnceAgentTitlePolicy } from '@/modules/common/agentTitlePolicy';
+import { withSessionJobInstruction } from '@/modules/common/sessionJobInstruction';
 import { withSessionSummaryInstruction } from '@/modules/common/sessionSummaryInstruction';
+import { buildTitleInstruction } from '@/modules/common/titleInstruction';
+
+const PEER_STEER = isPeerToolsDisabled() ? SESSION_CITATION_DISABLED_STEER : buildSessionCitationSteerInstruction({
+    inspectTool: 'functions.hapi__inspect_peer',
+});
+
+const CODEX_TITLE_ALIASES =
+    'Prefer calling functions.hapi__change_title. If that exact tool name is unavailable, call an equivalent alias such as hapi__change_title, mcp__hapi__change_title, or hapi_change_title.'
 
 /**
  * Title instruction for Codex to call the hapi MCP tool.
@@ -16,27 +26,26 @@ import { withSessionSummaryInstruction } from '@/modules/common/sessionSummaryIn
  * so the tool is called as `functions.hapi__change_title`.
  */
 export const TITLE_INSTRUCTION = trimIdent(`
-    Use the title tool sparingly. For a new chat, call it once after the user's initial request is clear, and set a concise task title.
-    Prefer calling functions.hapi__change_title.
-    If that exact tool name is unavailable, call an equivalent alias such as hapi__change_title, mcp__hapi__change_title, or hapi_change_title.
-    Do not rename the chat for routine progress, substeps, implementation details, or a slightly better wording.
-    Rename only when the user's primary objective changes substantially and the existing title would be misleading.
-    ${DISPLAY_IMAGE_PROMPT_CODEX}
-    ${DISPLAY_VIDEO_PROMPT_CODEX}
-    ${DISPLAY_MEDIA_PROMPT_CODEX}
-    ${buildSessionCitationSteerInstruction({
-        inspectTool: 'functions.hapi__inspect_peer',
-        pingTool: 'functions.hapi__ping_peer',
-        listPeersTool: 'functions.hapi__list_peers',
-    })}
+    ${buildTitleInstruction('functions.hapi__change_title (or its available alias)')}
+    ${PEER_STEER}
 `);
+
+function buildCodexTitleInstruction(env: NodeJS.ProcessEnv): string {
+    if (!isNameOnceAgentTitlePolicy(env)) return TITLE_INSTRUCTION
+    // Shared steer: spawn labels / hub summaries do not consume the naming shot.
+    return trimIdent(`
+        ${buildAgentTitleSteer('functions.hapi__change_title', env)}
+        ${CODEX_TITLE_ALIASES}
+        ${PEER_STEER}
+    `)
+}
 
 /**
  * The system prompt to inject via developer_instructions in local mode.
- * Session-summary contract is resolved at call time (hub toggle / env).
+ * Session-summary contract and agent title policy are resolved at call time.
  */
 export function getCodexSystemPrompt(env: NodeJS.ProcessEnv = process.env): string {
-    return withSessionSummaryInstruction(TITLE_INSTRUCTION, env)
+    return withSessionSummaryInstruction(withSessionJobInstruction(buildCodexTitleInstruction(env)), env)
 }
 
 /** Alias kept for existing call sites / tests that expect a string constant name. */

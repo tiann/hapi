@@ -3,6 +3,7 @@ import { authAndSetupMachineIfNeeded } from '@/ui/auth'
 import { initializeToken } from '@/ui/tokenInit'
 import { maybeAutoStartServer } from '@/utils/autoStartServer'
 import type { CommandDefinition } from './types'
+import { Flavors } from '@hapi/protocol/modes'
 import { parseRemoteAgentCommandOptions } from './agentCommandOptions'
 
 export const piCommand: CommandDefinition = {
@@ -10,10 +11,10 @@ export const piCommand: CommandDefinition = {
     requiresRuntimeAssets: false,
     run: async ({ commandArgs }) => {
         try {
-            // Pi RPC mode has no runtime permission switching; pass an empty
-            // allow-list so --permission-mode is rejected and no permissionMode
+            // Pi RPC mode has no runtime permission switching; its declaration
+            // offers no modes, so --permission-mode is rejected and no mode
             // leaks into the session state.
-            const options = parseRemoteAgentCommandOptions(commandArgs, [])
+            const options = parseRemoteAgentCommandOptions(commandArgs, Flavors.pi)
 
             await initializeToken()
             await maybeAutoStartServer()

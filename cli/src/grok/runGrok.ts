@@ -14,6 +14,7 @@ import {
     setControlledByUser
 } from '@/agent/runnerLifecycle'
 import { registerSessionConfigRpc } from '@/agent/sessionConfigRpc'
+import { startDisplayLinksLoopback } from '@/claude/utils/startHappyServer'
 import { formatMessageWithAttachments } from '@/utils/attachmentFormatter'
 import { getInvokedCwd } from '@/utils/invokedCwd'
 
@@ -56,16 +57,24 @@ export async function runGrok(opts: {
     const { api, session, sessionInfo } = bootstrap
     setControlledByUser(session, startingMode)
 
+    // Session-scoped shell endpoint (local Grok has no HappyServer bridge).
+    const displayLinksLoopback = await startDisplayLinksLoopback(session)
+
     let currentPermissionMode: PermissionMode = opts.permissionMode ?? 'default'
     let currentModel = opts.model ?? null
     let currentEffort = opts.effort ?? null
     const queue = new MessageQueue2<GrokMode>((mode) => hashObject(mode))
     const sessionRef: { current: GrokSession | null } = { current: null }
 
+    let shuttingDown = false
     const lifecycle = createRunnerLifecycle({
         session,
         logTag: 'grok',
-        stopKeepAlive: () => sessionRef.current?.stopKeepAlive()
+        stopKeepAlive: () => sessionRef.current?.stopKeepAlive(),
+        onBeforeClose: () => {
+            shuttingDown = true
+            return sessionRef.current?.kill().catch((error) => logger.debug('[grok] Launcher kill failed', error))
+        }
     })
     lifecycle.registerProcessHandlers()
     registerKillSessionHandler(session.rpcHandlerManager, lifecycle, session)
@@ -149,12 +158,13 @@ export async function runGrok(opts: {
         lifecycle.markCrash(error)
         logger.debug('[grok] Loop error:', error)
     } finally {
+        displayLinksLoopback?.stop()
         const localFailure = sessionRef.current?.localLaunchFailure
         if (localFailure?.exitReason === 'exit') {
             lifecycle.setExitCode(1)
             lifecycle.setArchiveReason(`Local launch failed: ${localFailure.message.slice(0, 200)}`)
             lifecycle.setSessionEndReason('error')
-        } else if (!crashed) {
+        } else if (!crashed && !shuttingDown) {
             lifecycle.setSessionEndReason('completed')
         }
         await lifecycle.cleanupAndExit()

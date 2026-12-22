@@ -5,6 +5,7 @@ import {
 } from '@hapi/protocol/agentCliSpawnLease';
 import { resolveHapiHomeDir } from '@/configuration';
 import { logger } from '@/ui/logger';
+import { ACP_REQUEST_ABORT_REASON } from '@/agent/types';
 import { killProcessByChildProcess } from '@/utils/process';
 import { GEMINI_MODEL_PRESETS } from '@hapi/protocol';
 import {
@@ -14,7 +15,7 @@ import {
     registerActiveAcpTransport,
     unregisterActiveAcpTransport
 } from './agentCliGuard';
-import { matchesAcpHttp2Cancel, matchesAcpRetryBackoff } from './acpStderrErrors';
+import { isNoiseStderrLine, matchesAcpHttp2Cancel, matchesAcpRetryBackoff } from './acpStderrErrors';
 
 /** Marks transport-level failures whose request outcome is unknown (unlike an
  * explicit JSON-RPC error response). */
@@ -54,7 +55,7 @@ interface JsonRpcResponse {
     };
 }
 
-type RequestHandler = (params: unknown, requestId: string | number | null) => Promise<unknown>;
+type RequestHandler = (params: unknown, requestId: string | number | null, signal?: AbortSignal) => Promise<unknown>;
 
 export type AcpStderrErrorType = 'rate_limit' | 'model_not_found' | 'authentication' | 'quota_exceeded' | 'unknown';
 
@@ -89,7 +90,8 @@ export class AcpStdioTransport {
         reject: (error: Error) => void;
         rejectDispatched: (error: Error) => void;
     }>();
-    private readonly requestHandlers = new Map<string, RequestHandler>();
+    private readonly requestHandlers = new Map<string, { handler: RequestHandler; cancellable: boolean }>();
+    private readonly inboundRequests = new Map<string | number, AbortController>();
     private notificationHandler: ((method: string, params: unknown) => void) | null = null;
     private stderrErrorHandler: ((error: AcpStderrError) => void) | null = null;
     private buffer = '';
@@ -166,6 +168,12 @@ export class AcpStdioTransport {
             }
             logger.debug('[ACP] agent CLI guard armed', describeAgentAcpGuardState(childPid));
         }
+
+        // A child can exit between the liveness check and a write. Node emits
+        // stream errors separately from the write callback; handle both paths.
+        this.process.stdin.on('error', (error) => {
+            this.markClosed(markAcpIndeterminate(error));
+        });
 
         this.process.stdout.setEncoding('utf8');
         this.process.stdout.on('data', (chunk) => this.handleStdout(chunk));
@@ -258,12 +266,21 @@ export class AcpStdioTransport {
         this.notificationHandler = handler;
     }
 
+    isAlive(): boolean {
+        return !this.closed && !this.exited;
+    }
+
+    /** PID of the spawned ACP agent process, when known. */
+    getProcessPid(): number | null {
+        return typeof this.process.pid === 'number' ? this.process.pid : this.childPid;
+    }
+
     onStderrError(handler: ((error: AcpStderrError) => void) | null): void {
         this.stderrErrorHandler = handler;
     }
 
-    registerRequestHandler(method: string, handler: RequestHandler): void {
-        this.requestHandlers.set(method, handler);
+    registerRequestHandler(method: string, handler: RequestHandler, { cancellable = false } = {}): void {
+        this.requestHandlers.set(method, { handler, cancellable });
     }
 
     /** Default timeout for requests in milliseconds (2 minutes) */
@@ -415,11 +432,13 @@ export class AcpStdioTransport {
         this.writePayload(payload);
     }
 
-    async close(): Promise<void> {
+    /** Ends the agent process; resolves true once its whole process tree is confirmed gone. */
+    async close(): Promise<boolean> {
         this.process.stdin.end();
-        await killProcessByChildProcess(this.process);
+        const treeGone = await killProcessByChildProcess(this.process);
         this.releaseAgentCliGuard();
         this.markClosed(new Error('ACP transport closed'));
+        return treeGone;
     }
 
     private formatExitAttribution(code: number | null, signal: NodeJS.Signals | null): string {
@@ -496,6 +515,25 @@ export class AcpStdioTransport {
                 });
                 return;
             }
+            if (message.method === '$/cancel_request') {
+                const params = message.params as { requestId?: unknown } | null | undefined;
+                const id = params?.requestId;
+                if (typeof id === 'number' || typeof id === 'string') {
+                    const request = this.inboundRequests.get(id);
+                    if (request && !request.signal.aborted) {
+                        request.abort(ACP_REQUEST_ABORT_REASON.agentCancelled);
+                        // ACP cancellation still requires a response to the original
+                        // request. The aborted handler cannot send a second reply.
+                        if (this.isAlive()) {
+                            this.writePayload({
+                                jsonrpc: '2.0',
+                                id,
+                                error: { code: -32800, message: 'Request cancelled' }
+                            } satisfies JsonRpcResponse);
+                        }
+                    }
+                }
+            }
             this.notificationHandler?.(message.method, message.params ?? null);
             return;
         }
@@ -506,8 +544,12 @@ export class AcpStdioTransport {
     }
 
     private async handleIncomingRequest(request: JsonRpcRequest): Promise<void> {
-        const handler = this.requestHandlers.get(request.method);
-        if (!handler) {
+        if (this.closed) {
+            logger.debug('[ACP] Ignoring inbound request on a closed connection', { id: request.id });
+            return;
+        }
+        const registration = this.requestHandlers.get(request.method);
+        if (!registration) {
             this.writePayload({
                 jsonrpc: '2.0',
                 id: request.id,
@@ -519,14 +561,28 @@ export class AcpStdioTransport {
             return;
         }
 
+        const id = request.id;
+        const controller = registration.cancellable && (typeof id === 'number' || typeof id === 'string')
+            ? new AbortController()
+            : undefined;
+        if (controller && id !== null) {
+            if (this.inboundRequests.has(id)) {
+                logger.debug('[ACP] Ignoring duplicate inbound request id', { id });
+                return;
+            }
+            this.inboundRequests.set(id, controller);
+        }
+
         try {
-            const result = await handler(request.params ?? null, request.id ?? null);
+            const result = await registration.handler(request.params ?? null, id ?? null, controller?.signal);
+            if (controller?.signal.aborted) return;
             this.writePayload({
                 jsonrpc: '2.0',
                 id: request.id,
                 result
             } satisfies JsonRpcResponse);
         } catch (error) {
+            if (controller?.signal.aborted) return;
             this.writePayload({
                 jsonrpc: '2.0',
                 id: request.id,
@@ -535,6 +591,8 @@ export class AcpStdioTransport {
                     message: error instanceof Error ? error.message : 'Internal error'
                 }
             } satisfies JsonRpcResponse);
+        } finally {
+            if (controller && id !== null) this.inboundRequests.delete(id);
         }
     }
 
@@ -553,7 +611,10 @@ export class AcpStdioTransport {
         this.pending.delete(response.id);
 
         if (response.error) {
-            pending.reject(new Error(response.error.message));
+            pending.reject(Object.assign(new Error(response.error.message), {
+                code: response.error.code,
+                ...(response.error.data !== undefined ? { data: response.error.data } : {})
+            }));
             return;
         }
 
@@ -581,6 +642,8 @@ export class AcpStdioTransport {
 
         this.closed = true;
         this.closeError = error;
+        for (const request of this.inboundRequests.values()) request.abort(ACP_REQUEST_ABORT_REASON.connectionClosed);
+        this.inboundRequests.clear();
         this.rejectAllPending(error);
     }
 
@@ -651,6 +714,14 @@ export class AcpStdioTransport {
         }
 
         const lowerText = text.toLowerCase();
+
+        // Noise before any keyword rule. Chromium's own log lines carry level
+        // words (ERROR) and status codes in their message part and would read
+        // as an authentication failure or a missing model; a bare `Error:` has
+        // no message at all. Neither says anything about the agent's request.
+        if (isNoiseStderrLine(text)) {
+            return 'none';
+        }
 
         // Cursor rejects `--model` / config ids with this exact stderr shape.
         // Require at least one non-space after the colon so a split before the

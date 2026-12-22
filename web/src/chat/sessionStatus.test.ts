@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ChatBlock, NormalizedMessage, ToolCallBlock } from '@/chat/types'
+import type { ChatBlock, ToolCallBlock } from '@/chat/types'
 import { buildSessionStatusData } from './sessionStatus'
 
 function toolBlock(overrides: Omit<Partial<ToolCallBlock>, 'tool'> & {
@@ -20,6 +20,7 @@ function toolBlock(overrides: Omit<Partial<ToolCallBlock>, 'tool'> & {
             input: tool?.input ?? {},
             createdAt: overrides.createdAt ?? 100,
             startedAt: tool?.startedAt ?? null,
+            startUnavailable: tool?.startUnavailable,
             completedAt: tool?.completedAt ?? null,
             execStartedAt: null,
             execCompletedAt: null,
@@ -30,25 +31,9 @@ function toolBlock(overrides: Omit<Partial<ToolCallBlock>, 'tool'> & {
     }
 }
 
-function taskNotification(taskId?: string): NormalizedMessage {
-    return {
-        id: `notification-${taskId ?? 'anonymous'}`,
-        localId: null,
-        createdAt: 200,
-        role: 'agent',
-        isSidechain: true,
-        content: [{
-            type: 'sidechain',
-            uuid: 'notification',
-            parentUUID: null,
-            prompt: `<task-notification>${taskId ? `<task-id>${taskId}</task-id>` : ''}<summary>Done</summary></task-notification>`
-        }]
-    }
-}
-
 describe('buildSessionStatusData', () => {
     it('returns null when the session has no hidden status', () => {
-        expect(buildSessionStatusData({ goal: null, tasks: [], blocks: [], messages: [] })).toBeNull()
+        expect(buildSessionStatusData({ goal: null, tasks: [], blocks: [] })).toBeNull()
     })
 
     it('keeps goal and ordered task snapshots', () => {
@@ -67,7 +52,7 @@ describe('buildSessionStatusData', () => {
             { id: '2', content: 'Implement', priority: 'high' as const, status: 'in_progress' as const }
         ]
 
-        expect(buildSessionStatusData({ goal, tasks, blocks: [], messages: [] })).toMatchObject({ goal, tasks })
+        expect(buildSessionStatusData({ goal, tasks, blocks: [] })).toMatchObject({ goal, tasks })
     })
 
     it('lists only active or failed subagents', () => {
@@ -84,15 +69,53 @@ describe('buildSessionStatusData', () => {
             })
         ]
 
-        expect(buildSessionStatusData({ goal: null, tasks: [], blocks, messages: [] })?.subagents).toEqual([
+        expect(buildSessionStatusData({ goal: null, tasks: [], blocks })?.subagents).toEqual([
             expect.objectContaining({ id: 'agent-1', title: 'Inspect API', detail: 'Reading files', state: 'running', endedAt: null }),
-            expect.objectContaining({ id: 'agent-2', title: 'Review changes', state: 'error', endedAt: 100 }),
+            expect.objectContaining({ id: 'agent-2', title: 'Review changes', state: 'error', endedAt: null }),
             expect.objectContaining({ id: 'agent-pending', state: 'waiting', startedAt: null }),
             expect.objectContaining({ id: 'agent-4', title: 'Nested work', state: 'running' })
         ])
     })
 
-    it('tracks Claude background terminals until their task notification arrives', () => {
+    it('preserves unknown recovered start and finish times', () => {
+        const blocks = [
+            toolBlock({ name: 'CodexAgent', createdAt: 1_000,
+                tool: { id: 'active', state: 'running', startedAt: null, startUnavailable: true } }),
+            toolBlock({ name: 'CodexAgent', createdAt: 1_000,
+                tool: { id: 'failed', state: 'error', startedAt: 10_000, completedAt: null } })
+        ]
+        expect(buildSessionStatusData({ blocks, goal: null, tasks: [] })?.subagents).toEqual([
+            expect.objectContaining({ id: 'active', state: 'running', startedAt: null, endedAt: null }),
+            expect.objectContaining({ id: 'failed', state: 'error', startedAt: 10_000, endedAt: null })
+        ])
+    })
+
+    it('finds the launch card when the result names an earlier launch first', () => {
+        const blocks: ChatBlock[] = [toolBlock({
+            name: 'Bash',
+            tool: {
+                id: 'bash-1',
+                state: 'completed',
+                input: { command: 'make watch', cwd: '/repo' },
+                result: [
+                    'Command running in background with ID: old-1',
+                    'Command did not complete within its 2m timeout and was moved to the background (ID: bg-9)'
+                ].join('\n'),
+                startedAt: 50
+            }
+        })]
+
+        expect(buildSessionStatusData({
+            goal: null,
+            tasks: [],
+            blocks,
+            backgroundTasks: [{ id: 'bg-9', type: 'local_bash', description: 'Watch' }]
+        })?.terminals).toEqual([
+            { id: 'bg-9', command: 'make watch', cwd: '/repo', startedAt: 50 }
+        ])
+    })
+
+    it('lists Claude background tasks with the command that started them', () => {
         const blocks: ChatBlock[] = [toolBlock({
             name: 'Agent',
             tool: { state: 'completed' },
@@ -110,46 +133,60 @@ describe('buildSessionStatusData', () => {
                 toolBlock({
                     name: 'Bash',
                     tool: {
-                        id: 'bash-2',
+                        id: 'bash-ls',
                         state: 'completed',
-                        input: { command: 'bun test --watch' },
-                        result: [{ type: 'text', text: 'Command running in background with ID: bg-2' }]
+                        input: { command: 'ls tasks' },
+                        result: 'bg-2.output\nbg-3.output'
                     }
                 }),
                 toolBlock({
-                    name: 'Read',
-                    tool: { result: 'Command running in background with ID: not-a-terminal' }
+                    name: 'Bash',
+                    tool: {
+                        id: 'bash-2',
+                        state: 'completed',
+                        input: { command: 'bun test --watch' },
+                        result: [{ type: 'text', text: 'Command was moved to the background (ID: bg-2).' }]
+                    }
                 })
             ]
         })]
 
-        expect(buildSessionStatusData({ goal: null, tasks: [], blocks, messages: [taskNotification('bg-1')] })?.terminals).toEqual([
-            { id: 'bg-2', command: 'bun test --watch', cwd: null, startedAt: 100 }
+        expect(buildSessionStatusData({
+            goal: null,
+            tasks: [],
+            blocks,
+            backgroundTasks: [
+                { id: 'bg-2', type: 'local_bash', description: 'Watch tests' },
+                { id: 'bg-3', type: 'local_bash', description: 'Start server' },
+                { id: 'm-1', type: 'monitor_mcp', description: 'Watch deploy' }
+            ]
+        })?.terminals).toEqual([
+            { id: 'bg-2', command: 'bun test --watch', cwd: null, startedAt: 100 },
+            { id: 'bg-3', command: 'Start server', cwd: null, startedAt: null },
+            { id: 'm-1', command: 'Watch deploy', cwd: null, startedAt: null }
         ])
+        expect(buildSessionStatusData({ goal: null, tasks: [], blocks, backgroundTasks: [] })).toBeNull()
+    })
+
+    it('links a task to its card by call id without reading result text', () => {
+        const blocks: ChatBlock[] = [toolBlock({
+            name: 'Bash',
+            tool: {
+                id: 'call-1',
+                state: 'completed',
+                input: { command: 'bun run dev', cwd: '/repo/web' },
+                result: 'unrelated output',
+                startedAt: 555
+            }
+        })]
+
         expect(buildSessionStatusData({
             goal: null,
             tasks: [],
             blocks,
-            messages: [],
-            backgroundTaskCount: 0
-        })).toBeNull()
-        expect(buildSessionStatusData({
-            goal: null,
-            tasks: [],
-            blocks: [],
-            messages: [],
-            backgroundTaskCount: 2
-        })).toMatchObject({ terminals: [], undiscoveredTerminalCount: 2 })
-        expect(buildSessionStatusData({
-            goal: null,
-            tasks: [],
-            blocks,
-            messages: [taskNotification()],
-            backgroundTaskCount: 1
-        })).toMatchObject({
-            terminals: [],
-            undiscoveredTerminalCount: 1,
-            possibleTerminalCommands: ['bun run dev', 'bun test --watch']
-        })
+            backgroundTasks: [{ id: 'bash_1', type: 'local_bash', description: 'dev server', callId: 'call-1' }]
+        })?.terminals).toEqual([
+            { id: 'bash_1', command: 'bun run dev', cwd: '/repo/web', startedAt: 555 }
+        ])
     })
 })

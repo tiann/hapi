@@ -1,4 +1,5 @@
 import Foundation
+import HapiProtocol
 import Observation
 
 /// Theme choice (web `ThemeMode` twin; Android
@@ -48,6 +49,7 @@ public enum AppLanguage: String, CaseIterable, Sendable {
     case english = "en"
     case simplifiedChinese = "zh-Hans"
     case russian = "ru"
+    case japanese = "ja"
 
     /// Unknown/corrupt/absent stored values degrade to ``system``.
     public init(storageKey: String?) {
@@ -65,6 +67,7 @@ public enum AppLanguage: String, CaseIterable, Sendable {
         case .english: return "English"
         case .simplifiedChinese: return "简体中文"
         case .russian: return "Русский"
+        case .japanese: return "日本語"
         }
     }
 }
@@ -109,5 +112,55 @@ public final class LanguagePrefs {
     public func setLanguage(_ language: AppLanguage) {
         self.language = language
         defaults.set(language.storageKey, forKey: Self.languageKey)
+    }
+}
+
+/// Chat reading/transcript preferences persisted in `UserDefaults`.
+@MainActor @Observable
+public final class ReadingPrefs {
+    public private(set) var autoExpandReasoning: Bool
+
+    private let defaults: UserDefaults
+
+    public static let autoExpandReasoningKey = "settings.autoExpandReasoning"
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.autoExpandReasoning = defaults.bool(forKey: Self.autoExpandReasoningKey)
+    }
+
+    public func setAutoExpandReasoning(_ enabled: Bool) {
+        autoExpandReasoning = enabled
+        defaults.set(enabled, forKey: Self.autoExpandReasoningKey)
+    }
+}
+
+/// Per-device push event filter persisted in `UserDefaults`. Sent to each
+/// paired hub on `POST /api/devices/register`; unreadable/absent storage
+/// degrades to all categories enabled.
+@MainActor @Observable
+public final class PushNotificationPrefs {
+    public private(set) var preferences: PushNotificationPreferences
+
+    private let defaults: UserDefaults
+
+    public static let preferencesKey = "settings.pushPreferences"
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        if let data = defaults.data(forKey: Self.preferencesKey),
+           let decoded = try? JSONDecoder().decode(PushNotificationPreferences.self, from: data) {
+            self.preferences = decoded
+        } else {
+            self.preferences = .allEnabled
+        }
+    }
+
+    public func setPreferences(_ preferences: PushNotificationPreferences) {
+        guard self.preferences != preferences else { return }
+        self.preferences = preferences
+        if let encoded = try? JSONEncoder().encode(preferences) {
+            defaults.set(encoded, forKey: Self.preferencesKey)
+        }
     }
 }

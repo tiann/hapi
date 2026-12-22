@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import { Store } from '../store'
 import { RpcRegistry } from '../socket/rpcRegistry'
+import { toSessionSummary } from '@hapi/protocol'
 import { SyncEngine } from './syncEngine'
 
 /**
@@ -83,6 +84,52 @@ describe('SyncEngine.spawnSession preallocates HAPI id for fresh machine spawns'
             const meta = row?.metadata as { flavor?: string; machineId?: string } | null
             expect(meta?.flavor).toBe('claude')
             expect(meta?.machineId).toBe('machine-prealloc')
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('records the group leader on the new session and its list summary', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+
+        try {
+            engine.getOrCreateMachine(
+                'machine-group',
+                { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' },
+                null,
+                'default'
+            )
+            engine.handleMachineAlive({ machineId: 'machine-group', time: Date.now() })
+            ;(engine as unknown as { rpcGateway: { spawnSession: unknown } }).rpcGateway.spawnSession =
+                async (...args: unknown[]) => ({ type: 'success' as const, sessionId: args[17] as string })
+
+            const args: Parameters<SyncEngine['spawnSession']> = ['machine-group', '/tmp/project', 'claude']
+            args[16] = 'default'
+            args[18] = 'leader-session'
+            const result = await engine.spawnSession(...args)
+
+            expect(result.type).toBe('success')
+            if (result.type !== 'success') return
+            expect(store.sessions.getSession(result.sessionId)?.metadata)
+                .toMatchObject({ groupLeaderId: 'leader-session' })
+            expect(toSessionSummary(engine.getSession(result.sessionId)!).metadata?.groupLeaderId)
+                .toBe('leader-session')
+
+            // The CLI adopts the stub with its own metadata, which has no leader.
+            const adopted = engine.adoptPreallocatedSession(
+                result.sessionId,
+                'cli-tag',
+                { path: '/tmp/project', host: 'localhost', flavor: 'claude' },
+                null,
+                'default'
+            )
+            expect(adopted.metadata?.groupLeaderId).toBe('leader-session')
         } finally {
             engine.stop()
         }

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { reduceTimeline } from './reducerTimeline'
+import { buildMessageMetadataLabels } from '@/components/AssistantChat/messages/MessageMetadata'
+import { normalizeAgentRecord } from './normalizeAgent'
+import { aggregateResponseGroups } from '@/lib/assistant-runtime'
+import { buildVisibleChatBlocks } from './toolGroups'
 import { toolDurationMs } from '@/components/ToolCard/toolDuration'
 import type { TracedMessage } from './tracer'
 
@@ -38,6 +42,18 @@ function makeAgentMessage(text: string, overrides?: Partial<TracedMessage>): Tra
 }
 
 describe('reduceTimeline', () => {
+    it('clears an existing Cursor plan card in place', () => {
+        const plan = normalizeAgentRecord('plan', null, 1_700_000_000_000, {
+            type: 'codex', data: { type: 'plan', entries: [{ content: 'Previous task' }] }
+        }) as TracedMessage
+        const clear = normalizeAgentRecord('clear', null, 1_700_000_000_001, {
+            type: 'codex', data: { type: 'plan', entries: [] }
+        }) as TracedMessage
+        const { blocks } = reduceTimeline([plan, clear], makeContext())
+
+        expect(blocks).toMatchObject([{ kind: 'tool-call', tool: { input: { plan: [] }, result: { plan: [] } } }])
+    })
+
     it('renders user text as user-text block', () => {
         const text = 'Hello, this is a normal message'
         const { blocks } = reduceTimeline([makeUserMessage(text)], makeContext())
@@ -161,6 +177,139 @@ describe('reduceTimeline', () => {
         expect((events[0] as any).event.message).toBe('Background command stopped')
     })
 
+    function backgroundCall(createdAt: number): TracedMessage {
+        return {
+            id: `msg-call-${createdAt}`,
+            localId: null,
+            createdAt,
+            role: 'agent',
+            content: [{
+                type: 'tool-call',
+                id: 'call-bg',
+                name: 'Bash',
+                input: { command: 'sleep 30' },
+                description: null,
+                uuid: `u-call-${createdAt}`,
+                parentUUID: null
+            }],
+            isSidechain: false
+        } as unknown as TracedMessage
+    }
+
+    function backgroundResult(
+        content: string,
+        background: unknown,
+        createdAt: number,
+        options?: { isError?: boolean; agentTimestamp?: number | null }
+    ): TracedMessage {
+        return {
+            id: `msg-result-${createdAt}`,
+            localId: null,
+            createdAt,
+            ...(options?.agentTimestamp !== undefined ? { agentTimestamp: options.agentTimestamp } : {}),
+            role: 'agent',
+            content: [{
+                type: 'tool-result',
+                tool_use_id: 'call-bg',
+                content,
+                is_error: options?.isError ?? false,
+                uuid: `u-result-${createdAt}`,
+                parentUUID: null,
+                ...(background === undefined ? {} : { background })
+            }],
+            isSidechain: false
+        } as unknown as TracedMessage
+    }
+
+    function backgroundCard(messages: TracedMessage[]) {
+        const { blocks } = reduceTimeline(messages, makeContext())
+        return blocks.find((block) => block.kind === 'tool-call') as Extract<typeof blocks[number], { kind: 'tool-call' }>
+    }
+
+    it('replaces the Claude launch text with the completion summary on success and failure', () => {
+        const start = { moment: 'start', terminal: { status: 'running' } }
+        const complete = {
+            moment: 'complete', terminal: { status: 'exited', exitCode: 0 }
+        }
+        const succeeded = backgroundCard([
+            backgroundCall(1_700_000_000_000),
+            backgroundResult('Command running in background with ID: bash_1', start, 1_700_000_001_000),
+            backgroundResult('Background command "bun test" completed (exit code 0)', complete, 1_700_000_010_000)
+        ])
+
+        expect(succeeded.tool.state).toBe('completed')
+        expect(succeeded.tool.result).toBe('Background command "bun test" completed (exit code 0)')
+        expect(succeeded.tool.background).toEqual(complete)
+
+        const failedRef = {
+            moment: 'complete', terminal: { status: 'exited', exitCode: 1 }
+        }
+        const failed = backgroundCard([
+            backgroundCall(1_700_000_000_000),
+            backgroundResult('Command running in background with ID: bash_2', start, 1_700_000_001_000),
+            backgroundResult(
+                'Background command "Spawn two research jobs and wait" failed with exit code 1',
+                failedRef,
+                1_700_000_010_000,
+                { isError: true }
+            )
+        ])
+
+        expect(failed.tool.state).toBe('error')
+        expect(failed.tool.result).toBe('Background command "Spawn two research jobs and wait" failed with exit code 1')
+        expect(failed.tool.background).toEqual(failedRef)
+    })
+
+    it('replaces an agy placeholder with the completion output', () => {
+        const start = { moment: 'start', terminal: { status: 'running' } }
+        const complete = {
+            moment: 'complete', terminal: { status: 'exited', exitCode: 0 }
+        }
+        const card = backgroundCard([
+            backgroundCall(1_700_000_000_000),
+            backgroundResult('Running in the background. The result appears when agy reports it.', start, 1_700_000_001_000),
+            backgroundResult('done', complete, 1_700_000_010_000)
+        ])
+
+        expect(card.tool.result).toBe('done')
+        expect(card.tool.background).toEqual(complete)
+    })
+
+    it('does not let a replayed start result overwrite a completed result or its completion time', () => {
+        const complete = {
+            moment: 'complete', terminal: { status: 'exited', exitCode: 0 }
+        }
+        const stale = { moment: 'start', terminal: { status: 'running' } }
+        const card = backgroundCard([
+            backgroundCall(1_700_000_000_000),
+            backgroundResult('done', complete, 1_700_000_005_000),
+            backgroundResult('Running in the background.', stale, 1_700_000_009_000)
+        ])
+
+        expect(card.tool.result).toBe('done')
+        expect(card.tool.completedAt).toBe(1_700_000_005_000)
+        expect(card.tool.background).toEqual(complete)
+    })
+
+    it('keeps error state and execCompletedAt when a late start arrives after completion', () => {
+        const failed = { moment: 'complete', terminal: { status: 'exited', exitCode: 1 } }
+        const start = { moment: 'start', terminal: { status: 'running' } }
+        const card = backgroundCard([
+            backgroundCall(1_700_000_000_000),
+            backgroundResult('failed output', failed, 1_700_000_005_000, { isError: true }),
+            backgroundResult('Command running in background with ID: bash_1', start, 1_700_000_009_000, {
+                isError: false,
+                agentTimestamp: 1_700_000_001_000
+            })
+        ])
+
+        expect(card.tool.state).toBe('error')
+        expect(card.tool.result).toBe('failed output')
+        expect(card.tool.completedAt).toBe(1_700_000_005_000)
+        expect(card.tool.execCompletedAt).toBeNull()
+        expect(card.tool.background).toEqual(failed)
+    })
+
     it('suppresses sentinel reply to task-notification (summary path)', () => {
         const notifMsg: TracedMessage = {
             id: 'msg-notif',
@@ -236,6 +385,173 @@ describe('reduceTimeline', () => {
         }])
     })
 
+    it.each([false, true])('preserves persisted Codex duration through hydration and tail reload (usage first: %s)', (usageFirst) => {
+        const usage = { type: 'token_count', flavor: 'codex', model: 'gpt-5.4',
+            info: { last_token_usage: { input_tokens: 100, output_tokens: 10 } } }
+        const duration = { type: 'turn_duration', flavor: 'codex', durationMs: 39_426 }
+        const tail = [
+            { type: 'message', message: 'Completed answer' },
+            ...(usageFirst ? [usage, duration] : [duration, usage]),
+            // A late usage update must not erase the persisted duration.
+            usage
+        ].map((data, index) => normalizeAgentRecord(`tail-${index}`, null, 100_000 + index, { type: 'codex', data: { ...data, turn_id: 'round' } })).filter((message): message is TracedMessage => message !== null)
+        for (const withUser of [true, false]) {
+            const messages = withUser
+                ? [makeUserMessage('prompt', { invokedAt: 1 }), ...tail]
+                : JSON.parse(JSON.stringify(tail)) as TracedMessage[]
+            const { blocks } = reduceTimeline(messages, makeContext())
+            const visible = buildVisibleChatBlocks(blocks, { hasMoreMessages: !withUser })
+            const summary = aggregateResponseGroups(visible).get('tail-0:0')?.roundSummary
+            expect(summary).toMatchObject({ provider: 'codex', durationMs: 39_426, numTurns: 1,
+                usage: { input_tokens: 100, output_tokens: 10 },
+                modelUsage: { 'gpt-5.4': { inputTokens: 100, outputTokens: 10 } } })
+        }
+    })
+
+    it('keeps the existing latest-usage model policy when a persisted duration is present', () => {
+        const messages = [
+            { type: 'message', message: 'answer' },
+            { type: 'turn_duration', flavor: 'codex', durationMs: 1000 },
+            ...['old-model', 'new-model'].map(model => ({ type: 'token_count', flavor: 'codex', model,
+                info: { last_token_usage: { input_tokens: 100, output_tokens: 10 } } }))
+        ].map((data, index) => normalizeAgentRecord(`model-${index}`, null, index, { type: 'codex', data: { ...data, turn_id: 'round' } }))
+            .filter((message): message is TracedMessage => message !== null)
+        const { blocks } = reduceTimeline(messages, makeContext())
+        expect(blocks[0]).toMatchObject({ roundSummary: { durationMs: 1000,
+            modelUsage: { 'new-model': { inputTokens: 100, outputTokens: 10 } } } })
+        expect((blocks[0] as { roundSummary?: { modelUsage: unknown } }).roundSummary?.modelUsage).not.toHaveProperty('old-model')
+    })
+
+    it.each(['message', 'tool-call'] as const)('binds late metadata to its %s turn across queued user messages', (type) => {
+        const wire = (id: string, turn_id: string, data: Record<string, unknown>) => normalizeAgentRecord(id, null, 1000, {
+            type: 'codex', data: { ...data, turn_id }
+        })!
+        const answer = type === 'message' ? { type, message: 'first answer' }
+            : { type, name: 'ExitPlanMode', callId: 'plan-first', input: { plan: '# First' } }
+        const first = wire('first', 'turn-1', answer)
+        const second = wire('second', 'turn-2', { type: 'message', message: 'second answer' })
+        const usage = (turnId: string) => wire(`usage-${turnId}`, turnId, { type: 'token_count', flavor: 'codex',
+            model: 'gpt-5.4', info: { last_token_usage: { input_tokens: 100, output_tokens: 10 } } })
+        const duration = wire('duration', 'turn-1', { type: 'turn_duration', flavor: 'codex', durationMs: 39_426 })
+        const { blocks } = reduceTimeline([first, makeUserMessage('queued next prompt'), second, usage('turn-2'), duration, usage('turn-1')], makeContext())
+        const firstBlock = blocks.find(block => block.kind === (type === 'message' ? 'agent-text' : 'tool-call'))!
+        expect(firstBlock).toMatchObject({ roundSummary: { turnId: 'turn-1', durationMs: 39_426, numTurns: 1 } })
+        const secondBlock = blocks.find(block => block.id === 'second:0')!
+        expect(secondBlock).toMatchObject({ roundSummary: { turnId: 'turn-2', numTurns: 1 } })
+        expect((secondBlock as { roundSummary?: { durationMs?: number } }).roundSummary?.durationMs).toBeUndefined()
+    })
+
+    it('does not carry a previous native turn duration into a later summary in the same response group', () => {
+        const messages = [
+            { turn_id: 'first', type: 'message', message: 'first' },
+            { turn_id: 'first', type: 'turn_duration', flavor: 'codex', durationMs: 1000 },
+            { turn_id: 'second', type: 'message', message: 'second' },
+            { turn_id: 'second', type: 'token_count', flavor: 'codex', model: 'gpt-5.4',
+                info: { last_token_usage: { input_tokens: 100, output_tokens: 10 } } }
+        ].map((data, index) => normalizeAgentRecord(`turn-${index}`, null, index, { type: 'codex', data })!)
+        const { blocks } = reduceTimeline(messages, makeContext())
+        expect(blocks[0]).toMatchObject({ roundSummary: { turnId: 'second', numTurns: 1 } })
+        expect((blocks[0] as { roundSummary?: { durationMs?: number } }).roundSummary?.durationMs).toBeUndefined()
+    })
+
+    it('keeps legacy Codex Round usage when the persisted answer has no native turn ID', () => {
+        const messages = [
+            { type: 'message', message: 'legacy answer' },
+            { type: 'token_count', flavor: 'codex', turn_id: 'turn', model: 'gpt-5.4',
+                info: { last_token_usage: { input_tokens: 100, output_tokens: 10 } } },
+            { type: 'turn_duration', flavor: 'codex', turn_id: 'turn', durationMs: 39_426 }
+        ].map((data, index) => normalizeAgentRecord(`legacy-${index}`, null, index, { type: 'codex', data })!)
+        const { blocks } = reduceTimeline(messages, makeContext())
+        expect(blocks[0]).toMatchObject({ roundSummary: { provider: 'codex', numTurns: 1,
+            usage: { input_tokens: 100, output_tokens: 10 },
+            modelUsage: { 'gpt-5.4': { inputTokens: 100, outputTokens: 10 } } } })
+        expect((blocks[0] as { roundSummary?: { durationMs?: number } }).roundSummary?.durationMs).toBeUndefined()
+    })
+
+    it('keeps the generation pair when token usage arrives after the turn duration', () => {
+        const messages = [
+            { turn_id: 'turn', type: 'message', message: 'answer' },
+            { turn_id: 'turn', type: 'turn_duration', flavor: 'codex', durationMs: 4_000, generationMs: 2_200, generationOutputTokens: 50 },
+            { turn_id: 'turn', type: 'token_count', flavor: 'codex', model: 'gpt-5.4',
+                info: { last_token_usage: { input_tokens: 100, output_tokens: 10 } } }
+        ].map((data, index) => normalizeAgentRecord(`late-usage-${index}`, null, index, { type: 'codex', data })!)
+        const { blocks } = reduceTimeline(messages, makeContext())
+        expect(blocks[0]).toMatchObject({ roundSummary: { provider: 'codex', turnId: 'turn', numTurns: 1,
+            durationMs: 4_000, generationMs: 2_200, generationOutputTokens: 50,
+            usage: { input_tokens: 100, output_tokens: 10 },
+            modelUsage: { 'gpt-5.4': { inputTokens: 100, outputTokens: 10 } } } })
+        expect(buildMessageMetadataLabels({ roundSummary: (blocks[0] as { roundSummary?: Record<string, unknown> }).roundSummary as never }))
+            .toContain('Round: 4s · 1 turn · 22.7 tok/s')
+    })
+
+    it('carries the Codex generation pair into the round summary for the tok/s footer', () => {
+        const messages = [
+            { turn_id: 'turn', type: 'message', message: 'answer' },
+            { turn_id: 'turn', type: 'token_count', flavor: 'codex', model: 'gpt-5.4',
+                info: { last_token_usage: { input_tokens: 100, output_tokens: 10 } } },
+            { turn_id: 'turn', type: 'turn_duration', flavor: 'codex', durationMs: 4_000, generationMs: 2_200, generationOutputTokens: 50 }
+        ].map((data, index) => normalizeAgentRecord(`generation-${index}`, null, index, { type: 'codex', data })!)
+        const { blocks } = reduceTimeline(messages, makeContext())
+        expect(blocks[0]).toMatchObject({ roundSummary: { provider: 'codex', turnId: 'turn',
+            durationMs: 4_000, generationMs: 2_200, generationOutputTokens: 50 } })
+        expect(buildMessageMetadataLabels({ roundSummary: (blocks[0] as { roundSummary?: Record<string, unknown> }).roundSummary as never }))
+            .toContain('Round: 4s · 1 turn · 22.7 tok/s')
+    })
+
+    it('rejects unmatched Codex metadata when the response has a different native turn ID', () => {
+        const messages = [
+            { type: 'message', message: 'new answer', turn_id: 'new' },
+            { type: 'token_count', flavor: 'codex', turn_id: 'old', model: 'gpt-5.4',
+                info: { last_token_usage: { input_tokens: 100, output_tokens: 10 } } },
+            { type: 'turn_duration', flavor: 'codex', turn_id: 'old', durationMs: 39_426 }
+        ].map((data, index) => normalizeAgentRecord(`unmatched-${index}`, null, index, { type: 'codex', data })!)
+        const { blocks } = reduceTimeline(messages, makeContext())
+        expect((blocks[0] as { roundSummary?: unknown }).roundSummary).toBeUndefined()
+    })
+
+    it('ignores older Codex metadata after a newer native turn summary in the same group', () => {
+        const messages = [
+            { turn_id: 'first', type: 'message', message: 'first' },
+            { turn_id: 'second', type: 'message', message: 'second' },
+            { turn_id: 'second', type: 'token_count', flavor: 'codex', model: 'new-model',
+                info: { last_token_usage: { input_tokens: 200, output_tokens: 20 } } },
+            { turn_id: 'first', type: 'turn_duration', flavor: 'codex', durationMs: 1000 },
+            { turn_id: 'first', type: 'token_count', flavor: 'codex', model: 'old-model',
+                info: { last_token_usage: { input_tokens: 100, output_tokens: 10 } } }
+        ].map((data, index) => normalizeAgentRecord(`late-${index}`, null, index, { type: 'codex', data })!)
+        const { blocks } = reduceTimeline(messages, makeContext())
+        expect(blocks[0]).toMatchObject({ roundSummary: { turnId: 'second',
+            usage: { input_tokens: 200, output_tokens: 20 },
+            modelUsage: { 'new-model': { inputTokens: 200, outputTokens: 20 } } } })
+        expect((blocks[0] as { roundSummary?: { durationMs?: number } }).roundSummary?.durationMs).toBeUndefined()
+    })
+
+    it('preserves completed Round summaries on plan cards scoped to each native turn', () => {
+        const messages: TracedMessage[] = []
+        for (const [index, turnId] of ['first', 'second'].entries()) {
+            messages.push(makeUserMessage(`prompt ${turnId}`, { id: `user-${turnId}` }))
+            const callId = `codex-plan-state:${turnId}`
+            for (const [messageIndex, data] of [
+                { type: 'tool-call', name: 'update_plan', callId, input: { plan: [{ step: turnId, status: 'completed' }] } },
+                { type: 'tool-call-result', callId, output: { status: 'updated' } },
+                { type: 'message', message: `${turnId} answer` },
+                { type: 'token_count', flavor: 'codex', model: 'gpt-5.4',
+                    info: { last_token_usage: { input_tokens: 100 * (index + 1), output_tokens: 10 } } },
+                { type: 'turn_duration', flavor: 'codex', durationMs: 1000 * (index + 1) }
+            ].entries()) {
+                messages.push(normalizeAgentRecord(`${turnId}-${messageIndex}`, null, messages.length,
+                    { type: 'codex', data: { ...data, turn_id: turnId } })!)
+            }
+        }
+        const { blocks } = reduceTimeline(messages, makeContext())
+        const plans = blocks.filter(block => block.kind === 'tool-call')
+        expect(plans).toHaveLength(2)
+        for (const [index, plan] of plans.entries()) {
+            expect(plan).toMatchObject({ roundSummary: { turnId: index === 0 ? 'first' : 'second',
+                durationMs: 1000 * (index + 1), usage: { input_tokens: 100 * (index + 1) } } })
+        }
+    })
+
     it('does not derive a Round summary from unmarked token usage', () => {
         const assistant = makeAgentMessage('Imported Codex answer', {
             id: 'imported-codex-answer',
@@ -309,6 +625,49 @@ describe('reduceTimeline', () => {
         const agentTextBlock = blocks.find(b => b.kind === 'agent-text') as any
         expect(agentTextBlock).toBeDefined()
         expect(agentTextBlock.model).toBeUndefined()
+    })
+
+    it('drops empty reasoning so it does not split adjacent tool calls', () => {
+        const row = (id: string, content: unknown[], offset: number): TracedMessage => ({
+            id,
+            localId: null,
+            createdAt: 1_700_000_000_000 + offset,
+            role: 'agent',
+            content,
+            isSidechain: false
+        } as TracedMessage)
+        const toolCall = (id: string) => ({
+            type: 'tool-call', id, name: 'Bash', input: { command: 'ls' }, description: null, uuid: id, parentUUID: null
+        })
+        const emptyThinking = (id: string) => ({ type: 'reasoning', text: '', uuid: id, parentUUID: null })
+
+        const { blocks } = reduceTimeline([
+            row('row-1', [toolCall('tool-1')], 0),
+            row('row-2', [emptyThinking('thinking-2'), toolCall('tool-2')], 100),
+            row('row-3', [emptyThinking('thinking-3'), toolCall('tool-3')], 200)
+        ], makeContext())
+
+        expect(blocks.some((block) => block.kind === 'agent-reasoning')).toBe(false)
+        const visible = buildVisibleChatBlocks(blocks, { hasMoreMessages: false, groupingMode: 'grouped' })
+        expect(visible).toHaveLength(1)
+        expect(visible[0]).toMatchObject({ kind: 'tool-group', tools: [{ id: 'tool-1' }, { id: 'tool-2' }, { id: 'tool-3' }] })
+    })
+
+    it('creates a streamed reasoning block once its first non-empty snapshot arrives', () => {
+        const snapshot = (id: string, text: string, offset: number): TracedMessage => ({
+            id,
+            localId: null,
+            createdAt: 1_700_000_000_000 + offset,
+            role: 'agent',
+            content: [{ type: 'reasoning', text, uuid: id, streamId: 'reasoning-stream-1', parentUUID: null }],
+            isSidechain: false
+        } as TracedMessage)
+
+        const { blocks } = reduceTimeline([snapshot('row-1', '', 0), snapshot('row-2', 'thinking', 100)], makeContext())
+
+        expect(blocks.filter((block) => block.kind === 'agent-reasoning')).toMatchObject([
+            { id: 'reasoning-stream-1', text: 'thinking' }
+        ])
     })
 
     it('collapses reasoning snapshots with the same stream id', () => {
@@ -446,7 +805,8 @@ describe('reduceTimeline', () => {
         expect(textBlocks).toHaveLength(2)
         expect(textBlocks[0]).toMatchObject({
             id: 'text-stream-1',
-            text: 'first second'
+            text: 'first second',
+            sourceMessageIds: ['text-row-1', 'text-row-2']
         })
         expect(textBlocks[1]).toMatchObject({
             id: 'text-row-3:0',
@@ -848,6 +1208,122 @@ describe('reduceTimeline', () => {
         // the same object reference, so that subsequent permission/result
         // mutations land on the rendered block instead of a stale clone.
         expect(toolBlocksById.get('tc-1')).toBe(toolBlock)
+    })
+
+    it.each([
+        { knownFinish: null, sameTurn: true },
+        { knownFinish: 1_700_000_001_000, sameTurn: true },
+        { knownFinish: 1_700_000_001_000, sameTurn: false }
+    ])('preserves a known finish only for its own child turn: %j', ({ knownFinish, sameTurn }) => {
+        const event = (id: string, createdAt: number, content: { type: string } & Record<string, unknown>): TracedMessage => ({
+            id, localId: null, createdAt, role: 'event', isSidechain: false,
+            content: { cardId: 'codex-agent:child', agentId: 'child', ...content }
+        })
+        const messages = [event('old-trace', 1_700_000_000_000, {
+            type: 'agent-run-trace', message: { type: 'message', message: 'Done' }
+        })]
+        if (knownFinish !== null) messages.push(event('live-completion', knownFinish, {
+            type: 'agent-run-update', status: 'completed', agentTurnId: 'turn-a', startedAt: 1_700_000_000_000, completedAt: knownFinish
+        }))
+        messages.push(event('history-completion', 1_700_086_400_000, {
+            type: 'agent-run-update', status: sameTurn ? 'completed' : 'failed', completedAt: null, agentTurnId: sameTurn ? 'turn-a' : 'turn-b'
+        }))
+        const { blocks } = reduceTimeline(messages, makeContext())
+        const block = blocks.find(block => block.kind === 'tool-call')
+        expect(block?.kind).toBe('tool-call')
+        if (block?.kind !== 'tool-call') throw new Error('Missing agent card')
+        expect(block.tool.state).toBe(sameTurn ? 'completed' : 'error')
+        expect(block.tool.completedAt).toBe(sameTurn ? knownFinish : null)
+        expect(toolDurationMs(block.tool)).toBe(knownFinish === null || !sameTurn ? null : 1_000)
+    })
+
+    it.each([false, true])('keeps unknown recovered finish timing in either delivery order: %s', finishFirst => {
+        const event = (id: string, fields: Record<string, unknown>): TracedMessage => ({
+            id, localId: null, createdAt: 86_400_000, role: 'event', isSidechain: false,
+            content: { type: 'agent-run-update', agentId: 'child', cardId: 'codex-agent:child', agentTurnId: 'a', status: 'completed', startedAt: 1_000, ...fields }
+        })
+        const messages = [event('snapshot', { completedAt: null }), event('queued-finish', {})]
+        if (finishFirst) messages.reverse()
+        const cards = reduceTimeline(messages, makeContext()).blocks.filter(block => block.kind === 'tool-call')
+        expect(cards[0].tool).toMatchObject({ state: 'completed', startedAt: 1_000, completedAt: null })
+        expect(toolDurationMs(cards[0].tool)).toBeNull()
+    })
+
+    it.each(['running', 'completed', 'failed'].flatMap(status => [1_700_000_010_000, null].map(startedAt => ({ status, startedAt }))))(
+        'recovers the latest child turn and scopes its timing across traces and card merges: %j', ({ status, startedAt }) => {
+            const event = (id: string, content: { type: string } & Record<string, unknown>): TracedMessage => ({
+                id, localId: null, createdAt: 1_700_086_400_000, role: 'event', isSidechain: false,
+                content: { agentId: 'child', cardId: 'codex-agent:child', ...content }
+            })
+            const trace = { type: 'agent-run-trace', message: { type: 'message', message: 'New output' } }
+            const completedAt = status === 'running' ? null : 1_700_000_011_000
+            const { blocks } = reduceTimeline([
+                event('old', { type: 'agent-run-update', agentTurnId: 'turn-a', status: 'completed',
+                    startedAt: 1_700_000_000_000, completedAt: 1_700_000_001_000 }),
+                event('new-trace', trace),
+                event('recovery', { type: 'agent-run-update', agentTurnId: 'turn-b', status, startedAt, completedAt }),
+                // A parent tool can merge the fallback card and carries its own clock.
+                event('parent', { type: 'agent-run-update', cardId: 'spawn-card', turn_id: 'parent-turn', status,
+                    startedAt: 1, completedAt: 1_700_086_500_000 }),
+                event('late-trace', trace)
+            ], makeContext())
+            const cards = blocks.filter(block => block.kind === 'tool-call')
+            expect(cards).toHaveLength(1)
+            const tool = cards[0].tool
+            expect(tool.state).toBe(status === 'failed' ? 'error' : status)
+            expect(tool.startedAt).toBe(startedAt)
+            expect(tool.completedAt).toBe(completedAt)
+            expect(tool.startUnavailable).toBe(startedAt === null)
+            expect(toolDurationMs(tool)).toBe(startedAt !== null && completedAt !== null ? 1_000 : null)
+        }
+    )
+
+    it.each([false, true].flatMap(startFirst => [false, true].map(nativeStart => ({ startFirst, nativeStart }))))(
+        'distinguishes native and delivery start times in both recovery orders: %j', ({ startFirst, nativeStart }) => {
+        const event = (id: string, fields: Record<string, unknown>): TracedMessage => ({
+            id, localId: null, createdAt: 86_400_000, role: 'event', isSidechain: false,
+            content: { type: 'agent-run-update', agentId: 'child', cardId: 'codex-agent:child', agentTurnId: 'a', status: 'running', ...fields }
+        })
+        const messages = [event('snapshot', { startedAt: null }), event('queued-start', nativeStart ? { startedAt: 1_000 } : {})]
+        if (startFirst) messages.reverse()
+        let cards = reduceTimeline(messages, makeContext()).blocks.filter(block => block.kind === 'tool-call')
+        expect(cards[0].tool).toMatchObject({ state: 'running', startedAt: nativeStart ? 1_000 : null, startUnavailable: !nativeStart })
+        messages.push(event('native-finish', { status: 'completed', startedAt: 1_000, completedAt: 2_000 }))
+        cards = reduceTimeline(messages, makeContext()).blocks.filter(block => block.kind === 'tool-call')
+        expect(cards[0].tool).toMatchObject({ state: 'completed', startedAt: 1_000, completedAt: 2_000, startUnavailable: false })
+    })
+
+    it.each(['running', 'completed', 'failed'].flatMap(status => ['agent-run-start', 'agent-run-update'].map(type => ({ status, type }))))(
+        'keeps the child status authoritative over queued parent tools: %j', ({ status, type }) => {
+        const event = (id: string, fields: Record<string, unknown>): TracedMessage => ({
+            id, localId: null, createdAt: 86_400_000, role: 'event', isSidechain: false,
+            content: { type: 'agent-run-update', agentId: 'grandchild', cardId: 'codex-agent:grandchild', ...fields }
+        })
+        const messages = [event('child-history', { agentTurnId: 'a', status, startedAt: null, completedAt: null }),
+            event('queued-parent', { type, cardId: 'spawn-card', status: status === 'running' ? 'completed' : 'running', summary: 'Original task' })]
+        // Reattachment deduplicates the same rows at the hub; their order stays unchanged.
+        for (let replay = 0; replay < 2; replay++) {
+            const cards = reduceTimeline(messages, makeContext()).blocks.filter(block => block.kind === 'tool-call')
+            expect(cards).toHaveLength(1)
+            expect(cards[0].tool.state).toBe(status === 'failed' ? 'error' : status)
+            expect(cards[0].tool.input).toMatchObject({ agentStatus: status, summary: 'Original task' })
+        }
+    })
+
+    it.each(['completed', 'failed'])('retains recovered %s status and timing across queued updates', status => {
+        const event = (id: string, fields: Record<string, unknown>): TracedMessage => ({
+            id, localId: null, createdAt: 86_400_000, role: 'event', isSidechain: false,
+            content: { type: 'agent-run-update', agentId: 'child', cardId: 'codex-agent:child', agentTurnId: 'a', ...fields }
+        })
+        const messages = [event('snapshot', { status, startedAt: null, completedAt: 2_000 })]
+        for (const next of [event('queued-start', { status: 'running', startedAt: 1_000, completedAt: null }), event('queued-finish', { status })]) {
+            messages.push(next)
+            const cards = reduceTimeline(messages, makeContext()).blocks.filter(block => block.kind === 'tool-call')
+            expect(cards).toHaveLength(1)
+            expect(cards[0].tool).toMatchObject({ state: status === 'failed' ? 'error' : status,
+                startedAt: 1_000, completedAt: 2_000 })
+            expect(toolDurationMs(cards[0].tool)).toBe(1_000)
+        }
     })
 
     it('aggregates Codex agent-run events into one agent block with child trace', () => {
@@ -1613,5 +2089,58 @@ describe('reduceTimeline', () => {
             summary: 'Inspect README',
             activity: 'Completed: ok'
         })
+    })
+
+    it('renders display-links agent content as a dedicated timeline block', () => {
+        const href = 'https://github.com/tia' + 'nn' + '/hapi/issues/1516'
+        const { blocks } = reduceTimeline([
+            {
+                id: 'msg-links',
+                localId: null,
+                createdAt: 1_700_000_000_000,
+                role: 'agent',
+                content: [{
+                    type: 'display-links',
+                    urls: [{ href, title: 'Issue 1516' }],
+                    uuid: 'u-links',
+                    parentUUID: null
+                }],
+                isSidechain: false
+            } as TracedMessage
+        ], makeContext())
+
+        expect(blocks).toHaveLength(1)
+        expect(blocks[0]).toMatchObject({
+            kind: 'display-links',
+            urls: [{ href: 'https://github.com/tiann/hapi/issues/1516', title: 'Issue 1516' }]
+        })
+        expect(blocks[0].kind).not.toBe('user-text')
+    })
+})
+
+
+describe('Codex cache metadata through the chat pipeline', () => {
+    it.each([undefined, 'gpt-5.4'])('preserves latest-request cache through replay and reload (model: %s)', (model) => {
+        const wire = (id: string, data: Record<string, unknown>) => normalizeAgentRecord(id, id, 1000, {
+            type: 'codex', data: { ...data, turn_id: 'cache-turn' }
+        })!
+        const answer = wire('cache-answer', { type: 'message', message: 'Cached answer' })
+        const usage = (cached: number, id: string) => wire(id, {
+            type: 'token_count', flavor: 'codex', model,
+            info: {
+                total_token_usage: { input_tokens: 10000, cached_input_tokens: 1000, output_tokens: 500 },
+                last_token_usage: { input_tokens: 100, cached_input_tokens: cached, output_tokens: 10 }
+            }
+        })
+        const latest = usage(80, 'cache-latest')
+        const messages = [answer, usage(20, 'cache-earlier'), latest, latest]
+        for (const records of [messages, JSON.parse(JSON.stringify(messages)) as TracedMessage[]]) {
+            const { blocks } = reduceTimeline(records, makeContext())
+            const visible = buildVisibleChatBlocks(blocks, { hasMoreMessages: false })
+            const metadata = aggregateResponseGroups(visible).get('cache-answer:0')!
+            expect(metadata.roundSummary?.usage?.cache_read_input_tokens).toBe(80)
+            expect(buildMessageMetadataLabels(metadata)).toContain('Cached input: 80%')
+            expect(buildMessageMetadataLabels(metadata)).toContain('Tokens: 110 (100 in · 10 out)')
+        }
     })
 })

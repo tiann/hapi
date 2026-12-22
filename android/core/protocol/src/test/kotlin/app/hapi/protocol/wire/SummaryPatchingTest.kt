@@ -73,8 +73,10 @@ class SummaryPatchingTest {
         val permissionOnly = AgentState(requests = mapOf("a" to request("Bash"), "b" to request("Edit")))
         assertEquals(listOf("permission"), SummaryPatching.computePendingRequestKinds(permissionOnly))
 
-        val inputOnly = AgentState(requests = mapOf("a" to request("AskUserQuestion")))
-        assertEquals(listOf("input"), SummaryPatching.computePendingRequestKinds(inputOnly))
+        for (tool in listOf("AskUserQuestion", "CursorAskQuestion", "cursor_ask_question", "CursorCreatePlan")) {
+            val inputOnly = AgentState(requests = mapOf("a" to request(tool)))
+            assertEquals(listOf("input"), SummaryPatching.computePendingRequestKinds(inputOnly), tool)
+        }
 
         // Input encountered first — canonical order is still permission,input.
         val both = AgentState(
@@ -129,12 +131,14 @@ class SummaryPatchingTest {
         metadata: SessionMetadata? = null,
         agentState: AgentState? = null,
         todos: List<TodoItem>? = null,
+        hasConversationContent: Boolean = false,
     ): Session = Session(
         id = "session-1",
         namespace = "default",
         seq = 1,
         createdAt = 1_000,
         updatedAt = 2_000,
+        hasConversationContent = hasConversationContent,
         active = true,
         activeAt = 1_000,
         metadata = metadata,
@@ -163,11 +167,14 @@ class SummaryPatchingTest {
             ),
             agentState = AgentState(requests = mapOf("r1" to request("Bash", createdAt = 50))),
             todos = listOf(TodoItem(content = "a", status = "completed")),
+            hasConversationContent = true,
         )
         val summary = SummaryPatching.toSessionSummary(session)
         assertEquals("session-1", summary.id)
         assertTrue(summary.active)
         assertTrue(summary.thinking)
+        // Carried through for the sidebar's empty-stub hiding (web parity).
+        assertTrue(summary.hasConversationContent)
         assertEquals(false, summary.pinned)
         assertEquals(false, summary.globalPinned)
         assertEquals(3, summary.metadataVersion)
@@ -184,12 +191,58 @@ class SummaryPatchingTest {
     }
 
     @Test
+    fun `lastModelError decodes from hub metadata and reaches the list summary`() {
+        val metadata = HapiJson.decodeFromString(
+            SessionMetadata.serializer(),
+            """{"path":"/p","host":"h","lastModelError":{"eventId":"e1","kind":"timeout","transient":true,""" +
+                """"rawSnippet":"deadline","atTs":1,"priorAssistantClaimsDone":false,"lastUserMessage":"hi"}}"""
+        )
+        val error = metadata.lastModelError!!
+        assertTrue(error.canBridge)
+        assertFalse(error.copy(bridgeable = false).canBridge)
+        assertTrue(error.copy(bridgedForEventId = "e1").recovered)
+        val summary = SummaryPatching.toSessionSummaryMetadata(metadata)
+        assertEquals(error, summary?.lastModelError)
+        assertFalse(SummaryPatching.sameSessionSummaryMetadata(summary, summary?.copy(lastModelError = null)))
+    }
+
+    @Test
+    fun `the summary projection carries the dedup identity apart from the shown id`() {
+        // A row without a flavor shows the Antigravity id but deduplicates by Cursor.
+        val mixed = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(path = "/p", host = "h", machineId = "m1", cursorSessionId = "cu", agySessionId = "agy")
+        )
+        assertEquals("agy", mixed?.agentSessionId)
+        assertEquals(NativeIdDedupIdentity("cursorSessionId", "cu", "m1", null), mixed?.nativeIdDedup)
+        // Kimi ids are shown and resumed but never deduplicated.
+        val kimi = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(path = "/p", host = "h", machineId = "m1", kimiSessionId = "k")
+        )
+        assertEquals("k", kimi?.agentSessionId)
+        assertNull(kimi?.nativeIdDedup)
+        // An identity-only change is not render-irrelevant: the list dedups by it.
+        val codex = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(path = "/p", host = "h", flavor = "codex", machineId = "m1", codexSessionId = "cx")
+        )
+        val bound = codex?.copy(nativeIdDedup = codex.nativeIdDedup?.copy(bindingId = "binding-1"))
+        assertFalse(SummaryPatching.sameSessionSummaryMetadata(codex, bound))
+    }
+
+    @Test
     fun `agentSessionId uses only the known flavor's field, legacy chain otherwise`() {
         // Known flavor: other flavors' ids are ignored, blank collapses to null.
         val claude = SummaryPatching.toSessionSummaryMetadata(
             SessionMetadata(path = "/p", host = "h", flavor = "claude", claudeSessionId = "  ", codexSessionId = "cx")
         )
         assertNull(claude?.agentSessionId)
+
+        val dsh = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(
+                path = "/p", host = "h", flavor = "dsh",
+                codexSessionId = "stale", dshSessionId = "  dsh-1  ",
+            )
+        )
+        assertEquals("dsh-1", dsh?.agentSessionId)
 
         // Unknown flavor: legacy fallback chain, codex first, untrimmed.
         val unknown = SummaryPatching.toSessionSummaryMetadata(
@@ -202,6 +255,11 @@ class SummaryPatchingTest {
             SessionMetadata(path = "/p", host = "h", flavor = null, piSessionId = "pi-1")
         )
         assertNull(piOnly?.agentSessionId)
+
+        val dshLegacy = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(path = "/p", host = "h", flavor = null, dshSessionId = "dsh-legacy")
+        )
+        assertEquals("dsh-legacy", dshLegacy?.agentSessionId)
     }
 
     // ------------------------------------------------- patch application --
@@ -253,6 +311,23 @@ class SummaryPatchingTest {
         assertEquals(1, next.pendingRequestsCount)
         assertEquals(listOf("permission"), next.pendingRequestKinds)
         assertEquals(5, next.agentStateVersion)
+    }
+
+    @Test
+    fun `metadata patch preserves DSH agentSessionId`() {
+        val current = makeSummary(metadataVersion = 1)
+        val next = SummaryPatching.applySessionSummaryPatch(
+            current,
+            SessionPatch(
+                metadata = VersionedValue(
+                    version = 2,
+                    value = SessionMetadata(
+                        path = "/p", host = "h", flavor = "dsh", dshSessionId = "dsh-1",
+                    ),
+                ),
+            ),
+        )
+        assertEquals("dsh-1", next.metadata?.agentSessionId)
     }
 
     @Test

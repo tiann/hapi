@@ -1,10 +1,15 @@
+import type { SessionReadState } from '@hapi/protocol'
+
 export type StoredSession = {
+    contentRevision?: number
+    readState?: SessionReadState
     id: string
     tag: string | null
     namespace: string
     machineId: string | null
     createdAt: number
     updatedAt: number
+    lastUserMessageAt?: number
     pinned: boolean
     globalPinned: boolean
     metadata: unknown | null
@@ -19,6 +24,16 @@ export type StoredSession = {
     todosUpdatedAt: number | null
     teamState: unknown | null
     teamStateUpdatedAt: number | null
+    lastNotifyStatus: string | null
+    lastNotifyAt: number | null
+    lastNotifyNote: string | null
+    blockedAckAt: number | null
+    blockedAckReason: string | null
+    blockedAckKeys: string[] | null
+    lastNotifyClearedAt: number | null
+    lastNotifyReceivedAt: number | null
+    lastNotifyClearedAuthorAt: number | null
+    lastNotifyUpdatedAt: number | null
     active: boolean
     activeAt: number | null
     seq: number
@@ -41,6 +56,8 @@ export type StoredMachine = {
 export type MessageDeliveryState = 'indeterminate'
 
 export type StoredMessage = {
+    deliveryPending?: true
+    contentRevision?: number
     id: string
     sessionId: string
     content: unknown
@@ -48,6 +65,13 @@ export type StoredMessage = {
     seq: number
     localId: string | null
     invokedAt: number | null
+    /** Set when the session-end sweep stamped `invokedAt` without a runtime
+     *  ACK, so a reply can be told apart from one the agent actually got. */
+    sweptAt?: number | null
+    /** When the HUB received this message, vs `createdAt`'s runner clock (#1717). */
+    receivedAt?: number | null
+    /** 1 if the delivery reached the agent, 0 if handled locally, NULL if unknown (#1717). */
+    agentDelivered?: number | null
     scheduledAt: number | null
     /** Omitted for ordinary queued/delivered rows; set when steer outcome is unknown. */
     deliveryState?: MessageDeliveryState
@@ -72,6 +96,15 @@ export type StoredPushSubscription = {
 
 export type NativeDevicePlatform = 'phone' | 'wear' | 'ios'
 
+export type NativePushPreferences = {
+    ready: boolean
+    permissionRequest: boolean
+    inputRequest: boolean
+    modelError: boolean
+}
+
+export type NativePushPreferencesInput = Partial<NativePushPreferences>
+
 export type StoredFcmDevice = {
     id: number
     namespace: string
@@ -85,6 +118,10 @@ export type StoredFcmDevice = {
      * null for legacy phone/Wear registrations.
      */
     pushKey: string | null
+    /**
+     * Per-device push event filter. Null means unset (all event types enabled).
+     */
+    preferences: NativePushPreferences | null
     createdAt: number
     updatedAt: number
 }
@@ -96,6 +133,27 @@ export type StoredScratchlistEntry = {
     createdAt: number
     updatedAt: number
     attachments: import('@hapi/protocol').ScratchlistAttachmentMetadata[]
+}
+
+export type StoredSessionJob = {
+    sessionId: string
+    key: string
+    label: string
+    status: import('@hapi/protocol').AttachedJobStatus
+    done?: number
+    total?: number
+    remaining?: number
+    unit?: string
+    detail?: string
+    runId?: string
+    /** Opt-in terminal wake (#1489). */
+    wakeOnTerminal: boolean
+    wakePrompt?: string
+    /** Dedup: runId for which a wake was already claimed. */
+    wakeEmittedRunId?: string
+    heartbeatAt: number
+    startedAt: number
+    updatedAt: number
 }
 
 export type VersionedUpdateResult<T> =

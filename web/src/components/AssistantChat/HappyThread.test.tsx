@@ -1,15 +1,15 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useState, type ComponentProps } from 'react'
 import { I18nProvider } from '@/lib/i18n-context'
 import {
     ConversationOutlinePanel,
+    anchorMessageIdFromAnchor,
     captureScrollAnchor,
     getHistoryCoverageRetryDelay,
     getPullToLoadState,
     getScrollIntent,
     getScrollToBottomButtonVisibility,
-    hasAppliedHistoryVersion,
     isNestedScrollEvent,
     locateOutlineTargetMessage,
     prependMissingUserSnapshot,
@@ -273,6 +273,91 @@ describe('ConversationOutlinePanel', () => {
 })
 
 describe('scroll anchor helpers', () => {
+    const anchorViewports: HTMLElement[] = []
+    let anchorFixtureId = 0
+    afterEach(() => {
+        for (const viewport of anchorViewports.splice(0)) viewport.remove()
+    })
+
+    function anchorRows(bounds: Array<[number, number]>, viewportBounds: [number, number] = [100, 500]) {
+        const viewport = document.createElement('div')
+        const messages = document.createElement('div')
+        messages.className = 'happy-thread-messages'
+        const prefix = `anchor-fixture-${anchorFixtureId++}`
+        const rows = bounds.map(([top, bottom], index) => {
+            const row = document.createElement('div')
+            row.id = `${prefix}-${index}`
+            vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(rect({ top, bottom }))
+            messages.append(row)
+            return row
+        })
+        viewport.append(messages)
+        document.body.append(viewport)
+        anchorViewports.push(viewport)
+        vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(rect({ top: viewportBounds[0], bottom: viewportBounds[1] }))
+        return { viewport, rows, query: vi.spyOn(viewport, 'querySelectorAll') }
+    }
+
+    it('captures the same preferred row with constant layout reads in a long thread', () => {
+        const { viewport, rows, query } = anchorRows([
+            ...Array.from({ length: 399 }, (_, index): [number, number] => [index * 22 - 9000, index * 22 - 8980]),
+            [80, 180]
+        ])
+        const preferred = rows[399]!
+        for (let frame = 0; frame < 3; frame++) {
+            expect(captureScrollAnchor(viewport, preferred.id)).toEqual({ id: preferred.id, topOffset: -20 })
+        }
+        expect(query).not.toHaveBeenCalled()
+        expect(viewport.getBoundingClientRect).toHaveBeenCalledTimes(3)
+        expect(preferred.getBoundingClientRect).toHaveBeenCalledTimes(3)
+        for (const earlier of rows.slice(0, -1)) expect(earlier.getBoundingClientRect).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        { bounds: [[80, 110], [120, 180]] as Array<[number, number]>, preferred: 1, expected: 0, offset: -20 },
+        { bounds: [[60, 90], [100, 180]] as Array<[number, number]>, preferred: 0, expected: 1, offset: 0 }
+    ])('falls back to the first visible row after crossing a message boundary ($preferred)', ({ bounds, preferred, expected, offset }) => {
+        const { viewport, rows, query } = anchorRows(bounds)
+        expect(captureScrollAnchor(viewport, rows[preferred]!.id)).toEqual({ id: rows[expected]!.id, topOffset: offset })
+        expect(query).toHaveBeenCalledTimes(1)
+    })
+
+    it('uses the original scan when the viewport top is in a gap between rows', () => {
+        const { viewport, rows, query } = anchorRows([[60, 90], [120, 180]])
+        expect(captureScrollAnchor(viewport, rows[1]!.id)).toEqual({ id: rows[1]!.id, topOffset: 20 })
+        expect(query).toHaveBeenCalledTimes(1)
+        expect(rows[0]!.getBoundingClientRect).toHaveBeenCalledTimes(1)
+    })
+
+    it.each(['missing', 'detached', 'outside', 'nested'] as const)('ignores a preferred ID that is %s', (kind) => {
+        const { viewport, rows, query } = anchorRows([[80, 180]])
+        let preferredId = 'missing-anchor-fixture'
+        if (kind === 'detached') {
+            const detached = document.createElement('div')
+            detached.id = 'detached-anchor-fixture'
+            document.body.append(detached)
+            detached.remove()
+            preferredId = detached.id
+        } else if (kind === 'outside') {
+            preferredId = anchorRows([[90, 190]]).rows[0]!.id
+        } else if (kind === 'nested') {
+            const nested = document.createElement('span')
+            nested.id = 'nested-anchor-fixture'
+            rows[0]!.append(nested)
+            vi.spyOn(nested, 'getBoundingClientRect').mockReturnValue(rect({ top: 90, bottom: 190 }))
+            preferredId = nested.id
+        }
+        expect(captureScrollAnchor(viewport, preferredId)).toEqual({ id: rows[0]!.id, topOffset: -20 })
+        expect(query).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([80, 100])('preserves the original intersection rule for a zero-height viewport and row top %s', (top) => {
+        const { viewport, rows } = anchorRows([[top, 180]], [100, 100])
+        const original = captureScrollAnchor(viewport)
+        expect(captureScrollAnchor(viewport, rows[0]!.id)).toEqual(original)
+        expect(original).toEqual(top === 100 ? null : { id: rows[0]!.id, topOffset: -20 })
+    })
+
     it('captures the first visible message relative to the viewport', () => {
         const viewport = document.createElement('div')
         const first = document.createElement('div')
@@ -337,7 +422,7 @@ describe('scroll anchor helpers', () => {
         })
     })
 
-    it('shows the jump button only while scrolling down away from the bottom', () => {
+    it('shows the jump button in either direction away from the bottom', () => {
         const downward = getScrollIntent({
             scrollTop: 610,
             previousScrollTop: 590,
@@ -359,7 +444,7 @@ describe('scroll anchor helpers', () => {
 
         expect(downward.isScrollingDown).toBe(true)
         expect(shouldShowScrollToBottomButton(downward)).toBe(true)
-        expect(shouldShowScrollToBottomButton(upward)).toBe(false)
+        expect(shouldShowScrollToBottomButton(upward)).toBe(true)
         expect(shouldShowScrollToBottomButton(atBottom)).toBe(false)
     })
 
@@ -369,7 +454,7 @@ describe('scroll anchor helpers', () => {
         expect(shouldRenderScrollToBottomButton(false, 0)).toBe(false)
     })
 
-    it('keeps the jump button visible after downward scrolling stops', () => {
+    it('keeps the jump button visible when scrolling stops or reverses', () => {
         const downward = getScrollIntent({
             scrollTop: 610,
             previousScrollTop: 590,
@@ -391,7 +476,7 @@ describe('scroll anchor helpers', () => {
 
         expect(getScrollToBottomButtonVisibility(false, downward)).toBe(true)
         expect(getScrollToBottomButtonVisibility(true, stationary)).toBe(true)
-        expect(getScrollToBottomButtonVisibility(true, upward)).toBe(false)
+        expect(getScrollToBottomButtonVisibility(true, upward)).toBe(true)
     })
 
     it('cancels initial scroll settling when the user scrolls up away from the bottom', () => {
@@ -435,6 +520,24 @@ describe('scroll anchor helpers', () => {
         expect(shouldCancelInitialScrollSettling(intent, false)).toBe(false)
     })
 
+    it('resolves a streamed card anchor to its raw message id, not the stream id', () => {
+        // A Pi assistant card renders with its stream id in the DOM id, while
+        // the store protects rows by canonical message id.
+        const group = document.createElement('div')
+        group.id = 'hapi-message-agent-text:stream-abc:0'
+        group.setAttribute('data-hapi-source-message-ids', 'raw-msg-1 raw-msg-2')
+        document.body.append(group)
+
+        expect(anchorMessageIdFromAnchor({ id: group.id, topOffset: 0 })).toBe('raw-msg-1')
+
+        group.remove()
+    })
+
+    it('falls back to the DOM id for kinds that embed a raw message id', () => {
+        expect(anchorMessageIdFromAnchor({ id: 'hapi-message-user-text:raw-msg-9', topOffset: 0 }))
+            .toBe('raw-msg-9')
+    })
+
     it('restores the captured message to the same viewport offset', () => {
         const viewport = document.createElement('div')
         const message = document.createElement('div')
@@ -450,11 +553,6 @@ describe('scroll anchor helpers', () => {
         expect(viewport.scrollTop).toBe(250)
 
         viewport.remove()
-    })
-
-    it('waits until assistant-ui has applied the loaded history version', () => {
-        expect(hasAppliedHistoryVersion(4, 4)).toBe(false)
-        expect(hasAppliedHistoryVersion(4, 5)).toBe(true)
     })
 })
 

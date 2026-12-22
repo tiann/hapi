@@ -1,10 +1,10 @@
 import { logger } from '@/ui/logger'
-import { readdir, stat } from 'fs/promises'
+import { readdir, realpath, stat } from 'fs/promises'
 import { basename, join, resolve } from 'path'
-import type { DirectoryEntry, ListDirectoryResponse, StatFilesResponse } from '@hapi/protocol/apiTypes'
+import type { DirectoryEntry, FileMetadataEntry, ListDirectoryResponse, StatFilesResponse } from '@hapi/protocol/apiTypes'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
-import { validatePath } from '../pathSecurity'
+import { resolveRealPathWithinWorkingDirectory, validatePath } from '../pathSecurity'
 import { getErrorMessage, rpcError } from '../rpcResponses'
 
 interface ListDirectoryRequest {
@@ -19,6 +19,11 @@ interface GetDirectoryTreeRequest {
 interface StatFilesRequest {
     paths: string[]
 }
+
+const STAT_FILES_BATCH_SIZE = 16
+
+type StatFileEntry = NonNullable<StatFilesResponse['entries']>[number]
+
 
 interface TreeNode {
     name: string
@@ -97,7 +102,7 @@ export function registerDirectoryHandlers(rpcHandlerManager: RpcHandlerManager, 
         }
     })
 
-    rpcHandlerManager.registerHandler<StatFilesRequest, StatFilesResponse>(RPC_METHODS.StatFiles, async (data) => {
+    rpcHandlerManager.registerHandler<StatFilesRequest, StatFilesResponse>(RPC_METHODS.StatFiles, async (data, signal) => {
         if (!Array.isArray(data.paths) || data.paths.length > 500) {
             return rpcError('Invalid file paths')
         }
@@ -109,19 +114,48 @@ export function registerDirectoryHandlers(rpcHandlerManager: RpcHandlerManager, 
             }
         }
 
-        const entries = await Promise.all(data.paths.map(async (path) => {
-            try {
-                const stats = await stat(resolve(workingDirectory, path))
-                return {
-                    path,
-                    size: stats.size,
-                    modified: stats.mtime.getTime()
+        if (data.paths.length === 0) {
+            return { success: true, entries: [] }
+        }
+
+        const resolvedWorkingDirectory = await realpath(workingDirectory).catch(() => null)
+        if (!resolvedWorkingDirectory) {
+            return { success: true, entries: data.paths.map((path) => ({ path })) }
+        }
+
+        const entries: StatFileEntry[] = []
+        for (let index = 0; index < data.paths.length; index += STAT_FILES_BATCH_SIZE) {
+            signal?.throwIfAborted()
+            const batch = data.paths.slice(index, index + STAT_FILES_BATCH_SIZE)
+            entries.push(...await Promise.all(batch.map(async (path) => {
+                try {
+                    const resolvedPath = await resolveRealPathWithinWorkingDirectory(
+                        path,
+                        workingDirectory,
+                        resolvedWorkingDirectory
+                    )
+                    if (!resolvedPath) {
+                        return { path }
+                    }
+                    const stats = await stat(resolvedPath)
+                    const type: FileMetadataEntry['type'] = stats.isFile()
+                        ? 'file'
+                        : stats.isDirectory()
+                            ? 'directory'
+                            : 'other'
+                    return {
+                        path,
+                        type,
+                        size: stats.size,
+                        modified: stats.mtime.getTime()
+                    }
+                } catch (error) {
+                    logger.debug(`Failed to stat ${path}:`, error)
+                    return { path }
                 }
-            } catch (error) {
-                logger.debug(`Failed to stat ${path}:`, error)
-                return { path }
-            }
-        }))
+            })))
+        }
+        signal?.throwIfAborted()
 
         return { success: true, entries }
     })

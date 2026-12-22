@@ -19,6 +19,8 @@ interface KimiLoopOptions {
     model?: string;
     resumeSessionId?: string;
     onSessionReady?: (session: KimiSession) => void;
+    onEffortRollback?: (effort: string | null) => void;
+    getQueuedModel?: () => string | null;
 }
 
 export async function kimiLoop(opts: KimiLoopOptions): Promise<void> {
@@ -40,10 +42,6 @@ export async function kimiLoop(opts: KimiLoopOptions): Promise<void> {
         permissionMode: opts.permissionMode ?? 'default'
     });
 
-    if (opts.resumeSessionId) {
-        session.onSessionFound(opts.resumeSessionId);
-    }
-
     const getCurrentModel = (): string | undefined => {
         const sessionModel = session.getModel();
         return sessionModel != null ? sessionModel : opts.model;
@@ -57,7 +55,9 @@ export async function kimiLoop(opts: KimiLoopOptions): Promise<void> {
             model: getCurrentModel()
         }),
         runRemote: (instance) => kimiRemoteLauncher(instance, {
-            model: getCurrentModel()
+            model: getCurrentModel(),
+            onEffortRollback: opts.onEffortRollback,
+            getQueuedModel: opts.getQueuedModel
         }),
         onSessionReady: opts.onSessionReady
     });

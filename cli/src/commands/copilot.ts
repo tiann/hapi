@@ -3,9 +3,10 @@ import { authAndSetupMachineIfNeeded } from '@/ui/auth'
 import { initializeToken } from '@/ui/tokenInit'
 import { maybeAutoStartServer } from '@/utils/autoStartServer'
 import type { CommandDefinition } from './types'
-import { COPILOT_PERMISSION_MODES } from '@hapi/protocol/modes'
-import type { CopilotPermissionMode } from '@hapi/protocol/types'
+import { Flavors } from '@hapi/protocol/modes'
+import type { PermissionModeOf } from '@hapi/protocol/types'
 import { isCopilotAgentMode, type CopilotAgentMode } from '@hapi/protocol'
+import { parseFlavorPermissionMode, permissionModeForFlag } from './agentCommandOptions'
 
 export const copilotCommand: CommandDefinition = {
     name: 'copilot',
@@ -15,8 +16,9 @@ export const copilotCommand: CommandDefinition = {
             const options: {
                 startedBy?: 'runner' | 'terminal'
                 startingMode?: 'local' | 'remote'
-                permissionMode?: CopilotPermissionMode
+                permissionMode?: PermissionModeOf<typeof Flavors.copilot>
                 model?: string
+                effort?: string
                 copilotAgentMode?: CopilotAgentMode
                 resumeSessionId?: string
                 existingSessionId?: string
@@ -27,6 +29,7 @@ export const copilotCommand: CommandDefinition = {
 
             for (let i = 0; i < commandArgs.length; i++) {
                 const arg = commandArgs[i]
+                const flagMode = hasExplicitPermissionMode ? undefined : permissionModeForFlag(arg, Flavors.copilot)
                 if (arg === '--started-by') {
                     options.startedBy = commandArgs[++i] as 'runner' | 'terminal'
                 } else if (arg === '--hapi-starting-mode') {
@@ -50,14 +53,12 @@ export const copilotCommand: CommandDefinition = {
                     }
                     options.existingSessionId = sessionId
                 } else if (arg === '--permission-mode') {
-                    const mode = commandArgs[++i]
-                    if (!mode || !(COPILOT_PERMISSION_MODES as readonly string[]).includes(mode)) {
-                        throw new Error(`Invalid --permission-mode value: ${mode ?? '(missing)'}`)
-                    }
-                    options.permissionMode = mode as CopilotPermissionMode
+                    const parsed = parseFlavorPermissionMode(commandArgs, i, Flavors.copilot)
+                    options.permissionMode = parsed.mode
+                    i = parsed.nextIndex
                     hasExplicitPermissionMode = true
-                } else if (arg === '--yolo' && !hasExplicitPermissionMode) {
-                    options.permissionMode = 'yolo'
+                } else if (flagMode !== undefined) {
+                    options.permissionMode = flagMode
                 } else if (arg === '--resume') {
                     const sessionId = commandArgs[++i]
                     if (!sessionId) {
@@ -70,6 +71,12 @@ export const copilotCommand: CommandDefinition = {
                         throw new Error('Missing --model value')
                     }
                     options.model = model
+                } else if (arg === '--effort') {
+                    const effort = commandArgs[++i]
+                    if (!effort) {
+                        throw new Error('Missing --effort value')
+                    }
+                    options.effort = effort
                 } else if (arg === '--copilot-agent-mode' || arg === '--mode') {
                     const mode = commandArgs[++i]
                     if (!mode || !isCopilotAgentMode(mode)) {

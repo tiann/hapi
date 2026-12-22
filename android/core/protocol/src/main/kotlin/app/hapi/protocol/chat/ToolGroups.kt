@@ -35,6 +35,7 @@ class ToolGroupBlock(
     val activityTitle: String?,
     /** `'default' | 'codex-exploration'`. */
     val presentationMode: String,
+    val roundSummary: RoundSummary? = null,
     val summary: ToolGroupSummary,
 ) : VisibleChatBlock {
     val kind: String get() = "tool-group"
@@ -59,6 +60,7 @@ private val PLAN_TOOL_NAMES = setOf(
     "update_plan",
     "ExitPlanMode",
     "exit_plan_mode",
+    "CursorCreatePlan",
     "CodexReasoning",
 )
 
@@ -66,6 +68,7 @@ private val MILESTONE_TOOL_NAMES = setOf(
     "Task",
     "Agent",
     "CodexAgent",
+    "CursorTask",
     "TeamCreate",
     "TeamDelete",
     "SendMessage",
@@ -316,6 +319,7 @@ fun buildVisibleChatBlocks(
                 needsOlderHistory = needsOlderHistory,
                 activityTitle = activityTitle,
                 presentationMode = groupingFamily,
+                roundSummary = tools.first().roundSummary,
                 summary = summarizeToolGroup(tools),
             )
         )

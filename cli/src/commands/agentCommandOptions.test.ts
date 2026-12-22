@@ -1,24 +1,28 @@
 import { describe, expect, it } from 'vitest'
-import { AGY_PERMISSION_MODES, GEMINI_PERMISSION_MODES, OPENCODE_PERMISSION_MODES } from '@hapi/protocol/modes'
+import { Flavors } from '@hapi/protocol/modes'
 import { parseRemoteAgentCommandOptions } from './agentCommandOptions'
 
 describe('parseRemoteAgentCommandOptions', () => {
     it('maps --yolo to the flavor\'s own auto-approve mode, not a hardcoded "yolo"', () => {
         // agy renamed its auto-approve mode to 'always-proceed'; 'yolo' is not a
         // valid agy mode, so --yolo must resolve to the flavor's equivalent.
-        expect(parseRemoteAgentCommandOptions(['--yolo'], AGY_PERMISSION_MODES).permissionMode)
+        expect(parseRemoteAgentCommandOptions(['--yolo'], Flavors.agy).permissionMode)
             .toBe('always-proceed')
         // Flavors that DO have a 'yolo' mode keep it.
-        expect(parseRemoteAgentCommandOptions(['--yolo'], OPENCODE_PERMISSION_MODES).permissionMode)
+        expect(parseRemoteAgentCommandOptions(['--yolo'], Flavors.opencode).permissionMode)
             .toBe('yolo')
+    })
+
+    it('ignores --yolo when the declaration has no launch modes', () => {
+        expect(parseRemoteAgentCommandOptions(['--yolo'], Flavors.pi).permissionMode).toBeUndefined()
     })
 
     it('parses --hapi-session-id into reservedSessionId (fresh prealloc / adopt)', () => {
         // #1911 M3: must NOT alias to existingSessionId — that collapses adopt→reopen.
         // Intentional reopen uses --existing-session-id (buildCliArgs already splits).
-        expect(parseRemoteAgentCommandOptions(['--hapi-session-id', 'hub-id-1'], AGY_PERMISSION_MODES).reservedSessionId)
+        expect(parseRemoteAgentCommandOptions(['--hapi-session-id', 'hub-id-1'], Flavors.agy).reservedSessionId)
             .toBe('hub-id-1')
-        expect(parseRemoteAgentCommandOptions(['--hapi-session-id', 'hub-id-1'], AGY_PERMISSION_MODES).existingSessionId)
+        expect(parseRemoteAgentCommandOptions(['--hapi-session-id', 'hub-id-1'], Flavors.agy).existingSessionId)
             .toBeUndefined()
     })
 
@@ -30,7 +34,7 @@ describe('parseRemoteAgentCommandOptions', () => {
             '--permission-mode', 'yolo',
             '--resume', 'session-1',
             '--model', 'model-a'
-        ], GEMINI_PERMISSION_MODES)).toEqual({
+        ], Flavors.gemini)).toEqual({
             startedBy: 'runner',
             startingMode: 'remote',
             existingSessionId: 'hapi-session-1',
@@ -40,37 +44,27 @@ describe('parseRemoteAgentCommandOptions', () => {
         })
     })
 
-    it('accepts pty as the agy runner starting mode', () => {
-        expect(parseRemoteAgentCommandOptions([
-            '--started-by', 'runner',
-            '--hapi-starting-mode', 'pty',
-        ], AGY_PERMISSION_MODES, ['local', 'remote', 'pty'])).toMatchObject({
-            startedBy: 'runner',
-            startingMode: 'pty',
-        })
-    })
-
     it('parses --existing-session-id and rejects a missing value', () => {
         expect(parseRemoteAgentCommandOptions([
             '--existing-session-id', 'preallocated-hapi-id'
-        ], OPENCODE_PERMISSION_MODES).existingSessionId).toBe('preallocated-hapi-id')
+        ], Flavors.opencode).existingSessionId).toBe('preallocated-hapi-id')
         expect(() => parseRemoteAgentCommandOptions([
             '--existing-session-id'
-        ], OPENCODE_PERMISSION_MODES)).toThrow('Missing --existing-session-id value')
+        ], Flavors.opencode)).toThrow('Missing --existing-session-id value')
     })
 
     it('does not let --yolo override an explicit permission mode that appeared first', () => {
         expect(parseRemoteAgentCommandOptions([
             '--permission-mode', 'default',
             '--yolo'
-        ], OPENCODE_PERMISSION_MODES).permissionMode).toBe('default')
+        ], Flavors.opencode).permissionMode).toBe('default')
     })
 
     it('accepts OpenCode plan permission mode', () => {
         expect(parseRemoteAgentCommandOptions([
             '--permission-mode',
             'plan'
-        ], OPENCODE_PERMISSION_MODES).permissionMode).toBe('plan')
+        ], Flavors.opencode).permissionMode).toBe('plan')
     })
 
     it('keeps current unknown-arg behavior by ignoring unrecognized flags', () => {
@@ -79,7 +73,7 @@ describe('parseRemoteAgentCommandOptions', () => {
             'value',
             '--model',
             'model-a'
-        ], GEMINI_PERMISSION_MODES)).toEqual({
+        ], Flavors.gemini)).toEqual({
             model: 'model-a'
         })
     })
@@ -88,59 +82,57 @@ describe('parseRemoteAgentCommandOptions', () => {
         expect(() => parseRemoteAgentCommandOptions([
             '--hapi-starting-mode',
             'sideways'
-        ], GEMINI_PERMISSION_MODES)).toThrow('Invalid --hapi-starting-mode')
+        ], Flavors.gemini)).toThrow('Invalid --hapi-starting-mode')
 
         expect(() => parseRemoteAgentCommandOptions([
             '--permission-mode',
             'bypassPermissions'
-        ], GEMINI_PERMISSION_MODES)).toThrow('Invalid --permission-mode value')
+        ], Flavors.gemini)).toThrow('Invalid --permission-mode value')
     })
 
     it('parses model reasoning effort', () => {
         expect(parseRemoteAgentCommandOptions([
             '--model-reasoning-effort',
             'high'
-        ], OPENCODE_PERMISSION_MODES).modelReasoningEffort).toBe('high')
+        ], Flavors.opencode).modelReasoningEffort).toBe('high')
     })
 
     it('requires values for resume and model flags', () => {
-        expect(() => parseRemoteAgentCommandOptions(['--resume'], OPENCODE_PERMISSION_MODES)).toThrow('Missing --resume value')
-        expect(() => parseRemoteAgentCommandOptions(['--model'], OPENCODE_PERMISSION_MODES)).toThrow('Missing --model value')
-        expect(() => parseRemoteAgentCommandOptions(['--model-reasoning-effort'], OPENCODE_PERMISSION_MODES)).toThrow('Missing --model-reasoning-effort value')
-        expect(() => parseRemoteAgentCommandOptions(['--existing-session-id'], OPENCODE_PERMISSION_MODES)).toThrow('Missing --existing-session-id value')
+        expect(() => parseRemoteAgentCommandOptions(['--resume'], Flavors.opencode)).toThrow('Missing --resume value')
+        expect(() => parseRemoteAgentCommandOptions(['--model'], Flavors.opencode)).toThrow('Missing --model value')
+        expect(() => parseRemoteAgentCommandOptions(['--model-reasoning-effort'], Flavors.opencode)).toThrow('Missing --model-reasoning-effort value')
+        expect(() => parseRemoteAgentCommandOptions(['--existing-session-id'], Flavors.opencode)).toThrow('Missing --existing-session-id value')
     })
 
     it('accepts OpenCode-native -s / --session as resume aliases', () => {
         expect(parseRemoteAgentCommandOptions(
             ['-s', 'opencode-sess-1'],
-            OPENCODE_PERMISSION_MODES
+            Flavors.opencode
         ).resumeSessionId).toBe('opencode-sess-1')
 
         expect(parseRemoteAgentCommandOptions(
             ['--session', 'opencode-sess-2'],
-            OPENCODE_PERMISSION_MODES
+            Flavors.opencode
         ).resumeSessionId).toBe('opencode-sess-2')
     })
 
     it('rejects -s / --session with no value', () => {
-        expect(() => parseRemoteAgentCommandOptions(['-s'], OPENCODE_PERMISSION_MODES)).toThrow('Missing -s value')
-        expect(() => parseRemoteAgentCommandOptions(['--session'], OPENCODE_PERMISSION_MODES)).toThrow('Missing --session value')
+        expect(() => parseRemoteAgentCommandOptions(['-s'], Flavors.opencode)).toThrow('Missing -s value')
+        expect(() => parseRemoteAgentCommandOptions(['--session'], Flavors.opencode)).toThrow('Missing --session value')
     })
 
     it('a later -s overrides a prior --resume (last-write-wins)', () => {
         expect(parseRemoteAgentCommandOptions(
             ['--resume', 'first', '-s', 'second'],
-            OPENCODE_PERMISSION_MODES
+            Flavors.opencode
         ).resumeSessionId).toBe('second')
     })
 })
 
-describe('parseRemoteAgentCommandOptions — pi flavor', () => {
-    // Pi RPC mode has no permission switching, so the command passes an empty
-    // allow-list. These tests cover the non-permission flags using a non-empty
-    // allow-list purely as a parser fixture — the parser's behavior is
-    // independent of the modes' contents.
-    const ALLOWED = OPENCODE_PERMISSION_MODES
+describe('parseRemoteAgentCommandOptions generic flags', () => {
+    // These cases use a declaration with modes only as a parser fixture; the
+    // parser's behavior is independent of the modes' contents.
+    const ALLOWED = Flavors.opencode
 
     it('accepts --model and stores it on options', () => {
         const result = parseRemoteAgentCommandOptions(

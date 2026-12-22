@@ -1,3 +1,4 @@
+import { useCallback } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { isPermissionModeAllowedForFlavor } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
@@ -8,6 +9,8 @@ import { clearMessageWindow } from '@/lib/message-window-store'
 import { isKnownFlavor } from '@hapi/protocol'
 
 export const sessionModelMutationKey = (sessionId: string) => ['session-model', sessionId] as const
+export const sessionArchiveMutationKey = (sessionId: string | null) => ['session-archive', sessionId] as const
+export const sessionPinMutationKey = (sessionId: string | null) => ['session-pin', sessionId] as const
 
 export function useSessionActions(
     api: ApiClient | null,
@@ -16,20 +19,26 @@ export function useSessionActions(
     codexCollaborationModeSupported?: boolean
 ): {
     abortSession: () => Promise<void>
+    isAborting: boolean
     archiveSession: () => Promise<void>
     reopenSession: () => Promise<ReopenSessionResponse>
     switchSession: () => Promise<void>
     setPermissionMode: (mode: PermissionMode) => Promise<void>
     setCollaborationMode: (mode: CodexCollaborationMode) => Promise<void>
     setCopilotAgentMode: (mode: CopilotAgentMode) => Promise<void>
-    setModel: (model: { provider: string; modelId: string } | string | null) => Promise<void>
+    setModel: (model: { provider: string; modelId: string } | string | null, options?: { effort: string | null }) => Promise<void>
     setModelReasoningEffort: (modelReasoningEffort: string | null) => Promise<void>
     setEffort: (effort: string | null) => Promise<void>
     setServiceTier: (serviceTier: string | null) => Promise<void>
-    renameSession: (name: string) => Promise<void>
+    renameSession: (name: string | undefined, titleLocked?: boolean) => Promise<void>
+    setExternalRefs: (refs: import('@/types/api').ExternalRef[]) => Promise<void>
+    upsertExternalRef: (ref: import('@/types/api').ExternalRef) => Promise<void>
+    removePrimaryExternalRef: () => Promise<void>
     suggestSessionTitle: () => Promise<string>
-    updateSessionSummary: (text: string) => Promise<void>
+    updateSessionSummary: (text: string, titleLocked?: boolean) => Promise<void>
     setPinMode: (mode: 'none' | 'project' | 'global') => Promise<void>
+    /** #1717: dismiss blocked chrome with a required rationale. */
+    acknowledgeBlocked: (input: { reason: string; observed?: { at: number; key: string } }) => Promise<void>
     deleteSession: () => Promise<void>
     isPending: boolean
 } {
@@ -88,6 +97,7 @@ export function useSessionActions(
     })
 
     const archiveMutation = useMutation({
+        mutationKey: sessionArchiveMutationKey(sessionId),
         mutationFn: async () => {
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')
@@ -173,11 +183,14 @@ export function useSessionActions(
 
     const modelMutation = useMutation({
         mutationKey: sessionModelMutationKey(sessionId ?? ''),
-        mutationFn: async (model: { provider: string; modelId: string } | string | null) => {
+        mutationFn: async (args: {
+            model: { provider: string; modelId: string } | string | null
+            options?: { effort: string | null }
+        }) => {
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')
             }
-            await api.setModel(sessionId, model)
+            await api.setModel(sessionId, args.model, args.options)
         },
         onSuccess: async () => {
             await invalidateSession()
@@ -185,13 +198,19 @@ export function useSessionActions(
         },
     })
 
+    const setModel = useCallback(
+        (model: { provider: string; modelId: string } | string | null, options?: { effort: string | null }) =>
+            modelMutation.mutateAsync({ model, options }),
+        [modelMutation.mutateAsync]
+    )
+
     const modelReasoningEffortMutation = useMutation({
         mutationFn: async (modelReasoningEffort: string | null) => {
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')
             }
-            if (agentFlavor !== 'codex' && agentFlavor !== 'opencode') {
-                throw new Error('Model reasoning effort is only supported for Codex and OpenCode sessions')
+            if (agentFlavor !== 'codex' && agentFlavor !== 'opencode' && agentFlavor !== 'dsh') {
+                throw new Error('Model reasoning effort is only supported for Codex, OpenCode, and DSH sessions')
             }
             if (agentFlavor === 'codex' && !codexCollaborationModeSupported) {
                 throw new Error('Model reasoning effort is only supported for remote sessions')
@@ -228,11 +247,41 @@ export function useSessionActions(
     })
 
     const renameMutation = useMutation({
-        mutationFn: async (name: string) => {
+        mutationFn: async ({ name, titleLocked }: { name: string | undefined; titleLocked?: boolean }) => {
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')
             }
-            await api.renameSession(sessionId, name)
+            await api.renameSession(sessionId, name, titleLocked)
+        },
+        onSuccess: () => void invalidateSession(),
+    })
+
+    const externalRefsMutation = useMutation({
+        mutationFn: async (refs: import('@/types/api').ExternalRef[]) => {
+            if (!api || !sessionId) {
+                throw new Error('Session unavailable')
+            }
+            await api.setSessionExternalRefs(sessionId, refs)
+        },
+        onSuccess: () => void invalidateSession(),
+    })
+
+    const upsertExternalRefMutation = useMutation({
+        mutationFn: async (ref: import('@/types/api').ExternalRef) => {
+            if (!api || !sessionId) {
+                throw new Error('Session unavailable')
+            }
+            await api.upsertSessionExternalRef(sessionId, ref)
+        },
+        onSuccess: () => void invalidateSession(),
+    })
+
+    const removePrimaryExternalRefMutation = useMutation({
+        mutationFn: async () => {
+            if (!api || !sessionId) {
+                throw new Error('Session unavailable')
+            }
+            await api.removePrimarySessionExternalRef(sessionId)
         },
         onSuccess: () => void invalidateSession(),
     })
@@ -248,19 +297,30 @@ export function useSessionActions(
     })
 
     const summaryMutation = useMutation({
-        mutationFn: async (text: string) => {
+        mutationFn: async ({ text, titleLocked }: { text: string; titleLocked?: boolean }) => {
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')
             }
-            await api.updateSessionSummary(sessionId, text)
+            await api.updateSessionSummary(sessionId, text, titleLocked)
         },
         onSuccess: () => void invalidateSession(),
     })
 
     const pinMutation = useMutation({
+        mutationKey: sessionPinMutationKey(sessionId),
         mutationFn: async (mode: 'none' | 'project' | 'global') => {
             if (!api || !sessionId) throw new Error('Session unavailable')
             await api.setSessionPinMode(sessionId, mode)
+        },
+        onSuccess: () => void invalidateSession(),
+    })
+
+    const blockedAckMutation = useMutation({
+        mutationFn: async ({ reason, observed }: {
+            reason: string; observed?: { at: number; key: string }
+        }) => {
+            if (!api || !sessionId) throw new Error('Session unavailable')
+            await api.acknowledgeSessionBlocked(sessionId, reason, observed)
         },
         onSuccess: () => void invalidateSession(),
     })
@@ -282,20 +342,25 @@ export function useSessionActions(
 
     return {
         abortSession: abortMutation.mutateAsync,
+        isAborting: abortMutation.isPending,
         archiveSession: archiveMutation.mutateAsync,
         reopenSession: reopenMutation.mutateAsync,
         switchSession: switchMutation.mutateAsync,
         setPermissionMode: permissionMutation.mutateAsync,
         setCollaborationMode: collaborationMutation.mutateAsync,
         setCopilotAgentMode: copilotAgentModeMutation.mutateAsync,
-        setModel: modelMutation.mutateAsync,
+        setModel,
         setModelReasoningEffort: modelReasoningEffortMutation.mutateAsync,
         setEffort: effortMutation.mutateAsync,
         setServiceTier: serviceTierMutation.mutateAsync,
-        renameSession: renameMutation.mutateAsync,
+        renameSession: (name: string | undefined, titleLocked?: boolean) => renameMutation.mutateAsync({ name, titleLocked }),
+        setExternalRefs: externalRefsMutation.mutateAsync,
+        upsertExternalRef: upsertExternalRefMutation.mutateAsync,
+        removePrimaryExternalRef: removePrimaryExternalRefMutation.mutateAsync,
         suggestSessionTitle: titleSuggestionMutation.mutateAsync,
-        updateSessionSummary: summaryMutation.mutateAsync,
+        updateSessionSummary: (text: string, titleLocked?: boolean) => summaryMutation.mutateAsync({ text, titleLocked }),
         setPinMode: pinMutation.mutateAsync,
+        acknowledgeBlocked: blockedAckMutation.mutateAsync,
         deleteSession: deleteMutation.mutateAsync,
         isPending: abortMutation.isPending
             || archiveMutation.isPending
@@ -304,11 +369,17 @@ export function useSessionActions(
             || permissionMutation.isPending
             || collaborationMutation.isPending
             || copilotAgentModeMutation.isPending
+            // Without this the unblock dialog's confirm never disables, and a
+            // double click writes two operator_unblock rows to the ledger.
+            || blockedAckMutation.isPending
             || modelMutation.isPending
             || modelReasoningEffortMutation.isPending
             || effortMutation.isPending
             || serviceTierMutation.isPending
             || renameMutation.isPending
+            || externalRefsMutation.isPending
+            || upsertExternalRefMutation.isPending
+            || removePrimaryExternalRefMutation.isPending
             || titleSuggestionMutation.isPending
             || summaryMutation.isPending
             || pinMutation.isPending

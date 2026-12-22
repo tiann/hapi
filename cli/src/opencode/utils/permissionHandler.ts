@@ -1,8 +1,19 @@
 import type { ApiSessionClient } from '@/api/apiSession';
-import type { AgentBackend, PermissionRequest, PermissionResponse } from '@/agent/types';
-import type { OpencodePermissionMode } from '@hapi/protocol/types';
+import type { AgentBackend, FormElicitationRequest, FormElicitationResponse, PermissionRequest, PermissionResponse } from '@/agent/types';
+import { ACP_REQUEST_ABORT_REASON } from '@/agent/types';
+import { randomUUID } from 'node:crypto';
+import { isObject } from '@hapi/protocol';
+import type { PermissionModeOf, Flavors } from '@hapi/protocol/types';
 import { deriveToolInput, deriveToolName } from '@/agent/utils';
 import { logger } from '@/ui/logger';
+import { settleRequestsOfPreviousAgentProcess } from '@/modules/common/permission/settleStaleRequests';
+import {
+    buildQuestionContent,
+    parseQuestionSchema,
+    QUESTION_DISPLAY_TOOL_NAME,
+    toAskUserQuestionInput,
+    type ElicitedQuestion
+} from './opencodeQuestion';
 import {
     BasePermissionHandler,
     type AutoApprovalDecision,
@@ -15,6 +26,25 @@ interface PermissionResponseMessage {
     approved: boolean;
     decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort';
     reason?: string;
+    answers?: Record<string, string[]> | Record<string, { answers: string[] }>;
+}
+
+type PendingQuestion = {
+    questions: ElicitedQuestion[];
+    settle: (response: FormElicitationResponse) => void;
+};
+
+function flattenAnswers(answers: PermissionResponseMessage['answers']): Record<string, string[]> {
+    const flat: Record<string, string[]> = {};
+    if (!isObject(answers)) return flat;
+    for (const [key, value] of Object.entries(answers)) {
+        if (Array.isArray(value)) {
+            flat[key] = value.filter((entry): entry is string => typeof entry === 'string');
+        } else if (isObject(value) && Array.isArray(value.answers)) {
+            flat[key] = value.answers.filter((entry): entry is string => typeof entry === 'string');
+        }
+    }
+    return flat;
 }
 
 function pickOptionId(
@@ -60,14 +90,89 @@ function mapDecisionToOutcome(request: PermissionRequest, decision: PermissionRe
 
 export class OpencodePermissionHandler extends BasePermissionHandler<PermissionResponseMessage, void> {
     private readonly pendingBackendRequests = new Map<string, PermissionRequest>();
+    private readonly pendingQuestions = new Map<string, PendingQuestion>();
 
     constructor(
         session: ApiSessionClient,
         private readonly backend: AgentBackend,
-        private readonly getPermissionMode: () => OpencodePermissionMode | undefined
+        private readonly getPermissionMode: () => PermissionModeOf<typeof Flavors.opencode> | undefined
     ) {
         super(session);
+        settleRequestsOfPreviousAgentProcess(this.backend, session);
         this.backend.onPermissionRequest((request) => this.handlePermissionRequest(request));
+        this.backend.onFormElicitation?.((request) => this.handleFormElicitation(request));
+    }
+
+    /**
+     * OpenCode's `question` tool asks through a form elicitation, not a tool
+     * permission. It is deliberately not routed through
+     * `resolveAutoApprovalDecision`: a question has no allow/deny default, so
+     * every permission mode (yolo included) waits for the human's answer.
+     */
+    private handleFormElicitation(request: FormElicitationRequest): Promise<FormElicitationResponse> {
+        const { signal } = request;
+        if (signal?.aborted) return Promise.resolve({ action: 'cancel' });
+        const questions = parseQuestionSchema(request.requestedSchema);
+        if (!questions) {
+            logger.warn('[Opencode] Dismissing form elicitation with an unsupported schema');
+            return Promise.resolve({ action: 'cancel' });
+        }
+
+        const id = request.requestId ?? request.toolCallId ?? `opencode-question-${randomUUID()}`;
+        // A new form with the same id replaces the old one; the old one can no longer be answered.
+        this.pendingQuestions.get(id)?.settle({ action: 'cancel' });
+
+        return new Promise<FormElicitationResponse>((resolve) => {
+            const settle = (response: FormElicitationResponse) => {
+                if (this.pendingQuestions.get(id)?.settle === settle) {
+                    this.pendingQuestions.delete(id);
+                }
+                signal?.removeEventListener('abort', onWithdrawn);
+                resolve(response);
+            };
+            const onWithdrawn = () => {
+                if (this.pendingQuestions.get(id)?.settle !== settle) return;
+                this.pendingRequests.delete(id);
+                settle({ action: 'cancel' });
+                this.finalizeRequest(id, {
+                    status: 'canceled',
+                    decision: 'abort',
+                    reason: signal?.reason === ACP_REQUEST_ABORT_REASON.connectionClosed
+                        ? 'OpenCode connection closed'
+                        : signal?.reason === ACP_REQUEST_ABORT_REASON.locallyCancelled
+                            ? 'User aborted'
+                            : 'OpenCode withdrew the question'
+                });
+            };
+            signal?.addEventListener('abort', onWithdrawn, { once: true });
+            this.pendingQuestions.set(id, { questions, settle });
+            this.addPendingRequest(id, QUESTION_DISPLAY_TOOL_NAME, toAskUserQuestionInput(questions), {
+                resolve: () => {},
+                reject: () => settle({ action: 'cancel' })
+            }, request.toolCallId ?? undefined);
+            logger.debug(`[Opencode] Question form queued (${id})`);
+        });
+    }
+
+    private completeQuestion(
+        question: PendingQuestion,
+        response: PermissionResponseMessage
+    ): PermissionCompletion {
+        const decision = response.decision ?? (response.approved ? 'approved' : 'denied');
+        if (decision === 'denied' || decision === 'abort') {
+            question.settle({ action: 'cancel' });
+            return { status: 'denied', decision, reason: response.reason };
+        }
+
+        const answers = flattenAnswers(response.answers);
+        const content = buildQuestionContent(question.questions, answers);
+        if (!content) {
+            question.settle({ action: 'cancel' });
+            return { status: 'denied', decision: 'denied', reason: 'No answers were provided.' };
+        }
+
+        question.settle({ action: 'accept', content });
+        return { status: 'approved', decision, answers };
     }
 
     private handlePermissionRequest(request: PermissionRequest): void {
@@ -94,7 +199,7 @@ export class OpencodePermissionHandler extends BasePermissionHandler<PermissionR
         this.addPendingRequest(request.id, toolName, toolInput, {
             resolve: () => {},
             reject: () => {}
-        });
+        }, request.toolCallId);
 
         logger.debug(`[Opencode] Permission request queued for ${toolName} (${request.id})`);
     }
@@ -114,6 +219,7 @@ export class OpencodePermissionHandler extends BasePermissionHandler<PermissionR
                 ...currentState.completedRequests,
                 [request.id]: {
                     tool: toolName,
+                    toolCallId: request.toolCallId,
                     arguments: toolInput,
                     createdAt: Date.now(),
                     completedAt: Date.now(),
@@ -142,6 +248,7 @@ export class OpencodePermissionHandler extends BasePermissionHandler<PermissionR
                 ...currentState.completedRequests,
                 [request.id]: {
                     tool: toolName,
+                    toolCallId: request.toolCallId,
                     arguments: toolInput,
                     createdAt: timestamp,
                     completedAt: timestamp,
@@ -159,6 +266,12 @@ export class OpencodePermissionHandler extends BasePermissionHandler<PermissionR
         response: PermissionResponseMessage,
         pending: PendingPermissionRequest<void>
     ): Promise<PermissionCompletion> {
+        const question = this.pendingQuestions.get(response.id);
+        if (question) {
+            this.pendingQuestions.delete(response.id);
+            return this.completeQuestion(question, response);
+        }
+
         const pendingRequest = this.pendingBackendRequests.get(response.id);
         if (pendingRequest) {
             this.pendingBackendRequests.delete(response.id);
@@ -192,7 +305,11 @@ export class OpencodePermissionHandler extends BasePermissionHandler<PermissionR
         logger.debug('[Opencode] Permission response received for unknown request', response.id);
     }
 
-    async cancelAll(reason: string): Promise<void> {
+    hasPendingQuestions(): boolean {
+        return this.pendingQuestions.size > 0;
+    }
+
+    async cancelAll(reason: string, { preserveQuestions = false } = {}): Promise<void> {
         const pending = Array.from(this.pendingBackendRequests.values());
         this.pendingBackendRequests.clear();
 
@@ -200,10 +317,13 @@ export class OpencodePermissionHandler extends BasePermissionHandler<PermissionR
             await this.backend.respondToPermission(request.sessionId, request, { outcome: 'cancelled' });
         }
 
+        // Agent state updates can apply later, after one of these questions settles.
+        const preservedQuestionIds = preserveQuestions ? new Set(this.pendingQuestions.keys()) : undefined;
         this.cancelPendingRequests({
             completedReason: reason,
             rejectMessage: reason,
-            decision: 'abort'
+            decision: 'abort',
+            filter: preservedQuestionIds ? (_toolName, id) => !preservedQuestionIds.has(id) : undefined
         });
     }
 }

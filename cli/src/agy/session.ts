@@ -1,3 +1,4 @@
+import { withNativeSessionId } from '@hapi/protocol';
 import { ApiClient, ApiSessionClient } from '@/lib';
 import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { AgentSessionBase } from '@/agent/sessionBase';
@@ -11,16 +12,15 @@ type LocalLaunchFailure = {
 };
 
 /**
- * Headless (print-mode) agy session. agy is spawned per user turn with
- * `-p <msg> --conversation <uuid> --output-format stream-json`; the driver
- * maps NDJSON events onto the existing transcript-entry channel
- * (sendAgySessionMessage), so hub/web rendering is unchanged.
+ * The remote launchers acknowledge a queued message once delivery is confirmed
+ * (or once `session/prompt` is dispatched over ACP), so the queue does not
+ * acknowledge on dequeue.
  */
 export class AgySession extends AgentSessionBase<AgyMode> {
     readonly startedBy: 'runner' | 'terminal';
     localLaunchFailure: LocalLaunchFailure | null = null;
-    /** Set by the headless driver; lets the CLI cancel a batch held in retry backoff. */
-    cancelRetryDelivery: ((localId: string) => boolean) | null = null;
+    /** Set by runAgy: adopts the model `agy acp` reports when none was requested. */
+    adoptReportedModel: (modelId: string) => void = () => {};
 
     constructor(opts: {
         api: ApiClient;
@@ -48,8 +48,7 @@ export class AgySession extends AgentSessionBase<AgyMode> {
             sessionLabel: 'AgySession',
             sessionIdLabel: 'Antigravity',
             applySessionIdToMetadata: (metadata, sessionId, extras) => ({
-                ...metadata,
-                agySessionId: sessionId,
+                ...withNativeSessionId(metadata, 'agy', sessionId),
                 ...extras
             }),
             permissionMode: opts.permissionMode,

@@ -9,6 +9,7 @@ final class TranscriptRefreshTests: XCTestCase {
     struct Row: Identifiable, Equatable {
         let id: String
         var height: CGFloat = 120
+        var pool: String? = nil
     }
 
     struct Sample: Equatable {
@@ -25,10 +26,10 @@ final class TranscriptRefreshTests: XCTestCase {
         var version = 0
         var basePath = "/before"
         var dark = false
-        var size = DynamicTypeSize.large
         var locale = Locale(identifier: "en")
         var direction = LayoutDirection.leftToRight
         var actionToken = 0
+        var useReusePools = false
         @ObservationIgnored var lastAction = -1
         @ObservationIgnored var layouts: [Int] = []
         @ObservationIgnored var samples: [String: Sample] = [:]
@@ -41,7 +42,6 @@ final class TranscriptRefreshTests: XCTestCase {
             let token = driver.actionToken
             ListView(driver: driver)
                 .hapiTheme(driver.dark ? .dark : .light)
-                .environment(\.dynamicTypeSize, driver.size)
                 .environment(\.locale, driver.locale)
                 .environment(\.layoutDirection, driver.direction)
                 .environment(\.hapiOpenURL, HapiOpenURLAction { _ in
@@ -58,7 +58,10 @@ final class TranscriptRefreshTests: XCTestCase {
             AnchoredTranscriptList(
                 items: driver.rows, historyVersion: driver.version, jumpToken: 0,
                 historyControlID: "history", onViewport: { _ in },
-                onLayout: { version, _ in driver.layouts.append(version) }
+                onLayout: { version, _ in driver.layouts.append(version) },
+                reuseIdentifier: driver.useReusePools ? { row in
+                    row.pool ?? "pool-\((Int(row.id) ?? 0) % 3)"
+                } : { _ in "message" }
             ) { row in
                 AnyView(ProbeRow(row: row, basePath: basePath, driver: driver))
             }
@@ -95,13 +98,14 @@ final class TranscriptRefreshTests: XCTestCase {
     private func host(_ driver: Driver) throws -> (UIWindow, TranscriptCollectionController<Row>, UICollectionView) {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
+        window.setDynamicTypeSize(.large)
         let host = UIHostingController(rootView: Harness(driver: driver))
         window.rootViewController = host
         window.makeKeyAndVisible()
         host.view.layoutIfNeeded()
         func find(_ controller: UIViewController) -> TranscriptCollectionController<Row>? {
             if let result = controller as? TranscriptCollectionController<Row> { return result }
-            return controller.children.lazy.compactMap(find).first
+            return controller.children.firstMatchResult(find)
         }
         let controller = try XCTUnwrap(find(host))
         return (window, controller, try XCTUnwrap(controller.view as? UICollectionView))
@@ -153,6 +157,28 @@ final class TranscriptRefreshTests: XCTestCase {
         XCTAssertEqual(tail.frame.height, 180, accuracy: 1, "Recycled cells must use the latest offscreen value")
     }
 
+    func testEnvironmentOnlyChangesReachVisibleRows() async throws {
+        let driver = Driver()
+        let (window, controller, view) = try host(driver)
+        defer { window.isHidden = true }
+        await settle { driver.layouts.contains(0) }
+        await browse(view, index: 25)
+        #if DEBUG
+        let configurations = controller.cellConfigurationCount
+        #endif
+        // No item or closure capture changes: only the environment does.
+        driver.dark = true
+        await settle { driver.samples["25"]?.dark == true }
+        XCTAssertEqual(driver.samples["25"]?.dark, true, "A theme change must reach hosted rows")
+        #if DEBUG
+        XCTAssertEqual(controller.cellConfigurationCount, configurations)
+        #endif
+        window.setDynamicTypeSize(.accessibility2)
+        await settle { driver.samples["25"]?.size == .accessibility2 }
+        let cell = try XCTUnwrap(view.cellForItem(at: IndexPath(item: 25, section: 0)))
+        XCTAssertEqual(cell.frame.height, 180, accuracy: 1, "A system text size change must re-measure rows")
+    }
+
     func testEqualItemsReceiveLatestEnvironmentValueCapturesAndActions() async throws {
         let driver = Driver()
         let (window, controller, view) = try host(driver)
@@ -177,12 +203,73 @@ final class TranscriptRefreshTests: XCTestCase {
         // change; only ordinary data/context updates have a zero-config budget.
         driver.locale = Locale(identifier: "ar")
         driver.direction = .rightToLeft
-        driver.size = .accessibility2
+        window.setDynamicTypeSize(.accessibility2)
         let recycled = Sample(basePath: "/after", dark: true, size: .accessibility2, locale: "ar", direction: .rightToLeft)
         await settle { driver.samples["25"] == recycled }
         let cell = try XCTUnwrap(view.cellForItem(at: IndexPath(item: 25, section: 0)))
         XCTAssertEqual(cell.frame.height, 180, accuracy: 1, "Environment-only changes must still self-size")
         await browse(view, index: 60)
         XCTAssertEqual(driver.samples["60"], recycled)
+    }
+
+    func testReusePoolsAndTailAppendKeepOffscreenEditsAndPrefixStable() async throws {
+        let driver = Driver()
+        driver.useReusePools = true
+        let (window, controller, view) = try host(driver)
+        defer { window.isHidden = true }
+        await settle { driver.layouts.contains(0) }
+        await browse(view, index: 20)
+        let anchorCell = try XCTUnwrap(view.cellForItem(at: IndexPath(item: 20, section: 0)))
+        let anchorOffset = anchorCell.frame.minY - view.contentOffset.y
+        #if DEBUG
+        let configsBefore = controller.cellConfigurationCount
+        #endif
+
+        // Mutate a far-offscreen row (hits the offscreen skip path) without touching visible rows.
+        driver.rows[79].height = 240
+        driver.version = 1
+        await settle { driver.layouts.contains(1) }
+        #if DEBUG
+        XCTAssertEqual(controller.cellConfigurationCount, configsBefore,
+                       "Far-offscreen edits must not reconfigure visible cells across reuse pools")
+        #endif
+        XCTAssertEqual(anchorCell.frame.minY - view.contentOffset.y, anchorOffset, accuracy: 1)
+
+        // Append two new rows at the tail (preserves leading prefix frames while reading mid-list).
+        driver.rows.append(Row(id: "80", height: 150))
+        driver.rows.append(Row(id: "81", height: 210))
+        driver.version = 2
+        await settle { driver.layouts.contains(2) }
+        XCTAssertEqual(anchorCell.frame.minY - view.contentOffset.y, anchorOffset, accuracy: 1)
+
+        // Scroll to the tail: both the offscreen-edited row and newly appended rows must size accurately.
+        await browse(view, index: 79)
+        let editedTail = try XCTUnwrap(view.cellForItem(at: IndexPath(item: 79, section: 0)))
+        XCTAssertEqual(editedTail.frame.height, 240, accuracy: 1)
+        XCTAssertEqual(editedTail.reuseIdentifier, "pool-\(79 % 3)")
+
+        await browse(view, index: 81)
+        let appendedTail = try XCTUnwrap(view.cellForItem(at: IndexPath(item: 81, section: 0)))
+        XCTAssertEqual(appendedTail.frame.height, 210, accuracy: 1)
+        XCTAssertEqual(appendedTail.reuseIdentifier, "pool-\(81 % 3)")
+
+        // Changing a visible item's reuse identifier (e.g. prose -> code during
+        // streaming) must reload cleanly instead of crashing UIKit reconfigureItems.
+        driver.rows[81].pool = "pool-dynamic"
+        driver.rows[81].height = 260
+        driver.version = 3
+        await settle { driver.layouts.contains(3) }
+        let reloadedTail = try XCTUnwrap(view.cellForItem(at: IndexPath(item: 81, section: 0)))
+        XCTAssertEqual(reloadedTail.reuseIdentifier, "pool-dynamic")
+        XCTAssertEqual(reloadedTail.frame.height, 260, accuracy: 1)
+    }
+}
+
+private extension UIWindow {
+    /// Change text size as the system does. On iOS 27 a SwiftUI
+    /// `dynamicTypeSize` override does not reach a UIKit representable's
+    /// `context.environment`, and the app never overrides it above the list.
+    func setDynamicTypeSize(_ size: DynamicTypeSize) {
+        traitOverrides.preferredContentSizeCategory = UIContentSizeCategory(size)
     }
 }

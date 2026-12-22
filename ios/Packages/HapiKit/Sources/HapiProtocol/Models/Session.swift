@@ -8,10 +8,14 @@ import Foundation
 /// `teamStateUpdatedAt` are the watermarks the versioned-patch gate in
 /// `applySessionDetailPatch(session:patch:)` checks against.
 public struct Session: Codable, Equatable, Sendable {
+    public var contentRevision: Int?
+    public var readState: SessionReadState?
+    public var hasConversationContent: Bool?
     public var id: String
     public var namespace: String
     public var seq: Int
     public var createdAt: Int
+    public var lastUserMessageAt: Int?
     public var updatedAt: Int
     public var pinned: Bool?
     public var globalPinned: Bool?
@@ -27,6 +31,7 @@ public struct Session: Codable, Equatable, Sendable {
     public var thinkingAt: Int
     public var activeTurnStartedAt: Int?
     public var backgroundTaskCount: Int?
+    public var derivedToolWork: Bool?
     public var todos: [TodoItem]?
     /// Team-mode state, kept wire-verbatim (no v1 UI consumes its internals).
     public var teamState: JSONValue?
@@ -43,11 +48,15 @@ public struct Session: Codable, Equatable, Sendable {
     public var copilotAgentMode: CopilotAgentMode?
 
     public init(
+        contentRevision: Int? = nil,
+        readState: SessionReadState? = nil,
+        hasConversationContent: Bool? = nil,
         id: String,
         namespace: String,
         seq: Int,
         createdAt: Int,
         updatedAt: Int,
+        lastUserMessageAt: Int? = nil,
         pinned: Bool? = nil,
         globalPinned: Bool? = nil,
         active: Bool,
@@ -60,6 +69,7 @@ public struct Session: Codable, Equatable, Sendable {
         thinkingAt: Int,
         activeTurnStartedAt: Int? = nil,
         backgroundTaskCount: Int? = nil,
+        derivedToolWork: Bool? = nil,
         todos: [TodoItem]? = nil,
         teamState: JSONValue? = nil,
         todosUpdatedAt: Int? = nil,
@@ -77,8 +87,12 @@ public struct Session: Codable, Equatable, Sendable {
         self.seq = seq
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.lastUserMessageAt = lastUserMessageAt
         self.pinned = pinned
         self.globalPinned = globalPinned
+        self.contentRevision = contentRevision
+        self.readState = readState
+        self.hasConversationContent = hasConversationContent
         self.active = active
         self.activeAt = activeAt
         self.metadata = metadata
@@ -89,6 +103,7 @@ public struct Session: Codable, Equatable, Sendable {
         self.thinkingAt = thinkingAt
         self.activeTurnStartedAt = activeTurnStartedAt
         self.backgroundTaskCount = backgroundTaskCount
+        self.derivedToolWork = derivedToolWork
         self.todos = todos
         self.teamState = teamState
         self.todosUpdatedAt = todosUpdatedAt
@@ -104,11 +119,15 @@ public struct Session: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        contentRevision = try container.decodeIfPresent(Int.self, forKey: .contentRevision)
+        readState = try container.decodeIfPresent(SessionReadState.self, forKey: .readState)
+        hasConversationContent = try container.decodeIfPresent(Bool.self, forKey: .hasConversationContent)
         id = try container.decode(String.self, forKey: .id)
         namespace = try container.decode(String.self, forKey: .namespace)
         seq = try container.decode(Int.self, forKey: .seq)
         createdAt = try container.decode(Int.self, forKey: .createdAt)
         updatedAt = try container.decode(Int.self, forKey: .updatedAt)
+        lastUserMessageAt = try container.decodeIfPresent(Int.self, forKey: .lastUserMessageAt)
         pinned = try container.decodeIfPresent(Bool.self, forKey: .pinned)
         globalPinned = try container.decodeIfPresent(Bool.self, forKey: .globalPinned)
         active = try container.decode(Bool.self, forKey: .active)
@@ -122,6 +141,7 @@ public struct Session: Codable, Equatable, Sendable {
         thinkingAt = try container.decode(Int.self, forKey: .thinkingAt)
         activeTurnStartedAt = try container.decodeIfPresent(Int.self, forKey: .activeTurnStartedAt)
         backgroundTaskCount = try container.decodeIfPresent(Int.self, forKey: .backgroundTaskCount)
+        derivedToolWork = try container.decodeIfPresent(Bool.self, forKey: .derivedToolWork)
         todos = try container.decodeIfPresent([TodoItem].self, forKey: .todos)
         teamState = try container.decodeIfPresent(JSONValue.self, forKey: .teamState)
         todosUpdatedAt = try container.decodeIfPresent(Int.self, forKey: .todosUpdatedAt)

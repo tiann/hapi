@@ -46,6 +46,9 @@
     --app-link-muted: rgba(17, 24, 39, 0.18);
     --app-scrollbar-thumb: rgba(107, 114, 128, 0.34);
     --app-scrollbar-thumb-hover: rgba(107, 114, 128, 0.5);
+    --app-search-match-bg: #fef3c7;
+    --app-search-match-fg: #78350f;
+    --app-search-match-outline: #d97706;
 
     /* Theme-aware colors (light mode defaults) */
     --app-border: rgba(15, 23, 42, 0.08);
@@ -129,6 +132,9 @@
     --app-link-muted: rgba(255, 255, 255, 0.2);
     --app-scrollbar-thumb: rgba(196, 203, 214, 0.28);
     --app-scrollbar-thumb-hover: rgba(196, 203, 214, 0.42);
+    --app-search-match-bg: rgba(250, 204, 21, 0.3);
+    --app-search-match-fg: #fef08a;
+    --app-search-match-outline: #facc15;
 
     --app-border: rgba(255, 255, 255, 0.08);
     --app-divider: rgba(255, 255, 255, 0.08);
@@ -210,6 +216,9 @@
     --app-link-muted: rgba(255, 255, 255, 0.22);
     --app-scrollbar-thumb: rgba(196, 203, 214, 0.24);
     --app-scrollbar-thumb-hover: rgba(196, 203, 214, 0.4);
+    --app-search-match-bg: rgba(250, 204, 21, 0.28);
+    --app-search-match-fg: #fef08a;
+    --app-search-match-outline: #facc15;
 
     --app-border: rgba(255, 255, 255, 0.12);
     --app-divider: rgba(255, 255, 255, 0.1);
@@ -334,6 +343,34 @@ html:has(.chat-scroll-y) #root {
     touch-action: pan-y;
 }
 
+/* Keep the share canvas centered between both edges of its scrollbar. */
+.hapi-share-preview-scroll {
+    scrollbar-gutter: stable both-edges;
+}
+
+/* Keep file-preview content aligned to the previous left edge while reserving
+ * the scrollbar slot on the right on both touch and pointer devices. */
+.file-preview-scroll-y {
+    overflow-x: hidden;
+    scrollbar-gutter: stable;
+}
+
+/* Older WebViews without scrollbar-gutter still need a stable right slot. */
+@supports not (scrollbar-gutter: stable) {
+    .file-preview-scroll-y {
+        overflow-y: scroll;
+    }
+}
+
+/* Include the reserved scrollbar width in the visible content width so the
+ * outer left and right edge spacing remains equal. */
+.file-preview-scroll-content {
+    position: relative;
+    width: calc(100% + var(--file-preview-scrollbar-compensation, 0px));
+    max-width: calc(var(--content-max-w, 960px) + var(--file-preview-scrollbar-compensation, 0px));
+    left: var(--file-preview-scroll-content-offset, 0px);
+}
+
 /* Keep only the two primary session surfaces visually quiet while idle.
  * Preserve scrollbar width/gutters so hiding the thumb cannot shift content. */
 .scrollbar-auto-hide {
@@ -367,6 +404,8 @@ html:has(.chat-scroll-y) #root {
     bottom: 0;
     z-index: 10;
     width: 10px;
+    /* Stale thumb geometry during resize must not create outer scrollbars. */
+    overflow: hidden;
     pointer-events: none;
 }
 
@@ -434,9 +473,147 @@ html:has(.chat-scroll-y) #root {
 }
 
 @media (hover: hover) and (pointer: fine) {
-    .session-list-item:hover,
+    .session-list-row:hover,
     .session-list-new-button:hover {
         background-color: var(--app-subtle-bg);
+    }
+}
+
+.session-list-row:has(> .session-list-item[aria-current="page"]) {
+    background-color: color-mix(in srgb, var(--app-fg) 16%, var(--app-bg));
+    --app-hint: color-mix(in srgb, var(--app-fg) 75%, var(--app-bg));
+}
+
+/* Session-row width budget: title and age on the first line; path, todos,
+   and the pull-request chip on the metadata line. Group summary stays below. */
+.session-list-row {
+    container-type: inline-size;
+    container-name: session-row;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+}
+.session-list-row > .session-row-control {
+    grid-column: 1;
+    grid-row: 1;
+    min-width: 0;
+    width: 100%;
+}
+.session-row-title {
+    flex-basis: 55%;
+    /* Soft floor so a full stop/import age can stay untruncated; title yields.
+       Avoid container-query units: SessionRowSummary also mounts in the
+       composer mention portal outside .session-list-row. */
+    min-width: 4ch;
+}
+.session-row-refs {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+}
+.session-list-row > .session-row-refs {
+    /* Pin to the metadata line below the title-line Archive/Unpin hit box
+       (top-1.5 + h-7 ends at 2.125rem). Keep the chip inside the control
+       so it cannot cover the group fold control on grid-row 2. Cap width so
+       a long glyph profile cannot own the whole metadata line. Leave overflow
+       visible so HoverTooltip can paint below the chip; the chip link itself
+       truncates under max-width. */
+    grid-column: 1;
+    grid-row: 1;
+    position: absolute;
+    top: 2.25rem;
+    right: 0.5rem;
+    z-index: 2;
+    margin: 0;
+    max-width: 40%;
+    min-width: 0;
+}
+.session-list-row > .session-row-refs [data-hover-tooltip-anchor],
+.session-list-row > .session-row-refs [data-testid="session-pr-chip"] {
+    min-width: 0;
+    max-width: 100%;
+}
+.session-list-row > [data-testid="session-group-summary"] {
+    grid-column: 1;
+    grid-row: 2;
+    /* Stay under the PR refs stacking context so HoverTooltip (z-30 inside
+       refs) can paint over the fold label; the chip itself stays on the
+       right and does not cover the fold control hit box. */
+    position: relative;
+    z-index: 0;
+}
+.session-row-meta {
+    /* Later flat-mode parent chip: 1.75rem (SESSION_ROW_PARENT_AFFORDANCE_REM).
+       Recorded budget only. Do not apply it as width or padding until that
+       chip exists, or the empty slot takes space from the title. */
+    --session-row-parent-affordance: 1.75rem;
+    min-height: 1.25rem;
+    flex-wrap: nowrap;
+    padding-right: var(--session-row-ref-reserve, 0px);
+}
+@container session-row (max-width: 32rem) {
+    .session-row-control {
+        min-width: 0;
+        width: 100%;
+    }
+    .session-row-title-cluster {
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+    .session-row-title {
+        flex: 1 1 auto;
+        min-width: 4ch;
+        max-width: 100%;
+    }
+}
+
+/* Row quick actions (unpin, archive): replace the time/progress cluster on
+   hover, and on keyboard focus (not a click or tap) so they stay reachable
+   without a mouse. Touch devices keep the long-press menu instead.
+   Reserve the visible action group width (1 button = 2rem from row edge / 1.5rem
+   after pr-2; 2 buttons = 3.875rem from row edge / 3.375rem after pr-2) so short
+   timestamps like "刚刚" never let the action buttons overlap title/indicators. */
+.session-list-row[data-quick-action-count="1"] {
+    --session-row-action-reserve: 1.5rem;
+    --session-row-action-span: 2rem;
+}
+.session-list-row[data-quick-action-count="2"] {
+    --session-row-action-reserve: 3.375rem;
+    --session-row-action-span: 3.875rem;
+}
+.session-row-quick-action {
+    display: none;
+    z-index: 2;
+}
+.session-list-row:has(:focus-visible) .session-row-quick-action,
+.session-list-row[data-quick-action-pending] .session-row-quick-action {
+    display: flex;
+}
+.session-list-row:has(:focus-visible) .session-row-trailing,
+.session-list-row[data-quick-action-pending] .session-row-trailing {
+    visibility: hidden;
+    min-width: var(--session-row-action-reserve, 0px);
+}
+.session-list-row:has(:focus-visible) .session-row-header,
+.session-list-row[data-quick-action-pending] .session-row-header {
+    /* Keep the hidden age cluster on the title line. Wrapping it adds a
+       second header line and grows the row when archive actions appear.
+       Trailing min-width is the only action-width reserve — do not also
+       pad the title or a pinned row loses nearly all visible title text. */
+    flex-wrap: nowrap;
+}
+@media (hover: hover) and (pointer: fine) {
+    .session-list-row:hover .session-row-quick-action {
+        display: flex;
+    }
+    .session-list-row:hover .session-row-trailing {
+        visibility: hidden;
+        min-width: var(--session-row-action-reserve, 0px);
+    }
+    .session-list-row:hover .session-row-header {
+        /* Keep the hidden age cluster on the title line. Wrapping it adds a
+           second header line and grows the row when archive actions appear. */
+        flex-wrap: nowrap;
     }
 }
 
@@ -461,10 +638,21 @@ html:has(.chat-scroll-y) #root {
     opacity: 1;
 }
 
-/* Scale content area to use available space on wide screens */
+/* Hover tooltips are absolutely positioned inside a row, but the collapsible
+ * shell must keep overflow hidden during its height animation. Once a row
+ * tooltip is active, let that shell expose it so the tooltip's lower edge is
+ * not clipped by the group boundary. */
+.collapsible-panel[data-open] > .collapsible-inner:has([data-hover-tooltip-anchor]:hover),
+.collapsible-panel[data-open] > .collapsible-inner:has(.session-list-item:focus-visible) {
+    overflow: visible;
+}
+
+/* Scale content area to use available space on wide screens. Keep this a
+ * plain length: a percentage resolves against each max-w-content element's own
+ * container (the chat pane, the sidebar), so it would inset every one of them. */
 @media (min-width: 1280px) {
     :root {
-        --content-max-w: min(90%, 1200px);
+        --content-max-w: 1200px;
     }
 }
 
@@ -497,6 +685,13 @@ html:has(.chat-scroll-y) #root {
     div[style*="--sidebar-w"] {
         width: min(var(--sidebar-w), calc(100vw - 424px)) !important;
     }
+    /* While the session files panel is open beside the chat, also reserve its
+       320px minimum and its 4px handle (424 + 324 = 748), so a wide saved
+       sidebar can't squeeze the panel below its minimum at the 1200px
+       breakpoint. The saved width returns once the panel closes. */
+    body:has([data-session-files-panel]) div[style*="--sidebar-w"] {
+        width: min(var(--sidebar-w), calc(100vw - 748px)) !important;
+    }
 }
 
 /* Sidebar resize handle */
@@ -516,13 +711,79 @@ html:has(.chat-scroll-y) #root {
     opacity: 0.6;
 }
 
-/*
- * Keep message layout fully realized while scrolling. `content-visibility: auto`
- * made Chromium replace rough intrinsic heights as older messages entered view,
- * which could change scrollTop and bounce the chat away from the user's target.
- */
-.happy-thread-messages > * {
+.sidebar-show-button {
+    position: absolute;
+    top: 50%;
+    left: 0;
+    z-index: 20;
+    width: 36px;
+    height: 48px;
+    cursor: pointer;
+    align-items: center;
+    justify-content: flex-start;
+    padding: 0;
+    transform: translateY(-50%);
+    border: 0;
+    background: transparent;
+    color: var(--app-hint);
+    transition: color 0.15s;
+}
+
+.sidebar-show-button svg {
+    display: block;
+    width: 24px;
+    height: 40px;
+    flex-shrink: 0;
+}
+
+.sidebar-show-button:hover {
+    color: var(--app-fg);
+}
+
+.sidebar-show-button:focus-visible {
+    color: var(--app-link);
+    outline: 2px solid var(--app-link);
+    outline-offset: 2px;
+}
+
+/* HappyThread owns vertical positioning. Disable native scroll anchoring for
+ * the whole viewport: Chromium can otherwise keep a focused code control
+ * anchored after reflow and move the chat when the next message arrives. */
+.chat-scroll-y {
     overflow-anchor: none;
+}
+
+/* Keep the message selected from a session-content search result identifiable
+ * until the in-chat search navigation is dismissed or another match is chosen. */
+.hapi-message-search-target {
+    background-color: var(--app-chat-user-chip-bg);
+    border-radius: 0.35rem;
+}
+
+.hapi-message-pending-target {
+    border-radius: 0.5rem;
+    animation: hapi-pending-target-highlight 1.8s ease-out both;
+}
+
+@keyframes hapi-pending-target-highlight {
+    0% {
+        background-color: rgba(255, 149, 0, 0.18);
+        box-shadow: 0 0 0 3px rgba(255, 149, 0, 0.55);
+    }
+    100% {
+        background-color: transparent;
+        box-shadow: 0 0 0 0 transparent;
+    }
+}
+
+mark.hapi-message-search-target {
+    color: var(--app-search-match-fg);
+    background-color: var(--app-search-match-bg);
+    border-radius: 0.2em;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
+    box-shadow: none;
+    animation: none;
 }
 
 /* Markdown styles */
@@ -729,10 +990,6 @@ html[data-theme="oled"] .shiki span:not([data-line-number]) {
   animation: spin 1s linear infinite;
 }
 
-.animate-spin-slow {
-  animation: spin 2s linear infinite;
-}
-
 /* New messages indicator bounce animation */
 @keyframes bounce-in {
   0% {
@@ -750,6 +1007,35 @@ html[data-theme="oled"] .shiki span:not([data-line-number]) {
 
 .animate-bounce-in {
   animation: bounce-in 0.3s ease-out;
+}
+
+/*
+ * Session-attached job: subtle indeterminate progress (no %).
+ * Inspired by the HTML5 <progress> indeterminate look
+ * (https://css-tricks.com/html5-progress-element/) — diagonal stripes that
+ * drift slowly. Quiet contrast + slow background-position, not a loud chunk
+ * marquee and not a frozen empty track.
+ */
+.attached-job-stripes {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  /* Soft base + faint cutout stripes (currentColor so it matches job chrome). */
+  background-color: color-mix(in srgb, currentColor 38%, transparent);
+  background-image: linear-gradient(
+    -45deg,
+    transparent 33%,
+    color-mix(in srgb, var(--app-bg) 45%, transparent) 33%,
+    color-mix(in srgb, var(--app-bg) 45%, transparent) 66%,
+    transparent 66%
+  );
+  background-size: 8px 8px;
+  /*
+   * No animation here: the shared low-rate ticker writes `background-position`
+   * (tile/40 px per tick — one 8px tile per 5 s, both axes so the -45° diagonal
+   * phase matches at the loop boundary). Keeping this static means the page
+   * produces no 60 Hz frames while the stripes still drift.
+   */
 }
 
 /* ReactQueryDevtools button - move to middle-right to avoid blocking UI */
@@ -779,4 +1065,21 @@ html[data-theme="oled"] .shiki span:not([data-line-number]) {
     pointer-events: auto;
     transition: none;
   }
+}
+
+/* #1717 — blocked-arrival alert on the session-list counter.
+   Medium cadence on purpose: fast enough to catch peripheral vision, slow
+   enough not to read as an error state or trigger motion sensitivity. */
+@keyframes blocked-alert {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50%      { opacity: 0.55; transform: scale(1.08); }
+}
+
+.animate-blocked-alert {
+    animation: blocked-alert 0.9s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    /* Keep the colour change, drop the movement. */
+    .animate-blocked-alert { animation: none; }
 }

@@ -28,6 +28,10 @@ import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath }
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { logger } from '@/ui/logger';
+import { resolveHapiHomeDir } from '@/configuration';
+import { HAPI_MCP_OVERLAY_HOME_ENV, readProcessStartTime } from './cursorOverlayOwner';
+
+export { HAPI_MCP_OVERLAY_HOME_ENV };
 
 /** Stable project mcp.json key — one mailbox per Cursor cwd. */
 export const CURSOR_HAPI_MCP_SERVER_ID = 'hapi';
@@ -48,6 +52,9 @@ export function cursorHapiMcpServerId(sessionId: string): string {
 /** Marks HAPI-owned overlay entries so a later launch can prune dead PIDs. */
 export const HAPI_MCP_OVERLAY_PID_ENV = 'HAPI_MCP_OVERLAY_PID';
 
+/** Start time of the installing CLI, so a recycled pid cannot impersonate the owner. */
+export const HAPI_MCP_OVERLAY_PID_START_ENV = 'HAPI_MCP_OVERLAY_PID_START';
+
 /** Session that owns this mailbox — used to refuse a second live overlay in one cwd. */
 export const HAPI_MCP_OVERLAY_SESSION_ENV = 'HAPI_MCP_OVERLAY_SESSION';
 
@@ -57,10 +64,67 @@ type McpServerEntry = {
     env?: Record<string, string>;
 };
 
-/** Resolve the Cursor MCP config directory (override for tests; default `~/.cursor`). */
+/**
+ * Resolve the Cursor MCP config directory.
+ *
+ * Precedence: explicit `override` → `CURSOR_CONFIG_DIR` (Cursor CLI) →
+ * `HAPI_CURSOR_MCP_CONFIG_DIR` (legacy alias) → `~/.cursor`.
+ * Relocated homes (e.g. `~/.cursor` → `/var/lib/hapi/cursor`) are followed to a
+ * real directory so the overlay can write `mcp.json` on the target filesystem.
+ * Symlinked `mcp.json` files are still refused at write time.
+ *
+ * Write / `agent mcp enable` / ACP child must agree: callers that honor a
+ * non-default dir should also export `CURSOR_CONFIG_DIR` (see
+ * {@link syncCursorConfigDirEnv}). Isolation restore in the launcher undoes
+ * any process-wide export before the ACP child spawns (#412).
+ */
 export function resolveCursorMcpConfigDir(override?: string): string {
-    const trimmed = override?.trim();
-    return trimmed && trimmed.length > 0 ? trimmed : join(homedir(), '.cursor');
+    // Do not `.trim()` — trailing whitespace is a real path component (same as
+    // HAPI_HOME). A first install may export the exact symlink target as
+    // CURSOR_CONFIG_DIR; a same-process reinstall must hit that same directory.
+    const fromEnv = (typeof process.env.CURSOR_CONFIG_DIR === 'string'
+        && process.env.CURSOR_CONFIG_DIR.length > 0
+        ? process.env.CURSOR_CONFIG_DIR
+        : undefined)
+        ?? (typeof process.env.HAPI_CURSOR_MCP_CONFIG_DIR === 'string'
+            && process.env.HAPI_CURSOR_MCP_CONFIG_DIR.length > 0
+            ? process.env.HAPI_CURSOR_MCP_CONFIG_DIR
+            : undefined);
+    const raw = (typeof override === 'string' && override.length > 0 ? override : undefined)
+        ?? fromEnv
+        ?? '';
+    // Always absolute: relative CURSOR_CONFIG_DIR is resolved against HAPI's cwd
+    // at install time so `agent mcp enable` (session cwd) cannot miss the overlay.
+    const candidate = resolvePath(raw.length > 0 ? raw : join(homedir(), '.cursor'));
+    const entry = lstatSync(candidate, { throwIfNoEntry: false });
+    if (!entry) {
+        return candidate;
+    }
+    if (entry.isSymbolicLink()) {
+        let real: string;
+        try {
+            real = realpathSync(candidate);
+        } catch {
+            throw new Error(`Cursor config directory symlink is dangling: ${candidate}`);
+        }
+        const realEntry = lstatSync(real, { throwIfNoEntry: false });
+        if (!realEntry?.isDirectory()) {
+            throw new Error(
+                `Cursor config directory symlink must resolve to a directory: ${candidate} -> ${real}`,
+            );
+        }
+        return real;
+    }
+    if (!entry.isDirectory()) {
+        throw new Error(`Cursor config path is not a directory: ${candidate}`);
+    }
+    return candidate;
+}
+
+/** Export Cursor's native config-dir env so enable + ACP child read the same tree we write. */
+export function syncCursorConfigDirEnv(dir: string = resolveCursorMcpConfigDir()): string {
+    process.env.CURSOR_CONFIG_DIR = dir;
+    return dir;
 }
 
 function resolveExistingPath(path: string): string {
@@ -82,7 +146,12 @@ function resolveExistingPath(path: string): string {
  * symlink prefix (common on first install when `.cursor` does not exist yet).
  */
 export function resolveProjectCursorConfigDir(cwd: string, mcpConfigDir: string): string {
-    const lexical = resolvePath(resolveCursorMcpConfigDir(mcpConfigDir));
+    // Do not use resolveCursorMcpConfigDir here: that helper follows directory
+    // symlinks so a relocated *user* home can be written. Project `.cursor` is
+    // untrusted — lstat the lexical path and refuse a link before any follow.
+    const lexical = resolvePath(
+        mcpConfigDir.length > 0 ? mcpConfigDir : join(cwd, '.cursor'),
+    );
     const entry = lstatSync(lexical, { throwIfNoEntry: false });
     if (entry?.isSymbolicLink()) {
         throw new Error(
@@ -447,16 +516,26 @@ type EnableCursorMcpResult = {
     stderr?: string | null;
 };
 
-export type EnableCursorMcp = (cwd: string, id: string) => EnableCursorMcpResult;
+export type EnableCursorMcp = (cwd: string, id: string, cursorDir: string) => EnableCursorMcpResult;
 
 const LOCK_RETRY_INTERVAL_MS = 50;
 const MAX_LOCK_ATTEMPTS = 100;
 
-function defaultEnableCursorMcp(cwd: string, id: string): EnableCursorMcpResult {
+/**
+ * Enable against the exact install path — do not re-resolve/trim
+ * {@link resolveCursorMcpConfigDir} (symlink targets with trailing whitespace
+ * would miss the mcp.json just written). Pass CURSOR_CONFIG_DIR only in the
+ * enable child env so the long-lived ACP process still inherits the user root.
+ */
+function defaultEnableCursorMcp(cwd: string, id: string, cursorDir: string): EnableCursorMcpResult {
     return spawnSync('agent', ['mcp', 'enable', id], {
         cwd,
         encoding: 'utf-8',
         timeout: 30_000,
+        env: {
+            ...process.env,
+            CURSOR_CONFIG_DIR: cursorDir,
+        },
     });
 }
 
@@ -618,7 +697,12 @@ function comparableMcpEnv(env?: Record<string, string>): string {
     // treat any other env edit as a concurrent user change that must survive cleanup.
     return JSON.stringify(
         Object.entries(env ?? {})
-            .filter(([key]) => key !== HAPI_MCP_OVERLAY_PID_ENV)
+            .filter(([key]) => (
+                key !== HAPI_MCP_OVERLAY_PID_ENV
+                && key !== HAPI_MCP_OVERLAY_PID_START_ENV
+                && key !== HAPI_MCP_OVERLAY_HOME_ENV
+                && key !== HAPI_MCP_OVERLAY_SESSION_ENV
+            ))
             .sort(([left], [right]) => left.localeCompare(right)),
     );
 }
@@ -664,11 +748,17 @@ export function installCursorMcpOverlay(
     mkdirSync(cursorDir, { recursive: true });
 
     const overlaySessionId = options.overlaySessionId?.trim() || undefined;
+    // Do not stamp HAPI_SESSION_ID / ORIGIN into mcp.json — those must come from
+    // the Cursor agent env so a sibling overlay sees the *calling* chat identity.
+    const overlayStart = readProcessStartTime(process.pid);
+    const overlayHome = resolveHapiHomeDir();
     const installedHapi: McpServerEntry = {
         command: bridge.command,
         args: [...bridge.args],
         env: {
             [HAPI_MCP_OVERLAY_PID_ENV]: String(process.pid),
+            ...(overlayStart ? { [HAPI_MCP_OVERLAY_PID_START_ENV]: overlayStart } : {}),
+            [HAPI_MCP_OVERLAY_HOME_ENV]: overlayHome,
             ...(overlaySessionId ? { [HAPI_MCP_OVERLAY_SESSION_ENV]: overlaySessionId } : {}),
         },
     };
@@ -814,7 +904,8 @@ export function installCursorMcpOverlay(
         }
     };
 
-    const enable = (options.enableCursorMcp ?? defaultEnableCursorMcp)(cwd, serverId);
+    const enableFn = options.enableCursorMcp ?? defaultEnableCursorMcp;
+    const enable = enableFn(cwd, serverId, cursorDir);
 
     if (enable.status !== 0) {
         const detail = (enable.stderr || enable.stdout || '').trim();

@@ -570,38 +570,13 @@ struct ScratchlistAttachmentViewer: View {
     let attachment: ScratchlistAttachment
     let loader: ScratchlistAttachmentLoader
 
-    @Environment(\.dismiss) private var dismiss
     @State private var image: UIImage?
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            Color.black.ignoresSafeArea()
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(8)
-            } else {
-                Text(attachment.filename)
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+        HapiImageViewer(image: image, title: attachment.filename)
+            .task {
+                guard attachment.mimeType.hasPrefix("image/") else { return }
+                image = await loader.image(for: attachment.id)
             }
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.title2)
-                    .foregroundStyle(.white.opacity(0.8))
-                    .padding(16)
-            }
-        }
-        .onTapGesture {
-            dismiss()
-        }
-        .task {
-            guard attachment.mimeType.hasPrefix("image/") else { return }
-            image = await loader.image(for: attachment.id)
-        }
     }
 }

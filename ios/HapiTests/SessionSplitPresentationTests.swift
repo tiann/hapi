@@ -1,3 +1,4 @@
+import Darwin
 import HapiClient
 import HapiProtocol
 import Observation
@@ -7,7 +8,8 @@ import XCTest
 @testable import Hapi
 @testable import HapiUI
 
-/// Runs on a real iPad simulator, using the production split shell and list.
+/// Runs on a real iPad or iPhone Duo simulator, using the production split
+/// shell and list.
 /// No pairing, saved credentials or live hub: HTTP is faked, SSE uses closed
 /// loopback. Synthetic detail pages exercise native nested navigation; the
 /// chat test renders the real ChatView/composer/anchored transcript.
@@ -17,6 +19,8 @@ final class SessionSplitPresentationTests: XCTestCase {
 
     @Observable fileprivate final class Probe {
         var instances: [String: UUID] = [:]
+        /// The detail column's size class; ChatView keys folded-Duo chrome on it.
+        var detailSizeClass: UserInterfaceSizeClass?
     }
 
     /// SwiftUI accessibility elements need not be UIViews. Use native probes
@@ -34,6 +38,7 @@ final class SessionSplitPresentationTests: XCTestCase {
     private struct DetailProbe: View {
         let sessionId: String
         let probe: Probe
+        @Environment(\.horizontalSizeClass) private var horizontalSizeClass
         @State private var instance = UUID()
         @State private var draft = ""
 
@@ -50,6 +55,9 @@ final class SessionSplitPresentationTests: XCTestCase {
                     .overlay { Presence(id: "detail-files").frame(width: 1, height: 1).allowsHitTesting(false) }
             }
             .onAppear { probe.instances[sessionId] = instance }
+            .onChange(of: horizontalSizeClass, initial: true) { _, sizeClass in
+                probe.detailSizeClass = sizeClass
+            }
         }
     }
 
@@ -75,7 +83,7 @@ final class SessionSplitPresentationTests: XCTestCase {
     }
 
     func testWideSelectionSurvivesFilteringAndNestedNavigationAcrossCollapse() async throws {
-        try requireIPad()
+        try await requireSplitDevice()
         let navigation = SessionNavigationState()
         let probe = Probe()
         let sessions = HomeFilterTestSessions([
@@ -84,8 +92,8 @@ final class SessionSplitPresentationTests: XCTestCase {
         ])
         let list = HomeFilterTestData.model(sessions: sessions)
         let (window, host) = try makeWindow(Harness(navigation: navigation, list: list, probe: probe),
-                                          width: 1194, height: 834)
-        defer { window.isHidden = true }
+                                          width: wide.width, height: wide.height)
+        defer { releaseTestWindow(window) }
         try await settle { list.hasRefreshedOnce }
         XCTAssertTrue(probe.instances.isEmpty, "An empty detail must not start/mark a chat read")
         let split = try XCTUnwrap(findController(UISplitViewController.self, in: host))
@@ -94,6 +102,7 @@ final class SessionSplitPresentationTests: XCTestCase {
         navigation.open("a")
         try await settle { probe.instances["a"] != nil }
         let identity = try XCTUnwrap(probe.instances["a"])
+        XCTAssertEqual(probe.detailSizeClass, .regular, "A side-by-side detail must not get folded-screen chrome")
         let primaryView = try XCTUnwrap(split.viewController(for: .primary)?.view)
         let sidebar = try XCTUnwrap(self.findCollection(in: primaryView))
         let primaryFrame = primaryView.convert(primaryView.bounds, to: window)
@@ -111,13 +120,16 @@ final class SessionSplitPresentationTests: XCTestCase {
         XCTAssertEqual(navigation.selectedSessionId, "a")
         navigation.detailPath.append(Page.files)
         try await settle { self.findView("detail-files", in: window) != nil }
+#if !targetEnvironment(macCatalyst)
         resize(window, host: host, width: 390, height: 844, compact: true)
         try await settle { split.isCollapsed }
+        XCTAssertEqual(probe.detailSizeClass, .compact)
         XCTAssertEqual(navigation.selectedSessionId, "a")
         XCTAssertEqual(navigation.detailPath.count, 1)
         XCTAssertNotNil(findView("detail-files", in: window))
+#endif
 
-        resize(window, host: host, width: 1194, height: 834, compact: false)
+        resize(window, host: host, width: wide.width, height: wide.height, compact: false)
         try await settle { !split.isCollapsed }
         navigation.detailPath.removeLast()
         try await settle { self.findView("detail-a", in: window) != nil }
@@ -128,7 +140,10 @@ final class SessionSplitPresentationTests: XCTestCase {
     }
 
     func testCompactProgrammaticOpenAndBackAfterAFilePush() async throws {
-        try requireIPad()
+#if targetEnvironment(macCatalyst)
+        throw XCTSkip("Mac Catalyst does not expose the compact collapsed split covered by this test")
+#else
+        try await requireSplitDevice()
         let navigation = SessionNavigationState()
         let probe = Probe()
         let list = HomeFilterTestData.model(sessions: HomeFilterTestSessions([
@@ -136,7 +151,7 @@ final class SessionSplitPresentationTests: XCTestCase {
         ]))
         let (window, host) = try makeWindow(Harness(navigation: navigation, list: list, probe: probe),
                                           width: 390, height: 844, compact: true)
-        defer { window.isHidden = true }
+        defer { releaseTestWindow(window) }
         let split = try XCTUnwrap(findController(UISplitViewController.self, in: host))
         try await settle { split.isCollapsed }
         // A notification/new session need not have a matching sidebar row.
@@ -148,13 +163,20 @@ final class SessionSplitPresentationTests: XCTestCase {
         try await settle { self.findView("detail-not-in-list", in: window) != nil }
         try nativeBack(in: host)
         try await settle { self.findView("home.sessions", in: window) != nil }
+        try await finishTransition(in: split, before: "opening b")
         navigation.open("b")
         try await settle { self.findView("detail-b", in: window) != nil }
+        try await finishTransition(in: split, before: "removing b")
         XCTAssertEqual(navigation.selectedSessionId, "b")
         XCTAssertTrue(navigation.detailPath.isEmpty)
         navigation.remove("b")
+        let failuresBeforeSidebar = testRun?.failureCount ?? 0
         try await settle { self.findView("home.sessions", in: window) != nil }
+        if (testRun?.failureCount ?? 0) > failuresBeforeSidebar {
+            recordCompactNavigationState(navigation, split: split, window: window)
+        }
         XCTAssertNil(navigation.selectedSessionId)
+#endif
     }
 
     private struct ChatHarness: View {
@@ -179,7 +201,7 @@ final class SessionSplitPresentationTests: XCTestCase {
     }
 
     func testRootRoutesNotificationsRemovalsAndHubSwitches() async throws {
-        try requireIPad()
+        try await requireSplitDevice()
         let suite = "ipad-root-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -192,15 +214,22 @@ final class SessionSplitPresentationTests: XCTestCase {
         }
         let model = AppModel(registry: registry, credentialStore: credentials, performer: SplitTestHTTP())
         let firstHub = try XCTUnwrap(model.session)
-        let (window, host) = try makeWindow(RootView().environment(model), width: 1194, height: 834)
-        defer { window.isHidden = true; model.session?.shutdown(); firstHub.shutdown() }
+        let (window, host) = try makeWindow(RootView().environment(model), width: current.size.width,
+                                            height: current.size.height, compact: current.compact)
+        defer {
+            releaseTestWindow(window)
+            model.session?.shutdown()
+            firstHub.shutdown()
+        }
         try await settle { firstHub.sessionStore.sessions.count == 2 }
         XCTAssertNil(firstHub.openChatSessionId)
+        XCTAssertNotNil(findController(UISplitViewController.self, in: host), "Home must use the split shell")
         XCTAssertNil(findController(TranscriptCollectionController<TranscriptRow>.self, in: host))
         model.pendingOpenSessionId = "a"
         try await settle { firstHub.openChatSessionId == "a" && self.findController(TranscriptCollectionController<TranscriptRow>.self, in: host) != nil }
         XCTAssertNil(model.pendingOpenSessionId)
         try capture(window, name: "ipad-home")
+        try await finishTabletTransition(in: host, before: "changing appearance")
         host.overrideUserInterfaceStyle = .dark
         try await settle { host.traitCollection.userInterfaceStyle == .dark }
         try capture(window, name: "ipad-home-dark")
@@ -208,10 +237,12 @@ final class SessionSplitPresentationTests: XCTestCase {
         firstHub.sessionStore.applySessionEvent(.sessionRemoved(namespace: nil, sessionId: "b"))
         try await Task.sleep(for: .milliseconds(250))
         XCTAssertEqual(firstHub.openChatSessionId, "a")
+        try await finishTabletTransition(in: host, before: "removing the selected session")
         firstHub.sessionStore.applySessionEvent(.sessionRemoved(namespace: nil, sessionId: "a"))
         try await settle { firstHub.openChatSessionId == nil }
         XCTAssertNil(findController(TranscriptCollectionController<TranscriptRow>.self, in: host))
 
+        try await finishTabletTransition(in: host, before: "switching hub")
         model.switchHub(to: "http://127.0.0.1:2")
         let secondHub = try XCTUnwrap(model.session)
         try await settle { secondHub.sessionStore.sessions.count == 2 }
@@ -222,7 +253,7 @@ final class SessionSplitPresentationTests: XCTestCase {
     }
 
     func testRealChatResizePreservesTranscriptDraftAttachmentsAndSingleSurface() async throws {
-        try requireIPad()
+        try await requireSplitDevice()
         let credentials = InMemoryCredentialStore()
         let payload = Data(#"{"uid":1,"exp":4102444800,"ns":"test"}"#.utf8).base64EncodedString()
         try credentials.store(HubCredentials(hubUrl: "http://127.0.0.1:1", accessToken: "test", jwt: "e30.\(payload).test"))
@@ -237,8 +268,12 @@ final class SessionSplitPresentationTests: XCTestCase {
         ])
         let list = HomeFilterTestData.model(sessions: sessions)
         let (window, host) = try makeWindow(ChatHarness(navigation: navigation, list: list, hub: hub, model: model),
-                                          width: 1194, height: 834)
-        defer { window.isHidden = true; model.stop(); hub.shutdown() }
+                                          width: wide.width, height: wide.height)
+        defer {
+            releaseTestWindow(window)
+            model.stop()
+            hub.shutdown()
+        }
         try await settle { !model.isInitialLoading && !model.blocks.isEmpty && !model.isSyncingTail }
         let transcript = try XCTUnwrap(findController(TranscriptCollectionController<TranscriptRow>.self, in: host))
         let collection = try XCTUnwrap(findCollection(in: transcript.view))
@@ -269,11 +304,26 @@ final class SessionSplitPresentationTests: XCTestCase {
             let rowWidth = try XCTUnwrap(collection.layoutAttributesForItem(at: IndexPath(item: 20, section: 0))).size.width
             XCTAssertLessThanOrEqual(rowWidth, 720)
             if compact { try capture(window, name: "ipad-compact") }
+            try await finishTabletTransition(in: host, before: "the next window change")
         }
         navigation.columnVisibility = .detailOnly
+#if targetEnvironment(macCatalyst)
+        // NavigationSplitView column visibility is platform-dependent. Mac
+        // Catalyst may keep the split presentation while the window chrome
+        // owns the sidebar transition, so keep the expanded-width invariant
+        // in the iPad simulator run and verify the binding/identity here.
+        try await settle { navigation.columnVisibility == .detailOnly }
+#else
         try await settle { collection.bounds.width > 1000 }
+        XCTAssertGreaterThan(collection.bounds.width, 1000)
+#endif
         navigation.columnVisibility = .all
+#if targetEnvironment(macCatalyst)
+        try await settle { navigation.columnVisibility == .all }
+#else
         try await settle { collection.bounds.width < 1000 }
+        XCTAssertLessThan(collection.bounds.width, 1000)
+#endif
         XCTAssertTrue(findController(TranscriptCollectionController<TranscriptRow>.self, in: host) === transcript)
         let finalRequests = await http.messageRequests
         XCTAssertEqual(finalRequests, requests, "Geometry must not cold-start the chat's message window")
@@ -285,17 +335,96 @@ final class SessionSplitPresentationTests: XCTestCase {
         try await settle { self.findController(UISplitViewController.self, in: host)?.isCollapsed == true }
         try nativeBack(in: host)
         try await settle { model.visibleSurfaces.isEmpty && hub.openChatSessionId == nil }
+        try await finishTabletTransition(in: host, before: "reopening the chat")
         navigation.open("a")
         try await settle { model.visibleSurfaces == ["chat"] && hub.openChatSessionId == "a" }
         XCTAssertEqual(model.interactor.attachments.items.first?.id, attachment.id)
     }
 
-    private func requireIPad() throws {
-        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .pad, "Run with HAPI_TEST_DEVICE_TYPE=iPad-Air-11-inch-M2")
+    /// Landscape iPad Air, or the unfolded iPhone Duo inner screen. The test
+    /// simulator may boot folded (466×678pt, compact), so this is not read
+    /// from the current screen.
+    private var wide: CGSize {
+        isSplitIdiom
+            ? CGSize(width: 1194, height: 834)
+            : CGSize(width: 951, height: 669)
+    }
+
+    /// iPad keeps its fixed wide window; a foldable uses its current screen and
+    /// size class so captures match the folded or unfolded device.
+    private var current: (size: CGSize, compact: Bool) {
+        guard !isSplitIdiom,
+              let scene = hostScene
+        else { return (wide, false) }
+        return (scene.screen.bounds.size, scene.traitCollection.horizontalSizeClass == .compact)
+    }
+
+    /// The visible scene; an unfolded Duo also connects one for its outer display.
+    private var hostScene: UIWindowScene? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+    }
+
+    /// iPad and Mac (Catalyst) windows always use the split.
+    private var isSplitIdiom: Bool {
+        [.pad, .mac].contains(UIDevice.current.userInterfaceIdiom)
+    }
+
+    /// iPad, Mac, or a foldable iPhone once its hinge has been reported.
+    private func requireSplitDevice() async throws {
+#if targetEnvironment(simulator)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            try await waitForTabletHeadroom()
+        }
+#endif
+        if isSplitIdiom || FoldableDevice.shared.hasHinge { return }
+        let (window, _) = try makeWindow(HingeProbe(), width: 390, height: 844)
+        defer { window.isHidden = true }
+        for _ in 0..<50 where !FoldableDevice.shared.hasHinge {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try XCTSkipIf(!FoldableDevice.shared.hasHinge,
+                      "Run with HAPI_TEST_DEVICE_TYPE=iPad-Air-11-inch-M2 or iPhone-Duo")
+    }
+
+#if targetEnvironment(simulator)
+    // First boot can leave the simulator's renderer competing with UIKit for memory.
+    // Only defer the initial window, never an assertion. If the host signal isn't
+    // available, or pressure persists, run the same test under its original deadline.
+    private func waitForTabletHeadroom() async throws {
+        func pressure() -> Int32? {
+            var level: Int32 = 0
+            var size = MemoryLayout.size(ofValue: level)
+            guard sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nil, 0) == 0 else {
+                return nil
+            }
+            return level
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+        var current = pressure()
+        while let level = current, (level == 2 || level == 4), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(250))
+            current = pressure()
+        }
+    }
+#endif
+
+    private func releaseTestWindow(_ window: UIWindow) {
+#if targetEnvironment(simulator)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            window.endEditing(true)
+            window.isHidden = true
+            window.rootViewController = nil
+            window.windowScene = nil
+            CATransaction.flush()
+            return
+        }
+#endif
+        window.isHidden = true
     }
 
     private func makeWindow<V: View>(_ view: V, width: CGFloat, height: CGFloat, compact: Bool = false) throws -> (UIWindow, UIHostingController<V>) {
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let scene = try XCTUnwrap(hostScene)
         let window = UIWindow(windowScene: scene)
         let host = UIHostingController(rootView: view)
         window.rootViewController = host
@@ -326,17 +455,62 @@ final class SessionSplitPresentationTests: XCTestCase {
     private func findView(_ id: String, in view: UIView) -> UIView? {
         guard !view.isHidden else { return nil }
         if view.accessibilityIdentifier == id { return view }
-        return view.subviews.lazy.compactMap { self.findView(id, in: $0) }.first
+        return view.subviews.firstMatchResult { self.findView(id, in: $0) }
     }
 
     private func findCollection(in view: UIView) -> UICollectionView? {
         if let result = view as? UICollectionView { return result }
-        return view.subviews.lazy.compactMap { self.findCollection(in: $0) }.first
+        return view.subviews.firstMatchResult { self.findCollection(in: $0) }
     }
 
     private func findController<T: UIViewController>(_ type: T.Type, in controller: UIViewController) -> T? {
         if let result = controller as? T { return result }
-        return controller.children.lazy.compactMap { self.findController(type, in: $0) }.first
+        return controller.children.firstMatchResult { self.findController(type, in: $0) }
+    }
+
+    private func finishTabletTransition(
+        in host: UIViewController, before action: String, file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+#if targetEnvironment(simulator)
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+        try await finishTransition(in: host, before: action, file: file, line: line)
+#endif
+    }
+
+    // The incoming marker can be in the window while UIKit is still pushing
+    // or popping that column. Only wait if the original settle ended mid-transition.
+    private func finishTransition(
+        in container: UIViewController, before action: String, file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        func transitioning(_ controller: UIViewController) -> Bool {
+            guard controller.viewIfLoaded?.window != nil else { return false }
+            return controller.transitionCoordinator != nil || controller.children.contains { transitioning($0) }
+        }
+        guard transitioning(container) else { return }
+        print("Split navigation transition still active before \(action)")
+        try await settle({ !transitioning(container) }, file: file, line: line)
+    }
+
+    private func recordCompactNavigationState(
+        _ navigation: SessionNavigationState, split: UISplitViewController, window: UIWindow
+    ) {
+        func controllers(_ controller: UIViewController, depth: Int = 0) -> [String] {
+            let view = controller.viewIfLoaded
+            let summary = "\(type(of: controller)) attached=\(view?.window === window) hidden=\(view?.isHidden.description ?? "nil") frame=\(String(describing: view?.frame))"
+            return [String(repeating: " ", count: depth) + summary]
+                + controller.children.flatMap { controllers($0, depth: depth + 1) }
+        }
+        func identifiers(_ view: UIView) -> [String] {
+            let current = view.accessibilityIdentifier.map { ["\($0) hidden=\(view.isHidden) alpha=\(view.alpha) frame=\(view.frame)"] } ?? []
+            return current + view.subviews.flatMap(identifiers)
+        }
+        let state = "selection=\(String(describing: navigation.selectedSessionId)) path=\(navigation.detailPath.count) compact=\(navigation.preferredCompactColumn) visibility=\(navigation.columnVisibility) collapsed=\(split.isCollapsed) displayMode=\(split.displayMode) key=\(window.isKeyWindow)"
+        let report = ([state] + controllers(split) + identifiers(window)).joined(separator: "\n")
+        print("Compact navigation failure state:\n\(report)")
+        let attachment = XCTAttachment(string: report)
+        attachment.name = "compact-navigation-after-removal"
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     private func nativeBack(in controller: UIViewController) throws {

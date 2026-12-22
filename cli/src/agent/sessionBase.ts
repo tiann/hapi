@@ -1,4 +1,5 @@
 import { ApiClient, ApiSessionClient } from '@/lib';
+import { SESSION_KEEP_ALIVE_INTERVAL_MS } from '@/api/keepAlive';
 import { MessageQueue2 } from '@/utils/MessageQueue2';
 import type {
     Metadata,
@@ -76,12 +77,16 @@ export class AgentSessionBase<Mode> {
 
         this.queue.onBatchConsumed = opts.acknowledgeMessagesOnDequeue === false
             ? null
-            : (localIds) => this.client.emitMessagesConsumed(localIds);
+            // Same reason as `commitBatch`: an ordinary acknowledgement keeps
+            // its one-argument shape (#1717).
+            : (localIds, options) => (options?.maintenance
+                ? this.client.emitMessagesConsumed(localIds, { maintenance: true })
+                : this.client.emitMessagesConsumed(localIds));
 
         this.client.keepAlive(this.thinking, this.mode, this.getKeepAliveRuntime());
         this.keepAliveInterval = setInterval(() => {
             this.client.keepAlive(this.thinking, this.mode, this.getKeepAliveRuntime());
-        }, 2000);
+        }, SESSION_KEEP_ALIVE_INTERVAL_MS);
 
     }
 

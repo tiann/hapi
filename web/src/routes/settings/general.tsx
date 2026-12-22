@@ -1,14 +1,29 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
+import {
+    CREATABLE_AGENT_FLAVORS,
+    getPermissionModesForFlavor,
+    getPermissionModeLabel,
+    type AgentFlavor,
+    type PermissionMode
+} from '@hapi/protocol'
+import type { UpdateHubSettingsRequest } from '@hapi/protocol/apiTypes'
+import type { PeerSpawnDefaults } from '@hapi/protocol/peerSpawnDefaults'
 import { useTranslation, type Locale } from '@/lib/use-translation'
 import { useAppContext } from '@/lib/app-context'
 import { CompanionPairing } from '@/components/settings/CompanionPairing'
+import { PasskeySettings } from '@/components/settings/PasskeySettings'
+import { PeerDefaultModels } from '@/components/settings/PeerDefaultModels'
+import { PushNotificationsControl } from '@/components/settings/PushNotificationsControl'
 import { SettingsChoiceGroup, SettingsPageContent, SettingsSection, SettingsSwitch } from '@/components/settings/SettingsPrimitives'
+import { useFeatures, usePatchFeatures } from '@/hooks/queries/useFeatures'
 import { queryKeys } from '@/lib/query-keys'
 
 const locales: ReadonlyArray<{ value: Locale; label: string }> = [
     { value: 'en', label: 'English' },
     { value: 'zh-CN', label: '简体中文' },
     { value: 'ru', label: 'Русский' },
+    { value: 'ja', label: '日本語' },
 ]
 
 function getNamespace(token: string | null): string | null {
@@ -29,6 +44,11 @@ export default function SettingsGeneralPage() {
     const { api, baseUrl, token } = useAppContext()
     const queryClient = useQueryClient()
     const isOwner = getNamespace(token) === 'default'
+    const { features, isLoading: featuresLoading } = useFeatures(api)
+    const { setGithubPrAwareness, isPending } = usePatchFeatures(api)
+    const awareness = features?.githubPrAwareness
+    const envPinned = awareness?.source === 'env'
+    const [featureError, setFeatureError] = useState<string | null>(null)
 
     const hubSettingsQuery = useQuery({
         queryKey: queryKeys.hubSettings,
@@ -42,7 +62,9 @@ export default function SettingsGeneralPage() {
     })
 
     const hubSettingsMutation = useMutation({
-        mutationFn: async (patch: { sessionSummaryContract?: boolean; sessionSummaryInChat?: boolean }) => {
+        // Each response is a full snapshot, so PUTs run one at a time in edit order.
+        scope: { id: 'hub-settings' },
+        mutationFn: async (patch: UpdateHubSettingsRequest) => {
             if (!api) throw new Error('API unavailable')
             return await api.updateHubSettings(patch)
         },
@@ -51,11 +73,62 @@ export default function SettingsGeneralPage() {
         },
     })
 
+    const peerDefaults = hubSettingsQuery.data?.peerSpawnDefaults
+    const agentOptions = CREATABLE_AGENT_FLAVORS.map((value) => ({ value, label: value }))
+    const permissionOptions = getPermissionModesForFlavor(peerDefaults?.agent).map((mode) => ({
+        value: mode,
+        label: getPermissionModeLabel(mode)
+    }))
+
+    function updatePeerSpawnDefaults(patch: PeerSpawnDefaults) {
+        if (hubSettingsMutation.isPending) return
+        hubSettingsMutation.mutate({ peerSpawnDefaults: patch })
+    }
+
     return (
         <SettingsPageContent description={t('settings.general.description')}>
             <SettingsSection title={t('settings.language.label')}>
                 <SettingsChoiceGroup hideLabel label={t('settings.language.label')} value={locale} options={locales} onChange={setLocale} />
             </SettingsSection>
+            <SettingsSection title={t('settings.notifications.title')}>
+                <PushNotificationsControl />
+            </SettingsSection>
+            {isOwner ? (
+                <SettingsSection title={t('settings.general.githubPrAwareness')}>
+                    <SettingsSwitch
+                        label={t('settings.general.githubPrAwareness')}
+                        description={featureError
+                            ?? (envPinned
+                                ? t('settings.general.githubPrAwareness.envPinned')
+                                : t('settings.general.githubPrAwareness.desc'))}
+                        checked={Boolean(awareness?.enabled)}
+                        disabled={featuresLoading || !awareness || envPinned || isPending}
+                        onChange={(checked) => {
+                            void setGithubPrAwareness(checked)
+                                .then(() => setFeatureError(null))
+                                .catch((error) => {
+                                    setFeatureError(error instanceof Error ? error.message : t('dialog.error.default'))
+                                })
+                        }}
+                    />
+                </SettingsSection>
+            ) : null}
+            {isOwner && features?.inputTranslation?.available ? (
+                <SettingsSection title={t('settings.general.inputTranslation.title')}>
+                    <SettingsSwitch
+                        label={t('settings.general.inputTranslation.default')}
+                        description={hubSettingsMutation.error instanceof Error && hubSettingsMutation.variables?.translateInputByDefault !== undefined
+                            ? hubSettingsMutation.error.message
+                            : t('settings.general.inputTranslation.default.desc')}
+                        checked={hubSettingsQuery.data?.translateInputByDefault === true}
+                        disabled={!hubSettingsQuery.data || hubSettingsMutation.isPending}
+                        onChange={(checked) => {
+                            if (hubSettingsMutation.isPending) return
+                            hubSettingsMutation.mutate({ translateInputByDefault: checked })
+                        }}
+                    />
+                </SettingsSection>
+            ) : null}
             {isOwner ? (
                 <SettingsSection
                     title={t('settings.general.sessionSummary.title')}
@@ -85,6 +158,90 @@ export default function SettingsGeneralPage() {
                     ) : null}
                 </SettingsSection>
             ) : null}
+            {isOwner ? (
+                <SettingsSection
+                    title={t('settings.general.agentTitlePolicy.title')}
+                    description={t('settings.general.agentTitlePolicy.description')}
+                >
+                    {hubSettingsQuery.data ? (
+                        <SettingsChoiceGroup
+                            hideLabel
+                            label={t('settings.general.agentTitlePolicy.title')}
+                            description={t('settings.general.agentTitlePolicy.desc')}
+                            value={hubSettingsQuery.data.agentTitlePolicy}
+                            options={[
+                                {
+                                    value: 'allow_rename',
+                                    label: t('settings.general.agentTitlePolicy.allow_rename')
+                                },
+                                {
+                                    value: 'name_once',
+                                    label: t('settings.general.agentTitlePolicy.name_once')
+                                }
+                            ]}
+                            onChange={(policy) => {
+                                if (hubSettingsMutation.isPending) return
+                                hubSettingsMutation.mutate({
+                                    agentTitlePolicy: policy as 'allow_rename' | 'name_once'
+                                })
+                            }}
+                        />
+                    ) : null}
+                </SettingsSection>
+            ) : null}
+            {isOwner ? (
+                <SettingsSection
+                    title={t('settings.general.agents.title')}
+                    description={t('settings.general.agents.description')}
+                >
+                    {peerDefaults ? (
+                        <>
+                            <SettingsChoiceGroup
+                                hideLabel
+                                label={t('settings.general.peerSpawn.agent')}
+                                description={t('settings.general.peerSpawn.agent.desc')}
+                                value={peerDefaults.agent}
+                                options={agentOptions}
+                                columns={5}
+                                onChange={(agent) => {
+                                    updatePeerSpawnDefaults({ agent: agent as AgentFlavor })
+                                }}
+                            />
+                            <SettingsChoiceGroup
+                                hideLabel
+                                label={t('settings.general.peerSpawn.permissionMode')}
+                                description={t('settings.general.peerSpawn.permissionMode.desc')}
+                                value={peerDefaults.permissionMode}
+                                options={permissionOptions}
+                                columns={4}
+                                onChange={(permissionMode) => {
+                                    updatePeerSpawnDefaults({ permissionMode: permissionMode as PermissionMode })
+                                }}
+                            />
+                        </>
+                    ) : null}
+                </SettingsSection>
+            ) : null}
+            {isOwner && peerDefaults ? (
+                <SettingsSection
+                    title={t('settings.general.peerSpawn.model')}
+                >
+                    <PeerDefaultModels
+                        api={api}
+                        models={peerDefaults.models}
+                        // Not gated on isPending: each patch merges one flavor, and a
+                        // blur dropped mid-save would silently lose that row's edit.
+                        onChange={(flavor, model) => {
+                            hubSettingsMutation.mutate({ peerSpawnDefaults: { models: { [flavor]: model } } })
+                        }}
+                    />
+                </SettingsSection>
+            ) : null}
+            <SettingsSection title={t('settings.passkeys.title')}>
+                <div className="px-3 py-3">
+                    <PasskeySettings />
+                </div>
+            </SettingsSection>
             <SettingsSection title={t('settings.companion.title')}>
                 <div className="px-3 py-3">
                     <CompanionPairing baseUrl={baseUrl} />

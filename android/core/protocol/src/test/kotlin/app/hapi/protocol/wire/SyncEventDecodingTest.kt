@@ -71,6 +71,33 @@ class SyncEventDecodingTest {
     }
 
     @Test
+    fun `decodes message-received scheduledAt as epoch millis or absent`() {
+        val scheduled = assertIs<SyncEvent.MessageReceived>(
+            SyncEvents.parse(
+                """
+                {"type":"message-received","sessionId":"s-1","message":
+                  {"id":"m-2","seq":8,"localId":"local-2","createdAt":1000,"invokedAt":null,
+                   "scheduledAt":1761400200000,
+                   "content":{"role":"user","content":{"type":"text","text":"later"}}}}
+                """
+            )
+        )
+        assertEquals(1_761_400_200_000L, scheduled.message.scheduledAt)
+
+        // Absent scheduledAt (every unscheduled send) decodes to null.
+        val plain = assertIs<SyncEvent.MessageReceived>(
+            SyncEvents.parse(
+                """
+                {"type":"message-received","sessionId":"s-1","message":
+                  {"id":"m-3","seq":9,"localId":"local-3","createdAt":1000,"invokedAt":null,
+                   "content":{"role":"user","content":{"type":"text","text":"now"}}}}
+                """
+            )
+        )
+        assertNull(plain.message.scheduledAt)
+    }
+
+    @Test
     fun `decodes messages-consumed and message-cancelled reconciliation events`() {
         val consumed = assertIs<SyncEvent.MessagesConsumed>(
             SyncEvents.parse(
@@ -130,6 +157,33 @@ class SyncEventDecodingTest {
             MachinePatch(active = false, updatedAt = 5),
             MachinePatches.parse(patch.data.valueOrNull())
         )
+    }
+
+    @Test
+    fun `decodes machine-agy-models-updated carrying only the machine id`() {
+        // The SSE frame carries no catalog — clients refetch the agy-models
+        // route on receipt (`shared/src/schemas.ts`).
+        val event = assertIs<SyncEvent.AgyModelsUpdated>(
+            SyncEvents.parse(
+                """{"type":"machine-agy-models-updated","namespace":"default","machineId":"mach-1"}"""
+            )
+        )
+        assertEquals("mach-1", event.machineId)
+        assertEquals("default", event.namespace)
+
+        val bare = assertIs<SyncEvent.AgyModelsUpdated>(
+            SyncEvents.parse("""{"type":"machine-agy-models-updated","machineId":"mach-2"}""")
+        )
+        assertEquals("mach-2", bare.machineId)
+        assertNull(bare.namespace)
+    }
+
+    @Test
+    fun `malformed machine-agy-models-updated degrades to Unknown`() {
+        // Missing machineId must not throw — the frame is inert for us.
+        val malformed = SyncEvents.parse("""{"type":"machine-agy-models-updated"}""")
+        val unknown = assertIs<SyncEvent.Unknown>(malformed)
+        assertEquals("machine-agy-models-updated", unknown.type)
     }
 
     @Test
