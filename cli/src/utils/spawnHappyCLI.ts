@@ -162,11 +162,21 @@ function resolveInvokedCwd(cwd: SpawnOptions['cwd']): string {
     // The OS follows a symlink before applying `..`; path.resolve() in the agent
     // would collapse the pair and could name a different project.
     if (process.platform !== 'win32' && cwd.split('/').includes('..')) {
+      const logical = resolve(cwd);
+      let physical: string;
       try {
-        return realpathSync.native(cwd);
+        physical = realpathSync.native(cwd);
       } catch {
         // Missing or unreadable: spawn itself reports the bad cwd.
+        return logical;
       }
+      try {
+        // Collapsing `..` was harmless: keep the path the user knows.
+        if (realpathSync.native(logical) === physical) return logical;
+      } catch {
+        // The collapsed path does not exist, so it names something else.
+      }
+      return physical;
     }
     // resolve() also drops `/.` and extra separators, as process.cwd() would, so
     // one project keeps one path. A foreign Windows path must stay as it is.

@@ -340,6 +340,25 @@ describe('spawnHappyCLI windowsHide behavior', () => {
       }
     });
 
+    it.skipIf(process.platform === 'win32')('keeps a symlink path when a parent segment before it is redundant', async () => {
+      const { mkdtemp, mkdir, symlink, rm } = await import('node:fs/promises');
+      const { tmpdir } = await import('node:os');
+      const { join } = await import('node:path');
+      const { spawnHappyCLI } = await import('./spawnHappyCLI');
+      const root = await mkdtemp(join(tmpdir(), 'hapi-cwd-'));
+      try {
+        await mkdir(join(root, 'sub'));
+        await mkdir(join(root, 'project'));
+        await symlink(join(root, 'project'), join(root, 'alias'));
+
+        spawnHappyCLI(['claude', '--started-by', 'runner'], { cwd: `${root}/sub/../alias` });
+
+        expect(getSpawnOptionsOrThrow().env?.HAPI_INVOKED_CWD).toBe(join(root, 'alias'));
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    });
+
     it.skipIf(process.platform === 'win32').each(['/workspace/project/.', '/workspace//project/'])('records %s as the plain project path', async (cwd) => {
       const { spawnHappyCLI } = await import('./spawnHappyCLI');
 
@@ -348,7 +367,7 @@ describe('spawnHappyCLI windowsHide behavior', () => {
       expect(getSpawnOptionsOrThrow().env?.HAPI_INVOKED_CWD).toBe('/workspace/project');
     });
 
-    it('preserves spaces in an explicit POSIX workspace name', async () => {
+    it.skipIf(process.platform === 'win32')('preserves spaces in an explicit POSIX workspace name', async () => {
       const { spawnHappyCLI } = await import('./spawnHappyCLI');
       const cwd = '/workspace/project ';
 
