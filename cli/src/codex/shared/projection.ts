@@ -55,8 +55,6 @@ export class SharedCodexProjection {
     private readonly roundDuration = new CodexRoundDuration();
     private readonly generation = new CodexGenerationLedger();
     private readonly emitted = new Set<string>();
-    /** Items whose start was seen live, so their deltas have no gap in front. */
-    private readonly liveItems = new Set<string>();
     private readonly turns = new Map<string, string>();
     private readonly turnModels = new Map<string, string>();
     // Unlike transcript emission, title side effects survive reset/replay.
@@ -80,12 +78,7 @@ export class SharedCodexProjection {
     // Transport replay clears emission state, not child ordering: queued native
     // events can drain before the replacement snapshot arrives. Reverted native
     // history uses a new projection/view instead of this reconnect path.
-    reset(): void {
-        this.converter = new AppServerEventConverter(); this.emitted.clear(); this.generation.reset();
-        // Deltas may have been lost with the connection, so open streams stop
-        // growing. Their text stays until the item completes or its turn ends.
-        this.liveItems.clear();
-    }
+    reset(): void { this.converter = new AppServerEventConverter(); this.emitted.clear(); this.generation.reset(); }
 
     /**
      * Hub-only reconnect variant: replay final history with stable IDs, but
@@ -98,63 +91,11 @@ export class SharedCodexProjection {
     private send(body: Record<string, unknown>, key: string): void {
         if (this.emitted.has(key)) return;
         this.emitted.add(key);
-        const id = this.messageId(key);
-        if (!this.parentThreadId) this.session.liveText.complete([id]);
+        const id = `codex:${this.threadId}:${key}`;
         this.session.sendAgentMessage(this.parentThreadId && !String(body.type).startsWith('agent-run-') ? {
             type: 'agent-run-trace', agentId: this.threadId, cardId: `codex-agent:${this.threadId}`, message: { ...body, id }, id,
             scope: { role: 'child', threadId: this.threadId, parentThreadId: this.parentThreadId }, scope_role: 'child'
         } : { ...body, id }, id);
-    }
-
-    /** A live stream uses the id of the message that will complete it. */
-    private messageId(key: string): string { return `codex:${this.threadId}:${key}`; }
-
-    private streamLiveText(method: string, params: Record<string, unknown>, turnId: string | undefined): void {
-        const live = this.session.liveText;
-        const item = record(params.item);
-        const itemId = string(item.id) ?? string(params.itemId);
-        if (!itemId) return;
-        const streamId = (type: 'agent_message' | 'agent_reasoning') => this.messageId(`${turnId ?? 'thread'}:${itemId}:${type}`);
-        if (method === 'item/started') {
-            if (item.type === 'agentMessage' || item.type === 'reasoning') this.liveItems.add(itemId);
-        } else if (!this.liveItems.has(itemId)) {
-            return;
-        } else if (method === 'item/agentMessage/delta') {
-            live.append(streamId('agent_message'), 'text', string(params.delta) ?? '');
-        } else if (method === 'item/reasoning/summaryTextDelta' || method === 'item/reasoning/textDelta') {
-            live.append(streamId('agent_reasoning'), 'reasoning', string(params.delta) ?? '');
-        } else if (method === 'item/reasoning/summaryPartAdded' && live.has(streamId('agent_reasoning'))) {
-            live.append(streamId('agent_reasoning'), 'reasoning', '\n\n');
-        }
-    }
-
-    /** Runs after the item or turn produced its messages, which complete their own streams. */
-    private closeLiveText(method: string, params: Record<string, unknown>, turnId: string | undefined): void {
-        const itemId = string(record(params.item).id);
-        if (method === 'item/completed' && itemId && this.liveItems.delete(itemId)) {
-            for (const type of ['agent_message', 'agent_reasoning']) {
-                this.session.liveText.discard(this.messageId(`${turnId ?? 'thread'}:${itemId}:${type}`));
-            }
-        } else if (method === 'turn/completed') {
-            this.liveItems.clear();
-            this.storeUnfinishedText();
-        }
-    }
-
-    /**
-     * Store text that was shown but whose item has not completed: the turn was
-     * interrupted, or HAPI stops watching it. Native history may still bring
-     * the full item, so this is a live snapshot under its own local id, which
-     * the completed message replaces.
-     */
-    storeUnfinishedText(turnPrefix = ''): void {
-        if (this.parentThreadId) return;
-        const prefix = this.messageId('');
-        for (const { streamId, text } of this.session.liveText.interrupt(prefix + turnPrefix)) {
-            const turnId = streamId.slice(prefix.length, streamId.indexOf(':', prefix.length));
-            this.session.sendAgentMessage({ type: 'message', message: text, id: streamId, streamSnapshot: true, live: true,
-                ...(turnId !== 'thread' ? { turn_id: turnId } : {}) }, `${streamId}:partial`);
-        }
     }
 
     private projectChildLifecycle(method: 'turn/started' | 'turn/completed', turn: Record<string, unknown>, turnId: string | undefined, fromHistory: boolean): void {
@@ -279,13 +220,12 @@ export class SharedCodexProjection {
         if (this.parentThreadId && (method === 'turn/started' || method === 'turn/completed')) {
             this.projectChildLifecycle(method, record(p.turn), turnId, fromHistory);
         }
-        const liveRoot = !fromHistory && !this.parentThreadId;
-        if (liveRoot) this.streamLiveText(method, p, turnId);
         const events = this.converter.handleNotification(method, params);
         // Only a live root-turn feed reaches the generation ledger: history
         // replays re-project old items, and child threads summarize nowhere.
+        const liveRound = !fromHistory && !this.parentThreadId;
         for (const event of events) {
-            if (liveRoot) this.observeGenerationEvent(event, receivedAt);
+            if (liveRound) this.observeGenerationEvent(event, receivedAt);
             const callId = string(event.call_id);
             const key = `${turnId ?? 'thread'}:${itemId ?? callId ?? createHash('sha256').update(JSON.stringify(event)).digest('hex')}:${event.type}`;
             if (event.type === 'agent_message') send({ type: 'message', message: event.message }, key);
@@ -370,7 +310,6 @@ export class SharedCodexProjection {
                 send({ type: 'message', message }, errorKey);
             }
         }
-        if (liveRoot) this.closeLiveText(method, p, turnId);
         if (item.type === 'collabAgentToolCall') {
             const states = record(item.agentsStates);
             for (const [agentId, state] of Object.entries(states)) {
@@ -473,11 +412,6 @@ export class SharedCodexProjection {
                     }
                     await this.project('item/completed', params, undefined, true);
                 }
-            }
-            // The turn ended while HAPI was disconnected, and its history lacks
-            // an item whose text was already shown.
-            if (string(turn.id) && ['completed', 'interrupted', 'failed'].includes(String(turn.status))) {
-                this.storeUnfinishedText(`${turn.id}:`);
             }
         }
         // Trace replay creates an agent card even when its engine is unloaded.

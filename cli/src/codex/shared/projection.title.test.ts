@@ -1,4 +1,3 @@
-import { idleLiveText } from '@/test/idleLiveText'
 import { describe, expect, it, vi } from 'vitest';
 import type { ApiSessionClient } from '@/api/apiSession';
 import type { Metadata } from '@/api/types';
@@ -14,7 +13,7 @@ function fixture(parentThreadId?: string, deferWrites = false) {
     const send = vi.fn();
     const committed = vi.fn(async (_id: string) => {});
     const session = {
-        getMetadata: () => metadata, updateMetadata: update, liveText: idleLiveText(), sendAgentMessage: send,
+        getMetadata: () => metadata, updateMetadata: update, sendAgentMessage: send,
         sendUserMessage() {}
     } as unknown as ApiSessionClient;
     return {
