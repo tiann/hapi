@@ -571,7 +571,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     // appeared in transcript.jsonl when the turn ended (so a late flush ahead
     // of the next turn's prompt cannot spoof the next turn's prompt or steer).
     private readonly priorTurnUnseenUserTexts = new Map<string, number>();
-    private priorTurnHasUnknownUnseenUserRow = false;
+    private priorTurnUnseenUnknownCount = 0;
     private lastUnseenScanStepIndex = -1;
     // Latest step_index seen when an unfinished wakeup hit `maxIdleMs`, so
     // tracking resumes as soon as late output appends a newer step.
@@ -1361,7 +1361,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (this.acpSessionId !== acpSessionId) {
                 this.lastTranscriptStepIndex = -1;
                 this.priorTurnUnseenUserTexts.clear();
-                this.priorTurnHasUnknownUnseenUserRow = false;
+                this.priorTurnUnseenUnknownCount = 0;
                 this.lastUnseenScanStepIndex = -1;
                 this.pausedWakeupStepIndex = null;
                 this.lastTurnTranscriptState = null;
@@ -2312,23 +2312,38 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
+    private consumePriorTurnUnseenRow(request: string): boolean {
+        if (this.priorTurnUnseenUserTexts.size === 0) return false;
+        const partition = partitionTranscriptRequest(request, this.priorTurnUnseenUserTexts);
+        if (partition.kind === 'none') return false;
+        if (partition.kind === 'unique') {
+            for (const [text, used] of partition.counts) {
+                const left = (this.priorTurnUnseenUserTexts.get(text) ?? 0) - used;
+                if (left > 0) this.priorTurnUnseenUserTexts.set(text, left);
+                else this.priorTurnUnseenUserTexts.delete(text);
+            }
+        }
+        return true;
+    }
+
     private reconcilePriorUnseenBeforeTurn(acpSessionId: string, freshBoundary: number | null): void {
         if (freshBoundary === null) return;
-        if (this.priorTurnUnseenUserTexts.size === 0 && !this.priorTurnHasUnknownUnseenUserRow) {
+        if (this.priorTurnUnseenUserTexts.size === 0 && this.priorTurnUnseenUnknownCount === 0) {
             this.lastUnseenScanStepIndex = Math.max(this.lastUnseenScanStepIndex, freshBoundary);
             return;
         }
         const read = readFreshAgyTranscriptStepsAfter(this.brainDir, acpSessionId, this.lastUnseenScanStepIndex);
         if (!read.ok) return;
-        for (const step of read.steps) {
+        for (const step of [...read.steps].sort((a, b) => a.step_index - b.step_index)) {
             if (step.step_index > freshBoundary) continue;
             if (step.type !== 'USER_INPUT' || step.source !== 'USER_EXPLICIT') continue;
             if (isTruncatedUserInputContent(step)) continue;
             const request = agyUserRequestText(step.content);
-            if (!request) continue;
-            const count = this.priorTurnUnseenUserTexts.get(request) ?? 0;
-            if (count > 1) this.priorTurnUnseenUserTexts.set(request, count - 1);
-            else if (count === 1) this.priorTurnUnseenUserTexts.delete(request);
+            if (!request) {
+                if (this.priorTurnUnseenUnknownCount > 0) this.priorTurnUnseenUnknownCount -= 1;
+                continue;
+            }
+            this.consumePriorTurnUnseenRow(request);
         }
         this.lastUnseenScanStepIndex = Math.max(this.lastUnseenScanStepIndex, freshBoundary);
     }
@@ -2350,7 +2365,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 for (const step of [...read.steps].sort((a, b) => a.step_index - b.step_index)) {
                     if (step.type !== 'USER_INPUT' || step.source !== 'USER_EXPLICIT') continue;
                     if (isTruncatedUserInputContent(step)) {
-                        if (this.priorTurnUnseenUserTexts.size === 0 && !this.priorTurnHasUnknownUnseenUserRow) {
+                        if (this.priorTurnUnseenUserTexts.size === 0 && this.priorTurnUnseenUnknownCount === 0) {
                             turn.promptStepMatched = true;
                             turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
                             break;
@@ -2358,24 +2373,17 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         continue;
                     }
                     const request = agyUserRequestText(step.content);
-                    if (!request) continue;
+                    if (!request) {
+                        if (this.priorTurnUnseenUnknownCount > 0) this.priorTurnUnseenUnknownCount -= 1;
+                        continue;
+                    }
+                    if (this.consumePriorTurnUnseenRow(request)) continue;
                     if (turn.promptTranscriptText.length > 0 && request === turn.promptTranscriptText) {
-                        const priorCount = this.priorTurnUnseenUserTexts.get(request) ?? 0;
-                        if (priorCount > 0) {
-                            if (priorCount === 1) this.priorTurnUnseenUserTexts.delete(request);
-                            else this.priorTurnUnseenUserTexts.set(request, priorCount - 1);
-                            continue;
-                        }
-                        if (!this.priorTurnHasUnknownUnseenUserRow) {
-                            turn.promptStepMatched = true;
-                            this.priorTurnUnseenUserTexts.clear();
-                            turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
-                            break;
-                        }
-                    } else if (this.priorTurnUnseenUserTexts.has(request)) {
-                        const priorCount = this.priorTurnUnseenUserTexts.get(request)!;
-                        if (priorCount === 1) this.priorTurnUnseenUserTexts.delete(request);
-                        else this.priorTurnUnseenUserTexts.set(request, priorCount - 1);
+                        turn.promptStepMatched = true;
+                        this.priorTurnUnseenUserTexts.clear();
+                        this.priorTurnUnseenUnknownCount = 0;
+                        turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
+                        break;
                     }
                 }
             }
@@ -2387,7 +2395,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     (this.priorTurnUnseenUserTexts.get(turn.promptTranscriptText) ?? 0) + 1
                 );
             } else {
-                this.priorTurnHasUnknownUnseenUserRow = true;
+                this.priorTurnUnseenUnknownCount += 1;
             }
         }
         for (const entry of turn.steerSignals) {
@@ -2398,7 +2406,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     (this.priorTurnUnseenUserTexts.get(entry.transcriptText) ?? 0) + 1
                 );
             } else {
-                this.priorTurnHasUnknownUnseenUserRow = true;
+                this.priorTurnUnseenUnknownCount += 1;
             }
         }
         this.lastUnseenScanStepIndex = Math.max(
@@ -2455,7 +2463,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     if (
                         !turn.promptStepMatched
                         && this.priorTurnUnseenUserTexts.size === 0
-                        && !this.priorTurnHasUnknownUnseenUserRow
+                        && this.priorTurnUnseenUnknownCount === 0
                     ) {
                         turn.promptStepMatched = true;
                     }
@@ -2477,26 +2485,25 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
             }
             const request = agyUserRequestText(step.content);
-            if (!request) continue;
+            if (!request) {
+                if (!turn.promptStepMatched && this.priorTurnUnseenUnknownCount > 0) {
+                    this.priorTurnUnseenUnknownCount -= 1;
+                }
+                continue;
+            }
             if (!turn.promptStepMatched) {
                 // Establish that subsequent rows belong to this turn by seeing
-                // this turn's own prompt row first; never let a late-flushed row
-                // from a previous turn confirm a pending steer.
+                // this turn's own prompt row first. A row that could be a single
+                // or folded combination of unresolved prior-turn steers cannot
+                // establish the boundary; once a verified text prompt row does,
+                // any older unresolved image-only entries are also excluded.
+                if (this.consumePriorTurnUnseenRow(request)) {
+                    continue;
+                }
                 if (turn.promptTranscriptText.length > 0 && request === turn.promptTranscriptText) {
-                    const priorCount = this.priorTurnUnseenUserTexts.get(request) ?? 0;
-                    if (priorCount > 0) {
-                        if (priorCount === 1) this.priorTurnUnseenUserTexts.delete(request);
-                        else this.priorTurnUnseenUserTexts.set(request, priorCount - 1);
-                        continue;
-                    }
-                    if (!this.priorTurnHasUnknownUnseenUserRow) {
-                        turn.promptStepMatched = true;
-                        this.priorTurnUnseenUserTexts.clear();
-                    }
-                } else if (this.priorTurnUnseenUserTexts.has(request)) {
-                    const priorCount = this.priorTurnUnseenUserTexts.get(request)!;
-                    if (priorCount === 1) this.priorTurnUnseenUserTexts.delete(request);
-                    else this.priorTurnUnseenUserTexts.set(request, priorCount - 1);
+                    turn.promptStepMatched = true;
+                    this.priorTurnUnseenUserTexts.clear();
+                    this.priorTurnUnseenUnknownCount = 0;
                 }
                 continue;
             }
