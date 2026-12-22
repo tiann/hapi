@@ -278,7 +278,7 @@ struct SessionGroupsTests {
         #expect(expectations["member-a"] == .member(leaderId: "leader"))
         #expect(expectations["member-b"] == .member(leaderId: "leader"))
         #expect(expectations["leader"] == .leader)
-        #expect(store.unconfirmedSessionIds.isEmpty)
+        #expect(store.allUnconfirmedSessionIds.isEmpty)
     }
 
     @Test func keepsLeaderRunningWhenMemberArchiveFails() async {
@@ -300,7 +300,8 @@ struct SessionGroupsTests {
         #expect(outcome == .membersFailed(failed: 1, total: 2))
         let attempted = await recorder.attempted
         #expect(attempted.sorted() == ["member-a", "member-b"])
-        #expect(store.unconfirmedSessionIds == ["member-a"])
+        #expect(store.allUnconfirmedSessionIds == ["member-a"])
+        #expect(store.unconfirmedIds(forLeaderId: "leader") == ["member-a"])
     }
 
     @Test func abortsDissolveAndRefreshesWhenDetachedMemberReturnsMembershipChanged() async {
@@ -325,36 +326,23 @@ struct SessionGroupsTests {
         let attempted = await recorder.attempted
         #expect(attempted.sorted() == ["member-left", "member-stay"])
         #expect(!attempted.contains("leader"))
-        #expect(store.unconfirmedSessionIds.isEmpty)
+        #expect(store.allUnconfirmedSessionIds.isEmpty)
     }
 
-    @Test func retriesUnconfirmedMemberAfterReloadAndAfterLeadershipTakeover() async throws {
+    @Test func retriesPreUpgradePersistedUnconfirmedMemberAfterReloadAndTakeover() async throws {
         let suite = "session-group-dissolve-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let oldLeader = makeSession("leader", active: true)
-        let memberA = makeSession("member-a", active: true, groupLeaderId: "leader")
-        let heir = makeSession("heir", active: true, groupLeaderId: "leader")
+        // Seed the exact base-client `[leaderId: [sessionId]]` format persisted prior to upgrade.
+        let seeded = try JSONEncoder().encode(["leader": ["member-a"]])
+        defaults.set(seeded, forKey: SessionGroupDissolveStore.keyPrefix + "hub:ns")
 
-        let firstStore = SessionGroupDissolveStore(scope: "hub:ns", defaults: defaults)
-        let recorder = ArchiveRecorder(failIds: ["member-a"])
-        _ = await GroupDissolver.dissolve(
-            leader: oldLeader,
-            allMembers: [memberA, heir],
-            store: firstStore,
-            archiveSession: { id, expected in try await recorder.archive(id, expectedGroup: expected) },
-            fetchSessions: { [oldLeader, memberA, heir] },
-            refreshSessions: {}
-        )
-
-        // Simulate app relaunch + leadership takeover where member-a now reads
-        // as archived under the new leader `heir`.
         let reloadedStore = SessionGroupDissolveStore(scope: "hub:ns", defaults: defaults)
-        #expect(reloadedStore.unconfirmedSessionIds == ["member-a"])
-        await recorder.setFailIds([])
-        await recorder.resetAttempted()
+        #expect(reloadedStore.allUnconfirmedSessionIds == ["member-a"])
+        let recorder = ArchiveRecorder()
 
+        // Leadership takeover moved member-a under `heir` while it already reads as archived.
         let promotedHeir = makeSession("heir", active: true)
         let archivedA = archived(makeSession("member-a", groupLeaderId: "heir"))
         let archivedOldLeader = archived(makeSession("leader", groupLeaderId: "heir"))
@@ -372,7 +360,8 @@ struct SessionGroupsTests {
         let expectations = await recorder.expectations
         #expect(expectations["member-a"] == .member(leaderId: "heir"))
         #expect(expectations["heir"] == .leader)
-        #expect(reloadedStore.unconfirmedSessionIds.isEmpty)
+        #expect(reloadedStore.allUnconfirmedSessionIds.isEmpty)
+        #expect(reloadedStore.unconfirmedByLeader.isEmpty)
     }
 
     @Test func keepsLeaderRunningWhenMemberJoinedReopenedOrIsStarting() async {
@@ -438,7 +427,7 @@ struct SessionGroupsTests {
             refreshSessions: {}
         )
         #expect(first == .leaderFailed(total: 2))
-        #expect(store.unconfirmedSessionIds == ["leader"])
+        #expect(store.allUnconfirmedSessionIds == ["leader"])
 
         // Whole group now reads as archived, yet leader still gets retried.
         await recorder.setFailIds([])
@@ -453,7 +442,7 @@ struct SessionGroupsTests {
         )
         #expect(second == .succeeded)
         #expect(await recorder.attempted == ["leader"])
-        #expect(store.unconfirmedSessionIds.isEmpty)
+        #expect(store.allUnconfirmedSessionIds.isEmpty)
 
         // Nothing left to dissolve once confirmed.
         let third = await GroupDissolver.dissolve(

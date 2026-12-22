@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react'
 import { MutationObserver, useMutation, useQueryClient } from '@tanstack/react-query'
 import { ApiError, type ApiClient } from '@/api/client'
 import type { SessionSummary } from '@/types/api'
@@ -14,45 +15,96 @@ function isGroupMembershipChangedError(error: unknown): boolean {
 }
 
 /**
- * Sessions whose archive was requested during a group dissolve and not yet
- * confirmed by the hub, per hub and namespace. Keyed by session id (not leader
- * id) so leadership takeover cannot strand a pending retry under the old leader.
- * A runner-owned session can read as inactive and archived before its runner
- * confirmed cleanup, so the list alone cannot tell that the request still has
- * to be retried.
+ * Sessions of a group whose archive was requested and not yet confirmed by
+ * the hub, stored as the existing `{ [leaderId]: sessionIds[] }` map per hub
+ * and namespace so upgrades preserve in-flight retries. Lookups flatten all
+ * buckets by session id so leadership takeover or leaving a group cannot
+ * strand a pending cleanup retry under the old leader.
  */
 const UNCONFIRMED_STORAGE_PREFIX = 'hapi.dissolve-unconfirmed.v1:'
 /** Latest state per scope that could not be written to storage. */
-const unsavedUnconfirmed = new Map<string, string[]>()
+const unsavedUnconfirmed = new Map<string, Record<string, string[]>>()
+let unconfirmedRevision = 0
+const unconfirmedListeners = new Set<() => void>()
 
-function readUnconfirmed(scope: string | null): Set<string> {
-    const unsaved = unsavedUnconfirmed.get(scope ?? '')
-    if (unsaved) return new Set(unsaved)
-    if (!scope) return new Set()
-    try {
-        const stored: unknown = JSON.parse(localStorage.getItem(UNCONFIRMED_STORAGE_PREFIX + scope) ?? '[]')
-        return Array.isArray(stored)
-            ? new Set(stored.filter((id): id is string => typeof id === 'string'))
-            : new Set()
-    } catch { return new Set() }
+function notifyUnconfirmedChange(): void {
+    unconfirmedRevision += 1
+    for (const listener of unconfirmedListeners) {
+        listener()
+    }
 }
 
-function updateUnconfirmed(scope: string | null, change: (ids: Set<string>) => void): void {
-    const ids = readUnconfirmed(scope)
-    change(ids)
-    const next = [...ids].sort()
+export function useUnconfirmedArchiveVersion(): number {
+    return useSyncExternalStore(
+        (listener) => {
+            unconfirmedListeners.add(listener)
+            return () => { unconfirmedListeners.delete(listener) }
+        },
+        () => unconfirmedRevision
+    )
+}
+
+function readAllUnconfirmed(scope: string | null): Record<string, string[]> {
+    const unsaved = unsavedUnconfirmed.get(scope ?? '')
+    if (unsaved) return unsaved
+    if (!scope) return {}
+    try {
+        const stored: unknown = JSON.parse(localStorage.getItem(UNCONFIRMED_STORAGE_PREFIX + scope) ?? '{}')
+        if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return {}
+        const result: Record<string, string[]> = {}
+        for (const [leaderId, ids] of Object.entries(stored as Record<string, unknown>)) {
+            if (!Array.isArray(ids)) continue
+            const valid = ids.filter((id): id is string => typeof id === 'string')
+            if (valid.length > 0) result[leaderId] = valid
+        }
+        return result
+    } catch { return {} }
+}
+
+function writeAllUnconfirmed(scope: string | null, all: Record<string, string[]>): void {
     if (scope) {
         try {
-            if (next.length > 0) {
-                localStorage.setItem(UNCONFIRMED_STORAGE_PREFIX + scope, JSON.stringify(next))
-            } else {
-                localStorage.removeItem(UNCONFIRMED_STORAGE_PREFIX + scope)
-            }
+            localStorage.setItem(UNCONFIRMED_STORAGE_PREFIX + scope, JSON.stringify(all))
             unsavedUnconfirmed.delete(scope)
+            notifyUnconfirmedChange()
             return
         } catch { /* e.g. quota: keep the retry for this page at least */ }
     }
-    unsavedUnconfirmed.set(scope ?? '', next)
+    unsavedUnconfirmed.set(scope ?? '', all)
+    notifyUnconfirmedChange()
+}
+
+function readAllUnconfirmedIds(scope: string | null): Set<string> {
+    const ids = new Set<string>()
+    for (const bucket of Object.values(readAllUnconfirmed(scope))) {
+        for (const id of bucket) ids.add(id)
+    }
+    return ids
+}
+
+export function hasUnconfirmedArchive(scope: string | null, sessionId: string): boolean {
+    return readAllUnconfirmedIds(scope).has(sessionId)
+}
+
+function addUnconfirmedArchive(scope: string | null, leaderId: string, sessionId: string): void {
+    const all = { ...readAllUnconfirmed(scope) }
+    const next = new Set(all[leaderId] ?? [])
+    next.add(sessionId)
+    all[leaderId] = [...next]
+    writeAllUnconfirmed(scope, all)
+}
+
+export function clearUnconfirmedArchive(scope: string | null, sessionId: string): void {
+    const current = readAllUnconfirmed(scope)
+    let changed = false
+    const next: Record<string, string[]> = {}
+    for (const [leaderId, ids] of Object.entries(current)) {
+        const filtered = ids.filter(id => id !== sessionId)
+        if (filtered.length !== ids.length) changed = true
+        if (filtered.length > 0) next[leaderId] = filtered
+    }
+    if (!changed) return
+    writeAllUnconfirmed(scope, next)
 }
 
 /** A spawned session the hub has created whose agent has not connected yet. */
@@ -73,7 +125,7 @@ export function getGroupDissolveTargets(
     members: readonly SessionSummary[],
     scope: string | null
 ): { members: SessionSummary[]; leader: SessionSummary[]; live: SessionSummary[] } {
-    const unconfirmed = readUnconfirmed(scope)
+    const unconfirmed = readAllUnconfirmedIds(scope)
     const targetMembers = members.filter(member => isArchivable(member) || unconfirmed.has(member.id))
     const liveLeader = isArchivable(leader) || unconfirmed.has(leader.id) ? [leader] : []
     return { members: targetMembers, leader: liveLeader, live: [...targetMembers, ...liveLeader] }
@@ -91,7 +143,7 @@ export function canDissolveGroup(
     now: number
 ): boolean {
     if (getGroupDissolveTargets(leader, members, scope).members.length > 0) return true
-    if (readUnconfirmed(scope).has(leader.id)) return true
+    if (readAllUnconfirmedIds(scope).has(leader.id)) return true
     return isArchivable(leader) && members.some(member => isStarting(member, now))
 }
 
@@ -126,18 +178,18 @@ export function DissolveGroupDialog(props: {
             // Recorded before the request and cleared only by its success (or
             // when a freshly started request was rejected for a membership mismatch).
             const archive = async (session: SessionSummary, expectedGroupLeaderId: string | null) => {
-                const wasUnconfirmed = readUnconfirmed(scope).has(session.id)
-                updateUnconfirmed(scope, ids => ids.add(session.id))
+                const wasUnconfirmed = hasUnconfirmedArchive(scope, session.id)
+                addUnconfirmedArchive(scope, leader.id, session.id)
                 const observer = new MutationObserver(queryClient, {
                     mutationKey: sessionArchiveMutationKey(session.id),
                     mutationFn: () => api.archiveSession(session.id, { expectedGroupLeaderId })
                 })
                 try {
                     await observer.mutate()
-                    updateUnconfirmed(scope, ids => ids.delete(session.id))
+                    clearUnconfirmedArchive(scope, session.id)
                 } catch (error) {
                     if (isGroupMembershipChangedError(error) && !wasUnconfirmed) {
-                        updateUnconfirmed(scope, ids => ids.delete(session.id))
+                        clearUnconfirmedArchive(scope, session.id)
                     }
                     throw error
                 } finally {
@@ -177,7 +229,7 @@ export function DissolveGroupDialog(props: {
                 const now = api.hubClock?.now() ?? Date.now()
                 const freshLeader = sessions.find(session => session.id === leader.id)
                 leaderStillLeads = !freshLeader || !freshLeader.metadata?.groupLeaderId
-                const currentUnconfirmed = readUnconfirmed(scope)
+                const currentUnconfirmed = readAllUnconfirmedIds(scope)
                 running = sessions.filter(session => session.id !== leader.id
                     && session.metadata?.groupLeaderId === leader.id
                     && (isArchivable(session) || isStarting(session, now) || currentUnconfirmed.has(session.id))).length

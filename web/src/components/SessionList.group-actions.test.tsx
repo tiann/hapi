@@ -66,4 +66,39 @@ describe('group member actions', () => {
         expect(screen.queryByRole('menuitem', { name: 'Leave group' })).toBeNull()
         expect(screen.queryByRole('menuitem', { name: 'Make group leader' })).toBeNull()
     })
+
+    it('keeps an archive cleanup retry on an archived-looking member after it leaves its group and clears it on success', async () => {
+        // Pending cleanup retry recorded under the former leader before the member left.
+        window.localStorage.setItem(
+            'hapi.dissolve-unconfirmed.v1:scope-1',
+            JSON.stringify({ 'old-lead': ['member'] })
+        )
+        const archiveSession = vi.fn(async () => {})
+        const setSessionGroup = vi.fn(async () => {})
+        const detachedArchived = makeSession({
+            id: 'member',
+            active: false,
+            metadata: { path: '/work/app', name: 'Detached member', lifecycleState: 'archived' }
+        })
+        renderList([detachedArchived], {
+            setSessionGroup,
+            archiveSession,
+            getReadStateScope: () => 'scope-1'
+        })
+
+        // Standalone archived folder starts folded; expand it to access the detached row.
+        fireEvent.click(screen.getByTitle('/work/app'))
+        openMenu('member')
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Archive' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+
+        await waitFor(() => expect(archiveSession).toHaveBeenCalledWith('member'))
+        await waitFor(() => {
+            expect(JSON.parse(window.localStorage.getItem('hapi.dissolve-unconfirmed.v1:scope-1') ?? '{}')).toEqual({})
+        })
+
+        // Once cleanup is confirmed, Archive is no longer shown on the archived standalone row.
+        openMenu('member')
+        expect(screen.queryByRole('menuitem', { name: 'Archive' })).toBeNull()
+    })
 })

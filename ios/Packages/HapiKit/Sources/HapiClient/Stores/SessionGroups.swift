@@ -310,13 +310,13 @@ public enum ArchiveGroupExpectation: Equatable, Sendable {
 /// Persisted unconfirmed dissolve-archive requests per hub and namespace
 /// (mirrors web `hapi.dissolve-unconfirmed.v1:<scope>` in `DissolveGroupDialog.tsx`).
 ///
-/// Keyed by session id (not leader id) so a leadership takeover cannot strand
-/// a pending cleanup retry under the old leader. A runner-owned session can
-/// read as inactive and archived before its runner confirmed cleanup, so the
-/// list alone cannot tell that the request still has to be retried.
+/// Preserves the existing `[leaderId: [sessionId]]` storage format so upgrades
+/// keep pending cleanup retries intact, while flattening all buckets by session
+/// ID on lookup and clearing confirmed IDs from every bucket so leadership
+/// takeover or leaving a group cannot strand a retry under an old leader.
 @MainActor @Observable
 public final class SessionGroupDissolveStore {
-    public private(set) var unconfirmedSessionIds: Set<String>
+    public private(set) var unconfirmedByLeader: [String: Set<String>]
 
     private let defaults: UserDefaults?
     private let storageKey: String
@@ -327,44 +327,89 @@ public final class SessionGroupDissolveStore {
     public init(scope: String, defaults: UserDefaults? = .standard) {
         self.defaults = defaults
         self.storageKey = Self.keyPrefix + scope
-        self.unconfirmedSessionIds = Self.load(from: defaults, key: self.storageKey)
+        self.unconfirmedByLeader = Self.load(from: defaults, key: self.storageKey)
+    }
+
+    public var allUnconfirmedSessionIds: Set<String> {
+        var result: Set<String> = []
+        for ids in unconfirmedByLeader.values {
+            result.formUnion(ids)
+        }
+        return result
     }
 
     public func isUnconfirmed(_ sessionId: String) -> Bool {
-        unconfirmedSessionIds.contains(sessionId)
+        unconfirmedByLeader.values.contains { $0.contains(sessionId) }
     }
 
-    public func markUnconfirmed(sessionId: String) {
-        guard unconfirmedSessionIds.insert(sessionId).inserted else { return }
+    public func unconfirmedIds(forLeaderId leaderId: String) -> Set<String> {
+        unconfirmedByLeader[leaderId] ?? []
+    }
+
+    public func markUnconfirmed(sessionId: String, leaderId: String) {
+        var ids = unconfirmedByLeader[leaderId] ?? []
+        guard ids.insert(sessionId).inserted else { return }
+        unconfirmedByLeader[leaderId] = ids
         persist()
     }
 
     public func clearUnconfirmed(sessionId: String) {
-        guard unconfirmedSessionIds.remove(sessionId) != nil else { return }
-        persist()
-    }
-
-    public func moveSession(from oldSessionId: String, to newSessionId: String) {
-        guard oldSessionId != newSessionId, unconfirmedSessionIds.remove(oldSessionId) != nil else {
-            return
+        var changed = false
+        for (leaderId, var ids) in unconfirmedByLeader {
+            if ids.remove(sessionId) != nil {
+                changed = true
+                if ids.isEmpty {
+                    unconfirmedByLeader.removeValue(forKey: leaderId)
+                } else {
+                    unconfirmedByLeader[leaderId] = ids
+                }
+            }
         }
-        unconfirmedSessionIds.insert(newSessionId)
+        guard changed else { return }
         persist()
     }
 
-    private static func load(from defaults: UserDefaults?, key: String) -> Set<String> {
+    public func moveLeader(from oldLeaderId: String, to newLeaderId: String) {
+        guard oldLeaderId != newLeaderId else { return }
+        var changed = false
+        if var bucket = unconfirmedByLeader.removeValue(forKey: oldLeaderId) {
+            if bucket.remove(oldLeaderId) != nil {
+                bucket.insert(newLeaderId)
+            }
+            unconfirmedByLeader[newLeaderId, default: []].formUnion(bucket)
+            changed = true
+        }
+        for (leaderId, var ids) in unconfirmedByLeader {
+            if ids.remove(oldLeaderId) != nil {
+                ids.insert(newLeaderId)
+                unconfirmedByLeader[leaderId] = ids
+                changed = true
+            }
+        }
+        guard changed else { return }
+        persist()
+    }
+
+    private static func load(from defaults: UserDefaults?, key: String) -> [String: Set<String>] {
         guard let data = defaults?.data(forKey: key),
-              let raw = try? JSONDecoder().decode([String].self, from: data)
-        else { return [] }
-        return Set(raw)
+              let raw = try? JSONDecoder().decode([String: [String]].self, from: data)
+        else { return [:] }
+        var result: [String: Set<String>] = [:]
+        for (leaderId, ids) in raw where !ids.isEmpty {
+            result[leaderId] = Set(ids)
+        }
+        return result
     }
 
     private func persist() {
         guard let defaults else { return }
-        if unconfirmedSessionIds.isEmpty {
+        if unconfirmedByLeader.isEmpty {
             defaults.removeObject(forKey: storageKey)
-        } else if let data = try? JSONEncoder().encode(Array(unconfirmedSessionIds).sorted()) {
-            defaults.set(data, forKey: storageKey)
+        } else {
+            let encodable = unconfirmedByLeader.mapValues { Array($0).sorted() }
+            if let data = try? JSONEncoder().encode(encodable) {
+                defaults.set(data, forKey: storageKey)
+            }
         }
     }
 }
@@ -407,7 +452,7 @@ public enum GroupDissolver {
         let targets = SessionGroups.dissolveTargets(
             leader: leader,
             allMembers: allMembers,
-            unconfirmed: store.unconfirmedSessionIds
+            unconfirmed: store.allUnconfirmedSessionIds
         )
         guard !targets.live.isEmpty else {
             return .nothingToDissolve
@@ -423,7 +468,7 @@ public enum GroupDissolver {
             if store.isUnconfirmed(member.id) {
                 preExistingUnconfirmed.insert(member.id)
             }
-            store.markUnconfirmed(sessionId: member.id)
+            store.markUnconfirmed(sessionId: member.id, leaderId: leader.id)
         }
 
         var failed = 0
@@ -490,7 +535,7 @@ public enum GroupDissolver {
         }
 
         let now = nowMs()
-        let currentUnconfirmed = store.unconfirmedSessionIds
+        let currentUnconfirmed = store.allUnconfirmedSessionIds
         let running = latest.filter { session in
             session.id != leader.id
                 && session.metadata?.groupLeaderId == leader.id
@@ -501,7 +546,7 @@ public enum GroupDissolver {
         }
 
         let leaderWasUnconfirmed = store.isUnconfirmed(leader.id)
-        store.markUnconfirmed(sessionId: leader.id)
+        store.markUnconfirmed(sessionId: leader.id, leaderId: leader.id)
         do {
             try await archiveSession(leader.id, .leader)
             store.clearUnconfirmed(sessionId: leader.id)

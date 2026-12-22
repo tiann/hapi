@@ -5,7 +5,7 @@ import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 import type { SessionContentSearchResponse, SessionSummary } from '@/types/api'
 import type { ApiClient } from '@/api/client'
 import { collectGroupMembers, layoutSessionGroups, summarizeGroupMembers } from '@/lib/sessionGroups'
-import { canDissolveGroup, DissolveGroupDialog } from '@/components/DissolveGroupDialog'
+import { canDissolveGroup, DissolveGroupDialog, hasUnconfirmedArchive, useUnconfirmedArchiveVersion } from '@/components/DissolveGroupDialog'
 import {
     buildSessionSearchScoreIndex,
     compareSessionsBySearchRelevance,
@@ -2301,9 +2301,14 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     // one that is replying, waiting on approval or running background work
     // still goes through the confirmation, since archiving stops its agent.
     const archiveNeedsConfirmation = s.thinking || s.pendingRequestsCount > 0 || (s.backgroundTaskCount ?? 0) > 0
+    // Re-read pending dissolve cleanup retries when cleared or updated so a
+    // detached archived-looking member keeps an Archive cleanup retry until
+    // the hub confirms its Runner process stopped.
+    useUnconfirmedArchiveVersion()
+    const hasPendingArchiveRetry = hasUnconfirmedArchive(api?.getReadStateScope?.() ?? null, s.id)
     // The row can turn inactive before the archive request settles (the hub
     // still confirms cleanup); keep the spinner until it does.
-    const canArchive = s.active || isLiveLifecycleState(s.metadata?.lifecycleState)
+    const canArchive = s.active || isLiveLifecycleState(s.metadata?.lifecycleState) || hasPendingArchiveRetry
     const showQuickArchive = s.active || quickArchivePending
     const quickActionCount = (showQuickUnpin ? 1 : 0) + (showQuickArchive ? 1 : 0)
     const hasQuickAction = quickActionCount > 0

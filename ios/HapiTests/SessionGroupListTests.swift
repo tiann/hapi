@@ -358,4 +358,28 @@ final class SessionGroupListTests: XCTestCase {
         XCTAssertEqual(rowCanDissolve(in: model.listSnapshot, sessionId: "leader"), false)
         XCTAssertNil(memberBar(in: model.listSnapshot, leaderId: "leader"))
     }
+
+    func testStandaloneArchivedSessionWithPendingRetryClearsRetryOnArchive() async throws {
+        var detached = groupFixture()[1]
+        detached.active = false
+        detached.metadata?.groupLeaderId = nil
+        detached.metadata?.lifecycleState = SessionLifecycle.archived
+        let sessions = HomeFilterTestSessions([detached])
+        let dissolveStore = SessionGroupDissolveStore(scope: "test", defaults: nil)
+        dissolveStore.markUnconfirmed(sessionId: detached.id, leaderId: "leader")
+
+        let model = SessionListModel(
+            sessionStore: sessions,
+            machineStore: HomeFilterTestMachines(),
+            lastSeenStore: LastSeenStore(),
+            dissolveStore: dissolveStore,
+            nowMs: { 10_000 },
+            hubUrl: "test"
+        )
+
+        XCTAssertTrue(model.hasUnconfirmedArchive(sessionId: detached.id))
+        model.archiveSession(sessionId: detached.id)
+        await waitUntil { !model.hasUnconfirmedArchive(sessionId: detached.id) }
+        XCTAssertTrue(dissolveStore.allUnconfirmedSessionIds.isEmpty)
+    }
 }

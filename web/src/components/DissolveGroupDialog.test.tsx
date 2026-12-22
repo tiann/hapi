@@ -91,7 +91,7 @@ describe('DissolveGroupDialog', () => {
         expect(getSessions).not.toHaveBeenCalled()
         expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.sessions })
         // Detached member must not remain in unconfirmed dissolve retries.
-        expect(window.localStorage.getItem('hapi.dissolve-unconfirmed.v1:scope-1')).toBeNull()
+        expect(JSON.parse(window.localStorage.getItem('hapi.dissolve-unconfirmed.v1:scope-1') ?? '{}')).toEqual({})
     })
 
     it('verifies expectedGroupLeaderId null when archiving the leader after all members succeed', async () => {
@@ -181,7 +181,9 @@ describe('DissolveGroupDialog', () => {
         )
         fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
         await waitFor(() => expect(archiveCalls).toHaveLength(2))
-        expect(JSON.parse(window.localStorage.getItem('hapi.dissolve-unconfirmed.v1:scope-1') ?? '[]')).toEqual(['member-flaky'])
+        expect(JSON.parse(window.localStorage.getItem('hapi.dissolve-unconfirmed.v1:scope-1') ?? '{}')).toEqual({
+            'old-leader': ['member-flaky']
+        })
         firstRender.unmount()
 
         // 2. Takeover promotes heir; member-flaky now reads as archived under heir.
@@ -231,6 +233,53 @@ describe('DissolveGroupDialog', () => {
             ['member-flaky', { expectedGroupLeaderId: 'heir' }],
             ['heir', { expectedGroupLeaderId: null }]
         ])
-        expect(window.localStorage.getItem('hapi.dissolve-unconfirmed.v1:scope-1')).toBeNull()
+        expect(JSON.parse(window.localStorage.getItem('hapi.dissolve-unconfirmed.v1:scope-1') ?? '{}')).toEqual({})
+    })
+
+    it('preserves pending cleanup retries written by the base client object format across upgrade and takeover', async () => {
+        // Seed the exact `{ [oldLeaderId]: [memberId] }` format persisted by pre-upgrade clients.
+        window.localStorage.setItem(
+            'hapi.dissolve-unconfirmed.v1:scope-1',
+            JSON.stringify({ 'old-leader': ['member-legacy'] })
+        )
+
+        const archiveCalls: Array<[string, { expectedGroupLeaderId?: string | null } | undefined]> = []
+        const archiveSession = vi.fn(async (id: string, opts?: { expectedGroupLeaderId?: string | null }) => {
+            archiveCalls.push([id, opts])
+        })
+        const heir = makeSummary({ id: 'heir' })
+        const legacyMember = makeSummary({
+            id: 'member-legacy',
+            active: false,
+            metadata: { path: '/work/app', name: 'Legacy', groupLeaderId: 'heir', lifecycleState: 'archived' }
+        })
+
+        render(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <DissolveGroupDialog
+                            leader={heir}
+                            members={[legacyMember]}
+                            leaderTitle="Heir"
+                            api={{
+                                archiveSession,
+                                getSessions: vi.fn(async () => ({ sessions: [heir, legacyMember] })),
+                                getReadStateScope: () => 'scope-1'
+                            } as unknown as ApiClient}
+                            onClose={vi.fn()}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(archiveCalls).toHaveLength(2))
+        expect(archiveCalls).toEqual([
+            ['member-legacy', { expectedGroupLeaderId: 'heir' }],
+            ['heir', { expectedGroupLeaderId: null }]
+        ])
+        expect(JSON.parse(window.localStorage.getItem('hapi.dissolve-unconfirmed.v1:scope-1') ?? '{}')).toEqual({})
     })
 })
