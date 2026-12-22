@@ -102,19 +102,17 @@ export function completeLiveText(sessionId: string, message: { id: string; conte
     let completed = false
     for (const streamId of getCompletedLiveStreamIds(message.content)) {
         const stream = session.streams.get(streamId)
-        if (!stream) {
-            // A reconnect dropped the stream, but its last view can still be on screen.
-            completed ||= session.views.some((view) => view.streamId === streamId)
-            continue
-        }
+        // A reconnect drops the stream, but its last view can still be on screen.
+        if (!stream && !session.views.some((view) => view.streamId === streamId)) continue
         completed = true
-        stream.completedBy = message.id
         messagesShownLive.add(message.id)
         if (messagesShownLive.size > MAX_REMEMBERED_MESSAGES) {
             messagesShownLive.delete(messagesShownLive.values().next().value!)
         }
         const open = panelsOpen.get(streamId)
         if (open !== undefined) rememberPanelOpen(message.id, open)
+        if (!stream) continue
+        stream.completedBy = message.id
         setTimeout(() => {
             if (session.streams.get(streamId) === stream) endLiveText(sessionId, streamId)
         }, COMPLETED_LINGER_MS)
