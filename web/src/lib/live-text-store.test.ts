@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { applyLiveText, completeLiveText, getLiveText, resetLiveText, subscribeLiveText, wasShownLive } from './live-text-store'
+import { applyLiveText, completeLiveText, getLiveText, getPanelOpen, rememberPanelOpen, resetLiveText, subscribeLiveText, wasShownLive } from './live-text-store'
 
 const text = () => getLiveText('s').map((view) => [...view.blocks, view.open].join(''))
 
@@ -27,10 +27,12 @@ describe('live text store', () => {
     it('removes the old view when the message arrives in the replay after a reconnect', () => {
         applyLiveText('s', { streamId: 'a', kind: 'text', offset: 0, text: 'Hello' })
         vi.runOnlyPendingTimers()
+        rememberPanelOpen('a', true)
         resetLiveText('s')
         expect(text()).toEqual(['Hello'])
         completeLiveText('s', { id: 'm0', content: { role: 'agent', content: { type: 'codex', data: { type: 'message', id: 'a', message: 'Hello' } } } })
         expect(text()).toEqual([])
+        expect(getPanelOpen('m0')).toBe(true)
     })
 
     it('keeps completed text until its message is shown, with a time limit', () => {
