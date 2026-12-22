@@ -50,6 +50,9 @@ function turnTimestamp(value: unknown): number | undefined {
 }
 
 /** Canonical V2 stream only. Stable message IDs also deduplicate snapshot replay at the hub. */
+/** The hub does not confirm messages, so a few unfinished texts are kept for sending again. */
+const MAX_PARTIALS = 8;
+
 /**
  * The converter only knows the deltas of native reasoning, and those can have a
  * hole after a reconnect. The completed item has the whole text.
@@ -57,7 +60,7 @@ function turnTimestamp(value: unknown): number | undefined {
 function withReasoningText(item: Record<string, unknown>): Record<string, unknown> {
     const text = [item.summary, item.content]
         .map(parts => Array.isArray(parts) ? parts.filter(part => typeof part === 'string' && part).join('\n\n') : '')
-        .find(Boolean);
+        .filter(Boolean).join('\n\n');
     return text ? { ...item, text } : item;
 }
 
@@ -69,8 +72,8 @@ export class SharedCodexProjection {
     /** Items whose start was seen live, so their deltas have no gap in front. */
     private readonly liveItems = new Set<string>();
     /**
-     * Text of the last unfinished turn by stream id, until its full item arrives.
-     * Native history cannot replay it.
+     * Recent unfinished text by stream id, until its full item arrives. Native
+     * history cannot replay it.
      */
     private readonly partials = new Map<string, Record<string, unknown>>();
     private readonly turns = new Map<string, string>();
@@ -175,12 +178,11 @@ export class SharedCodexProjection {
     storeUnfinishedText(turnPrefix = ''): void {
         if (this.parentThreadId) return;
         const prefix = this.messageId('');
-        const unfinished = this.session.liveText.interrupt(prefix + turnPrefix);
-        if (unfinished.length > 0) this.partials.clear();
-        for (const { streamId, text } of unfinished) {
+        for (const { streamId, text } of this.session.liveText.interrupt(prefix + turnPrefix)) {
             const turnId = streamId.slice(prefix.length, streamId.indexOf(':', prefix.length));
             this.partials.set(streamId, { type: 'message', message: text, id: streamId, streamSnapshot: true, live: true,
                 ...(turnId !== 'thread' ? { turn_id: turnId } : {}) });
+            if (this.partials.size > MAX_PARTIALS) this.partials.delete(this.partials.keys().next().value!);
             this.sendPartial(streamId);
         }
     }
@@ -309,7 +311,10 @@ export class SharedCodexProjection {
         }
         const liveRoot = !fromHistory && !this.parentThreadId;
         if (liveRoot) this.streamLiveText(method, p, turnId);
-        const events = this.converter.handleNotification(method, liveRoot && method === 'item/completed' && item.type === 'reasoning'
+        // Other reasoning from history stays out: it would land at the end of an existing chat.
+        const shownLive = !this.parentThreadId && item.type === 'reasoning'
+            && (liveRoot || this.session.liveText.has(this.messageId(`${turnId ?? 'thread'}:${itemId}:agent_reasoning`)));
+        const events = this.converter.handleNotification(method, shownLive && method === 'item/completed'
             ? { ...p, item: withReasoningText(item) } : params);
         // Only a live root-turn feed reaches the generation ledger: history
         // replays re-project old items, and child threads summarize nowhere.

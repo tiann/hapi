@@ -174,13 +174,13 @@ describe('shared history projection', () => {
         // The hub may have missed the snapshot when its connection dropped.
         send.mockClear();
         projection.resetAfterHubReconnect();
-        expect(send.mock.calls.map(([body]) => body.message)).toEqual(['partial']);
+        expect(send.mock.calls.map(([body]) => body.message)).toEqual(['shown', 'partial']);
         // The end of the turn can arrive before the full item: the final id must stay free for it.
         await projection.history({ turns: [{ id: 'turn', status: 'completed', items: [{ type: 'agentMessage', id: 'three', text: 'partial and the rest' }] }] });
         expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ message: 'partial and the rest' }), 'codex:thread:turn:three:agent_message');
         send.mockClear();
         projection.resetAfterHubReconnect();
-        expect(send.mock.calls.map(([body]) => body.message)).toEqual([]);
+        expect(send.mock.calls.map(([body]) => body.message)).toEqual(['shown']);
 
         // The completed reasoning is whole even when some deltas were lost with the hub connection.
         await notify('item/started', { item: { type: 'reasoning', id: 'four', summary: [], content: [] } });
@@ -189,6 +189,15 @@ describe('shared history projection', () => {
         await notify('item/completed', { item: { type: 'reasoning', id: 'four', summary: ['First', 'Second'], content: [] } });
         expect(send.mock.lastCall![0]).toMatchObject({ type: 'reasoning', message: 'First\n\nSecond' });
         expect(liveText.has('codex:thread:turn:four:agent_reasoning')).toBe(false);
+
+        // The same when it completed while the app-server was away. Reasoning nobody saw live is not added.
+        await notify('item/started', { item: { type: 'reasoning', id: 'five', summary: [], content: [] } });
+        await notify('item/reasoning/summaryTextDelta', { itemId: 'five', delta: 'Seen', summaryIndex: 0 });
+        projection.reset();
+        send.mockClear();
+        const reasoning = (id: string) => ({ type: 'reasoning', id, summary: ['Seen', id], content: [] });
+        await projection.history({ turns: [{ id: 'turn', status: 'completed', items: [reasoning('five'), reasoning('unseen')] }] });
+        expect(send.mock.calls.map(([body]) => body.message)).toEqual(['Seen\n\nfive']);
     });
     it.each([undefined, 'root'])('projects async questions as actionable cards, including active snapshots (parent: %s)', async parentThreadId => {
         const send = vi.fn();
