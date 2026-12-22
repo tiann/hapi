@@ -94,10 +94,10 @@ object PermissionModes {
         "gemini" -> GEMINI
         "kimi" -> GEMINI
         "copilot" -> GEMINI
+        "museai" -> GEMINI
         "grok" -> GROK
         "opencode" -> OPENCODE
         "dsh" -> emptyList()
-        "museai" -> emptyList()
         "agy" -> AGY
         "cursor" -> CURSOR
         "pi" -> emptyList()

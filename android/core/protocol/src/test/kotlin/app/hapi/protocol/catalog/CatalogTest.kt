@@ -57,9 +57,10 @@ class CatalogTest {
             listOf("default", "read-only", "safe-yolo", "yolo"),
             PermissionModes.forFlavor("gemini").map { it.wireId }
         )
-        // kimi/copilot share the gemini list.
+        // kimi/copilot/museai share the gemini list.
         assertEquals(PermissionModes.forFlavor("gemini"), PermissionModes.forFlavor("kimi"))
         assertEquals(PermissionModes.forFlavor("gemini"), PermissionModes.forFlavor("copilot"))
+        assertEquals(PermissionModes.forFlavor("gemini"), PermissionModes.forFlavor("museai"))
         assertEquals(
             listOf("default", "auto", "plan", "bypassPermissions"),
             PermissionModes.forFlavor("grok").map { it.wireId }
@@ -78,7 +79,6 @@ class CatalogTest {
         )
         // Pi has no runtime permission switching.
         assertTrue(PermissionModes.forFlavor("pi").isEmpty())
-        assertTrue(PermissionModes.forFlavor("museai").isEmpty())
         // Unknown / null flavors fall back to the Claude list.
         assertEquals(PermissionModes.CLAUDE, PermissionModes.forFlavor(null))
         assertEquals(PermissionModes.CLAUDE, PermissionModes.forFlavor("mystery-agent"))

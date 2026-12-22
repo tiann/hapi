@@ -82,6 +82,7 @@ struct CatalogTests {
         #expect(permissionModes(forFlavor: "gemini") == expected)
         #expect(permissionModes(forFlavor: "kimi") == expected)
         #expect(permissionModes(forFlavor: "copilot") == expected)
+        #expect(permissionModes(forFlavor: "museai") == expected)
     }
 
     @Test func claudeSetIsTheFallbackForNilAndUnknownFlavors() {

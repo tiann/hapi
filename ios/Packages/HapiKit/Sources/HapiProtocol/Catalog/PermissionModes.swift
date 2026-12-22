@@ -91,13 +91,13 @@ extension AgentFlavor {
         switch self {
         case .codex:
             return [.default, .readOnly, .autoReview, .yolo]
-        case .gemini, .kimi, .copilot:
+        case .gemini, .kimi, .copilot, .museai:
             return [.default, .readOnly, .safeYolo, .yolo]
         case .grok:
             return [.default, .auto, .plan, .bypassPermissions]
         case .opencode:
             return [.default, .plan, .yolo]
-        case .dsh, .museai:
+        case .dsh:
             return []
         case .agy:
             return [.requestReview, .acceptEdits, .plan, .alwaysProceed]
