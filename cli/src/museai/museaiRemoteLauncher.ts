@@ -309,7 +309,7 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
                     continue
                 }
                 this.acpSessionId = acpSessionId
-                await this.applyStoredOperatingMode(backend, acpSessionId)
+                await this.applyStoredOperatingMode(backend, acpSessionId, resumed)
                 // Re-pin through onSessionFound: the respawn replaces the stored
                 // museaiSessionId, so a runner restart resumes the live session.
                 this.session.onSessionFound(acpSessionId)
@@ -695,7 +695,7 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
             const restored = await this.restoreStoredMuseaiSession(backend)
             acpSessionId = restored.id
             this.acpSessionId = acpSessionId
-            await this.applyStoredOperatingMode(backend, acpSessionId)
+            await this.applyStoredOperatingMode(backend, acpSessionId, restored.resumed)
             // The (re)established session is live: an implicit session end
             // flagged on a previous session does not apply to this one.
             this.acpSessionEnded = false
@@ -953,23 +953,25 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
     }
 
     /**
-     * Switch the Muse.ai model through `session/set_config_option` — museai does not
-     * implement `session/set_model` (verified against 0.2.0-rc.2: -32601).
-     * Model ids are opaque config-option values (JSON provider+model tuples)
-     * and are sent back verbatim; unknown ids fail loud with -32602.
-     * Returns the applied model, or null when the switch failed (caller keeps
-     * the previous model).
+     * Applies the session's stored/requested operating mode to a
+     * (re)established backend. A fresh session's adapter default is
+     * cloud_muse, so a stored cloud_muse needs no RPC to confirm. A RESUMED
+     * session may already be running whatever mode it was last switched to
+     * — the metadata write for a mode switch can lag behind it — so resumed
+     * sessions always confirm through the RPC, in either direction, instead
+     * of trusting a default that only holds for fresh sessions.
      */
     private async applyStoredOperatingMode(
         backend: ReturnType<typeof createMuseaiBackend>,
-        acpSessionId: string
+        acpSessionId: string,
+        resumed: boolean
     ): Promise<void> {
         const mode = this.currentOperatingMode ?? this.opts.operatingMode ?? 'cloud_muse'
-        if (mode === 'cloud_muse') {
+        if (mode === 'cloud_muse' && !resumed) {
             // The adapter's own default on a fresh session; no RPC needed to confirm it.
             this.currentOperatingMode = mode
             this.session.setOperatingMode(mode)
-        } else if (mode === 'local_coding') {
+        } else if (mode === 'cloud_muse' || mode === 'local_coding') {
             try {
                 await backend.setMode(acpSessionId, mode)
                 this.currentOperatingMode = mode
@@ -977,10 +979,16 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
             } catch (error) {
                 const message = error instanceof Error ? error.message : String(error)
                 logger.warn('[museai-acp] operating mode apply failed', { message })
-                // The switch never took effect, so the adapter is still on its
-                // default — do not show a mode HAPI never confirmed was applied.
-                this.currentOperatingMode = 'cloud_muse'
-                this.session.setOperatingMode('cloud_muse')
+                if (!resumed) {
+                    // The switch never took effect on a fresh session, so the
+                    // adapter is still on its guaranteed default — do not show
+                    // a mode HAPI never confirmed was applied.
+                    this.currentOperatingMode = 'cloud_muse'
+                    this.session.setOperatingMode('cloud_muse')
+                }
+                // On a resumed session a failed confirm leaves the adapter's
+                // actual mode unknown; there is no safe mode to assert here,
+                // so the display is left as-is rather than guessed either way.
             }
         }
         this.session.pushKeepAlive()
@@ -999,6 +1007,14 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
         this.session.pushKeepAlive()
     }
 
+    /**
+     * Switch the Muse.ai model through `session/set_config_option` — museai does not
+     * implement `session/set_model` (verified against 0.2.0-rc.2: -32601).
+     * Model ids are opaque config-option values (JSON provider+model tuples)
+     * and are sent back verbatim; unknown ids fail loud with -32602.
+     * Returns the applied model, or null when the switch failed (caller keeps
+     * the previous model).
+     */
     private async applyModelSwitch(
         backend: ReturnType<typeof createMuseaiBackend>,
         acpSessionId: string,
