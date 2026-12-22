@@ -333,6 +333,31 @@ describe('cursorModelsSharedCache', () => {
         }
     });
 
+    test('refuses identity when a shim uses a cwd-relative PowerShell target', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-cwd-relative-ps1-'));
+        const cwd = mkdtempSync(join(tmpdir(), 'hapi-cursor-invoke-cwd-'));
+        try {
+            const shim = join(root, 'agent.cmd');
+            const unusedPayload = join(root, 'versions', '2026.01.01-aaaaaaa');
+            mkdirSync(unusedPayload, { recursive: true });
+            writeFileSync(join(root, 'cursor-agent.ps1'), '# unused sibling launcher\n');
+            writeFileSync(join(unusedPayload, 'node.exe'), 'node-unused');
+            writeFileSync(join(unusedPayload, 'index.js'), 'unused-v1');
+
+            const cwdPayload = join(cwd, 'versions', '2026.01.01-aaaaaaa');
+            mkdirSync(cwdPayload, { recursive: true });
+            writeFileSync(join(cwd, 'cursor-agent.ps1'), '# cwd launcher\n');
+            writeFileSync(join(cwdPayload, 'node.exe'), 'node-cwd');
+            writeFileSync(join(cwdPayload, 'index.js'), 'cwd-v1');
+            writeFileSync(shim, '@echo off\r\npowershell -File cursor-agent.ps1 %*\r\n');
+
+            expect(cursorExecutableIdentityFromResolvedPath(shim)).toBeNull();
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+            rmSync(cwd, { recursive: true, force: true });
+        }
+    });
+
     test('publishes a fresh catalog after a crashed writer leaves a stale lock', () => {
         const lockPath = join(testHapiHome, 'cache', 'cursor-models.json.lock');
         mkdirSync(lockPath, { recursive: true });
