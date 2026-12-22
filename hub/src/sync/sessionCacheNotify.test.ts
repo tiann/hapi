@@ -464,6 +464,158 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
         expect(restarted.getSession(session.id)?.blockedAck).toBeFalsy()
     })
 
+    it('drops notify:<at> after upgrade when an untimestamped import has more than 64 same-at rows (#2998)', () => {
+        // getMessagesByCreatedAt fail-closes above 64 shared stamps. Unique
+        // recovery then yields neither a message id nor a fingerprint, and
+        // rewind keeps an unbound notify:<at> when the restored footer matches
+        // the dismissed display fields.
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, { emit: (_event: SyncEvent) => {} } as EventPublisher)
+        const at = 1_700_000_000_198
+        const action = 'Waiting on acme/app#42'
+        const session = cache.getOrCreateSession(
+            'notify-ack-upgrade-created-at-cap',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const footerMessage = {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: {
+                        content: [{
+                            type: 'text',
+                            text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                version: 1,
+                                status: 'blocked',
+                                action
+                            })}`
+                        }]
+                    }
+                }
+            }
+        }
+        const messageA = store.messages.addMessage(
+            session.id, footerMessage, 'footer-a', undefined, at, at
+        )
+        store.messages.addMessage(
+            session.id, footerMessage, 'footer-b', undefined, at, at
+        )
+        for (let i = 0; i < 64; i += 1) {
+            store.messages.addMessage(
+                session.id,
+                { role: 'agent', content: { type: 'text', text: `pad-${i}` } },
+                `pad-${i}`,
+                undefined,
+                at,
+                at
+            )
+        }
+        expect(store.messages.getMessagesByCreatedAt(session.id, at)).toEqual([])
+        store.sessions.setSessionLastNotify(
+            session.id,
+            { status: 'blocked', at, note: action },
+            'default'
+        )
+
+        const restarted = new SessionCache(store, { emit: (_event: SyncEvent) => {} } as EventPublisher)
+        restarted.getOrCreateSession(
+            session.id,
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        restarted.setSessionBlockedAck(
+            session.id,
+            'handled out of band',
+            at + 1_000,
+            `notify:${at}`
+        )
+
+        store.messages.truncateMessagesFromLocalId(session.id, 'footer-b')
+        restarted.replaceNotifyAfterTruncate(session.id, {
+            status: 'blocked',
+            at,
+            note: action,
+            messageId: messageA.id
+        })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
+            .not.toContain(`notify:${at}`)
+        expect(restarted.getSession(session.id)?.blockedAck).toBeFalsy()
+    })
+
+    it('drops an unbound notify:<at> on rewind when the dismissed row cannot be established (#2998)', () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, { emit: (_event: SyncEvent) => {} } as EventPublisher)
+        const at = 1_700_000_000_196
+        const action = 'Waiting on acme/app#42'
+        const session = cache.getOrCreateSession(
+            'notify-ack-unbound-rewind',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        store.sessions.setSessionLastNotify(
+            session.id,
+            { status: 'blocked', at, note: action },
+            'default'
+        )
+        const restarted = new SessionCache(store, { emit: (_event: SyncEvent) => {} } as EventPublisher)
+        restarted.getOrCreateSession(
+            session.id,
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        restarted.setSessionBlockedAck(
+            session.id,
+            'handled out of band',
+            at + 1_000,
+            `notify:${at}`
+        )
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
+            .toEqual([`notify:${at}`])
+
+        const restored = store.messages.addMessage(
+            session.id,
+            {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: {
+                        type: 'assistant',
+                        message: {
+                            content: [{
+                                type: 'text',
+                                text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                    version: 1,
+                                    status: 'blocked',
+                                    action
+                                })}`
+                            }]
+                        }
+                    }
+                }
+            },
+            'footer-a',
+            undefined,
+            at,
+            at
+        )
+        restarted.replaceNotifyAfterTruncate(session.id, {
+            status: 'blocked',
+            at,
+            note: action,
+            messageId: restored.id
+        })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
+            .not.toContain(`notify:${at}`)
+        expect(restarted.getSession(session.id)?.blockedAck).toBeFalsy()
+    })
+
     it('drops notify:<at> when clipped display notes hide a distinct source footer', () => {
         const { cache, store } = makeCache()
         const at = 1_700_000_000_200

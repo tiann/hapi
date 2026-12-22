@@ -914,13 +914,25 @@ export class SessionCache {
         }
     }
 
+    /**
+     * Rows that can identify a footer occurrence. The created_at index
+     * fail-closes above 64 shared stamps (untimestamped imports), so an
+     * empty result falls back to the retained transcript. Rewind already
+     * pays that full read; dismiss is similarly rare (#2998).
+     */
+    private messagesForNotifyFooterRecovery(sessionId: string, at: number): StoredMessage[] {
+        const byCreatedAt = this.store.messages.getMessagesByCreatedAt(sessionId, at)
+        if (byCreatedAt.length > 0) return byCreatedAt
+        return this.store.messages.getAllMessages(sessionId)
+    }
+
     /** Recover the unique transcript row for this footer, or null if ambiguous. */
     private recoverNotifyMessageIdFromTranscript(
         sessionId: string,
         notify: { status: string; at: number; note: string | null },
         excludeMessageId?: string
     ): string | null {
-        const messages = this.store.messages.getMessagesByCreatedAt(sessionId, notify.at)
+        const messages = this.messagesForNotifyFooterRecovery(sessionId, notify.at)
         return findUniqueMatchingNotifyMessageId(
             messages,
             {
@@ -940,7 +952,7 @@ export class SessionCache {
         notify: { status: string; at: number; note: string | null },
         excludeMessageId?: string
     ): string | null {
-        const messages = this.store.messages.getMessagesByCreatedAt(sessionId, notify.at)
+        const messages = this.messagesForNotifyFooterRecovery(sessionId, notify.at)
         return findCurrentMatchingNotifyMessageId(
             messages,
             {
@@ -960,8 +972,9 @@ export class SessionCache {
         notify: { status: string; at: number; note: string | null },
         excludeMessageId?: string
     ): string | null {
-        // Exact created_at match (indexed) — no newest-seq fallback (#2967).
-        const messages = this.store.messages.getMessagesByCreatedAt(sessionId, notify.at)
+        // Exact created_at match when the stamp is unique enough; otherwise
+        // the retained transcript (#2967 / #2998).
+        const messages = this.messagesForNotifyFooterRecovery(sessionId, notify.at)
         const footer = findMatchingNotifySummaryInMessages(
             messages,
             {
@@ -1294,6 +1307,14 @@ export class SessionCache {
                         if (!belongsToRestored) {
                             this.dropBlockedAckKey(sessionId, key)
                         }
+                    } else if (
+                        restoredMessageId != null
+                        && (!previous || previous.at === signal.at)
+                    ) {
+                        // Dismissed occurrence was never bound. A restored
+                        // transcript row at this timestamp must surface
+                        // rather than inherit notify:<at> (#2998).
+                        this.dropBlockedAckKey(sessionId, key)
                     } else {
                         const sameProjectedFooter = !!previous
                             && previous.at === signal.at
