@@ -198,8 +198,15 @@ export async function runMuseai(opts: {
         machineId: bootstrap.machineId,
         canConfirmNativeId
     })
+    // Docs: "New sessions start in cloud_muse unless MUSEAI_MODE or
+    // --museai-mode chooses local_coding." --museai-mode (this invocation)
+    // outranks a reopened session's own last-known mode, which outranks the
+    // ambient env default, which outranks the hardcoded fallback.
     const preferredMode = normalizeMuseaiOperatingMode(
-        opts.museaiMode ?? session.getMetadata()?.preferredMuseaiMode ?? 'cloud_muse'
+        opts.museaiMode
+        ?? session.getMetadata()?.preferredMuseaiMode
+        ?? process.env.MUSEAI_MODE
+        ?? 'cloud_muse'
     )
     museaiSession.setOperatingMode(preferredMode)
     const launcher = new MuseaiRemoteLauncher(museaiSession, {
