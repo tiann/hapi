@@ -8,8 +8,7 @@ function setup() {
     const tracker = new VisibilityTracker()
     const sse = new SSEManager(0, tracker)
     const watch: Array<[string, boolean]> = []
-    const connected = new Set(['cli'])
-    const relay = new LiveTextRelay(sse, (sessionId, active) => { watch.push([sessionId, active]) }, (producer) => connected.has(producer))
+    const relay = new LiveTextRelay(sse, (sessionId, active) => { watch.push([sessionId, active]) })
     const connect = (id: string, options: { sessionId?: string; all?: boolean; visible?: boolean; send?: () => void | Promise<void> } = {}) => {
         const events: SyncEvent[] = []
         const ids: Array<string | undefined> = []
@@ -24,7 +23,7 @@ function setup() {
         return { events, ids, texts }
     }
     const delta = (offset: number, text: string) => relay.handleDelta('s', { streamId: 'a', kind: 'text', offset, text }, 'cli')
-    return { tracker, sse, relay, watch, connected, connect, delta }
+    return { tracker, sse, relay, watch, connect, delta }
 }
 
 describe('LiveTextRelay', () => {
@@ -65,19 +64,23 @@ describe('LiveTextRelay', () => {
         relay.stop()
     })
 
-    it('keeps the only copy of a lost CLI after the viewers leave', () => {
+    it('keeps open text for viewers that return after a long time', () => {
         jest.useFakeTimers()
         try {
-            for (const lost of [true, false]) {
-                const { sse, relay, connected, connect, delta } = setup()
-                connect('viewer', { sessionId: 's' })
-                delta(0, 'Hello')
-                if (lost) connected.clear()
-                sse.unsubscribe('viewer')
-                jest.advanceTimersByTime(10_000)
-                expect(connect('later', { sessionId: 's' }).texts()).toEqual(lost ? [[0, 'Hello']] : [])
-                relay.stop()
-            }
+            const { tracker, sse, relay, watch, connect, delta } = setup()
+            const viewer = connect('viewer', { sessionId: 's' })
+            delta(0, 'Hello')
+            tracker.setVisibility('viewer', 'default', 'hidden')
+            sse.refreshLive('viewer')
+            jest.advanceTimersByTime(10_000)
+            expect(watch.at(-1)).toEqual(['s', false])
+            tracker.setVisibility('viewer', 'default', 'visible')
+            sse.refreshLive('viewer')
+            // The CLI starts over, but the viewer gets only what it lacks.
+            delta(0, 'Hello again')
+            expect(viewer.events.map(({ type }) => type)).toEqual(['message-delta', 'message-delta'])
+            expect(viewer.texts()).toEqual([[0, 'Hello'], [5, ' again']])
+            relay.stop()
         } finally { jest.useRealTimers() }
     })
 

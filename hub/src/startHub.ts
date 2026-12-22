@@ -204,7 +204,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
 
     const liveText = new LiveTextRelay(sseManager, (sessionId, active) => {
         socketServer.io.of('/cli').to(`session:${sessionId}`).emit('live-text:watch', { sessionId, active })
-    }, (producer) => socketServer.io.of('/cli').sockets.has(producer))
+    })
 
     const socketServer = createSocketServer({
         store,
@@ -234,6 +234,9 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     })
 
     syncEngine = new SyncEngine(store, socketServer.io, socketServer.rpcRegistry, sseManager)
+    syncEngine.subscribe((event) => {
+        if (event.type === 'session-ended' || event.type === 'session-removed') liveText.clear(event.sessionId)
+    })
     // Accountable principal for A2A work-graph notify ingest (P3).
     syncEngine.setHubOwnerUserId(await getOrCreateOwnerId())
     // #1717: hubs upgraded mid-flight would otherwise show no blocked chrome
