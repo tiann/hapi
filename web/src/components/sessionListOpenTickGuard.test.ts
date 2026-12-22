@@ -38,8 +38,10 @@ describe('session-list open-tick: markup and stylesheet must not drift apart', (
         expect(body).toMatch(/background:/)
     })
 
-    it('keeps the tooltip locale key the span references', () => {
-        expect(read('components/SessionList.tsx')).toContain("t('sessions.openTick.tooltip')")
-        expect(read('lib/locales/en.ts')).toContain('sessions.openTick.tooltip')
+    it('never intercepts clicks or drags meant for the native scrollbar beneath it', () => {
+        const css = read('index.css')
+        const rule = css.slice(css.indexOf(`.${TICK_CLASS}`))
+        const body = rule.slice(0, rule.indexOf('}'))
+        expect(body).toMatch(/pointer-events:\s*none/)
     })
 })

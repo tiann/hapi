@@ -4774,9 +4774,10 @@ export function SessionList(props: {
     }, [props.onRefresh, refetchScratchlistSessionIds, showScratchlistOnly])
 
     // Visual-only tick on the session-list scroll rail showing where the open
-    // session sits in the whole list. The mark is not a button — you drag the
-    // native scrollbar to it. Hidden when the row is filtered out or collapsed
-    // away so it never points somewhere wrong.
+    // session sits in the whole list. `pointer-events: none` so it never
+    // intercepts a click or drag meant for the native scrollbar beneath it.
+    // Hidden when the row is filtered out or collapsed away so it never
+    // points somewhere wrong.
     const [openSessionTickRatio, setOpenSessionTickRatio] = useState<number | null>(null)
     useEffect(() => {
         const container = scrollContainerRef.current
@@ -5802,7 +5803,6 @@ export function SessionList(props: {
                 <span
                     className="session-list-open-tick"
                     style={{ top: `${openSessionTickRatio * 100}%` }}
-                    title={t('sessions.openTick.tooltip')}
                     aria-hidden="true"
                 />
             ) : null}

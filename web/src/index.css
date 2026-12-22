@@ -673,11 +673,11 @@ html:has(.chat-scroll-y) #root {
 
 /*
  * Open-session position mark on the left scrollbar gutter.
- * Visual-only: a tiny hover target for the native title tooltip, not a jump
- * button — the scrollbar beside it stays the seek surface. Sits in the
- * outer 3px of the 10px rail so it never hides under the thumb (left 3px, 4px
- * wide). Sibling of the scroll container inside the relative session-list
- * shell, so `top` maps onto the visible rail.
+ * Purely visual — `pointer-events: none` so it never intercepts a track click
+ * or thumb drag that lands on its pixels; the native scrollbar beneath it
+ * stays fully interactive. Sits in the outer 3px of the 10px rail so it never
+ * hides under the thumb (left 3px, 4px wide). Sibling of the scroll container
+ * inside the relative session-list shell, so `top` maps onto the visible rail.
  */
 .session-list-open-tick {
     position: absolute;
@@ -686,7 +686,7 @@ html:has(.chat-scroll-y) #root {
     width: 3px;
     height: 6px;
     margin-top: -3px;
-    pointer-events: auto;
+    pointer-events: none;
     border-radius: 1px;
     background: var(--app-link);
     opacity: 0.9;
