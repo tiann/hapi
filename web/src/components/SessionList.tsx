@@ -2317,7 +2317,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         || hasPendingArchiveRetry
     const handleArchiveSession = () => archiveSession(
         isCleanupRetryOnly
-            ? { expectedGroupLeaderId: s.metadata?.groupLeaderId ?? null }
+            ? { expectedGroupLeaderId: s.metadata?.groupLeaderId ?? null, cleanupOnly: true }
             : undefined
     )
     const showQuickArchive = s.active || quickArchivePending

@@ -1254,16 +1254,19 @@ export function createSessionsRoutes(
             return sessionResult
         }
 
-        if (parsed.data.expectedGroupLeaderId !== undefined) {
+        if (parsed.data.expectedGroupLeaderId !== undefined || parsed.data.cleanupOnly === true) {
             // A merged-away session may redirect to a surviving root or peer
-            // whose own group membership happens to match; bind guarded
-            // archives strictly to the original session ID.
+            // whose own group membership happens to match; bind guarded and
+            // cleanup-only archives strictly to the original session ID.
             if (sessionResult.sessionId !== rawId) {
                 return c.json({
                     error: 'Session group membership changed',
                     code: 'group-membership-changed'
                 }, 409)
             }
+        }
+
+        if (parsed.data.expectedGroupLeaderId !== undefined) {
             const rawLeader = sessionResult.session.metadata?.groupLeaderId
             const currentLeader = typeof rawLeader === 'string' && rawLeader.trim().length > 0
                 ? rawLeader.trim()
@@ -1278,6 +1281,21 @@ export function createSessionsRoutes(
 
         const lifecycleState = sessionResult.session.metadata?.lifecycleState
         const archiveCleanupUnconfirmed = sessionResult.session.metadata?.archiveCleanupUnconfirmed === true
+        if (parsed.data.cleanupOnly === true) {
+            // A standalone cleanup retry must never stop a session that was
+            // reopened in place (active, live lifecycle, or archive metadata
+            // already cleared for spawn).
+            if (
+                sessionResult.session.active
+                || isLiveLifecycleState(lifecycleState)
+                || (!archiveCleanupUnconfirmed && lifecycleState !== 'archived')
+            ) {
+                return c.json({
+                    error: 'Session is active; cleanup retry aborted',
+                    code: 'session-reopened'
+                }, 409)
+            }
+        }
         const runnerOwned = sessionResult.session.metadata?.startedBy === 'runner'
             || sessionResult.session.metadata?.startedFromRunner === true
         if (!runnerOwned && !archiveCleanupUnconfirmed && !sessionResult.session.active && lifecycleState === 'archived') {

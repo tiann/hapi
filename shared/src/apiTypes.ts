@@ -560,10 +560,16 @@ export const SessionGroupRequestSchema = z.object({
 
 export type SessionGroupRequest = z.infer<typeof SessionGroupRequestSchema>
 
-/** Optional body for `POST /api/sessions/:id/archive` to guard group-driven archives. */
+/** Optional body for `POST /api/sessions/:id/archive` to guard group-driven and cleanup-only archives. */
 export const ArchiveSessionRequestSchema = z.object({
     /** When present, requires current `metadata.groupLeaderId` to match (`null` = ungrouped/leader). */
-    expectedGroupLeaderId: z.string().min(1).nullable().optional()
+    expectedGroupLeaderId: z.string().min(1).nullable().optional(),
+    /**
+     * When true, requires the target row to remain inactive/archived (or marked
+     * `archiveCleanupUnconfirmed`); rejects reopened/live sessions with 409
+     * `session-reopened` and merged redirects with 409 `group-membership-changed`.
+     */
+    cleanupOnly: z.boolean().optional()
 })
 
 export type ArchiveSessionRequest = z.infer<typeof ArchiveSessionRequestSchema>

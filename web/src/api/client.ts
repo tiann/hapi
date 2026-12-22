@@ -1136,11 +1136,15 @@ export class ApiClient {
 
     async archiveSession(
         sessionId: string,
-        options?: { expectedGroupLeaderId?: string | null }
+        options?: { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean }
     ): Promise<void> {
-        const body = options?.expectedGroupLeaderId !== undefined
-            ? { expectedGroupLeaderId: options.expectedGroupLeaderId }
-            : {}
+        const body: Record<string, unknown> = {}
+        if (options?.expectedGroupLeaderId !== undefined) {
+            body.expectedGroupLeaderId = options.expectedGroupLeaderId
+        }
+        if (options?.cleanupOnly !== undefined) {
+            body.cleanupOnly = options.cleanupOnly
+        }
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/archive`, {
             method: 'POST',
             body: JSON.stringify(body)

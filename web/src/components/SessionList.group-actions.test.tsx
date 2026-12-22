@@ -92,7 +92,7 @@ describe('group member actions', () => {
         fireEvent.click(screen.getByRole('menuitem', { name: 'Archive' }))
         fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
 
-        await waitFor(() => expect(archiveSession).toHaveBeenCalledWith('member', { expectedGroupLeaderId: null }))
+        await waitFor(() => expect(archiveSession).toHaveBeenCalledWith('member', { expectedGroupLeaderId: null, cleanupOnly: true }))
         await waitFor(() => {
             expect(JSON.parse(window.localStorage.getItem('hapi.dissolve-unconfirmed.v1:scope-1') ?? '{}')).toEqual({})
         })
@@ -102,7 +102,7 @@ describe('group member actions', () => {
         expect(screen.queryByRole('menuitem', { name: 'Archive' })).toBeNull()
     })
 
-    it('binds a standalone cleanup retry to the archived row expected membership so a merged-away row leaves an active survivor running', async () => {
+    it('binds a standalone cleanup retry to the archived row expected membership and cleanupOnly guard so merged or reopened targets stay running', async () => {
         window.localStorage.setItem(
             'hapi.dissolve-unconfirmed.v1:scope-1:attempt:retry-1',
             'merged-archived'
@@ -110,14 +110,14 @@ describe('group member actions', () => {
         const queryClient = new QueryClient()
         const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
         const survivorArchived = vi.fn()
-        const archiveSession = vi.fn(async (sessionId: string, options?: { expectedGroupLeaderId?: string | null }) => {
-            // Simulate hub rejecting a merged-session redirect when expectedGroupLeaderId is supplied,
-            // while an unguarded archive would have redirected and archived the active survivor.
+        const archiveSession = vi.fn(async (sessionId: string, options?: { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean }) => {
+            // Simulate hub rejecting merged redirects and in-place reopens when guarded,
+            // while an unguarded archive would have archived the active target.
             if (sessionId === 'merged-archived') {
-                if (options?.expectedGroupLeaderId !== undefined) {
-                    throw new ApiError('Session group membership changed', 409, 'group-membership-changed')
+                if (options?.expectedGroupLeaderId !== undefined && options?.cleanupOnly === true) {
+                    throw new ApiError('Session is active; cleanup retry aborted', 409, 'session-reopened')
                 }
-                survivorArchived('active-survivor')
+                survivorArchived('active-target')
             }
         })
         const mergedArchived = makeSession({
@@ -153,7 +153,10 @@ describe('group member actions', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
 
         await waitFor(() => {
-            expect(archiveSession).toHaveBeenCalledWith('merged-archived', { expectedGroupLeaderId: null })
+            expect(archiveSession).toHaveBeenCalledWith('merged-archived', {
+                expectedGroupLeaderId: null,
+                cleanupOnly: true
+            })
         })
         expect(survivorArchived).not.toHaveBeenCalled()
         await waitFor(() => {

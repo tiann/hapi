@@ -72,7 +72,10 @@ export function ProjectGroupRow(props: {
                 const observer = new MutationObserver(queryClient, {
                     mutationKey: sessionArchiveMutationKey(s.id),
                     mutationFn: () => cleanupRetryOnly
-                        ? api.archiveSession(s.id, { expectedGroupLeaderId: s.metadata?.groupLeaderId ?? null })
+                        ? api.archiveSession(s.id, {
+                            expectedGroupLeaderId: s.metadata?.groupLeaderId ?? null,
+                            cleanupOnly: true
+                        })
                         : api.archiveSession(s.id)
                 })
                 // Detach once settled so the mutation can be garbage-collected.

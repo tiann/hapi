@@ -17,16 +17,23 @@ const ARCHIVED_LIFECYCLE_KEYS = [
 /**
  * When incoming metadata tries to introduce `lifecycleState=archived`, restore
  * prior values from `current` if present; otherwise drop the archive keys.
+ * `archiveCleanupUnconfirmed` is strictly hub-owned and is always stripped from
+ * client-supplied metadata regardless of `lifecycleState`, preserving only what
+ * the hub already stored on `current`.
  */
 export function stripIncomingArchivedLifecycle(
     incoming: Record<string, unknown>,
     current: Record<string, unknown>,
 ): Record<string, unknown> {
-    if (incoming.lifecycleState !== 'archived') {
+    const forgingArchived = incoming.lifecycleState === 'archived'
+    const hasCleanupMarker = Object.prototype.hasOwnProperty.call(incoming, 'archiveCleanupUnconfirmed')
+        || Object.prototype.hasOwnProperty.call(current, 'archiveCleanupUnconfirmed')
+    if (!forgingArchived && !hasCleanupMarker) {
         return incoming
     }
     const next = { ...incoming }
-    for (const key of ARCHIVED_LIFECYCLE_KEYS) {
+    const keys = forgingArchived ? ARCHIVED_LIFECYCLE_KEYS : (['archiveCleanupUnconfirmed'] as const)
+    for (const key of keys) {
         if (Object.prototype.hasOwnProperty.call(current, key)) {
             next[key] = current[key]
         } else {

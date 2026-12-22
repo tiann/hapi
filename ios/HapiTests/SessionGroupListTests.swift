@@ -428,4 +428,34 @@ final class SessionGroupListTests: XCTestCase {
         XCTAssertTrue(dissolveStore.isUnconfirmed("s1"))
         XCTAssertEqual(dissolveStore.unconfirmedIds(forLeaderId: "heir"), ["s1"])
     }
+
+    func testStandaloneArchivedSessionWithHubUnconfirmedFlagExposesRetryWithEmptyLocalStore() async throws {
+        var detached = groupFixture()[1]
+        detached.active = false
+        detached.metadata?.groupLeaderId = nil
+        detached.metadata?.lifecycleState = SessionLifecycle.archived
+        detached.metadata?.archiveCleanupUnconfirmed = true
+        let sessions = HomeFilterTestSessions([detached])
+        let dissolveStore = SessionGroupDissolveStore(scope: "test", defaults: nil)
+
+        let model = SessionListModel(
+            sessionStore: sessions,
+            machineStore: HomeFilterTestMachines(),
+            lastSeenStore: LastSeenStore(),
+            dissolveStore: dissolveStore,
+            nowMs: { 10_000 },
+            hubUrl: "test"
+        )
+
+        model.setStatus(.archived)
+        XCTAssertEqual(model.rows.map(\.id), [detached.id])
+        XCTAssertTrue(dissolveStore.allUnconfirmedSessionIds.isEmpty)
+        XCTAssertTrue(detached.isArchivable)
+        XCTAssertTrue(model.hasUnconfirmedArchive(sessionId: detached.id))
+
+        model.archiveSession(sessionId: detached.id)
+        await waitUntil { sessions.retriedCleanupIds == [detached.id] }
+        XCTAssertEqual(sessions.retriedCleanupIds, [detached.id])
+        XCTAssertEqual(model.rows.map(\.id), [detached.id])
+    }
 }

@@ -482,6 +482,44 @@ describe('cli lazy session creation', () => {
         )
     })
 
+    it('strips client-supplied archiveCleanupUnconfirmed on CLI bootstrap even with running lifecycle metadata', async () => {
+        const getOrCreateSession = mock(() => ({ id: sessionId }))
+        const app = createApp({
+            getOrCreateSession,
+        } as never)
+
+        const response = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: {
+                ...authHeaders(),
+                'content-type': 'application/json',
+            },
+            body: JSON.stringify({
+                tag: 'running-forged-cleanup',
+                metadata: {
+                    path: '/tmp/project',
+                    lifecycleState: 'running',
+                    archiveCleanupUnconfirmed: true,
+                },
+            }),
+        })
+
+        expect(response.status).toBe(200)
+        expect(getOrCreateSession).toHaveBeenCalledWith(
+            'running-forged-cleanup',
+            {
+                path: '/tmp/project',
+                lifecycleState: 'running',
+            },
+            null,
+            'default',
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+        )
+    })
+
     it('rejects session create with invalid metadata.externalRefs when awareness is enabled', async () => {
         const getOrCreateSession = mock(() => ({ id: sessionId }))
         const app = createApp({

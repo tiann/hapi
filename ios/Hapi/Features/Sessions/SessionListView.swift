@@ -555,7 +555,7 @@ struct SessionListView: View {
         }
         // The hub archives live sessions and runner-owned rows with unconfirmed
         // cleanup; inactive history can still be reopened or deleted.
-        if summary.active || model.hasUnconfirmedArchive(sessionId: row.id) {
+        if summary.isArchivable || model.hasUnconfirmedArchive(sessionId: row.id) {
             Button(role: .destructive) {
                 model.archiveSession(sessionId: row.id)
             } label: {

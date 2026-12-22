@@ -107,12 +107,14 @@ extension APIClient {
     }
 
     /// `POST /api/sessions/:id/archive` (409 for a plain inactive session,
-    /// 409 `group-membership-changed` when `expectedGroup` no longer matches).
+    /// 409 `group-membership-changed` when `expectedGroup` no longer matches,
+    /// 409 `session-reopened` when `cleanupOnly` targets a live or reopened row).
     public func archiveSession(
         id: String,
-        expectedGroup: ArchiveGroupExpectation? = nil
+        expectedGroup: ArchiveGroupExpectation? = nil,
+        cleanupOnly: Bool = false
     ) async throws {
-        guard let expectedGroup else {
+        guard expectedGroup != nil || cleanupOnly else {
             try await requestVoid(
                 .post,
                 "/api/sessions/\(encodePathComponent(id))/archive",
@@ -121,18 +123,26 @@ extension APIClient {
             return
         }
         struct ArchiveSessionRequest: Encodable {
+            let hasExpectedGroup: Bool
             let expectedGroupLeaderId: String?
+            let cleanupOnly: Bool
 
             enum CodingKeys: String, CodingKey {
                 case expectedGroupLeaderId
+                case cleanupOnly
             }
 
             func encode(to encoder: Encoder) throws {
                 var container = encoder.container(keyedBy: CodingKeys.self)
-                if let expectedGroupLeaderId {
-                    try container.encode(expectedGroupLeaderId, forKey: .expectedGroupLeaderId)
-                } else {
-                    try container.encodeNil(forKey: .expectedGroupLeaderId)
+                if hasExpectedGroup {
+                    if let expectedGroupLeaderId {
+                        try container.encode(expectedGroupLeaderId, forKey: .expectedGroupLeaderId)
+                    } else {
+                        try container.encodeNil(forKey: .expectedGroupLeaderId)
+                    }
+                }
+                if cleanupOnly {
+                    try container.encode(true, forKey: .cleanupOnly)
                 }
             }
         }
@@ -140,13 +150,17 @@ extension APIClient {
         switch expectedGroup {
         case .member(let leaderId):
             expectedLeaderId = leaderId
-        case .leader:
+        case .leader, .none:
             expectedLeaderId = nil
         }
         try await requestVoid(
             .post,
             "/api/sessions/\(encodePathComponent(id))/archive",
-            body: ArchiveSessionRequest(expectedGroupLeaderId: expectedLeaderId)
+            body: ArchiveSessionRequest(
+                hasExpectedGroup: expectedGroup != nil,
+                expectedGroupLeaderId: expectedLeaderId,
+                cleanupOnly: cleanupOnly
+            )
         )
     }
 

@@ -446,6 +446,83 @@ describe('getOrCreateSession: requested identity', () => {
         store.close()
     })
 
+    it('strips client-supplied archiveCleanupUnconfirmed on adopt with running metadata and preserves hub-stored marker', () => {
+        const store = makeStore()
+        const cleanId = randomUUID()
+        store.sessions.getOrCreateSession(
+            `machine-spawn:${cleanId}`,
+            {
+                path: '/tmp/project',
+                host: 'localhost',
+                flavor: 'claude',
+                machineId: 'm1',
+                startedBy: 'runner',
+                startedFromRunner: true,
+            },
+            null,
+            'default',
+            undefined,
+            undefined,
+            undefined,
+            cleanId,
+        )
+        const adoptedClean = store.sessions.adoptPreallocatedSession(
+            cleanId,
+            randomUUID(),
+            {
+                path: '/tmp/project',
+                host: 'localhost',
+                flavor: 'claude',
+                machineId: 'm1',
+                startedBy: 'runner',
+                startedFromRunner: true,
+                lifecycleState: 'running',
+                archiveCleanupUnconfirmed: true,
+            },
+            null,
+            'default',
+        )
+        expect((adoptedClean.metadata as { archiveCleanupUnconfirmed?: boolean } | null)?.archiveCleanupUnconfirmed).toBeUndefined()
+
+        const markedId = randomUUID()
+        store.sessions.getOrCreateSession(
+            `machine-spawn:${markedId}`,
+            {
+                path: '/tmp/project',
+                host: 'localhost',
+                flavor: 'claude',
+                machineId: 'm1',
+                startedBy: 'runner',
+                startedFromRunner: true,
+                archiveCleanupUnconfirmed: true,
+            },
+            null,
+            'default',
+            undefined,
+            undefined,
+            undefined,
+            markedId,
+        )
+        const adoptedMarked = store.sessions.adoptPreallocatedSession(
+            markedId,
+            randomUUID(),
+            {
+                path: '/tmp/project',
+                host: 'localhost',
+                flavor: 'claude',
+                machineId: 'm1',
+                startedBy: 'runner',
+                startedFromRunner: true,
+                lifecycleState: 'running',
+                archiveCleanupUnconfirmed: false,
+            },
+            null,
+            'default',
+        )
+        expect((adoptedMarked.metadata as { archiveCleanupUnconfirmed?: boolean } | null)?.archiveCleanupUnconfirmed).toBe(true)
+        store.close()
+    })
+
     it('rejects adopt of an archived preallocated stub', () => {
         const store = makeStore()
         const allocatedId = randomUUID()

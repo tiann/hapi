@@ -21,7 +21,7 @@ export function useSessionActions(
 ): {
     abortSession: () => Promise<void>
     isAborting: boolean
-    archiveSession: (options?: { expectedGroupLeaderId?: string | null }) => Promise<void>
+    archiveSession: (options?: { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean }) => Promise<void>
     reopenSession: () => Promise<ReopenSessionResponse>
     switchSession: () => Promise<void>
     setPermissionMode: (mode: PermissionMode) => Promise<void>
@@ -99,7 +99,7 @@ export function useSessionActions(
 
     const archiveMutation = useMutation({
         mutationKey: sessionArchiveMutationKey(sessionId),
-        mutationFn: async (options?: { expectedGroupLeaderId?: string | null }) => {
+        mutationFn: async (options?: { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean }) => {
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')
             }
@@ -109,7 +109,11 @@ export function useSessionActions(
         },
         onSuccess: () => void invalidateSession(),
         onError: (error) => {
-            if (error instanceof ApiError && error.status === 409 && error.code === 'group-membership-changed') {
+            if (
+                error instanceof ApiError
+                && error.status === 409
+                && (error.code === 'group-membership-changed' || error.code === 'session-reopened')
+            ) {
                 void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
             }
         },
@@ -351,7 +355,7 @@ export function useSessionActions(
     return {
         abortSession: abortMutation.mutateAsync,
         isAborting: abortMutation.isPending,
-        archiveSession: (options?: { expectedGroupLeaderId?: string | null }) => archiveMutation.mutateAsync(options),
+        archiveSession: (options?: { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean }) => archiveMutation.mutateAsync(options),
         reopenSession: reopenMutation.mutateAsync,
         switchSession: switchMutation.mutateAsync,
         setPermissionMode: permissionMutation.mutateAsync,

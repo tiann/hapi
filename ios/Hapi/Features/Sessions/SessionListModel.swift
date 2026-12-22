@@ -1124,7 +1124,10 @@ final class SessionListModel {
     }
 
     func hasUnconfirmedArchive(sessionId: String) -> Bool {
-        dissolveStore.isUnconfirmed(sessionId)
+        if dissolveStore.isUnconfirmed(sessionId) {
+            return true
+        }
+        return sessionStore.sessions.first { $0.id == sessionId }?.metadata?.archiveCleanupUnconfirmed == true
     }
 
     func canDissolveGroup(leaderId: String) -> Bool {
@@ -1317,6 +1320,7 @@ final class SessionListModel {
         let retrySnapshot = dissolveStore.captureSnapshot(sessionId: sessionId)
         let targetSession = store.sessions.first { $0.id == sessionId }
         let retryOnly = targetSession?.active == false
+            && !SessionLifecycle.isLive(targetSession?.metadata?.lifecycleState)
             && (targetSession?.metadata?.archiveCleanupUnconfirmed == true || dissolveStore.isUnconfirmed(sessionId))
         Task {
             do {

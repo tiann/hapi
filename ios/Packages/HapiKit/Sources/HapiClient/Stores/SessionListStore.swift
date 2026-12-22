@@ -285,7 +285,7 @@ public final class SessionListStore: SessionListStoring {
     }
 
     public func retryArchiveCleanup(sessionId: String) async throws {
-        try await api.archiveSession(id: sessionId)
+        try await api.archiveSession(id: sessionId, cleanupOnly: true)
     }
 
     // MARK: - Rename / delete / reopen

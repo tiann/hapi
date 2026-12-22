@@ -2451,12 +2451,70 @@ describe('sessions routes', () => {
             const response = await app.request('/api/sessions/session-1/archive', {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ expectedGroupLeaderId: null })
+                body: JSON.stringify({ expectedGroupLeaderId: null, cleanupOnly: true })
             })
 
             expect(response.status).toBe(200)
             expect(await response.json()).toEqual({ ok: true })
             expect(calls).toEqual(['session-1'])
+        })
+
+        it('rejects a cleanupOnly retry after an in-place reopen without calling archiveSession', async () => {
+            const calls: string[] = []
+            const reopenedActive = createSession({
+                active: true,
+                metadata: {
+                    path: '/tmp/project',
+                    host: 'localhost',
+                    flavor: 'claude',
+                    groupLeaderId: 'leader-1',
+                    lifecycleState: 'running'
+                }
+            })
+            const { app } = createApp(reopenedActive, {
+                archiveSession: async (sessionId: string) => { calls.push(sessionId) }
+            })
+
+            const response = await app.request('/api/sessions/session-1/archive', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ expectedGroupLeaderId: 'leader-1', cleanupOnly: true })
+            })
+
+            expect(response.status).toBe(409)
+            expect(await response.json()).toEqual({
+                error: 'Session is active; cleanup retry aborted',
+                code: 'session-reopened'
+            })
+            expect(calls).toEqual([])
+        })
+
+        it('rejects a cleanupOnly retry while reopen has already cleared archive metadata for spawn', async () => {
+            const calls: string[] = []
+            const reopening = createSession({
+                active: false,
+                metadata: {
+                    path: '/tmp/project',
+                    host: 'localhost',
+                    flavor: 'claude'
+                }
+            })
+            const { app } = createApp(reopening, {
+                archiveSession: async (sessionId: string) => { calls.push(sessionId) }
+            })
+
+            const response = await app.request('/api/sessions/session-1/archive', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ expectedGroupLeaderId: null, cleanupOnly: true })
+            })
+
+            expect(response.status).toBe(409)
+            expect(await response.json()).toEqual({
+                error: 'Session is active; cleanup retry aborted',
+                code: 'session-reopened'
+            })
+            expect(calls).toEqual([])
         })
 
         it('returns 409 session-archive-in-progress when regrouping conflicts with an in-flight archive', async () => {
