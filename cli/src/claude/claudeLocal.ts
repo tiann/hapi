@@ -11,7 +11,7 @@ import { stripNewlinesForWindowsShellArg } from "@/utils/shellEscape";
 import { getDefaultClaudeCodePath } from "./sdk/utils";
 import type { SessionModel } from "@/api/types";
 import { ClaudeResumeUnavailableError } from "./utils/claudeResumeUnavailableError";
-import { extractResumeIdFromClaudeArgs } from "./utils/claudeResumeGuard";
+import { claudeArgsHaveResumeFlag, extractResumeIdFromClaudeArgs } from "./utils/claudeResumeGuard";
 import type { PermissionMode } from "./loop";
 
 function withoutTrackedModelArgs(args: string[]): string[] {
@@ -37,6 +37,9 @@ function withoutTrackedModelArgs(args: string[]): string[] {
 export async function claudeLocal(opts: {
     abort: AbortSignal,
     sessionId: string | null,
+    allowUnmaterializedFresh?: boolean,
+    onResumeTranscriptFound?: () => void,
+    onUnmaterializedFreshStart?: () => void,
     mcpServers?: Record<string, any>,
     path: string,
     claudeEnvVars?: Record<string, string>,
@@ -53,7 +56,7 @@ export async function claudeLocal(opts: {
 
     // Check if user passed explicit session control flags.
     const hasContinueFlag = opts.claudeArgs?.includes('--continue');
-    const hasResumeFlag = opts.claudeArgs?.includes('--resume');
+    const hasResumeFlag = claudeArgsHaveResumeFlag(opts.claudeArgs);
     const hasUserSessionControl = Boolean(hasContinueFlag || hasResumeFlag);
 
     // Probe under the child's config root so a custom CLAUDE_CONFIG_DIR is not
@@ -70,8 +73,17 @@ export async function claudeLocal(opts: {
     //   skip injecting our stored id (hasUserSessionControl).
     let startFrom = opts.sessionId;
     const explicitResumeId = extractResumeIdFromClaudeArgs(opts.claudeArgs);
-    if (startFrom && !hasUserSessionControl && !claudeCheckSession(startFrom, opts.path)) {
-        throw new ClaudeResumeUnavailableError(startFrom);
+    if (startFrom && !hasUserSessionControl) {
+        if (!claudeCheckSession(startFrom, opts.path)) {
+            if (opts.allowUnmaterializedFresh) {
+                opts.onUnmaterializedFreshStart?.();
+                startFrom = null;
+            } else {
+                throw new ClaudeResumeUnavailableError(startFrom);
+            }
+        } else {
+            opts.onResumeTranscriptFound?.();
+        }
     }
     if (
         explicitResumeId

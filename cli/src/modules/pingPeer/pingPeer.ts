@@ -1171,6 +1171,7 @@ async function fetchInspectSessionMessages(
     const out: InspectPeerMessage[] = []
     const deferred: InspectPeerMessage[] = []
     const seenIds = new Set<string>()
+    const countedIds = new Set<string>()
     let rowsScanned = 0
     let snippetsSkipped = 0
     let messageTotal: number | null = null
@@ -1216,6 +1217,7 @@ async function fetchInspectSessionMessages(
                 out.length = 0
                 deferred.length = 0
                 seenIds.clear()
+                countedIds.clear()
                 rowsScanned = 0
                 snippetsSkipped = 0
                 messageTotal = null
@@ -1240,8 +1242,12 @@ async function fetchInspectSessionMessages(
         for (let i = rows.length - 1; i >= 0; i--) {
             const row = rows[i]
             if (!isObject(row)) continue
-            rowsScanned += 1
             const rowId = typeof row.id === 'string' ? row.id : null
+            const alreadyCounted = Boolean(rowId && countedIds.has(rowId))
+            if (!alreadyCounted) {
+                rowsScanned += 1
+                if (rowId) countedIds.add(rowId)
+            }
             // Hub may re-include uninvoked queued messages on older pages.
             if (rowId && seenIds.has(rowId)) {
                 continue
@@ -1257,15 +1263,17 @@ async function fetchInspectSessionMessages(
                         id: rowId ?? snippet.id,
                         createdAt: typeof row.createdAt === 'number' ? row.createdAt : null
                     })
-                } else if (!snippet) {
+                } else if (!snippet && !alreadyCounted) {
                     snippetsSkipped += 1
                 }
                 continue
             }
             if (!snippet) {
-                snippetsSkipped += 1
+                if (!alreadyCounted) snippetsSkipped += 1
                 continue
             }
+            // A deferred text row can reappear on its ordinary cursor page.
+            // Count it once, then collect it here at the correct position.
             if (out.length >= limit) {
                 // Still count remaining rows on this page as scanned/skipped? No —
                 // stop once quota is filled; hasMore may still be true for older text.

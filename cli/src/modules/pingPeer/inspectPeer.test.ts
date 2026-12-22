@@ -505,6 +505,105 @@ describe('formatInspectPeerReport', () => {
         expect(result.messages.map((m) => m.id).sort()).toEqual(['old-1', 'older-2', 'queued-1'])
     })
 
+    it('counts a repeated attachment-only queued row once', async () => {
+        const sessionId = 'ffffffff-7777-4777-8777-777777777777'
+        let messageCalls = 0
+        const http = createHttpMock({
+            post: async () => ({ status: 200, data: { token: 'jwt' } }),
+            get: async (url) => {
+                if (url.endsWith('/api/sessions')) {
+                    return {
+                        status: 200,
+                        data: {
+                            sessions: [{
+                                id: sessionId,
+                                active: true,
+                                metadata: { name: 'Queued attach', flavor: 'claude' }
+                            }]
+                        }
+                    }
+                }
+                if (url.endsWith(`/api/sessions/${sessionId}`)) {
+                    return {
+                        status: 200,
+                        data: {
+                            session: {
+                                id: sessionId,
+                                active: true,
+                                metadata: { name: 'Queued attach', flavor: 'claude' }
+                            }
+                        }
+                    }
+                }
+                if (url.endsWith(`/api/sessions/${sessionId}/messages`)) {
+                    messageCalls += 1
+                    const queued = {
+                        id: 'queued-attach',
+                        createdAt: 99,
+                        seq: 99,
+                        content: { role: 'user', content: { type: 'attachment', name: 'notes.txt' } }
+                    }
+                    if (messageCalls === 1) {
+                        return {
+                            status: 200,
+                            data: {
+                                messages: [
+                                    {
+                                        id: 'text-1',
+                                        createdAt: 2,
+                                        seq: 2,
+                                        content: { role: 'user', content: { text: 'hello' } }
+                                    },
+                                    queued
+                                ],
+                                page: {
+                                    hasMore: true,
+                                    nextBeforeAt: 2,
+                                    nextBeforeSeq: 2,
+                                    totalCount: 3,
+                                    snapshotHeadSeq: 3
+                                }
+                            }
+                        }
+                    }
+                    return {
+                        status: 200,
+                        data: {
+                            messages: [
+                                queued,
+                                {
+                                    id: 'older-2',
+                                    createdAt: 1,
+                                    seq: 1,
+                                    content: { role: 'user', content: { text: 'older' } }
+                                }
+                            ],
+                            page: {
+                                hasMore: false,
+                                totalCount: 3,
+                                snapshotHeadSeq: 3
+                            }
+                        }
+                    }
+                }
+                throw new Error(`unexpected GET ${url}`)
+            }
+        })
+
+        const result = await inspectPeer({
+            sessionIdPrefix: sessionId,
+            messageLimit: 5,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            http: http as never
+        })
+
+        expect(messageCalls).toBe(2)
+        expect(result.rowsScanned).toBe(3)
+        expect(result.snippetsSkipped).toBe(1)
+        expect(result.messages.map((m) => m.id).sort()).toEqual(['older-2', 'text-1'])
+    })
+
     it('does not let an older queued prompt displace newer text snippets', async () => {
         const sessionId = 'eeeeeeee-6666-4666-8666-666666666666'
         let messageCalls = 0

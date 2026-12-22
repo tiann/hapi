@@ -714,4 +714,33 @@ describe('claudeRemoteLauncher launch-failure recovery', () => {
         expect(hasDropBanner(client)).toBe(true);
         expect(deliveredMessages).toEqual(['good message']);
     });
+
+    it('rejects a minted id on relaunch after a fresh adopt', async () => {
+        const fresh = 'cccccccc-3333-4333-8333-333333333333';
+        const minted = 'dddddddd-4444-4444-8444-444444444444';
+        const queue = new MessageQueue2<EnhancedMode>((mode) => JSON.stringify(mode));
+        queue.push('first', { permissionMode: 'default' });
+        const client = makeClient();
+        const session = makeSession(queue, client);
+
+        claudeRemoteMock
+            .mockImplementationOnce(async (opts: any) => {
+                expect((await opts.nextMessage())?.message).toBe('first');
+                opts.onSessionFound(fresh);
+                await opts.onReady();
+                queue.push('second', { permissionMode: 'auto' });
+                await opts.nextMessage();
+            })
+            .mockImplementationOnce(async (opts: any) => {
+                expect(opts.sessionId).toBe(fresh);
+                opts.onSessionFound(minted);
+                triggerSwitch(client);
+            });
+
+        const { claudeRemoteLauncher } = await import('./claudeRemoteLauncher');
+        await claudeRemoteLauncher(session);
+
+        expect(session.getClaudeResumeSessionId()).toBe(fresh);
+        expect(session.sessionId).toBe(minted);
+    });
 });

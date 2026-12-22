@@ -385,4 +385,44 @@ describe('Session.onSessionFound resume mismatch (#1933)', () => {
         expect(session.getClaudeResumeSessionId()).toBe(afterClear)
         expect(updateMetadata).toHaveBeenCalled()
     })
+
+    it('keeps a fresh mint unmaterialized until the transcript exists', () => {
+        const fresh = 'cccccccc-3333-4333-8333-333333333333'
+        const { session } = makeSession({ sessionId: null })
+
+        session.armResumeGuard(null)
+        session.onSessionFound(fresh)
+
+        expect(session.hasUnmaterializedFreshId(fresh)).toBe(true)
+        session.markFreshMaterialized()
+        expect(session.hasUnmaterializedFreshId(fresh)).toBe(false)
+    })
+
+    it('does not treat a local /clear replacement as an unmaterialized fresh id', () => {
+        const previous = 'c66b46bc-7647-491a-9cd4-06ba640b9910'
+        const afterClear = 'dddddddd-4444-4444-8444-444444444444'
+        const { session } = makeSession({ sessionId: previous })
+
+        session.onSessionFound(previous)
+        session.acceptContextReset(afterClear)
+
+        expect(session.hasUnmaterializedFreshId(afterClear)).toBe(false)
+    })
+
+    it('persists a local /clear rotation in one metadata update', () => {
+        const previous = 'c66b46bc-7647-491a-9cd4-06ba640b9910'
+        const afterClear = 'dddddddd-4444-4444-8444-444444444444'
+        const { session, metadata, updateMetadata } = makeSession({ sessionId: previous })
+
+        session.onSessionFound(previous)
+        updateMetadata.mockClear()
+
+        session.acceptContextReset(afterClear)
+
+        expect(updateMetadata).toHaveBeenCalledTimes(1)
+        expect(metadata.claudeSessionId).toBe(afterClear)
+        expect(metadata.claudeSessionId).not.toBeUndefined()
+        expect(session.getClaudeResumeSessionId()).toBe(afterClear)
+        expect(metadata.claudeSessionIdHistory).toEqual([previous])
+    })
 })

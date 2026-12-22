@@ -668,12 +668,20 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 };
                 try {
                     const resumeSessionId = session.getClaudeResumeSessionId();
+                    const allowUnmaterializedFresh = session.hasUnmaterializedFreshId(resumeSessionId);
+                    const forkRequested = spawnArgs?.includes('--fork-session') === true;
+                    // Arm the announced id. If claudeRemote then finds no
+                    // transcript and starts fresh, it drops the guard before
+                    // Claude can mint a replacement id.
                     session.armResumeGuard(
                         resolveClaudeRemoteResumeTarget(resumeSessionId, session.claudeArgs),
-                        spawnArgs?.includes('--fork-session') === true
+                        forkRequested
                     );
                     await claudeRemote({
                         sessionId: resumeSessionId,
+                        allowUnmaterializedFresh,
+                        onResumeTranscriptFound: () => session.markFreshMaterialized(),
+                        onUnmaterializedFreshStart: () => session.armResumeGuard(null, forkRequested),
                         path: session.path,
                         claudeArgs: spawnArgs,
                         allowedTools: session.allowedTools ?? [],

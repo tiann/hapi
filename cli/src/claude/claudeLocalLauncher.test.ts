@@ -90,7 +90,8 @@ function createSessionStub() {
         },
         recordLocalLaunchFailure: () => {},
         armResumeGuard: vi.fn(),
-        getClaudeResumeSessionId: () => session.sessionId
+        getClaudeResumeSessionId: () => session.sessionId,
+        hasUnmaterializedFreshId: () => false
     }
     return {
         session,

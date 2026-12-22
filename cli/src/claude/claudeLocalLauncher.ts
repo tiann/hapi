@@ -110,14 +110,19 @@ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 
                 args: session.claudeArgs
             });
             try {
-                const resumeSessionId = session.getClaudeResumeSessionId();
+                const announcedResumeId = session.getClaudeResumeSessionId();
+                const allowUnmaterializedFresh = session.hasUnmaterializedFreshId(announcedResumeId);
+                const forkRequested = spawnArgs?.includes('--fork-session') === true;
                 session.armResumeGuard(
-                    resolveClaudeLocalResumeGuardId(resumeSessionId, spawnArgs),
-                    spawnArgs?.includes('--fork-session') === true
+                    resolveClaudeLocalResumeGuardId(announcedResumeId, spawnArgs),
+                    forkRequested
                 );
                 await claudeLocal({
                     path: session.path,
-                    sessionId: resumeSessionId,
+                    sessionId: announcedResumeId,
+                    allowUnmaterializedFresh,
+                    onResumeTranscriptFound: () => session.markFreshMaterialized(),
+                    onUnmaterializedFreshStart: () => session.armResumeGuard(null, forkRequested),
                     abort: abortSignal,
                     claudeEnvVars: session.claudeEnvVars,
                     claudeArgs: spawnArgs,

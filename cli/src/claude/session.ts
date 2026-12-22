@@ -64,6 +64,15 @@ export class Session extends AgentSessionBase<EnhancedMode> {
      * deriveSpawnArgs already stripped the flag from the launch.
      */
     private spawnForkRequested = false;
+    /**
+     * Id announced by a fresh launch before its transcript exists.
+     * Remote handoff of that id must start fresh instead of resume_unavailable.
+     * `/clear` replacements are not marked: the next launch still resumes the
+     * newly minted id once Claude has written it.
+     */
+    private unmaterializedFreshId: string | null = null;
+    /** True until the first adopt of a launch that never requested a resume. */
+    private awaitingFreshAdopt: boolean;
 
     constructor(opts: {
         api: ApiClient;
@@ -131,6 +140,7 @@ export class Session extends AgentSessionBase<EnhancedMode> {
         this.effort = opts.effort;
         this.resumeGuardId = resolveClaudeResumeGuardId(opts.sessionId, opts.claudeArgs);
         this.durableResumeId = resolveClaudeResumeGuardId(opts.sessionId, opts.claudeArgs);
+        this.awaitingFreshAdopt = this.durableResumeId == null;
     }
 
     /**
@@ -164,9 +174,24 @@ export class Session extends AgentSessionBase<EnhancedMode> {
             this.notifySessionFoundListeners(decision.reportedId);
             return;
         }
+        const freshMint = this.awaitingFreshAdopt && this.resumeGuardId == null;
         this.commitSessionId(decision.sessionId, extras);
         this.durableResumeId = decision.sessionId;
         this.resumeGuardId = null;
+        this.awaitingFreshAdopt = false;
+        this.unmaterializedFreshId = freshMint ? decision.sessionId : null;
+    };
+
+    /** True when this id was minted on a fresh launch and may lack a transcript. */
+    hasUnmaterializedFreshId = (sessionId: string | null | undefined): boolean => {
+        return typeof sessionId === 'string'
+            && sessionId.trim().length > 0
+            && this.unmaterializedFreshId === sessionId.trim();
+    };
+
+    /** The fresh id now has a usable transcript; later launches must resume it. */
+    markFreshMaterialized = (): void => {
+        this.unmaterializedFreshId = null;
     };
 
     /**
@@ -292,6 +317,8 @@ export class Session extends AgentSessionBase<EnhancedMode> {
         this.resumeGuardId = null;
         this.durableResumeId = null;
         this.spawnForkRequested = false;
+        this.unmaterializedFreshId = null;
+        this.awaitingFreshAdopt = false;
         this.client.updateMetadata((metadata) => {
             const previous = typeof metadata.claudeSessionId === 'string'
                 ? metadata.claudeSessionId
@@ -316,8 +343,27 @@ export class Session extends AgentSessionBase<EnhancedMode> {
      * to resume A and Claude reported B.
      */
     acceptContextReset = (sessionId: string): void => {
-        this.clearSessionId();
-        this.onSessionFound(sessionId);
+        const retiredId = this.durableResumeId ?? this.sessionId;
+        this.sessionId = sessionId;
+        this.resumeGuardId = null;
+        this.durableResumeId = sessionId;
+        this.spawnForkRequested = false;
+        this.unmaterializedFreshId = null;
+        this.awaitingFreshAdopt = false;
+        this.client.updateMetadata((metadata) => {
+            const previous = typeof metadata.claudeSessionId === 'string'
+                ? metadata.claudeSessionId
+                : retiredId ?? undefined;
+            const history = appendClaudeSessionIdHistory(
+                metadata.claudeSessionIdHistory,
+                previous,
+                sessionId
+            );
+            const next = withNativeSessionId(metadata, 'claude', sessionId);
+            return history.length > 0 ? { ...next, claudeSessionIdHistory: history } : next;
+        });
+        logger.debug(`[Session] Context reset adopted ${sessionId}`);
+        this.notifySessionFoundListeners(sessionId);
     };
 
     /**

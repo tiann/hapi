@@ -99,6 +99,12 @@ export async function claudeRemote(opts: {
 
     // Fixed parameters
     sessionId: string | null,
+    /** Fresh SessionStart bound this id before a usable transcript existed. */
+    allowUnmaterializedFresh?: boolean,
+    /** Probe found the resume transcript; the fresh id is now a real resume target. */
+    onResumeTranscriptFound?: () => void,
+    /** Fresh id still has no transcript; this spawn starts without --resume. */
+    onUnmaterializedFreshStart?: () => void,
     path: string,
     mcpServers?: Record<string, any>,
     claudeEnvVars?: Record<string, string>,
@@ -182,10 +188,21 @@ export async function claudeRemote(opts: {
     }
     if (startFrom) {
         if (!claudeCheckSession(startFrom, opts.path)) {
-            // Mirror Cursor #841: missing on-disk store must not silently mint B.
-            throw new ClaudeResumeUnavailableError(startFrom)
+            // A fresh local SessionStart can bind an id before the first turn
+            // writes a transcript. Remote handoff of that id is a new start,
+            // not a requested resume of a missing conversation.
+            if (opts.allowUnmaterializedFresh && startFrom === opts.sessionId) {
+                logger.debug(`[claudeRemote] Fresh id ${startFrom} has no transcript yet; starting without --resume`);
+                opts.onUnmaterializedFreshStart?.()
+                startFrom = null
+            } else {
+                // Mirror Cursor #841: missing on-disk store must not silently mint B.
+                throw new ClaudeResumeUnavailableError(startFrom)
+            }
+        } else {
+            opts.onResumeTranscriptFound?.()
         }
-        if (startFrom !== opts.sessionId) {
+        if (startFrom && startFrom !== opts.sessionId) {
             logger.debug(`[claudeRemote] Found --resume with session ID: ${startFrom}`);
         }
     }
