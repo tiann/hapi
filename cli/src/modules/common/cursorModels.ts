@@ -497,6 +497,17 @@ function snapshotResponse(acp: CursorModelsSnapshot): ListCursorModelsResponse {
     };
 }
 
+function catalogCaptureFromAcpSnapshot(acp: CursorModelsSnapshot): CursorCatalogCapture | undefined {
+    if (!acp.cursorExecutable || typeof acp.capturedAt !== 'number') {
+        return undefined;
+    }
+    return {
+        capturedAt: acp.capturedAt,
+        cursorExecutable: acp.cursorExecutable,
+        cursorProfile: getCursorCatalogProfileDir()
+    };
+}
+
 function snapshotMatchesCurrentExecutable(acp: CursorModelsSnapshot): boolean {
     if (!acp.cursorExecutable) {
         return true;
@@ -518,7 +529,7 @@ function snapshotCanPublishLive(acp: CursorModelsSnapshot): boolean {
 async function listCursorModelsWhileAcpActive(): Promise<ListCursorModelsResponse> {
     const acp = getCursorAcpModelsSnapshot();
     if (acp && acp.availableModels.length > 0 && snapshotMatchesCurrentExecutable(acp)) {
-        return applyInMemoryCache(snapshotResponse(acp));
+        return applyInMemoryCache(snapshotResponse(acp), 'live', null, catalogCaptureFromAcpSnapshot(acp));
     }
     // Session child writes the on-disk cache; prefer it over this process's in-memory entry.
     const sharedEnvelope = readSharedCursorModelsCacheEnvelope();
@@ -543,7 +554,7 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
 
     const acp = getCursorAcpModelsSnapshot();
     if (acp && acp.availableModels.length > 0 && snapshotCanPublishLive(acp)) {
-        return applyInMemoryCache(snapshotResponse(acp));
+        return applyInMemoryCache(snapshotResponse(acp), 'live', null, catalogCaptureFromAcpSnapshot(acp));
     }
 
     const sharedEnvelope = readSharedCursorModelsCacheEnvelope();
@@ -596,8 +607,11 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
     inflight = (async () => {
         try {
             captureCursorCatalogOriginIdentity({ cwd: getInvokedCwd() });
-            const acpResponse = await runCursorAcpModelProbe();
+            // Hold the producing capture before any await. A local-to-remote
+            // handoff can recapture the process-wide origin while the probe
+            // is still finishing.
             const capture = snapshotLiveCatalogCapture();
+            const acpResponse = await runCursorAcpModelProbe();
             if (cursorProbeResponseHasWireCatalog(acpResponse)) {
                 // `return promise` lets `finally` clear inflight while SKU
                 // enrichment is still running, so a second picker can recapture.
@@ -609,7 +623,7 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
                 probeResponse = await runCursorModelProbe();
                 // Never promote CLI `--list-models` slug catalogs into the ACP wire cache.
                 if (responseHasParameterizedWireIds(probeResponse)) {
-                    return await applyInMemoryCache(probeResponse, 'live', null, snapshotLiveCatalogCapture());
+                    return await applyInMemoryCache(probeResponse, 'live', null, capture);
                 }
             }
 
@@ -684,9 +698,12 @@ function catalogAvailableModelIds(response: ListCursorModelsResponse): string {
     return (response.availableModels ?? []).map((row) => row.modelId).join('\0');
 }
 
-export function seedCursorModelsCache(response: ListCursorModelsResponse): void {
+export function seedCursorModelsCache(
+    response: ListCursorModelsResponse,
+    capture?: CursorCatalogCapture
+): void {
     if ((response.availableModels?.length ?? 0) > 0) {
-        writeSharedCursorModelsCache(response);
+        writeSharedCursorModelsCache(response, capture ? { capture } : {});
     }
     const sourceEnvelope = readSharedCursorModelsCacheEnvelope();
     // An older session's live write is skipped when a newer capture is already

@@ -54,6 +54,7 @@ import {
     getResolvedCursorExecutableIdentity,
     readSharedCursorModelsCache,
     readSharedCursorModelsCacheEnvelope,
+    snapshotLiveCatalogCapture,
     writeSharedCursorModelsCache,
     _resetSharedCursorModelsCacheForTests,
     _setCursorCatalogCaptureCapturedAtForTests,
@@ -1226,6 +1227,86 @@ describe('listCursorModels', () => {
         expect(envelope?.cursorExecutable).not.toEqual(upgraded)
         // Old rows dated to the upgraded binary would reject a model the
         // upgrade added. Identity mismatch must leave spawn fail-open.
+        expect(checkSpawnModel('cursor', 'gpt-5')).toEqual({ ok: true })
+    })
+
+    test('keeps picker probe rows bound to the executable that produced them after a handoff recapture', async () => {
+        const origin = getResolvedCursorExecutableIdentity()
+        expect(origin).not.toBeNull()
+
+        let releaseProbe: ((value: {
+            success: true;
+            availableModels: Array<{ modelId: string; name: string }>;
+            currentModelId: string;
+        }) => void) | undefined
+        acpProbeMock.runCursorAcpModelProbe.mockImplementation(() => new Promise((resolve) => {
+            releaseProbe = resolve
+        }))
+
+        const listing = listCursorModels()
+        await vi.waitFor(() => {
+            expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalledTimes(1)
+        })
+
+        writeFileSync(
+            cursorAgentIdentityPath(fakeAgent!.path),
+            process.platform === 'win32' ? 'v2-upgraded' : '#!/bin/sh\nexit 0\n# upgraded\n'
+        )
+        if (process.platform !== 'win32') {
+            chmodSync(fakeAgent!.path, 0o755)
+        }
+        // Local-to-remote handoff recaptures the process-wide origin while the
+        // picker probe is still in flight.
+        captureCursorCatalogOriginIdentity()
+        const upgraded = getResolvedCursorExecutableIdentity()
+        expect(upgraded).not.toEqual(origin)
+
+        releaseProbe?.({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]'
+        })
+        await listing
+
+        const envelope = readSharedCursorModelsCacheEnvelope()
+        expect(envelope?.response.availableModels?.map((row) => row.modelId)).toEqual([
+            'composer-2.5[fast=false]'
+        ])
+        expect(envelope?.cursorExecutable).toEqual(origin)
+        expect(envelope?.cursorExecutable).not.toEqual(upgraded)
+        expect(checkSpawnModel('cursor', 'gpt-5')).toEqual({ ok: true })
+    })
+
+    test('does not restamp seeded ACP rows after a later recapture', () => {
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]'
+        })
+        const origin = readSharedCursorModelsCacheEnvelope()?.cursorExecutable
+        expect(origin).toBeTruthy()
+        captureCursorCatalogOriginIdentity()
+        const capture = snapshotLiveCatalogCapture()
+
+        writeFileSync(
+            cursorAgentIdentityPath(fakeAgent!.path),
+            process.platform === 'win32' ? 'v2-seed' : '#!/bin/sh\nexit 0\n# upgraded\n'
+        )
+        if (process.platform !== 'win32') {
+            chmodSync(fakeAgent!.path, 0o755)
+        }
+        captureCursorCatalogOriginIdentity()
+        const upgraded = getResolvedCursorExecutableIdentity()
+        expect(upgraded).not.toEqual(origin)
+
+        seedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]'
+        }, capture)
+
+        expect(readSharedCursorModelsCacheEnvelope()?.cursorExecutable).toEqual(origin)
+        expect(readSharedCursorModelsCacheEnvelope()?.cursorExecutable).not.toEqual(upgraded)
         expect(checkSpawnModel('cursor', 'gpt-5')).toEqual({ ok: true })
     })
 })
