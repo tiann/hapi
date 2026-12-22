@@ -3334,6 +3334,130 @@ describe('transferBlockedAck across a merge that copies its own messages (#1717)
         store.close()
     })
 
+    it('does not remap a Codex positional footer id onto a different snapshot (#2998)', async () => {
+        // Codex Desktop local ids are thread+index. Two snapshots can place
+        // identical-looking footers at the same index after history changes.
+        // Matching that positional id is not occurrence identity.
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
+        const threadId = 'codex-thread-positional'
+        const canonical = store.sessions.getOrCreateSession(
+            'canon-nfi-positional',
+            { codexSessionId: threadId, path: '/tmp', host: 'h' },
+            {},
+            'default'
+        )
+        const duplicate = store.sessions.getOrCreateSession(
+            'dup-nfi-positional',
+            { codexSessionId: threadId, path: '/tmp', host: 'h' },
+            {},
+            'default'
+        )
+        const canonicalAt = 1_700_000_000_211
+        const sourceAt = 1_700_000_000_311
+        const action = 'Waiting on acme/app#42'
+        const footerContent = {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: {
+                        content: [{
+                            type: 'text',
+                            text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                version: 1,
+                                status: 'blocked',
+                                action
+                            })}`
+                        }]
+                    }
+                }
+            }
+        }
+        store.messages.addImportedMessage(canonical.id, {
+            role: 'user',
+            content: { type: 'text', text: 'canonical prompt' }
+        }, `codex-desktop:${threadId}:0`, canonicalAt - 2_000)
+        const canonicalFooter = store.messages.addImportedMessage(
+            canonical.id, footerContent, `codex-desktop:${threadId}:1`, canonicalAt
+        ).message
+        store.messages.addImportedMessage(canonical.id, {
+            role: 'user',
+            content: { type: 'text', text: 'canonical reply' }
+        }, `codex-desktop:${threadId}:2`, canonicalAt + 1_000)
+        for (let i = 0; i < 4; i += 1) {
+            store.messages.addImportedMessage(canonical.id, {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: { type: 'assistant', message: { content: [{ type: 'text', text: `pad ${i}` }] } }
+                }
+            }, `canon-positional-pad-${i}`, canonicalAt + 2_000 + i)
+        }
+        store.messages.addImportedMessage(duplicate.id, {
+            role: 'user',
+            content: { type: 'text', text: 'source prompt' }
+        }, `codex-desktop:${threadId}:0`, sourceAt - 2_000)
+        const duplicateFooter = store.messages.addImportedMessage(
+            duplicate.id, footerContent, `codex-desktop:${threadId}:1`, sourceAt
+        ).message
+        const cache = engine['sessionCache'] as SessionCache
+        cache.getOrCreateSession('dup-nfi-positional', { path: '/tmp', host: 'h' }, null, 'default')
+        cache.setSessionLastNotify(duplicate.id, {
+            status: 'blocked',
+            at: sourceAt,
+            note: action,
+            messageId: duplicateFooter.id
+        })
+        cache.setSessionBlockedAck(
+            duplicate.id,
+            'handled out of band',
+            sourceAt + 1_000,
+            `notify:${sourceAt}`,
+            cache.getSession(duplicate.id)?.notifyUpdatedAt
+        )
+        expect(store.sessions.getSessionByNamespace(duplicate.id, 'default')?.blockedAckKeys ?? [])
+            .toContain(notifyFooterOccurrenceAckKey(sourceAt, duplicateFooter.id))
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createCodexDesktopRoutes({ store, getSyncEngine: () => engine }))
+        const response = await app.request('/api/codex/merge-duplicate-sessions', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionIds: [threadId] })
+        })
+        expect(response.status).toBe(200)
+        const merged = store.sessions.getSessionByNamespace(canonical.id, 'default')
+        expect(merged?.lastNotifyMessageId).toBe(canonicalFooter.id)
+        expect(store.messages.getMessageById(canonical.id, merged?.lastNotifyMessageId ?? '')).toBeTruthy()
+        expect(merged?.blockedAckKeys ?? [])
+            .not.toContain(notifyFooterOccurrenceAckKey(canonicalAt, canonicalFooter.id))
+
+        store.messages.truncateMessagesFromLocalId(canonical.id, `codex-desktop:${threadId}:2`)
+        cache.replaceNotifyAfterTruncate(canonical.id, {
+            status: 'blocked',
+            at: canonicalAt,
+            note: action,
+            messageId: canonicalFooter.id
+        })
+        expect(store.sessions.getSessionByNamespace(canonical.id, 'default')?.blockedAckKeys ?? [])
+            .not.toContain(`notify:${canonicalAt}`)
+        expect(store.sessions.getSessionByNamespace(canonical.id, 'default')?.blockedAckKeys ?? [])
+            .not.toContain(notifyFooterOccurrenceAckKey(canonicalAt, canonicalFooter.id))
+        expect(cache.getSession(canonical.id)?.lastNotify?.at).toBe(canonicalAt)
+        expect(cache.getSession(canonical.id)?.blockedAck?.keys ?? [])
+            .not.toContain(`notify:${canonicalAt}`)
+        engine.stop()
+        store.close()
+    })
+
     it('does not bind a projected footer to the answered canonical row after a pre-upgrade merge (#2998)', async () => {
         // Canonical keeps footer A plus the reply that answered it. Duplicate
         // footer B is identical and shares timestamps, so the merge deletes B

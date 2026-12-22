@@ -690,6 +690,11 @@ export function normalizeComparableContent(content: unknown): string | null {
     return null
 }
 
+/** Codex Desktop import ids are `codex-desktop:<thread>:<index>` and are not occurrence identity. */
+export function isCodexDesktopPositionalLocalId(localId: string): boolean {
+    return /^codex-desktop:.+:\d+$/.test(localId)
+}
+
 export function getComparableStoredMessageKey(message: StoredMessage): string {
     // 重复会话合并时优先按标准 user/agent 结构去重；遇到非标准消息再回退到稳定序列化，确保不会遗漏相同内容。
     // Fallback also truncates so a pre-codec (full) row and a post-codec
@@ -848,6 +853,7 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
         survivingByComparableKey.set(getComparableStoredMessageKey(message), message)
     }
     const messageIdRemap = new Map<string, string>()
+    const ackMessageIdRemap = new Map<string, string>()
     const survivingAtByMessageId = new Map<string, number>()
     const removedSessionIds: string[] = []
     let latestActivity = canonical.updatedAt
@@ -895,10 +901,11 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
         for (const message of source.storedMessages) {
             const comparableKey = getComparableStoredMessageKey(message)
             if (knownKeys.has(comparableKey)) {
-                // Content equality is not occurrence identity. Remap a
-                // discarded row only when both sides share a local id;
-                // otherwise the dismissal stays bound to the deleted source
-                // row and fail-closes on rewind (#2998).
+                // Content equality is not occurrence identity. Carry a
+                // discarded row onto a matching local id so the projection
+                // still names a surviving copy, but bind the dismissal only
+                // when that id is independently verified. A Codex Desktop
+                // positional index is not occurrence identity (#2998).
                 const surviving = survivingByComparableKey.get(comparableKey)
                 if (
                     surviving
@@ -906,8 +913,14 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
                     && surviving.localId
                     && message.localId === surviving.localId
                 ) {
+                    // Projection still needs a surviving row after the
+                    // duplicate is deleted. A Codex positional id is not
+                    // enough to carry the dismissal onto that row (#2998).
                     messageIdRemap.set(message.id, surviving.id)
                     survivingAtByMessageId.set(surviving.id, surviving.createdAt)
+                    if (!isCodexDesktopPositionalLocalId(message.localId)) {
+                        ackMessageIdRemap.set(message.id, surviving.id)
+                    }
                 }
                 continue
             }
@@ -929,6 +942,7 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
             knownKeys.add(comparableKey)
             survivingByComparableKey.set(comparableKey, copied)
             messageIdRemap.set(message.id, copied.id)
+            ackMessageIdRemap.set(message.id, copied.id)
             survivingAtByMessageId.set(copied.id, copied.createdAt)
             appendedMessages.push(copied)
             latestActivity = Math.max(latestActivity, copied.invokedAt ?? copied.createdAt)
@@ -977,7 +991,7 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
     if (engine && precomputedNotify) {
         const remapOccurrenceKey = (key: string) => remapNotifyOccurrenceAckKey(
             key,
-            messageIdRemap,
+            ackMessageIdRemap,
             survivingAtByMessageId
         )
         const remappedMessageId = precomputedNotify.signal?.messageId
@@ -991,15 +1005,20 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
             : null
         const winningSourceAt = precomputedNotify.signal?.at ?? null
         const winningSurvivingAt = survivingSignal?.at ?? survivingFooter?.createdAt ?? null
+        const winningSourceMessageIdForAck = precomputedNotify.signal?.messageId ?? null
+        const winningAckRemapped = winningSourceMessageIdForAck != null
+            && remappedMessageId != null
+            && ackMessageIdRemap.get(winningSourceMessageIdForAck) === remappedMessageId
         const remapSourceKey = (key: string) => {
             const remappedOccurrence = remapOccurrenceKey(key)
             if (remappedOccurrence !== key) return remappedOccurrence
             // Visible keys follow the verified surviving row for the winning
             // footer. A timestamp map keyed by any discarded row can move
             // another footer's dismissal when untimestamped imports share a
-            // createdAt (#2998).
+            // createdAt (#2998). A Codex positional id is not that proof.
             if (
-                winningSourceAt != null
+                winningAckRemapped
+                && winningSourceAt != null
                 && winningSurvivingAt != null
                 && winningSourceAt !== winningSurvivingAt
             ) {

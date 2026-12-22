@@ -634,4 +634,84 @@ describe('reimport refreshes reply cutoffs when the winning footer stays the sam
             store.close()
         }
     })
+
+    it('preserves the footer revision when reimporting an unanswered transcript (#2998)', async () => {
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const { SyncEngine } = await import('../../../sync/syncEngine')
+        const { RpcRegistry } = await import('../../../socket/rpcRegistry')
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const historical = Date.now() - 86_400_000
+            const footer = 'Stuck.\nAGENT_NOTIFY_SUMMARY '
+                + JSON.stringify({ version: 1, status: 'blocked', action: 'Waiting on acme/app#42' })
+            const transcript: LocalTranscript = {
+                flavor: 'claude',
+                id: 'reimport-unanswered-revision',
+                title: 'Reimport unanswered revision',
+                lastUserMessage: null,
+                cwd: '/tmp/project',
+                file: '/tmp/.claude/projects/p/reimport-unanswered-revision.jsonl',
+                modifiedAt: historical,
+                messages: [
+                    {
+                        id: 'claude:a1',
+                        createdAt: historical + 1_000,
+                        content: {
+                            role: 'agent',
+                            content: {
+                                type: 'output',
+                                data: {
+                                    type: 'assistant',
+                                    uuid: 'a1',
+                                    message: { content: [{ type: 'text', text: footer }] }
+                                }
+                            },
+                            meta: { sentFrom: 'cli' }
+                        },
+                        anchor: 'a1'
+                    }
+                ]
+            }
+            const first = await importLocalTranscript({
+                store, engine, namespace: 'default', source: CLAUDE_LOCAL_SESSION_SOURCE,
+                transcript, machine: machine()
+            })
+            expect(first.action).toBe('created')
+            const sessionId = first.hapiSessionId!
+            const before = store.sessions.getSessionByNamespace(sessionId, 'default')
+            expect(before?.lastNotifyStatus).toBe('blocked')
+            expect(before?.lastNotifyClearedAt).toBe(0)
+            const revision = before?.lastNotifyUpdatedAt
+            expect(revision).toBeGreaterThan(0)
+            const second = await importLocalTranscript({
+                store, engine, namespace: 'default', source: CLAUDE_LOCAL_SESSION_SOURCE,
+                transcript, machine: machine()
+            })
+            expect(second).toMatchObject({ hapiSessionId: sessionId, action: 'unchanged', appended: 0 })
+            const after = store.sessions.getSessionByNamespace(sessionId, 'default')
+            expect(after?.lastNotifyUpdatedAt).toBe(revision)
+            const cache = (engine as unknown as {
+                sessionCache: {
+                    setSessionBlockedAck: (
+                        id: string,
+                        reason: string,
+                        at: number,
+                        key: string,
+                        observed?: number
+                    ) => unknown
+                }
+            }).sessionCache
+            expect(() => cache.setSessionBlockedAck(
+                sessionId,
+                'handled out of band',
+                Date.now(),
+                `notify:${after?.lastNotifyAt}`,
+                revision ?? undefined
+            )).not.toThrow()
+        } finally {
+            engine.stop()
+            store.close()
+        }
+    })
 })

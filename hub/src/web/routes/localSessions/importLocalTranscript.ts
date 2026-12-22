@@ -515,7 +515,7 @@ export function runLocalImportSync(options: {
             const skipUnchangedReconcile = priorDerivedMessageId != null
                 && priorDerivedMessageId === nextDerivedMessageId
                 && projectionMatchesDerived
-                && (existingProjection?.lastNotifyClearedAt ?? null) === (nextDerived.boundaryAt ?? null)
+                && (existingProjection?.lastNotifyClearedAt ?? 0) === (nextDerived.boundaryAt ?? 0)
                 && (existingProjection?.lastNotifyClearedAuthorAt ?? null) === (nextDerived.authorCutoff ?? null)
             if (!skipUnchangedReconcile) {
                 engine.reconcileNotifySignalAfterImport(hapiSessionId)
