@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Logger } from './logger'
@@ -131,6 +131,26 @@ describe('Logger size cap', () => {
 
         const contents = readFileSync(logFilePath, 'utf8')
         expect(contents).toContain('after operator deleted the capped log')
+        expect(statSync(logFilePath).size).toBeLessThanOrEqual(cap)
+    })
+
+    it('resumes local writes after a capped log is truncated in place', () => {
+        scratchDir = mkdtempSync(join(tmpdir(), 'hapi-logger-test-'))
+        const logFilePath = join(scratchDir, 'test.log')
+        const cap = 500
+        const logger = new Logger(logFilePath, cap)
+
+        for (let i = 0; i < 5_000; i++) {
+            logger.debug('spam line', { i })
+        }
+        expect(statSync(logFilePath).size).toBeLessThanOrEqual(cap)
+        expect(readFileSync(logFilePath, 'utf8')).toContain('log cap reached')
+
+        truncateSync(logFilePath, 0)
+        logger.debug('after operator truncated the capped log')
+
+        const contents = readFileSync(logFilePath, 'utf8')
+        expect(contents).toContain('after operator truncated the capped log')
         expect(statSync(logFilePath).size).toBeLessThanOrEqual(cap)
     })
 

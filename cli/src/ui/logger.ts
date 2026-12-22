@@ -261,6 +261,12 @@ export class Logger {
       return
     }
 
+    // The sentinel tracks the current file, not the logger lifetime. If an
+    // operator deletes or truncates a capped log, later records may resume.
+    if (this.capSentinelWritten && writeBudget - this.bytesWrittenToFile >= this.minUsefulRecordBytes()) {
+      this.capSentinelWritten = false
+    }
+
     if (this.capSentinelWritten) {
       return
     }
@@ -300,9 +306,6 @@ export class Logger {
         : undefined
       if (code === 'ENOENT') {
         this.bytesWrittenToFile = 0
-        // An operator may delete a capped log to reclaim space. Treat that
-        // as a fresh file so local diagnostics resume within the cap.
-        this.capSentinelWritten = false
         return true
       }
       return false
