@@ -693,6 +693,23 @@ html:has(.chat-scroll-y) #root {
     box-shadow: 0 0 0 1px var(--app-bg);
 }
 
+/*
+ * Explains the mark above via a hover target, separately from it, so the
+ * mark itself can stay `pointer-events: none`. Sits just past the 10px
+ * scrollbar gutter, inside the session list's own `pl-1.5` (6px) padding —
+ * dead space before any row's actual content starts — so it never overlaps
+ * a session row's own hit area.
+ */
+.session-list-open-tick-hint {
+    position: absolute;
+    left: 10px;
+    z-index: 10;
+    width: 6px;
+    height: 6px;
+    margin-top: -3px;
+    pointer-events: auto;
+}
+
 /* Desktop sidebar: use custom width from CSS variable.
    Kept in sync with the Tailwind `split` breakpoint (see tailwind.config.ts)
    so the sidebar width/resize applies as soon as the split view appears on

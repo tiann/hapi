@@ -4811,10 +4811,11 @@ export function SessionList(props: {
     }, [props.onRefresh, refetchScratchlistSessionIds, showScratchlistOnly])
 
     // Visual-only tick on the session-list scroll rail showing where the open
-    // session sits in the whole list. `pointer-events: none` so it never
-    // intercepts a click or drag meant for the native scrollbar beneath it.
-    // Hidden when the row is filtered out or collapsed away so it never
-    // points somewhere wrong.
+    // session sits in the whole list, plus a separate hover target (outside
+    // the scrollbar gutter) that explains it — the mark itself stays
+    // `pointer-events: none` so it never intercepts a click or drag meant for
+    // the native scrollbar beneath it. Hidden when the row is filtered out or
+    // collapsed away so it never points somewhere wrong.
     const [openSessionTickRatio, setOpenSessionTickRatio] = useState<number | null>(null)
     useEffect(() => {
         const container = scrollContainerRef.current
@@ -4845,9 +4846,16 @@ export function SessionList(props: {
                             container.querySelectorAll<HTMLElement>('.sticky')
                         ).map((el) => el.getBoundingClientRect())
                         const effectiveTop = computeEffectiveViewportTop(containerRect.top, stickyHeaderRects)
+                        // The row element includes its own padding; a clipped
+                        // pixel of padding at the viewport edge is invisible
+                        // to the user but would still fail a whole-row check.
+                        // The title is what the user actually reads, so that's
+                        // what decides readability — the row's own bounds are
+                        // still used below for the rail position.
+                        const title = row.querySelector<HTMLElement>('[data-testid="session-row-title"]') ?? row
                         return isSessionRowFullyVisible(
                             { top: effectiveTop, bottom: containerRect.bottom },
-                            row.getBoundingClientRect()
+                            title.getBoundingClientRect()
                         )
                     })()
                     : false
@@ -5858,11 +5866,19 @@ export function SessionList(props: {
             </QuickUnpinFocusContext.Provider>
             </div>
             {openSessionTickRatio != null ? (
-                <span
-                    className="session-list-open-tick"
-                    style={{ top: `${openSessionTickRatio * 100}%` }}
-                    aria-hidden="true"
-                />
+                <>
+                    <span
+                        className="session-list-open-tick"
+                        style={{ top: `${openSessionTickRatio * 100}%` }}
+                        aria-hidden="true"
+                    />
+                    <span
+                        className="session-list-open-tick-hint"
+                        style={{ top: `${openSessionTickRatio * 100}%` }}
+                        title={t('sessions.openTick.tooltip')}
+                        aria-hidden="true"
+                    />
+                </>
             ) : null}
             </div>
             <ConfirmDialog

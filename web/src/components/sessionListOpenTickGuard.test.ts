@@ -14,6 +14,7 @@ import { describe, expect, it } from 'vitest'
  */
 
 const TICK_CLASS = 'session-list-open-tick'
+const HINT_CLASS = 'session-list-open-tick-hint'
 const WEB_SRC = resolve(__dirname, '..')
 
 function read(relativePath: string): string {
@@ -43,5 +44,20 @@ describe('session-list open-tick: markup and stylesheet must not drift apart', (
         const rule = css.slice(css.indexOf(`.${TICK_CLASS}`))
         const body = rule.slice(0, rule.indexOf('}'))
         expect(body).toMatch(/pointer-events:\s*none/)
+    })
+
+    it('renders and styles a separate hover target that explains the mark', () => {
+        const tsx = read('components/SessionList.tsx')
+        expect(tsx).toContain(`className="${HINT_CLASS}"`)
+        expect(tsx).toContain("t('sessions.openTick.tooltip')")
+        expect(read('lib/locales/en.ts')).toContain('sessions.openTick.tooltip')
+
+        const css = read('index.css')
+        const rule = css.slice(css.indexOf(`.${HINT_CLASS}`))
+        const body = rule.slice(0, rule.indexOf('}'))
+        // Explains the mark without reintroducing the scrollbar-blocking bug:
+        // interactive, but a distinct rule from the (pointer-events: none)
+        // mark it explains.
+        expect(body).toMatch(/pointer-events:\s*auto/)
     })
 })

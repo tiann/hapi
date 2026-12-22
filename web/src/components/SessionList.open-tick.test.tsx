@@ -144,6 +144,14 @@ function stubLayout(container: HTMLElement, row: HTMLElement, layout: Layout) {
         const top = layout.rowTop - OFFSCREEN_SCROLL_TOP
         return { top, bottom: top + STUB_ROW_HEIGHT, height: STUB_ROW_HEIGHT } as DOMRect
     }
+    // The visibility check reads the title's rect, not the row's — mirror it
+    // to the row by default so these fixtures behave as before. Tests that
+    // specifically exercise the clipped-padding case override this after
+    // calling stubLayout.
+    const title = row.querySelector<HTMLElement>('[data-testid="session-row-title"]')
+    if (title) {
+        title.getBoundingClientRect = () => row.getBoundingClientRect()
+    }
 }
 
 /** Matches `ASSUMED_MIN_THUMB_PX` in SessionList.tsx. */
@@ -311,6 +319,24 @@ describe('SessionList open-session scroll tick', () => {
         act(() => {
             container.dispatchEvent(new Event('scroll'))
         })
+        await flushTick()
+        expect(document.querySelector(TICK_SELECTOR)).toBeNull()
+    })
+
+    it('hides the tick once the readable title is visible, even if the row element itself is clipped by padding', async () => {
+        renderList()
+        const { container, row } = listParts()
+        const title = row.querySelector<HTMLElement>('[data-testid="session-row-title"]')
+        expect(title).toBeTruthy()
+
+        stubLayout(container, row, { scrollHeight: 1000, rowTop: 300 })
+        Object.defineProperty(container, 'scrollTop', { configurable: true, get: () => 0 })
+        // The row element (with its own padding) pokes 10px past the
+        // container's bottom edge, but the title inside it is fully clear —
+        // the clipped pixels are padding, not anything the user reads.
+        row.getBoundingClientRect = () => ({ top: 370, bottom: 410, height: 40 }) as DOMRect
+        title!.getBoundingClientRect = () => ({ top: 378, bottom: 394, height: 16 }) as DOMRect
+        resize(container)
         await flushTick()
         expect(document.querySelector(TICK_SELECTOR)).toBeNull()
     })
