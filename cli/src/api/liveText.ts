@@ -65,6 +65,10 @@ export class LiveTextPublisher {
         this.schedule()
     }
 
+    has(streamId: string): boolean {
+        return this.streams.has(streamId)
+    }
+
     /** The completed message is on its way and replaces these streams. */
     complete(streamIds: Iterable<string>): void {
         for (const streamId of streamIds) this.streams.delete(streamId)
@@ -79,12 +83,14 @@ export class LiveTextPublisher {
     }
 
     /**
-     * Close the open streams because no completed message will come. Returns the
-     * answer text that the caller must store so that it does not vanish.
+     * Close the open streams whose id starts with `prefix` because no completed
+     * message will come. Returns the answer text that the caller must store so
+     * that it does not vanish from the chat.
      */
-    interrupt(): Array<{ streamId: string; text: string }> {
+    interrupt(prefix = ''): Array<{ streamId: string; text: string }> {
         const unfinished: Array<{ streamId: string; text: string }> = []
         for (const [streamId, stream] of [...this.streams]) {
+            if (!streamId.startsWith(prefix)) continue
             if (stream.kind === 'text' && stream.text.trim()) {
                 unfinished.push({ streamId, text: stream.text })
                 this.streams.delete(streamId)
