@@ -635,11 +635,18 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
         const resumeSessionId = this.session.sessionId
         if (resumeSessionId && backend.supportsLoadSession()) {
             try {
-                const id = await backend.loadSession({
+                // This may run on the SAME backend instance the prior,
+                // now-closed session used (the wrapper-closed-without-exiting
+                // case above) — its update-forwarding handlers from that
+                // prior session/prompt are still installed. If load replays
+                // history, those handlers would forward it to HAPI as new
+                // chat output. Suppress updates for the call itself, same as
+                // the OpenCode launcher's in-place loadSession reload.
+                const id = await backend.suppressUpdatesDuring(() => backend.loadSession({
                     sessionId: resumeSessionId,
                     cwd: this.session.path,
                     mcpServers: this.acpMcpServers
-                })
+                }))
                 this.messageBuffer.addMessage('Muse.ai session resumed', 'status')
                 return { id, resumed: true, attempted: true }
             } catch (error) {
@@ -655,11 +662,12 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
         }
         if (resumeSessionId && backend.supportsSessionResume()) {
             try {
-                const id = await backend.resumeSession({
+                // Same stale-handler risk as the loadSession branch above.
+                const id = await backend.suppressUpdatesDuring(() => backend.resumeSession({
                     sessionId: resumeSessionId,
                     cwd: this.session.path,
                     mcpServers: this.acpMcpServers
-                })
+                }))
                 this.messageBuffer.addMessage('Muse.ai session resumed', 'status')
                 return { id, resumed: true, attempted: true }
             } catch (error) {
@@ -1046,13 +1054,20 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
                     // default as a fresh session: still a guess for an
                     // established conversation, but a documented one, not a
                     // silently-wrong confirmation.
+                    // When no observation is trustworthy either, there is no
+                    // safe guess left: 'cloud_muse' is the adapter's
+                    // guaranteed default on a session that has never been
+                    // reopened (the !resumed branch above), not a fact about
+                    // an established one. Hardcoding it here previously
+                    // collided with the rejected mode whenever that mode
+                    // was itself 'cloud_muse', publishing a switch that just
+                    // failed as if it had applied. Leave the runtime mode as
+                    // it already is rather than overwrite a possibly-correct
+                    // display with an unconfirmed one.
                     const observed = backend.getConfigOptionByCategory(acpSessionId, 'mode')?.currentValue
                     if ((observed === 'cloud_muse' || observed === 'local_coding') && observed !== mode) {
                         this.currentOperatingMode = observed
                         this.session.setOperatingMode(observed)
-                    } else {
-                        this.currentOperatingMode = 'cloud_muse'
-                        this.session.setOperatingMode('cloud_muse')
                     }
                 }
             }
