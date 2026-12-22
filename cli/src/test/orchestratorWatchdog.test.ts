@@ -64,4 +64,17 @@ describe('installOrchestratorWatchdog', () => {
 
         expect(worker.kill).toHaveBeenCalledTimes(1)
     })
+
+    it('does not stack listeners after a module reset on the same reused worker', async () => {
+        const worker = fakeWorker({ connected: true })
+
+        const first = await import('./orchestratorWatchdog')
+        first.installOrchestratorWatchdog(worker)
+        vi.resetModules()
+        const second = await import('./orchestratorWatchdog')
+        second.installOrchestratorWatchdog(worker)
+        worker.emit('disconnect')
+
+        expect(worker.kill).toHaveBeenCalledTimes(1)
+    })
 })

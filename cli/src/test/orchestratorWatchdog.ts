@@ -9,7 +9,13 @@ export type OrchestratorWatchdogTarget = {
     kill: (pid: number, signal: NodeJS.Signals) => unknown
 }
 
-const installedTargets = new WeakSet<OrchestratorWatchdogTarget>()
+// Survive vi.resetModules() on a reused Vitest fork. A module-scoped WeakSet
+// is cleared when the module reloads, which would stack disconnect listeners.
+const WATCHDOG_INSTALLED = Symbol.for('hapi.cli.orchestratorWatchdogInstalled')
+
+type WatchdogHost = OrchestratorWatchdogTarget & {
+    [WATCHDOG_INSTALLED]?: boolean
+}
 
 export function installOrchestratorWatchdog(
     target: OrchestratorWatchdogTarget = process
@@ -20,12 +26,11 @@ export function installOrchestratorWatchdog(
         return
     }
 
-    // setupFiles reruns for each test file when Vitest reuses a fork
-    // (--no-isolate). Installing twice must not stack disconnect listeners.
-    if (installedTargets.has(target)) {
+    const host = target as WatchdogHost
+    if (host[WATCHDOG_INSTALLED]) {
         return
     }
-    installedTargets.add(target)
+    host[WATCHDOG_INSTALLED] = true
 
     const terminate = () => {
         try {

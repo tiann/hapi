@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Logger } from './logger'
@@ -146,5 +146,55 @@ describe('Logger size cap', () => {
         }
 
         expect(statSync(logFilePath).size).toBeLessThanOrEqual(cap)
+    })
+
+    it('seeds the byte budget from an existing file so a new Logger cannot grow past the cap', () => {
+        scratchDir = mkdtempSync(join(tmpdir(), 'hapi-logger-test-'))
+        const logFilePath = join(scratchDir, 'test.log')
+        const cap = 500
+        writeFileSync(logFilePath, 'P'.repeat(490))
+
+        const logger = new Logger(logFilePath, cap)
+        logger.debug('X'.repeat(30))
+
+        expect(statSync(logFilePath).size).toBeLessThanOrEqual(cap)
+        expect(readFileSync(logFilePath, 'utf8')).not.toContain('X'.repeat(30))
+    })
+
+    it('resumes local writes after a failed first append once the filesystem recovers', () => {
+        scratchDir = mkdtempSync(join(tmpdir(), 'hapi-logger-test-'))
+        const logFilePath = join(scratchDir, 'test.log')
+        let failNextAppend = true
+        const logger = new Logger(logFilePath, 500, (path, data) => {
+            if (failNextAppend) {
+                failNextAppend = false
+                throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
+            }
+            appendFileSync(path, data)
+        })
+
+        try {
+            logger.debug('first append fails before the file exists')
+        } catch {
+            // DEBUG mode may rethrow; production swallows.
+        }
+        expect(existsSync(logFilePath)).toBe(false)
+
+        logger.debug('recovered after space returned')
+
+        const contents = readFileSync(logFilePath, 'utf8')
+        expect(contents).toContain('recovered after space returned')
+        expect(contents).not.toContain('log cap reached')
+    })
+
+    it('gives each default log file a unique path even when timestamps and PIDs match', () => {
+        const first = new Logger()
+        const second = new Logger()
+        try {
+            expect(first.logFilePath).not.toBe(second.logFilePath)
+        } finally {
+            rmSync(first.logFilePath, { force: true })
+            rmSync(second.logFilePath, { force: true })
+        }
     })
 })

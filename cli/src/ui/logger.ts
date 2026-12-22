@@ -8,6 +8,7 @@
 import chalk from 'chalk'
 import { appendFileSync } from 'fs'
 import { configuration } from '@/configuration'
+import { randomBytes } from 'node:crypto'
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { join, basename } from 'node:path'
 import { readRunnerState } from '@/persistence'
@@ -32,7 +33,11 @@ function createTimestampForFilename(date: Date = new Date()): string {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
-  }).replace(/[: ]/g, '-').replace(/,/g, '') + '-pid-' + process.pid
+  }).replace(/[: ]/g, '-').replace(/,/g, '')
+    + '-pid-' + process.pid
+    // Second resolution plus PID is not unique across PID namespaces that
+    // share a log directory, and a reused PID can collide in the same second.
+    + '-' + randomBytes(4).toString('hex')
 }
 
 function createTimestampForLogEntry(date: Date = new Date()): string {
@@ -57,7 +62,6 @@ export class Logger {
   private bytesWrittenToFile = 0
   private capSentinelWritten = false
   private capNoticeReserveBytes: number | null = null
-  private localWritesSuspended = false
 
   constructor(
     public readonly logFilePath = getSessionLogPath(),
@@ -74,6 +78,10 @@ export class Logger {
       this.dangerouslyUnencryptedServerLoggingUrl = process.env.HAPI_API_URL
       console.log(chalk.yellow('[REMOTE LOGGING] Sending logs to server for AI debugging'))
     }
+
+    // Seed from disk so a Logger opened on an existing file cannot treat the
+    // cap as unused and grow past it on the first append.
+    this.refreshFileSizeFromDisk()
   }
 
   // Use local timezone for simplicity of locating the logs,
@@ -247,7 +255,13 @@ export class Logger {
     const noticeBytes = this.reservedCapNoticeBytes()
     const writeBudget = Math.max(0, this.maxLogFileBytes - noticeBytes)
 
-    if (this.localWritesSuspended || this.capSentinelWritten || this.bytesWrittenToFile + recordBytes > writeBudget) {
+    if (!this.refreshFileSizeFromDisk()) {
+      // Size is unknown: skip both the record and the cap notice until a
+      // later call can verify the file. A missing file is treated as empty.
+      return
+    }
+
+    if (this.capSentinelWritten || this.bytesWrittenToFile + recordBytes > writeBudget) {
       this.writeCapSentinelIfFits()
       return
     }
@@ -260,7 +274,7 @@ export class Logger {
       // appendFileSync can persist a prefix and then throw ENOSPC. The
       // success-only counter would then understate the file, and later
       // writes could pass the cap once space returns.
-      this.reconcileBytesWrittenFromDisk()
+      this.refreshFileSizeFromDisk()
       if (process.env.DEBUG) {
         console.error('[DEV MODE ONLY THROWING] Failed to append to log file:', appendError)
         throw appendError
@@ -269,11 +283,19 @@ export class Logger {
     }
   }
 
-  private reconcileBytesWrittenFromDisk(): void {
+  private refreshFileSizeFromDisk(): boolean {
     try {
       this.bytesWrittenToFile = statSync(this.logFilePath).size
-    } catch {
-      this.localWritesSuspended = true
+      return true
+    } catch (error) {
+      const code = error && typeof error === 'object' && 'code' in error
+        ? (error as { code?: unknown }).code
+        : undefined
+      if (code === 'ENOENT') {
+        this.bytesWrittenToFile = 0
+        return true
+      }
+      return false
     }
   }
 
@@ -302,7 +324,7 @@ export class Logger {
       this.appendFile(this.logFilePath, notice)
       this.bytesWrittenToFile += actualNoticeBytes
     } catch {
-      this.reconcileBytesWrittenFromDisk()
+      this.refreshFileSizeFromDisk()
     }
   }
 }
