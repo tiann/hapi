@@ -64,6 +64,7 @@ public struct SessionSummaryMetadata: Codable, Equatable, Sendable {
     public var nativeIdDedup: NativeIdDedupIdentity?
     public var lifecycleState: String?
     public var archiveCleanupUnconfirmed: Bool?
+    public var archiveCleanupConfirmed: Bool?
     public var hapiMcpUrl: String?
 
     public init(
@@ -79,6 +80,7 @@ public struct SessionSummaryMetadata: Codable, Equatable, Sendable {
         nativeIdDedup: NativeIdDedupIdentity? = nil,
         lifecycleState: String? = nil,
         archiveCleanupUnconfirmed: Bool? = nil,
+        archiveCleanupConfirmed: Bool? = nil,
         hapiMcpUrl: String? = nil
     ) {
         self.name = name
@@ -93,6 +95,7 @@ public struct SessionSummaryMetadata: Codable, Equatable, Sendable {
         self.nativeIdDedup = nativeIdDedup
         self.lifecycleState = lifecycleState
         self.archiveCleanupUnconfirmed = archiveCleanupUnconfirmed
+        self.archiveCleanupConfirmed = archiveCleanupConfirmed
         self.hapiMcpUrl = hapiMcpUrl
     }
 }

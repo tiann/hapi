@@ -2,7 +2,7 @@ import { useState, useSyncExternalStore } from 'react'
 import { MutationObserver, useMutation, useQueryClient } from '@tanstack/react-query'
 import { isLiveLifecycleState } from '@hapi/protocol'
 import { ApiError, type ApiClient } from '@/api/client'
-import type { SessionSummary } from '@/types/api'
+import type { SessionsResponse, SessionSummary } from '@/types/api'
 import { useTranslation } from '@/lib/use-translation'
 import { useAddToast } from '@/lib/toast-context'
 import { queryKeys } from '@/lib/query-keys'
@@ -60,10 +60,16 @@ type CachedLegacyScope = {
     ids: ReadonlySet<string>
 }
 
+type FallbackRetryEntry = {
+    token: number
+    baseMetadataVersion: number
+    baseHadConfirmedCleanup: boolean
+}
+
 /** Transient in-flight dissolve attempts per scope (`sessionId -> active tokens`). */
 const inFlightByScope = new Map<string, Map<string, Set<number>>>()
-/** Transient failed-retry fallback per scope (`sessionId -> latest token`) for pre-marker hubs. */
-const fallbackRetriesByScope = new Map<string, Map<string, number>>()
+/** Transient failed-retry fallback per scope (`sessionId -> latest retry`) for pre-marker hubs. */
+const fallbackRetriesByScope = new Map<string, Map<string, FallbackRetryEntry>>()
 const cachedLegacyByScope = new Map<string, CachedLegacyScope>()
 const unconfirmedListeners = new Set<() => void>()
 let nextAttemptToken = 1
@@ -204,7 +210,7 @@ export function captureUnconfirmedArchiveSnapshot(
     sessionId: string
 ): UnconfirmedArchiveSnapshot {
     const scopeKey = scope ?? ''
-    const fallbackToken = fallbackRetriesByScope.get(scopeKey)?.get(sessionId) ?? null
+    const fallbackToken = fallbackRetriesByScope.get(scopeKey)?.get(sessionId)?.token ?? null
     const hadLegacyEntry = readLegacyIds(scope).has(sessionId)
     return { scope, sessionId, fallbackToken, hadLegacyEntry }
 }
@@ -260,7 +266,12 @@ function rejectUnconfirmedArchiveAttempt(scope: string | null, sessionId: string
     }
 }
 
-function failUnconfirmedArchiveAttempt(scope: string | null, sessionId: string, attemptToken: number): void {
+function failUnconfirmedArchiveAttempt(
+    scope: string | null,
+    sessionId: string,
+    attemptToken: number,
+    basis?: { baseMetadataVersion: number; baseHadConfirmedCleanup: boolean }
+): void {
     finishInFlightAttempt(scope, sessionId, attemptToken)
     const scopeKey = scope ?? ''
     let fallback = fallbackRetriesByScope.get(scopeKey)
@@ -268,7 +279,11 @@ function failUnconfirmedArchiveAttempt(scope: string | null, sessionId: string, 
         fallback = new Map()
         fallbackRetriesByScope.set(scopeKey, fallback)
     }
-    fallback.set(sessionId, nextAttemptToken++)
+    fallback.set(sessionId, {
+        token: nextAttemptToken++,
+        baseMetadataVersion: basis?.baseMetadataVersion ?? 0,
+        baseHadConfirmedCleanup: basis?.baseHadConfirmedCleanup ?? false,
+    })
     notifyUnconfirmedChange()
 }
 
@@ -278,7 +293,7 @@ function clearCapturedUnconfirmedArchiveInternal(snapshot: UnconfirmedArchiveSna
     const scopeKey = scope ?? ''
     if (fallbackToken !== null) {
         const fallback = fallbackRetriesByScope.get(scopeKey)
-        if (fallback?.get(sessionId) === fallbackToken) {
+        if (fallback?.get(sessionId)?.token === fallbackToken) {
             fallback.delete(sessionId)
             if (fallback.size === 0) fallbackRetriesByScope.delete(scopeKey)
             changed = true
@@ -316,6 +331,78 @@ export function clearCapturedUnconfirmedArchive(snapshot: UnconfirmedArchiveSnap
 
 export function clearUnconfirmedArchive(scope: string | null, sessionId: string): void {
     clearCapturedUnconfirmedArchive(captureUnconfirmedArchiveSnapshot(scope, sessionId))
+}
+
+/**
+ * Reconcile settled local fallback retries (and any pre-upgrade legacy records)
+ * with hub-confirmed Runner cleanup for the same archive attempt (for example,
+ * when another tab or device finished the retry). Preserves in-flight requests
+ * and retries recorded for later attempts.
+ */
+export function reconcileConfirmedArchiveCleanups(
+    scope: string | null,
+    sessions: readonly SessionSummary[]
+): void {
+    const scopeKey = scope ?? ''
+    const fallback = fallbackRetriesByScope.get(scopeKey)
+    const legacy = readLegacyIds(scope)
+    if ((!fallback || fallback.size === 0) && legacy.size === 0) return
+
+    const inFlight = inFlightByScope.get(scopeKey)
+    const legacyToClear: string[] = []
+    let changed = false
+
+    for (const session of sessions) {
+        const isConfirmedArchived = !session.active
+            && !isLiveLifecycleState(session.metadata?.lifecycleState)
+            && session.metadata?.lifecycleState === 'archived'
+            && session.metadata?.archiveCleanupUnconfirmed !== true
+            && session.metadata?.archiveCleanupConfirmed === true
+        if (!isConfirmedArchived) continue
+        if (inFlight?.has(session.id)) continue
+
+        const entry = fallback?.get(session.id)
+        if (entry) {
+            const confirmedForAttempt = session.metadataVersion > entry.baseMetadataVersion
+                || (session.metadataVersion === entry.baseMetadataVersion && !entry.baseHadConfirmedCleanup)
+            if (confirmedForAttempt) {
+                fallback!.delete(session.id)
+                if (fallback!.size === 0) fallbackRetriesByScope.delete(scopeKey)
+                changed = true
+            }
+        }
+
+        if (legacy.has(session.id)) {
+            legacyToClear.push(session.id)
+        }
+    }
+
+    if (scope && legacyToClear.length > 0) {
+        try {
+            const lKey = legacyStorageKey(scope)
+            const legacyRaw = localStorage.getItem(lKey)
+            if (legacyRaw !== null) {
+                const clearSet = new Set(legacyToClear)
+                const current = parseLegacyBuckets(legacyRaw)
+                let legacyChanged = false
+                const next: Record<string, string[]> = {}
+                for (const [leaderId, ids] of Object.entries(current)) {
+                    const filtered = ids.filter(id => !clearSet.has(id))
+                    if (filtered.length !== ids.length) legacyChanged = true
+                    if (filtered.length > 0) next[leaderId] = filtered
+                }
+                if (legacyChanged) {
+                    localStorage.setItem(lKey, JSON.stringify(next))
+                    cachedLegacyByScope.delete(scope)
+                    changed = true
+                }
+            }
+        } catch { /* ignore */ }
+    }
+
+    if (changed) {
+        notifyUnconfirmedChange()
+    }
 }
 
 /** A spawned session the hub has created whose agent has not connected yet. */
@@ -416,6 +503,11 @@ export function DissolveGroupDialog(props: {
             // predate the hub marker.
             const archive = async (target: DissolveTarget, expectedGroupLeaderId: string | null) => {
                 const { id, cleanupOnly } = target
+                const baseSession = latestById.get(id) ?? initialById.get(id)
+                const attemptBasis = {
+                    baseMetadataVersion: baseSession?.metadataVersion ?? 0,
+                    baseHadConfirmedCleanup: baseSession?.metadata?.archiveCleanupConfirmed === true,
+                }
                 const { attemptToken, snapshot } = beginUnconfirmedArchiveAttempt(scope, id)
                 const options = cleanupOnly
                     ? { expectedGroupLeaderId, cleanupOnly: true }
@@ -433,7 +525,11 @@ export function DissolveGroupDialog(props: {
                     } else if (isSessionReopenedError(error)) {
                         completeUnconfirmedArchiveAttempt(scope, id, attemptToken, snapshot)
                     } else {
-                        failUnconfirmedArchiveAttempt(scope, id, attemptToken)
+                        failUnconfirmedArchiveAttempt(scope, id, attemptToken, attemptBasis)
+                        const cachedSessions = queryClient.getQueryData<SessionsResponse>(queryKeys.sessions)?.sessions
+                        if (cachedSessions) {
+                            reconcileConfirmedArchiveCleanups(scope, cachedSessions)
+                        }
                     }
                     throw error
                 } finally {
@@ -482,6 +578,7 @@ export function DissolveGroupDialog(props: {
             let leaderReopened: boolean
             try {
                 const { sessions } = await api.getSessions()
+                reconcileConfirmedArchiveCleanups(scope, sessions)
                 const now = api.hubClock?.now() ?? Date.now()
                 const freshLeader = sessions.find(session => session.id === leader.id)
                 leaderStillLeads = !freshLeader || !freshLeader.metadata?.groupLeaderId

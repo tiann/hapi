@@ -1287,6 +1287,7 @@ final class SessionListModel {
         defer { isRefreshing = false }
         do {
             try await sessionStore.refresh()
+            dissolveStore.reconcileConfirmedCleanups(sessionStore.sessions)
             reconcileFilters()
             isOffline = false
             lastRefreshedAt = Date()

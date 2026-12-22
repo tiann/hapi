@@ -127,6 +127,7 @@ export function sameSessionSummaryMetadata(
         && isSameNativeIdDedupIdentity(current.nativeIdDedup ?? null, next.nativeIdDedup ?? null)
         && current.lifecycleState === next.lifecycleState
         && current.archiveCleanupUnconfirmed === next.archiveCleanupUnconfirmed
+        && current.archiveCleanupConfirmed === next.archiveCleanupConfirmed
         && current.conversationHistory?.forkCurrent === next.conversationHistory?.forkCurrent
         && current.conversationHistory?.forkAtMessage === next.conversationHistory?.forkAtMessage
         && current.conversationHistory?.rewindToMessage === next.conversationHistory?.rewindToMessage

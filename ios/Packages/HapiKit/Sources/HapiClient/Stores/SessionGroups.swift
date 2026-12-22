@@ -324,6 +324,8 @@ public final class SessionGroupDissolveStore {
     private struct AttemptRecord: Equatable {
         var leaderId: String
         var sessionId: String
+        var baseMetadataVersion: Int = 0
+        var baseHadConfirmedCleanup: Bool = false
     }
 
     /// Transient fallback retries and legacy state present for a session when
@@ -408,9 +410,19 @@ public final class SessionGroupDissolveStore {
         return !wasPresent
     }
 
-    public func beginAttempt(sessionId: String, leaderId: String) -> UUID {
+    public func beginAttempt(
+        sessionId: String,
+        leaderId: String,
+        baseMetadataVersion: Int = 0,
+        baseHadConfirmedCleanup: Bool = false
+    ) -> UUID {
         let token = UUID()
-        activeAttempts[token] = AttemptRecord(leaderId: leaderId, sessionId: sessionId)
+        activeAttempts[token] = AttemptRecord(
+            leaderId: leaderId,
+            sessionId: sessionId,
+            baseMetadataVersion: baseMetadataVersion,
+            baseHadConfirmedCleanup: baseHadConfirmedCleanup
+        )
         rebuildUnconfirmedByLeader()
         return token
     }
@@ -456,6 +468,54 @@ public final class SessionGroupDissolveStore {
     public func rejectAttempt(token: UUID) {
         guard activeAttempts.removeValue(forKey: token) != nil else { return }
         rebuildUnconfirmedByLeader()
+    }
+
+    /// Reconciles settled local fallback retries (and any pre-upgrade legacy
+    /// records) when the hub confirms Runner cleanup for the same archive
+    /// attempt (for example, after another client finished the retry).
+    /// Preserves in-flight requests and retries recorded for later attempts.
+    public func reconcileConfirmedCleanups(_ sessions: [SessionSummary]) {
+        guard !fallbackRetries.isEmpty || !legacyUnconfirmed.isEmpty else { return }
+        let inFlightIds = Set(activeAttempts.values.map(\.sessionId))
+        var legacyToClear: Set<String> = []
+        var changed = false
+
+        for session in sessions {
+            let isConfirmedArchived = !session.active
+                && !SessionLifecycle.isLive(session.metadata?.lifecycleState)
+                && session.metadata?.lifecycleState == SessionLifecycle.archived
+                && session.metadata?.archiveCleanupUnconfirmed != true
+                && session.metadata?.archiveCleanupConfirmed == true
+            guard isConfirmedArchived else { continue }
+            guard !inFlightIds.contains(session.id) else { continue }
+
+            let matchingTokens = fallbackRetries.compactMap { token, record -> UUID? in
+                guard record.sessionId == session.id else { return nil }
+                let confirmedForAttempt = session.metadataVersion > record.baseMetadataVersion
+                    || (session.metadataVersion == record.baseMetadataVersion && !record.baseHadConfirmedCleanup)
+                return confirmedForAttempt ? token : nil
+            }
+            for token in matchingTokens {
+                fallbackRetries.removeValue(forKey: token)
+                changed = true
+            }
+            if legacyUnconfirmed.values.contains(where: { $0.contains(session.id) }) {
+                legacyToClear.insert(session.id)
+            }
+        }
+
+        if !legacyToClear.isEmpty {
+            mutateLegacyUnconfirmed { legacy in
+                for sessionId in legacyToClear {
+                    Self.stripSessionId(sessionId, from: &legacy)
+                }
+            }
+            changed = true
+        }
+
+        if changed {
+            rebuildUnconfirmedByLeader()
+        }
     }
 
     public func clearUnconfirmed(sessionId: String, leaderId: String) {
@@ -670,7 +730,12 @@ public enum GroupDissolver {
         var memberAttempts: [String: (token: UUID, snapshot: SessionGroupDissolveStore.CleanupSnapshot)] = [:]
         for member in targets.members {
             let snapshot = store.captureSnapshot(sessionId: member.id)
-            let token = store.beginAttempt(sessionId: member.id, leaderId: leader.id)
+            let token = store.beginAttempt(
+                sessionId: member.id,
+                leaderId: leader.id,
+                baseMetadataVersion: member.metadataVersion,
+                baseHadConfirmedCleanup: member.metadata?.archiveCleanupConfirmed == true
+            )
             memberAttempts[member.id] = (token: token, snapshot: snapshot)
             let cleanupOnly = forcedCleanupOnly.contains(member.id) || Self.isCleanupOnlyTarget(member)
             memberTargets.append((id: member.id, cleanupOnly: cleanupOnly))
@@ -755,6 +820,7 @@ public enum GroupDissolver {
         } catch {
             return .uncheckedMembers
         }
+        store.reconcileConfirmedCleanups(latest)
 
         if let freshLeader = latest.first(where: { $0.id == leader.id }),
            let currentLeader = freshLeader.metadata?.groupLeaderId,
@@ -782,7 +848,12 @@ public enum GroupDissolver {
         }
 
         let leaderSnapshot = store.captureSnapshot(sessionId: leader.id)
-        let leaderToken = store.beginAttempt(sessionId: leader.id, leaderId: leader.id)
+        let leaderToken = store.beginAttempt(
+            sessionId: leader.id,
+            leaderId: leader.id,
+            baseMetadataVersion: leader.metadataVersion,
+            baseHadConfirmedCleanup: leader.metadata?.archiveCleanupConfirmed == true
+        )
         do {
             try await archiveSession(leader.id, .leader, leaderCleanupOnly)
             store.completeAttempt(token: leaderToken, snapshot: leaderSnapshot)

@@ -941,4 +941,57 @@ struct SessionGroupsTests {
         #expect(await recorder.cleanupOnlyById == ["leader": true])
         #expect(store.allUnconfirmedSessionIds.isEmpty)
     }
+
+    @Test func reconcilesSettledLocalRetryWhenAnotherClientConfirmsCleanupWhilePreservingLaterAttempts() async {
+        let leader = makeSession("leader", active: true)
+        let memberV1 = makeSession("member-a", active: true, groupLeaderId: "leader")
+        let store = SessionGroupDissolveStore(scope: "test", defaults: nil)
+        let failRecorder = ArchiveRecorder(failIds: ["member-a"])
+
+        let failedOutcome = await GroupDissolver.dissolve(
+            leader: leader,
+            allMembers: [memberV1],
+            store: store,
+            archiveSession: { id, expected, cleanupOnly in
+                try await failRecorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly)
+            },
+            fetchSessions: { [leader, memberV1] },
+            refreshSessions: {}
+        )
+        #expect(failedOutcome == .membersFailed(failed: 1, total: 1))
+        #expect(store.isUnconfirmed("member-a"))
+
+        // Another client confirms cleanup -> hub advances metadataVersion and marks archiveCleanupConfirmed.
+        var confirmedV3Draft = archived(memberV1)
+        confirmedV3Draft.metadataVersion = 3
+        confirmedV3Draft.metadata?.archiveCleanupConfirmed = true
+        let confirmedV3 = confirmedV3Draft
+        store.reconcileConfirmedCleanups([leader, confirmedV3])
+        #expect(store.allUnconfirmedSessionIds.isEmpty)
+
+        // Later attempt after reopen at metadataVersion 4 fails; stale v3 confirmation must not clear it.
+        var reopenedV4Draft = makeSession("member-a", active: true, groupLeaderId: "leader")
+        reopenedV4Draft.metadataVersion = 4
+        let reopenedV4 = reopenedV4Draft
+        let laterFail = await GroupDissolver.dissolve(
+            leader: leader,
+            allMembers: [reopenedV4],
+            store: store,
+            archiveSession: { id, expected, cleanupOnly in
+                try await failRecorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly)
+            },
+            fetchSessions: { [leader, reopenedV4] },
+            refreshSessions: {}
+        )
+        #expect(laterFail == .membersFailed(failed: 1, total: 1))
+        store.reconcileConfirmedCleanups([leader, confirmedV3])
+        #expect(store.isUnconfirmed("member-a"))
+
+        // Confirmation from the later archive (metadataVersion 6) reconciles and clears it.
+        var confirmedV6Draft = confirmedV3
+        confirmedV6Draft.metadataVersion = 6
+        let confirmedV6 = confirmedV6Draft
+        store.reconcileConfirmedCleanups([leader, confirmedV6])
+        #expect(store.allUnconfirmedSessionIds.isEmpty)
+    }
 }

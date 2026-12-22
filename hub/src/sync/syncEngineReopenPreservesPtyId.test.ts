@@ -271,6 +271,34 @@ describe('SyncEngine reopen/resume PTY session id preservation', () => {
         expect(metadata?.archiveCleanupUnconfirmed).toBe(true)
     })
 
+    it('does not re-archive a non-PTY Claude session when direct resume Runner RPC times out ambiguously', async () => {
+        const sessionId = insertSession(
+            'claude-session-direct-resume-ambiguous-timeout',
+            baseMetadata({
+                flavor: 'claude',
+                agySessionId: undefined,
+                claudeSessionId: 'claude-native-timeout',
+                lifecycleState: 'archived',
+                archivedBy: 'hub',
+                archiveReason: 'inactivity',
+                archiveCleanupUnconfirmed: true,
+            }),
+            { startingMode: 'remote' }
+        ).id
+        // Runner RPC timed out after dispatch: no `childStarted: false` attestation.
+        ;(engine as any).rpcGateway.spawnSession = async () => ({
+            type: 'error',
+            message: 'RPC timeout after dispatch',
+        })
+
+        const result = await engine.resumeSession(sessionId, NAMESPACE)
+
+        expect(result).toMatchObject({ type: 'error', code: 'resume_failed', rollbackSafe: false })
+        const metadata = engine.getSessionByNamespace(sessionId, NAMESPACE)?.metadata as any
+        // Must stay unarchived so a late-booting child is not refused by bootstrapExistingSession.
+        expect(metadata?.lifecycleState).not.toBe('archived')
+    })
+
     it('restores archive from a persisted PTY quarantine snapshot when the child is already gone', async () => {
         const sessionId = insertSession(
             'pty-session-archive-restore-persisted',

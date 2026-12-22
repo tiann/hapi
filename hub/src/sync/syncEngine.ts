@@ -6935,7 +6935,12 @@ export class SyncEngine {
             archiveCleanupUnconfirmed?: boolean
             archiveCleanupConfirmed?: boolean
         } | null = null
-        let outcome: ResumeSessionResult = { type: 'error', message: 'Resume failed', code: 'resume_failed' }
+        let outcome: ResumeSessionResult = {
+            type: 'error',
+            message: 'Resume failed',
+            code: 'resume_failed',
+            rollbackSafe: false,
+        }
         try {
             // #1911 M1: clear archived lifecycle immediately before spawn so the
             // CLI is not refused / cannot CAS-resurrect. Pi/PTY attempt rows
@@ -7004,6 +7009,32 @@ export class SyncEngine {
                             rollbackSafe: false,
                         }
                     }
+                    return { type: 'error', message: spawnResult.message, code: 'resume_failed' }
+                }
+                if (resumedStartingMode === 'pty') {
+                    if (spawnResult.childStarted !== false) {
+                        const current = this.sessionCache.getSessionByNamespace(access.sessionId, namespace)
+                        const stopped = current
+                            ? await this.reconcilePersistedPtyResumeAttempt(current)
+                            : false
+                        if (!stopped) {
+                            this.ptyResumeQuarantinedIds.add(access.sessionId)
+                            return {
+                                type: 'error',
+                                message: spawnResult.message,
+                                code: 'resume_failed',
+                                rollbackSafe: false,
+                            }
+                        }
+                    }
+                    return { type: 'error', message: spawnResult.message, code: 'resume_failed' }
+                }
+                // Only roll back archived metadata when the Runner explicitly
+                // confirmed no child started (`childStarted: false`). Ambiguous
+                // spawn errors or RPC timeouts may still have a child booting
+                // toward `bootstrapExistingSession`, which refuses hub-archived rows.
+                if (spawnResult.childStarted !== false) {
+                    return { type: 'error', message: spawnResult.message, code: 'resume_failed', rollbackSafe: false }
                 }
                 return { type: 'error', message: spawnResult.message, code: 'resume_failed' }
             }
@@ -7050,6 +7081,18 @@ export class SyncEngine {
                     if (!inactive) {
                         await this.quarantinePiResume(access.sessionId, namespace, targetMachine.id)
                         return { type: 'error', message: 'Pi resume failed and the child is still active', code: 'resume_failed', rollbackSafe: false }
+                    }
+                }
+                if (
+                    resumedStartingMode !== 'pty'
+                    && !requiresPiNativeReady
+                    && spawnResult.sessionId === access.sessionId
+                ) {
+                    return {
+                        type: 'error',
+                        message: 'Session failed to become active',
+                        code: 'resume_failed',
+                        rollbackSafe: false,
                     }
                 }
                 return { type: 'error', message: 'Session failed to become active', code: 'resume_failed' }

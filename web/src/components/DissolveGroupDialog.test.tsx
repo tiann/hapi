@@ -12,6 +12,7 @@ import {
     clearUnconfirmedArchive,
     DissolveGroupDialog,
     hasUnconfirmedArchive,
+    reconcileConfirmedArchiveCleanups,
     useHasUnconfirmedArchive
 } from './DissolveGroupDialog'
 
@@ -1038,5 +1039,106 @@ describe('DissolveGroupDialog', () => {
             ['member-1', { expectedGroupLeaderId: 'leader-1' }],
             ['leader-1', { expectedGroupLeaderId: null, cleanupOnly: true }]
         ])
+    })
+
+    it('reconciles settled local retries when another tab confirms cleanup while preserving in-flight requests and later attempts', async () => {
+        const leader = makeSummary({ id: 'leader-1', metadataVersion: 1 })
+        const memberV1 = makeSummary({
+            id: 'member-a',
+            metadataVersion: 1,
+            metadata: { path: '/work/app', name: 'Member A', groupLeaderId: 'leader-1' }
+        })
+
+        // 1. Tab A fails dissolve on member-a at metadataVersion 1.
+        const onFailClose = vi.fn()
+        const failView = render(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <DissolveGroupDialog
+                            leader={leader}
+                            members={[memberV1]}
+                            leaderTitle="Leader"
+                            api={{
+                                archiveSession: vi.fn(async () => { throw new Error('Runner unavailable') }),
+                                getSessions: vi.fn(async () => ({ sessions: [leader, memberV1] })),
+                                getReadStateScope: () => 'scope-reconcile'
+                            } as unknown as ApiClient}
+                            onClose={onFailClose}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(onFailClose).toHaveBeenCalledTimes(1))
+        expect(hasUnconfirmedArchive('scope-reconcile', 'member-a')).toBe(true)
+        failView.unmount()
+
+        // 2. Tab B completes cleanup; hub publishes archived + archiveCleanupConfirmed at metadataVersion 3.
+        const confirmedV3 = makeSummary({
+            id: 'member-a',
+            active: false,
+            metadataVersion: 3,
+            metadata: {
+                path: '/work/app',
+                name: 'Member A',
+                groupLeaderId: 'leader-1',
+                lifecycleState: 'archived',
+                archiveCleanupConfirmed: true
+            }
+        })
+        reconcileConfirmedArchiveCleanups('scope-reconcile', [leader, confirmedV3])
+        expect(hasUnconfirmedArchive('scope-reconcile', 'member-a')).toBe(false)
+
+        // 3. In-place reopen advances to metadataVersion 4; a newer dissolve attempt stays in flight.
+        const reopenedV4 = makeSummary({
+            id: 'member-a',
+            active: true,
+            metadataVersion: 4,
+            metadata: { path: '/work/app', name: 'Member A', groupLeaderId: 'leader-1', lifecycleState: 'running' }
+        })
+        let rejectLaterAttempt!: (error: Error) => void
+        const laterArchive = vi.fn(() => new Promise<void>((_, reject) => {
+            rejectLaterAttempt = reject
+        }))
+        const onLaterClose = vi.fn()
+        const laterView = render(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <DissolveGroupDialog
+                            leader={leader}
+                            members={[reopenedV4]}
+                            leaderTitle="Leader"
+                            api={{
+                                archiveSession: laterArchive,
+                                getSessions: vi.fn(async () => ({ sessions: [leader, reopenedV4] })),
+                                getReadStateScope: () => 'scope-reconcile'
+                            } as unknown as ApiClient}
+                            onClose={onLaterClose}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(laterArchive).toHaveBeenCalledTimes(1))
+
+        // While the newer attempt is in flight, an earlier confirmed snapshot must NOT clear it.
+        reconcileConfirmedArchiveCleanups('scope-reconcile', [leader, confirmedV3])
+        expect(hasUnconfirmedArchive('scope-reconcile', 'member-a')).toBe(true)
+
+        // Once the newer attempt fails at baseMetadataVersion 4, the stale v3 confirmation still must NOT clear it.
+        rejectLaterAttempt(new Error('Runner unavailable again'))
+        await waitFor(() => expect(onLaterClose).toHaveBeenCalledTimes(1))
+        reconcileConfirmedArchiveCleanups('scope-reconcile', [leader, confirmedV3])
+        expect(hasUnconfirmedArchive('scope-reconcile', 'member-a')).toBe(true)
+
+        // A confirmation from the newer archive (metadataVersion 6) clears it cleanly.
+        const confirmedV6 = { ...confirmedV3, metadataVersion: 6 }
+        reconcileConfirmedArchiveCleanups('scope-reconcile', [leader, confirmedV6])
+        expect(hasUnconfirmedArchive('scope-reconcile', 'member-a')).toBe(false)
+        laterView.unmount()
     })
 })

@@ -117,6 +117,8 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
     public var lifecycleState: String?
     /// Hub-owned: runner-backed archive cleanup has not yet been confirmed.
     public var archiveCleanupUnconfirmed: Bool?
+    /// Hub-owned: runner-backed archive cleanup was confirmed for this archive.
+    public var archiveCleanupConfirmed: Bool?
     /// Durable link to the session that replaced this one after a
     /// clear/reopen; used to follow superseding sessions.
     public var supersededBySessionId: String?
@@ -167,6 +169,7 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
         startingMode: SessionStartingMode? = nil,
         lifecycleState: String? = nil,
         archiveCleanupUnconfirmed: Bool? = nil,
+        archiveCleanupConfirmed: Bool? = nil,
         supersededBySessionId: String? = nil,
         worktree: WorktreeMetadata? = nil,
         groupLeaderId: String? = nil,
@@ -201,6 +204,7 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
         self.startingMode = startingMode
         self.lifecycleState = lifecycleState
         self.archiveCleanupUnconfirmed = archiveCleanupUnconfirmed
+        self.archiveCleanupConfirmed = archiveCleanupConfirmed
         self.supersededBySessionId = supersededBySessionId
         self.worktree = worktree
         self.groupLeaderId = groupLeaderId

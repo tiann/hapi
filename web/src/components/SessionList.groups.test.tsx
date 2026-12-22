@@ -660,6 +660,81 @@ describe('SessionList dissolve group', () => {
         })
     })
 
+    it('drops Tab A local dissolve retry once Tab B confirms cleanup and updated session summaries arrive', async () => {
+        const [leader, memberA, memberB] = groupSessions()
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+        const api = {
+            archiveSession: vi.fn(async (id: string) => {
+                if (id === 'member-a') throw new Error('Runner unavailable')
+            }),
+            getSessions: vi.fn(async () => ({ sessions: [leader!, memberA!, memberB!] })),
+            getReadStateScope: () => 'test-tab-sync',
+        } as never
+
+        const view = render(
+            <QueryClientProvider client={queryClient}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionList
+                            sessions={[leader!, memberA!, memberB!]}
+                            selectedSessionId={null}
+                            onSelect={vi.fn()}
+                            onNewSession={vi.fn()}
+                            onRefresh={vi.fn()}
+                            isLoading={false}
+                            renderHeader={false}
+                            api={api}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+
+        await confirmDissolve()
+        expect(hasUnconfirmedArchive('test-tab-sync', 'member-a')).toBe(true)
+
+        // Tab B completes cleanup for member-a; SSE/refetch delivers confirmed cleanup to Tab A.
+        const confirmedMemberA: SessionSummary = {
+            ...archived(memberA!),
+            metadataVersion: (memberA!.metadataVersion ?? 0) + 2,
+            metadata: {
+                ...archived(memberA!).metadata!,
+                archiveCleanupConfirmed: true,
+            },
+        }
+        const confirmedMemberB: SessionSummary = {
+            ...archived(memberB!),
+            metadataVersion: (memberB!.metadataVersion ?? 0) + 1,
+            metadata: {
+                ...archived(memberB!).metadata!,
+                archiveCleanupConfirmed: true,
+            },
+        }
+        view.rerender(
+            <QueryClientProvider client={queryClient}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionList
+                            sessions={[leader!, confirmedMemberA, confirmedMemberB]}
+                            selectedSessionId={null}
+                            onSelect={vi.fn()}
+                            onNewSession={vi.fn()}
+                            onRefresh={vi.fn()}
+                            isLoading={false}
+                            renderHeader={false}
+                            api={api}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+
+        await vi.waitFor(() => expect(hasUnconfirmedArchive('test-tab-sync', 'member-a')).toBe(false))
+        openLeaderMenu()
+        expect(screen.getByRole('menu')).toBeInTheDocument()
+        expect(screen.queryByRole('menuitem', { name: 'Dissolve group' })).not.toBeInTheDocument()
+    })
+
     it('offers nothing to dissolve once the whole group is archived', () => {
         const archivedGroup = groupSessions().map(session => ({
             ...session,

@@ -165,6 +165,7 @@ public enum SummaryPatching {
             nativeIdDedup: NativeIdDedup.resolve(metadata),
             lifecycleState: metadata.lifecycleState,
             archiveCleanupUnconfirmed: metadata.archiveCleanupUnconfirmed == true ? true : nil,
+            archiveCleanupConfirmed: metadata.archiveCleanupConfirmed == true ? true : nil,
             hapiMcpUrl: metadata.hapiMcpUrl
         )
     }
@@ -296,6 +297,7 @@ public enum SummaryPatching {
         if current.nativeIdDedup != next.nativeIdDedup { return false }
         if current.lifecycleState != next.lifecycleState { return false }
         if current.archiveCleanupUnconfirmed != next.archiveCleanupUnconfirmed { return false }
+        if current.archiveCleanupConfirmed != next.archiveCleanupConfirmed { return false }
         if current.worktree?.basePath != next.worktree?.basePath { return false }
         if current.worktree?.branch != next.worktree?.branch { return false }
         if current.worktree?.name != next.worktree?.name { return false }

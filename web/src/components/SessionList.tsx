@@ -5,7 +5,12 @@ import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 import type { SessionContentSearchResponse, SessionSummary } from '@/types/api'
 import type { ApiClient } from '@/api/client'
 import { collectGroupMembers, layoutSessionGroups, summarizeGroupMembers } from '@/lib/sessionGroups'
-import { canDissolveGroup, DissolveGroupDialog, useHasUnconfirmedArchive } from '@/components/DissolveGroupDialog'
+import {
+    canDissolveGroup,
+    DissolveGroupDialog,
+    reconcileConfirmedArchiveCleanups,
+    useHasUnconfirmedArchive
+} from '@/components/DissolveGroupDialog'
 import {
     buildSessionSearchScoreIndex,
     compareSessionsBySearchRelevance,
@@ -2853,6 +2858,10 @@ export function SessionList(props: {
         onNewSessionInDirectory
     } = props
     const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null)
+    const readStateScope = api?.getReadStateScope?.() ?? null
+    useEffect(() => {
+        reconcileConfirmedArchiveCleanups(readStateScope, props.sessions)
+    }, [readStateScope, props.sessions])
     const { features } = useFeatures(api)
     const githubPrAwarenessEnabled = Boolean(features?.githubPrAwareness.enabled)
     const hasJobs = useMemo(() => props.sessions.some(hasRunningAttachedJob), [props.sessions])
