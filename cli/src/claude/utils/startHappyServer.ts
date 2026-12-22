@@ -60,8 +60,10 @@ import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes'
 import { PermissionModeSchema } from '@hapi/protocol/schemas'
 import { PingPeerError, formatInspectPeerReport, formatPeerSessionsList, formatSearchPeersEmptyMessage, forwardPeerReply, inspectPeer, listPeerSessions, peerListFetchLimit, pingPeer, searchPeerSessions, supportsPeerReply } from "@/modules/pingPeer/pingPeer";
 import {
+    MAX_QUERY_CHARS,
     SearchContentError,
     formatSearchContentMatches,
+    isWithinSearchContentQueryBudget,
     searchSessionContent,
 } from "@/modules/searchContent/searchContent";
 import { resolveReplyVia, settlePeerReply, type PeerReplyVia } from "@/modules/pingPeer/replyVia";
@@ -619,7 +621,13 @@ function createHapiMcpServer(
     });
 
     const searchContentInputSchema: z.ZodTypeAny = z.object({
-        query: z.string().trim().min(2).max(200).describe(
+        // .max() counts UTF-16 code units, not code points — refine against
+        // the same code-point budget the hub and searchSessionContent use, so
+        // a surrogate-pair-heavy query isn't rejected (or accepted) here on
+        // a different rule than everywhere else.
+        query: z.string().trim().min(2).refine(isWithinSearchContentQueryBudget, {
+            message: `query must be ${MAX_QUERY_CHARS} characters or fewer`
+        }).describe(
             'Distinctive noun/phrase from transcript text. Avoid short/common substrings (trigram FTS noise).'
         ),
         sessionId: z.string().min(1).optional().describe(

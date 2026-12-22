@@ -46,6 +46,21 @@ describe('parseSearchContentArgs', () => {
     it('rejects an unexpected flag', () => {
         expect(() => parseSearchContentArgs(['--dry-run'])).toThrow(SearchContentError)
     })
+
+    it('allows a dash-prefixed query after --', () => {
+        expect(parseSearchContentArgs(['--', '-1'])).toEqual({
+            help: false,
+            query: '-1'
+        })
+        expect(parseSearchContentArgs(['--', '--not-a-flag', 'literally'])).toEqual({
+            help: false,
+            query: '--not-a-flag literally'
+        })
+    })
+
+    it('still rejects a dash-prefixed token before --', () => {
+        expect(() => parseSearchContentArgs(['--not-a-flag'])).toThrow(SearchContentError)
+    })
 })
 
 describe('handleSearchContentCommand', () => {

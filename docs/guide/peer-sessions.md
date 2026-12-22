@@ -6,7 +6,7 @@ description: "Let agents list, inspect, message and spawn other HAPI sessions wi
 
 Agents running under HAPI can find, read, message, and start other HAPI sessions on the same hub and namespace. Use this to hand work to another agent, ask a session that already has the context, or split a task across several sessions and collect the answers.
 
-The agent does this through six MCP tools that HAPI adds to the session. The same actions are available as `hapi` shell commands.
+The agent does this through six MCP tools that HAPI adds to the session (see [Which agents get the tools](#which-agents-get-the-tools) for the one exception). The same actions are available as `hapi` shell commands.
 
 ## The tools
 
@@ -151,7 +151,7 @@ The leader needs the peer tools, so the skill does not work on a runner with `HA
 | Claude | Local and remote |
 | Codex | Local and remote |
 | OpenCode | Local and remote |
-| Pi | Yes |
+| Pi | Yes, except `search_content` |
 | Cursor (ACP) | Remote |
 | GitHub Copilot, Kimi, Grok | Remote |
 | DeepSeek Harness | Offered over ACP; usable only if the configured DSH ACP server accepts MCP servers (see [Agents](./agents.md)) |

@@ -18,6 +18,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { z } from 'zod';
 import { PeerDeliveryModeSchema } from '@/modules/pingPeer/deliveryMode';
+import { MAX_QUERY_CHARS, isWithinSearchContentQueryBudget } from '@/modules/searchContent/searchContent';
 import { DISPLAY_IMAGE_TOOL_DESCRIPTION, DISPLAY_LINKS_TOOL_DESCRIPTION, DISPLAY_MEDIA_TOOL_DESCRIPTION, DISPLAY_VIDEO_TOOL_DESCRIPTION } from '@/modules/common/displayToolDescriptions';
 import { CHANGE_TITLE_TOOL_DESCRIPTION } from '@/modules/common/titleInstruction';
 import {
@@ -783,7 +784,11 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
     }
 
     const searchContentInputSchema: z.ZodTypeAny = z.object({
-      query: z.string().trim().min(2).max(200).describe(
+      // .max() counts UTF-16 code units, not code points — refine against
+      // the same code-point budget the hub and searchSessionContent use.
+      query: z.string().trim().min(2).refine(isWithinSearchContentQueryBudget, {
+        message: `query must be ${MAX_QUERY_CHARS} characters or fewer`
+      }).describe(
         'Distinctive noun/phrase from transcript text. Avoid short/common substrings (trigram FTS noise).'
       ),
       sessionId: z.string().min(1).optional().describe(

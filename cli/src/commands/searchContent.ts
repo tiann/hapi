@@ -26,6 +26,7 @@ ${chalk.bold('Usage:')}
   hapi search-content <query>
   hapi search-content <query> --limit 50
   hapi search-content <query> --session-id <uuid>
+  hapi search-content -- -1
 
 ${chalk.bold('Notes:')}
   Uses CLI_API_TOKEN → JWT (same as search-peers / ping-peer). Never hand-mint a JWT —
@@ -40,14 +41,19 @@ ${chalk.bold('Env:')}
 
 export function parseSearchContentArgs(args: string[]): ParsedSearchContentArgs {
     const result: ParsedSearchContentArgs = { help: false }
+    let endOfOptions = false
 
     for (let i = 0; i < args.length; i++) {
         const arg = args[i]!
-        if (arg === '--help' || arg === '-h') {
+        if (!endOfOptions && arg === '--') {
+            endOfOptions = true
+            continue
+        }
+        if (!endOfOptions && (arg === '--help' || arg === '-h')) {
             result.help = true
             continue
         }
-        if (arg === '--limit') {
+        if (!endOfOptions && arg === '--limit') {
             const value = args[++i]
             if (!value) {
                 throw new SearchContentError('bad_args', '--limit requires a number')
@@ -55,11 +61,11 @@ export function parseSearchContentArgs(args: string[]): ParsedSearchContentArgs 
             result.limit = Number(value)
             continue
         }
-        if (arg.startsWith('--limit=')) {
+        if (!endOfOptions && arg.startsWith('--limit=')) {
             result.limit = Number(arg.slice('--limit='.length))
             continue
         }
-        if (arg === '--session-id') {
+        if (!endOfOptions && arg === '--session-id') {
             const value = args[++i]
             if (!value) {
                 throw new SearchContentError('bad_args', '--session-id requires a uuid')
@@ -67,17 +73,21 @@ export function parseSearchContentArgs(args: string[]): ParsedSearchContentArgs 
             result.sessionId = value
             continue
         }
-        if (arg.startsWith('--session-id=')) {
+        if (!endOfOptions && arg.startsWith('--session-id=')) {
             result.sessionId = arg.slice('--session-id='.length)
             continue
         }
-        if (arg.startsWith('-')) {
-            throw new SearchContentError('bad_args', `unexpected flag: ${arg}`)
+        if (!endOfOptions && arg.startsWith('-')) {
+            throw new SearchContentError(
+                'bad_args',
+                'unexpected flag before --; put dash-prefixed queries after -- (e.g. hapi search-content -- -1)'
+            )
         }
         if (result.query === undefined) {
             result.query = arg
             continue
         }
+        // Allow multi-word queries without forcing quotes when shell already splits.
         result.query = `${result.query} ${arg}`
     }
 

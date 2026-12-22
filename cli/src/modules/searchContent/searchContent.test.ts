@@ -4,7 +4,8 @@ import {
     exitCodeForSearchContentError,
     searchSessionContent,
     formatSearchContentMatches,
-    _test
+    _test,
+    type SearchContentMatch
 } from './searchContent'
 
 describe('parseContentSearchBody', () => {
@@ -83,7 +84,8 @@ describe('formatSearchContentMatches', () => {
                     role: 'user',
                     seq: 1,
                     createdAt: 1,
-                    snippet: 'hello'
+                    snippet: 'hello',
+                    truncated: false
                 }],
                 total: 1,
                 hasPotentiallyIncompleteResults: false
@@ -113,7 +115,8 @@ describe('formatSearchContentMatches', () => {
                     // test's concern — only that no raw control byte reaches
                     // a terminal, and that plain text outside any sequence
                     // survives.
-                    snippet: 'before\x1b[2Jmiddle text\x07end'
+                    snippet: 'before\x1b[2Jmiddle text\x07end',
+                    truncated: false
                 }],
                 total: 1,
                 hasPotentiallyIncompleteResults: false
@@ -139,7 +142,8 @@ describe('formatSearchContentMatches', () => {
                     role: 'user',
                     seq: 1,
                     createdAt: 1,
-                    snippet: 'hello'
+                    snippet: 'hello',
+                    truncated: false
                 }],
                 total: 1,
                 hasPotentiallyIncompleteResults: false
@@ -147,6 +151,64 @@ describe('formatSearchContentMatches', () => {
             { query: 'hello' }
         )
         expect(text).toContain('matching session')
+    })
+
+    const makeMatch = (overrides: Partial<SearchContentMatch> = {}): SearchContentMatch => ({
+        sessionId: '11111111-2222-3333-4444-555555555555',
+        name: 'Peer',
+        path: null,
+        flavor: null,
+        agentSessionId: null,
+        messageId: 'm1',
+        role: 'user',
+        seq: 1,
+        createdAt: 1,
+        snippet: 'hello',
+        truncated: false,
+        ...overrides
+    })
+
+    it('labels the shown count distinctly from the total when maxRows cuts the page short', () => {
+        const text = formatSearchContentMatches(
+            {
+                matches: [makeMatch({ sessionId: 'a' }), makeMatch({ sessionId: 'b' })],
+                total: 2,
+                hasPotentiallyIncompleteResults: false
+            },
+            { query: 'hello', maxRows: 1 }
+        )
+        expect(text).toContain('Found 2 matching session(s)')
+        expect(text).toContain('showing 1')
+    })
+
+    it('does not add a shown-count qualifier when every match is listed', () => {
+        const text = formatSearchContentMatches(
+            { matches: [makeMatch()], total: 1, hasPotentiallyIncompleteResults: false },
+            { query: 'hello' }
+        )
+        expect(text).not.toContain('showing')
+    })
+
+    it('flags a per-row truncated index and explains it once in the footer', () => {
+        const text = formatSearchContentMatches(
+            {
+                matches: [makeMatch({ truncated: true })],
+                total: 1,
+                hasPotentiallyIncompleteResults: false
+            },
+            { query: 'hello' }
+        )
+        expect(text).toContain('[index truncated]')
+        expect(text).toContain('search index was truncated')
+    })
+
+    it('does not mention index truncation when no match was truncated', () => {
+        const text = formatSearchContentMatches(
+            { matches: [makeMatch({ truncated: false })], total: 1, hasPotentiallyIncompleteResults: false },
+            { query: 'hello' }
+        )
+        expect(text).not.toContain('[index truncated]')
+        expect(text).not.toContain('search index was truncated')
     })
 })
 

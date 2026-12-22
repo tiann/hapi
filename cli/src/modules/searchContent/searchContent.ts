@@ -57,6 +57,13 @@ export type SearchContentMatch = {
     seq: number
     createdAt: number
     snippet: string
+    /**
+     * This message's own FTS index entry was truncated (very long message).
+     * A query term past the indexed prefix would not have matched, so this
+     * snippet can under-represent the message and a real match elsewhere in
+     * it may not have surfaced at all.
+     */
+    truncated: boolean
 }
 
 export type SearchContentResult = {
@@ -84,7 +91,17 @@ const TRIGRAM_HINT =
     '(e.g. "Ian" hits Austral**ian**; "home" hits every /home/ path). Prefer distinctive nouns.'
 
 /** Matches the hub's own content-search query cap (MAX_CONTENT_SEARCH_QUERY_CHARACTERS). */
-const MAX_QUERY_CHARS = 200
+export const MAX_QUERY_CHARS = 200
+
+/**
+ * Code points, not .length (UTF-16 code units) — a surrogate-pair-heavy query
+ * can be under the hub's real 200-character cap while over 200 code units,
+ * or vice versa. MCP schemas must use this instead of z.string().max(N) so
+ * every entry point agrees with the hub and with each other.
+ */
+export function isWithinSearchContentQueryBudget(value: string): boolean {
+    return Array.from(value).length <= MAX_QUERY_CHARS
+}
 
 /** Re-wrap the shared JWT exchange's PingPeerError as this module's own error contract. */
 async function exchangeJwtForContentSearch(
@@ -178,7 +195,8 @@ function normalizeMatch(row: unknown): SearchContentMatch | null {
         role,
         seq,
         createdAt,
-        snippet
+        snippet,
+        truncated: match.truncated === true
     }
 }
 
@@ -346,6 +364,14 @@ export function formatSearchContentMatches(
     const incomplete = result.hasPotentiallyIncompleteResults
         ? '\n(hub search hit its internal cap — there may be more matches than shown; narrow the query or raise limit)'
         : ''
+    // Different failure mode from `incomplete` above: a long message's own
+    // FTS index entry was truncated, so a query term past the indexed prefix
+    // would not have matched — a real hit inside that message can be missing
+    // from the results entirely, not just capped.
+    const anyTruncated = rows.some((match) => match.truncated)
+    const truncationNote = anyTruncated
+        ? '\n(one or more matches came from a message whose search index was truncated — a term later in that message may not have matched)'
+        : ''
     if (rows.length === 0) {
         return (
             `No transcript matches for '${query}'. ` +
@@ -372,7 +398,7 @@ export function formatSearchContentMatches(
             // inspect_peer / ping_peer, and a truncated prefix risks an
             // ambiguous-match error there if another session shares it.
             `${index + 1}. ${label}  id=${match.sessionId}  ` +
-            `${match.role} @ ${when}\n` +
+            `${match.role} @ ${when}${match.truncated ? '  [index truncated]' : ''}\n` +
             `   ${snippet}`
         )
     })
@@ -380,17 +406,22 @@ export function formatSearchContentMatches(
     const more = result.total > rows.length
         ? `\n… ${result.total - rows.length} more (raise limit; hub max 100)`
         : ''
+    // Label what's actually listed below when maxRows cut the page short —
+    // "Found 50" above a 10-row list reads as if all 50 are shown.
+    const countLabel = rows.length < result.total
+        ? `Found ${result.total} matching session(s) for '${query}', showing ${rows.length}`
+        : `Found ${result.total} matching session(s) for '${query}'`
 
     return (
         // "matching session(s)", not "message match(es)": the hub's query
         // keeps only the top-ranked (session_rank = 1) message per session,
         // so result.total is a session count — a session with several
         // matching messages still contributes exactly one row/one snippet.
-        `Found ${result.total} matching session(s) for '${query}' ` +
-        `(one representative snippet per session):\n` +
+        `${countLabel} (one representative snippet per session):\n` +
         lines.join('\n') +
         more +
         incomplete +
+        truncationNote +
         `\n\nThen: inspect_peer / ping_peer with a listed session id. ${TRIGRAM_HINT}`
     )
 }
