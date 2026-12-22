@@ -684,6 +684,78 @@ export function updateSessionMetadata(
     }
 }
 
+function groupLeaderOfMetadata(metadata: unknown): string | undefined {
+    if (!isPlainObject(metadata)) {
+        return undefined
+    }
+    const id = metadata.groupLeaderId
+    return typeof id === 'string' && id.trim().length > 0 ? id.trim() : undefined
+}
+
+/**
+ * Atomically updates group membership for a `leave` or `lead` regroup in one
+ * SQLite transaction. Every metadata write must succeed; any error rolls back
+ * the entire regroup so members are never split across leaders.
+ */
+export function setSessionGroup(
+    db: Database,
+    sessionId: string,
+    action: 'leave' | 'lead',
+    namespace: string
+): string[] {
+    return db.transaction((): string[] => {
+        const target = getSessionByNamespace(db, sessionId, namespace)
+        if (!target) {
+            throw new Error('Session not found')
+        }
+        const oldLeader = groupLeaderOfMetadata(target.metadata)
+        if (!oldLeader) {
+            throw new Error('Session is not in a group')
+        }
+
+        const updates: Array<{ stored: StoredSession; nextLeaderId: string | null }> = [
+            { stored: target, nextLeaderId: null }
+        ]
+        if (action === 'lead') {
+            for (const other of getSessionsByNamespace(db, namespace)) {
+                if (
+                    other.id !== sessionId
+                    && other.id !== oldLeader
+                    && groupLeaderOfMetadata(other.metadata) === oldLeader
+                ) {
+                    updates.push({ stored: other, nextLeaderId: sessionId })
+                }
+            }
+            const priorLeader = getSessionByNamespace(db, oldLeader, namespace)
+            if (priorLeader && priorLeader.id !== sessionId) {
+                updates.push({ stored: priorLeader, nextLeaderId: sessionId })
+            }
+        }
+
+        const changed: string[] = []
+        for (const { stored, nextLeaderId } of updates) {
+            if (!isPlainObject(stored.metadata)) {
+                throw new Error(`Cannot update group metadata for session ${stored.id}`)
+            }
+            const result = updateSessionMetadata(
+                db,
+                stored.id,
+                // `null` is the store's explicit-clear sentinel for carried fields.
+                { ...stored.metadata, groupLeaderId: nextLeaderId },
+                stored.metadataVersion,
+                namespace,
+                { touchUpdatedAt: false, preservePreallocation: true }
+            )
+            if (result.result !== 'success') {
+                throw new Error(`Failed to update group membership for session ${stored.id}`)
+            }
+            changed.push(stored.id)
+        }
+
+        return changed
+    })()
+}
+
 export function updateSessionAgentState(
     db: Database,
     id: string,

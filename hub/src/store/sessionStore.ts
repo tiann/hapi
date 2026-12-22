@@ -22,6 +22,7 @@ import {
     setSessionPinMode,
     type SessionPinMode,
     setSessionBlockedAck,
+    setSessionGroup,
     setSessionLastNotify,
     setSessionTeamState,
     setSessionTodos,
@@ -187,6 +188,10 @@ export class SessionStore {
 
     setSessionPinMode(id: string, mode: SessionPinMode, namespace: string): boolean {
         return setSessionPinMode(this.db, id, mode, namespace)
+    }
+
+    setSessionGroup(id: string, action: 'leave' | 'lead', namespace: string): string[] {
+        return setSessionGroup(this.db, id, action, namespace)
     }
 
     touchSessionUpdatedAt(id: string, updatedAt: number, namespace: string): boolean {

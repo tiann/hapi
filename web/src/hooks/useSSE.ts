@@ -521,6 +521,11 @@ export function useSSE(options: {
                 const existingNotifyAt = existing?.notifyUpdatedAt ?? 0
                 const keepExistingNotify = existing !== undefined
                     && existingNotifyAt > incomingNotifyAt
+                // Metadata moves on `metadataVersion`: an older full snapshot
+                // arriving on the other SSE stream after a regroup or rename
+                // must not restore stale metadata (such as a cleared groupLeaderId).
+                const keepExistingMetadata = existing !== undefined
+                    && (existing.metadataVersion ?? 0) > (session.metadataVersion ?? 0)
                 // See useSessions: pending requests follow agentStateVersion.
                 const keepExistingPending = existing !== undefined
                     && (existing.agentStateVersion ?? 0) > (session.agentStateVersion ?? 0)
@@ -609,6 +614,12 @@ export function useSSE(options: {
                             thinkingConfirmed: existing.thinkingConfirmed,
                             thinkingAt: existing.thinkingAt,
                             thinkingRevision: existingThinkingRevision
+                        }
+                        : {}),
+                    ...(keepExistingMetadata && existing !== undefined
+                        ? {
+                            metadata: existing.metadata,
+                            metadataVersion: existing.metadataVersion
                         }
                         : {}),
                     ...(keepExistingNotify && existing !== undefined
@@ -997,11 +1008,23 @@ export function useSSE(options: {
                     const incoming = event.data
                     if (event.type === 'session-added' && !observeSessionMembership(queryClient, event.sessionId, incoming, cursor)) return
                     observeSessionDetail(queryClient, event.sessionId, incoming)
-                    queryClient.setQueryData<SessionResponse>(queryKeys.session(event.sessionId), previous => ({ session: {
-                        ...incoming,
-                        contentRevision: Math.max(previous?.session.contentRevision ?? 0, incoming.contentRevision ?? 0),
-                        readState: mergeReadState(previous?.session.readState, incoming.readState)
-                    } }))
+                    queryClient.setQueryData<SessionResponse>(queryKeys.session(event.sessionId), previous => {
+                        const keepPreviousMetadata = previous?.session !== undefined
+                            && (previous.session.metadataVersion ?? 0) > (incoming.metadataVersion ?? 0)
+                        return {
+                            session: {
+                                ...incoming,
+                                ...(keepPreviousMetadata && previous?.session !== undefined
+                                    ? {
+                                        metadata: previous.session.metadata,
+                                        metadataVersion: previous.session.metadataVersion
+                                    }
+                                    : {}),
+                                contentRevision: Math.max(previous?.session.contentRevision ?? 0, incoming.contentRevision ?? 0),
+                                readState: mergeReadState(previous?.session.readState, incoming.readState)
+                            }
+                        }
+                    })
                     upsertSessionSummary(event.data)
                     if (event.type === 'session-added') {
                         queueScratchlistStatusInvalidation()

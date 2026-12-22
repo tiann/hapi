@@ -14,6 +14,7 @@ import {
     ForkPreviewRequestSchema,
     BranchConversationRequestSchema,
     ImplementCodexPlanRequestSchema,
+    ArchiveSessionRequestSchema,
     InitChunkedUploadRequestSchema,
     getPermissionModesForFlavor,
     isLiveLifecycleState,
@@ -1232,9 +1233,36 @@ export function createSessionsRoutes(
             return engine
         }
 
+        const rawBody = await c.req.text()
+        let body: unknown = {}
+        if (rawBody.trim()) {
+            try {
+                body = JSON.parse(rawBody)
+            } catch {
+                return c.json({ error: 'Invalid JSON body' }, 400)
+            }
+        }
+        const parsed = ArchiveSessionRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body' }, 400)
+        }
+
         const sessionResult = requireSessionFromParam(c, engine)
         if (sessionResult instanceof Response) {
             return sessionResult
+        }
+
+        if (parsed.data.expectedGroupLeaderId !== undefined) {
+            const rawLeader = sessionResult.session.metadata?.groupLeaderId
+            const currentLeader = typeof rawLeader === 'string' && rawLeader.trim().length > 0
+                ? rawLeader.trim()
+                : null
+            if (currentLeader !== parsed.data.expectedGroupLeaderId) {
+                return c.json({
+                    error: 'Session group membership changed',
+                    code: 'group-membership-changed'
+                }, 409)
+            }
         }
 
         const lifecycleState = sessionResult.session.metadata?.lifecycleState

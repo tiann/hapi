@@ -2333,6 +2333,75 @@ describe('sessions routes', () => {
             expect(await response.json()).toEqual({ ok: true })
             expect(calls).toEqual(['session-1'])
         })
+
+        it('archives when expectedGroupLeaderId matches current membership', async () => {
+            const calls: string[] = []
+            const session = createSession({
+                active: true,
+                metadata: { path: '/tmp/project', host: 'localhost', flavor: 'claude', groupLeaderId: 'leader-1' }
+            })
+            const { app } = createApp(session, {
+                archiveSession: async (sessionId: string) => { calls.push(sessionId) }
+            })
+
+            const response = await app.request('/api/sessions/session-1/archive', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ expectedGroupLeaderId: 'leader-1' })
+            })
+
+            expect(response.status).toBe(200)
+            expect(await response.json()).toEqual({ ok: true })
+            expect(calls).toEqual(['session-1'])
+        })
+
+        it('rejects a stale group dissolve archive after the member left without calling archiveSession', async () => {
+            const calls: string[] = []
+            const session = createSession({
+                active: true,
+                metadata: { path: '/tmp/project', host: 'localhost', flavor: 'claude' }
+            })
+            const { app } = createApp(session, {
+                archiveSession: async (sessionId: string) => { calls.push(sessionId) }
+            })
+
+            const response = await app.request('/api/sessions/session-1/archive', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ expectedGroupLeaderId: 'leader-1' })
+            })
+
+            expect(response.status).toBe(409)
+            expect(await response.json()).toEqual({
+                error: 'Session group membership changed',
+                code: 'group-membership-changed'
+            })
+            expect(calls).toEqual([])
+        })
+
+        it('rejects a stale leader archive after another member took over the group', async () => {
+            const calls: string[] = []
+            const session = createSession({
+                active: true,
+                metadata: { path: '/tmp/project', host: 'localhost', flavor: 'claude', groupLeaderId: 'new-leader' }
+            })
+            const { app } = createApp(session, {
+                archiveSession: async (sessionId: string) => { calls.push(sessionId) }
+            })
+
+            const response = await app.request('/api/sessions/session-1/archive', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ expectedGroupLeaderId: null })
+            })
+
+            expect(response.status).toBe(409)
+            expect(await response.json()).toEqual({
+                error: 'Session group membership changed',
+                code: 'group-membership-changed'
+            })
+            expect(calls).toEqual([])
+        })
     })
 
     it('dispatches an archived source fork to the engine without requiring an active CLI', async () => {

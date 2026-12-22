@@ -1241,4 +1241,64 @@ describe('useSSE user-activity ordering', () => {
         expect(reconciled.thinking).toBe(false)
         unmount()
     })
+
+    it('preserves newer metadata and metadataVersion when an older full SSE snapshot arrives after a membership clear', () => {
+        const { queryClient, unmount } = renderUseSSE()
+        queryClient.setQueryData(queryKeys.sessions, {
+            sessions: [makeSummary({
+                id: 'member-1',
+                metadata: { path: '/work/app', name: 'Member' },
+                metadataVersion: 4
+            })]
+        })
+        queryClient.setQueryData(queryKeys.session('member-1'), {
+            session: {
+                id: 'member-1',
+                seq: 4,
+                createdAt: 1,
+                updatedAt: 2,
+                active: true,
+                activeAt: 2,
+                metadata: { path: '/work/app', name: 'Member' },
+                metadataVersion: 4,
+                agentState: null,
+                agentStateVersion: 1,
+                thinking: false,
+                thinkingAt: 0,
+                todos: []
+            }
+        })
+
+        // Older full snapshot captured before Leave group arrives out of order.
+        act(() => FakeEventSource.instances[0]?.simulateMessage({
+            type: 'session-updated',
+            sessionId: 'member-1',
+            data: {
+                id: 'member-1',
+                seq: 3,
+                createdAt: 1,
+                updatedAt: 2,
+                active: true,
+                activeAt: 2,
+                metadata: { path: '/work/app', name: 'Member', groupLeaderId: 'leader-1' },
+                metadataVersion: 3,
+                agentState: null,
+                agentStateVersion: 1,
+                thinking: false,
+                thinkingAt: 0,
+                todos: []
+            }
+        }))
+
+        const listRow = queryClient.getQueryData<{ sessions: SessionSummary[] }>(queryKeys.sessions)?.sessions[0]
+        expect(listRow?.metadata?.groupLeaderId).toBeUndefined()
+        expect(listRow?.metadataVersion).toBe(4)
+
+        const detail = queryClient.getQueryData<{ session: { metadata?: { groupLeaderId?: string }; metadataVersion: number } }>(
+            queryKeys.session('member-1')
+        )?.session
+        expect(detail?.metadata?.groupLeaderId).toBeUndefined()
+        expect(detail?.metadataVersion).toBe(4)
+        unmount()
+    })
 })

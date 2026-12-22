@@ -1,5 +1,5 @@
 import { MutationObserver, useMutation, useQueryClient } from '@tanstack/react-query'
-import type { ApiClient } from '@/api/client'
+import { ApiError, type ApiClient } from '@/api/client'
 import type { SessionSummary } from '@/types/api'
 import { useTranslation } from '@/lib/use-translation'
 import { useAddToast } from '@/lib/toast-context'
@@ -8,6 +8,10 @@ import { summarizeGroupDissolve } from '@/lib/sessionGroups'
 import { sessionArchiveMutationKey } from '@/hooks/mutations/useSessionActions'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { isArchivable } from '@/components/ProjectGroupRow'
+
+function isGroupMembershipChangedError(error: unknown): boolean {
+    return error instanceof ApiError && error.status === 409 && error.code === 'group-membership-changed'
+}
 
 /**
  * Sessions of a group whose archive was requested and not yet confirmed by
@@ -119,35 +123,59 @@ export function DissolveGroupDialog(props: {
             const report = (body: string) => addToast({ title: t('dialog.archive.error'), body, sessionId: '', url: '' })
             // Per-session archive key so row spinners and the delete dialog's
             // waiting-for-archive guard see each request.
-            // Recorded before the request and cleared only by its success.
-            const archive = async (session: SessionSummary) => {
+            // Recorded before the request and cleared only by its success (or
+            // when the hub reports the session is no longer in this group).
+            const archive = async (session: SessionSummary, expectedGroupLeaderId: string | null) => {
                 updateUnconfirmed(scope, leader.id, ids => ids.add(session.id))
                 const observer = new MutationObserver(queryClient, {
                     mutationKey: sessionArchiveMutationKey(session.id),
-                    mutationFn: () => api.archiveSession(session.id)
+                    mutationFn: () => api.archiveSession(session.id, { expectedGroupLeaderId })
                 })
-                await observer.mutate().finally(() => observer.reset())
-                updateUnconfirmed(scope, leader.id, ids => ids.delete(session.id))
+                try {
+                    await observer.mutate()
+                    updateUnconfirmed(scope, leader.id, ids => ids.delete(session.id))
+                } catch (error) {
+                    if (isGroupMembershipChangedError(error)) {
+                        updateUnconfirmed(scope, leader.id, ids => ids.delete(session.id))
+                    }
+                    throw error
+                } finally {
+                    observer.reset()
+                }
             }
             // Members first. A member that could not be stopped may still be
             // working, and its reply reaches the operator through the leader,
             // so the leader keeps running until every member is archived.
-            const memberResults = await Promise.allSettled(targetMembers.map(archive))
-            const failed = memberResults.filter(result => result.status === 'rejected').length
+            const memberResults = await Promise.allSettled(
+                targetMembers.map(member => archive(member, leader.id))
+            )
+            const membershipChanged = memberResults.some(
+                result => result.status === 'rejected' && isGroupMembershipChangedError(result.reason)
+            )
+            const failed = memberResults.filter(
+                result => result.status === 'rejected' && !isGroupMembershipChangedError(result.reason)
+            ).length
             void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
             if (failed > 0) {
                 report(t('dialog.dissolveGroup.membersFailed', { n: failed, total: memberResults.length }))
                 return
             }
+            if (membershipChanged) {
+                report(t('dialog.dissolveGroup.membershipChanged'))
+                return
+            }
             if (liveLeader.length === 0) return
 
             // Ask the hub again: the leader may have spawned another member
-            // since the confirmation, and an archived member can be reopened
-            // from another client under the same id.
+            // since the confirmation, an archived member can be reopened from
+            // another client, or another client may have moved leadership.
             let running: number
+            let leaderStillLeads: boolean
             try {
                 const { sessions } = await api.getSessions()
                 const now = api.hubClock?.now() ?? Date.now()
+                const freshLeader = sessions.find(session => session.id === leader.id)
+                leaderStillLeads = !freshLeader || !freshLeader.metadata?.groupLeaderId
                 running = sessions.filter(session => session.id !== leader.id
                     && session.metadata?.groupLeaderId === leader.id
                     && (isArchivable(session) || isStarting(session, now))).length
@@ -155,14 +183,22 @@ export function DissolveGroupDialog(props: {
                 report(t('dialog.dissolveGroup.uncheckedMembers'))
                 return
             }
+            if (!leaderStillLeads) {
+                updateUnconfirmed(scope, leader.id, ids => ids.delete(leader.id))
+                void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
+                report(t('dialog.dissolveGroup.membershipChanged'))
+                return
+            }
             if (running > 0) {
                 report(t('dialog.dissolveGroup.membersRunning', { n: running }))
                 return
             }
             try {
-                await archive(leader)
-            } catch {
-                report(t('dialog.archiveAll.failed', { n: 1, total: live.length }))
+                await archive(leader, null)
+            } catch (error) {
+                report(isGroupMembershipChangedError(error)
+                    ? t('dialog.dissolveGroup.membershipChanged')
+                    : t('dialog.archiveAll.failed', { n: 1, total: live.length }))
             } finally {
                 void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
             }

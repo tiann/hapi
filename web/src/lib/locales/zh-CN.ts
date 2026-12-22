@@ -585,6 +585,7 @@ export default {
   'dialog.dissolveGroup.membersFailed': '{total} 个成员中有 {n} 个未能归档。leader 仍在运行。',
   'dialog.dissolveGroup.membersRunning': '还有 {n} 个成员在运行。leader 仍在运行，请检查分组后重新解散。',
   'dialog.dissolveGroup.uncheckedMembers': '无法确认分组是否有新成员。leader 仍在运行。',
+  'dialog.dissolveGroup.membershipChanged': '分组成员已变化，请确认更新后的分组后再重新解散。',
 
   'dialog.reopen.errorTitle': '无法重新打开会话',
   'dialog.sessionFork.title': '分叉会话',

@@ -4159,25 +4159,7 @@ export class SessionCache {
         if (!session) {
             throw new Error('Session not found')
         }
-        const namespace = session.namespace
-        const oldLeader = groupLeaderOf(this.store.sessions.getSessionByNamespace(sessionId, namespace)?.metadata)
-        if (!oldLeader) {
-            throw new Error('Session is not in a group')
-        }
-        const changed = [sessionId]
-        this.setGroupLeader(sessionId, null, namespace)
-        if (action === 'lead') {
-            for (const other of this.store.sessions.getSessionsByNamespace(namespace)) {
-                if (other.id !== sessionId && groupLeaderOf(other.metadata) === oldLeader) {
-                    this.setGroupLeader(other.id, sessionId, namespace)
-                    changed.push(other.id)
-                }
-            }
-            if (this.store.sessions.getSessionByNamespace(oldLeader, namespace)) {
-                this.setGroupLeader(oldLeader, sessionId, namespace)
-                changed.push(oldLeader)
-            }
-        }
+        const changed = this.store.sessions.setSessionGroup(sessionId, action, session.namespace)
         for (const id of changed) {
             this.refreshSession(id)
         }

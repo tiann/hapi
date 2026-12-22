@@ -1134,10 +1134,16 @@ export class ApiClient {
         )
     }
 
-    async archiveSession(sessionId: string): Promise<void> {
+    async archiveSession(
+        sessionId: string,
+        options?: { expectedGroupLeaderId?: string | null }
+    ): Promise<void> {
+        const body = options?.expectedGroupLeaderId !== undefined
+            ? { expectedGroupLeaderId: options.expectedGroupLeaderId }
+            : {}
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/archive`, {
             method: 'POST',
-            body: JSON.stringify({})
+            body: JSON.stringify(body)
         })
     }
 

@@ -558,6 +558,14 @@ export const SessionGroupRequestSchema = z.object({
 
 export type SessionGroupRequest = z.infer<typeof SessionGroupRequestSchema>
 
+/** Optional body for `POST /api/sessions/:id/archive` to guard group-driven archives. */
+export const ArchiveSessionRequestSchema = z.object({
+    /** When present, requires current `metadata.groupLeaderId` to match (`null` = ungrouped/leader). */
+    expectedGroupLeaderId: z.string().min(1).nullable().optional()
+})
+
+export type ArchiveSessionRequest = z.infer<typeof ArchiveSessionRequestSchema>
+
 export const UpdateSessionSummaryRequestSchema = z.object({
     text: z.string().trim().min(1).max(255),
     titleLocked: z.boolean().optional()
