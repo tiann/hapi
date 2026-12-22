@@ -1085,6 +1085,8 @@ const MAX_INSPECT_MESSAGE_LIMIT = 100
 const MAX_SNIPPET_CHARS = 1_200
 /** Cap how many hub pages we walk while hunting for text snippets. */
 const MAX_INSPECT_PAGES = 8
+/** Fetch size is independent of the snippet quota so --limit 1 still scans past tool rows. */
+const INSPECT_FETCH_PAGE_SIZE = 100
 
 function clampInspectMessageLimit(raw: number | undefined): number {
     const n = raw ?? DEFAULT_INSPECT_MESSAGE_LIMIT
@@ -1180,7 +1182,7 @@ async function fetchInspectSessionMessages(
     let epochRestarts = 0
 
     for (let pageIndex = 0; pageIndex < MAX_INSPECT_PAGES; pageIndex++) {
-        const params: Record<string, unknown> = { limit }
+        const params: Record<string, unknown> = { limit: INSPECT_FETCH_PAGE_SIZE }
         if (beforeAt !== undefined && beforeSeq !== undefined) {
             params.beforeAt = beforeAt
             params.beforeSeq = beforeSeq

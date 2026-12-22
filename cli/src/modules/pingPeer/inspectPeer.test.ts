@@ -83,7 +83,7 @@ describe('inspectPeer', () => {
                     }
                 }
                 if (url.endsWith(`/api/sessions/${sessionId}/messages`)) {
-                    expect(config?.params).toEqual({ limit: 30 })
+                    expect(config?.params).toEqual({ limit: 100 })
                     return {
                         status: 200,
                         data: {
@@ -177,7 +177,7 @@ describe('inspectPeer', () => {
                     }
                 }
                 if (url.endsWith(`/api/sessions/${sessionId}/messages`)) {
-                    expect(config?.params).toEqual({ limit: 5 })
+                    expect(config?.params).toEqual({ limit: 100 })
                     return { status: 200, data: { messages: [], page: {} } }
                 }
                 throw new Error(`unexpected GET ${url}`)
@@ -694,6 +694,73 @@ describe('formatInspectPeerReport', () => {
 
         expect(result.messages.map((m) => m.id)).toEqual(['queued-old'])
         expect(result.messages[0]?.text).toBe('old queued prompt')
+    })
+
+    it('finds a nearby text snippet when --limit 1 and newer rows are non-text', async () => {
+        const sessionId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        const rows = [
+            {
+                id: 'text-near-head',
+                createdAt: 1,
+                seq: 1,
+                content: { role: 'user', content: { text: 'kept nearby text' } }
+            },
+            ...Array.from({ length: 8 }, (_, index) => ({
+                id: `tool-${index}`,
+                createdAt: 2 + index,
+                seq: 2 + index,
+                content: { role: 'agent', content: { type: 'event', data: { type: 'tool_call' } } }
+            }))
+        ]
+        const http = createHttpMock({
+            post: async () => ({ status: 200, data: { token: 'jwt' } }),
+            get: async (url, config) => {
+                if (url.endsWith('/api/sessions')) {
+                    return {
+                        status: 200,
+                        data: { sessions: [{ id: sessionId, active: true, metadata: { name: 'Limit one', flavor: 'claude' } }] }
+                    }
+                }
+                if (url.endsWith(`/api/sessions/${sessionId}`)) {
+                    return {
+                        status: 200,
+                        data: { session: { id: sessionId, active: true, metadata: { name: 'Limit one', flavor: 'claude' } } }
+                    }
+                }
+                if (url.endsWith(`/api/sessions/${sessionId}/messages`)) {
+                    const limit = typeof config?.params?.limit === 'number' ? config.params.limit : 50
+                    const beforeSeq = typeof config?.params?.beforeSeq === 'number' ? config.params.beforeSeq : null
+                    const eligible = beforeSeq === null ? rows : rows.filter((row) => row.seq < beforeSeq)
+                    const pageRows = eligible.slice(-limit)
+                    const oldest = pageRows[0]
+                    return {
+                        status: 200,
+                        data: {
+                            messages: pageRows,
+                            page: {
+                                hasMore: oldest ? oldest.seq > 1 : false,
+                                nextBeforeAt: oldest?.createdAt ?? null,
+                                nextBeforeSeq: oldest?.seq ?? null,
+                                totalCount: rows.length,
+                                snapshotHeadSeq: 9
+                            }
+                        }
+                    }
+                }
+                throw new Error(`unexpected GET ${url}`)
+            }
+        })
+
+        const result = await inspectPeer({
+            sessionIdPrefix: sessionId,
+            messageLimit: 1,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            http: http as never
+        })
+
+        expect(result.messages.map((m) => m.id)).toEqual(['text-near-head'])
+        expect(result.messages[0]?.text).toBe('kept nearby text')
     })
 
     it('restarts inspection when a later page reports a new epoch', async () => {

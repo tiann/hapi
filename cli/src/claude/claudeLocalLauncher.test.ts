@@ -353,6 +353,43 @@ describe('claudeLocalLauncher context window seed (#1858)', () => {
         }
     })
 
+    it('arms the local resume guard from the stripped spawn args after a fork child materializes', async () => {
+        const sourceId = 'c66b46bc-7647-491a-9cd4-06ba640b9910'
+        const childId = '3e0eb081-1111-4111-8111-111111111111'
+        const root = mkdtempSync(join(tmpdir(), 'hapi-local-fork-guard-'))
+        const previousConfigDir = process.env.CLAUDE_CONFIG_DIR
+        try {
+            process.env.CLAUDE_CONFIG_DIR = root
+            const projectDir = join(root, 'projects', '/tmp/test'.replace(/[^a-zA-Z0-9]/g, '-'))
+            mkdirSync(projectDir, { recursive: true })
+            writeFileSync(
+                join(projectDir, `${childId}.jsonl`),
+                JSON.stringify({ type: 'user', uuid: 'u1', message: { role: 'user', content: 'hi' } }) + '\n'
+            )
+
+            const { session } = createSessionStub()
+            session.sessionId = childId
+            session.getClaudeResumeSessionId = () => childId
+            ;(session as { claudeArgs?: string[] }).claudeArgs = [
+                '--resume',
+                sourceId,
+                '--fork-session'
+            ]
+
+            await claudeLocalLauncher(session as never)
+
+            expect(harness.launches[0]).toMatchObject({
+                sessionId: childId,
+                claudeArgs: undefined
+            })
+            expect(session.armResumeGuard).toHaveBeenCalledWith(childId, false)
+        } finally {
+            if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
+            else process.env.CLAUDE_CONFIG_DIR = previousConfigDir
+            rmSync(root, { recursive: true, force: true })
+        }
+    })
+
     it('applies startupResumeSessionAt to the initial launch without --fork-session and consumes it before respawn', async () => {
         const { session } = createSessionStub()
         session.sessionId = 'resumed-session-id'

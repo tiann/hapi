@@ -112,7 +112,7 @@ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 
             try {
                 const resumeSessionId = session.getClaudeResumeSessionId();
                 session.armResumeGuard(
-                    resolveClaudeLocalResumeGuardId(resumeSessionId, session.claudeArgs),
+                    resolveClaudeLocalResumeGuardId(resumeSessionId, spawnArgs),
                     spawnArgs?.includes('--fork-session') === true
                 );
                 await claudeLocal({

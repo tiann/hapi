@@ -719,6 +719,14 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
         if (target.isUnmaterializedFork) {
             return rejected('Send a message in this fork first, then rewind')
         }
+        // After a resume mismatch the live process is B while the next launch
+        // still resumes A. A rewind planned from B would persist B's dropped
+        // UUIDs, then proof/boundary lookup on A would treat them as already
+        // gone and the hub would truncate history Claude never rewound.
+        const launchTarget = claudeSession?.getClaudeResumeSessionId() ?? null
+        if (launchTarget && target.sessionId !== launchTarget) {
+            return rejected('Cannot rewind: live transcript differs from the resume target')
+        }
         const promptUuid = session.getMetadata()?.conversationHistoryEntryIds?.[messageLocalId]
         if (!promptUuid) {
             return rejected(`No native history point for message ${messageLocalId}`)

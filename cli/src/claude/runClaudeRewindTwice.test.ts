@@ -2570,4 +2570,37 @@ describe('runClaude rewind proof lifetime', () => {
             sessionInstance.stopKeepAlive()
         }
     })
+
+    it('rejects a rewind planned from the live transcript after a resume mismatch', { timeout: 20_000 }, async () => {
+        const prev = snapshotRunner()
+        const runPromise = runClaude({
+            workingDirectory: '/tmp/hapi-rewind-test',
+            startedBy: 'runner',
+            startingMode: 'remote'
+        })
+        runPromise.catch((error) => { harness.runError = error })
+
+        await waitForFreshRunner(prev)
+
+        const sessionInstance = createRunnerSession()
+        sessionInstance.onSessionFound('native-b')
+        sessionInstance.requestRemoteRestart = async () => {}
+        try {
+            harness.loopOpts.onSessionReady(sessionInstance)
+            harness.sessionStub.updateMetadata((metadata: any) => ({
+                ...metadata,
+                conversationHistoryEntryIds: { 'local-1': 'uuid-1', 'local-2': 'uuid-2' }
+            }))
+
+            expect(sessionInstance.sessionId).toBe('native-b')
+            expect(sessionInstance.getClaudeResumeSessionId()).toBe('native-a')
+
+            const rewind = harness.rpcHandlers.get(RPC_METHODS.RewindConversation)!
+            const result = await rewind({ messageLocalId: 'local-1' })
+            expect(result).toMatchObject({ success: false, outcome: 'rejected' })
+            expect(harness.state.metadata.claudeRewind).toBeUndefined()
+        } finally {
+            sessionInstance.stopKeepAlive()
+        }
+    })
 })
