@@ -838,9 +838,9 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
     }
 
     const knownKeys = new Set(canonical.comparableKeys)
-    const canonicalIdByComparableKey = new Map<string, string>()
+    const survivingByComparableKey = new Map<string, StoredMessage>()
     for (const message of canonical.storedMessages) {
-        canonicalIdByComparableKey.set(getComparableStoredMessageKey(message), message.id)
+        survivingByComparableKey.set(getComparableStoredMessageKey(message), message)
     }
     const messageIdRemap = new Map<string, string>()
     const removedSessionIds: string[] = []
@@ -889,8 +889,19 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
         for (const message of source.storedMessages) {
             const comparableKey = getComparableStoredMessageKey(message)
             if (knownKeys.has(comparableKey)) {
-                const survivingId = canonicalIdByComparableKey.get(comparableKey)
-                if (survivingId) messageIdRemap.set(message.id, survivingId)
+                // Content equality is not occurrence identity. Remap a
+                // discarded row only when both sides share a local id;
+                // otherwise the dismissal stays bound to the deleted source
+                // row and fail-closes on rewind (#2998).
+                const surviving = survivingByComparableKey.get(comparableKey)
+                if (
+                    surviving
+                    && message.localId
+                    && surviving.localId
+                    && message.localId === surviving.localId
+                ) {
+                    messageIdRemap.set(message.id, surviving.id)
+                }
                 continue
             }
 
@@ -909,7 +920,7 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
                 agentDelivered: message.agentDelivered
             })
             knownKeys.add(comparableKey)
-            canonicalIdByComparableKey.set(comparableKey, copied.id)
+            survivingByComparableKey.set(comparableKey, copied)
             messageIdRemap.set(message.id, copied.id)
             appendedMessages.push(copied)
             latestActivity = Math.max(latestActivity, copied.invokedAt ?? copied.createdAt)

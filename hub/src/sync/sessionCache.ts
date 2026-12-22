@@ -99,6 +99,20 @@ export function notifyFooterOccurrenceAckKey(at: number, messageId: string): str
     return `nfi:${at}:${messageId}`
 }
 
+/**
+ * Client-visible dismissal keys. Occurrence metadata stays on the hub row
+ * unless it is the only thing left: `isAcknowledgedBlocker` treats an empty
+ * key list as a keyless watermark and would hide a footer the operator
+ * never dismissed.
+ */
+export function clientVisibleBlockedAckKeys(
+    keys: string[] | null | undefined
+): string[] | null {
+    if (!keys) return null
+    const visible = keys.filter((key) => !key.startsWith('nfs:') && !key.startsWith('nfi:'))
+    return visible.length > 0 ? visible : keys
+}
+
 export function notifyFooterOccurrenceAckPrefix(at: number): string {
     return `nfi:${at}:`
 }
@@ -708,7 +722,7 @@ export class SessionCache {
                     // Dropping this made a restart or merge fall back to
                     // timestamp-cutoff semantics, which is exactly what the
                     // identity exists to replace.
-                    keys: stored.blockedAckKeys
+                    keys: clientVisibleBlockedAckKeys(stored.blockedAckKeys)
                 }
                 : null,
             notifyUpdatedAt: stored.lastNotifyUpdatedAt ?? 0,
@@ -1093,7 +1107,7 @@ export class SessionCache {
                 ? {
                     at: refreshed.blockedAckAt,
                     reason: refreshed.blockedAckReason ?? reason,
-                    keys: refreshed.blockedAckKeys ?? null
+                    keys: clientVisibleBlockedAckKeys(refreshed.blockedAckKeys)
                 }
                 : null
         }
@@ -1144,7 +1158,7 @@ export class SessionCache {
             ? {
                 at: refreshed.blockedAckAt,
                 reason: refreshed.blockedAckReason ?? '',
-                keys: refreshed.blockedAckKeys ?? null
+                keys: clientVisibleBlockedAckKeys(refreshed.blockedAckKeys)
             }
             : null
         session.notifyUpdatedAt = this.readNotifyRevision(session)
@@ -1284,9 +1298,9 @@ export class SessionCache {
             ? {
                 at: stored.blockedAckAt,
                 reason: stored.blockedAckReason ?? reason,
-                keys: stored.blockedAckKeys ?? null
+                keys: clientVisibleBlockedAckKeys(stored.blockedAckKeys)
             }
-            : { at, reason, keys }
+            : { at, reason, keys: clientVisibleBlockedAckKeys(keys) }
         // In place + full-session emit, for the same reason as the notify
         // writes: refreshSession would discard in-memory runtime state.
         session.blockedAck = ack
@@ -1375,9 +1389,10 @@ export class SessionCache {
                 // (prompt cleared lastNotify), a different footer at the
                 // same `at`, or a newer footer masking a same-at sibling
                 // clear (A open + B cleared at T, then C at T2, rewind to A).
-                // Occurrence bindings (`nfs:<at>:…`) decide when present;
-                // legacy keys keep the prior same-at / null-previous heuristic
-                // so operator dismiss A → B → rewind A still retains A's ack.
+                // Occurrence bindings (`nfi:<at>:…`) decide when a restored
+                // row is known. A text fingerprint cannot distinguish
+                // identical same-`at` siblings, so an unbound dismissal
+                // drops rather than hiding the restored footer (#2998).
                 const key = notifyBlockerKey(signal.at)
                 const storedKeys = this.store.sessions.getSessionByNamespace(
                     sessionId,
@@ -1394,7 +1409,11 @@ export class SessionCache {
                         entry != null && entry.at === signal.at
                     )
                 const survivingMessageIds = new Set(
-                    this.store.messages.getAllMessages(sessionId).map((message) => message.id)
+                    occurrenceBindings
+                        .map((entry) => entry.messageId)
+                        .filter((messageId) =>
+                            this.store.messages.getMessageById(sessionId, messageId) != null
+                        )
                 )
                 const retainSurviving = {
                     retainOccurrenceBindings: true,
@@ -1421,6 +1440,11 @@ export class SessionCache {
                             // same-`at` row still needs them (#2998).
                             this.dropBlockedAckKey(sessionId, key, retainSurviving)
                         }
+                    } else if (restoredMessageId != null) {
+                        // A text fingerprint cannot tell identical same-`at`
+                        // siblings apart. Preserve the dismissal only when a
+                        // stored row binding names the restored occurrence.
+                        this.dropBlockedAckKey(sessionId, key, retainSurviving)
                     } else if (bindings.length > 0) {
                         const restoredFingerprint = recovered != null
                             ? notifyFooterAckFingerprint(signal.status, recovered)
@@ -1430,12 +1454,6 @@ export class SessionCache {
                         if (!belongsToRestored) {
                             this.dropBlockedAckKey(sessionId, key, retainSurviving)
                         }
-                    } else if (restoredMessageId != null) {
-                        // Dismissed occurrence was never bound. A restored
-                        // transcript row must surface rather than inherit
-                        // notify:<at>, even when the previous projection
-                        // was a later timestamp (#2998).
-                        this.dropBlockedAckKey(sessionId, key)
                     } else {
                         const sameProjectedFooter = !!previous
                             && previous.at === signal.at
