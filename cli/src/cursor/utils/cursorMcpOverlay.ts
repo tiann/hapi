@@ -25,6 +25,7 @@ import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { logger } from '@/ui/logger';
 import { resolveHapiHomeDir } from '@/configuration';
+import { resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
 import { HAPI_MCP_OVERLAY_HOME_ENV, readProcessStartTime } from './cursorOverlayOwner';
 
 export { HAPI_MCP_OVERLAY_HOME_ENV };
@@ -149,7 +150,14 @@ const MAX_LOCK_ATTEMPTS = 100;
  * would miss the mcp.json just written).
  */
 function defaultEnableCursorMcp(cwd: string, id: string, cursorDir: string): EnableCursorMcpResult {
-    return spawnSync('agent', ['mcp', 'enable', id], {
+    const command = resolveCursorLaunchCommand();
+    if (!command) {
+        return {
+            status: 1,
+            stderr: 'Cursor executable could not be resolved for MCP enable',
+        };
+    }
+    return spawnSync(command, ['mcp', 'enable', id], {
         cwd,
         encoding: 'utf-8',
         timeout: 30_000,

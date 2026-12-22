@@ -1,6 +1,6 @@
 import { logger } from '@/ui/logger';
 import { spawnWithTerminalGuard } from '@/utils/spawnWithTerminalGuard';
-import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
+import { getCursorPathOverride, resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
 
 /**
  * Filter out 'resume' subcommand which is managed internally by hapi.
@@ -82,8 +82,16 @@ export async function cursorLocal(opts: {
         return;
     }
 
+    const command = resolveCursorLaunchCommand();
+    if (!command) {
+        const override = getCursorPathOverride();
+        throw new Error(override.kind === 'relative'
+            ? 'HAPI_CURSOR_PATH must be an absolute path'
+            : 'Cursor Agent CLI could not be resolved');
+    }
+
     await spawnWithTerminalGuard({
-        command: getAgentLaunchCommand('cursor'),
+        command,
         args,
         cwd: opts.path,
         env: process.env,
