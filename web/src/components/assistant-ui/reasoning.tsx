@@ -131,6 +131,7 @@ export function ReasoningPanel({ streaming: isStreaming, defaultOpen, onToggle, 
             followLatestRef.current = true
         }
         setIsOpen(nextOpen)
+        onToggle?.(nextOpen)
     }, [reasoningCollapsed])
 
     useEffect(() => {

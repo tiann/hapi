@@ -51,13 +51,14 @@ describe('LiveTextPublisher', () => {
         live.append('r', 'reasoning', 'hmm')
         vi.advanceTimersByTime(100)
         state.ready = false
+        // Even when the socket has to reconnect first.
+        live.setWatched(false)
         live.discard('r')
         vi.advanceTimersByTime(300)
         expect(end).not.toHaveBeenCalled()
-        // Even when the socket had to reconnect in between.
-        live.setWatched(false)
+        expect(vi.getTimerCount()).toBe(0)
         state.ready = true
-        live.setWatched(true)
+        live.setWatched(false)
         expect(end.mock.calls).toEqual([['r']])
     })
 

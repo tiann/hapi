@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import type { CopilotAgentMode } from '@hapi/protocol'
 import type { AgentState, BackgroundTask, CodexCollaborationMode, Metadata, PermissionMode } from '@hapi/protocol/types'
-import { getCompletedLiveStreamIds, LiveTextDeltaSchema } from '@hapi/protocol/liveText'
+import { getCompletedLiveStreamIds, LiveTextDeltaSchema, LiveTextStreamIdSchema } from '@hapi/protocol/liveText'
 import { getToolCallId, isRedundantGoalStatusEventContent } from '@hapi/protocol/messages'
 import type { Store, StoredSession } from '../../../store'
 import type { SyncEvent } from '../../../sync/syncEngine'
@@ -122,7 +122,7 @@ function preserveHubOwnedMetadata(incoming: unknown, current: unknown): unknown 
 }
 
 const liveTextSchema = LiveTextDeltaSchema.extend({ sid: z.string() })
-const liveTextEndSchema = z.object({ sid: z.string(), streamId: z.string() })
+const liveTextEndSchema = z.object({ sid: z.string(), streamId: LiveTextStreamIdSchema })
 
 export type SessionHandlersDeps = {
     store: Store

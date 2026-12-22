@@ -5,7 +5,6 @@ import {
     type LiveTextDelta,
     type LiveTextKind
 } from '@hapi/protocol/liveText'
-import type { SyncEvent } from '../sync/syncEngine'
 import type { SSEManager } from './sseManager'
 
 const UNWATCH_DELAY_MS = 5_000
@@ -15,9 +14,9 @@ type Timer = ReturnType<typeof setTimeout>
 /**
  * Passes live text from a CLI to the clients looking at its session. Nothing
  * here touches the database. Text is kept in memory only while the session is
- * watched, so that further viewers and reconnects can catch up. A CLI that
- * loses its connection does not end its streams: viewers keep reading them until
- * it comes back or they leave.
+ * watched, so that further viewers and reconnects can catch up. When a CLI
+ * loses its connection, this may be the only copy left, so it is kept until a
+ * CLI writes this session again or the session ends.
  */
 export class LiveTextRelay {
     private readonly streams = new Map<string, Map<string, { kind: LiveTextKind; text: string }>>()
@@ -28,13 +27,12 @@ export class LiveTextRelay {
 
     constructor(
         private readonly sse: SSEManager,
-        private readonly sendWatch: (sessionId: string, active: boolean) => void
+        private readonly sendWatch: (sessionId: string, active: boolean) => void,
+        private readonly isConnected: (producer: string) => boolean
     ) {
         sse.setLiveSource({
             onViewersChanged: (sessionId, viewers) => this.handleViewers(sessionId, viewers),
-            snapshot: (sessionId) => [...this.streams.get(sessionId) ?? []].map(([streamId, stream]) => ({
-                type: 'message-delta', sessionId, streamId, kind: stream.kind, offset: 0, text: stream.text
-            }))
+            openStreams: (sessionId) => this.streams.get(sessionId)
         })
     }
 
@@ -53,25 +51,28 @@ export class LiveTextRelay {
         const current = streams?.get(delta.streamId)
         if (!current && (streams?.size ?? 0) >= LIVE_TEXT_MAX_STREAMS) return
         const text = applyLiveTextDelta(current?.text, delta)
-        if (text === null || text === current?.text) return
-        if (text.length > LIVE_TEXT_MAX_CHARS) {
+        if (text === null || text.length > LIVE_TEXT_MAX_CHARS) {
             this.handleEnd(sessionId, delta.streamId)
             return
         }
+        if (current?.text.startsWith(text)) return
+        // Viewers only ever append, so different text has to start over.
+        if (current && delta.offset === 0 && !text.startsWith(current.text)) this.handleEnd(sessionId, delta.streamId)
+        streams = this.streams.get(sessionId)
         if (!streams) this.streams.set(sessionId, streams = new Map())
         streams.set(delta.streamId, { kind: delta.kind, text })
-        const { streamId, kind, offset } = delta
-        this.sse.broadcastLive(sessionId, { type: 'message-delta', sessionId, streamId, kind, offset, text: delta.text })
+        this.sse.sendLive(sessionId)
     }
 
     handleEnd(sessionId: string, streamId: string): void {
-        if (!this.drop(sessionId, streamId)) return
-        this.sse.broadcastLive(sessionId, { type: 'message-delta-end', sessionId, streamId })
+        if (this.drop(sessionId, streamId)) this.sse.endLive(sessionId, streamId)
     }
 
     /** Clients drop these themselves when the completed message reaches them. */
     handleCompleted(sessionId: string, streamIds: string[]): void {
-        for (const streamId of streamIds) this.drop(sessionId, streamId)
+        for (const streamId of streamIds) {
+            if (this.drop(sessionId, streamId)) this.sse.forgetLive(sessionId, streamId)
+        }
     }
 
     clear(sessionId: string): void {
@@ -100,7 +101,8 @@ export class LiveTextRelay {
         const timer = setTimeout(() => {
             this.unwatchTimers.delete(sessionId)
             this.watched.delete(sessionId)
-            this.clear(sessionId)
+            const producer = this.producers.get(sessionId)
+            if (producer !== undefined && this.isConnected(producer)) this.clear(sessionId)
             this.sendWatch(sessionId, false)
         }, UNWATCH_DELAY_MS)
         timer.unref?.()

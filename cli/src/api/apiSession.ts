@@ -374,6 +374,7 @@ if (isReconnect) {
             logger.debug('[API] Socket disconnected:', reason)
             this.rpcHandlerManager.onSocketDisconnect()
             this.terminalManager.closeAll()
+            this.liveText.setWatched(false)
             if (!this.allowReconnect) {
                 try {
                     this.socket.io.opts.reconnection = false

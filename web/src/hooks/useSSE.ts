@@ -330,6 +330,10 @@ export function useSSE(options: {
     const subscriptionKey = useMemo(() => {
         return `${scope}|${subscription.all ? '1' : '0'}|${subscription.sessionId ?? ''}|${subscription.machineId ?? ''}`
     }, [scope, subscription.all, subscription.sessionId, subscription.machineId])
+    const liveSessionId = scope === 'full' ? subscription.sessionId : undefined
+    // Live text belongs to the subscription, not to the chat view: it must outlive
+    // a visit to another page of the session, and reconnects.
+    useEffect(() => liveSessionId ? () => resetLiveText(liveSessionId) : undefined, [liveSessionId])
 
     useEffect(() => {
         if (!options.enabled) {

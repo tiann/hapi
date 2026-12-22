@@ -99,9 +99,11 @@ export function endLiveText(sessionId: string, streamId: string): void {
 export function completeLiveText(sessionId: string, message: { id: string; content: unknown }): void {
     const session = sessions.get(sessionId)
     if (!session || session.streams.size === 0) return
+    let completed = false
     for (const streamId of getCompletedLiveStreamIds(message.content)) {
         const stream = session.streams.get(streamId)
         if (!stream) continue
+        completed = true
         stream.completedBy = message.id
         messagesShownLive.add(message.id)
         if (messagesShownLive.size > MAX_REMEMBERED_MESSAGES) {
@@ -109,14 +111,15 @@ export function completeLiveText(sessionId: string, message: { id: string; conte
         }
         const open = panelsOpen.get(streamId)
         if (open !== undefined) rememberPanelOpen(message.id, open)
-        // Publish now: the view must know before the chat renders the message.
-        dirty.add(sessionId)
-        if (publishTimer !== null) clearTimeout(publishTimer)
-        publish()
         setTimeout(() => {
             if (session.streams.get(streamId) === stream) endLiveText(sessionId, streamId)
         }, COMPLETED_LINGER_MS)
     }
+    if (!completed) return
+    // Publish now: the view must know before the chat renders the message.
+    dirty.add(sessionId)
+    if (publishTimer !== null) clearTimeout(publishTimer)
+    publish()
 }
 
 /** True when the reader already watched this message being written. */

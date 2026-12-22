@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import type { LiveTextKind } from '@hapi/protocol/liveText'
 import type { SyncEvent } from '../sync/syncEngine'
 import type { VisibilityState } from '../visibility/visibilityTracker'
 import type { VisibilityTracker } from '../visibility/visibilityTracker'
@@ -21,8 +22,8 @@ type SSEConnection = SSESubscription & {
     /** Counted as a viewer: handshake done, session-scoped and visible. */
     live: boolean
     liveReady: boolean
-    /** Skipped a live frame while backed up; needs a full copy next. */
-    liveStale: boolean
+    /** Characters of each open stream already written to this connection. */
+    liveSent: Map<string, number>
     /**
      * Non-null while a resumed connection is still writing its replay: live
      * broadcasts land here instead of on the wire so replayed events keep
@@ -46,13 +47,13 @@ const EVENT_BUFFER_CAPACITY = 256
  */
 const EVENT_BUFFER_MAX_BYTES = 2 * 1024 * 1024
 
-/** Above this backlog a connection skips live text frames and catches up later. */
+/** Above this backlog a connection gets no more live text until its writes drain. */
 const LIVE_BACKLOG_BYTES = 64 * 1024
+const LIVE_FRAME_CHARS = 16 * 1024
 
 type LiveTextSource = {
     onViewersChanged: (sessionId: string, viewers: number) => void
-    /** Every open stream of the session, each as one offset-0 frame. */
-    snapshot: (sessionId: string) => SyncEvent[]
+    openStreams: (sessionId: string) => ReadonlyMap<string, { kind: LiveTextKind; text: string }> | undefined
 }
 
 export class SSEManager {
@@ -108,7 +109,7 @@ export class SSEManager {
             pendingBytes: 0,
             live: false,
             liveReady: false,
-            liveStale: false,
+            liveSent: new Map(),
             pending: null
         }
 
@@ -332,8 +333,7 @@ export class SSEManager {
                     connection.inflight--
                     connection.inflightBytes -= eventBytes
                     // The agent may pause here, so do not wait for its next delta.
-                    if (connection.live && connection.liveStale && connection.inflightBytes <= LIVE_BACKLOG_BYTES
-                        && this.connections.has(connection.id)) this.sendLiveSnapshot(connection)
+                    this.pumpLive(connection)
                 })
             }
         } catch {
@@ -357,43 +357,56 @@ export class SSEManager {
     /** Re-evaluate a connection after its visibility changed. */
     refreshLive(id: string): void {
         const connection = this.connections.get(id)
-        if (!connection?.sessionId || !this.liveSource) return
+        if (!connection?.sessionId || connection.all || !this.liveSource) return
         const live = connection.liveReady && this.visibilityTracker.isVisibleConnection(id)
         if (live === connection.live) return
         connection.live = live
         this.liveSource.onViewersChanged(connection.sessionId, this.countViewers(connection.sessionId))
-        if (!live) return
-        // While backed up, the snapshot follows when the earlier writes drain.
-        if (connection.inflightBytes > LIVE_BACKLOG_BYTES) connection.liveStale = true
-        else this.sendLiveSnapshot(connection)
+        this.pumpLive(connection)
     }
 
-    /** Frames carry no id and skip the replay buffer: reconnects get a snapshot instead. */
-    broadcastLive(sessionId: string, event: SyncEvent): void {
-        let serialized: string | undefined
+    /** Send the session's viewers whatever live text they do not have yet. */
+    sendLive(sessionId: string): void {
         for (const connection of this.connections.values()) {
-            if (!connection.liveReady || connection.sessionId !== sessionId) continue
-            // Hidden pages keep the text they had, so they still need its end.
-            if (event.type === 'message-delta') {
-                if (!connection.live) continue
-                if (connection.inflightBytes > LIVE_BACKLOG_BYTES) {
-                    connection.liveStale = true
-                    continue
-                }
-                if (connection.liveStale) {
-                    this.sendLiveSnapshot(connection)
-                    continue
-                }
-            }
-            serialized ??= JSON.stringify(event)
-            this.write(connection, event, serialized)
+            if (connection.sessionId === sessionId) this.pumpLive(connection)
         }
     }
 
-    private sendLiveSnapshot(connection: SSEConnection): void {
-        connection.liveStale = false
-        for (const event of this.liveSource?.snapshot(connection.sessionId!) ?? []) {
-            this.write(connection, event, JSON.stringify(event))
+    /** Hidden pages keep the text they had, so they are told as well. */
+    endLive(sessionId: string, streamId: string): void {
+        const event: SyncEvent = { type: 'message-delta-end', sessionId, streamId }
+        const serialized = JSON.stringify(event)
+        for (const connection of this.connections.values()) {
+            if (connection.sessionId === sessionId && connection.liveSent.delete(streamId)) {
+                this.write(connection, event, serialized)
+            }
+        }
+    }
+
+    /** The completed message replaces the stream, so clients need no end. */
+    forgetLive(sessionId: string, streamId: string): void {
+        for (const connection of this.connections.values()) {
+            if (connection.sessionId === sessionId) connection.liveSent.delete(streamId)
+        }
+    }
+
+    /**
+     * Continue where this connection's copy of each stream stops. Frames carry
+     * no id and skip the replay buffer: a new connection starts from nothing.
+     */
+    private pumpLive(connection: SSEConnection): void {
+        if (!connection.live) return
+        const sessionId = connection.sessionId!
+        for (const [streamId, { kind, text }] of this.liveSource?.openStreams(sessionId) ?? []) {
+            for (let offset = connection.liveSent.get(streamId) ?? 0; offset < text.length;) {
+                if (connection.inflightBytes > LIVE_BACKLOG_BYTES || !this.connections.has(connection.id)) return
+                const event: SyncEvent = {
+                    type: 'message-delta', sessionId, streamId, kind, offset, text: text.slice(offset, offset + LIVE_FRAME_CHARS)
+                }
+                offset += event.text.length
+                connection.liveSent.set(streamId, offset)
+                this.write(connection, event, JSON.stringify(event))
+            }
         }
     }
 

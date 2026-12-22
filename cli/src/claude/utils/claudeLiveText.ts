@@ -20,6 +20,8 @@ export class ClaudeLiveText {
             if (message.subtype === 'compact_boundary') this.compacting = false
             return
         }
+        // A manual /compact may finish with only a result.
+        if (message.type === 'result') this.compacting = false
         if (message.type !== 'stream_event' || message.parent_tool_use_id || this.compacting) return
         const event = isObject(message.event) ? message.event : null
         if (!event) return

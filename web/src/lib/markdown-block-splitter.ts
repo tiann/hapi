@@ -1,10 +1,13 @@
 const FENCE = /^ {0,3}(`{3,}|~{3,})/
 const DEFINITION = /^ {0,3}\[(?!\^)[^\]]+\]:\s*(\S)?/
+const FOOTNOTE = /^ {0,3}\[\^[^\]\s]+\]:/
 const LIST_ITEM = /^ {0,3}(?:[-*+]|\d{1,9}[.)])\s/
 
 /**
  * Splits Markdown that is still being written into finished blocks and one open
  * block. Finished blocks never change, so only the open one is parsed again.
+ * A footnote is the exception: it needs its references in the same document, so
+ * it joins everything into one open block.
  */
 export class MarkdownBlockSplitter {
     blocks: readonly string[] = []
@@ -15,6 +18,7 @@ export class MarkdownBlockSplitter {
     private scanned = 0
     private fence: string | null = null
     private math = false
+    private joined = false
     private definitionLabel = ''
     private afterBlank = false
 
@@ -32,12 +36,13 @@ export class MarkdownBlockSplitter {
                 this.open = this.open.slice(this.scanned)
                 end = line.length
             }
-            this.track(line)
             this.scanned = end + 1
+            this.track(line)
         }
     }
 
     private startsBlock(line: string): boolean {
+        if (this.joined) return false
         // An unindented fence interrupts a paragraph even without a blank line.
         if (!this.fence && !this.math && /^(?:`{3}|~{3})/.test(line) && this.open.slice(0, this.scanned).trim()) return true
         if (!this.afterBlank || this.fence || this.math || !line.trim() || /^\s/.test(line)) return false
@@ -63,7 +68,16 @@ export class MarkdownBlockSplitter {
             if (definition?.[1]) this.definitions += `${line}\n`
             else if (this.definitionLabel && line.trim()) this.definitions += `${this.definitionLabel} ${line.trim()}\n`
             this.definitionLabel = definition && !definition[1] ? line : ''
+            if (!this.joined && FOOTNOTE.test(line)) this.join()
         }
         this.afterBlank = !line.trim() && this.open.trim() !== ''
+    }
+
+    private join(): void {
+        const before = this.blocks.join('')
+        this.blocks = []
+        this.open = before + this.open
+        this.scanned += before.length
+        this.joined = true
     }
 }

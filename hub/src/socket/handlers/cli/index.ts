@@ -160,6 +160,8 @@ export function registerCliHandlers(socket: CliSocketWithData, deps: CliHandlers
         socket.join(`session:${sessionId}`)
         // The CLI that writes this session answers with its open streams from the start.
         if (liveText?.isWatched(sessionId)) socket.emit('live-text:watch', { sessionId, active: true })
+        // Nobody is reading what a lost connection left behind, and this CLI does not know about it.
+        else liveText?.clear(sessionId)
     }
 
     const machineId = typeof auth?.machineId === 'string' ? auth.machineId : null
