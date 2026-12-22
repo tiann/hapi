@@ -40,7 +40,7 @@ describe('session read state', () => {
         } finally { store.close() }
     })
 
-    it('keeps the revision of a live reply across many swept reasoning snapshots', () => {
+    it('keeps the revision of a live reply across other messages', () => {
         const store = new Store(':memory:')
         try {
             const { id } = store.sessions.getOrCreateSession('s', {}, null, 'default')
@@ -51,6 +51,10 @@ describe('session read state', () => {
             // Sweeping leaves one row but a gap in the sequence numbers.
             for (let n = 1; n <= 60; n++) add({ type: 'reasoning', id: 'r', message: 'x'.repeat(n) })
             expect(add({ type: 'message', id: 'a', message: 'one two', streamSnapshot: true })).toBe(1)
+            // Another readable message in between is new; the reply is not.
+            expect(add({ type: 'message', message: 'other', live: false })).toBe(2)
+            expect(add({ type: 'message', id: 'a', message: 'one two three', streamSnapshot: true })).toBe(1)
+            expect(add({ type: 'message', id: 'a', message: 'one two three.', streamSnapshot: true, live: false })).toBe(3)
         } finally { store.close() }
     })
 

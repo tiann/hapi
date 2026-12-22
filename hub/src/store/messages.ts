@@ -251,8 +251,9 @@ export function addMessage(
 }
 
 /**
- * Revision of the live snapshot that `content` replaces, or `null` when it is
- * not a later snapshot of the newest counted text stream.
+ * Revision of the live snapshot that `content` replaces, or `null` when it does
+ * not continue a live text stream. Matches the rows deleteLiveTextSnapshots
+ * removes once `content` is stored: same stream, same window of stored rows.
  *
  * A growing reply is one new message, not one per snapshot. Counting every
  * snapshot made each of them patch the session on every client and made every
@@ -261,20 +262,14 @@ export function addMessage(
 function getReplacedSnapshotRevision(db: Database, sessionId: string, content: unknown, beforeSeq: number): number | null {
     const streamId = getTextLiveStreamId(content)
     if (streamId === null) return null
-    // Same window as the sweep: stored rows, not sequence numbers, because
-    // swept snapshots leave gaps.
-    const row = prepareCached(db, `
+    const rows = prepareCached(db, `
         SELECT content, content_revision FROM messages
-        WHERE session_id = ? AND seq = (
-            SELECT MAX(seq) FROM (
-                SELECT seq, content_revision FROM messages
-                WHERE session_id = ? AND seq < ?
-                ORDER BY seq DESC
-                LIMIT ?
-            ) WHERE content_revision > 0
-        )
-    `).get(sessionId, sessionId, beforeSeq, REASONING_SNAPSHOT_LOOKBACK) as Pick<DbMessageRow, 'content' | 'content_revision'> | undefined
-    return row && getTextLiveStreamId(decodeMessageContent(row.content)) === streamId ? row.content_revision : null
+        WHERE session_id = ? AND seq < ?
+        ORDER BY seq DESC
+        LIMIT ?
+    `).all(sessionId, beforeSeq, REASONING_SNAPSHOT_LOOKBACK - 1) as Array<Pick<DbMessageRow, 'content' | 'content_revision'>>
+    return rows.find((row) => row.content_revision > 0
+        && getTextLiveStreamId(decodeMessageContent(row.content)) === streamId)?.content_revision ?? null
 }
 
 /**
