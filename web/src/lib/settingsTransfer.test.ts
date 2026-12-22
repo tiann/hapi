@@ -49,6 +49,7 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi-mention-inactive-collapsed',
     'hapi-session-list-machine-filter',
     'hapi.scratchlist-collapsed.v1.',
+    'hapi-share-preview-fullscreen',
     // Onboarding and dismissals
     'hapi.nativeAppPromo.v1',
     'hapi.fue.v1.',
@@ -56,6 +57,11 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi-voice-context-notice',
     'hapi.scratchlist.v2.banner-dismissed.',
     'hapi.scratchlist.v2.migrated.',
+    // Not storage keys: CSS class names
+    'hapi-share-export-root',
+    'hapi-share-hidden-content-spacer',
+    'hapi-share-preview-root',
+    'hapi-share-preview-scroll',
     // Not storage keys: event names and the export file format tag
     'hapi-web-settings',
     'hapi-chat-shortcuts-change',
