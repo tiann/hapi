@@ -1,10 +1,25 @@
-import { describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it } from 'bun:test'
 import { WORK_GRAPH_MAX_SUMMARY } from '@hapi/protocol'
 import type { Metadata, SessionPatch, SyncEvent } from '@hapi/protocol/types'
 import { RpcRegistry } from '../socket/rpcRegistry'
 import { Store } from '../store'
 import { SessionCache } from './sessionCache'
 import { SyncEngine } from './syncEngine'
+
+// stop() before close so the 5s inactivity tick cannot outlive the store
+// and throw "Cannot use a closed database" between tests (tiann/hapi#2970).
+const liveEngines: Array<{ engine: SyncEngine; store: Store }> = []
+afterEach(() => {
+    for (const { engine, store } of liveEngines.splice(0)) {
+        engine.stop()
+        store.close()
+    }
+})
+
+function trackEngine(store: Store, engine: SyncEngine): SyncEngine {
+    liveEngines.push({ engine, store })
+    return engine
+}
 
 /**
  * Regression guard for the in-place-mutation interaction between
@@ -31,12 +46,12 @@ import { SyncEngine } from './syncEngine'
 describe('SyncEngine.handleRealtimeEvent dedup-on-metadata-change', () => {
     function makeEngine(): { engine: SyncEngine; cache: SessionCache; dedupCalls: string[] } {
         const store = new Store(':memory:')
-        const engine = new SyncEngine(
+        const engine = trackEngine(store, new SyncEngine(
             store,
             {} as never,
             new RpcRegistry(),
             { broadcast() {} } as never
-        )
+        ))
         const cache = (engine as unknown as { sessionCache: SessionCache }).sessionCache
         const dedupCalls: string[] = []
         const originalDedup = cache.deduplicateByAgentSessionId.bind(cache)
@@ -215,7 +230,8 @@ describe('SyncEngine.handleRealtimeEvent dedup-on-metadata-change', () => {
 
 describe('SyncEngine.handleRealtimeEvent native id dedup outcome', () => {
     it('keeps duplicates apart when a metadata patch changes no native id', async () => {
-        const engine = new SyncEngine(new Store(':memory:'), {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        const store = new Store(':memory:')
+        const engine = trackEngine(store, new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never))
         const cache = (engine as unknown as { sessionCache: SessionCache }).sessionCache
         const base = { path: '/tmp', host: 'h', machineId: 'm1', flavor: 'codex', codexSessionId: 'thread-shared' }
         const first = cache.getOrCreateSession('name-only-1', base, null, 'default')
@@ -241,7 +257,8 @@ describe('SyncEngine.handleRealtimeEvent native id dedup outcome', () => {
     })
 
     it('merges duplicates when a metadata patch only records the missing machine id', async () => {
-        const engine = new SyncEngine(new Store(':memory:'), {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        const store = new Store(':memory:')
+        const engine = trackEngine(store, new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never))
         const cache = (engine as unknown as { sessionCache: SessionCache }).sessionCache
         const base = { path: '/tmp', host: 'h', flavor: 'codex', codexSessionId: 'thread-shared' }
         const first = cache.getOrCreateSession('machine-late-1', { ...base, machineId: 'm1' }, null, 'default')
@@ -266,12 +283,12 @@ describe('SyncEngine.handleRealtimeEvent native id dedup outcome', () => {
 describe('SyncEngine.handleRealtimeEvent notify → work-graph ingest', () => {
     function makeEngine(): { engine: SyncEngine; store: Store } {
         const store = new Store(':memory:')
-        const engine = new SyncEngine(
+        const engine = trackEngine(store, new SyncEngine(
             store,
             {} as never,
             new RpcRegistry(),
             { broadcast() {} } as never
-        )
+        ))
         engine.setHubOwnerUserId(7)
         return { engine, store }
     }
@@ -541,12 +558,12 @@ describe('SyncEngine DSH native-id dedup triggers', () => {
 
     function makeEngine() {
         const store = new Store(':memory:')
-        const engine = new SyncEngine(
+        const engine = trackEngine(store, new SyncEngine(
             store,
             {} as never,
             new RpcRegistry(),
             { broadcast() {} } as never
-        )
+        ))
         const cache = (engine as unknown as { sessionCache: SessionCache }).sessionCache
         const dedupCalls: string[] = []
         const originalDedup = cache.deduplicateByAgentSessionId.bind(cache)
