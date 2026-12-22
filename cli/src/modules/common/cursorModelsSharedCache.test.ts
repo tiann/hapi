@@ -141,6 +141,39 @@ describe('cursorModelsSharedCache', () => {
         ]);
     });
 
+    test('does not release a successor catalog lock', () => {
+        const lockPath = join(testHapiHome, 'cache', 'cursor-models.json.lock');
+        mkdirSync(join(testHapiHome, 'cache'), { recursive: true });
+        _setOnBeforeSharedCursorModelsCacheRenameForTests(() => {
+            writeFileSync(lockPath, JSON.stringify({ pid: process.pid, token: 'successor-token' }), 'utf8');
+        });
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=true]'
+        });
+
+        expect(readFileSync(lockPath, 'utf8')).toContain('successor-token');
+    });
+
+    test('recovers a dead catalog lock without treating a live successor as stale', () => {
+        mkdirSync(join(testHapiHome, 'cache'), { recursive: true });
+        writeFileSync(
+            join(testHapiHome, 'cache', 'cursor-models.json.lock'),
+            JSON.stringify({ pid: 2_147_483_646, token: 'dead-owner' }),
+            'utf8'
+        );
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=true]'
+        });
+
+        expect(readSharedCursorModelsCache()?.currentModelId).toBe('composer-2.5[fast=true]');
+    });
+
     test('ignores pre-versioned cache files that carry synthesized wire ids', () => {
         // v1 files carried `[fast=…]` wires Cursor rejects; a runner must re-probe
         // instead of serving them forever (listCursorModels trusts the cache).
