@@ -101,6 +101,9 @@ class SyncEventRouter(private val targets: SyncTargets) {
 
             is SyncEvent.Toast -> targets.onToast(event)
 
+            // Live text belongs to the open chat, which reads it itself.
+            is SyncEvent.MessageDelta,
+            is SyncEvent.MessageDeltaEnd,
             is SyncEvent.Heartbeat,
             is SyncEvent.ConnectionChanged,
             is SyncEvent.Unknown,
