@@ -50,6 +50,17 @@ function turnTimestamp(value: unknown): number | undefined {
 }
 
 /** Canonical V2 stream only. Stable message IDs also deduplicate snapshot replay at the hub. */
+/**
+ * The converter only knows the deltas of native reasoning, and those can have a
+ * hole after a reconnect. The completed item has the whole text.
+ */
+function withReasoningText(item: Record<string, unknown>): Record<string, unknown> {
+    const text = [item.summary, item.content]
+        .map(parts => Array.isArray(parts) ? parts.filter(part => typeof part === 'string' && part).join('\n\n') : '')
+        .find(Boolean);
+    return text ? { ...item, text } : item;
+}
+
 export class SharedCodexProjection {
     private converter = new AppServerEventConverter();
     private readonly roundDuration = new CodexRoundDuration();
@@ -57,7 +68,10 @@ export class SharedCodexProjection {
     private readonly emitted = new Set<string>();
     /** Items whose start was seen live, so their deltas have no gap in front. */
     private readonly liveItems = new Set<string>();
-    /** Stored unfinished text by stream id, until its full item arrives. Native history cannot replay it. */
+    /**
+     * Text of the last unfinished turn by stream id, until its full item arrives.
+     * Native history cannot replay it.
+     */
     private readonly partials = new Map<string, Record<string, unknown>>();
     private readonly turns = new Map<string, string>();
     private readonly turnModels = new Map<string, string>();
@@ -84,9 +98,7 @@ export class SharedCodexProjection {
     // history uses a new projection/view instead of this reconnect path.
     reset(): void {
         this.converter = new AppServerEventConverter(); this.emitted.clear(); this.generation.reset();
-        // Deltas may have been lost with the connection, so open streams stop
-        // growing. Their text stays until the item completes or its turn ends.
-        this.liveItems.clear();
+        this.freezeLiveText();
     }
 
     /**
@@ -100,6 +112,8 @@ export class SharedCodexProjection {
         this.converter = new AppServerEventConverter(); this.emitted.clear();
         for (const streamId of this.partials.keys()) this.sendPartial(streamId);
     }
+    /** Deltas may be lost from here on, so open streams keep their text but stop growing. */
+    freezeLiveText(): void { this.liveItems.clear(); }
     private sendPartial(streamId: string): void {
         this.session.sendAgentMessage(this.partials.get(streamId), `${streamId}:partial`);
     }
@@ -140,12 +154,13 @@ export class SharedCodexProjection {
     /** Runs after the item or turn produced its messages, which complete their own streams. */
     private closeLiveText(method: string, params: Record<string, unknown>, turnId: string | undefined): void {
         const itemId = string(record(params.item).id);
-        if (method === 'item/completed' && itemId && this.liveItems.delete(itemId)) {
+        if (method === 'item/completed' && itemId) {
+            this.liveItems.delete(itemId);
             for (const type of ['agent_message', 'agent_reasoning']) {
                 this.session.liveText.discard(this.messageId(`${turnId ?? 'thread'}:${itemId}:${type}`));
             }
         } else if (method === 'turn/completed') {
-            this.liveItems.clear();
+            this.freezeLiveText();
             this.storeUnfinishedText();
         }
     }
@@ -159,7 +174,9 @@ export class SharedCodexProjection {
     storeUnfinishedText(turnPrefix = ''): void {
         if (this.parentThreadId) return;
         const prefix = this.messageId('');
-        for (const { streamId, text } of this.session.liveText.interrupt(prefix + turnPrefix)) {
+        const unfinished = this.session.liveText.interrupt(prefix + turnPrefix);
+        if (unfinished.length > 0) this.partials.clear();
+        for (const { streamId, text } of unfinished) {
             const turnId = streamId.slice(prefix.length, streamId.indexOf(':', prefix.length));
             this.partials.set(streamId, { type: 'message', message: text, id: streamId, streamSnapshot: true, live: true,
                 ...(turnId !== 'thread' ? { turn_id: turnId } : {}) });
@@ -291,7 +308,8 @@ export class SharedCodexProjection {
         }
         const liveRoot = !fromHistory && !this.parentThreadId;
         if (liveRoot) this.streamLiveText(method, p, turnId);
-        const events = this.converter.handleNotification(method, params);
+        const events = this.converter.handleNotification(method, liveRoot && method === 'item/completed' && item.type === 'reasoning'
+            ? { ...p, item: withReasoningText(item) } : params);
         // Only a live root-turn feed reaches the generation ledger: history
         // replays re-project old items, and child threads summarize nowhere.
         for (const event of events) {
