@@ -38,15 +38,18 @@ export async function runMuseai(opts: {
         startingMode
     }
 
-    // KNOWN GAP (tiann/hapi#3035, declined on #3033 after review): when
-    // existingSessionId is unset, this always bootstraps a NEW HAPI session
-    // row, even if opts.resumeSessionId (below) points at a native
-    // conversation some other HAPI row already owns — there is no
-    // lookup-by-native-id before creating the row. museai's
-    // nativeIdDedupPolicy is null by design (no hub dedup resolver exists
-    // for this flavor), and runDsh.ts has the identical bootstrap shape, so
-    // fixing this needs dedup built out for both flavors, not a museai-only
-    // patch.
+    // Without existingSessionId this always bootstraps a NEW HAPI session
+    // row, and museai's nativeIdDedupPolicy is null by design (no hub
+    // dedup resolver exists for this flavor) — so a resumeSessionId here
+    // would otherwise bind a native conversation some other HAPI row
+    // already owns to a second, fresh row, splitting the transcript (the
+    // one reachable caller is `hapi museai --resume <id>` without
+    // `--existing-session-id`; `hapi resume` and runner respawns always
+    // supply existingSessionId). Reject it instead of guessing; `hapi
+    // resume` is the supported path to reopen a tracked conversation.
+    if (!opts.existingSessionId && opts.resumeSessionId) {
+        throw new Error('Use "hapi resume <session-id>" to reopen a Muse.ai conversation; --resume without --existing-session-id is not supported.')
+    }
     const bootstrap = opts.existingSessionId
         ? await bootstrapExistingSession({
             sessionId: opts.existingSessionId,
