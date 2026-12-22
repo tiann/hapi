@@ -4487,6 +4487,23 @@ describe('AgyAcpRemoteLauncher steer confirmed from the transcript', () => {
         queue.close();
         await run;
     });
+
+    it('skips malformed USER_INPUT rows with null or non-string content during turn cleanup without crashing', async () => {
+        const backend = new FakeAgyBackend();
+        const { queue, client, run, release } = await heldTurn(backend);
+        // Write malformed USER_EXPLICIT USER_INPUT rows (null and object content) on a turn with no steers.
+        writeSteps([
+            { source: 'USER_EXPLICIT', type: 'USER_INPUT', content: null as unknown as string },
+            { source: 'USER_EXPLICIT', type: 'USER_INPUT', content: { unexpected: true } as unknown as string },
+            userInput('run the tests'),
+            modelStep()
+        ]);
+
+        release();
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        queue.close();
+        await run;
+    });
 });
 
 describe('AgyAcpRemoteLauncher questions (agy ask_question)', () => {

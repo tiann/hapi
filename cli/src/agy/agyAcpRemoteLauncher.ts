@@ -307,8 +307,9 @@ type ParsedAgyUserRequest =
  * malformed or ambiguous wrapper boundaries so malformed rows never confirm
  * steers or establish a prompt boundary.
  */
-function parseAgyUserRequest(content: string | undefined): ParsedAgyUserRequest {
+function parseAgyUserRequest(content: unknown): ParsedAgyUserRequest {
     if (content === undefined) return { kind: 'empty' };
+    if (typeof content !== 'string') return { kind: 'invalid' };
     const trimmed = content.trim();
     if (!trimmed) return { kind: 'empty' };
     const openTag = '<USER_REQUEST>';
@@ -1682,7 +1683,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 this.syncTranscriptCursor();
                 turnStartStepIndex = this.lastTranscriptStepIndex;
                 const freshBoundary = readFreshAgyTranscriptLatestStepIndex(this.brainDir, acpSessionId);
-                this.reconcilePriorUnseenBeforeTurn(acpSessionId, freshBoundary);
+                try {
+                    this.reconcilePriorUnseenBeforeTurn(acpSessionId, freshBoundary);
+                } catch (error) {
+                    logger.debug('[agy-acp] pre-turn unseen user-row scan failed', error);
+                }
                 turn.promptAfterStepIndex = freshBoundary;
                 if (freshBoundary !== null) this.watchSteerTranscript(turn);
                 commandWindowAfterStepIndex = turnStartStepIndex;
@@ -1800,7 +1805,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             const endedCleanly = !turn.aborted && !this.backendLost;
             this.stopSteerTranscriptWatch(turn);
             this.reconcileSteerTranscriptSafely(turn);
-            this.recordUnseenTurnUserRows(turn);
+            this.recordUnseenTurnUserRowsSafely(turn);
             for (const hold of turn.cancelledSteers) {
                 hold();
             }
@@ -2472,6 +2477,14 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
+    private recordUnseenTurnUserRowsSafely(turn: AgyTurn): void {
+        try {
+            this.recordUnseenTurnUserRows(turn);
+        } catch (error) {
+            logger.debug('[agy-acp] unseen user-row bookkeeping failed', error);
+        }
+    }
+
     /**
      * Records any user rows from a finishing turn that have not yet appeared in
      * transcript.jsonl so a late flush into the next turn cannot spoof the next
@@ -2590,6 +2603,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 }
             }
         }
+        // Retain at most one unresolved prompt entry when `promptStepIndex` was
+        // not established: if an observed row already decremented a matching
+        // prior-turn entry (1 -> 0) and became `ambiguousPromptStepIndex`,
+        // re-recording this prompt keeps the residual count bounded at 1 so a
+        // genuine late flush (prior steer at step N, this prompt late in the
+        // next turn) still cannot falsely confirm a dropped same-text steer,
+        // while any distinct steer or prompt resolves the ambiguity immediately.
         if (turn.sentAt !== null && !turn.promptRefused && turn.promptStepIndex === null) {
             if (turn.promptTranscriptText) {
                 this.priorTurnUnseenUserTexts.set(
