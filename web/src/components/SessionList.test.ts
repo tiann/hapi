@@ -7,7 +7,6 @@ import {
     collectOffscreenBlockers,
     computeEffectiveViewportTop,
     computeOpenSessionTickRatio,
-    computeTickHintGutterPx,
     deduplicateSessionsByAgentId,
     isSessionRowFullyVisible,
     isSessionRowInsideCollapsedPanel,
@@ -1899,22 +1898,5 @@ describe('computeEffectiveViewportTop', () => {
 
     it('is a no-op with no sticky headers', () => {
         expect(computeEffectiveViewportTop(10, [])).toBe(10)
-    })
-})
-
-describe('computeTickHintGutterPx', () => {
-    it('returns the real reserved width for a classic scrollbar, whatever its actual width is', () => {
-        // The documented assumption (10px) and a wider one (17px, roughly
-        // Windows' default) both measure correctly — nothing is hardcoded.
-        expect(computeTickHintGutterPx(410, 400)).toBe(10)
-        expect(computeTickHintGutterPx(417, 400)).toBe(17)
-    })
-
-    it('is zero for an overlay scrollbar, which reserves no layout width at all', () => {
-        expect(computeTickHintGutterPx(400, 400)).toBe(0)
-    })
-
-    it('never goes negative', () => {
-        expect(computeTickHintGutterPx(395, 400)).toBe(0)
     })
 })

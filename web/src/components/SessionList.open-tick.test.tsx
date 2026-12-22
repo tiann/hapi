@@ -9,7 +9,6 @@ import { SessionList } from './SessionList'
 const PROJECT_PATH = '/work/proj'
 const OPEN_SESSION_ID = 's-open'
 const TICK_SELECTOR = '.session-list-open-tick'
-const HINT_SELECTOR = '.session-list-open-tick-hint'
 
 const originalResizeObserver = Object.getOwnPropertyDescriptor(globalThis, 'ResizeObserver')
 let observers: TestResizeObserver[] = []
@@ -132,12 +131,6 @@ function stubLayout(container: HTMLElement, row: HTMLElement, layout: Layout) {
     })
     Object.defineProperty(container, 'clientHeight', { configurable: true, get: () => STUB_CLIENT_HEIGHT })
     Object.defineProperty(container, 'scrollTop', { configurable: true, get: () => OFFSCREEN_SCROLL_TOP })
-    // Classic (non-overlay) scrollbar reserving the documented 10px gutter by
-    // default, so the hint is interactive unless a test explicitly simulates
-    // overlay scrollbars (offsetWidth === clientWidth) or a different width
-    // via these same properties.
-    Object.defineProperty(container, 'offsetWidth', { configurable: true, get: () => 410 })
-    Object.defineProperty(container, 'clientWidth', { configurable: true, get: () => 400 })
     // `bottom` is a real `DOMRect` field (computed from `top + height`) that
     // `isSessionRowFullyVisible` reads — a plain `{top, height}` literal cast
     // to `DOMRect` has no such field, so it must be set explicitly here or
@@ -346,61 +339,5 @@ describe('SessionList open-session scroll tick', () => {
         resize(container)
         await flushTick()
         expect(document.querySelector(TICK_SELECTOR)).toBeNull()
-    })
-
-    it('marks the hover hint non-interactive when the scrollbar reserves no real gutter (overlay scrollbar)', async () => {
-        renderList()
-        const { container, row } = listParts()
-
-        stubLayout(container, row, { scrollHeight: 1000, rowTop: 300 })
-        // Overlay scrollbars reserve zero layout width — offsetWidth equals
-        // clientWidth — so the hint's assumed position isn't real empty
-        // space here, and the attribute that enables its pointer-events
-        // must not be set.
-        Object.defineProperty(container, 'offsetWidth', { configurable: true, get: () => 400 })
-        Object.defineProperty(container, 'clientWidth', { configurable: true, get: () => 400 })
-        resize(container)
-        await flushTick()
-
-        const hint = document.querySelector<HTMLElement>(HINT_SELECTOR)
-        expect(hint).toBeTruthy()
-        expect(hint!.hasAttribute('data-gutter-reserved')).toBe(false)
-        // Still positioned at the (zero) measured gutter rather than a
-        // hardcoded guess, even though it's non-interactive here.
-        expect(hint!.style.left).toBe('0px')
-    })
-
-    it('marks the hover hint interactive and positions it at the real measured gutter width, for a 10px classic scrollbar', async () => {
-        renderList()
-        const { container, row } = listParts()
-
-        // Default stub: offsetWidth - clientWidth = 10px, the documented
-        // assumption. A fixed >=16px threshold would wrongly disable this.
-        stubLayout(container, row, { scrollHeight: 1000, rowTop: 300 })
-        resize(container)
-        await flushTick()
-
-        const hint = document.querySelector<HTMLElement>(HINT_SELECTOR)
-        expect(hint).toBeTruthy()
-        expect(hint!.hasAttribute('data-gutter-reserved')).toBe(true)
-        expect(hint!.style.left).toBe('10px')
-    })
-
-    it('repositions the hint to match a wider classic scrollbar instead of leaving it inside the gutter', async () => {
-        renderList()
-        const { container, row } = listParts()
-
-        stubLayout(container, row, { scrollHeight: 1000, rowTop: 300 })
-        // A Windows-style ~17px scrollbar: a fixed 10px offset would leave
-        // the hint's whole hit area inside the scrollbar's own track.
-        Object.defineProperty(container, 'offsetWidth', { configurable: true, get: () => 417 })
-        Object.defineProperty(container, 'clientWidth', { configurable: true, get: () => 400 })
-        resize(container)
-        await flushTick()
-
-        const hint = document.querySelector<HTMLElement>(HINT_SELECTOR)
-        expect(hint).toBeTruthy()
-        expect(hint!.hasAttribute('data-gutter-reserved')).toBe(true)
-        expect(hint!.style.left).toBe('17px')
     })
 })

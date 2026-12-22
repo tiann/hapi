@@ -693,33 +693,6 @@ html:has(.chat-scroll-y) #root {
     box-shadow: 0 0 0 1px var(--app-bg);
 }
 
-/*
- * Explains the mark above via a hover target, separately from it, so the
- * mark itself can stay `pointer-events: none`. `left` is set inline from the
- * component's own measurement of the scrollbar's actual reserved width, so
- * it sits in the session list's `pl-1.5` (6px) padding right after the real
- * gutter — dead space before any row's actual content starts — regardless of
- * how wide that gutter actually is. An overlay scrollbar reserves none of
- * it, so this only captures pointer events where a hover-capable pointer
- * device confirms (below) the component has also measured real gutter
- * space; otherwise it stays `pointer-events: none` and sits harmlessly
- * under real content.
- */
-.session-list-open-tick-hint {
-    position: absolute;
-    z-index: 10;
-    width: 6px;
-    height: 6px;
-    margin-top: -3px;
-    pointer-events: none;
-}
-
-@media (hover: hover) and (pointer: fine) {
-    .session-list-open-tick-hint[data-gutter-reserved] {
-        pointer-events: auto;
-    }
-}
-
 /* Desktop sidebar: use custom width from CSS variable.
    Kept in sync with the Tailwind `split` breakpoint (see tailwind.config.ts)
    so the sidebar width/resize applies as soon as the split view appears on

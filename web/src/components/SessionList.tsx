@@ -1541,20 +1541,6 @@ export function computeEffectiveViewportTop(
     return effectiveTop
 }
 
-/**
- * The open-tick hover hint sits immediately past the scroll container's
- * actual scrollbar gutter, inside the session list's own fixed left padding
- * — dead space before any row's real content starts regardless of how wide
- * the gutter itself is. `offsetWidth - clientWidth` is that real reserved
- * width; an overlay scrollbar (Safari, touch/mobile) reports zero regardless
- * of its visual width, since it never takes layout space. A fixed assumed
- * gutter width would either disable the hint on a narrower classic scrollbar
- * or leave it sitting inside a wider one — this measures instead of guessing.
- */
-export function computeTickHintGutterPx(offsetWidth: number, clientWidth: number): number {
-    return Math.max(0, offsetWidth - clientWidth)
-}
-
 /** True when the row sits inside any closed `.collapsible-panel` ancestor (group collapsed). */
 export function isSessionRowInsideCollapsedPanel(row: Element): boolean {
     return row.closest('.collapsible-panel:not([data-open])') != null
@@ -4825,16 +4811,16 @@ export function SessionList(props: {
     }, [props.onRefresh, refetchScratchlistSessionIds, showScratchlistOnly])
 
     // Visual-only tick on the session-list scroll rail showing where the open
-    // session sits in the whole list, plus a separate hover target (outside
-    // the scrollbar gutter) that explains it — the mark itself stays
-    // `pointer-events: none` so it never intercepts a click or drag meant for
-    // the native scrollbar beneath it. Hidden when the row is filtered out or
-    // collapsed away so it never points somewhere wrong.
+    // session sits in the whole list. `pointer-events: none` so it never
+    // intercepts a click or drag meant for the native scrollbar beneath it —
+    // deliberately non-interactive, with no hover explanation, after an
+    // explanatory hover target kept surfacing new edge cases (scrollbar
+    // click-through, overlay scrollbars, font-scale sizing, wheel-scroll
+    // propagation) disproportionate to its value; the mark's position and
+    // the existing row highlight carry the feature on their own. Hidden when
+    // the row is filtered out or collapsed away so it never points somewhere
+    // wrong.
     const [openSessionTickRatio, setOpenSessionTickRatio] = useState<number | null>(null)
-    // The hint is positioned past the measured scrollbar gutter, not a fixed
-    // guess — see `computeTickHintGutterPx`. Zero means an overlay scrollbar:
-    // no real dead space exists there, so the hint stays non-interactive.
-    const [tickHintGutterPx, setTickHintGutterPx] = useState(0)
     useEffect(() => {
         const container = scrollContainerRef.current
         if (!container || !selectedSessionId) {
@@ -4892,7 +4878,6 @@ export function SessionList(props: {
                     tickRatio,
                 })
                 setOpenSessionTickRatio(visible ? tickRatio : null)
-                setTickHintGutterPx(computeTickHintGutterPx(container.offsetWidth, container.clientWidth))
             })
         }
 
@@ -5885,20 +5870,11 @@ export function SessionList(props: {
             </QuickUnpinFocusContext.Provider>
             </div>
             {openSessionTickRatio != null ? (
-                <>
-                    <span
-                        className="session-list-open-tick"
-                        style={{ top: `${openSessionTickRatio * 100}%` }}
-                        aria-hidden="true"
-                    />
-                    <span
-                        className="session-list-open-tick-hint"
-                        style={{ top: `${openSessionTickRatio * 100}%`, left: `${tickHintGutterPx}px` }}
-                        title={t('sessions.openTick.tooltip')}
-                        data-gutter-reserved={tickHintGutterPx > 0 || undefined}
-                        aria-hidden="true"
-                    />
-                </>
+                <span
+                    className="session-list-open-tick"
+                    style={{ top: `${openSessionTickRatio * 100}%` }}
+                    aria-hidden="true"
+                />
             ) : null}
             </div>
             <ConfirmDialog
