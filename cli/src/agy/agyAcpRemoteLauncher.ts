@@ -519,6 +519,7 @@ type AgyTurn = {
     promptStepIndex: number | null;
     promptRefused: boolean;
     ingestedUserStepIndices: Set<number>;
+    observedPostPromptEmptyStepIndices: number[];
     pendingSteerTranscriptRows: Array<{
         stepIndex: number;
         rawText: string;
@@ -1608,6 +1609,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             promptStepIndex: null,
             promptRefused: false,
             ingestedUserStepIndices: new Set(),
+            observedPostPromptEmptyStepIndices: [],
             pendingSteerTranscriptRows: [],
             steerTranscriptTimer: null,
             answeredSteers: [],
@@ -2108,20 +2110,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         turn.steers.push(settled);
         turn.steersTaken += 1;
         steerCounted = true;
-        turn.steerAnswers.push(steer.answered.then((answer) => {
-            // A refused steer leaves no transcript row; it stops matching
-            // now, before HAPI drains output and puts it back in the queue,
-            // and any row waiting on it can settle immediately.
-            if (answer === 'refused' && !resolved) {
-                forgetEcho();
-                if (this.turn === turn) {
-                    this.reconcilePendingSteerTranscriptRows(turn);
-                }
-            }
-            if (this.turn === turn) {
-                turn.answeredAt = Date.now();
-            }
-        }));
         // agy echoes a steer (user_message_chunk) when it folds it into the
         // turn, which is the moment it belongs in the transcript; the request
         // itself is only answered when the turn ends.
@@ -2146,6 +2134,26 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             cancelled: false
         };
         turn.steerSignals.push(steerSignal);
+        turn.steerAnswers.push(steer.answered.then((answer) => {
+            // A cancelled or indeterminate answer arrives before late output
+            // drains; mark the steer immediately so any echo during the drain
+            // cannot commit it ahead of a competing identical steer.
+            if (answer === 'cancelled' || answer === 'lost') {
+                steerSignal.cancelled = true;
+            }
+            // A refused steer leaves no transcript row; it stops matching
+            // now, before HAPI drains output and puts it back in the queue,
+            // and any row waiting on it can settle immediately.
+            if (answer === 'refused' && !resolved) {
+                forgetEcho();
+                if (this.turn === turn) {
+                    this.reconcilePendingSteerTranscriptRows(turn);
+                }
+            }
+            if (this.turn === turn) {
+                turn.answeredAt = Date.now();
+            }
+        }));
         turn.abandonSteers.push(markIndeterminate);
         this.watchSteerTranscript(turn);
 
@@ -2465,6 +2473,59 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 this.priorTurnUnseenUnknownCount += 1;
             }
         }
+        if (
+            turn.promptStepIndex !== null
+            && acpSessionId
+            && turn.steerSignals.some((entry) => !entry.recorded && !entry.transcriptText)
+        ) {
+            const read = readFreshAgyTranscriptStepsAfter(
+                this.brainDir,
+                acpSessionId,
+                Math.max(turn.promptStepIndex, turn.steerTranscriptCursor)
+            );
+            if (read.ok) {
+                let blockedByTruncated = false;
+                for (const step of [...read.steps].sort((a, b) => a.step_index - b.step_index)) {
+                    if (step.step_index <= turn.promptStepIndex) continue;
+                    if (step.type !== 'USER_INPUT' || step.source !== 'USER_EXPLICIT') {
+                        if (!blockedByTruncated) {
+                            turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
+                        }
+                        continue;
+                    }
+                    if (turn.ingestedUserStepIndices.has(step.step_index)) {
+                        if (!blockedByTruncated) {
+                            turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
+                        }
+                        continue;
+                    }
+                    if (isTruncatedUserInputContent(step)) {
+                        blockedByTruncated = true;
+                        continue;
+                    }
+                    const parsed = parseAgyUserRequest(step.content);
+                    if (parsed.kind === 'empty') {
+                        turn.observedPostPromptEmptyStepIndices.push(step.step_index);
+                        turn.ingestedUserStepIndices.add(step.step_index);
+                        if (!blockedByTruncated) {
+                            turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
+                        }
+                    }
+                }
+            }
+        }
+        const unrecordedImageSteers = turn.steerSignals
+            .filter((entry) => !entry.recorded && !entry.transcriptText)
+            .sort((a, b) => (a.afterStepIndex ?? Number.POSITIVE_INFINITY) - (b.afterStepIndex ?? Number.POSITIVE_INFINITY));
+        const observedEmptySteps = [...new Set(turn.observedPostPromptEmptyStepIndices)].sort((a, b) => a - b);
+        const matchedImageSteers = new Set<AgyTurn['steerSignals'][number]>();
+        for (const stepIndex of observedEmptySteps) {
+            const owner = unrecordedImageSteers.find(
+                (entry) => !matchedImageSteers.has(entry)
+                    && (entry.afterStepIndex === null || entry.afterStepIndex < stepIndex)
+            );
+            if (owner) matchedImageSteers.add(owner);
+        }
         for (const entry of turn.steerSignals) {
             if (entry.recorded) continue;
             if (entry.transcriptText) {
@@ -2472,7 +2533,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     entry.transcriptText,
                     (this.priorTurnUnseenUserTexts.get(entry.transcriptText) ?? 0) + 1
                 );
-            } else {
+            } else if (!matchedImageSteers.has(entry)) {
                 this.priorTurnUnseenUnknownCount += 1;
             }
         }
@@ -2626,7 +2687,14 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (!blockedByTruncatedStep) {
                 turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
             }
-            if (parsed.kind !== 'text' || step.step_index <= turn.promptStepIndex) {
+            if (step.step_index <= turn.promptStepIndex) {
+                continue;
+            }
+            if (parsed.kind === 'empty') {
+                turn.observedPostPromptEmptyStepIndices.push(step.step_index);
+                continue;
+            }
+            if (parsed.kind !== 'text') {
                 continue;
             }
             turn.pendingSteerTranscriptRows.push({
@@ -2687,7 +2755,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     const competing = pending.filter(
                         (other) => other.text === entry.text && other.echo.includes(entry.text)
                     );
-                    if (competing.length > 1 && competing.some((other) => other.cancelled)) {
+                    if (competing.length > 1 && (turn.aborted || competing.some((other) => other.cancelled))) {
                         const echoedCount = Math.min(
                             ...competing.map((other) => countNonOverlapping(other.echo, entry.text))
                         );

@@ -2010,6 +2010,17 @@ describe('AcpSdkBackend', () => {
         await vi.waitFor(() => expect(drains).toHaveLength(2));
         drains[1]!();
         await expect(unknown.completed).rejects.toBe(lost);
+
+        backendInternal.isProcessingMessage = true;
+        backendInternal.transport = {
+            sendRequestWithDispatch: () => ({ dispatched: Promise.resolve(), completed: Promise.resolve({ stopReason: 'cancelled' }) }),
+            close: async () => {}
+        };
+        const cancelled = backend.beginSoftSteerPrompt('session-1', [{ type: 'text', text: 'pivot now' }]);
+        expect(await cancelled.answered).toBe('cancelled');
+        await vi.waitFor(() => expect(drains).toHaveLength(3));
+        drains[2]!();
+        await expect(cancelled.completed).resolves.toBe('cancelled');
         warn.mockRestore();
     });
 
