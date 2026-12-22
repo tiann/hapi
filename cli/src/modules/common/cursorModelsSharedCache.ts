@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, extname, join, resolve } from 'node:path';
+import { basename, dirname, extname, join, resolve } from 'node:path';
 import lockfile from 'proper-lockfile';
 import type { CursorModelsResponse } from '@hapi/protocol/apiTypes';
 import {
@@ -93,9 +93,17 @@ type SharedCacheEnvelope = {
     response: CursorModelsResponse;
 };
 
+export type CursorCatalogCapture = {
+    capturedAt: number;
+    cursorExecutable: CursorExecutableIdentity | null;
+    cursorProfile: string | null;
+};
+
 export type WriteSharedCursorModelsCacheOptions = {
     /** Keep the original ACP/probe capture time and executable identity. */
     preserveCapture?: boolean;
+    /** Capture metadata that belongs to the rows being written. */
+    capture?: CursorCatalogCapture;
     /** Skip the write when the on-disk snapshot is no longer this capture. */
     expectedCapturedAt?: number;
     /** Skip the write when a later live publication reused the same capture time. */
@@ -194,24 +202,57 @@ function findCursorVersionsPayload(installRoot: string): string | null | undefin
     return cursorPayloadIndex(join(versionsDir, candidates[0].name));
 }
 
+function readLauncherText(filePath: string): string | null {
+    try {
+        return readFileSync(filePath, 'utf8');
+    } catch {
+        return null;
+    }
+}
+
+function officialCursorPowerShellLauncher(launcherPath: string): string | null {
+    const root = dirname(realpathSync(launcherPath));
+    for (const name of ['cursor-agent.ps1', 'agent.ps1']) {
+        const candidate = join(root, name);
+        if (existsSync(candidate) && statSync(candidate).isFile()) {
+            return candidate;
+        }
+    }
+    return null;
+}
+
+function shimInvokesOfficialCursorLauncher(shimPath: string): boolean {
+    const text = readLauncherText(shimPath) ?? readLauncherText(realpathSync(shimPath));
+    return Boolean(text && /(?:cursor-agent|agent)\.ps1/i.test(text));
+}
+
+function officialWindowsCursorPayload(installRoot: string): string | null {
+    // Official cursor-agent.ps1 prefers node.exe + index.js beside the
+    // launcher, then the newest versions\ folder.
+    return cursorPayloadIndex(installRoot) ?? findCursorVersionsPayload(installRoot) ?? null;
+}
+
 function resolveCursorIdentityTarget(resolved: string): string | null {
     const realPath = realpathSync(resolved);
-    const installRoot = dirname(realPath);
-    const shim = isCursorLauncherShim(resolved) || isCursorLauncherShim(realPath);
-    // Windows cursor-agent.ps1 prefers node.exe + index.js beside the launcher,
-    // then the newest versions\ folder. node.exe can stay put across CLI
-    // releases, so identity the index.js the launcher actually runs.
-    const adjacentPayload = cursorPayloadIndex(installRoot);
-    if (adjacentPayload && (shim || existsSync(join(installRoot, 'versions')))) {
-        return adjacentPayload;
+    const ext = extname(realPath).toLowerCase();
+    if (ext === '.ps1') {
+        const name = basename(realPath).toLowerCase();
+        if (name !== 'cursor-agent.ps1' && name !== 'agent.ps1') {
+            return null;
+        }
+        return officialWindowsCursorPayload(dirname(realPath));
     }
-    const versionsPayload = findCursorVersionsPayload(installRoot);
-    if (versionsPayload) {
-        return versionsPayload;
-    }
-    if (versionsPayload === null || shim) {
-        // A launcher whose target cannot be verified cannot date the catalog.
-        return null;
+    if (isCursorLauncherShim(resolved) || isCursorLauncherShim(realPath)) {
+        // Layout alone is not enough: a custom .cmd can sit beside an unused
+        // versions tree while launching a different install.
+        if (!shimInvokesOfficialCursorLauncher(resolved) && !shimInvokesOfficialCursorLauncher(realPath)) {
+            return null;
+        }
+        const ps1 = officialCursorPowerShellLauncher(realPath);
+        if (!ps1) {
+            return null;
+        }
+        return officialWindowsCursorPayload(dirname(ps1));
     }
     return realPath;
 }
@@ -372,11 +413,7 @@ export function captureCursorCatalogOriginIdentity(
 
 let catalogOriginProfile: string | null | undefined;
 
-function liveCatalogCapture(): {
-    capturedAt: number;
-    cursorExecutable: CursorExecutableIdentity | null;
-    cursorProfile: string | null;
-} {
+function liveCatalogCapture(): CursorCatalogCapture {
     if (catalogOriginExecutable === undefined || catalogCapturedAt === undefined) {
         catalogOriginExecutable = getResolvedCursorExecutableIdentity();
         catalogCapturedAt = Date.now();
@@ -387,6 +424,11 @@ function liveCatalogCapture(): {
         cursorExecutable: catalogOriginExecutable,
         cursorProfile: catalogOriginProfile ?? getCursorCatalogProfileDir()
     };
+}
+
+/** Capture metadata for the rows a probe or ACP session is about to publish. */
+export function snapshotLiveCatalogCapture(): CursorCatalogCapture {
+    return liveCatalogCapture();
 }
 
 /** Age of the on-disk catalog in ms, or null when there is no cache file. */
@@ -516,7 +558,7 @@ export function writeSharedCursorModelsCache(
             if (!snapshotMatchesExpected(existing, options)) {
                 return;
             }
-            const live = liveCatalogCapture();
+            const live = options.capture ?? liveCatalogCapture();
             // Enrichment writes the whole response. Two processes can share a
             // revision, add different SKUs, and the later write would drop the
             // earlier additions unless the lock unions them first.

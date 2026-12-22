@@ -1,10 +1,13 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { PassThrough } from 'node:stream';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, isAbsolute, join } from 'node:path';
 
 const spawnMock = vi.hoisted(() => vi.fn());
 
-vi.mock('node:child_process', () => ({
-    spawn: spawnMock
+vi.mock('cross-spawn', () => ({
+    default: spawnMock
 }));
 
 vi.mock('@/ui/logger', () => ({
@@ -109,15 +112,32 @@ function makeSession(queue: MessageQueue2<EnhancedMode>, client: ReturnType<type
 }
 
 describe('cursorLegacyRemoteLauncher', () => {
+    let fakeAgentDir: string | undefined;
+    let previousPath: string | undefined;
+
     beforeEach(() => {
         spawnMock.mockReset();
         process.stdin.isTTY = false;
         process.stdout.isTTY = false;
         process.env.CURSOR_LEGACY_TRANSIENT_BACKOFF_MS = '0';
+        fakeAgentDir = mkdtempSync(join(tmpdir(), 'hapi-legacy-cursor-agent-'));
+        const windows = process.platform === 'win32';
+        const agentPath = join(fakeAgentDir, windows ? 'agent.cmd' : 'agent');
+        writeFileSync(agentPath, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n');
+        if (!windows) {
+            chmodSync(agentPath, 0o755);
+        }
+        previousPath = process.env.PATH;
+        process.env.PATH = `${fakeAgentDir}${delimiter}${previousPath ?? ''}`;
     });
 
     afterEach(() => {
         delete process.env.CURSOR_LEGACY_TRANSIENT_BACKOFF_MS;
+        if (previousPath === undefined) delete process.env.PATH;
+        else process.env.PATH = previousPath;
+        if (fakeAgentDir) {
+            rmSync(fakeAgentDir, { recursive: true, force: true });
+        }
     });
 
     it('spawns agent with stream-json and trust, not acp', async () => {
@@ -142,6 +162,25 @@ describe('cursorLegacyRemoteLauncher', () => {
         expect(args).toContain('--resume');
         expect(args).toContain('legacy-id');
         expect(args).not.toContain('acp');
+    });
+
+    it('launches the PATH-resolved Cursor binary instead of a bare agent command', async () => {
+        const windows = process.platform === 'win32';
+        const agentPath = join(fakeAgentDir!, windows ? 'agent.cmd' : 'agent');
+        const child = makeChild();
+        spawnMock.mockReturnValue(child);
+        const queue = new MessageQueue2<EnhancedMode>(() => 'm');
+        queue.push('hello', { permissionMode: 'default' });
+        queue.close();
+        const session = makeSession(queue, makeClient());
+
+        const { cursorLegacyRemoteLauncher } = await import('./cursorLegacyRemoteLauncher');
+        await cursorLegacyRemoteLauncher(session);
+
+        const command = spawnMock.mock.calls[0]?.[0] as string;
+        expect(command).not.toBe('agent');
+        expect(isAbsolute(command)).toBe(true);
+        expect(command.toLowerCase()).toBe(agentPath.toLowerCase());
     });
 
     it('requeues the user message and surfaces an auth banner when agent exits with auth-required stderr', async () => {

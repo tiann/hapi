@@ -19,8 +19,10 @@ import {
     getSharedCursorModelsCacheAgeMs,
     readSharedCursorModelsCache,
     readSharedCursorModelsCacheEnvelope,
+    snapshotLiveCatalogCapture,
     writeSharedCursorModelsCache,
-    _resetSharedCursorModelsCacheForTests
+    _resetSharedCursorModelsCacheForTests,
+    type CursorCatalogCapture
 } from './cursorModelsSharedCache';
 import {
     cursorCliSkuBaseId,
@@ -359,7 +361,8 @@ async function applyInMemoryCache(
     persist: 'live' | 'enrichment' = 'live',
     sourceEnvelope: ReturnType<typeof readSharedCursorModelsCacheEnvelope> = persist === 'enrichment'
         ? readSharedCursorModelsCacheEnvelope()
-        : null
+        : null,
+    capture?: CursorCatalogCapture
 ): Promise<ListCursorModelsResponse> {
     const enriched = await enrichCursorModelsWithCliSkus(response);
     if ((enriched.availableModels?.length ?? 0) > 0) {
@@ -397,7 +400,7 @@ async function applyInMemoryCache(
                         ? catalogAvailableModelIds(sourceEnvelope.response)
                         : undefined
                 }
-                : undefined
+                : (capture ? { capture } : undefined)
         );
         rememberInMemoryCacheEnvelope();
     }
@@ -594,8 +597,11 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
         try {
             captureCursorCatalogOriginIdentity({ cwd: getInvokedCwd() });
             const acpResponse = await runCursorAcpModelProbe();
+            const capture = snapshotLiveCatalogCapture();
             if (cursorProbeResponseHasWireCatalog(acpResponse)) {
-                return applyInMemoryCache(acpResponse);
+                // `return promise` lets `finally` clear inflight while SKU
+                // enrichment is still running, so a second picker can recapture.
+                return await applyInMemoryCache(acpResponse, 'live', null, capture);
             }
 
             let probeResponse: ListCursorModelsResponse | null = null;
@@ -603,7 +609,7 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
                 probeResponse = await runCursorModelProbe();
                 // Never promote CLI `--list-models` slug catalogs into the ACP wire cache.
                 if (responseHasParameterizedWireIds(probeResponse)) {
-                    return applyInMemoryCache(probeResponse);
+                    return await applyInMemoryCache(probeResponse, 'live', null, snapshotLiveCatalogCapture());
                 }
             }
 

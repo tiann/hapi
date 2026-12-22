@@ -1,5 +1,5 @@
 import React from 'react';
-import { spawn } from 'node:child_process';
+import spawn from 'cross-spawn';
 import { createInterface } from 'node:readline';
 import { logger } from '@/ui/logger';
 import { killProcessByChildProcess } from '@/utils/process';
@@ -13,7 +13,7 @@ import {
 import type { CursorSession } from './session';
 import type { EnhancedMode } from './loop';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
-import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
+import { resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
 // TODO(cursor-acp): remove legacy stream-json resume path after migration window.
 // New Cursor sessions use ACP only. This path exists because pre-ACP Cursor
 // session_id values are not loadable via ACP session/load.
@@ -281,13 +281,26 @@ class CursorRemoteLauncher extends RemoteLauncherBase {
         onEvent: (event: ReturnType<typeof parseCursorEvent> & object) => void
     ): Promise<{ exitCode: number | null; stderr: string }> {
         return new Promise((resolve, reject) => {
-            const child = spawn(getAgentLaunchCommand('cursor'), args, {
+            const command = resolveCursorLaunchCommand();
+            if (!command) {
+                reject(new Error('Cursor CLI executable could not be resolved'));
+                return;
+            }
+            const child = spawn(command, args, {
                 cwd,
                 env: process.env,
                 stdio: ['ignore', 'pipe', 'pipe'],
-                shell: process.platform === 'win32',
+                // cross-spawn quotes Windows .cmd paths; shell:true splits on spaces
+                // and lets cmd search the session workspace for a bare `agent`.
+                shell: false,
                 windowsHide: process.platform === 'win32'
             });
+            if (!child.stdout || !child.stderr) {
+                reject(new Error('Cursor CLI spawn did not provide stdio pipes'));
+                return;
+            }
+            const stdout = child.stdout;
+            const stderr = child.stderr;
 
             let stderrCapture = '';
 
@@ -316,7 +329,7 @@ class CursorRemoteLauncher extends RemoteLauncherBase {
                 resolve({ exitCode: code, stderr: stderrCapture });
             });
 
-            const rl = createInterface({ input: child.stdout, crlfDelay: Infinity });
+            const rl = createInterface({ input: stdout, crlfDelay: Infinity });
             rl.on('line', (line) => {
                 const event = parseCursorEvent(line);
                 if (event) {
@@ -324,7 +337,7 @@ class CursorRemoteLauncher extends RemoteLauncherBase {
                 }
             });
 
-            child.stderr?.on('data', (chunk) => {
+            stderr.on('data', (chunk) => {
                 const text = chunk.toString();
                 if (stderrCapture.length < STDERR_CAPTURE_LIMIT) {
                     stderrCapture += text.slice(0, STDERR_CAPTURE_LIMIT - stderrCapture.length);

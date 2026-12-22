@@ -200,7 +200,8 @@ describe('cursorModelsSharedCache', () => {
             const shim = join(root, 'agent.cmd');
             const payloadDir = join(root, 'versions', '2026.01.01-aaaaaaa');
             mkdirSync(payloadDir, { recursive: true });
-            writeFileSync(shim, '@echo off\r\n');
+            writeFileSync(join(root, 'cursor-agent.ps1'), '# official launcher\n');
+            writeFileSync(shim, '@echo off\r\npowershell -File "%~dp0cursor-agent.ps1" %*\r\n');
             writeFileSync(join(payloadDir, 'node.exe'), 'node-v1');
             writeFileSync(join(payloadDir, 'index.js'), 'index-v1');
 
@@ -231,7 +232,7 @@ describe('cursorModelsSharedCache', () => {
             const shim = join(root, 'agent.cmd');
             const payloadDir = join(root, 'versions', '2026.01.01-aaaaaaa');
             mkdirSync(payloadDir, { recursive: true });
-            writeFileSync(shim, '@echo off\r\nrem old\r\n');
+            writeFileSync(shim, '@echo off\r\nrem old\r\npowershell -File "%~dp0cursor-agent.ps1" %*\r\n');
             writeFileSync(join(root, 'cursor-agent.ps1'), '# old launcher\n');
             writeFileSync(join(payloadDir, 'node.exe'), 'node-v1');
             writeFileSync(join(payloadDir, 'index.js'), 'index-v1');
@@ -239,7 +240,7 @@ describe('cursorModelsSharedCache', () => {
             const first = cursorExecutableIdentityFromResolvedPath(shim);
             expect(first).not.toBeNull();
 
-            writeFileSync(shim, '@echo off\r\nrem retargeted\r\n');
+            writeFileSync(shim, '@echo off\r\nrem retargeted\r\npowershell -File "%~dp0cursor-agent.ps1" %*\r\n');
             const second = cursorExecutableIdentityFromResolvedPath(shim);
             expect(second).not.toBeNull();
             expect(second).not.toEqual(first);
@@ -272,6 +273,34 @@ describe('cursorModelsSharedCache', () => {
             expect(cursorExecutableIdentityFromResolvedPath(shim)).toBeNull();
         } finally {
             rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    test('does not date a custom shim from an unused adjacent Cursor install', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-custom-shim-'));
+        const other = mkdtempSync(join(tmpdir(), 'hapi-cursor-real-install-'));
+        try {
+            const shim = join(root, 'agent.cmd');
+            const unusedPayload = join(root, 'versions', '2026.01.01-aaaaaaa');
+            mkdirSync(unusedPayload, { recursive: true });
+            writeFileSync(join(unusedPayload, 'node.exe'), 'node-unused');
+            writeFileSync(join(unusedPayload, 'index.js'), 'unused-v1');
+            writeFileSync(shim, `@echo off\r\ncall "${join(other, 'agent.cmd')}" %*\r\n`);
+
+            const otherPayload = join(other, 'versions', '2026.01.01-aaaaaaa');
+            mkdirSync(otherPayload, { recursive: true });
+            writeFileSync(join(other, 'cursor-agent.ps1'), '# official\n');
+            writeFileSync(join(other, 'agent.cmd'), '@echo off\r\npowershell -File "%~dp0cursor-agent.ps1" %*\r\n');
+            writeFileSync(join(otherPayload, 'node.exe'), 'node-real');
+            writeFileSync(join(otherPayload, 'index.js'), 'real-v1');
+
+            expect(cursorExecutableIdentityFromResolvedPath(shim)).toBeNull();
+
+            writeFileSync(join(otherPayload, 'index.js'), 'real-v2');
+            expect(cursorExecutableIdentityFromResolvedPath(shim)).toBeNull();
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+            rmSync(other, { recursive: true, force: true });
         }
     });
 

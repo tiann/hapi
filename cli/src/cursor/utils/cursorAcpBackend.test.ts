@@ -9,6 +9,17 @@ import {
     resolveCursorNativeWorktreePath
 } from './cursorAcpBackend';
 
+function cursorAgentFixtureName(): string {
+    if (process.platform !== 'win32') {
+        return 'agent';
+    }
+    const match = (process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
+        .split(';')
+        .map((entry) => entry.trim())
+        .find((entry) => entry.toLowerCase() === '.cmd');
+    return `agent${match ?? '.cmd'}`;
+}
+
 describe('createCursorAcpBackend', () => {
     it('uses agent acp command, not stream-json flags', () => {
         const backend = createCursorAcpBackend({ cwd: '/tmp' });
@@ -32,7 +43,7 @@ describe('createCursorAcpBackend', () => {
         const binDir = mkdtempSync(join(tmpdir(), 'hapi-cursor-abs-agent-'));
         const previousPath = process.env.PATH;
         const windows = process.platform === 'win32';
-        const agentPath = join(binDir, windows ? 'agent.cmd' : 'agent');
+        const agentPath = join(binDir, cursorAgentFixtureName());
         try {
             writeFileSync(agentPath, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n');
             if (!windows) {
@@ -56,8 +67,8 @@ describe('createCursorAcpBackend', () => {
         const previousPath = process.env.PATH;
         const previousResolveCwd = process.env.HAPI_CURSOR_RESOLVE_CWD;
         const windows = process.platform === 'win32';
-        const trustedAgent = join(trusted, 'bin', windows ? 'agent.cmd' : 'agent');
-        const workspaceAgent = join(workspace, 'bin', windows ? 'agent.cmd' : 'agent');
+        const trustedAgent = join(trusted, 'bin', cursorAgentFixtureName());
+        const workspaceAgent = join(workspace, 'bin', cursorAgentFixtureName());
         try {
             mkdirSync(join(trusted, 'bin'), { recursive: true });
             mkdirSync(join(workspace, 'bin'), { recursive: true });
@@ -139,7 +150,7 @@ describe('createCursorAcpBackend', () => {
         const binDir = mkdtempSync(join(tmpdir(), 'hapi cursor spaced bin-'));
         const previousPath = process.env.PATH;
         const windows = process.platform === 'win32';
-        const agentPath = join(binDir, windows ? 'agent.cmd' : 'agent');
+        const agentPath = join(binDir, cursorAgentFixtureName());
         try {
             writeFileSync(agentPath, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n');
             if (!windows) {
