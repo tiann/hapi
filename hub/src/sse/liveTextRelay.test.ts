@@ -65,8 +65,10 @@ describe('LiveTextRelay', () => {
         blocked = false
         release()
         await new Promise((resolve) => setTimeout(resolve, 0))
+        // Without waiting for another delta: the agent may have paused.
+        expect(viewer.texts().at(-1)).toEqual([0, `${big}skipped `])
         delta(big.length + 8, 'end')
-        expect(viewer.texts().at(-1)).toEqual([0, `${big}skipped end`])
+        expect(viewer.texts().at(-1)).toEqual([big.length + 8, 'end'])
         relay.stop()
     })
 })

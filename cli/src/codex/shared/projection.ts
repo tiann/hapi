@@ -82,10 +82,9 @@ export class SharedCodexProjection {
     // history uses a new projection/view instead of this reconnect path.
     reset(): void {
         this.converter = new AppServerEventConverter(); this.emitted.clear(); this.generation.reset();
-        // Deltas may have been lost with the connection. Items that are still
-        // open show up when they complete instead of streaming with a hole.
+        // Deltas may have been lost with the connection, so open streams stop
+        // growing. Their text stays until the item completes or its turn ends.
         this.liveItems.clear();
-        if (!this.parentThreadId) this.session.liveText.interrupt();
     }
 
     /**
@@ -138,10 +137,29 @@ export class SharedCodexProjection {
             }
         } else if (method === 'turn/completed') {
             this.liveItems.clear();
-            const prefix = this.messageId('');
-            for (const { streamId, text } of this.session.liveText.interrupt()) {
-                this.send({ type: 'message', message: text, ...(turnId ? { turn_id: turnId } : {}) }, streamId.slice(prefix.length));
-            }
+            this.storeUnfinishedText('');
+        }
+    }
+
+    /** Store text whose turn ended without completing the item. */
+    private storeUnfinishedText(turnPrefix: string): void {
+        const prefix = this.messageId('');
+        for (const { streamId, text } of this.session.liveText.interrupt(prefix + turnPrefix)) {
+            const key = streamId.slice(prefix.length);
+            const turnId = key.slice(0, key.indexOf(':'));
+            this.send({ type: 'message', message: text, ...(turnId !== 'thread' ? { turn_id: turnId } : {}) }, key);
+        }
+    }
+
+    /**
+     * Store the text of a turn whose end HAPI will not see. The turn may still
+     * finish without HAPI, so this is a live snapshot under its own local id:
+     * the completed message replaces it if a later history replay has one.
+     */
+    storeTextOnClose(): void {
+        if (this.parentThreadId) return;
+        for (const { streamId, text } of this.session.liveText.interrupt()) {
+            this.session.sendAgentMessage({ type: 'message', message: text, id: streamId, streamSnapshot: true, live: true }, `${streamId}:partial`);
         }
     }
 
@@ -461,6 +479,11 @@ export class SharedCodexProjection {
                     }
                     await this.project('item/completed', params, undefined, true);
                 }
+            }
+            // The turn ended while HAPI was disconnected, and its history lacks
+            // an item whose text was already shown.
+            if (!this.parentThreadId && string(turn.id) && ['completed', 'interrupted', 'failed'].includes(String(turn.status))) {
+                this.storeUnfinishedText(`${turn.id}:`);
             }
         }
         // Trace replay creates an agent card even when its engine is unloaded.

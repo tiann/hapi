@@ -45,6 +45,20 @@ describe('LiveTextPublisher', () => {
         expect(received()).toBe('x😀')
     })
 
+    it('sends an end once the socket is no longer backed up', () => {
+        const { state, end, live } = setup()
+        live.setWatched(true)
+        live.append('r', 'reasoning', 'hmm')
+        vi.advanceTimersByTime(100)
+        state.ready = false
+        live.discard('r')
+        vi.advanceTimersByTime(300)
+        expect(end).not.toHaveBeenCalled()
+        state.ready = true
+        vi.advanceTimersByTime(100)
+        expect(end.mock.calls).toEqual([['r']])
+    })
+
     it('returns unfinished answer text and ends unfinished reasoning', () => {
         const { end, live } = setup()
         live.setWatched(true)

@@ -155,15 +155,28 @@ describe('shared history projection', () => {
         expect(send.mock.lastCall![0]).toMatchObject({ message: 'haha', id: 'codex:thread:turn:one:agent_message' });
         expect(liveText.has('codex:thread:turn:one:agent_message')).toBe(false);
 
+        // After a reconnect the shown text stays, but later deltas may leave a hole.
         await start('two');
+        await delta('two', 'shown');
         projection.reset();
-        await delta('two', 'missing its beginning');
-        expect(liveText.has('codex:thread:turn:two:agent_message')).toBe(false);
+        await notify('turn/started', { turn: { id: 'turn' } });
+        await delta('two', ' after a hole');
+        await projection.history({ turns: [{ id: 'turn', status: 'inProgress', items: [] }] });
+        expect(send).toHaveBeenCalledTimes(1);
+        await projection.history({ turns: [{ id: 'turn', status: 'interrupted', items: [] }] });
+        expect(send.mock.lastCall![0]).toMatchObject({ message: 'shown', id: 'codex:thread:turn:two:agent_message' });
 
         await start('three');
         await delta('three', 'partial');
         await notify('turn/completed', { turn: { id: 'turn', status: 'interrupted' } });
         expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: 'message', message: 'partial' }), 'codex:thread:turn:three:agent_message');
+
+        // Codex may finish this turn without HAPI, so the partial must stay replaceable.
+        await start('four');
+        await delta('four', 'cut off');
+        projection.storeTextOnClose();
+        expect(send).toHaveBeenLastCalledWith({ type: 'message', message: 'cut off', id: 'codex:thread:turn:four:agent_message',
+            streamSnapshot: true, live: true }, 'codex:thread:turn:four:agent_message:partial');
     });
     it.each([undefined, 'root'])('projects async questions as actionable cards, including active snapshots (parent: %s)', async parentThreadId => {
         const send = vi.fn();

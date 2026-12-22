@@ -26,6 +26,8 @@ type LiveTextTransport = {
  */
 export class LiveTextPublisher {
     private readonly streams = new Map<string, LiveStream>()
+    /** Ends that could not be sent while the transport was backed up. */
+    private readonly pendingEnds = new Set<string>()
     private watched = false
     private timer: ReturnType<typeof setTimeout> | null = null
     private lastFlushAt = -Infinity
@@ -40,6 +42,7 @@ export class LiveTextPublisher {
 
     /** The hub may have lost its copy, so every open stream starts over. */
     restart(): void {
+        this.pendingEnds.clear()
         for (const stream of this.streams.values()) stream.sent = null
     }
 
@@ -80,12 +83,14 @@ export class LiveTextPublisher {
     }
 
     /**
-     * Close every stream after an interrupted turn. Returns the answer text
-     * that the caller must store so that it does not vanish from the chat.
+     * Close the open streams whose id starts with `prefix` because no completed
+     * message will come. Returns the answer text that the caller must store so
+     * that it does not vanish from the chat.
      */
-    interrupt(): Array<{ streamId: string; text: string }> {
+    interrupt(prefix = ''): Array<{ streamId: string; text: string }> {
         const unfinished: Array<{ streamId: string; text: string }> = []
         for (const [streamId, stream] of [...this.streams]) {
+            if (!streamId.startsWith(prefix)) continue
             if (stream.kind === 'text' && stream.text.trim()) {
                 unfinished.push({ streamId, text: stream.text })
                 this.streams.delete(streamId)
@@ -97,7 +102,15 @@ export class LiveTextPublisher {
     }
 
     private sendEnd(streamId: string, stream: LiveStream): void {
-        if (this.watched && stream.sent !== null && this.transport.ready()) this.transport.end(streamId)
+        if (!this.watched || stream.sent === null) return
+        this.pendingEnds.add(streamId)
+        if (this.transport.ready()) this.sendPendingEnds()
+        else this.schedule()
+    }
+
+    private sendPendingEnds(): void {
+        for (const streamId of this.pendingEnds) this.transport.end(streamId)
+        this.pendingEnds.clear()
     }
 
     private schedule(): void {
@@ -118,9 +131,10 @@ export class LiveTextPublisher {
         if (!this.watched) return
         this.lastFlushAt = Date.now()
         if (!this.transport.ready()) {
-            if (this.streams.size > 0) this.schedule()
+            if (this.streams.size > 0 || this.pendingEnds.size > 0) this.schedule()
             return
         }
+        this.sendPendingEnds()
         for (const [streamId, stream] of this.streams) {
             const offset = stream.sent ?? 0
             let text = stream.sent === null ? stream.text : stream.pending

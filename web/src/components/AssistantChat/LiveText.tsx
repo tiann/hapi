@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useSyncExternalStore } from 'react'
+import { stripNotifySummaryFooter } from '@hapi/protocol/messages'
 import { useAuiState } from '@assistant-ui/react'
 import { MarkdownRenderer } from '@/components/MarkdownRenderer'
 import { ReasoningPanel } from '@/components/assistant-ui/reasoning'
@@ -10,6 +11,8 @@ const SUMMARY_MARKER = 'AGENT_NOTIFY_SUMMARY'
 
 /** Drops the machine footer, including one whose marker is only partly written. */
 export function hideLiveSummaryFooter(text: string): string {
+    const stripped = stripNotifySummaryFooter(text)
+    if (stripped !== text) return stripped
     const lineStart = text.lastIndexOf('\n') + 1
     const lastLine = text.slice(lineStart).trimStart()
     if (lastLine.startsWith(SUMMARY_MARKER) || (lastLine.length >= 4 && SUMMARY_MARKER.startsWith(lastLine))) {

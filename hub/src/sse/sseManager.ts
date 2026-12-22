@@ -328,7 +328,13 @@ export class SSEManager {
                 void Promise.resolve(result).catch(() => {
                     this.unsubscribe(connection.id)
                     connection.close?.()
-                }).finally(() => { connection.inflight--; connection.inflightBytes -= eventBytes })
+                }).finally(() => {
+                    connection.inflight--
+                    connection.inflightBytes -= eventBytes
+                    // The agent may pause here, so do not wait for its next delta.
+                    if (connection.live && connection.liveStale && connection.inflightBytes <= LIVE_BACKLOG_BYTES
+                        && this.connections.has(connection.id)) this.sendLiveSnapshot(connection)
+                })
             }
         } catch {
             this.unsubscribe(connection.id)
