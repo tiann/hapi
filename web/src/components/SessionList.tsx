@@ -1541,6 +1541,19 @@ export function computeEffectiveViewportTop(
     return effectiveTop
 }
 
+/**
+ * The open-tick hover hint assumes a classic scrollbar reserves this many
+ * pixels (10px gutter + 6px list padding) before any row's real content.
+ * An overlay scrollbar reserves none of it, so the hint must only accept
+ * pointer input when the container's measured gutter actually covers this.
+ */
+export const TICK_HINT_REQUIRED_GUTTER_PX = 16
+
+/** True when the scroll container reserves enough real gutter width for the hint to sit on empty space. */
+export function isTickHintGutterReserved(offsetWidth: number, clientWidth: number): boolean {
+    return offsetWidth - clientWidth >= TICK_HINT_REQUIRED_GUTTER_PX
+}
+
 /** True when the row sits inside any closed `.collapsible-panel` ancestor (group collapsed). */
 export function isSessionRowInsideCollapsedPanel(row: Element): boolean {
     return row.closest('.collapsible-panel:not([data-open])') != null
@@ -4817,6 +4830,12 @@ export function SessionList(props: {
     // the native scrollbar beneath it. Hidden when the row is filtered out or
     // collapsed away so it never points somewhere wrong.
     const [openSessionTickRatio, setOpenSessionTickRatio] = useState<number | null>(null)
+    // Whether the hint's assumed position (past the 10px gutter, inside the
+    // 6px list padding) actually falls on empty space. `offsetWidth -
+    // clientWidth` is the gutter a classic scrollbar reserves; an overlay
+    // scrollbar reserves none of it, in which case that position is really
+    // sitting on top of row/header content instead.
+    const [tickHintGutterReserved, setTickHintGutterReserved] = useState(false)
     useEffect(() => {
         const container = scrollContainerRef.current
         if (!container || !selectedSessionId) {
@@ -4874,6 +4893,7 @@ export function SessionList(props: {
                     tickRatio,
                 })
                 setOpenSessionTickRatio(visible ? tickRatio : null)
+                setTickHintGutterReserved(isTickHintGutterReserved(container.offsetWidth, container.clientWidth))
             })
         }
 
@@ -5876,6 +5896,7 @@ export function SessionList(props: {
                         className="session-list-open-tick-hint"
                         style={{ top: `${openSessionTickRatio * 100}%` }}
                         title={t('sessions.openTick.tooltip')}
+                        data-gutter-reserved={tickHintGutterReserved || undefined}
                         aria-hidden="true"
                     />
                 </>

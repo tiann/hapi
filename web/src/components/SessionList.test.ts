@@ -10,6 +10,7 @@ import {
     deduplicateSessionsByAgentId,
     isSessionRowFullyVisible,
     isSessionRowInsideCollapsedPanel,
+    isTickHintGutterReserved,
     expandSelectedSessionCollapseOverrides,
     groupSessionsByDirectory,
     filterActiveSessionsOnly,
@@ -1898,5 +1899,20 @@ describe('computeEffectiveViewportTop', () => {
 
     it('is a no-op with no sticky headers', () => {
         expect(computeEffectiveViewportTop(10, [])).toBe(10)
+    })
+})
+
+describe('isTickHintGutterReserved', () => {
+    it('is true when the container reserves at least the hint\'s required gutter width', () => {
+        expect(isTickHintGutterReserved(416, 400)).toBe(true)
+        expect(isTickHintGutterReserved(420, 400)).toBe(true)
+    })
+
+    it('is false for an overlay scrollbar, which reserves no layout width at all', () => {
+        expect(isTickHintGutterReserved(400, 400)).toBe(false)
+    })
+
+    it('is false when some width is reserved but less than the hint needs', () => {
+        expect(isTickHintGutterReserved(405, 400)).toBe(false)
     })
 })

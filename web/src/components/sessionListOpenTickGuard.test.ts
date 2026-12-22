@@ -53,11 +53,31 @@ describe('session-list open-tick: markup and stylesheet must not drift apart', (
         expect(read('lib/locales/en.ts')).toContain('sessions.openTick.tooltip')
 
         const css = read('index.css')
-        const rule = css.slice(css.indexOf(`.${HINT_CLASS}`))
+        const baseRule = css.slice(css.indexOf(`.${HINT_CLASS} {`))
+        const baseBody = baseRule.slice(0, baseRule.indexOf('}'))
+        // Default is non-interactive — an overlay scrollbar reserves no real
+        // gutter for it to safely sit on, so it must not block clicks there
+        // until the component confirms real gutter space exists.
+        expect(baseBody).toMatch(/pointer-events:\s*none/)
+    })
+
+    it('only makes the hover hint interactive for a hover-capable pointer, and only once the component confirms real gutter space', () => {
+        const tsx = read('components/SessionList.tsx')
+        // The component must gate interactivity on a real measurement, not
+        // just render it interactive unconditionally.
+        expect(tsx).toContain('data-gutter-reserved')
+
+        const css = read('index.css')
+        const gatedSelector = `.${HINT_CLASS}[data-gutter-reserved]`
+        const gatedIndex = css.indexOf(gatedSelector)
+        expect(gatedIndex).toBeGreaterThan(-1)
+        const rule = css.slice(gatedIndex)
         const body = rule.slice(0, rule.indexOf('}'))
-        // Explains the mark without reintroducing the scrollbar-blocking bug:
-        // interactive, but a distinct rule from the (pointer-events: none)
-        // mark it explains.
         expect(body).toMatch(/pointer-events:\s*auto/)
+        // Must be wrapped in a hover-capable-pointer media query, not applied
+        // unconditionally — touch devices never get this as a click target.
+        const mediaQueryStart = css.lastIndexOf('@media', gatedIndex)
+        expect(mediaQueryStart).toBeGreaterThan(-1)
+        expect(css.slice(mediaQueryStart, gatedIndex)).toMatch(/hover:\s*hover/)
     })
 })

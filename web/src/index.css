@@ -695,10 +695,13 @@ html:has(.chat-scroll-y) #root {
 
 /*
  * Explains the mark above via a hover target, separately from it, so the
- * mark itself can stay `pointer-events: none`. Sits just past the 10px
- * scrollbar gutter, inside the session list's own `pl-1.5` (6px) padding —
- * dead space before any row's actual content starts — so it never overlaps
- * a session row's own hit area.
+ * mark itself can stay `pointer-events: none`. Positioned assuming a 10px
+ * reserved scrollbar gutter plus the session list's own `pl-1.5` (6px)
+ * padding — dead space before any row's actual content starts. An overlay
+ * scrollbar reserves none of that, so this only captures pointer events
+ * where a hover-capable pointer device confirms (below) the component has
+ * also measured real gutter space there; otherwise it stays
+ * `pointer-events: none` and sits harmlessly under real content.
  */
 .session-list-open-tick-hint {
     position: absolute;
@@ -707,7 +710,13 @@ html:has(.chat-scroll-y) #root {
     width: 6px;
     height: 6px;
     margin-top: -3px;
-    pointer-events: auto;
+    pointer-events: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+    .session-list-open-tick-hint[data-gutter-reserved] {
+        pointer-events: auto;
+    }
 }
 
 /* Desktop sidebar: use custom width from CSS variable.
