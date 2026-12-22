@@ -8,6 +8,7 @@ import {
     captureCursorCatalogOriginIdentity,
     getResolvedCursorExecutableIdentity,
     writeSharedCursorModelsCache,
+    _setOnSharedCursorModelsCacheReadForTests,
     _setSharedCursorModelsCacheCapturedAtForTests
 } from '@/modules/common/cursorModelsSharedCache';
 import { checkSpawnModel } from './spawnModelPreflight';
@@ -203,6 +204,57 @@ describe('checkSpawnModel', () => {
             });
             expect(checkSpawnModel('cursor', 'gpt-5').ok).toBe(false);
         } finally {
+            fake.restore();
+        }
+    });
+
+    it('does not renew freshness when the same ACP rows are republished', () => {
+        const fake = installFakeCursorAgent();
+        try {
+            const catalog = {
+                success: true as const,
+                availableModels: [{ modelId: 'composer-2.5[thinking]' }],
+                currentModelId: 'composer-2.5[thinking]'
+            };
+            seedCursorModelsCache(catalog);
+            ageSharedCache(2 * 24 * 60 * 60 * 1000);
+            expect(checkSpawnModel('cursor', 'gpt-5')).toEqual({ ok: true });
+
+            seedCursorModelsCache(catalog);
+
+            expect(checkSpawnModel('cursor', 'gpt-5')).toEqual({ ok: true });
+        } finally {
+            fake.restore();
+        }
+    });
+
+    it('uses one shared snapshot for the trust check and the catalog rows', () => {
+        const fake = installFakeCursorAgent();
+        try {
+            seedCursorModelsCache({
+                success: true,
+                availableModels: [
+                    { modelId: 'composer-2.5[thinking]' },
+                    { modelId: 'gpt-5.6[thinking]' }
+                ],
+                currentModelId: 'gpt-5.6[thinking]'
+            });
+            let torn = false;
+            _setOnSharedCursorModelsCacheReadForTests(() => {
+                if (torn) {
+                    return;
+                }
+                torn = true;
+                writeSharedCursorModelsCache({
+                    success: true,
+                    availableModels: [{ modelId: 'composer-2.5[thinking]' }],
+                    currentModelId: 'composer-2.5[thinking]'
+                });
+            });
+
+            expect(checkSpawnModel('cursor', 'gpt-5.6')).toEqual({ ok: true });
+        } finally {
+            _setOnSharedCursorModelsCacheReadForTests(null);
             fake.restore();
         }
     });
