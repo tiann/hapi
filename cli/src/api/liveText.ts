@@ -63,6 +63,13 @@ export class LiveTextPublisher {
         this.schedule()
     }
 
+    /** Like `append`, for agents that hand over the whole text so far, which may also be rewritten. */
+    update(streamId: string, kind: LiveTextKind, text: string): void {
+        const stream = this.streams.get(streamId)
+        if (stream && !text.startsWith(stream.text)) Object.assign(stream, { text: '', pending: '', sent: null })
+        this.append(streamId, kind, text.slice(stream?.text.length ?? 0))
+    }
+
     /** The completed message is on its way and replaces these streams. */
     complete(streamIds: Iterable<string>): void {
         for (const streamId of streamIds) {

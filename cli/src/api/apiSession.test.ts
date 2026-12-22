@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Session } from './types'
 import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -691,6 +691,66 @@ describe('ApiSessionClient lazy materialization', () => {
 
         await vi.waitFor(() => expect(archived).toBe(true))
         expect(client.getMetadata()?.archivedBy).toBe('hub')
+        client.close()
+    })
+})
+
+describe('ApiSessionClient live snapshots', () => {
+    beforeEach(() => { vi.useFakeTimers() })
+    afterEach(() => { vi.useRealTimers() })
+
+    function setup() {
+        socketHarness.sockets.length = 0
+        const client = new ApiSessionClient('token', createSession())
+        const stored = () => socketHarness.sockets[0]!.emitted
+            .filter((entry) => entry.event === 'message')
+            .map((entry) => (entry.args[0] as { message: { content: { data: { message: string; live?: boolean } } } }).message.content.data)
+            .map((data) => [data.message, data.live === true])
+        const send = (message: string, live: boolean) =>
+            client.sendAgentMessage({ type: 'message', id: 'a', message, streamSnapshot: true, ...(live ? { live } : {}) })
+        return { client, stored, send }
+    }
+
+    it('stores only the settled message', () => {
+        const { client, stored, send } = setup()
+        client.keepAlive(true, 'remote')
+        send('Hel', true)
+        send('Hello', true)
+        vi.advanceTimersByTime(5_000)
+        expect(stored()).toEqual([])
+        send('Hello!', false)
+        client.keepAlive(false, 'remote')
+        expect(stored()).toEqual([['Hello!', false]])
+        client.close()
+    })
+
+    it('stores text the turn never settled, unless it was taken back', () => {
+        const { client, stored, send } = setup()
+        client.keepAlive(true, 'remote')
+        send('Error: Retri', true)
+        send('', true)
+        client.keepAlive(false, 'remote')
+        expect(stored()).toEqual([])
+        client.keepAlive(true, 'remote')
+        send('partial', true)
+        client.keepAlive(false, 'remote')
+        expect(stored()).toEqual([['partial', true]])
+        client.close()
+    })
+
+    it('stores text written outside a turn once it pauses', () => {
+        const { client, stored, send } = setup()
+        client.keepAlive(false, 'remote')
+        send('Background', true)
+        send('Background job done', true)
+        vi.advanceTimersByTime(1_000)
+        expect(stored()).toEqual([['Background job done', true]])
+        // The stored copy is on screen now, so later text must not show up live next to it.
+        const live = vi.spyOn(client.liveText, 'update')
+        send('Background job done.', true)
+        expect(live).not.toHaveBeenCalled()
+        send('Background job done.', false)
+        expect(stored().at(-1)).toEqual(['Background job done.', false])
         client.close()
     })
 })

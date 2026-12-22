@@ -76,7 +76,7 @@ export function LiveText({ sessionId, hidden = false }: { sessionId: string; hid
     )
     // Hide a stream in the same render that shows its completed message.
     const shownIds = useAuiState((state) => {
-        const completed = views.flatMap((view) => view.completedBy ?? [])
+        const completed = views.flatMap((view) => view.completedBy)
         if (completed.length === 0) return ''
         const recent = state.thread.messages.slice(-10).flatMap((message) =>
             (message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined)?.sourceMessageIds ?? [])
@@ -99,7 +99,7 @@ export function LiveText({ sessionId, hidden = false }: { sessionId: string; hid
     }, [views])
 
     const shown = shownIds.split(' ')
-    const visible = views.filter((view) => (!view.completedBy || !shown.includes(view.completedBy))
+    const visible = views.filter((view) => !view.completedBy.some((id) => shown.includes(id))
         && !(conciseChatMode && view.kind === 'reasoning'))
     if (hidden || visible.length === 0) return null
     return (

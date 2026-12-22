@@ -3,7 +3,7 @@ import type { AgentMessage } from '@/agent/types';
 import { PiAssistantMessageEventSchema } from './schemas';
 import type { PiAgentEvent } from './types';
 
-const DEFAULT_SNAPSHOT_INTERVAL_MS = 250;
+const DEFAULT_SNAPSHOT_INTERVAL_MS = 100;
 
 type PiMessageAccumulatorOptions = {
     snapshotIntervalMs?: number;
@@ -111,9 +111,9 @@ export class PiMessageAccumulator {
     }
 
     /** Explicit transport-close/error safety net. Idempotent after a flush. */
-    flush(emitUnchangedTerminalText = true): AgentMessage[] {
+    flush(): AgentMessage[] {
         if (!this.active) return [];
-        const snapshots = this.createSnapshots(false, emitUnchangedTerminalText);
+        const snapshots = this.createSnapshots(false);
         this.resetMessage();
         return snapshots;
     }
@@ -142,10 +142,10 @@ export class PiMessageAccumulator {
         return this.createSnapshots(true);
     }
 
-    private createSnapshots(live: boolean, emitUnchangedTerminalText = true): AgentMessage[] {
+    private createSnapshots(live: boolean): AgentMessage[] {
         const messages: AgentMessage[] = [];
-        this.addSnapshots(messages, 'reasoning', this.reasoningSegments, live, emitUnchangedTerminalText);
-        this.addSnapshots(messages, 'text', this.textSegments, live, emitUnchangedTerminalText);
+        this.addSnapshots(messages, 'reasoning', this.reasoningSegments, live);
+        this.addSnapshots(messages, 'text', this.textSegments, live);
         return messages;
     }
 
@@ -154,12 +154,10 @@ export class PiMessageAccumulator {
         kind: 'reasoning' | 'text',
         segments: Map<number, Segment>,
         live: boolean,
-        emitUnchangedTerminalText: boolean,
     ): void {
         for (const [index, segment] of Array.from(segments.entries()).sort(([left], [right]) => left - right)) {
-            const unchanged = segment.text === segment.lastSnapshot;
-            const isUnchangedTerminalText = !live && kind === 'text' && emitUnchangedTerminalText;
-            if (!segment.text.trim() || (unchanged && !isUnchangedTerminalText)) continue;
+            // Live snapshots are not stored, so the last one always settles.
+            if (!segment.text.trim() || (live && segment.text === segment.lastSnapshot)) continue;
             segment.lastSnapshot = segment.text;
             const id = `pi-${this.streamNonce}-turn-${this.turnSequence}-message-${this.messageSequence}-${kind}-${index}`;
             output.push({

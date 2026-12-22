@@ -9,11 +9,11 @@ export type LiveTextView = {
     openInFence: boolean
     /** Link reference definitions seen so far. */
     definitions: string
-    /** The message that replaces this stream, once it has arrived. */
-    completedBy: string | null
+    /** Messages that replace this stream: the settled one, and maybe a partial copy stored before it. */
+    completedBy: readonly string[]
 }
 
-type LiveStream = { kind: LiveTextKind; text: string; markdown: MarkdownBlockSplitter; completedBy: string | null }
+type LiveStream = { kind: LiveTextKind; text: string; markdown: MarkdownBlockSplitter; completedBy: readonly string[] }
 type LiveSession = { streams: Map<string, LiveStream>; views: readonly LiveTextView[]; listeners: Set<() => void> }
 
 const MIN_PUBLISH_INTERVAL_MS = 100
@@ -86,7 +86,7 @@ export function applyLiveText(sessionId: string, delta: LiveTextDelta): void {
     } else {
         const markdown = new MarkdownBlockSplitter()
         markdown.append(text)
-        streams.set(delta.streamId, { kind: delta.kind, text, markdown, completedBy: null })
+        streams.set(delta.streamId, { kind: delta.kind, text, markdown, completedBy: [] })
     }
     schedulePublish(sessionId)
 }
@@ -112,7 +112,7 @@ export function completeLiveText(sessionId: string, message: { id: string; conte
         const open = panelsOpen.get(streamId)
         if (open !== undefined) rememberPanelOpen(message.id, open)
         if (!stream) continue
-        stream.completedBy = message.id
+        stream.completedBy = [...stream.completedBy, message.id]
         setTimeout(() => {
             if (session.streams.get(streamId) === stream) endLiveText(sessionId, streamId)
         }, COMPLETED_LINGER_MS)

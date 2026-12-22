@@ -17,7 +17,7 @@ describe('PiMessageAccumulator', () => {
             type: 'reasoning', text: 'think ', id: 'pi-nonce-turn-1-message-1-reasoning-0', live: true,
         }]);
 
-        now = 100;
+        now = 50;
         expect(accumulator.handleEvent(event('message_update', {
             assistantMessageEvent: { type: 'text_delta', delta: 'answer' },
         }))).toEqual([]);
@@ -37,7 +37,7 @@ describe('PiMessageAccumulator', () => {
         accumulator.handleEvent(event('message_update', {
             assistantMessageEvent: { type: 'text_delta', delta: 'first' },
         }));
-        now = 100;
+        now = 50;
         expect(accumulator.handleEvent(event('message_update', {
             assistantMessageEvent: { type: 'text_delta', delta: ' second' },
         }))).toEqual([]);

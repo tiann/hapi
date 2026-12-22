@@ -4512,8 +4512,8 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
             await new Promise((r) => setTimeout(r, 60));
 
             const texts = client.sendAgentMessage.mock.calls
-                .map(([msg]) => msg as { type?: string; message?: string })
-                .filter((m) => m.type === 'message')
+                .map(([msg]) => msg as { type?: string; message?: string; live?: boolean })
+                .filter((m) => m.type === 'message' && !m.live)
                 .map((m) => m.message?.trim());
             expect(texts).toEqual(['FINISHED:DURING_CONFIG\n\nFINISHED:QUIET_WINDOW', 'OK']);
 
