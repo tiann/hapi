@@ -15,6 +15,7 @@ const {
     runPiMock,
     runAgyMock,
     runDshMock,
+    runMuseaiMock,
     runOpencodeMock,
     runKimiMock,
     runCopilotMock,
@@ -35,6 +36,7 @@ const {
     runPiMock: vi.fn(async () => {}),
     runAgyMock: vi.fn(async () => {}),
     runDshMock: vi.fn(async () => {}),
+    runMuseaiMock: vi.fn(async () => {}),
     runOpencodeMock: vi.fn(async () => {}),
     runKimiMock: vi.fn(async () => {}),
     runCopilotMock: vi.fn(async () => {}),
@@ -65,6 +67,7 @@ vi.mock('@/grok/runGrok', () => ({ runGrok: runGrokMock }))
 vi.mock('@/pi/runPi', () => ({ runPi: runPiMock }))
 vi.mock('@/agy/runAgy', () => ({ runAgy: runAgyMock }))
 vi.mock('@/dsh/runDsh', () => ({ runDsh: runDshMock }))
+vi.mock('@/museai/runMuseai', () => ({ runMuseai: runMuseaiMock }))
 vi.mock('@/opencode/runOpencode', () => ({ runOpencode: runOpencodeMock }))
 vi.mock('@/kimi/runKimi', () => ({ runKimi: runKimiMock }))
 vi.mock('@/copilot/runCopilot', () => ({ runCopilot: runCopilotMock }))
@@ -102,6 +105,7 @@ describe('resumeCommand', () => {
         runPiMock.mockClear()
         runAgyMock.mockClear()
         runDshMock.mockClear()
+        runMuseaiMock.mockClear()
         runOpencodeMock.mockClear()
         runKimiMock.mockClear()
         runCopilotMock.mockClear()
@@ -243,6 +247,36 @@ describe('resumeCommand', () => {
             existingSessionId: 'hapi-session-dsh-active',
             workingDirectory: '/tmp/project',
             resumeSessionId: 'dsh-session-active',
+            startedBy: 'terminal',
+            startingMode: 'remote'
+        })
+    })
+
+    it('resumes a Muse.ai target without forwarding the carried museaiMode as an explicit override', async () => {
+        // Regression: target.museaiMode is the hub's carried preference
+        // (session.museaiMode, seeded from stored preferredMuseaiMode), not a
+        // per-invocation choice. runMuseai treats a present museaiMode as
+        // explicitOperatingMode, which would override the adapter's own
+        // observed state on reopen — so it must not be forwarded here.
+        getLocalResumeTargetMock.mockResolvedValue({
+            sessionId: 'hapi-session-museai',
+            flavor: 'museai',
+            directory: '/tmp/project',
+            machineId: 'machine-1',
+            active: false,
+            thinking: false,
+            controlledByUser: false,
+            agentSessionId: 'museai-session-1',
+            museaiMode: 'local_coding'
+        })
+
+        await resumeCommand.run(createContext(['hapi-session-museai']))
+
+        expect(handoffSessionToLocalMock).not.toHaveBeenCalled()
+        expect(runMuseaiMock).toHaveBeenCalledWith({
+            existingSessionId: 'hapi-session-museai',
+            workingDirectory: '/tmp/project',
+            resumeSessionId: 'museai-session-1',
             startedBy: 'terminal',
             startingMode: 'remote'
         })
