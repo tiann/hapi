@@ -476,6 +476,22 @@ describe('checkSpawnModel', () => {
         expect(checkSpawnModel('codex', 'gpt-5')).toEqual({ ok: true });
     });
 
+    it('does not reject a resume whose saved model is absent from the catalog', () => {
+        const fake = installFakeCursorAgent();
+        try {
+            seedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[thinking]' }],
+                currentModelId: 'composer-2.5[thinking]'
+            });
+
+            expect(checkSpawnModel('cursor', 'gpt-5').ok).toBe(false);
+            expect(checkSpawnModel('cursor', 'gpt-5', { resumeSessionId: 'cursor-native-id' })).toEqual({ ok: true });
+        } finally {
+            fake.restore();
+        }
+    });
+
     it('allows a spawn with no model', () => {
         setCursorAcpModelsSnapshot({
             availableModels: [{ modelId: 'composer-2.5[thinking]' }],

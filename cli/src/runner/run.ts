@@ -676,7 +676,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           childStarted: false,
         };
       }
-      const modelCheck = checkSpawnModel(agent, options.model, { cwd: directory });
+      const modelCheck = checkSpawnModel(agent, options.model, {
+        cwd: directory,
+        resumeSessionId: options.resumeSessionId
+      });
       if (!modelCheck.ok) {
         logger.debug(`[RUNNER RUN] Model preflight failed: ${modelCheck.message}`);
         reportSpawnOutcomeToHub?.({
@@ -836,7 +839,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       };
 
       if (spawnDirectory !== directory) {
-        const worktreeModelCheck = checkSpawnModel(agent, options.model, { cwd: spawnDirectory });
+        const worktreeModelCheck = checkSpawnModel(agent, options.model, {
+          cwd: spawnDirectory,
+          resumeSessionId: options.resumeSessionId
+        });
         if (!worktreeModelCheck.ok) {
           logger.debug(`[RUNNER RUN] Model preflight failed: ${worktreeModelCheck.message}`);
           reportSpawnOutcomeToHub?.({
