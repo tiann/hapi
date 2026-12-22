@@ -391,6 +391,49 @@ class RoundSummaryDecodeTest {
     // End-to-end reduction
     // ------------------------------------------------------------------
 
+    @Test fun `a turn that begins with link cards keeps the trailing summary`() {
+        val summary = roundSummaryToJson(
+            RoundSummary(totalCostUsd = 0.02, numTurns = 4.0, durationMs = 3000.0)
+        )
+        val reduced = reduceChatBlocks(
+            listOf(
+                NormalizedMessage.Agent(
+                    id = "d1", localId = null, createdAt = 0,
+                    content = listOf(
+                        NormalizedAgentContent.DisplayLinks(
+                            urls = listOf(
+                                NormalizedAgentContent.DisplayLinkItem(
+                                    href = "https://example.com/report",
+                                    title = "Q3 report",
+                                )
+                            ),
+                            uuid = "links-1",
+                        )
+                    ),
+                ),
+                NormalizedMessage.Agent(
+                    id = "a1", localId = null, createdAt = 1,
+                    content = listOf(NormalizedAgentContent.Text("done", uuid = "u1")),
+                ),
+                NormalizedMessage.Event(
+                    id = "e1", localId = null, createdAt = 2,
+                    event = AgentEvent.of(
+                        buildJsonObject {
+                            put("type", "turn-summary")
+                            put("summary", summary)
+                        }
+                    ),
+                ),
+            ),
+            null,
+        )
+        val links = assertIs<DisplayLinksBlock>(reduced.blocks.first())
+        assertEquals(0.02, links.roundSummary?.totalCostUsd)
+        assertEquals(4.0, links.roundSummary?.numTurns)
+        assertEquals(3000.0, links.roundSummary?.durationMs)
+        assertNull(assertIs<AgentTextBlock>(reduced.blocks[1]).roundSummary)
+    }
+
     @Test fun `a claude turn summary attaches to the first block of the trailing group`() {
         val summary = roundSummaryToJson(
             RoundSummary(totalCostUsd = 0.02, numTurns = 4.0, durationMs = 3000.0)

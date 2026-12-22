@@ -467,6 +467,228 @@ class SessionExportMarkdownTest {
         assertFalse("## Scratchlist" in markdown)
     }
 
+    // ------------------------------------------------------- display-links --
+
+    @Test
+    fun `display-links export keeps full href with optional title like web`() {
+        val longHref = "https://example.com/" + "x".repeat(300)
+        val export = export(
+            metadataJson = """{ "path": "/p", "host": "h" }""",
+            messagesJson = """
+                {
+                  "id": "dl1", "seq": 1, "createdAt": 1700000000000,
+                  "content": {
+                    "role": "agent",
+                    "content": {
+                      "type": "codex",
+                      "data": {
+                        "type": "display-links",
+                        "id": "u-dl",
+                        "urls": [
+                          { "href": "https://example.com/public", "title": "Public" },
+                          { "href": "$longHref" }
+                        ]
+                      }
+                    }
+                  }
+                }
+            """.trimIndent(),
+        )
+        val markdown = serializeSessionMarkdown(export)
+        assertTrue("- Link: [Public](<https://example.com/public>)" in markdown)
+        assertTrue("- Link: [$longHref](<$longHref>)" in markdown)
+        assertFalse("- Links:" in markdown)
+    }
+
+    @Test
+    fun `display-links export keeps spaces percent-escapes and IPv6 brackets clickable`() {
+        val spaced = "https://example.com/report Q3.pdf"
+        val encoded = "https://example.com/report%20Q3.pdf"
+        val ipv6 = "http://[2001:db8::1]:3000/report"
+        // Raw `<`/`>` rejected by isDisplayableHttpHref — publish already escaped.
+        val angled = "https://example.com/report%3Cdraft%3E.pdf"
+        val export = export(
+            metadataJson = """{ "path": "/p", "host": "h" }""",
+            messagesJson = """
+                {
+                  "id": "dl2", "seq": 1, "createdAt": 1700000000000,
+                  "content": {
+                    "role": "agent",
+                    "content": {
+                      "type": "codex",
+                      "data": {
+                        "type": "display-links",
+                        "id": "u-dl2",
+                        "urls": [
+                          { "href": "$spaced", "title": "Q3" },
+                          { "href": "$encoded", "title": "Encoded" },
+                          { "href": "$ipv6", "title": "IPv6" },
+                          { "href": "$angled", "title": "Angled" }
+                        ]
+                      }
+                    }
+                  }
+                }
+            """.trimIndent(),
+        )
+        val markdown = serializeSessionMarkdown(export)
+        assertTrue("- Link: [Q3](<$spaced>)" in markdown)
+        assertTrue("- Link: [Encoded](<$encoded>)" in markdown)
+        assertFalse("%2520" in markdown)
+        assertTrue("- Link: [IPv6](<$ipv6>)" in markdown)
+        assertFalse("%5B" in markdown)
+        assertTrue("- Link: [Angled](<$angled>)" in markdown)
+        assertFalse("%253C" in markdown)
+        assertFalse("reportdraft.pdf" in markdown)
+    }
+
+    @Test
+    fun `display-links export escapes ampersands so entity spellings survive Markdown`() {
+        val entity = "https://example.com/a&amp;b"
+        val export = export(
+            metadataJson = """{ "path": "/p", "host": "h" }""",
+            messagesJson = """
+                {
+                  "id": "dl3", "seq": 1, "createdAt": 1700000000000,
+                  "content": {
+                    "role": "agent",
+                    "content": {
+                      "type": "codex",
+                      "data": {
+                        "type": "display-links",
+                        "id": "u-dl3",
+                        "urls": [
+                          { "href": "$entity", "title": "Entity" }
+                        ]
+                      }
+                    }
+                  }
+                }
+            """.trimIndent(),
+        )
+        val markdown = serializeSessionMarkdown(export)
+        assertTrue("- Link: [Entity](<https://example.com/a&amp;amp;b>)" in markdown)
+        assertFalse("[Entity](<$entity>)" in markdown)
+    }
+
+    @Test
+    fun `display-links export folds multiline titles into one Markdown link`() {
+        val href = "https://example.com/release"
+        // JSON string with real newlines in the title field.
+        val export = export(
+            metadataJson = """{ "path": "/p", "host": "h" }""",
+            messagesJson = """
+                {
+                  "id": "dl4", "seq": 1, "createdAt": 1700000000000,
+                  "content": {
+                    "role": "agent",
+                    "content": {
+                      "type": "codex",
+                      "data": {
+                        "type": "display-links",
+                        "id": "u-dl4",
+                        "urls": [
+                          { "href": "$href", "title": "Release notes\n\nQ3" }
+                        ]
+                      }
+                    }
+                  }
+                }
+            """.trimIndent(),
+        )
+        val markdown = serializeSessionMarkdown(export)
+        assertTrue("- Link: [Release notes Q3](<$href>)" in markdown)
+        assertFalse("Release notes\n\nQ3" in markdown)
+    }
+
+    @Test
+    fun `display-links export escapes angle brackets in titles so they stay literal`() {
+        val href = "https://example.com/card"
+        val title = "<https://example.org/info>"
+        val export = export(
+            metadataJson = """{ "path": "/p", "host": "h" }""",
+            messagesJson = """
+                {
+                  "id": "dl5", "seq": 1, "createdAt": 1700000000000,
+                  "content": {
+                    "role": "agent",
+                    "content": {
+                      "type": "codex",
+                      "data": {
+                        "type": "display-links",
+                        "id": "u-dl5",
+                        "urls": [
+                          { "href": "$href", "title": "$title" }
+                        ]
+                      }
+                    }
+                  }
+                }
+            """.trimIndent(),
+        )
+        val markdown = serializeSessionMarkdown(export)
+        assertTrue("- Link: [\\<https://example.org/info\\>](<$href>)" in markdown)
+        assertFalse("[$title](<$href>)" in markdown)
+    }
+
+    @Test
+    fun `display-links export escapes ampersands in untitled labels so entities stay literal`() {
+        val href = "https://example.com/?q=&copy;"
+        val export = export(
+            metadataJson = """{ "path": "/p", "host": "h" }""",
+            messagesJson = """
+                {
+                  "id": "dl6", "seq": 1, "createdAt": 1700000000000,
+                  "content": {
+                    "role": "agent",
+                    "content": {
+                      "type": "codex",
+                      "data": {
+                        "type": "display-links",
+                        "id": "u-dl6",
+                        "urls": [
+                          { "href": "$href" }
+                        ]
+                      }
+                    }
+                  }
+                }
+            """.trimIndent(),
+        )
+        val markdown = serializeSessionMarkdown(export)
+        assertTrue("- Link: [https://example.com/?q=\\&copy;](<https://example.com/?q=&amp;copy;>)" in markdown)
+        assertFalse("©" in markdown)
+    }
+
+    @Test
+    fun `display-links export escapes tildes in untitled labels so GFM strikethrough stays literal`() {
+        val href = "https://example.com/~~draft~~"
+        val export = export(
+            metadataJson = """{ "path": "/p", "host": "h" }""",
+            messagesJson = """
+                {
+                  "id": "dl7", "seq": 1, "createdAt": 1700000000000,
+                  "content": {
+                    "role": "agent",
+                    "content": {
+                      "type": "codex",
+                      "data": {
+                        "type": "display-links",
+                        "id": "u-dl7",
+                        "urls": [
+                          { "href": "$href" }
+                        ]
+                      }
+                    }
+                  }
+                }
+            """.trimIndent(),
+        )
+        val markdown = serializeSessionMarkdown(export)
+        assertTrue("- Link: [https://example.com/\\~\\~draft\\~\\~](<$href>)" in markdown)
+        assertFalse("~~draft~~](<$href>)" in markdown)
+    }
+
     // ------------------------------------------------------------- timestamps --
 
     @Test
