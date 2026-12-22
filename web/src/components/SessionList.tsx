@@ -1441,15 +1441,31 @@ export function shouldShowPinnedDivider(sessions: SessionSummary[], index: numbe
 const TICK_RECOMPUTE_THROTTLE_MS = 100
 
 /**
+ * Browsers clamp how small a scrollbar thumb can shrink to (commonly ~20px)
+ * so it stays grabbable on very long lists. We can't read the real native
+ * value from JS, so this is an approximation of that floor, used only to
+ * project the mark onto a plausible thumb geometry — not a claim that it
+ * matches any particular browser's thumb exactly.
+ */
+const ASSUMED_MIN_THUMB_PX = 20
+
+/**
  * Map the open session row's centered scroll position onto a 0..1 position on
- * the session-list scrollbar rail. The rail's travel runs from `scrollTop = 0`
- * to `scrollTop = scrollHeight - clientHeight` — the same range a scrollbar
- * thumb moves across — not the full `scrollHeight`. Using `scrollHeight` alone
- * as the denominator conflates "where the row sits in the document" with
- * "where the thumb sits on the rail": the two only coincide when the viewport
- * is negligible next to the content, and diverge for any list where the
- * overflow is more modest. Returns null when a mark would lie: nothing
- * overflows (no scrollbar), or the row has no laid-out height yet.
+ * the session-list scrollbar rail, projected through an assumed thumb size so
+ * the mark lines up with where a thumb's CENTER would sit, not the full rail.
+ *
+ * `scrollRatio` is where the row's centered scroll offset falls across the
+ * thumb's travel range (`scrollTop = 0` to `scrollTop = scrollHeight -
+ * clientHeight`) — not the full `scrollHeight`, which conflates "where the
+ * row sits in the document" with "where the thumb sits on the rail".
+ *
+ * That ratio alone still isn't a rail position: a thumb has height, so its
+ * center only travels `clientHeight - thumbHeight`, inset by `thumbHeight / 2`
+ * from each end. Skipping that inset places the mark where a thumb with zero
+ * height would center — off from the real thumb by up to half its height.
+ *
+ * Returns null when a mark would lie: nothing overflows (no scrollbar), or
+ * the row has no laid-out height yet.
  */
 export function computeOpenSessionTickRatio(input: {
     scrollHeight: number
@@ -1463,9 +1479,17 @@ export function computeOpenSessionTickRatio(input: {
     if (scrollRange <= 0) return null
     if (!(targetHeight > 0)) return null
     const centeredScrollTop = contentOffsetTop + targetHeight / 2 - clientHeight / 2
-    const ratio = centeredScrollTop / scrollRange
-    if (!Number.isFinite(ratio)) return null
-    return Math.min(1, Math.max(0, ratio))
+    const scrollRatio = Math.min(1, Math.max(0, centeredScrollTop / scrollRange))
+    if (!Number.isFinite(scrollRatio)) return null
+
+    const proportionalThumbHeight = (clientHeight * clientHeight) / scrollHeight
+    const thumbHeight = Math.min(clientHeight, Math.max(ASSUMED_MIN_THUMB_PX, proportionalThumbHeight))
+    const thumbTravel = clientHeight - thumbHeight
+    if (thumbTravel <= 0) return 0.5
+    const thumbCenterPx = thumbHeight / 2 + scrollRatio * thumbTravel
+    const railRatio = thumbCenterPx / clientHeight
+    if (!Number.isFinite(railRatio)) return null
+    return Math.min(1, Math.max(0, railRatio))
 }
 
 export function shouldShowOpenSessionTick(input: {
@@ -1480,10 +1504,9 @@ export function shouldShowOpenSessionTick(input: {
     return input.tickRatio != null
 }
 
-/** True when the row sits inside a closed `.collapsible-panel` (group collapsed). */
+/** True when the row sits inside any closed `.collapsible-panel` ancestor (group collapsed). */
 export function isSessionRowInsideCollapsedPanel(row: Element): boolean {
-    const panel = row.closest('.collapsible-panel')
-    return panel ? !panel.hasAttribute('data-open') : false
+    return row.closest('.collapsible-panel:not([data-open])') != null
 }
 
 export function measureOpenSessionTickContentOffset(

@@ -128,17 +128,26 @@ function stubLayout(container: HTMLElement, row: HTMLElement, layout: Layout) {
     row.getBoundingClientRect = () => ({ top: layout.rowTop, height: STUB_ROW_HEIGHT }) as DOMRect
 }
 
+/** Matches `ASSUMED_MIN_THUMB_PX` in SessionList.tsx. */
+const ASSUMED_MIN_THUMB_PX = 20
+
 /**
  * Mirrors `computeOpenSessionTickRatio`: the rail's travel is
  * `scrollHeight - clientHeight` (the same range a scrollbar thumb moves
- * across), not the full `scrollHeight` — so the expected position here is the
- * row's centered scroll offset over that range, clamped to 0..1.
+ * across), not the full `scrollHeight`. That scroll ratio is then projected
+ * onto where a thumb's CENTER would sit — inset by half an assumed thumb
+ * height from each rail edge, since the thumb itself has height and its
+ * center can't reach the literal edges.
  */
 function expectedTop(layout: Layout): string {
     const centeredScrollTop = layout.rowTop + STUB_ROW_HEIGHT / 2 - STUB_CLIENT_HEIGHT / 2
     const scrollRange = layout.scrollHeight - STUB_CLIENT_HEIGHT
-    const ratio = Math.min(1, Math.max(0, centeredScrollTop / scrollRange))
-    return `${ratio * 100}%`
+    const scrollRatio = Math.min(1, Math.max(0, centeredScrollTop / scrollRange))
+    const proportionalThumbHeight = (STUB_CLIENT_HEIGHT * STUB_CLIENT_HEIGHT) / layout.scrollHeight
+    const thumbHeight = Math.min(STUB_CLIENT_HEIGHT, Math.max(ASSUMED_MIN_THUMB_PX, proportionalThumbHeight))
+    const thumbTravel = STUB_CLIENT_HEIGHT - thumbHeight
+    const thumbCenterPx = thumbHeight / 2 + scrollRatio * thumbTravel
+    return `${(thumbCenterPx / STUB_CLIENT_HEIGHT) * 100}%`
 }
 
 /** Longer than TICK_RECOMPUTE_THROTTLE_MS so a throttled recompute has landed. */
