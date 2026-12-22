@@ -216,16 +216,28 @@ struct SessionGroupsTests {
 
     private actor ArchiveRecorder {
         var attempted: [String] = []
+        var expectations: [String: ArchiveGroupExpectation] = [:]
         var failIds: Set<String>
-        init(failIds: Set<String> = []) { self.failIds = failIds }
-        func archive(_ id: String) throws {
+        var membershipChangedIds: Set<String>
+        init(failIds: Set<String> = [], membershipChangedIds: Set<String> = []) {
+            self.failIds = failIds
+            self.membershipChangedIds = membershipChangedIds
+        }
+        func archive(_ id: String, expectedGroup: ArchiveGroupExpectation) throws {
             attempted.append(id)
+            expectations[id] = expectedGroup
+            if membershipChangedIds.contains(id) {
+                throw APIError(status: 409, code: "group-membership-changed")
+            }
             if failIds.contains(id) {
                 throw APIError(status: 500, code: "cleanup not confirmed")
             }
         }
         func setFailIds(_ next: Set<String>) { failIds = next }
-        func resetAttempted() { attempted = [] }
+        func resetAttempted() {
+            attempted = []
+            expectations = [:]
+        }
     }
 
     @Test func dissolvesMembersBeforeLeaderAndSummarizesImpact() async {
@@ -252,7 +264,7 @@ struct SessionGroupsTests {
             leader: leader,
             allMembers: allMembers,
             store: store,
-            archiveSession: { id in try await recorder.archive(id) },
+            archiveSession: { id, expected in try await recorder.archive(id, expectedGroup: expected) },
             fetchSessions: { [leader, self.archived(memberA), self.archived(memberB), memberDone] },
             refreshSessions: {}
         )
@@ -262,7 +274,11 @@ struct SessionGroupsTests {
         #expect(attempted.count == 3)
         #expect(attempted.prefix(2).sorted() == ["member-a", "member-b"])
         #expect(attempted.last == "leader")
-        #expect(store.unconfirmedIds(forLeaderId: "leader").isEmpty)
+        let expectations = await recorder.expectations
+        #expect(expectations["member-a"] == .member(leaderId: "leader"))
+        #expect(expectations["member-b"] == .member(leaderId: "leader"))
+        #expect(expectations["leader"] == .leader)
+        #expect(store.unconfirmedSessionIds.isEmpty)
     }
 
     @Test func keepsLeaderRunningWhenMemberArchiveFails() async {
@@ -276,7 +292,7 @@ struct SessionGroupsTests {
             leader: leader,
             allMembers: [memberA, memberB],
             store: store,
-            archiveSession: { id in try await recorder.archive(id) },
+            archiveSession: { id, expected in try await recorder.archive(id, expectedGroup: expected) },
             fetchSessions: { [leader, memberA, memberB] },
             refreshSessions: {}
         )
@@ -284,49 +300,79 @@ struct SessionGroupsTests {
         #expect(outcome == .membersFailed(failed: 1, total: 2))
         let attempted = await recorder.attempted
         #expect(attempted.sorted() == ["member-a", "member-b"])
-        #expect(store.unconfirmedIds(forLeaderId: "leader") == ["member-a"])
+        #expect(store.unconfirmedSessionIds == ["member-a"])
     }
 
-    @Test func retriesUnconfirmedMemberAfterReloadEvenWhenReadingAsArchived() async throws {
+    @Test func abortsDissolveAndRefreshesWhenDetachedMemberReturnsMembershipChanged() async {
+        let leader = makeSession("leader", active: true)
+        let detached = makeSession("member-left", active: true, groupLeaderId: "leader")
+        let staying = makeSession("member-stay", active: true, groupLeaderId: "leader")
+        let store = SessionGroupDissolveStore(scope: "test", defaults: nil)
+        let recorder = ArchiveRecorder(membershipChangedIds: ["member-left"])
+        var refreshed = 0
+
+        let outcome = await GroupDissolver.dissolve(
+            leader: leader,
+            allMembers: [detached, staying],
+            store: store,
+            archiveSession: { id, expected in try await recorder.archive(id, expectedGroup: expected) },
+            fetchSessions: { [leader, detached, staying] },
+            refreshSessions: { refreshed += 1 }
+        )
+
+        #expect(outcome == .membershipChanged)
+        #expect(refreshed == 1)
+        let attempted = await recorder.attempted
+        #expect(attempted.sorted() == ["member-left", "member-stay"])
+        #expect(!attempted.contains("leader"))
+        #expect(store.unconfirmedSessionIds.isEmpty)
+    }
+
+    @Test func retriesUnconfirmedMemberAfterReloadAndAfterLeadershipTakeover() async throws {
         let suite = "session-group-dissolve-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let leader = makeSession("leader", active: true)
+        let oldLeader = makeSession("leader", active: true)
         let memberA = makeSession("member-a", active: true, groupLeaderId: "leader")
-        let memberB = makeSession("member-b", active: true, groupLeaderId: "leader")
+        let heir = makeSession("heir", active: true, groupLeaderId: "leader")
 
         let firstStore = SessionGroupDissolveStore(scope: "hub:ns", defaults: defaults)
         let recorder = ArchiveRecorder(failIds: ["member-a"])
         _ = await GroupDissolver.dissolve(
-            leader: leader,
-            allMembers: [memberA, memberB],
+            leader: oldLeader,
+            allMembers: [memberA, heir],
             store: firstStore,
-            archiveSession: { id in try await recorder.archive(id) },
-            fetchSessions: { [leader, memberA, memberB] },
+            archiveSession: { id, expected in try await recorder.archive(id, expectedGroup: expected) },
+            fetchSessions: { [oldLeader, memberA, heir] },
             refreshSessions: {}
         )
 
-        // Simulate app relaunch where both members now read as archived.
+        // Simulate app relaunch + leadership takeover where member-a now reads
+        // as archived under the new leader `heir`.
         let reloadedStore = SessionGroupDissolveStore(scope: "hub:ns", defaults: defaults)
-        #expect(reloadedStore.unconfirmedIds(forLeaderId: "leader") == ["member-a"])
+        #expect(reloadedStore.unconfirmedSessionIds == ["member-a"])
         await recorder.setFailIds([])
         await recorder.resetAttempted()
 
-        let archivedA = archived(memberA)
-        let archivedB = archived(memberB)
+        let promotedHeir = makeSession("heir", active: true)
+        let archivedA = archived(makeSession("member-a", groupLeaderId: "heir"))
+        let archivedOldLeader = archived(makeSession("leader", groupLeaderId: "heir"))
         let outcome = await GroupDissolver.dissolve(
-            leader: leader,
-            allMembers: [archivedA, archivedB],
+            leader: promotedHeir,
+            allMembers: [archivedA, archivedOldLeader],
             store: reloadedStore,
-            archiveSession: { id in try await recorder.archive(id) },
-            fetchSessions: { [leader, archivedA, archivedB] },
+            archiveSession: { id, expected in try await recorder.archive(id, expectedGroup: expected) },
+            fetchSessions: { [promotedHeir, archivedA, archivedOldLeader] },
             refreshSessions: {}
         )
 
         #expect(outcome == .succeeded)
-        #expect(await recorder.attempted == ["member-a", "leader"])
-        #expect(reloadedStore.unconfirmedIds(forLeaderId: "leader").isEmpty)
+        #expect(await recorder.attempted == ["member-a", "heir"])
+        let expectations = await recorder.expectations
+        #expect(expectations["member-a"] == .member(leaderId: "heir"))
+        #expect(expectations["heir"] == .leader)
+        #expect(reloadedStore.unconfirmedSessionIds.isEmpty)
     }
 
     @Test func keepsLeaderRunningWhenMemberJoinedReopenedOrIsStarting() async {
@@ -341,7 +387,7 @@ struct SessionGroupsTests {
             leader: leader,
             allMembers: [memberA],
             store: store,
-            archiveSession: { id in try await recorder.archive(id) },
+            archiveSession: { id, expected in try await recorder.archive(id, expectedGroup: expected) },
             fetchSessions: { [leader, self.archived(memberA), joined] },
             refreshSessions: {}
         )
@@ -355,7 +401,7 @@ struct SessionGroupsTests {
             leader: leader,
             allMembers: [memberA],
             store: store,
-            archiveSession: { id in try await recorder.archive(id) },
+            archiveSession: { id, expected in try await recorder.archive(id, expectedGroup: expected) },
             fetchSessions: { [leader, self.archived(memberA), starting] },
             refreshSessions: {},
             nowMs: { 100_000 + 30_000 }
@@ -369,7 +415,7 @@ struct SessionGroupsTests {
             leader: leader,
             allMembers: [memberA],
             store: store,
-            archiveSession: { id in try await recorder.archive(id) },
+            archiveSession: { id, expected in try await recorder.archive(id, expectedGroup: expected) },
             fetchSessions: { throw URLError(.notConnectedToInternet) },
             refreshSessions: {}
         )
@@ -387,12 +433,12 @@ struct SessionGroupsTests {
             leader: leader,
             allMembers: [memberA],
             store: store,
-            archiveSession: { id in try await recorder.archive(id) },
+            archiveSession: { id, expected in try await recorder.archive(id, expectedGroup: expected) },
             fetchSessions: { [leader, self.archived(memberA)] },
             refreshSessions: {}
         )
         #expect(first == .leaderFailed(total: 2))
-        #expect(store.unconfirmedIds(forLeaderId: "leader") == ["leader"])
+        #expect(store.unconfirmedSessionIds == ["leader"])
 
         // Whole group now reads as archived, yet leader still gets retried.
         await recorder.setFailIds([])
@@ -401,20 +447,20 @@ struct SessionGroupsTests {
             leader: archived(leader),
             allMembers: [archived(memberA)],
             store: store,
-            archiveSession: { id in try await recorder.archive(id) },
+            archiveSession: { id, expected in try await recorder.archive(id, expectedGroup: expected) },
             fetchSessions: { [self.archived(leader), self.archived(memberA)] },
             refreshSessions: {}
         )
         #expect(second == .succeeded)
         #expect(await recorder.attempted == ["leader"])
-        #expect(store.unconfirmedIds(forLeaderId: "leader").isEmpty)
+        #expect(store.unconfirmedSessionIds.isEmpty)
 
         // Nothing left to dissolve once confirmed.
         let third = await GroupDissolver.dissolve(
             leader: archived(leader),
             allMembers: [archived(memberA)],
             store: store,
-            archiveSession: { id in try await recorder.archive(id) },
+            archiveSession: { id, expected in try await recorder.archive(id, expectedGroup: expected) },
             fetchSessions: { [] },
             refreshSessions: {}
         )

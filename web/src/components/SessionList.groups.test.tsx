@@ -551,7 +551,7 @@ describe('SessionList dissolve group', () => {
     })
 
     it('retries an unconfirmed member archive after a reload', async () => {
-        localStorage.setItem('hapi.dissolve-unconfirmed.v1:test', JSON.stringify({ leader: ['member-a'] }))
+        localStorage.setItem('hapi.dissolve-unconfirmed.v1:test', JSON.stringify(['member-a']))
         const attempted: string[] = []
         const [leader, memberA, memberB] = groupSessions()
         renderWithApi([leader!, archived(memberA!), archived(memberB!)], async (id) => { attempted.push(id) })
@@ -559,7 +559,7 @@ describe('SessionList dissolve group', () => {
         await confirmDissolve()
 
         expect(attempted).toEqual(['member-a', 'leader'])
-        expect(localStorage.getItem('hapi.dissolve-unconfirmed.v1:test')).toBe('{}')
+        expect(localStorage.getItem('hapi.dissolve-unconfirmed.v1:test')).toBeNull()
     })
 
     it('keeps a retry for a leader whose archive was not confirmed', async () => {
@@ -568,7 +568,7 @@ describe('SessionList dissolve group', () => {
             if (id === 'leader') throw new Error('cleanup not confirmed')
         })
         await confirmDissolve()
-        expect(JSON.parse(localStorage.getItem('hapi.dissolve-unconfirmed.v1:test')!)).toEqual({ leader: ['leader'] })
+        expect(JSON.parse(localStorage.getItem('hapi.dissolve-unconfirmed.v1:test')!)).toEqual(['leader'])
 
         // The whole group now reads as archived, yet the leader is still owed a retry.
         view.unmount()
@@ -620,7 +620,7 @@ describe('SessionList dissolve group', () => {
     })
 
     it('keeps dissolve on a running leader that is owed an archive retry', () => {
-        localStorage.setItem('hapi.dissolve-unconfirmed.v1:test', JSON.stringify({ leader: ['leader'] }))
+        localStorage.setItem('hapi.dissolve-unconfirmed.v1:test', JSON.stringify(['leader']))
         const [leader, ...members] = groupSessions()
         renderWithApi([leader!, ...members.map(archived)], async () => {})
 

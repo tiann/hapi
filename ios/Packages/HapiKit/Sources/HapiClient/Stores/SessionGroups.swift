@@ -298,16 +298,25 @@ public final class SessionGroupOpenStore {
     }
 }
 
+/// Group membership expectation sent on group-driven archive requests so a
+/// stale client cannot archive a peer that left or a demoted leader.
+public enum ArchiveGroupExpectation: Equatable, Sendable {
+    /// Expects the session to belong to the given group leader.
+    case member(leaderId: String)
+    /// Expects the session to be ungrouped / leading its own group (`null` on wire).
+    case leader
+}
+
 /// Persisted unconfirmed dissolve-archive requests per hub and namespace
-/// (mirrors web `hapi.dissolve-unconfirmed.v1:<scope>` in `DissolveGroupButton.tsx`).
+/// (mirrors web `hapi.dissolve-unconfirmed.v1:<scope>` in `DissolveGroupDialog.tsx`).
 ///
-/// A runner-owned session can read as inactive and archived before its runner
-/// confirmed cleanup, so the list alone cannot tell that the request still has
-/// to be retried. Keeping this per hub + namespace ensures a reload does not
-/// lose the retry.
+/// Keyed by session id (not leader id) so a leadership takeover cannot strand
+/// a pending cleanup retry under the old leader. A runner-owned session can
+/// read as inactive and archived before its runner confirmed cleanup, so the
+/// list alone cannot tell that the request still has to be retried.
 @MainActor @Observable
 public final class SessionGroupDissolveStore {
-    public private(set) var unconfirmedByLeader: [String: Set<String>]
+    public private(set) var unconfirmedSessionIds: Set<String>
 
     private let defaults: UserDefaults?
     private let storageKey: String
@@ -318,93 +327,87 @@ public final class SessionGroupDissolveStore {
     public init(scope: String, defaults: UserDefaults? = .standard) {
         self.defaults = defaults
         self.storageKey = Self.keyPrefix + scope
-        self.unconfirmedByLeader = Self.load(from: defaults, key: self.storageKey)
+        self.unconfirmedSessionIds = Self.load(from: defaults, key: self.storageKey)
     }
 
-    public func unconfirmedIds(forLeaderId leaderId: String) -> Set<String> {
-        unconfirmedByLeader[leaderId] ?? []
+    public func isUnconfirmed(_ sessionId: String) -> Bool {
+        unconfirmedSessionIds.contains(sessionId)
     }
 
-    public func markUnconfirmed(sessionId: String, leaderId: String) {
-        var ids = unconfirmedByLeader[leaderId] ?? []
-        guard ids.insert(sessionId).inserted else { return }
-        unconfirmedByLeader[leaderId] = ids
+    public func markUnconfirmed(sessionId: String) {
+        guard unconfirmedSessionIds.insert(sessionId).inserted else { return }
         persist()
     }
 
-    public func clearUnconfirmed(sessionId: String, leaderId: String) {
-        guard var ids = unconfirmedByLeader[leaderId], ids.remove(sessionId) != nil else { return }
-        if ids.isEmpty {
-            unconfirmedByLeader.removeValue(forKey: leaderId)
-        } else {
-            unconfirmedByLeader[leaderId] = ids
-        }
+    public func clearUnconfirmed(sessionId: String) {
+        guard unconfirmedSessionIds.remove(sessionId) != nil else { return }
         persist()
     }
 
-    public func moveLeader(from oldLeaderId: String, to newLeaderId: String) {
-        guard oldLeaderId != newLeaderId, var ids = unconfirmedByLeader.removeValue(forKey: oldLeaderId) else {
+    public func moveSession(from oldSessionId: String, to newSessionId: String) {
+        guard oldSessionId != newSessionId, unconfirmedSessionIds.remove(oldSessionId) != nil else {
             return
         }
-        if ids.remove(oldLeaderId) != nil {
-            ids.insert(newLeaderId)
-        }
-        unconfirmedByLeader[newLeaderId, default: []].formUnion(ids)
+        unconfirmedSessionIds.insert(newSessionId)
         persist()
     }
 
-    private static func load(from defaults: UserDefaults?, key: String) -> [String: Set<String>] {
+    private static func load(from defaults: UserDefaults?, key: String) -> Set<String> {
         guard let data = defaults?.data(forKey: key),
-              let raw = try? JSONDecoder().decode([String: [String]].self, from: data)
-        else { return [:] }
-        var result: [String: Set<String>] = [:]
-        for (leaderId, ids) in raw where !ids.isEmpty {
-            result[leaderId] = Set(ids)
-        }
-        return result
+              let raw = try? JSONDecoder().decode([String].self, from: data)
+        else { return [] }
+        return Set(raw)
     }
 
     private func persist() {
         guard let defaults else { return }
-        if unconfirmedByLeader.isEmpty {
+        if unconfirmedSessionIds.isEmpty {
             defaults.removeObject(forKey: storageKey)
-        } else {
-            let encodable = unconfirmedByLeader.mapValues { Array($0).sorted() }
-            if let data = try? JSONEncoder().encode(encodable) {
-                defaults.set(data, forKey: storageKey)
-            }
+        } else if let data = try? JSONEncoder().encode(Array(unconfirmedSessionIds).sorted()) {
+            defaults.set(data, forKey: storageKey)
         }
     }
 }
 
 /// Orchestrates dissolving a session group: archive members first, re-verify
 /// with the hub that no member joined/reopened/is starting, then archive the
-/// leader (mirrors `web/src/components/DissolveGroupButton.tsx`).
+/// leader (mirrors `web/src/components/DissolveGroupDialog.tsx`).
 @MainActor
 public enum GroupDissolver {
     public enum Outcome: Equatable, Sendable {
         case nothingToDissolve
         case succeeded
         case membersFailed(failed: Int, total: Int)
+        case membershipChanged
         case uncheckedMembers
         case membersRunning(count: Int)
         case leaderFailed(total: Int)
+    }
+
+    private enum MemberArchiveResult: Sendable {
+        case succeeded
+        case membershipChanged
+        case failed
+    }
+
+    nonisolated private static func isGroupMembershipChanged(_ error: Error) -> Bool {
+        guard let apiError = error as? APIError else { return false }
+        return apiError.status == 409 && apiError.code == "group-membership-changed"
     }
 
     public static func dissolve(
         leader: SessionSummary,
         allMembers: [SessionSummary],
         store: SessionGroupDissolveStore,
-        archiveSession: @escaping @Sendable (String) async throws -> Void,
+        archiveSession: @escaping @Sendable (String, ArchiveGroupExpectation) async throws -> Void,
         fetchSessions: @escaping @Sendable () async throws -> [SessionSummary],
         refreshSessions: @escaping @MainActor () async -> Void,
         nowMs: @escaping @MainActor () -> Int = { Int(Date().timeIntervalSince1970 * 1000) }
     ) async -> Outcome {
-        let unconfirmed = store.unconfirmedIds(forLeaderId: leader.id)
         let targets = SessionGroups.dissolveTargets(
             leader: leader,
             allMembers: allMembers,
-            unconfirmed: unconfirmed
+            unconfirmed: store.unconfirmedSessionIds
         )
         guard !targets.live.isEmpty else {
             return .nothingToDissolve
@@ -413,29 +416,45 @@ public enum GroupDissolver {
         // Members first. A member that could not be stopped may still be
         // working, and its reply reaches the operator through the leader,
         // so the leader keeps running until every member is archived.
-        // Recorded before each request and cleared only by its success.
+        // Recorded before each request and cleared only by its success (or
+        // when a freshly started request is rejected for membership mismatch).
+        var preExistingUnconfirmed: Set<String> = []
         for member in targets.members {
-            store.markUnconfirmed(sessionId: member.id, leaderId: leader.id)
+            if store.isUnconfirmed(member.id) {
+                preExistingUnconfirmed.insert(member.id)
+            }
+            store.markUnconfirmed(sessionId: member.id)
         }
 
         var failed = 0
+        var membershipChanged = false
         if !targets.members.isEmpty {
             let memberIds = targets.members.map(\.id)
-            await withTaskGroup(of: (String, Bool).self) { group in
+            let expectedLeaderId = leader.id
+            await withTaskGroup(of: (String, MemberArchiveResult).self) { group in
                 for id in memberIds {
                     group.addTask {
                         do {
-                            try await archiveSession(id)
-                            return (id, true)
+                            try await archiveSession(id, .member(leaderId: expectedLeaderId))
+                            return (id, .succeeded)
                         } catch {
-                            return (id, false)
+                            if Self.isGroupMembershipChanged(error) {
+                                return (id, .membershipChanged)
+                            }
+                            return (id, .failed)
                         }
                     }
                 }
-                for await (id, succeeded) in group {
-                    if succeeded {
-                        store.clearUnconfirmed(sessionId: id, leaderId: leader.id)
-                    } else {
+                for await (id, result) in group {
+                    switch result {
+                    case .succeeded:
+                        store.clearUnconfirmed(sessionId: id)
+                    case .membershipChanged:
+                        if !preExistingUnconfirmed.contains(id) {
+                            store.clearUnconfirmed(sessionId: id)
+                        }
+                        membershipChanged = true
+                    case .failed:
                         failed += 1
                     }
                 }
@@ -447,13 +466,16 @@ public enum GroupDissolver {
         if failed > 0 {
             return .membersFailed(failed: failed, total: targets.members.count)
         }
+        if membershipChanged {
+            return .membershipChanged
+        }
         if !targets.includeLeader {
             return .succeeded
         }
 
         // Ask the hub again: the leader may have spawned another member
-        // since confirmation, and an archived member can be reopened from
-        // another client under the same id.
+        // since confirmation, an archived member can be reopened from
+        // another client, or leadership may have moved.
         let latest: [SessionSummary]
         do {
             latest = try await fetchSessions()
@@ -461,23 +483,38 @@ public enum GroupDissolver {
             return .uncheckedMembers
         }
 
+        if let freshLeader = latest.first(where: { $0.id == leader.id }),
+           let currentLeader = freshLeader.metadata?.groupLeaderId,
+           !currentLeader.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return .membershipChanged
+        }
+
         let now = nowMs()
+        let currentUnconfirmed = store.unconfirmedSessionIds
         let running = latest.filter { session in
             session.id != leader.id
                 && session.metadata?.groupLeaderId == leader.id
-                && (session.isArchivable || session.isStarting(nowMs: now))
+                && (session.isArchivable || session.isStarting(nowMs: now) || currentUnconfirmed.contains(session.id))
         }.count
         if running > 0 {
             return .membersRunning(count: running)
         }
 
-        store.markUnconfirmed(sessionId: leader.id, leaderId: leader.id)
+        let leaderWasUnconfirmed = store.isUnconfirmed(leader.id)
+        store.markUnconfirmed(sessionId: leader.id)
         do {
-            try await archiveSession(leader.id)
-            store.clearUnconfirmed(sessionId: leader.id, leaderId: leader.id)
+            try await archiveSession(leader.id, .leader)
+            store.clearUnconfirmed(sessionId: leader.id)
             await refreshSessions()
             return .succeeded
         } catch {
+            if Self.isGroupMembershipChanged(error) {
+                if !leaderWasUnconfirmed {
+                    store.clearUnconfirmed(sessionId: leader.id)
+                }
+                await refreshSessions()
+                return .membershipChanged
+            }
             await refreshSessions()
             return .leaderFailed(total: targets.live.count)
         }

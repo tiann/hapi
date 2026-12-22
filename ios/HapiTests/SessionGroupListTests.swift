@@ -302,7 +302,7 @@ final class SessionGroupListTests: XCTestCase {
         var failMember = true
         let dissolveStore = SessionGroupDissolveStore(scope: "test", defaults: nil)
         let ops = SessionGroupDissolveOperations(
-            archiveSession: { @MainActor id in
+            archiveSession: { @MainActor id, _ in
                 archived.append(id)
                 if id == "member-a" && failMember {
                     throw APIError(status: 500, code: "runner busy")

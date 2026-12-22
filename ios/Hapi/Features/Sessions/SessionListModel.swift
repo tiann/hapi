@@ -177,7 +177,7 @@ struct GroupDissolvePrompt: Identifiable, Equatable {
 /// Injectable network operations for dissolving a group (`APIClient` in production,
 /// store-backed or scripted fakes in tests).
 struct SessionGroupDissolveOperations {
-    let archiveSession: @Sendable (String) async throws -> Void
+    let archiveSession: @Sendable (String, ArchiveGroupExpectation) async throws -> Void
     let fetchSessions: @Sendable () async throws -> [SessionSummary]
     let refreshSessions: @MainActor @Sendable () async -> Void
 }
@@ -398,7 +398,7 @@ final class SessionListModel {
         let order: SessionListOrder
         let openLeaderIds: Set<String>
         let collapsedKeys: Set<String>
-        let unconfirmedByLeader: [String: Set<String>]
+        let unconfirmedSessionIds: Set<String>
         let memberListOverrides: [String: Bool]
         let filterMemberListOverrides: [String: Bool]
         let dissolvingLeaderIds: Set<String>
@@ -426,7 +426,9 @@ final class SessionListModel {
             projectCollapseStore: ProjectGroupCollapseStore(scope: scope),
             dissolveStore: SessionGroupDissolveStore(scope: scope),
             dissolveOps: SessionGroupDissolveOperations(
-                archiveSession: { id in try await api.archiveSession(id: id) },
+                archiveSession: { id, expectedGroup in
+                    try await api.archiveSession(id: id, expectedGroup: expectedGroup)
+                },
                 fetchSessions: { try await api.listSessions() },
                 refreshSessions: { try? await sessionStore.refresh() }
             ),
@@ -462,7 +464,7 @@ final class SessionListModel {
         self.projectCollapseStore = projectCollapseStore ?? ProjectGroupCollapseStore(scope: hubUrl, defaults: nil)
         self.dissolveStore = dissolveStore ?? SessionGroupDissolveStore(scope: hubUrl, defaults: nil)
         self.dissolveOps = dissolveOps ?? SessionGroupDissolveOperations(
-            archiveSession: { @MainActor id in try await sessionStore.archiveSession(sessionId: id) },
+            archiveSession: { @MainActor id, _ in try await sessionStore.archiveSession(sessionId: id) },
             fetchSessions: { @MainActor in
                 try await sessionStore.refresh()
                 return sessionStore.sessions
@@ -828,7 +830,7 @@ final class SessionListModel {
                 order: order,
                 openLeaderIds: openGroupStore.openLeaderIds,
                 collapsedKeys: projectCollapseStore.collapsedKeys,
-                unconfirmedByLeader: dissolveStore.unconfirmedByLeader,
+                unconfirmedSessionIds: dissolveStore.unconfirmedSessionIds,
                 memberListOverrides: memberListOverrides,
                 filterMemberListOverrides: filterMemberListOverrides,
                 dissolvingLeaderIds: dissolvingLeaderIds,
@@ -919,11 +921,10 @@ final class SessionListModel {
             if allMembers.isEmpty {
                 canDissolve = false
             } else {
-                let unconfirmed = dissolveStore.unconfirmedIds(forLeaderId: summary.id)
                 canDissolve = !SessionGroups.dissolveTargets(
                     leader: summary,
                     allMembers: allMembers,
-                    unconfirmed: unconfirmed
+                    unconfirmed: dissolveStore.unconfirmedSessionIds
                 ).live.isEmpty
             }
 
@@ -1126,8 +1127,11 @@ final class SessionListModel {
         guard let leader = sessionStore.sessions.first(where: { $0.id == leaderId }) else { return false }
         let allMembers = self.allMembers(ofLeader: leaderId)
         guard !allMembers.isEmpty else { return false }
-        let unconfirmed = dissolveStore.unconfirmedIds(forLeaderId: leaderId)
-        return !SessionGroups.dissolveTargets(leader: leader, allMembers: allMembers, unconfirmed: unconfirmed).live.isEmpty
+        return !SessionGroups.dissolveTargets(
+            leader: leader,
+            allMembers: allMembers,
+            unconfirmed: dissolveStore.unconfirmedSessionIds
+        ).live.isEmpty
     }
 
     func dissolvePrompt(forLeaderId leaderId: String) -> GroupDissolvePrompt? {
@@ -1136,8 +1140,11 @@ final class SessionListModel {
         else { return nil }
         let allMembers = self.allMembers(ofLeader: leaderId)
         guard !allMembers.isEmpty else { return nil }
-        let unconfirmed = dissolveStore.unconfirmedIds(forLeaderId: leaderId)
-        let targets = SessionGroups.dissolveTargets(leader: leader, allMembers: allMembers, unconfirmed: unconfirmed)
+        let targets = SessionGroups.dissolveTargets(
+            leader: leader,
+            allMembers: allMembers,
+            unconfirmed: dissolveStore.unconfirmedSessionIds
+        )
         guard !targets.live.isEmpty else { return nil }
         let title = Self.sessionTitle(leader)
         let impact = SessionGroups.summarizeDissolve(targets.live, nowMs: nowMs())
@@ -1214,6 +1221,8 @@ final class SessionListModel {
                 Int64(failed),
                 Int64(total)
             )
+        case .membershipChanged:
+            return String(localized: "Group membership changed. Review the updated group before dissolving it.")
         case .uncheckedMembers:
             return String(localized: "Could not check the group for new members. The leader is still running.")
         case .membersRunning(let count):
@@ -1372,7 +1381,7 @@ final class SessionListModel {
     func moveLeaderState(from oldId: String, to newId: String) {
         guard oldId != newId else { return }
         openGroupStore.move(from: oldId, to: newId)
-        dissolveStore.moveLeader(from: oldId, to: newId)
+        dissolveStore.moveSession(from: oldId, to: newId)
         if let override = memberListOverrides.removeValue(forKey: oldId) {
             memberListOverrides[newId] = override
         }

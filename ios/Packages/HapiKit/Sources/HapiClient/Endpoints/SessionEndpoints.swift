@@ -106,12 +106,47 @@ extension APIClient {
         )
     }
 
-    /// `POST /api/sessions/:id/archive` (409 for a plain inactive session).
-    public func archiveSession(id: String) async throws {
+    /// `POST /api/sessions/:id/archive` (409 for a plain inactive session,
+    /// 409 `group-membership-changed` when `expectedGroup` no longer matches).
+    public func archiveSession(
+        id: String,
+        expectedGroup: ArchiveGroupExpectation? = nil
+    ) async throws {
+        guard let expectedGroup else {
+            try await requestVoid(
+                .post,
+                "/api/sessions/\(encodePathComponent(id))/archive",
+                body: EmptyRequestBody()
+            )
+            return
+        }
+        struct ArchiveSessionRequest: Encodable {
+            let expectedGroupLeaderId: String?
+
+            enum CodingKeys: String, CodingKey {
+                case expectedGroupLeaderId
+            }
+
+            func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                if let expectedGroupLeaderId {
+                    try container.encode(expectedGroupLeaderId, forKey: .expectedGroupLeaderId)
+                } else {
+                    try container.encodeNil(forKey: .expectedGroupLeaderId)
+                }
+            }
+        }
+        let expectedLeaderId: String?
+        switch expectedGroup {
+        case .member(let leaderId):
+            expectedLeaderId = leaderId
+        case .leader:
+            expectedLeaderId = nil
+        }
         try await requestVoid(
             .post,
             "/api/sessions/\(encodePathComponent(id))/archive",
-            body: EmptyRequestBody()
+            body: ArchiveSessionRequest(expectedGroupLeaderId: expectedLeaderId)
         )
     }
 
