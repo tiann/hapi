@@ -424,6 +424,7 @@ export function ZoomableLightbox(props: ZoomableLightboxProps) {
                         ref={viewportRef}
                         className="absolute inset-x-0 bottom-0 cursor-grab touch-none overflow-hidden active:cursor-grabbing"
                         style={{ top: `${toolbarHeight}px` }}
+                        data-wheel-zoom
                         onWheel={handleWheel}
                         onPointerDown={handlePointerDown}
                         onPointerMove={handlePointerMove}
