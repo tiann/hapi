@@ -666,6 +666,7 @@
                 },
                 "terminal": true
               },
+              "claudeAwaitingTranscript": true,
               "claudeSessionId": "<uuid:5>",
               "flavor": "claude",
               "hapiMcpUrl": "http://127.0.0.1:<port:1>/",
@@ -710,6 +711,7 @@
                 },
                 "terminal": true
               },
+              "claudeAwaitingTranscript": true,
               "claudeSessionId": "<uuid:5>",
               "flavor": "claude",
               "hapiMcpUrl": "http://127.0.0.1:<port:1>/",
@@ -837,6 +839,7 @@
                 },
                 "terminal": true
               },
+              "claudeAwaitingTranscript": true,
               "claudeSessionId": "<uuid:5>",
               "flavor": "claude",
               "hapiMcpUrl": "http://127.0.0.1:<port:1>/",
@@ -883,6 +886,7 @@
                 },
                 "terminal": true
               },
+              "claudeAwaitingTranscript": true,
               "claudeSessionId": "<uuid:5>",
               "flavor": "claude",
               "hapiMcpUrl": "http://127.0.0.1:<port:1>/",

@@ -775,6 +775,7 @@
                 },
                 "terminal": true
               },
+              "claudeAwaitingTranscript": true,
               "claudeSessionId": "<uuid:4>",
               "conversationHistoryEntryIds": {
                 "local-1": "<uuid:8>"
@@ -825,6 +826,7 @@
                 },
                 "terminal": true
               },
+              "claudeAwaitingTranscript": true,
               "claudeSessionId": "<uuid:4>",
               "conversationHistoryEntryIds": {
                 "local-1": "<uuid:8>"
@@ -876,6 +878,7 @@
                 },
                 "terminal": true
               },
+              "claudeAwaitingTranscript": true,
               "claudeSessionId": "<uuid:4>",
               "conversationHistoryEntryIds": {
                 "local-1": "<uuid:8>"
@@ -930,6 +933,7 @@
                 },
                 "terminal": true
               },
+              "claudeAwaitingTranscript": true,
               "claudeSessionId": "<uuid:4>",
               "conversationHistoryEntryIds": {
                 "local-1": "<uuid:8>"
@@ -1092,6 +1096,7 @@
                 },
                 "terminal": true
               },
+              "claudeAwaitingTranscript": true,
               "claudeSessionId": "<uuid:4>",
               "conversationHistoryEntryIds": {
                 "local-1": "<uuid:8>"
@@ -1148,6 +1153,7 @@
                 },
                 "terminal": true
               },
+              "claudeAwaitingTranscript": true,
               "claudeSessionId": "<uuid:4>",
               "conversationHistoryEntryIds": {
                 "local-1": "<uuid:8>"
