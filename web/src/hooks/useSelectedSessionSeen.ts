@@ -35,7 +35,7 @@ export function useSelectedSessionSeen(
         const messages = messagesRef.current
         if (!enabled || !sessionId || !viewport || !messages) return
         let stopFollowing: (() => void) | undefined
-        let leaveScheduled = false
+        let leaveCheck: object | undefined
         type Receipt = { revision: number; version: number | undefined; localUnread: string | undefined }
         let scheduledRevision: number | undefined
         let ready: Receipt | undefined
@@ -49,10 +49,11 @@ export function useSelectedSessionSeen(
                 // Growing output leaves the tail for a moment until the thread
                 // pins it again. Following ends only if layout settles there:
                 // each start and stop renders the whole session list.
-                if (stopFollowing && !leaveScheduled) {
-                    leaveScheduled = true
+                if (stopFollowing && !leaveCheck) {
+                    const check = leaveCheck = {}
                     nextFrame(() => nextFrame(() => {
-                        leaveScheduled = false
+                        if (leaveCheck !== check) return
+                        leaveCheck = undefined
                         if (tailIsVisible(viewport, messages)) return
                         stopFollowing?.()
                         stopFollowing = undefined
@@ -60,6 +61,7 @@ export function useSelectedSessionSeen(
                 }
                 return
             }
+            leaveCheck = undefined
             stopFollowing ??= followSessionTail(sessionId)
             const revision = latest.current.renderedRevision
             if (revision === undefined) return

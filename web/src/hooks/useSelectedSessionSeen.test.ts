@@ -184,6 +184,28 @@ describe('rendered read receipt', () => {
         expect(getSessionLastSeenAt('s')).toBe(3)
     })
 
+    it('gives each growth its own time to repin the tail', async () => {
+        const view = viewport()
+        renderHook(() => useSelectedSessionSeen('s', 3, 0, view, content))
+        await settle()
+        const notified = vi.fn()
+        window.addEventListener('hapi.sessionReadState.changed', notified)
+        const scrollTo = (top: number) => {
+            view.current.scrollTop = top
+            act(() => view.current.dispatchEvent(new Event('scroll')))
+        }
+        scrollTo(0)
+        await act(async () => { await vi.advanceTimersByTimeAsync(20) })
+        scrollTo(100)
+        scrollTo(0)
+        // The first check would run now, before the second growth had two frames.
+        await act(async () => { await vi.advanceTimersByTimeAsync(16) })
+        scrollTo(100)
+        await settle()
+        window.removeEventListener('hapi.sessionReadState.changed', notified)
+        expect(notified).not.toHaveBeenCalled()
+    })
+
     it('finishes a mature receipt when the tail is repinned after the animation callbacks', async () => {
         const view = viewport()
         const { result } = renderHook(() => useSelectedSessionSeen('s', 3, 0, view, content))

@@ -40,6 +40,20 @@ describe('session read state', () => {
         } finally { store.close() }
     })
 
+    it('keeps the revision of a live reply across many swept reasoning snapshots', () => {
+        const store = new Store(':memory:')
+        try {
+            const { id } = store.sessions.getOrCreateSession('s', {}, null, 'default')
+            const add = (data: object) => store.messages.addMessageSweepingLiveSnapshots(id, {
+                role: 'agent', content: { type: 'codex', data: { live: true, ...data } }
+            }).message.contentRevision
+            expect(add({ type: 'message', id: 'a', message: 'one', streamSnapshot: true })).toBe(1)
+            // Sweeping leaves one row but a gap in the sequence numbers.
+            for (let n = 1; n <= 60; n++) add({ type: 'reasoning', id: 'r', message: 'x'.repeat(n) })
+            expect(add({ type: 'message', id: 'a', message: 'one two', streamSnapshot: true })).toBe(1)
+        } finally { store.close() }
+    })
+
     it('a delayed read never consumes a newer reply or another namespace', () => {
         const store = new Store(':memory:')
         try {

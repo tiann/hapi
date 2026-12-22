@@ -261,12 +261,19 @@ export function addMessage(
 function getReplacedSnapshotRevision(db: Database, sessionId: string, content: unknown, beforeSeq: number): number | null {
     const streamId = getTextLiveStreamId(content)
     if (streamId === null) return null
+    // Same window as the sweep: stored rows, not sequence numbers, because
+    // swept snapshots leave gaps.
     const row = prepareCached(db, `
         SELECT content, content_revision FROM messages
-        WHERE session_id = ? AND seq < ? AND seq >= ? AND content_revision > 0
-        ORDER BY seq DESC
-        LIMIT 1
-    `).get(sessionId, beforeSeq, beforeSeq - REASONING_SNAPSHOT_LOOKBACK) as Pick<DbMessageRow, 'content' | 'content_revision'> | undefined
+        WHERE session_id = ? AND seq = (
+            SELECT MAX(seq) FROM (
+                SELECT seq, content_revision FROM messages
+                WHERE session_id = ? AND seq < ?
+                ORDER BY seq DESC
+                LIMIT ?
+            ) WHERE content_revision > 0
+        )
+    `).get(sessionId, sessionId, beforeSeq, REASONING_SNAPSHOT_LOOKBACK) as Pick<DbMessageRow, 'content' | 'content_revision'> | undefined
     return row && getTextLiveStreamId(decodeMessageContent(row.content)) === streamId ? row.content_revision : null
 }
 
