@@ -654,9 +654,9 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
     })
 
     it('keeps the later identical footer dismissed when rewind retains that over-cap row (#2998)', () => {
-        // Review: the over-cap drop can also be produced by the unbound
-        // fallback. Dismissal must store the later row's occurrence key, and
-        // a rewind that retains that row must keep the dismissal.
+        // Over-cap recovery can name the later identical row, but without a
+        // stored projection id that guess is not the original occurrence.
+        // Leave the dismissal unbound so rewind drops notify:<at> (#2998).
         const store = new Store(':memory:')
         const cache = new SessionCache(store, { emit: (_event: SyncEvent) => {} } as EventPublisher)
         const at = 1_700_000_000_197
@@ -723,8 +723,9 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             `notify:${at}`,
             (restarted.refreshSession(session.id) ?? restarted.getSession(session.id))?.notifyUpdatedAt
         )
-        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
-            .toContain(notifyFooterOccurrenceAckKey(at, messageB.id))
+        const keys = store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? []
+        expect(keys).toContain(`notify:${at}`)
+        expect(keys).not.toContain(notifyFooterOccurrenceAckKey(at, messageB.id))
 
         restarted.replaceNotifyAfterTruncate(session.id, {
             status: 'blocked',
@@ -733,8 +734,8 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             messageId: messageB.id
         })
         expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
-            .toContain(`notify:${at}`)
-        expect(restarted.getSession(session.id)?.blockedAck).toBeTruthy()
+            .not.toContain(`notify:${at}`)
+        expect(restarted.getSession(session.id)?.blockedAck).toBeFalsy()
     })
 
     it('drops an unbound notify:<at> on rewind when the dismissed row cannot be established (#2998)', () => {
@@ -5325,6 +5326,281 @@ describe('transferBlockedAck across a merge that copies its own messages (#1717)
         expect(cache.refreshSession(sessionId!)?.lastNotify?.status).toBe('blocked')
         expect(store.sessions.getSessionByNamespace(sessionId!, 'default')?.blockedAckKeys ?? [])
             .toContain(`notify:${at}`)
+        engine.stop()
+        store.close()
+    })
+
+    it('does not bind a recovered dismissal when the retained sibling also wins derivation (#2998)', async () => {
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
+        const canonical = store.sessions.getOrCreateSession(
+            'canon-derived-sibling',
+            { codexSessionId: 'codex-thread-derived-sibling', path: '/tmp', host: 'h' },
+            {},
+            'default'
+        )
+        const duplicate = store.sessions.getOrCreateSession(
+            'dup-derived-sibling',
+            { codexSessionId: 'codex-thread-derived-sibling', path: '/tmp', host: 'h' },
+            {},
+            'default'
+        )
+        const at = 1_700_000_000_381
+        const action = 'Waiting on acme/app#42'
+        const footerContent = {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: {
+                        content: [{
+                            type: 'text',
+                            text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                version: 1,
+                                status: 'blocked',
+                                action
+                            })}`
+                        }]
+                    }
+                }
+            }
+        }
+        for (let i = 0; i < 6; i += 1) {
+            store.messages.addImportedMessage(canonical.id, {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: { type: 'assistant', message: { content: [{ type: 'text', text: `pad ${i}` }] } }
+                }
+            }, `derived-sibling-pad-${i}`, at - 10_000)
+        }
+        const canonicalFooter = store.messages.addImportedMessage(
+            canonical.id, footerContent, 'canon-footer-derived-sibling', at
+        ).message
+        store.messages.addImportedMessage(canonical.id, {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: { type: 'assistant', message: { content: [{ type: 'text', text: 'trailing' }] } }
+            }
+        }, 'canon-trailing-derived-sibling', at + 1_000)
+        store.messages.addImportedMessage(duplicate.id, footerContent, 'dup-footer-derived-sibling', at)
+        const cache = engine['sessionCache'] as SessionCache
+        cache.getOrCreateSession('canon-derived-sibling', { path: '/tmp', host: 'h' }, null, 'default')
+        cache.setSessionLastNotify(canonical.id, {
+            status: 'blocked',
+            at,
+            note: action,
+            messageId: canonicalFooter.id
+        })
+        // Old-hub dismissal: timestamp key only, no occurrence binding.
+        store.sessions.setSessionBlockedAck(canonical.id, {
+            at: at + 1_000,
+            reason: 'handled A',
+            keys: [`notify:${at}`]
+        }, 'default')
+        cache.getOrCreateSession('dup-derived-sibling', { path: '/tmp', host: 'h' }, null, 'default')
+        cache.setSessionLastNotify(duplicate.id, {
+            status: 'blocked',
+            at,
+            note: action,
+            receivedAt: at
+        })
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createCodexDesktopRoutes({ store, getSyncEngine: () => engine }))
+        const response = await app.request('/api/codex/merge-duplicate-sessions', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionIds: ['codex-thread-derived-sibling'] })
+        })
+        expect(response.status).toBe(200)
+
+        const db = (store as unknown as { db: { prepare(sql: string): { run(...args: unknown[]): unknown } } }).db
+        db.prepare('UPDATE sessions SET last_notify_message_id = NULL, last_notify_status = ?, last_notify_at = ?, last_notify_note = ?, last_notify_received_at = ? WHERE id = ?')
+            .run('blocked', at, action, at, canonical.id)
+        store.sessions.clearSessionBlockedAck(canonical.id, 'default')
+        cache.refreshSession(canonical.id)
+
+        cache.setSessionBlockedAck(
+            canonical.id,
+            'handled out of band',
+            at + 2_000,
+            `notify:${at}`,
+            cache.getSession(canonical.id)?.notifyUpdatedAt
+        )
+        const dismissedKeys = store.sessions.getSessionByNamespace(canonical.id, 'default')?.blockedAckKeys ?? []
+        expect(dismissedKeys).toContain(`notify:${at}`)
+        expect(dismissedKeys).not.toContain(notifyFooterOccurrenceAckKey(at, canonicalFooter.id))
+
+        store.messages.truncateMessagesFromLocalId(canonical.id, 'canon-trailing-derived-sibling')
+        cache.replaceNotifyAfterTruncate(canonical.id, {
+            status: 'blocked',
+            at,
+            note: action,
+            messageId: canonicalFooter.id
+        })
+        expect(store.sessions.getSessionByNamespace(canonical.id, 'default')?.blockedAckKeys ?? [])
+            .not.toContain(`notify:${at}`)
+        engine.stop()
+        store.close()
+    })
+
+    it('does not skip reimport reconciliation for a different legacy footer (#2998)', async () => {
+        const { importLocalTranscript } = await import('../web/routes/localSessions/importLocalTranscript')
+        const { CODEX_LOCAL_SESSION_SOURCE } = await import('../web/routes/localSessions/sources')
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
+        const at = 1_700_000_000_391
+        const actionA = 'Waiting on acme/app#41'
+        const actionB = 'Waiting on acme/app#42'
+        const footerA = `Stuck A.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+            version: 1,
+            status: 'blocked',
+            action: actionA
+        })}`
+        const footerB = `Stuck B.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+            version: 1,
+            status: 'blocked',
+            action: actionB
+        })}`
+        const transcript = {
+            flavor: 'codex' as const,
+            id: 'codex-reimport-legacy-null-id',
+            title: 'Codex reimport legacy null id',
+            lastUserMessage: 'run the tests',
+            cwd: '/tmp/project',
+            file: '/tmp/thread.jsonl',
+            modifiedAt: at,
+            messages: [{
+                id: 'codex-desktop:codex-reimport-legacy-null-id:0',
+                createdAt: at,
+                content: {
+                    role: 'agent' as const,
+                    content: {
+                        type: 'output' as const,
+                        data: {
+                            type: 'assistant',
+                            message: { content: [{ type: 'text' as const, text: footerA }] }
+                        }
+                    },
+                    meta: { sentFrom: 'cli' as const }
+                }
+            }]
+        }
+        const machine = {
+            id: 'm-1',
+            namespace: 'default',
+            seq: 1,
+            createdAt: 1,
+            updatedAt: 1,
+            active: true,
+            activeAt: 1,
+            metadata: { host: 'm-1.local', platform: 'darwin', happyCliVersion: 'test', workspaceRoots: ['/tmp/project'] },
+            metadataVersion: 1,
+            runnerState: null,
+            runnerStateVersion: 1,
+            health: null
+        }
+        const first = await importLocalTranscript({
+            store,
+            engine,
+            namespace: 'default',
+            source: CODEX_LOCAL_SESSION_SOURCE,
+            transcript,
+            machine: machine as never
+        })
+        expect(first.action).toBe('created')
+        const sessionId = first.hapiSessionId
+        expect(sessionId).toBeTruthy()
+        const db = (store as unknown as { db: { prepare(sql: string): { run(...args: unknown[]): unknown } } }).db
+        db.prepare('UPDATE messages SET received_at = ? WHERE session_id = ?').run(at + 5_000, sessionId)
+        store.messages.addImportedMessage(sessionId!, {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: { content: [{ type: 'text', text: footerB }] }
+                }
+            }
+        }, 'codex-desktop:codex-reimport-legacy-null-id:b', at)
+        db.prepare('UPDATE messages SET received_at = ? WHERE local_id = ?').run(at + 1_000, 'codex-desktop:codex-reimport-legacy-null-id:b')
+        db.prepare('UPDATE sessions SET last_notify_message_id = NULL, last_notify_status = ?, last_notify_at = ?, last_notify_note = ?, last_notify_received_at = ? WHERE id = ?')
+            .run('blocked', at, actionB, at + 1_000, sessionId)
+        const cache = engine['sessionCache'] as SessionCache
+        cache.refreshSession(sessionId!)
+        cache.setSessionBlockedAck(
+            sessionId!,
+            'handled B',
+            at + 6_000,
+            `notify:${at}`,
+            cache.getSession(sessionId!)?.notifyUpdatedAt
+        )
+        store.sessions.setSessionBlockedAck(sessionId!, {
+            at: at + 6_000,
+            reason: 'handled B',
+            keys: [`notify:${at}`]
+        }, 'default')
+
+        const second = await importLocalTranscript({
+            store,
+            engine,
+            namespace: 'default',
+            source: CODEX_LOCAL_SESSION_SOURCE,
+            transcript: {
+                ...transcript,
+                modifiedAt: at + 7_000,
+                messages: [
+                    ...transcript.messages,
+                    {
+                        id: 'codex-desktop:codex-reimport-legacy-null-id:b',
+                        createdAt: at,
+                        content: {
+                            role: 'agent' as const,
+                            content: {
+                                type: 'output' as const,
+                                data: {
+                                    type: 'assistant',
+                                    message: { content: [{ type: 'text' as const, text: footerB }] }
+                                }
+                            },
+                            meta: { sentFrom: 'cli' as const }
+                        }
+                    },
+                    {
+                        id: 'codex-desktop:codex-reimport-legacy-null-id:1',
+                        createdAt: at + 7_000,
+                        content: {
+                            role: 'agent' as const,
+                            content: {
+                                type: 'output' as const,
+                                data: {
+                                    type: 'assistant',
+                                    message: { content: [{ type: 'text' as const, text: 'unrelated output' }] }
+                                }
+                            },
+                            meta: { sentFrom: 'cli' as const }
+                        }
+                    }
+                ]
+            },
+            machine: machine as never
+        })
+        expect(second).toMatchObject({ action: 'updated', appended: 1 })
+        const after = cache.refreshSession(sessionId!)
+        expect(after?.lastNotify?.note).toBe(actionA)
+        expect(store.sessions.getSessionByNamespace(sessionId!, 'default')?.blockedAckKeys ?? [])
+            .not.toContain(`notify:${at}`)
         engine.stop()
         store.close()
     })

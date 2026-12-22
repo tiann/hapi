@@ -12,12 +12,10 @@ import { extractTodoWriteTodosFromMessageContent, TodosSchema } from './todos'
 import { InvalidExternalRefsError } from './externalRefErrors'
 import { resolveSessionIdleTimeoutMs, shouldClearKeepaliveIdle, shouldMarkKeepaliveIdle } from './sessionIdle'
 import {
-    deriveNotifyStateFromMessages,
     findCurrentMatchingNotifyMessageId,
     findMatchingNotifySummaryInMessages,
     findUniqueMatchingNotifyMessageId,
     isDeliveredOperatorReply,
-    isNotifyFooterEligible,
     messageReceivedAt,
     operatorReplyDeliveredAt
 } from './workGraphNotifyIngest'
@@ -1321,63 +1319,21 @@ export class SessionCache {
             const persistedRow = persistedMessageId
                 ? this.store.messages.getMessageById(sessionId, persistedMessageId)
                 : null
-            let messageId = persistedRow ? persistedMessageId : null
-            let allowFingerprint = true
-            // A stored row id that no longer resolves is occurrence evidence,
-            // not a missing id. Recovering from the retained transcript can
-            // bind a different eligible sibling that shares the receipt time
-            // (#2998).
-            if (persistedMessageId && !persistedRow) {
-                allowFingerprint = false
-            } else if (!messageId) {
-                messageId = receivedAt != null
-                    ? this.recoverCurrentNotifyMessageIdFromTranscript(
+            const messageId = persistedRow ? persistedMessageId : null
+            // Missing or dangling stored ids cannot establish the original
+            // projected row. After a legacy merge the retained sibling can
+            // be the sole receipt match and the derived winner even though
+            // the operator dismissed a discarded footer. A fingerprint may
+            // still bind when no row id was stored; a dangling id must not
+            // recover a sibling (#2998).
+            const sourceKey = this.lastNotifySourceKeys.get(sessionId)
+                ?? (messageId
+                    ? this.recoverNotifySourceKeyFromMessage(
                         sessionId,
-                        session.lastNotify,
-                        undefined,
-                        receivedAt
+                        messageId,
+                        session.lastNotify
                     )
                     : (
-                        this.recoverNotifyMessageIdFromTranscript(sessionId, session.lastNotify)
-                        ?? this.recoverCurrentNotifyMessageIdFromTranscript(
-                            sessionId,
-                            session.lastNotify
-                        )
-                    )
-                // A receipt match is not occurrence identity. After a legacy
-                // merge the retained transcript can keep answered footer A
-                // while the projection still names deleted footer B. Bind
-                // only when the recovered candidate itself is still eligible
-                // under the retained reply boundary; a later `done` footer
-                // can win derivation without making A live again (#2998).
-                const transcript = this.store.messages.getAllMessages(sessionId)
-                if (transcript.length > 0 && messageId) {
-                    const derived = deriveNotifyStateFromMessages(transcript).signal
-                    const derivedMessageId = derived?.messageId ?? null
-                    // Receipt, status, and display text are not occurrence
-                    // identity. When derivation selected a different row,
-                    // leave the dismissal unbound rather than attaching it
-                    // to a discarded footer's sibling (#2998).
-                    if (
-                        !isNotifyFooterEligible(transcript, messageId)
-                        || derivedMessageId !== messageId
-                    ) {
-                        messageId = null
-                        allowFingerprint = false
-                    }
-                }
-            }
-            const sourceKey = allowFingerprint
-                ? (
-                    this.lastNotifySourceKeys.get(sessionId)
-                    ?? (messageId
-                        ? this.recoverNotifySourceKeyFromMessage(
-                            sessionId,
-                            messageId,
-                            session.lastNotify
-                        )
-                        : null)
-                    ?? (
                         persistedMessageId
                             ? null
                             : this.recoverNotifySourceKeyFromTranscript(
@@ -1386,9 +1342,7 @@ export class SessionCache {
                                 undefined,
                                 receivedAt
                             )
-                    )
-                )
-                : null
+                    ))
             if (sourceKey) {
                 bindingKeys.push(notifyFooterAckBindingKey(
                     session.lastNotify.at,

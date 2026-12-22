@@ -499,9 +499,9 @@ export function runLocalImportSync(options: {
             emitImportedMessages(engine, hapiSessionId, committed.appended)
             // Live ingestion stamped a footer per imported row; only the
             // transcript as a whole can say whether it is still unanswered.
-            // When append-only reconciliation can verify the same selected
-            // row before and after import, reconciling would drop a legacy
-            // `notify:<at>` that has no row binding yet (#2998).
+            // Skip only when the stored projection names the same derived
+            // row before and after import. A null row id is not evidence
+            // that the projected footer is the derived one (#2998).
             const existingProjection = store.sessions.getSessionByNamespace(hapiSessionId, namespace)
             const nextDerived = deriveNotifyStateFromMessages(
                 store.messages.getAllMessages(hapiSessionId)
@@ -510,10 +510,8 @@ export function runLocalImportSync(options: {
             const projectionMatchesDerived = nextDerived.signal != null
                 && existingProjection?.lastNotifyStatus === nextDerived.signal.status
                 && existingProjection.lastNotifyAt === nextDerived.signal.at
-                && (
-                    existingProjection.lastNotifyMessageId == null
-                    || existingProjection.lastNotifyMessageId === nextDerivedMessageId
-                )
+                && existingProjection.lastNotifyMessageId != null
+                && existingProjection.lastNotifyMessageId === nextDerivedMessageId
             const skipUnchangedReconcile = priorDerivedMessageId != null
                 && priorDerivedMessageId === nextDerivedMessageId
                 && projectionMatchesDerived
