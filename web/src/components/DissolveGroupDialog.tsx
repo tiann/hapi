@@ -5,6 +5,7 @@ import type { SessionSummary } from '@/types/api'
 import { useTranslation } from '@/lib/use-translation'
 import { useAddToast } from '@/lib/toast-context'
 import { queryKeys } from '@/lib/query-keys'
+import { randomId } from '@/lib/randomId'
 import { summarizeGroupDissolve } from '@/lib/sessionGroups'
 import { sessionArchiveMutationKey } from '@/hooks/mutations/useSessionActions'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
@@ -40,7 +41,6 @@ const unsavedAttemptsByScope = new Map<string, Map<string, string>>()
 const cachedUnconfirmedByScope = new Map<string, CachedUnconfirmedScope>()
 const unconfirmedListeners = new Set<() => void>()
 let storageListenerAttached = false
-let attemptCounter = 0
 
 function legacyStorageKey(scope: string): string {
     return UNCONFIRMED_STORAGE_PREFIX + scope
@@ -48,14 +48,6 @@ function legacyStorageKey(scope: string): string {
 
 function attemptKeyPrefix(scope: string): string {
     return `${UNCONFIRMED_STORAGE_PREFIX}${scope}${ATTEMPT_KEY_MARKER}`
-}
-
-function nextAttemptId(): string {
-    attemptCounter += 1
-    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-        return crypto.randomUUID()
-    }
-    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${attemptCounter}`
 }
 
 function notifyUnconfirmedChange(): void {
@@ -182,7 +174,7 @@ export function useHasUnconfirmedArchive(scope: string | null, sessionId: string
 }
 
 function recordUnconfirmedArchiveAttempt(scope: string | null, sessionId: string): string {
-    const attemptId = nextAttemptId()
+    const attemptId = randomId()
     if (scope) {
         try {
             localStorage.setItem(attemptKeyPrefix(scope) + attemptId, sessionId)
