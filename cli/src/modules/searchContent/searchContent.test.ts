@@ -53,106 +53,6 @@ describe('parseContentSearchBody', () => {
 })
 
 describe('formatSearchContentMatches', () => {
-    it('labels real empty differently from failure copy', () => {
-        const text = formatSearchContentMatches(
-            { matches: [], total: 0, hasPotentiallyIncompleteResults: false },
-            { query: 'xyzzy' }
-        )
-        expect(text).toContain('real empty result')
-        expect(text).toContain(_test.TRIGRAM_HINT)
-    })
-
-    it('flags a hub-side search cap distinctly from local row truncation', () => {
-        const text = formatSearchContentMatches(
-            { matches: [], total: 0, hasPotentiallyIncompleteResults: true },
-            { query: 'xyzzy' }
-        )
-        expect(text).toContain('hub search hit its internal cap')
-    })
-
-    it('prints the full session id, not a truncated prefix, so it can be pasted into inspect_peer', () => {
-        const sessionId = '11111111-2222-3333-4444-555555555555'
-        const text = formatSearchContentMatches(
-            {
-                matches: [{
-                    sessionId,
-                    name: 'Peer',
-                    path: null,
-                    flavor: null,
-                    agentSessionId: null,
-                    messageId: 'm1',
-                    role: 'user',
-                    seq: 1,
-                    createdAt: 1,
-                    snippet: 'hello',
-                    truncated: false
-                }],
-                total: 1,
-                hasPotentiallyIncompleteResults: false
-            },
-            { query: 'hello' }
-        )
-        expect(text).toContain(`id=${sessionId}`)
-        expect(text).not.toContain(`id=${sessionId.slice(0, 8)}…`)
-    })
-
-    it('strips terminal control sequences from an untrusted transcript snippet', () => {
-        const text = formatSearchContentMatches(
-            {
-                matches: [{
-                    sessionId: '11111111-2222-3333-4444-555555555555',
-                    name: 'Peer',
-                    path: null,
-                    flavor: null,
-                    agentSessionId: null,
-                    messageId: 'm1',
-                    role: 'user',
-                    seq: 1,
-                    createdAt: 1,
-                    // A clear-screen CSI sequence and a bare BEL, embedded in
-                    // otherwise normal text. The VT stripper's exact handling
-                    // of text adjacent to an escape sequence isn't this
-                    // test's concern — only that no raw control byte reaches
-                    // a terminal, and that plain text outside any sequence
-                    // survives.
-                    snippet: 'before\x1b[2Jmiddle text\x07end',
-                    truncated: false
-                }],
-                total: 1,
-                hasPotentiallyIncompleteResults: false
-            },
-            { query: 'before' }
-        )
-        expect(text).not.toContain('\x1b')
-        expect(text).not.toContain('\x07')
-        expect(text).toContain('before')
-        expect(text).toContain('end')
-    })
-
-    it('describes the count as matching sessions, not a message count', () => {
-        const text = formatSearchContentMatches(
-            {
-                matches: [{
-                    sessionId: '11111111-2222-3333-4444-555555555555',
-                    name: 'Peer',
-                    path: null,
-                    flavor: null,
-                    agentSessionId: null,
-                    messageId: 'm1',
-                    role: 'user',
-                    seq: 1,
-                    createdAt: 1,
-                    snippet: 'hello',
-                    truncated: false
-                }],
-                total: 1,
-                hasPotentiallyIncompleteResults: false
-            },
-            { query: 'hello' }
-        )
-        expect(text).toContain('matching session')
-    })
-
     const makeMatch = (overrides: Partial<SearchContentMatch> = {}): SearchContentMatch => ({
         sessionId: '11111111-2222-3333-4444-555555555555',
         name: 'Peer',
@@ -168,12 +68,95 @@ describe('formatSearchContentMatches', () => {
         ...overrides
     })
 
+    it('labels real empty differently from failure copy', () => {
+        const text = formatSearchContentMatches(
+            { matches: [], total: 0, hasPotentiallyIncompleteResults: false, requestedLimit: 50 },
+            { query: 'xyzzy' }
+        )
+        expect(text).toContain('real empty result')
+        expect(text).toContain(_test.TRIGRAM_HINT)
+    })
+
+    it('explains index truncation (not a scan cap) on a hasPotentiallyIncompleteResults page, with no "raise limit" advice', () => {
+        const text = formatSearchContentMatches(
+            { matches: [], total: 0, hasPotentiallyIncompleteResults: true, requestedLimit: 50 },
+            { query: 'xyzzy' }
+        )
+        expect(text).toContain('truncated search index')
+        expect(text).not.toContain('raise limit')
+    })
+
+    it('reserves "raise limit" advice for a genuinely full page, not index truncation', () => {
+        const matches = [makeMatch()]
+        const text = formatSearchContentMatches(
+            { matches, total: 1, hasPotentiallyIncompleteResults: false, requestedLimit: 1 },
+            { query: 'hello' }
+        )
+        expect(text).toContain('raise limit')
+        expect(text).toContain('does not report a true total')
+    })
+
+    it('does not claim a full page when matches are fewer than requestedLimit', () => {
+        const text = formatSearchContentMatches(
+            { matches: [makeMatch()], total: 1, hasPotentiallyIncompleteResults: false, requestedLimit: 50 },
+            { query: 'hello' }
+        )
+        expect(text).not.toContain('raise limit')
+        expect(text).not.toContain('does not report a true total')
+    })
+
+    it('prints the full session id, not a truncated prefix, so it can be pasted into inspect_peer', () => {
+        const sessionId = '11111111-2222-3333-4444-555555555555'
+        const text = formatSearchContentMatches(
+            {
+                matches: [makeMatch({ sessionId })],
+                total: 1,
+                hasPotentiallyIncompleteResults: false,
+                requestedLimit: 50
+            },
+            { query: 'hello' }
+        )
+        expect(text).toContain(`id=${sessionId}`)
+        expect(text).not.toContain(`id=${sessionId.slice(0, 8)}…`)
+    })
+
+    it('strips terminal control sequences from an untrusted transcript snippet', () => {
+        const text = formatSearchContentMatches(
+            {
+                // A clear-screen CSI sequence and a bare BEL, embedded in
+                // otherwise normal text. The VT stripper's exact handling of
+                // text adjacent to an escape sequence isn't this test's
+                // concern — only that no raw control byte reaches a
+                // terminal, and that plain text outside any sequence
+                // survives.
+                matches: [makeMatch({ snippet: 'before\x1b[2Jmiddle text\x07end' })],
+                total: 1,
+                hasPotentiallyIncompleteResults: false,
+                requestedLimit: 50
+            },
+            { query: 'before' }
+        )
+        expect(text).not.toContain('\x1b')
+        expect(text).not.toContain('\x07')
+        expect(text).toContain('before')
+        expect(text).toContain('end')
+    })
+
+    it('describes the count as matching sessions, not a message count', () => {
+        const text = formatSearchContentMatches(
+            { matches: [makeMatch()], total: 1, hasPotentiallyIncompleteResults: false, requestedLimit: 50 },
+            { query: 'hello' }
+        )
+        expect(text).toContain('matching session')
+    })
+
     it('labels the shown count distinctly from the total when maxRows cuts the page short', () => {
         const text = formatSearchContentMatches(
             {
                 matches: [makeMatch({ sessionId: 'a' }), makeMatch({ sessionId: 'b' })],
                 total: 2,
-                hasPotentiallyIncompleteResults: false
+                hasPotentiallyIncompleteResults: false,
+                requestedLimit: 50
             },
             { query: 'hello', maxRows: 1 }
         )
@@ -183,7 +166,7 @@ describe('formatSearchContentMatches', () => {
 
     it('does not add a shown-count qualifier when every match is listed', () => {
         const text = formatSearchContentMatches(
-            { matches: [makeMatch()], total: 1, hasPotentiallyIncompleteResults: false },
+            { matches: [makeMatch()], total: 1, hasPotentiallyIncompleteResults: false, requestedLimit: 50 },
             { query: 'hello' }
         )
         expect(text).not.toContain('showing')
@@ -194,7 +177,8 @@ describe('formatSearchContentMatches', () => {
             {
                 matches: [makeMatch({ truncated: true })],
                 total: 1,
-                hasPotentiallyIncompleteResults: false
+                hasPotentiallyIncompleteResults: false,
+                requestedLimit: 50
             },
             { query: 'hello' }
         )
@@ -204,7 +188,7 @@ describe('formatSearchContentMatches', () => {
 
     it('does not mention index truncation when no match was truncated', () => {
         const text = formatSearchContentMatches(
-            { matches: [makeMatch({ truncated: false })], total: 1, hasPotentiallyIncompleteResults: false },
+            { matches: [makeMatch({ truncated: false })], total: 1, hasPotentiallyIncompleteResults: false, requestedLimit: 50 },
             { query: 'hello' }
         )
         expect(text).not.toContain('[index truncated]')
@@ -310,11 +294,15 @@ describe('searchSessionContent', () => {
             query: 'distinctiveterm',
             apiUrl: 'http://hub.test',
             accessToken: 'fake-token',
+            limit: 17,
             http: http as never
         })
         expect(result.matches).toHaveLength(1)
         expect(result.matches[0]?.snippet).toContain('distinctiveterm')
         expect(http.get).not.toHaveBeenCalled()
+        // Carried through so formatSearchContentMatches can tell a full page
+        // (ambiguous — hub reports no true total) from a short one.
+        expect(result.requestedLimit).toBe(17)
     })
 
     it('rejects empty query before any request', async () => {
@@ -335,6 +323,38 @@ describe('searchSessionContent', () => {
             accessToken: 'x',
             apiUrl: 'http://hub.test'
         })).rejects.toMatchObject({ code: 'bad_args' })
+    })
+
+    it('rejects a single astral emoji — 2 UTF-16 units but 1 code point, under the real floor', async () => {
+        // '😀'.length === 2 (surrogate pair); a .length-based floor would
+        // wrongly accept this as "2 characters" when the hub's own floor
+        // (code points) sees exactly 1.
+        await expect(searchSessionContent({
+            query: '😀',
+            accessToken: 'x',
+            apiUrl: 'http://hub.test'
+        })).rejects.toMatchObject({ code: 'bad_args' })
+    })
+
+    it('accepts a query over 200 UTF-16 units that is under 200 code points', async () => {
+        // 150 astral characters: 300 UTF-16 units, 150 code points. A
+        // .length-based cap (UTF-16 units) would wrongly reject this; the
+        // hub's own cap (code points) accepts it.
+        const query = '😀'.repeat(150)
+        expect(query.length).toBe(300)
+        expect(Array.from(query).length).toBe(150)
+        const http = {
+            post: vi.fn(async (url: string) => url.endsWith('/api/auth')
+                ? { status: 200, data: { token: 'jwt-ok' } }
+                : { status: 200, data: { results: [] } }),
+            get: vi.fn()
+        }
+        await expect(searchSessionContent({
+            query,
+            accessToken: 'x',
+            apiUrl: 'http://hub.test',
+            http: http as never
+        })).resolves.toMatchObject({ matches: [] })
     })
 
     it('always POSTs the query in the body, never as a GET param — keeps it out of hub access logs', async () => {

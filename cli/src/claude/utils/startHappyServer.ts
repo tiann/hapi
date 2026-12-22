@@ -61,6 +61,7 @@ import { PermissionModeSchema } from '@hapi/protocol/schemas'
 import { PingPeerError, formatInspectPeerReport, formatPeerSessionsList, formatSearchPeersEmptyMessage, forwardPeerReply, inspectPeer, listPeerSessions, peerListFetchLimit, pingPeer, searchPeerSessions, supportsPeerReply } from "@/modules/pingPeer/pingPeer";
 import {
     MAX_QUERY_CHARS,
+    MIN_QUERY_CHARS,
     SearchContentError,
     formatSearchContentMatches,
     isWithinSearchContentQueryBudget,
@@ -621,12 +622,12 @@ function createHapiMcpServer(
     });
 
     const searchContentInputSchema: z.ZodTypeAny = z.object({
-        // .max() counts UTF-16 code units, not code points — refine against
-        // the same code-point budget the hub and searchSessionContent use, so
-        // a surrogate-pair-heavy query isn't rejected (or accepted) here on
-        // a different rule than everywhere else.
-        query: z.string().trim().min(2).refine(isWithinSearchContentQueryBudget, {
-            message: `query must be ${MAX_QUERY_CHARS} characters or fewer`
+        // .min()/.max() count UTF-16 code units, not code points — refine
+        // against the same code-point bounds the hub and searchSessionContent
+        // use. A single astral emoji is 2 units but 1 code point, so a plain
+        // .min(2) would wrongly accept it as "2 characters".
+        query: z.string().trim().refine(isWithinSearchContentQueryBudget, {
+            message: `query must be ${MIN_QUERY_CHARS}-${MAX_QUERY_CHARS} characters`
         }).describe(
             'Distinctive noun/phrase from transcript text. Avoid short/common substrings (trigram FTS noise).'
         ),

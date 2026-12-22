@@ -70,8 +70,17 @@ export type SearchContentResult = {
     matches: SearchContentMatch[]
     /** Count of matching sessions (one snippet per session) — not a message count. */
     total: number
-    /** Hub's own search hit an internal cap — more matches may exist beyond `limit`. */
+    /**
+     * At least one message in scope has its own FTS index entry truncated
+     * (hub's is_truncated/short_index_truncated) — NOT a search scan cap.
+     * A query term past that message's indexed prefix would never have
+     * matched, so a real hit can be missing from `matches` entirely, even
+     * when `matches` is empty. Raising `limit` cannot recover this; it only
+     * affects how many already-found rows come back.
+     */
     hasPotentiallyIncompleteResults: boolean
+    /** The `limit` actually sent to the hub for this search. */
+    requestedLimit: number
 }
 
 export type SearchContentOptions = {
@@ -92,15 +101,19 @@ const TRIGRAM_HINT =
 
 /** Matches the hub's own content-search query cap (MAX_CONTENT_SEARCH_QUERY_CHARACTERS). */
 export const MAX_QUERY_CHARS = 200
+/** Matches the hub's own indexed-query floor (MIN_INDEXED_QUERY_LENGTH) — below this, FTS never indexed the term at all. */
+export const MIN_QUERY_CHARS = 2
 
 /**
  * Code points, not .length (UTF-16 code units) — a surrogate-pair-heavy query
- * can be under the hub's real 200-character cap while over 200 code units,
- * or vice versa. MCP schemas must use this instead of z.string().max(N) so
- * every entry point agrees with the hub and with each other.
+ * can be under/over the hub's real character bounds while over/under the
+ * same bounds in code units (one astral emoji is 2 units but 1 code point).
+ * MCP schemas must use these instead of z.string().min(N)/.max(N) so every
+ * entry point agrees with the hub and with each other.
  */
 export function isWithinSearchContentQueryBudget(value: string): boolean {
-    return Array.from(value).length <= MAX_QUERY_CHARS
+    const codePoints = Array.from(value).length
+    return codePoints >= MIN_QUERY_CHARS && codePoints <= MAX_QUERY_CHARS
 }
 
 /** Re-wrap the shared JWT exchange's PingPeerError as this module's own error contract. */
@@ -200,7 +213,8 @@ function normalizeMatch(row: unknown): SearchContentMatch | null {
     }
 }
 
-function parseContentSearchBody(body: unknown): SearchContentResult {
+/** Parses the hub response only — caller attaches requestedLimit, which the body doesn't carry. */
+function parseContentSearchBody(body: unknown): Omit<SearchContentResult, 'requestedLimit'> {
     const record = asRecord(body)
     if (!record) {
         throw new SearchContentError(
@@ -259,18 +273,21 @@ export async function searchSessionContent(
     if (!query) {
         throw new SearchContentError('bad_args', `search query is required. ${TRIGRAM_HINT}`)
     }
-    if (query.length < 2) {
+    // Array.from, not .length, to count code points the same way the hub's
+    // own floor/cap do (a single astral emoji is 2 UTF-16 units but 1 code
+    // point — .length would wrongly pass it against a 2-character floor,
+    // and a surrogate-pair-heavy query could wrongly fail an upper bound
+    // measured the same inconsistent way).
+    const queryCodePoints = Array.from(query).length
+    if (queryCodePoints < MIN_QUERY_CHARS) {
         throw new SearchContentError(
             'bad_args',
-            `query must be at least 2 characters. ${TRIGRAM_HINT}`
+            `query must be at least ${MIN_QUERY_CHARS} characters. ${TRIGRAM_HINT}`
         )
     }
     // Reject rather than silently truncate: a caller who typed a longer query
     // is told to narrow it, instead of unknowingly searching a different,
-    // shorter query than the one they asked for. Array.from, not .length, to
-    // count code points the same way the hub's own cap does (surrogate pairs
-    // would otherwise count double here and not there).
-    const queryCodePoints = Array.from(query).length
+    // shorter query than the one they asked for.
     if (queryCodePoints > MAX_QUERY_CHARS) {
         throw new SearchContentError(
             'bad_args',
@@ -345,7 +362,7 @@ export async function searchSessionContent(
         throw classifyHttpFailure(response.status, detail, apiUrl)
     }
 
-    return parseContentSearchBody(response.data)
+    return { ...parseContentSearchBody(response.data), requestedLimit: limit }
 }
 
 export function formatSearchContentMatches(
@@ -358,16 +375,28 @@ export function formatSearchContentMatches(
     // before echoing it — defense in depth, same bar as the other dynamic
     // fields below.
     const query = normalizeDisplayedPeerTitle(options.query.trim())
-    // Distinct from `more` below: the hub's own search hit its internal cap
-    // before returning anything, so matches may exist even when rows/total
-    // say otherwise — can be true alongside a genuinely empty page.
+    // hasPotentiallyIncompleteResults means a message IN SCOPE has its own
+    // FTS index entry truncated — a query term past that message's indexed
+    // prefix would never have matched, so a real hit can be missing from
+    // `matches` entirely, even on a genuinely empty page. Raising `limit`
+    // does not help here: it only changes how many already-found rows come
+    // back, never which messages were indexed. That advice belongs with
+    // `fullPage` below instead.
     const incomplete = result.hasPotentiallyIncompleteResults
-        ? '\n(hub search hit its internal cap — there may be more matches than shown; narrow the query or raise limit)'
+        ? '\n(some message(s) in scope have a truncated search index — a match later in one of those messages may not have been found)'
         : ''
-    // Different failure mode from `incomplete` above: a long message's own
-    // FTS index entry was truncated, so a query term past the indexed prefix
-    // would not have matched — a real hit inside that message can be missing
-    // from the results entirely, not just capped.
+    // The hub has no true "total matches" — result.total is just the
+    // returned page size. When that page exactly fills requestedLimit,
+    // there is no way to tell whether more sessions matched; this is the one
+    // case where "raise limit" is the right advice, not a guess.
+    const fullPage = result.matches.length === result.requestedLimit
+        ? `\n(this page is full at the requested limit of ${result.requestedLimit} — ` +
+          `the hub does not report a true total, so more sessions may match; raise limit if you expect more)`
+        : ''
+    // Different from `incomplete` above: this is a specific row the hub DID
+    // return, whose own snippet came from a truncated index — the row is
+    // present, but its content (and a hit later in that same message) may
+    // be incomplete.
     const anyTruncated = rows.some((match) => match.truncated)
     const truncationNote = anyTruncated
         ? '\n(one or more matches came from a message whose search index was truncated — a term later in that message may not have matched)'
@@ -376,7 +405,8 @@ export function formatSearchContentMatches(
         return (
             `No transcript matches for '${query}'. ` +
             `(This is a real empty result — auth/backend succeeded.) ${TRIGRAM_HINT}` +
-            incomplete
+            incomplete +
+            fullPage
         )
     }
 
@@ -403,8 +433,11 @@ export function formatSearchContentMatches(
         )
     })
 
+    // Already-fetched but not printed — a maxRows/display cap, distinct from
+    // requestedLimit/fullPage above: these rows exist locally, raising
+    // maxRows (not the hub limit) is what surfaces them.
     const more = result.total > rows.length
-        ? `\n… ${result.total - rows.length} more (raise limit; hub max 100)`
+        ? `\n… ${result.total - rows.length} more already fetched (raise maxRows to see them)`
         : ''
     // Label what's actually listed below when maxRows cut the page short —
     // "Found 50" above a 10-row list reads as if all 50 are shown.
@@ -421,6 +454,7 @@ export function formatSearchContentMatches(
         lines.join('\n') +
         more +
         incomplete +
+        fullPage +
         truncationNote +
         `\n\nThen: inspect_peer / ping_peer with a listed session id. ${TRIGRAM_HINT}`
     )
