@@ -31,7 +31,7 @@ import { fileURLToPath } from 'node:url';
 import { isBunCompiled, projectPath } from '@/projectPath';
 import { getInvokedCwd } from '@/utils/invokedCwd';
 import { logger } from '@/ui/logger';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { DISCLAIM_RESPONSIBILITY_ENV, shouldDisclaimResponsibility } from '@/runtime/disclaimExec';
 import { canDisclaimForChildren } from '@/runtime/responsibility';
 
@@ -159,6 +159,15 @@ function resolveInvokedCwd(cwd: SpawnOptions['cwd']): string {
   }
 
   if (typeof cwd === 'string' && cwd.length > 0) {
+    // The OS follows a symlink before applying `..`; path.resolve() in the agent
+    // would collapse the pair and could name a different project.
+    if (process.platform !== 'win32' && cwd.split('/').includes('..')) {
+      try {
+        return realpathSync.native(cwd);
+      } catch {
+        // Missing or unreadable: spawn itself reports the bad cwd.
+      }
+    }
     return isCrossPlatformAbsolutePath(cwd) ? cwd : resolve(cwd);
   }
 

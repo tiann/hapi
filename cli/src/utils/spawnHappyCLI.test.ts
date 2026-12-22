@@ -315,6 +315,31 @@ describe('spawnHappyCLI windowsHide behavior', () => {
       }
     });
 
+    it.skipIf(process.platform === 'win32')('follows a symlink before a parent segment, like the child process', async () => {
+      const { mkdtemp, mkdir, symlink, rm, realpath } = await import('node:fs/promises');
+      const { execFileSync } = await import('node:child_process');
+      const { tmpdir } = await import('node:os');
+      const { join } = await import('node:path');
+      const { spawnHappyCLI } = await import('./spawnHappyCLI');
+      const root = await realpath(await mkdtemp(join(tmpdir(), 'hapi-cwd-')));
+      try {
+        await mkdir(join(root, 'nested', 'target'), { recursive: true });
+        await mkdir(join(root, 'nested', 'project'));
+        await mkdir(join(root, 'project'));
+        await symlink(join(root, 'nested', 'target'), join(root, 'link'));
+        const cwd = `${root}/link/../project`;
+        setPlatform('linux');
+
+        spawnHappyCLI(['codex', '--started-by', 'runner'], { cwd });
+
+        const childCwd = execFileSync('pwd', ['-P'], { cwd, encoding: 'utf8' }).trim();
+        expect(childCwd).toBe(join(root, 'nested', 'project'));
+        expect(getSpawnOptionsOrThrow().env?.HAPI_INVOKED_CWD).toBe(childCwd);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    });
+
     it('preserves spaces in an explicit POSIX workspace name', async () => {
       const { spawnHappyCLI } = await import('./spawnHappyCLI');
       const cwd = '/workspace/project ';
