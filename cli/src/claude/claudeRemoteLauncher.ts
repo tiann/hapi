@@ -618,6 +618,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 const { args: spawnArgs, boundary: spawnBoundary } = deriveSpawnArgs({
                     claudeArgs: session.claudeArgs,
                     sessionId: session.sessionId,
+                    resumeSessionId: session.getClaudeResumeSessionId(),
                     intent: session.client.getMetadata()?.claudeRewind,
                     workingDirectory: session.path,
                     startupBoundary: session.startupResumeSessionAt
@@ -668,7 +669,8 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 try {
                     const resumeSessionId = session.getClaudeResumeSessionId();
                     session.armResumeGuard(
-                        resolveClaudeRemoteResumeTarget(resumeSessionId, session.claudeArgs)
+                        resolveClaudeRemoteResumeTarget(resumeSessionId, session.claudeArgs),
+                        spawnArgs?.includes('--fork-session') === true
                     );
                     await claudeRemote({
                         sessionId: resumeSessionId,

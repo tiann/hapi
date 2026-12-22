@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { getProjectPath } from './utils/path'
 import { findClaudeSessionFileSync } from './utils/transcriptEntry'
 import { claudeCheckSession } from './utils/claudeCheckSession'
+import { stripClaudeOneTimeResumeFlags } from './utils/claudeResumeGuard'
 import { isExternalUserMessage } from '@/api/apiSession'
 import type { RawJSONLines } from '@/claude/types'
 import {
@@ -270,12 +271,22 @@ export function stripRewindFlags(args: string[] | undefined): string[] | undefin
 export function resumeSessionIdFromClaudeArgs(args: string[] | undefined): string | null {
     if (!args) return null
     for (let i = 0; i < args.length; i++) {
-        if (args[i] !== '--resume') continue
-        const nextArg = args[i + 1]
-        if (nextArg && !nextArg.startsWith('-') && nextArg.includes('-')) {
-            return nextArg
+        const arg = args[i]
+        if (arg === '--') break
+        let value: string | undefined
+        if (arg?.startsWith('--resume=')) {
+            value = arg.slice('--resume='.length)
+        } else if (arg === '--resume' || arg === '-r') {
+            const nextArg = args[i + 1]
+            if (nextArg && !nextArg.startsWith('-')) {
+                value = nextArg
+            } else {
+                return null
+            }
+        } else {
+            continue
         }
-        return null
+        return value.includes('-') ? value : null
     }
     return null
 }
@@ -309,22 +320,7 @@ export function isSessionMaterialized(sessionId: string | null | undefined, work
  * `--resume [<session-id>]`) removed, matching `Session.consumeOneTimeFlags()`.
  */
 export function stripOneTimeFlags(args: string[] | undefined): string[] | undefined {
-    if (!args) return undefined
-    const filtered: string[] = []
-    for (let i = 0; i < args.length; i++) {
-        if (args[i] === '--fork-session') continue
-        if (args[i] === '--resume') {
-            if (i + 1 < args.length) {
-                const nextArg = args[i + 1]!
-                if (!nextArg.startsWith('-') && nextArg.includes('-')) {
-                    i++
-                }
-            }
-            continue
-        }
-        filtered.push(args[i]!)
-    }
-    return filtered.length > 0 ? filtered : undefined
+    return stripClaudeOneTimeResumeFlags(args)
 }
 
 /**
@@ -406,6 +402,12 @@ export function sliceTurnsToForkBoundary(turns: NativeTurn[], inheritedBoundary:
 export function deriveSpawnArgs(options: {
     claudeArgs: string[] | undefined
     sessionId: string | null
+    /**
+     * Durable resume target for rewind-boundary lookup. After a mismatch the
+     * live `sessionId` follows minted B while the next launch still resumes A.
+     * Materialization and fork stripping keep using `sessionId`.
+     */
+    resumeSessionId?: string | null
     intent: ClaudeRewindIntent | undefined
     workingDirectory: string
     startupBoundary?: string | null
@@ -428,9 +430,14 @@ export function deriveSpawnArgs(options: {
         // child or making claudeLocal resume a stale `--resume <sourceId>`.
         baseArgs = stripOneTimeFlags(baseArgs)
     }
+    // Rewind intent is evaluated against the transcript the next launch will
+    // resume, not the live id Claude may have minted after a mismatch.
+    const rewindResumeId = options.resumeSessionId !== undefined
+        ? options.resumeSessionId
+        : options.sessionId
     const intentSessionId = forkPending
         ? null
-        : (options.sessionId ?? resumeSessionIdFromClaudeArgs(options.claudeArgs))
+        : (rewindResumeId ?? resumeSessionIdFromClaudeArgs(options.claudeArgs))
     let intentBoundary: string | null = null
     if (options.intent && intentSessionId) {
         const turns = readNativeTurns(options.workingDirectory, intentSessionId)

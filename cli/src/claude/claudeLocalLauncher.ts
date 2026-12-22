@@ -98,6 +98,7 @@ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 
             const { args: spawnArgs } = deriveSpawnArgs({
                 claudeArgs: session.claudeArgs,
                 sessionId: session.sessionId,
+                resumeSessionId: session.getClaudeResumeSessionId(),
                 intent: session.client.getMetadata()?.claudeRewind,
                 workingDirectory: session.path,
                 startupBoundary: session.startupResumeSessionAt
@@ -111,7 +112,8 @@ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 
             try {
                 const resumeSessionId = session.getClaudeResumeSessionId();
                 session.armResumeGuard(
-                    resolveClaudeLocalResumeGuardId(resumeSessionId, session.claudeArgs)
+                    resolveClaudeLocalResumeGuardId(resumeSessionId, session.claudeArgs),
+                    spawnArgs?.includes('--fork-session') === true
                 );
                 await claudeLocal({
                     path: session.path,

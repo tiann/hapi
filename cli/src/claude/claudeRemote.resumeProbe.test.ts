@@ -17,6 +17,7 @@ vi.mock('@/claude/sdk', () => ({
     AbortError: class AbortError extends Error {}
 }))
 
+import { query } from '@/claude/sdk'
 import { claudeCheckSession } from './utils/claudeCheckSession'
 import { ClaudeResumeUnavailableError } from './utils/claudeResumeUnavailableError'
 import { claudeRemote } from './claudeRemote'
@@ -87,5 +88,30 @@ describe('claudeRemote resume probe (#1933)', () => {
                 process.env.CLAUDE_CONFIG_DIR = previous
             }
         }
+    })
+
+    it('retries an unmaterialized fork from the source transcript instead of the bound child id', async () => {
+        const source = 'aaaaaaaa-1111-4111-8111-111111111111'
+        const child = 'bbbbbbbb-2222-4222-8222-222222222222'
+        vi.mocked(claudeCheckSession).mockImplementation((id) => id === source)
+        vi.mocked(query).mockImplementation(() => {
+            throw new Error('spawned-from-source')
+        })
+
+        await expect(claudeRemote({
+            sessionId: child,
+            path: '/tmp/proj',
+            allowedTools: [],
+            hookSettingsPath: '/tmp/hooks.json',
+            canCallTool: async () => ({ behavior: 'allow' } as never),
+            nextMessage: async () => null,
+            onReady: () => {},
+            isAborted: () => false,
+            onSessionFound: () => {},
+            onMessage: () => {},
+            claudeArgs: ['--resume', source, '--fork-session']
+        })).rejects.toThrow('spawned-from-source')
+
+        expect(claudeCheckSession).toHaveBeenCalledWith(source, '/tmp/proj')
     })
 })

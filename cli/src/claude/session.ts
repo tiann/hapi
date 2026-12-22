@@ -8,7 +8,7 @@ import type { Metadata, SessionEffort, SessionModel } from '@/api/types';
 import type { EnhancedMode } from './loop';
 import type { PermissionMode } from './loop';
 import type { LocalLaunchExitReason } from '@/agent/localLaunchPolicy';
-import { decideClaudeSessionFound, resolveClaudeResumeGuardId } from './utils/claudeResumeGuard';
+import { decideClaudeSessionFound, resolveClaudeResumeGuardId, stripClaudeOneTimeResumeFlags } from './utils/claudeResumeGuard';
 
 type LocalLaunchFailure = {
     message: string;
@@ -58,6 +58,12 @@ export class Session extends AgentSessionBase<EnhancedMode> {
      * updateMetadata is async and can lag behind adopt /clear.
      */
     private durableResumeId: string | null = null;
+    /**
+     * Whether THIS spawn's final args requested `--fork-session`. Recorded at
+     * armResumeGuard so a stale buffer flag cannot authorize adopting B after
+     * deriveSpawnArgs already stripped the flag from the launch.
+     */
+    private spawnForkRequested = false;
 
     constructor(opts: {
         api: ApiClient;
@@ -135,8 +141,7 @@ export class Session extends AgentSessionBase<EnhancedMode> {
      * can mint a new id. Mismatch keeps the guard armed.
      */
     override onSessionFound = (sessionId: string, extras?: Partial<Metadata>): void => {
-        const forkRequested = Boolean(extras?.forkedFrom)
-            || Boolean(this.claudeArgs?.includes('--fork-session'));
+        const forkRequested = Boolean(extras?.forkedFrom) || this.spawnForkRequested;
         const decision = decideClaudeSessionFound({
             requestedId: this.resumeGuardId,
             reportedId: sessionId,
@@ -155,6 +160,7 @@ export class Session extends AgentSessionBase<EnhancedMode> {
             // Keep resumeGuardId armed so a subsequent launch that reports B
             // again cannot write B into metadata.
             this.sessionId = decision.reportedId;
+            this.persistRequestedResumePointer(decision.requestedId);
             this.notifySessionFoundListeners(decision.reportedId);
             return;
         }
@@ -191,11 +197,37 @@ export class Session extends AgentSessionBase<EnhancedMode> {
      * Arm the mismatch guard from the resume id about to be passed to Claude.
      * Call immediately before each local/remote launch.
      */
-    armResumeGuard = (requestedId: string | null): void => {
+    armResumeGuard = (requestedId: string | null, forkRequested = false): void => {
         this.resumeGuardId = typeof requestedId === 'string' && requestedId.trim().length > 0
             ? requestedId.trim()
             : null;
+        this.spawnForkRequested = forkRequested === true;
     };
+
+    /**
+     * Argument-only `hapi claude --resume A` starts a HAPI row with no
+     * `claudeSessionId`. On mismatch the live process is B, so persist A
+     * before the wrapper exits or hub recovery can adopt B from message rows.
+     */
+    private persistRequestedResumePointer(requestedId: string): void {
+        const current = this.client.getMetadata()?.claudeSessionId;
+        if (typeof current === 'string' && current.trim().length > 0) {
+            return;
+        }
+        this.durableResumeId = requestedId;
+        this.client.updateMetadata((metadata) => {
+            const existing = typeof metadata.claudeSessionId === 'string'
+                ? metadata.claudeSessionId.trim()
+                : '';
+            if (existing) {
+                return metadata;
+            }
+            return {
+                ...metadata,
+                claudeSessionId: requestedId
+            };
+        });
+    }
 
     /**
      * Successful local `--resume A` often re-emits SessionStart with the same
@@ -259,6 +291,7 @@ export class Session extends AgentSessionBase<EnhancedMode> {
         this.sessionId = null;
         this.resumeGuardId = null;
         this.durableResumeId = null;
+        this.spawnForkRequested = false;
         this.client.updateMetadata((metadata) => {
             const previous = typeof metadata.claudeSessionId === 'string'
                 ? metadata.claudeSessionId
@@ -304,33 +337,7 @@ export class Session extends AgentSessionBase<EnhancedMode> {
         this.consumeStartupResumeSessionAt();
         if (!this.claudeArgs) return;
 
-        const filteredArgs: string[] = [];
-        for (let i = 0; i < this.claudeArgs.length; i++) {
-            if (this.claudeArgs[i] === '--resume') {
-                // Check if next arg looks like a UUID (contains dashes and alphanumeric)
-                if (i + 1 < this.claudeArgs.length) {
-                    const nextArg = this.claudeArgs[i + 1];
-                    // Simple UUID pattern check - contains dashes and is not another flag
-                    if (!nextArg.startsWith('-') && nextArg.includes('-')) {
-                        // Skip both --resume and the UUID
-                        i++; // Skip the UUID
-                        logger.debug(`[Session] Consumed --resume flag with session ID: ${nextArg}`);
-                    } else {
-                        // Just --resume without UUID
-                        logger.debug('[Session] Consumed --resume flag (no session ID)');
-                    }
-                } else {
-                    // --resume at the end of args
-                    logger.debug('[Session] Consumed --resume flag (no session ID)');
-                }
-            } else if (this.claudeArgs[i] === '--fork-session') {
-                logger.debug('[Session] Consumed --fork-session flag');
-            } else {
-                filteredArgs.push(this.claudeArgs[i]);
-            }
-        }
-
-        this.claudeArgs = filteredArgs.length > 0 ? filteredArgs : undefined;
+        this.claudeArgs = stripClaudeOneTimeResumeFlags(this.claudeArgs);
         logger.debug(`[Session] Consumed one-time flags, remaining args:`, this.claudeArgs);
     };
 

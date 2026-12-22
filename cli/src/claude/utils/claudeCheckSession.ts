@@ -116,7 +116,7 @@ export function inspectClaudeTranscript(opts: {
         // against the session workspace so a runner-cwd probe sees the same
         // root the child will use.
         const projectDir = join(projectsRoot, encodeProjectId(opts.workspacePath));
-        const relocated = findClaudeSessionFileSync(sessionId, { projectDir });
+        const relocated = findClaudeSessionFileSync(sessionId, { projectDir, projectsDir: projectsRoot });
         if (transcriptLooksValid(relocated)) {
             return { onDisk: true };
         }

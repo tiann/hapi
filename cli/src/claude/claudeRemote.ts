@@ -15,7 +15,7 @@ import { getHapiBlobsDir } from "@/constants/uploadPaths";
 import { getDefaultClaudeCodePath } from "./sdk/utils";
 import { filterCatalogAffectingClaudeArgs } from "./sdk/metadataExtractor";
 import { ClaudeResumeUnavailableError } from "./utils/claudeResumeUnavailableError";
-import { resolveClaudeRemoteResumeTarget } from "./utils/claudeResumeGuard";
+import { extractResumeIdFromClaudeArgs, resolveClaudeRemoteResumeTarget } from "./utils/claudeResumeGuard";
 import { buildCompactCompletionEvent } from "./utils/compactCompletion";
 import { findLatestCompactSummary } from "./utils/compactSummaryLookup";
 
@@ -163,14 +163,29 @@ export async function claudeRemote(opts: {
 
     // Resolve the resume target once (same helper the Session mismatch guard uses).
     const requestedResumeId = resolveClaudeRemoteResumeTarget(opts.sessionId, opts.claudeArgs)
+    const forkSourceId = extractResumeIdFromClaudeArgs(opts.claudeArgs)
 
     let startFrom = requestedResumeId
-    if (requestedResumeId) {
-        if (!claudeCheckSession(requestedResumeId, opts.path)) {
+    // A fork can bind the child id before the child transcript exists. The
+    // launcher then retries with that child id, which wins over `--resume
+    // <source>`. Probe the source while the fork flags are still active.
+    if (
+        opts.claudeArgs?.includes('--fork-session')
+        && forkSourceId
+        && startFrom
+        && startFrom !== forkSourceId
+        && !claudeCheckSession(startFrom, opts.path)
+        && claudeCheckSession(forkSourceId, opts.path)
+    ) {
+        logger.debug(`[claudeRemote] Unmaterialized fork child ${startFrom}; retrying from source ${forkSourceId}`);
+        startFrom = forkSourceId
+    }
+    if (startFrom) {
+        if (!claudeCheckSession(startFrom, opts.path)) {
             // Mirror Cursor #841: missing on-disk store must not silently mint B.
-            throw new ClaudeResumeUnavailableError(requestedResumeId)
+            throw new ClaudeResumeUnavailableError(startFrom)
         }
-        if (requestedResumeId !== opts.sessionId) {
+        if (startFrom !== opts.sessionId) {
             logger.debug(`[claudeRemote] Found --resume with session ID: ${startFrom}`);
         }
     }

@@ -376,6 +376,27 @@ describe('deriveSpawnArgs', () => {
         })
     })
 
+    it('derives the rewind boundary from the durable resume transcript, not the live minted id', () => {
+        const root = unprovenRoot()
+        const projectId = CWD.replace(/[^a-zA-Z0-9]/g, '-')
+        writeFileSync(join(root, 'projects', projectId, 'minted-b.jsonl'), [
+            prompt('b1', 'minted turn'),
+            assistant('bas1', 'minted answer', 'b1')
+        ].join('\n') + '\n')
+        withConfigDir(root, () => {
+            // After mismatch, live sessionId is minted-b while the next launch
+            // still resumes sess-1. Looking up minted-b sees none of sess-1's
+            // dropped prompts and would omit the boundary.
+            expect(deriveSpawnArgs({
+                claudeArgs: ['--resume', 'sess-1'],
+                sessionId: 'minted-b',
+                resumeSessionId: 'sess-1',
+                intent,
+                workingDirectory: CWD
+            }).boundary).toBe('as1')
+        })
+    })
+
     it('S3/S8: drops the boundary once the transcript shows the rewind applied', () => {
         const root = appliedRoot()
         withConfigDir(root, () => {

@@ -109,4 +109,56 @@ describe('claudeCheckSession / inspectClaudeTranscript', () => {
             process.chdir(previousCwd)
         }
     })
+
+    it('does not treat a runner-cwd relocation as the workspace transcript', () => {
+        const workspace = join(root, 'workspace')
+        const runnerCwd = join(root, 'runner')
+        mkdirSync(workspace, { recursive: true })
+        mkdirSync(runnerCwd, { recursive: true })
+        const previousCwd = process.cwd()
+        const sessionId = '44444444-4444-4444-8444-444444444444'
+        try {
+            process.env.CLAUDE_CONFIG_DIR = '.claude-session'
+            // Only the runner cwd has this id. The child resolves
+            // CLAUDE_CONFIG_DIR against the workspace, so a hub probe that
+            // scans the runner root would accept a reopen the child rejects.
+            const runnerOnlyDir = join(runnerCwd, '.claude-session', 'projects', 'runner-only')
+            mkdirSync(runnerOnlyDir, { recursive: true })
+            writeFileSync(
+                join(runnerOnlyDir, `${sessionId}.jsonl`),
+                `${JSON.stringify({ uuid: 'runner' })}\n`
+            )
+            process.chdir(runnerCwd)
+            expect(inspectClaudeTranscript({ sessionId, workspacePath: workspace })).toEqual({ onDisk: false })
+        } finally {
+            process.chdir(previousCwd)
+        }
+    })
+
+    it('finds a worktree-relocated transcript under the workspace-relative config root', () => {
+        const workspace = join(root, 'workspace')
+        const runnerCwd = join(root, 'runner')
+        mkdirSync(workspace, { recursive: true })
+        mkdirSync(runnerCwd, { recursive: true })
+        const previousCwd = process.cwd()
+        const sessionId = '55555555-5555-4555-8555-555555555555'
+        try {
+            process.env.CLAUDE_CONFIG_DIR = '.claude-session'
+            const relocatedDir = join(
+                workspace,
+                '.claude-session',
+                'projects',
+                join(workspace, '.claude', 'worktrees', 'wt').replace(/[^a-zA-Z0-9]/g, '-')
+            )
+            mkdirSync(relocatedDir, { recursive: true })
+            writeFileSync(
+                join(relocatedDir, `${sessionId}.jsonl`),
+                `${JSON.stringify({ uuid: 'u5' })}\n`
+            )
+            process.chdir(runnerCwd)
+            expect(inspectClaudeTranscript({ sessionId, workspacePath: workspace })).toEqual({ onDisk: true })
+        } finally {
+            process.chdir(previousCwd)
+        }
+    })
 })

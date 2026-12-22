@@ -152,8 +152,9 @@ describe('Session.onSessionFound resume mismatch (#1933)', () => {
 
         session.onSessionFound(minted)
 
-        expect(metadata.claudeSessionId).toBeUndefined()
-        expect(updateMetadata).not.toHaveBeenCalled()
+        // Persist the requested id so hub reopen cannot recover minted B from
+        // message rows after this wrapper exits.
+        expect(metadata.claudeSessionId).toBe(requested)
         expect(sendSessionEvent).toHaveBeenCalledWith(expect.objectContaining({
             type: 'message',
             message: expect.stringContaining('resume mismatch')
@@ -251,6 +252,38 @@ describe('Session.onSessionFound resume mismatch (#1933)', () => {
         expect(session.sessionId).toBe(minted)
         expect(session.getClaudeResumeSessionId()).toBe(requested)
         expect(session.getClaudeRewindProofSessionId()).toBe(requested)
+    })
+
+    it('persists an argument-only resume id when Claude reports a different transcript', () => {
+        const requested = 'c66b46bc-7647-491a-9cd4-06ba640b9910'
+        const minted = '3e0eb081-1111-4111-8111-111111111111'
+        const { session, metadata } = makeSession({
+            sessionId: null,
+            claudeArgs: ['--resume', requested]
+        })
+
+        session.armResumeGuard(requested)
+        session.onSessionFound(minted)
+
+        expect(session.sessionId).toBe(minted)
+        expect(session.getClaudeResumeSessionId()).toBe(requested)
+        expect(metadata.claudeSessionId).toBe(requested)
+    })
+
+    it('does not treat a stale --fork-session buffer as authorization after spawn stripped it', () => {
+        const requested = 'c66b46bc-7647-491a-9cd4-06ba640b9910'
+        const minted = '3e0eb081-1111-4111-8111-111111111111'
+        const { session, metadata } = makeSession({
+            sessionId: requested,
+            claudeArgs: ['--resume', requested, '--fork-session']
+        })
+
+        session.armResumeGuard(requested, false)
+        session.onSessionFound(minted)
+
+        expect(metadata.claudeSessionId).toBe(requested)
+        expect(session.sessionId).toBe(minted)
+        expect(session.getClaudeResumeSessionId()).toBe(requested)
     })
 
     it('does not prove rewind against a live session id when no durable resume pointer is set', () => {

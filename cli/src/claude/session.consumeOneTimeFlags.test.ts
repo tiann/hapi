@@ -29,6 +29,16 @@ describe('Session.consumeOneTimeFlags', () => {
         expect(session.claudeArgs).toEqual(['--permission-mode', 'default'])
     })
 
+    it('consumes -r and --resume= aliases with their session ids', () => {
+        const dashed = makeSession(['-r', 'aaaaaaaa-1111-4111-8111-111111111111', '--permission-mode', 'default'])
+        dashed.consumeOneTimeFlags()
+        expect(dashed.claudeArgs).toEqual(['--permission-mode', 'default'])
+
+        const equals = makeSession(['--resume=bbbbbbbb-2222-4222-8222-222222222222', '--permission-mode', 'default'])
+        equals.consumeOneTimeFlags()
+        expect(equals.claudeArgs).toEqual(['--permission-mode', 'default'])
+    })
+
     it('consumes a lone --fork-session flag', () => {
         const session = makeSession(['--fork-session'])
         session.consumeOneTimeFlags()

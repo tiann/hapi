@@ -524,7 +524,8 @@ describe('claudeRemoteLauncher resume anchor', () => {
                     droppedPrompts: ['uuid-1']
                 }
             }
-            session.sessionId = 'captured-session-id'
+            // Reopen shape: durable resume pointer is set, not a live-id-only bind.
+            session.onSessionFound('captured-session-id')
             const run = claudeRemoteLauncher(session as any)
             await vi.waitFor(() => expect(harness.callCount).toBe(1))
             queue.push('new prompt', { ...changedMode }, 'local-2')
@@ -587,7 +588,8 @@ describe('claudeRemoteLauncher resume anchor', () => {
                 droppedPrompts: ['uuid-1']
             }
         }
-        session.sessionId = 'captured-session-id'
+        // Reopen shape: durable resume pointer is set, not a live-id-only bind.
+        session.onSessionFound('captured-session-id')
 
         try {
             harness.switchAfterCall = 2
