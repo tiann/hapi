@@ -301,6 +301,7 @@ export function reconcileDelayedListSession(
             ? {
                 lastNotify: prior.lastNotify ?? null,
                 blockedAck: prior.blockedAck ?? null,
+                blockerResolutionHint: prior.blockerResolutionHint ?? null,
                 notifyUpdatedAt: priorNotifyAt
             }
             : {}),

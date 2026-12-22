@@ -438,6 +438,16 @@ export function SessionRowSummary(props: {
                             {blockedLabel}
                         </span>
                     ) : null}
+                    {githubPrAwarenessEnabled && blocked && s.blockerResolutionHint ? (
+                        <span
+                            data-testid="session-resolved-hint-chip"
+                            className="inline-flex shrink-0 items-center rounded border border-[var(--app-badge-success-border,var(--app-border))] bg-[var(--app-badge-success-bg,transparent)] px-1 py-px text-[10px] font-semibold uppercase leading-none tracking-wide text-[var(--app-badge-success-text,var(--app-hint))]"
+                            title={s.blockerResolutionHint.reason}
+                            aria-label={s.blockerResolutionHint.reason}
+                        >
+                            {t('sessions.blockedChip.appearsResolved')}
+                        </span>
+                    ) : null}
                     {projectLabel || machineLabel ? (
                         <div className="min-w-0 flex-1 truncate text-xs text-[var(--app-hint)]" title={[projectLabel, machineLabel].filter(Boolean).join(' · ')}>
                             {[projectLabel, machineLabel].filter(Boolean).join(' · ')}

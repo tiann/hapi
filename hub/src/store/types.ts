@@ -27,6 +27,7 @@ export type StoredSession = {
     lastNotifyStatus: string | null
     lastNotifyAt: number | null
     lastNotifyNote: string | null
+    lastNotifyMessageId: string | null
     blockedAckAt: number | null
     blockedAckReason: string | null
     blockedAckKeys: string[] | null

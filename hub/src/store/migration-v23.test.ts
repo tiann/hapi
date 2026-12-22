@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Store } from './index'
+import { SCHEMA_VERSION, Store } from './index'
 import { MAX_INDEXED_MESSAGE_CHARACTERS } from './messageContentSearch'
 
 const tempDirs: string[] = []
@@ -45,7 +45,7 @@ describe('schema migrations through v40', () => {
             expect(links?.name).toBe('event_links')
             const columns = internalDb.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>
             expect(columns.map((column) => column.name)).toContain('delivery_state')
-            expect(version.user_version).toBe(42)
+            expect(version.user_version).toBe(SCHEMA_VERSION)
         } finally {
             migrated.close()
         }
@@ -78,7 +78,7 @@ describe('schema migrations through v40', () => {
             expect(migrated.messages.searchContent('backfill this', 'default')[0]?.sessionId).toBe(session.id)
             const internalDb = (migrated as unknown as { db: Database }).db
             const version = internalDb.prepare('PRAGMA user_version').get() as { user_version: number }
-            expect(version.user_version).toBe(42)
+            expect(version.user_version).toBe(SCHEMA_VERSION)
         } finally {
             migrated.close()
         }
@@ -114,7 +114,7 @@ describe('schema migrations through v40', () => {
             ).get() as { name: string } | null
             const version = internalDb.prepare('PRAGMA user_version').get() as { user_version: number }
             expect(lookup?.name).toBe('message_content_search_lookup')
-            expect(version.user_version).toBe(42)
+            expect(version.user_version).toBe(SCHEMA_VERSION)
         } finally {
             migrated.close()
         }
@@ -177,7 +177,7 @@ describe('schema migrations through v40', () => {
             expect(target?.target_message_id).toBe(message.id)
             expect(indexed?.searchable_text.length).toBeLessThanOrEqual(MAX_INDEXED_MESSAGE_CHARACTERS)
             expect(indexed?.searchable_text).toContain('tail-migration-needle')
-            expect(version.user_version).toBe(42)
+            expect(version.user_version).toBe(SCHEMA_VERSION)
         } finally {
             migrated.close()
         }
@@ -239,7 +239,7 @@ describe('schema migrations through v40', () => {
             expect(indexed?.searchable_text).toContain('v30-middle-needle')
             expect(metadata?.is_truncated).toBe(1)
             expect(metadata?.short_index_truncated).toBe(1)
-            expect(version.user_version).toBe(42)
+            expect(version.user_version).toBe(SCHEMA_VERSION)
         } finally {
             migrated.close()
         }

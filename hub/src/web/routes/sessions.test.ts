@@ -638,6 +638,36 @@ describe('sessions routes', () => {
         expect(calls).toEqual([['session-1', 'handled', undefined, 'request:r0']])
     })
 
+    it('treats leftover requireHint fields as an ordinary manual unblock', async () => {
+        const calls: Array<[string, string, number | undefined, string | undefined]> = []
+        const { app } = createApp(createSession(), {
+            acknowledgeSessionBlocked: (sessionId, reason, observedAt, observedKey) => {
+                calls.push([sessionId, reason, observedAt, observedKey])
+                return { at: Date.now(), reason }
+            }
+        })
+
+        const response = await app.request('/api/sessions/session-1/blocked-ack', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                reason: 'handled from the existing unblock path',
+                observedAt: 1000,
+                observedKey: 'notify:1000',
+                requireHint: true,
+                hintId: '11111111-1111-4111-8111-111111111111'
+            })
+        })
+
+        expect(response.status).toBe(200)
+        expect(calls).toEqual([[
+            'session-1',
+            'handled from the existing unblock path',
+            1000,
+            'notify:1000'
+        ]])
+    })
+
     it('uses session-scoped Codex model discovery for the fallback endpoint', async () => {
         const session = createSession({
             metadata: {

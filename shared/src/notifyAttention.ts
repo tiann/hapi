@@ -133,6 +133,38 @@ export type SessionBlockedAck = {
     keys?: string[] | null
 }
 
+/**
+ * Hub advisory that a cited blocker appears resolved (#2966 / #2967).
+ *
+ * Inference proposes; the operator disposes via the existing manual
+ * blocked-ack path. Never an acknowledgement — the session stays in
+ * Blocked until a human writes one.
+ */
+export type SessionBlockerResolutionHint = {
+    /** Hub epoch ms when the sweep published this hint. */
+    at: number
+    /** Machine-readable reason (stable `auto-resolved:` prefix). */
+    reason: string
+    /** Footer `at` the hint was evaluated against. */
+    observedAt: number
+    /** Footer ack key (`notify:<at>`) for a subsequent manual dismiss. */
+    observedKey: string
+    /** Footer status at evaluate time. */
+    observedStatus: string
+    /** Footer note at evaluate time (may be clipped). */
+    observedNote: string | null
+    /**
+     * Opaque identity for this publication. Minted per publish so a later
+     * hint is a distinct display object, including after a hub restart.
+     */
+    id: string
+    /**
+     * True when the cited evidence can change back (closed issue). Merged PRs
+     * are terminal: those hints are not TTL-expired.
+     */
+    reopenable: boolean
+}
+
 /** Stable identity for a self-reported footer. */
 export function notifyBlockerKey(at: number): string {
     return `notify:${at}`
@@ -173,11 +205,19 @@ export function clampNotifyNote(note: string | null | undefined): string | null 
 
 /**
  * Pick the operator-facing note from a notify footer.
- * `action` ("what remains", <=12 words) is more actionable than the prose
- * `summary`, so it wins when present.
+ *
+ * When both `action` and `summary` are present and differ, keep both: either
+ * field can carry a distinct wait condition, and dropping one lets
+ * blocker-resolution clear on a partial dependency (#2966 / #2967).
+ * A lone `action` (or lone `summary`) still stands alone for display.
  */
 export function pickNotifyNote(
     footer: { action?: string; summary?: string }
 ): string | null {
-    return clampNotifyNote(footer.action) ?? clampNotifyNote(footer.summary)
+    const action = clampNotifyNote(footer.action)
+    const summary = clampNotifyNote(footer.summary)
+    if (action && summary && action !== summary) {
+        return clampNotifyNote(`${action}\n${summary}`)
+    }
+    return action ?? summary
 }

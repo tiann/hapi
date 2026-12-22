@@ -34,6 +34,67 @@ function failMessageContentSearchIndex(store: Store): void {
     `)
 }
 
+describe('getMessagesByCreatedAt', () => {
+    it('finds a footer stamped at created_at even when newer rows bury it by seq (#2967)', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'by-created-at')
+        try {
+            const footerAt = 1_700_000_000_000
+            store.messages.addMessage(
+                session.id,
+                { role: 'agent', content: { type: 'text', text: 'done footer' } },
+                undefined,
+                null,
+                footerAt,
+                footerAt
+            )
+            for (let i = 0; i < 205; i += 1) {
+                store.messages.addMessage(
+                    session.id,
+                    { role: 'agent', content: { type: 'text', text: `pad-${i}` } },
+                    undefined,
+                    null,
+                    footerAt + 1_000 + i,
+                    footerAt + 1_000 + i
+                )
+            }
+            const recent = store.messages.getMessages(session.id, 200)
+            expect(recent.some((m) => m.createdAt === footerAt)).toBe(false)
+            const byAt = store.messages.getMessagesByCreatedAt(session.id, footerAt)
+            expect(byAt).toHaveLength(1)
+            expect(byAt[0]?.createdAt).toBe(footerAt)
+            const db = (store as unknown as { db: Database }).db
+            const indexes = (
+                db.prepare(`PRAGMA index_list('messages')`).all() as Array<{ name: string }>
+            ).map((row) => row.name)
+            expect(indexes).toContain('idx_messages_session_created_at')
+        } finally {
+            store.close()
+        }
+    })
+
+    it('fail-closes when too many rows share one created_at (#2967)', () => {
+        const store = makeStore()
+        const session = makeSession(store, 'by-created-at-cap')
+        try {
+            const stamp = 1_700_000_100_000
+            for (let i = 0; i < 65; i += 1) {
+                store.messages.addMessage(
+                    session.id,
+                    { role: 'agent', content: { type: 'text', text: `shared-${i}` } },
+                    undefined,
+                    null,
+                    stamp,
+                    stamp
+                )
+            }
+            expect(store.messages.getMessagesByCreatedAt(session.id, stamp)).toEqual([])
+        } finally {
+            store.close()
+        }
+    })
+})
+
 describe('cancelQueuedMessage', () => {
     it('happy path: deletes queued message, returns status=cancelled with localId', () => {
         const store = makeStore()
