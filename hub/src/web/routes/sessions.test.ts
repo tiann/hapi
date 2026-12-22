@@ -90,6 +90,8 @@ function createApp(session: Session, opts?: {
     setSessionPinned?: (sessionId: string, pinned: boolean) => void
     setSessionPinMode?: (sessionId: string, mode: 'none' | 'project' | 'global') => void
     acknowledgeSessionBlocked?: SyncEngine['acknowledgeSessionBlocked']
+    reconcilePendingResumeArchive?: SyncEngine['reconcilePendingResumeArchive']
+    getSessionByNamespace?: SyncEngine['getSessionByNamespace']
     namespace?: string
 }) {
     const applySessionConfigCalls: Array<[string, Record<string, unknown>]> = []
@@ -187,6 +189,8 @@ function createApp(session: Session, opts?: {
             status: { onDisk: true, store: 'acp' as const }
         })),
         archiveSession: archiveSessionMock,
+        reconcilePendingResumeArchive: opts?.reconcilePendingResumeArchive ?? (async () => 'none' as const),
+        getSessionByNamespace: opts?.getSessionByNamespace ?? (() => session),
         setSessionExternalRefs: opts?.setSessionExternalRefs ?? (async () => {}),
         mutateSessionExternalRefs: opts?.mutateSessionExternalRefs ?? (async (_sessionId, mutate) => mutate([])),
         setSessionPinned: opts?.setSessionPinned ?? (() => {}),
@@ -2541,6 +2545,99 @@ describe('sessions routes', () => {
 
             expect(response.status).toBe(200)
             expect(await response.json()).toEqual({ ok: true, alreadyArchived: true })
+            expect(calls).toEqual([])
+        })
+
+        it('reconciles pendingResumeArchive on cleanupOnly retry after a timed-out reopen', async () => {
+            const calls: string[] = []
+            let currentSession = createSession({
+                active: false,
+                metadata: {
+                    path: '/tmp/project',
+                    host: 'localhost',
+                    flavor: 'claude',
+                    machineId: 'machine-1',
+                    startedBy: 'runner',
+                    pendingResumeArchive: {
+                        machineId: 'machine-1',
+                        startedAt: 1,
+                        archiveSnapshot: {
+                            lifecycleState: 'archived',
+                            archivedBy: 'hub',
+                            archiveReason: 'inactivity',
+                            archiveCleanupUnconfirmed: true,
+                        },
+                    },
+                },
+            })
+            const { app } = createApp(currentSession, {
+                reconcilePendingResumeArchive: async () => {
+                    currentSession = createSession({
+                        active: false,
+                        metadata: {
+                            path: '/tmp/project',
+                            host: 'localhost',
+                            flavor: 'claude',
+                            machineId: 'machine-1',
+                            startedBy: 'runner',
+                            lifecycleState: 'archived',
+                            archivedBy: 'hub',
+                            archiveReason: 'inactivity',
+                            archiveCleanupUnconfirmed: true,
+                        },
+                    })
+                    return 'restored' as const
+                },
+                getSessionByNamespace: () => currentSession,
+                archiveSession: async (sessionId: string) => { calls.push(sessionId) },
+            })
+
+            const response = await app.request('/api/sessions/session-1/archive', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ expectedGroupLeaderId: null, cleanupOnly: true }),
+            })
+
+            expect(response.status).toBe(200)
+            expect(await response.json()).toEqual({ ok: true })
+            expect(calls).toEqual(['session-1'])
+        })
+
+        it('rejects a cleanupOnly retry with 409 session-reopened while a pendingResumeArchive spawn is actively in flight', async () => {
+            const calls: string[] = []
+            const inFlightReopen = createSession({
+                active: false,
+                metadata: {
+                    path: '/tmp/project',
+                    host: 'localhost',
+                    flavor: 'claude',
+                    machineId: 'machine-1',
+                    startedBy: 'runner',
+                    pendingResumeArchive: {
+                        machineId: 'machine-1',
+                        startedAt: 1,
+                        archiveSnapshot: {
+                            lifecycleState: 'archived',
+                            archivedBy: 'hub',
+                            archiveReason: 'inactivity',
+                            archiveCleanupUnconfirmed: true,
+                        },
+                    },
+                },
+            })
+            const { app } = createApp(inFlightReopen, {
+                reconcilePendingResumeArchive: async () => 'in_flight' as const,
+                archiveSession: async (sessionId: string) => { calls.push(sessionId) },
+            })
+
+            const response = await app.request('/api/sessions/session-1/archive', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ expectedGroupLeaderId: null, cleanupOnly: true }),
+            })
+
+            expect(response.status).toBe(409)
+            expect(await response.json()).toMatchObject({ code: 'session-reopened' })
             expect(calls).toEqual([])
         })
 

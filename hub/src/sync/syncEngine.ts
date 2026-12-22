@@ -386,6 +386,8 @@ export class SyncEngine {
     private readonly sessionReadyIds = new Set<string>()
     /** Same-ID PTY rows with a resume currently in flight. */
     private readonly ptyResumeInFlightIds = new Set<string>()
+    /** Non-Pi/non-PTY archived rows with a resume spawn currently in flight. */
+    private readonly pendingResumeInFlightIds = new Set<string>()
     /** PTY rows kept fail-closed after a metadata write/clear failure. */
     private readonly ptyResumeQuarantinedIds = new Set<string>()
     /** Original Pi rows with a native resume currently in flight. */
@@ -1982,6 +1984,9 @@ export class SyncEngine {
         // revived after clearSessionArchiveMetadata; self-archived CLIs keep
         // their existing reconnect path. Drop before replaying queued prompts.
         if (before?.metadata?.lifecycleState === 'archived' && before.metadata.archivedBy === 'hub') return
+        if (before?.metadata?.pendingResumeArchive) {
+            this.sessionCache.clearPendingResumeArchive(payload.sid)
+        }
         const wasActive = before?.active === true
         const wasThinking = before?.thinking === true
         if (!wasThinking && payload.thinking === true) {
@@ -2027,6 +2032,9 @@ export class SyncEngine {
         if (session?.active && session.metadata?.codexResumePending
             && session.metadata.codexResumePending.nativeSessionId === session.metadata.codexSessionId) {
             this.writeCodexResumePending(session.id, session.namespace, undefined)
+        }
+        if (session?.metadata?.pendingResumeArchive) {
+            this.sessionCache.clearPendingResumeArchive(payload.sid)
         }
         if (session?.metadata?.piResumeAttempt) {
             void this.writePiResumeAttempt(payload.sid, session.namespace, null)
@@ -3738,6 +3746,44 @@ export class SyncEngine {
         if (this.sessionCache.getSession(session.id)?.active) this.handleSessionEnd({ sid: session.id, time: Date.now(), reason: 'error' })
         this.writeCodexResumePending(session.id, session.namespace, undefined)
         return true
+    }
+
+    async reconcilePendingResumeArchive(
+        sessionId: string,
+        namespace: string
+    ): Promise<'none' | 'in_flight' | 'active' | 'restored' | 'unconfirmed' | 'unavailable' | 'timeout'> {
+        const session = this.sessionCache.getSessionByNamespace(sessionId, namespace)
+            ?? this.sessionCache.refreshSession(sessionId)
+        const pending = session?.metadata?.pendingResumeArchive
+        if (!session || !pending) return 'none'
+        if (this.pendingResumeInFlightIds.has(session.id)) {
+            return 'in_flight'
+        }
+        if (session.active) {
+            this.sessionCache.clearPendingResumeArchive(session.id)
+            return 'active'
+        }
+        let status: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
+        try {
+            status = await this.rpcGateway.stopRunnerSession(pending.machineId, session.id)
+        } catch (error) {
+            return error instanceof RunnerStopRpcError && error.timedOut ? 'timeout' : 'unavailable'
+        }
+        if (status === 'still_alive' || status === 'unknown') {
+            return 'unconfirmed'
+        }
+        const current = this.sessionCache.getSessionByNamespace(session.id, namespace)
+            ?? this.sessionCache.refreshSession(session.id)
+        if (current?.active) {
+            if (status === 'stopped') {
+                this.handleSessionEnd({ sid: session.id, time: Date.now(), reason: 'error' })
+            } else {
+                this.sessionCache.clearPendingResumeArchive(session.id)
+                return 'active'
+            }
+        }
+        await this.sessionCache.restoreSessionArchiveMetadata(session.id, pending.archiveSnapshot)
+        return 'restored'
     }
 
     private setArchivedForkAttempt(sessionId: string, namespace: string,
@@ -6739,6 +6785,13 @@ export class SyncEngine {
             if (!await this.reconcileCodexResume(initialSession)) return { type: 'error', message: 'Codex resume startup is still unconfirmed', code: 'resume_failed', rollbackSafe: false }
             initialSession = this.sessionCache.getSessionByNamespace(sessionId, namespace) ?? initialSession
         }
+        if (initialSession.metadata?.pendingResumeArchive) {
+            const reconciled = await this.reconcilePendingResumeArchive(initialSession.id, namespace)
+            if (reconciled === 'in_flight' || reconciled === 'unconfirmed' || reconciled === 'unavailable' || reconciled === 'timeout') {
+                return { type: 'error', message: 'Previous resume attempt is still unconfirmed', code: 'resume_failed', rollbackSafe: false }
+            }
+            initialSession = this.sessionCache.getSessionByNamespace(sessionId, namespace) ?? initialSession
+        }
         if (await this.recoverInactiveReservedClear(initialSession, namespace)) {
             initialSession = this.sessionCache.getSessionByNamespace(sessionId, namespace) ?? initialSession
         }
@@ -6949,13 +7002,7 @@ export class SyncEngine {
                 ?? this.sessionCache.refreshSession(access.sessionId)
             if (liveBeforeSpawn?.metadata?.lifecycleState === 'archived') {
                 const beforeClear = liveBeforeSpawn.metadata
-                try {
-                    await this.sessionCache.clearSessionArchiveMetadata(access.sessionId)
-                } catch (error) {
-                    const message = error instanceof Error ? error.message : 'Failed to clear archive metadata'
-                    return { type: 'error', message, code: 'resume_failed' }
-                }
-                clearedArchiveSnapshot = {
+                const snapshot = {
                     lifecycleState: beforeClear.lifecycleState,
                     archivedBy: beforeClear.archivedBy,
                     archiveReason: beforeClear.archiveReason,
@@ -6963,6 +7010,28 @@ export class SyncEngine {
                     archiveCleanupUnconfirmed: beforeClear.archiveCleanupUnconfirmed,
                     archiveCleanupConfirmed: beforeClear.archiveCleanupConfirmed,
                 }
+                const persistPendingResume = resumedStartingMode !== 'pty' && !requiresPiNativeReady
+                if (persistPendingResume) {
+                    this.pendingResumeInFlightIds.add(access.sessionId)
+                }
+                try {
+                    await this.sessionCache.clearSessionArchiveMetadata(
+                        access.sessionId,
+                        persistPendingResume
+                            ? {
+                                pendingResumeArchive: {
+                                    machineId: targetMachine.id,
+                                    startedAt: Date.now(),
+                                    archiveSnapshot: snapshot,
+                                }
+                            }
+                            : undefined
+                    )
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : 'Failed to clear archive metadata'
+                    return { type: 'error', message, code: 'resume_failed' }
+                }
+                clearedArchiveSnapshot = snapshot
             }
 
             outcome = await (async (): Promise<ResumeSessionResult> => {
@@ -7207,6 +7276,9 @@ export class SyncEngine {
             }
 
             this.sessionCache.markSessionActive(spawnResult.sessionId)
+            if (clearedArchiveSnapshot && resumedStartingMode !== 'pty' && !requiresPiNativeReady) {
+                this.sessionCache.clearPendingResumeArchive(spawnResult.sessionId)
+            }
             piResumeSucceeded = true
             if (requiresPiNativeReady) await this.writePiResumeAttempt(access.sessionId, namespace, null)
             if (resumedStartingMode === 'pty') {
@@ -7228,6 +7300,7 @@ export class SyncEngine {
             })()
             return outcome
         } finally {
+            this.pendingResumeInFlightIds.delete(access.sessionId)
             if (resumedStartingMode === 'pty') {
                 this.ptyResumeInFlightIds.delete(access.sessionId)
                 // Do not clear a deliberate fail-closed `resuming` marker left
@@ -7395,6 +7468,19 @@ export class SyncEngine {
                 }
             }
             return { type: 'error', message: 'Pi resume is already in progress', code: 'resume_failed' }
+        }
+
+        if (metadata?.pendingResumeArchive) {
+            const reconciled = await this.reconcilePendingResumeArchive(access.sessionId, namespace)
+            if (reconciled === 'in_flight' || reconciled === 'unconfirmed' || reconciled === 'unavailable' || reconciled === 'timeout') {
+                return {
+                    type: 'error',
+                    message: 'Previous resume attempt is still unconfirmed',
+                    code: 'resume_failed',
+                }
+            }
+            session = this.sessionCache.getSessionByNamespace(access.sessionId, namespace) ?? session
+            metadata = session.metadata
         }
 
         if (session.active) {

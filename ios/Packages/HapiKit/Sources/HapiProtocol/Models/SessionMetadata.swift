@@ -119,6 +119,8 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
     public var archiveCleanupUnconfirmed: Bool?
     /// Hub-owned: runner-backed archive cleanup was confirmed for this archive.
     public var archiveCleanupConfirmed: Bool?
+    /// Hub-owned: persisted archive snapshot while a non-Pi/non-PTY reopen is unresolved.
+    public var pendingResumeArchive: PendingResumeArchive?
     /// Durable link to the session that replaced this one after a
     /// clear/reopen; used to follow superseding sessions.
     public var supersededBySessionId: String?
@@ -191,7 +193,8 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
         piSelectedModel: PiModelReference? = nil,
         conversationHistoryPoints: [String: Bool]? = nil,
         translateInput: Bool? = nil,
-        codexRuntime: CodexRuntimeBinding? = nil
+        codexRuntime: CodexRuntimeBinding? = nil,
+        pendingResumeArchive: PendingResumeArchive? = nil
     ) {
         self.path = path
         self.host = host
@@ -227,6 +230,26 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
         self.conversationHistoryPoints = conversationHistoryPoints
         self.translateInput = translateInput
         self.codexRuntime = codexRuntime
+        self.pendingResumeArchive = pendingResumeArchive
+    }
+}
+
+/// `metadata.pendingResumeArchive.archiveSnapshot` subset projected into summaries.
+public struct PendingResumeArchiveSnapshot: Codable, Equatable, Sendable {
+    public var archiveCleanupUnconfirmed: Bool?
+
+    public init(archiveCleanupUnconfirmed: Bool? = nil) {
+        self.archiveCleanupUnconfirmed = archiveCleanupUnconfirmed
+    }
+}
+
+/// `metadata.pendingResumeArchive` subset: preserves `archiveCleanupUnconfirmed`
+/// across SSE full-session projections while an ambiguous reopen awaits reconciliation.
+public struct PendingResumeArchive: Codable, Equatable, Sendable {
+    public var archiveSnapshot: PendingResumeArchiveSnapshot?
+
+    public init(archiveSnapshot: PendingResumeArchiveSnapshot? = nil) {
+        self.archiveSnapshot = archiveSnapshot
     }
 }
 

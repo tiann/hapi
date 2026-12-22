@@ -104,6 +104,19 @@ public final class SessionListStore: SessionListStoring {
     /// archive/delete. Optimistic list removal/rollback, filters and failed refreshes
     /// must not dismiss a client's currently selected session.
     @ObservationIgnored public var onSessionRemoved: (@MainActor (String) -> Void)?
+    @ObservationIgnored private var dissolveStores: [ObjectIdentifier: WeakDissolveStore] = [:]
+
+    private struct WeakDissolveStore {
+        weak var store: SessionGroupDissolveStore?
+    }
+
+    /// Binds a `SessionGroupDissolveStore` to reconcile settled local retries
+    /// whenever ``sessions`` updates (SSE patches, full payloads, or refresh).
+    /// Idempotent per store instance and weakly held so replaced stores never leak.
+    public func bindDissolveStore(_ store: SessionGroupDissolveStore) {
+        dissolveStores[ObjectIdentifier(store)] = WeakDissolveStore(store: store)
+        store.reconcileConfirmedCleanups(sessions)
+    }
 
     @ObservationIgnored private let api: APIClient
     @ObservationIgnored private let snapshot: DiskCache<[SessionSummary]>?
@@ -476,5 +489,11 @@ public final class SessionListStore: SessionListStoring {
         sessions = next
         listRevision += 1
         snapshot?.scheduleWrite(next)
+        if !dissolveStores.isEmpty {
+            dissolveStores = dissolveStores.filter { $0.value.store != nil }
+            for entry in dissolveStores.values {
+                entry.store?.reconcileConfirmedCleanups(next)
+            }
+        }
     }
 }

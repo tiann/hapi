@@ -468,6 +468,9 @@ final class SessionListModel {
         self.openGroupStore = openGroupStore ?? SessionGroupOpenStore(scope: hubUrl, defaults: nil)
         self.projectCollapseStore = projectCollapseStore ?? ProjectGroupCollapseStore(scope: hubUrl, defaults: nil)
         self.dissolveStore = dissolveStore ?? SessionGroupDissolveStore(scope: hubUrl, defaults: nil)
+        if let listStore = sessionStore as? SessionListStore {
+            listStore.bindDissolveStore(self.dissolveStore)
+        }
         self.dissolveOps = dissolveOps ?? SessionGroupDissolveOperations(
             archiveSession: { @MainActor id, _, cleanupOnly in
                 if cleanupOnly {

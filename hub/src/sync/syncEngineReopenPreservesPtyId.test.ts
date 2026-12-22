@@ -385,6 +385,35 @@ describe('SyncEngine reopen/resume PTY session id preservation', () => {
             expect(timeoutResult).toMatchObject({ type: 'error', code: 'resume_failed', rollbackSafe: false })
             const afterTimeout = timeoutEngine.getSessionByNamespace(timeoutSession.id, NAMESPACE)?.metadata as any
             expect(afterTimeout?.lifecycleState).not.toBe('archived')
+            // Archive snapshot persists under pendingResumeArchive so the cleanup retry is never lost.
+            expect(afterTimeout?.pendingResumeArchive?.archiveSnapshot).toMatchObject({
+                lifecycleState: 'archived',
+                archivedBy: 'hub',
+                archiveReason: 'inactivity',
+                archiveCleanupUnconfirmed: true,
+            })
+
+            // 2a. When the Runner confirms the timed-out child is gone, reconciliation restores
+            // the archived lifecycle + pending cleanup marker and clears pendingResumeArchive.
+            ;(timeoutEngine as any).rpcGateway.stopRunnerSession = async () => 'already_gone'
+            const reconciled = await timeoutEngine.reconcilePendingResumeArchive(timeoutSession.id, NAMESPACE)
+            expect(reconciled).toBe('restored')
+            const afterReconcile = timeoutEngine.getSessionByNamespace(timeoutSession.id, NAMESPACE)?.metadata as any
+            expect(afterReconcile?.pendingResumeArchive).toBeUndefined()
+            expect(afterReconcile?.lifecycleState).toBe('archived')
+            expect(afterReconcile?.archiveCleanupUnconfirmed).toBe(true)
+
+            // 2b. If another timed-out reopen occurs and a late child attaches, handleSessionAlive
+            // lets it attach and clears pendingResumeArchive without re-archiving the live child.
+            const secondTimeout = await timeoutEngine.reopenSession(timeoutSession.id, NAMESPACE)
+            expect(secondTimeout).toMatchObject({ type: 'error', code: 'resume_failed', rollbackSafe: false })
+            expect((timeoutEngine.getSessionByNamespace(timeoutSession.id, NAMESPACE)?.metadata as any)?.pendingResumeArchive)
+                .toBeDefined()
+            timeoutEngine.handleSessionAlive({ sid: timeoutSession.id, time: Date.now() })
+            const afterAttach = timeoutEngine.getSessionByNamespace(timeoutSession.id, NAMESPACE)
+            expect(afterAttach?.active).toBe(true)
+            expect((afterAttach?.metadata as any)?.pendingResumeArchive).toBeUndefined()
+            expect((afterAttach?.metadata as any)?.lifecycleState).not.toBe('archived')
         } finally {
             timeoutEngine.stop()
         }

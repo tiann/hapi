@@ -559,17 +559,105 @@ final class SessionGroupListTests: XCTestCase {
         XCTAssertEqual(sessions.sessions.map(\.id), ["s1"])
     }
 
-    func testSSEConfirmedCleanupClearsLocalRetryVisibilityWithoutRefresh() async {
-        var rows = groupFixture()
-        // Leader is archived with confirmed cleanup; member-b is already archived;
-        // member-a is active and fails cleanup during local dissolve.
-        rows[0].active = false
-        rows[0].metadata?.lifecycleState = SessionLifecycle.archived
-        rows[0].metadata?.archiveCleanupConfirmed = true
-        rows[2].active = false
-        rows[2].metadata?.lifecycleState = SessionLifecycle.archived
-        rows[2].metadata?.archiveCleanupConfirmed = true
-        let sessions = HomeFilterTestSessions(rows)
+    func testSSEConfirmedCleanupClearsLocalRetryVisibilityWithoutRefresh() async throws {
+        struct StaticPerformer: HTTPPerforming {
+            func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+                let response = HTTPURLResponse(
+                    url: request.url ?? URL(string: "http://localhost")!,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"]
+                )!
+                return (Data(#"{"sessions":[]}"#.utf8), response)
+            }
+        }
+
+        let performer = StaticPerformer()
+        let baseURL = URL(string: "http://127.0.0.1:3006")!
+        let credentials = InMemoryCredentialStore()
+        let header = Data("{\"alg\":\"HS256\",\"typ\":\"JWT\"}".utf8).base64EncodedString()
+        let payload = Data("{\"exp\":9999999999}".utf8).base64EncodedString()
+        try credentials.store(HubCredentials(
+            hubUrl: baseURL.absoluteString,
+            accessToken: "access-token",
+            jwt: "\(header).\(payload).sig"
+        ))
+        let auth = AuthManager(
+            baseURL: baseURL,
+            credentialStore: credentials,
+            performer: performer,
+            now: { Date(timeIntervalSince1970: 1_000) }
+        )
+        let api = APIClient(baseURL: baseURL, authManager: auth, performer: performer)
+        let sessionStore = SessionListStore(api: api, refreshBatch: .milliseconds(1))
+
+        func sessionEvent(
+            _ id: String,
+            name: String,
+            active: Bool,
+            metadataVersion: Int,
+            lifecycleState: String?,
+            groupLeaderId: String? = nil,
+            archiveCleanupConfirmed: Bool? = nil
+        ) throws -> SyncEvent {
+            let session = Session(
+                id: id,
+                namespace: "default",
+                seq: metadataVersion,
+                createdAt: 100,
+                updatedAt: 100 + metadataVersion,
+                active: active,
+                activeAt: 100,
+                metadata: SessionMetadata(
+                    path: "/work/proj",
+                    host: "mac",
+                    name: name,
+                    machineId: "mac",
+                    flavor: "claude",
+                    lifecycleState: lifecycleState,
+                    archiveCleanupConfirmed: archiveCleanupConfirmed,
+                    groupLeaderId: groupLeaderId
+                ),
+                metadataVersion: metadataVersion,
+                agentState: nil,
+                agentStateVersion: 1,
+                thinking: false,
+                thinkingAt: 0,
+                todos: nil,
+                todosUpdatedAt: nil
+            )
+            let data = try HapiJSON.encoder.encode(session)
+            let dataString = String(decoding: data, as: UTF8.self)
+            let eventJSON = "{\"type\":\"session-updated\",\"sessionId\":\"\(id)\",\"data\":\(dataString)}"
+            return try HapiJSON.decoder.decode(SyncEvent.self, from: Data(eventJSON.utf8))
+        }
+
+        sessionStore.applySessionEvent(try sessionEvent(
+            "leader",
+            name: "Release leader",
+            active: false,
+            metadataVersion: 1,
+            lifecycleState: SessionLifecycle.archived,
+            archiveCleanupConfirmed: true
+        ))
+        sessionStore.applySessionEvent(try sessionEvent(
+            "member-a",
+            name: "Fix login",
+            active: true,
+            metadataVersion: 1,
+            lifecycleState: SessionLifecycle.running,
+            groupLeaderId: "leader"
+        ))
+        sessionStore.applySessionEvent(try sessionEvent(
+            "member-b",
+            name: "Update docs",
+            active: false,
+            metadataVersion: 1,
+            lifecycleState: SessionLifecycle.archived,
+            groupLeaderId: "leader",
+            archiveCleanupConfirmed: true
+        ))
+
         let dissolveStore = SessionGroupDissolveStore(scope: "test", defaults: nil)
         let ops = SessionGroupDissolveOperations(
             archiveSession: { @MainActor id, _, _ in
@@ -577,11 +665,11 @@ final class SessionGroupListTests: XCTestCase {
                     throw APIError(status: 503, code: "archive-cleanup-unavailable")
                 }
             },
-            fetchSessions: { @MainActor in sessions.sessions },
+            fetchSessions: { @MainActor in sessionStore.sessions },
             refreshSessions: {}
         )
         let model = SessionListModel(
-            sessionStore: sessions,
+            sessionStore: sessionStore,
             machineStore: HomeFilterTestMachines(),
             lastSeenStore: LastSeenStore(),
             dissolveStore: dissolveStore,
@@ -596,13 +684,42 @@ final class SessionGroupListTests: XCTestCase {
         XCTAssertTrue(model.canDissolveGroup(leaderId: "leader"))
         XCTAssertEqual(rowCanDissolve(in: model.listSnapshot, sessionId: "leader"), true)
 
-        // Another client confirms cleanup and SSE updates member-a in place (no model.refresh()).
-        sessions.sessions[1].active = false
-        sessions.sessions[1].metadataVersion += 2
-        sessions.sessions[1].metadata?.lifecycleState = SessionLifecycle.archived
-        sessions.sessions[1].metadata?.archiveCleanupUnconfirmed = nil
-        sessions.sessions[1].metadata?.archiveCleanupConfirmed = true
+        // 1. Another client confirms cleanup and SSE updates member-a (no model.refresh()).
+        // Bound dissolveStore prunes the settled retry physically.
+        sessionStore.applySessionEvent(try sessionEvent(
+            "member-a",
+            name: "Fix login",
+            active: false,
+            metadataVersion: 3,
+            lifecycleState: SessionLifecycle.archived,
+            groupLeaderId: "leader",
+            archiveCleanupConfirmed: true
+        ))
+        XCTAssertTrue(dissolveStore.allUnconfirmedSessionIds.isEmpty)
+        XCTAssertFalse(model.hasUnconfirmedArchive(sessionId: "member-a"))
+        XCTAssertFalse(model.canDissolveGroup(leaderId: "leader"))
+        XCTAssertEqual(rowCanDissolve(in: model.listSnapshot, sessionId: "leader"), false)
+        XCTAssertNil(model.dissolvePrompt(forLeaderId: "leader"))
 
+        // 2. Another client reopens member-a in place and later it self-archives without
+        // a hub confirmation marker: the old retry must not reappear.
+        sessionStore.applySessionEvent(try sessionEvent(
+            "member-a",
+            name: "Fix login",
+            active: true,
+            metadataVersion: 4,
+            lifecycleState: SessionLifecycle.running,
+            groupLeaderId: "leader"
+        ))
+        sessionStore.applySessionEvent(try sessionEvent(
+            "member-a",
+            name: "Fix login",
+            active: false,
+            metadataVersion: 5,
+            lifecycleState: SessionLifecycle.archived,
+            groupLeaderId: "leader"
+        ))
+        XCTAssertTrue(dissolveStore.allUnconfirmedSessionIds.isEmpty)
         XCTAssertFalse(model.hasUnconfirmedArchive(sessionId: "member-a"))
         XCTAssertFalse(model.canDissolveGroup(leaderId: "leader"))
         XCTAssertEqual(rowCanDissolve(in: model.listSnapshot, sessionId: "leader"), false)

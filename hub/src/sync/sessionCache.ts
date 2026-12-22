@@ -2064,6 +2064,7 @@ export class SessionCache {
                 delete next.archiveCleanupUnconfirmed
                 if (markConfirmed) {
                     next.archiveCleanupConfirmed = true
+                    delete next.pendingResumeArchive
                 }
             }
 
@@ -2118,6 +2119,7 @@ export class SessionCache {
                     archiveReason: reason
                 }
             delete next.archiveCleanupUnconfirmed
+            delete next.pendingResumeArchive
             next.archiveCleanupConfirmed = true
 
             const result = this.store.sessions.updateSessionMetadata(
@@ -2640,7 +2642,12 @@ export class SessionCache {
      * or `undefined` for other flavors. Throws on version mismatch / store error.
      * No-op when metadata is null (callers should pre-check).
      */
-    async clearSessionArchiveMetadata(sessionId: string): Promise<{ cursorSessionProtocol?: 'acp' | 'stream-json' }> {
+    async clearSessionArchiveMetadata(
+        sessionId: string,
+        options?: {
+            pendingResumeArchive?: NonNullable<Session['metadata']>['pendingResumeArchive']
+        }
+    ): Promise<{ cursorSessionProtocol?: 'acp' | 'stream-json' }> {
         // tiann/hapi#919: retry-with-refresh on version-mismatch. The reopen
         // flow runs this on every archived-session resume — a stale snapshot
         // here used to forever-409 the only reopen affordance.
@@ -2661,6 +2668,11 @@ export class SessionCache {
             delete next.archiveReason
             delete next.archiveCleanupUnconfirmed
             delete next.archiveCleanupConfirmed
+            if (options?.pendingResumeArchive) {
+                next.pendingResumeArchive = options.pendingResumeArchive
+            } else {
+                delete next.pendingResumeArchive
+            }
             next.lifecycleStateSince = Date.now()
 
             let cursorSessionProtocol: 'acp' | 'stream-json' | undefined
@@ -2763,6 +2775,7 @@ export class SessionCache {
             } else {
                 delete next.archiveCleanupConfirmed
             }
+            delete next.pendingResumeArchive
 
             const result = this.store.sessions.updateSessionMetadata(
                 sessionId,
@@ -2788,6 +2801,33 @@ export class SessionCache {
         }
 
         throw new Error('Session was modified concurrently during reopen rollback')
+    }
+
+    clearPendingResumeArchive(sessionId: string): void {
+        for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
+            const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
+            if (!session?.metadata?.pendingResumeArchive) return
+
+            const next: Record<string, unknown> = { ...session.metadata }
+            delete next.pendingResumeArchive
+
+            const result = this.store.sessions.updateSessionMetadata(
+                sessionId,
+                next,
+                session.metadataVersion,
+                session.namespace,
+                { touchUpdatedAt: false, preservePreallocation: true }
+            )
+
+            if (result.result === 'success') {
+                this.refreshSession(sessionId)
+                return
+            }
+            if (result.result === 'error') {
+                return
+            }
+            this.refreshSession(sessionId)
+        }
     }
 
     async deleteSession(sessionId: string): Promise<void> {

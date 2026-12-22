@@ -480,7 +480,10 @@ export function toSessionSummaryMetadata(metadata: Metadata | null | undefined):
         nativeIdDedup: resolveNativeIdDedupIdentity(metadata) ?? undefined,
         codexImportedAt: metadata.codexImportedAt,
         lifecycleState: metadata.lifecycleState,
-        ...(metadata.archiveCleanupUnconfirmed === true ? { archiveCleanupUnconfirmed: true } : {}),
+        ...((metadata.archiveCleanupUnconfirmed === true
+            || metadata.pendingResumeArchive?.archiveSnapshot?.archiveCleanupUnconfirmed === true)
+            ? { archiveCleanupUnconfirmed: true }
+            : {}),
         ...(metadata.archiveCleanupConfirmed === true ? { archiveCleanupConfirmed: true } : {}),
         externalRefs: metadata.externalRefs,
         conversationHistory: metadata.capabilities?.conversationHistory,

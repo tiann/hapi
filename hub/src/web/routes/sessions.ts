@@ -1284,16 +1284,42 @@ export function createSessionsRoutes(
             }
         }
 
-        const lifecycleState = sessionResult.session.metadata?.lifecycleState
-        const archiveCleanupUnconfirmed = sessionResult.session.metadata?.archiveCleanupUnconfirmed === true
-        const archiveCleanupConfirmed = sessionResult.session.metadata?.archiveCleanupConfirmed === true
-        const codexResumePending = Boolean(sessionResult.session.metadata?.codexResumePending)
+        let session = sessionResult.session
+        if (
+            !session.active
+            && !isLiveLifecycleState(session.metadata?.lifecycleState)
+            && session.metadata?.pendingResumeArchive
+        ) {
+            const reconciled = await engine.reconcilePendingResumeArchive(sessionResult.sessionId, c.get('namespace'))
+            if (reconciled === 'unconfirmed' || reconciled === 'unavailable' || reconciled === 'timeout') {
+                const cleanupError = new ArchiveCleanupError(reconciled)
+                return c.json({ error: cleanupError.message, code: cleanupError.code }, cleanupError.status)
+            }
+            session = engine.getSessionByNamespace(sessionResult.sessionId, c.get('namespace')) ?? session
+            if (parsed.data.expectedGroupLeaderId !== undefined) {
+                const refreshedLeader = session.metadata?.groupLeaderId
+                const currentLeader = typeof refreshedLeader === 'string' && refreshedLeader.trim().length > 0
+                    ? refreshedLeader.trim()
+                    : null
+                if (currentLeader !== parsed.data.expectedGroupLeaderId) {
+                    return c.json({
+                        error: 'Session group membership changed',
+                        code: 'group-membership-changed'
+                    }, 409)
+                }
+            }
+        }
+
+        const lifecycleState = session.metadata?.lifecycleState
+        const archiveCleanupUnconfirmed = session.metadata?.archiveCleanupUnconfirmed === true
+        const archiveCleanupConfirmed = session.metadata?.archiveCleanupConfirmed === true
+        const codexResumePending = Boolean(session.metadata?.codexResumePending)
         if (parsed.data.cleanupOnly === true) {
             // A standalone cleanup retry must never stop a session that was
             // reopened in place (active, live lifecycle, or archive metadata
             // already cleared for spawn).
             if (
-                sessionResult.session.active
+                session.active
                 || isLiveLifecycleState(lifecycleState)
                 || (!archiveCleanupUnconfirmed && lifecycleState !== 'archived')
             ) {
@@ -1303,10 +1329,10 @@ export function createSessionsRoutes(
                 }, 409)
             }
         }
-        const runnerOwned = sessionResult.session.metadata?.startedBy === 'runner'
-            || sessionResult.session.metadata?.startedFromRunner === true
+        const runnerOwned = session.metadata?.startedBy === 'runner'
+            || session.metadata?.startedFromRunner === true
         if (
-            !sessionResult.session.active
+            !session.active
             && !isLiveLifecycleState(lifecycleState)
             && lifecycleState === 'archived'
             && !archiveCleanupUnconfirmed
@@ -1319,7 +1345,7 @@ export function createSessionsRoutes(
         // tiann/hapi#1820: `idle` is a live lifecycle too — a session the hub
         // reconciled as keepalive-only must stay archivable once its socket
         // finally drops, exactly like a stale `running` row.
-        if (!sessionResult.session.active && !isLiveLifecycleState(lifecycleState)
+        if (!session.active && !isLiveLifecycleState(lifecycleState)
             && !(runnerOwned && lifecycleState === 'archived')
             && !archiveCleanupUnconfirmed) {
             return c.json({ error: 'Session is inactive' }, 409)

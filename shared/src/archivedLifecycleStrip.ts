@@ -9,6 +9,7 @@
 const HUB_OWNED_CLEANUP_KEYS = [
     'archiveCleanupUnconfirmed',
     'archiveCleanupConfirmed',
+    'pendingResumeArchive',
 ] as const
 
 const ARCHIVED_LIFECYCLE_KEYS = [
@@ -63,6 +64,7 @@ export function withoutArchivedLifecycleFields<T extends Record<string, unknown>
     | 'lifecycleStateSince'
     | 'archiveCleanupUnconfirmed'
     | 'archiveCleanupConfirmed'
+    | 'pendingResumeArchive'
 > {
     const {
         lifecycleState: _lifecycleState,
@@ -71,6 +73,7 @@ export function withoutArchivedLifecycleFields<T extends Record<string, unknown>
         lifecycleStateSince: _lifecycleStateSince,
         archiveCleanupUnconfirmed: _archiveCleanupUnconfirmed,
         archiveCleanupConfirmed: _archiveCleanupConfirmed,
+        pendingResumeArchive: _pendingResumeArchive,
         ...rest
     } = metadata
     return rest

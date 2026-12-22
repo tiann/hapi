@@ -164,7 +164,9 @@ public enum SummaryPatching {
             agentSessionId: summaryAgentSessionId(metadata),
             nativeIdDedup: NativeIdDedup.resolve(metadata),
             lifecycleState: metadata.lifecycleState,
-            archiveCleanupUnconfirmed: metadata.archiveCleanupUnconfirmed == true ? true : nil,
+            archiveCleanupUnconfirmed: (metadata.archiveCleanupUnconfirmed == true
+                || metadata.pendingResumeArchive?.archiveSnapshot?.archiveCleanupUnconfirmed == true)
+                ? true : nil,
             archiveCleanupConfirmed: metadata.archiveCleanupConfirmed == true ? true : nil,
             hapiMcpUrl: metadata.hapiMcpUrl
         )

@@ -349,6 +349,22 @@ export const MetadataSchema = z.object({
     // cleared on reopen or a fresh archive attempt so stale duplicate retries
     // return `alreadyArchived` instead of recreating pending cleanup.
     archiveCleanupConfirmed: z.boolean().optional(),
+    // Hub-owned: persisted atomically when clearing archive metadata before
+    // spawning a non-Pi/non-PTY resume. Cleared once the child attaches, or
+    // reconciled with the Runner to restore `archiveSnapshot` if no child ever
+    // starts after an ambiguous spawn timeout.
+    pendingResumeArchive: z.object({
+        machineId: z.string(),
+        startedAt: z.number(),
+        archiveSnapshot: z.object({
+            lifecycleState: z.string().optional(),
+            lifecycleStateSince: z.number().optional(),
+            archivedBy: z.string().optional(),
+            archiveReason: z.string().optional(),
+            archiveCleanupUnconfirmed: z.boolean().optional(),
+            archiveCleanupConfirmed: z.boolean().optional(),
+        }),
+    }).optional(),
     // Set only after a completed fresh-session clear. The source row remains
     // archived; web clients use this durable link to follow the replacement.
     supersededBySessionId: z.string().optional(),

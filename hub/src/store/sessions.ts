@@ -636,13 +636,17 @@ export function updateSessionMetadata(
 
             // Any transition back to a live lifecycle state (e.g. a clean CLI
             // reopen of a CLI-archived row) invalidates a previous archive's
-            // confirmed-cleanup marker so the next archive verifies cleanup anew.
+            // confirmed-cleanup marker and pending-resume snapshot.
             if (
                 isPlainObject(merged)
                 && isLiveLifecycleState(typeof merged.lifecycleState === 'string' ? merged.lifecycleState : undefined)
-                && merged.archiveCleanupConfirmed === true
+                && (merged.archiveCleanupConfirmed === true || merged.pendingResumeArchive !== undefined)
             ) {
-                const { archiveCleanupConfirmed: _cleared, ...rest } = merged
+                const {
+                    archiveCleanupConfirmed: _cleared,
+                    pendingResumeArchive: _clearedPending,
+                    ...rest
+                } = merged
                 merged = rest
             }
 
