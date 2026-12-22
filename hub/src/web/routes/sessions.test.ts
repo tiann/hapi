@@ -2550,6 +2550,7 @@ describe('sessions routes', () => {
 
         it('reconciles pendingResumeArchive on cleanupOnly retry after a timed-out reopen', async () => {
             const calls: string[] = []
+            const reconcileModes: Array<string | undefined> = []
             let currentSession = createSession({
                 active: false,
                 metadata: {
@@ -2559,6 +2560,7 @@ describe('sessions routes', () => {
                     machineId: 'machine-1',
                     startedBy: 'runner',
                     pendingResumeArchive: {
+                        attemptId: 'attempt-1',
                         machineId: 'machine-1',
                         startedAt: 1,
                         archiveSnapshot: {
@@ -2571,7 +2573,8 @@ describe('sessions routes', () => {
                 },
             })
             const { app } = createApp(currentSession, {
-                reconcilePendingResumeArchive: async () => {
+                reconcilePendingResumeArchive: async (_id, _ns, opts) => {
+                    reconcileModes.push(opts?.mode)
                     currentSession = createSession({
                         active: false,
                         metadata: {
@@ -2600,46 +2603,56 @@ describe('sessions routes', () => {
 
             expect(response.status).toBe(200)
             expect(await response.json()).toEqual({ ok: true })
+            expect(reconcileModes).toEqual(['cleanup_only'])
             expect(calls).toEqual(['session-1'])
         })
 
-        it('rejects a cleanupOnly retry with 409 session-reopened while a pendingResumeArchive spawn is actively in flight', async () => {
-            const calls: string[] = []
-            const inFlightReopen = createSession({
-                active: false,
-                metadata: {
-                    path: '/tmp/project',
-                    host: 'localhost',
-                    flavor: 'claude',
-                    machineId: 'machine-1',
-                    startedBy: 'runner',
-                    pendingResumeArchive: {
+        it.each(['in_flight', 'running'] as const)(
+            'rejects a cleanupOnly retry with 409 session-reopened when pendingResumeArchive probe reports %s',
+            async (reconcileOutcome) => {
+                const calls: string[] = []
+                const reconcileModes: Array<string | undefined> = []
+                const pendingReopen = createSession({
+                    active: false,
+                    metadata: {
+                        path: '/tmp/project',
+                        host: 'localhost',
+                        flavor: 'claude',
                         machineId: 'machine-1',
-                        startedAt: 1,
-                        archiveSnapshot: {
-                            lifecycleState: 'archived',
-                            archivedBy: 'hub',
-                            archiveReason: 'inactivity',
-                            archiveCleanupUnconfirmed: true,
+                        startedBy: 'runner',
+                        pendingResumeArchive: {
+                            attemptId: 'attempt-1',
+                            machineId: 'machine-1',
+                            startedAt: 1,
+                            archiveSnapshot: {
+                                lifecycleState: 'archived',
+                                archivedBy: 'hub',
+                                archiveReason: 'inactivity',
+                                archiveCleanupUnconfirmed: true,
+                            },
                         },
                     },
-                },
-            })
-            const { app } = createApp(inFlightReopen, {
-                reconcilePendingResumeArchive: async () => 'in_flight' as const,
-                archiveSession: async (sessionId: string) => { calls.push(sessionId) },
-            })
+                })
+                const { app } = createApp(pendingReopen, {
+                    reconcilePendingResumeArchive: async (_id, _ns, opts) => {
+                        reconcileModes.push(opts?.mode)
+                        return reconcileOutcome
+                    },
+                    archiveSession: async (sessionId: string) => { calls.push(sessionId) },
+                })
 
-            const response = await app.request('/api/sessions/session-1/archive', {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ expectedGroupLeaderId: null, cleanupOnly: true }),
-            })
+                const response = await app.request('/api/sessions/session-1/archive', {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ expectedGroupLeaderId: null, cleanupOnly: true }),
+                })
 
-            expect(response.status).toBe(409)
-            expect(await response.json()).toMatchObject({ code: 'session-reopened' })
-            expect(calls).toEqual([])
-        })
+                expect(response.status).toBe(409)
+                expect(await response.json()).toMatchObject({ code: 'session-reopened' })
+                expect(reconcileModes).toEqual(['cleanup_only'])
+                expect(calls).toEqual([])
+            }
+        )
 
         it('rejects a cleanupOnly retry while reopen has already cleared archive metadata for spawn', async () => {
             const calls: string[] = []

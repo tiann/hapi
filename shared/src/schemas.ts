@@ -354,6 +354,7 @@ export const MetadataSchema = z.object({
     // reconciled with the Runner to restore `archiveSnapshot` if no child ever
     // starts after an ambiguous spawn timeout.
     pendingResumeArchive: z.object({
+        attemptId: z.string().optional(),
         machineId: z.string(),
         startedAt: z.number(),
         archiveSnapshot: z.object({

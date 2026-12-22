@@ -3750,8 +3750,10 @@ export class SyncEngine {
 
     async reconcilePendingResumeArchive(
         sessionId: string,
-        namespace: string
-    ): Promise<'none' | 'in_flight' | 'active' | 'restored' | 'unconfirmed' | 'unavailable' | 'timeout'> {
+        namespace: string,
+        options?: { mode?: 'cleanup_only' | 'reopen' }
+    ): Promise<'none' | 'in_flight' | 'running' | 'active' | 'restored' | 'unconfirmed' | 'unavailable' | 'timeout'> {
+        const mode = options?.mode ?? 'reopen'
         const session = this.sessionCache.getSessionByNamespace(sessionId, namespace)
             ?? this.sessionCache.refreshSession(sessionId)
         const pending = session?.metadata?.pendingResumeArchive
@@ -3763,6 +3765,40 @@ export class SyncEngine {
             this.sessionCache.clearPendingResumeArchive(session.id)
             return 'active'
         }
+
+        // Prefer non-destructive, attempt-specific status probing + fencing.
+        // For cleanup-only retries this is the only reconciliation path so a
+        // retry can never kill a late-booting reopened child.
+        if (pending.attemptId) {
+            let probe: 'running' | 'ended' | 'never_started' | 'unknown' | 'unsupported'
+            try {
+                probe = await this.rpcGateway.checkResumeAttempt(pending.machineId, pending.attemptId, session.id)
+            } catch (error) {
+                return error instanceof RunnerStopRpcError && error.timedOut ? 'timeout' : 'unavailable'
+            }
+
+            if (probe === 'running') {
+                return 'running'
+            }
+
+            if (probe === 'ended' || probe === 'never_started') {
+                const current = this.sessionCache.getSessionByNamespace(session.id, namespace)
+                    ?? this.sessionCache.refreshSession(session.id)
+                if (current?.active) {
+                    this.sessionCache.clearPendingResumeArchive(session.id)
+                    return 'active'
+                }
+                await this.sessionCache.restoreSessionArchiveMetadata(session.id, pending.archiveSnapshot)
+                return 'restored'
+            }
+
+            if (mode === 'cleanup_only') {
+                return 'unconfirmed'
+            }
+        } else if (mode === 'cleanup_only') {
+            return 'unconfirmed'
+        }
+
         let status: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
         try {
             status = await this.rpcGateway.stopRunnerSession(pending.machineId, session.id)
@@ -6786,8 +6822,8 @@ export class SyncEngine {
             initialSession = this.sessionCache.getSessionByNamespace(sessionId, namespace) ?? initialSession
         }
         if (initialSession.metadata?.pendingResumeArchive) {
-            const reconciled = await this.reconcilePendingResumeArchive(initialSession.id, namespace)
-            if (reconciled === 'in_flight' || reconciled === 'unconfirmed' || reconciled === 'unavailable' || reconciled === 'timeout') {
+            const reconciled = await this.reconcilePendingResumeArchive(initialSession.id, namespace, { mode: 'reopen' })
+            if (reconciled === 'in_flight' || reconciled === 'running' || reconciled === 'unconfirmed' || reconciled === 'unavailable' || reconciled === 'timeout') {
                 return { type: 'error', message: 'Previous resume attempt is still unconfirmed', code: 'resume_failed', rollbackSafe: false }
             }
             initialSession = this.sessionCache.getSessionByNamespace(sessionId, namespace) ?? initialSession
@@ -6994,6 +7030,7 @@ export class SyncEngine {
             code: 'resume_failed',
             rollbackSafe: false,
         }
+        let resumeAttemptId: string | undefined
         try {
             // #1911 M1: clear archived lifecycle immediately before spawn so the
             // CLI is not refused / cannot CAS-resurrect. Pi/PTY attempt rows
@@ -7012,14 +7049,16 @@ export class SyncEngine {
                 }
                 const persistPendingResume = resumedStartingMode !== 'pty' && !requiresPiNativeReady
                 if (persistPendingResume) {
+                    resumeAttemptId = randomUUID()
                     this.pendingResumeInFlightIds.add(access.sessionId)
                 }
                 try {
                     await this.sessionCache.clearSessionArchiveMetadata(
                         access.sessionId,
-                        persistPendingResume
+                        persistPendingResume && resumeAttemptId
                             ? {
                                 pendingResumeArchive: {
+                                    attemptId: resumeAttemptId,
                                     machineId: targetMachine.id,
                                     startedAt: Date.now(),
                                     archiveSnapshot: snapshot,
@@ -7055,7 +7094,11 @@ export class SyncEngine {
                 access.sessionId,
                 session.collaborationMode ?? undefined,
                 session.copilotAgentMode ?? undefined,
-                resumedStartingMode
+                resumedStartingMode,
+                undefined,
+                undefined,
+                undefined,
+                resumeAttemptId
             )
 
             if (spawnResult.type !== 'success') {
@@ -7471,8 +7514,8 @@ export class SyncEngine {
         }
 
         if (metadata?.pendingResumeArchive) {
-            const reconciled = await this.reconcilePendingResumeArchive(access.sessionId, namespace)
-            if (reconciled === 'in_flight' || reconciled === 'unconfirmed' || reconciled === 'unavailable' || reconciled === 'timeout') {
+            const reconciled = await this.reconcilePendingResumeArchive(access.sessionId, namespace, { mode: 'reopen' })
+            if (reconciled === 'in_flight' || reconciled === 'running' || reconciled === 'unconfirmed' || reconciled === 'unavailable' || reconciled === 'timeout') {
                 return {
                     type: 'error',
                     message: 'Previous resume attempt is still unconfirmed',

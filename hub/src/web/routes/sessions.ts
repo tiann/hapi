@@ -1290,9 +1290,23 @@ export function createSessionsRoutes(
             && !isLiveLifecycleState(session.metadata?.lifecycleState)
             && session.metadata?.pendingResumeArchive
         ) {
-            const reconciled = await engine.reconcilePendingResumeArchive(sessionResult.sessionId, c.get('namespace'))
+            const reconciled = await engine.reconcilePendingResumeArchive(
+                sessionResult.sessionId,
+                c.get('namespace'),
+                { mode: 'cleanup_only' }
+            )
             if (reconciled === 'unconfirmed' || reconciled === 'unavailable' || reconciled === 'timeout') {
                 const cleanupError = new ArchiveCleanupError(reconciled)
+                return c.json({ error: cleanupError.message, code: cleanupError.code }, cleanupError.status)
+            }
+            if (reconciled === 'in_flight' || reconciled === 'running') {
+                if (parsed.data.cleanupOnly === true) {
+                    return c.json({
+                        error: 'Session reopen is in progress; cleanup retry aborted',
+                        code: 'session-reopened'
+                    }, 409)
+                }
+                const cleanupError = new ArchiveCleanupError('unconfirmed')
                 return c.json({ error: cleanupError.message, code: cleanupError.code }, cleanupError.status)
             }
             session = engine.getSessionByNamespace(sessionResult.sessionId, c.get('namespace')) ?? session

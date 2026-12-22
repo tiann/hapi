@@ -385,7 +385,9 @@ describe('SyncEngine reopen/resume PTY session id preservation', () => {
             expect(timeoutResult).toMatchObject({ type: 'error', code: 'resume_failed', rollbackSafe: false })
             const afterTimeout = timeoutEngine.getSessionByNamespace(timeoutSession.id, NAMESPACE)?.metadata as any
             expect(afterTimeout?.lifecycleState).not.toBe('archived')
-            // Archive snapshot persists under pendingResumeArchive so the cleanup retry is never lost.
+            // Archive snapshot persists under pendingResumeArchive with durable attemptId
+            // so the cleanup retry is never lost.
+            expect(afterTimeout?.pendingResumeArchive?.attemptId).toEqual(expect.any(String))
             expect(afterTimeout?.pendingResumeArchive?.archiveSnapshot).toMatchObject({
                 lifecycleState: 'archived',
                 archivedBy: 'hub',
@@ -393,22 +395,43 @@ describe('SyncEngine reopen/resume PTY session id preservation', () => {
                 archiveCleanupUnconfirmed: true,
             })
 
-            // 2a. When the Runner confirms the timed-out child is gone, reconciliation restores
-            // the archived lifecycle + pending cleanup marker and clears pendingResumeArchive.
-            ;(timeoutEngine as any).rpcGateway.stopRunnerSession = async () => 'already_gone'
-            const reconciled = await timeoutEngine.reconcilePendingResumeArchive(timeoutSession.id, NAMESPACE)
+            // 2a. While the timed-out reopen's child is still booting, a cleanup-only retry
+            // probes checkResumeAttempt non-destructively (never calling stopRunnerSession),
+            // keeps pendingResumeArchive intact, and lets the late child attach.
+            const stopCalls: string[] = []
+            ;(timeoutEngine as any).rpcGateway.stopRunnerSession = async (_m: string, sid: string) => {
+                stopCalls.push(sid)
+                return 'stopped' as const
+            }
+            let probeStatus: 'running' | 'ended' | 'never_started' | 'unknown' | 'unsupported' = 'running'
+            ;(timeoutEngine as any).rpcGateway.checkResumeAttempt = async () => probeStatus
+            expect(await timeoutEngine.reconcilePendingResumeArchive(timeoutSession.id, NAMESPACE, { mode: 'cleanup_only' }))
+                .toBe('running')
+            expect(stopCalls).toEqual([])
+            expect((timeoutEngine.getSessionByNamespace(timeoutSession.id, NAMESPACE)?.metadata as any)?.pendingResumeArchive)
+                .toBeDefined()
+
+            // 2b. Once the Runner confirms the timed-out attempt ended, reconciliation restores
+            // the archived lifecycle + pending cleanup marker without needing StopSession.
+            probeStatus = 'ended'
+            const reconciled = await timeoutEngine.reconcilePendingResumeArchive(timeoutSession.id, NAMESPACE, { mode: 'cleanup_only' })
             expect(reconciled).toBe('restored')
+            expect(stopCalls).toEqual([])
             const afterReconcile = timeoutEngine.getSessionByNamespace(timeoutSession.id, NAMESPACE)?.metadata as any
             expect(afterReconcile?.pendingResumeArchive).toBeUndefined()
             expect(afterReconcile?.lifecycleState).toBe('archived')
             expect(afterReconcile?.archiveCleanupUnconfirmed).toBe(true)
 
-            // 2b. If another timed-out reopen occurs and a late child attaches, handleSessionAlive
-            // lets it attach and clears pendingResumeArchive without re-archiving the live child.
+            // 2c. If another timed-out reopen occurs and a late child attaches while booting,
+            // handleSessionAlive lets it attach and clears pendingResumeArchive without re-archiving.
             const secondTimeout = await timeoutEngine.reopenSession(timeoutSession.id, NAMESPACE)
             expect(secondTimeout).toMatchObject({ type: 'error', code: 'resume_failed', rollbackSafe: false })
             expect((timeoutEngine.getSessionByNamespace(timeoutSession.id, NAMESPACE)?.metadata as any)?.pendingResumeArchive)
                 .toBeDefined()
+            probeStatus = 'running'
+            expect(await timeoutEngine.reconcilePendingResumeArchive(timeoutSession.id, NAMESPACE, { mode: 'cleanup_only' }))
+                .toBe('running')
+            expect(stopCalls).toEqual([])
             timeoutEngine.handleSessionAlive({ sid: timeoutSession.id, time: Date.now() })
             const afterAttach = timeoutEngine.getSessionByNamespace(timeoutSession.id, NAMESPACE)
             expect(afterAttach?.active).toBe(true)
@@ -416,6 +439,99 @@ describe('SyncEngine reopen/resume PTY session id preservation', () => {
             expect((afterAttach?.metadata as any)?.lifecycleState).not.toBe('archived')
         } finally {
             timeoutEngine.stop()
+        }
+    })
+
+    it('recovers an undispatched reopen after hub restart on a previously terminal-started Claude session', async () => {
+        const sharedStore = new Store(':memory:')
+        const fakeIo = { of: () => ({ sockets: new Map() }) } as never
+        const engineBeforeRestart = new SyncEngine(
+            sharedStore,
+            fakeIo,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+        let sessionId!: string
+        const undispatchedAttemptId = 'attempt-before-hub-crash'
+        try {
+            const cache = (engineBeforeRestart as any).sessionCache as import('./sessionCache').SessionCache
+            // Previously terminal-started Claude session (not runner-started):
+            // StopSession on the Runner has no child and no verified-exit tombstone,
+            // so StopSession would return 'unknown' on every retry.
+            const session = cache.getOrCreateSession(
+                'claude-terminal-hub-crash-before-dispatch',
+                baseMetadata({
+                    flavor: 'claude',
+                    agySessionId: undefined,
+                    claudeSessionId: 'claude-native-terminal-1',
+                    startedBy: 'terminal',
+                    lifecycleState: 'archived',
+                    archivedBy: 'hub',
+                    archiveReason: 'inactivity',
+                }),
+                { startingMode: 'remote' },
+                NAMESPACE
+            )
+            sessionId = session.id
+            // Simulate Hub persisting pendingResumeArchive right before crashing
+            // prior to dispatching SpawnHappySession to the Runner.
+            await cache.clearSessionArchiveMetadata(sessionId, {
+                pendingResumeArchive: {
+                    attemptId: undispatchedAttemptId,
+                    machineId: 'machine-x',
+                    startedAt: Date.now(),
+                    archiveSnapshot: {
+                        lifecycleState: 'archived',
+                        archivedBy: 'hub',
+                        archiveReason: 'inactivity',
+                    },
+                },
+            })
+        } finally {
+            engineBeforeRestart.stop()
+        }
+
+        // Hub restarts against the same persistent SQLite store.
+        const engineAfterRestart = new SyncEngine(
+            sharedStore,
+            fakeIo,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+        try {
+            ;(engineAfterRestart as any).machineCache = fakeMachineCache()
+            const fencedAttempts = new Set<string>()
+            const dispatchedAttemptIds: Array<string | undefined> = []
+            ;(engineAfterRestart as any).rpcGateway = {
+                stopRunnerSession: async () => 'unknown' as const,
+                checkResumeAttempt: async (_machineId: string, attemptId: string) => {
+                    fencedAttempts.add(attemptId)
+                    return 'never_started' as const
+                },
+                spawnSession: async (...args: unknown[]) => {
+                    const attemptId = args[19] as string | undefined
+                    dispatchedAttemptIds.push(attemptId)
+                    if (attemptId && fencedAttempts.has(attemptId)) {
+                        return { type: 'error' as const, message: 'Resume attempt was cancelled', childStarted: false as const }
+                    }
+                    queueMicrotask(() => {
+                        engineAfterRestart.handleSessionAlive({ sid: sessionId, time: Date.now() })
+                    })
+                    return { type: 'success' as const, sessionId }
+                },
+            }
+
+            const result = await engineAfterRestart.reopenSession(sessionId, NAMESPACE)
+            expect(result).toEqual({ type: 'success', sessionId, resumed: true })
+            expect(fencedAttempts.has(undispatchedAttemptId)).toBe(true)
+            expect(dispatchedAttemptIds).toHaveLength(1)
+            expect(dispatchedAttemptIds[0]).toBeTruthy()
+            expect(dispatchedAttemptIds[0]).not.toBe(undispatchedAttemptId)
+            const revived = engineAfterRestart.getSessionByNamespace(sessionId, NAMESPACE)
+            expect(revived?.active).toBe(true)
+            expect((revived?.metadata as any)?.pendingResumeArchive).toBeUndefined()
+        } finally {
+            engineAfterRestart.stop()
         }
     })
 

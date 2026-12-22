@@ -106,6 +106,10 @@ type MachineRpcHandlers = {
         sessionId: string,
         opts?: { processStartMarker?: string }
     ) => Promise<'stopped' | 'already_gone' | 'still_alive' | 'unknown'>
+    checkResumeAttempt?: (
+        attemptId: string,
+        sessionId: string
+    ) => Promise<'running' | 'ended' | 'never_started' | 'unknown'>
     requestShutdown: () => void
 }
 
@@ -633,14 +637,14 @@ export class ApiMachineClient {
         return this.pathPolicy.isWithinSpawnRoots(resolvedCwd)
     }
 
-    setRPCHandlers({ spawnSession, stopSession, requestShutdown }: MachineRpcHandlers): void {
+    setRPCHandlers({ spawnSession, stopSession, checkResumeAttempt, requestShutdown }: MachineRpcHandlers): void {
         this.rpcHandlerManager.registerHandler(RPC_METHODS.ForkArchivedCodex, async (raw: unknown) => {
             const request = ForkArchivedCodexRequestSchema.parse(raw)
             const { forkArchivedCodex } = await import('@/codex/shared/archivedFork')
             return forkArchivedCodex(request, () => this.pathPolicy.allowsSpawn(request.directory))
         })
         this.rpcHandlerManager.registerHandler(RPC_METHODS.SpawnHappySession, async (params: any) => {
-            const { directory, sessionId, existingSessionId, reservedSessionId, resumeSessionId, machineId, approvedNewDirectoryCreation, agent, model, effort, modelReasoningEffort, yolo, permissionMode, serviceTier, collaborationMode, copilotAgentMode, token, sessionType, worktreeName, startingMode, forkSession, resumeSessionAt } = params || {}
+            const { directory, sessionId, existingSessionId, reservedSessionId, resumeSessionId, machineId, approvedNewDirectoryCreation, agent, model, effort, modelReasoningEffort, yolo, permissionMode, serviceTier, collaborationMode, copilotAgentMode, token, sessionType, worktreeName, startingMode, forkSession, resumeSessionAt, resumeAttemptId } = params || {}
 
             if (!directory) {
                 throw new Error('Directory is required')
@@ -680,6 +684,7 @@ export class ApiMachineClient {
                 startingMode,
                 forkSession: forkSession === true,
                 resumeSessionAt: typeof resumeSessionAt === 'string' ? resumeSessionAt : undefined,
+                resumeAttemptId: typeof resumeAttemptId === 'string' ? resumeAttemptId : undefined,
                 validateDirectory: async (path) => await this.pathPolicy.allowsSpawn(path),
             })
 
@@ -713,6 +718,17 @@ export class ApiMachineClient {
             )
             return { status }
         })
+
+        if (checkResumeAttempt) {
+            this.rpcHandlerManager.registerHandler(RPC_METHODS.CheckResumeAttempt, async (params: any) => {
+                const { attemptId, sessionId } = params || {}
+                if (typeof attemptId !== 'string' || !attemptId || typeof sessionId !== 'string' || !sessionId) {
+                    throw new Error('Attempt ID and Session ID are required')
+                }
+                const status = await checkResumeAttempt(attemptId, sessionId)
+                return { status }
+            })
+        }
 
         this.rpcHandlerManager.registerHandler(RPC_METHODS.StopRunner, () => {
             setTimeout(() => requestShutdown(), 100)
