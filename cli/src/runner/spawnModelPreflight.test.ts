@@ -30,24 +30,37 @@ function ageSharedCache(ageMs: number): void {
     _setCursorCatalogCaptureCapturedAtForTests(capturedAt);
 }
 
+function writeWindowsCursorPayload(installRoot: string, stamp = 'v1'): string {
+    const payloadDir = join(installRoot, 'versions', '2026.01.01-aaaaaaa');
+    mkdirSync(payloadDir, { recursive: true });
+    writeFileSync(join(payloadDir, 'node.exe'), 'node');
+    const indexJs = join(payloadDir, 'index.js');
+    writeFileSync(indexJs, stamp);
+    return indexJs;
+}
+
+function cursorAgentIdentityPath(agentPath: string): string {
+    if (process.platform !== 'win32') {
+        return agentPath;
+    }
+    return join(agentPath, '..', 'versions', '2026.01.01-aaaaaaa', 'index.js');
+}
+
 function writeCursorAgentFixture(dir: string): string {
     const windows = process.platform === 'win32';
     const path = join(dir, windows ? 'agent.cmd' : 'agent');
     writeFileSync(path, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n');
     if (!windows) {
         chmodSync(path, 0o755);
+    } else {
+        writeWindowsCursorPayload(dir);
     }
     return path;
 }
 
 function installFakeCursorAgent(): { path: string; restore: () => void } {
     const binDir = mkdtempSync(join(tmpdir(), 'hapi-fake-cursor-agent-'));
-    const windows = process.platform === 'win32';
-    const path = join(binDir, windows ? 'agent.cmd' : 'agent');
-    writeFileSync(path, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n');
-    if (!windows) {
-        chmodSync(path, 0o755);
-    }
+    const path = writeCursorAgentFixture(binDir);
     const previousPath = process.env.PATH;
     process.env.PATH = `${binDir}${delimiter}${previousPath ?? ''}`;
     return {
@@ -215,7 +228,7 @@ describe('checkSpawnModel', () => {
             expect(checkSpawnModel('cursor', 'gpt-5').ok).toBe(false);
 
             const upgraded = new Date(Date.now() + 5_000);
-            utimesSync(fake.path, upgraded, upgraded);
+            utimesSync(cursorAgentIdentityPath(fake.path), upgraded, upgraded);
 
             // A catalog captured just before a Cursor upgrade must not reject a
             // model the new executable now accepts; the preflight goes dormant.
@@ -237,7 +250,7 @@ describe('checkSpawnModel', () => {
             expect(checkSpawnModel('cursor', 'gpt-5').ok).toBe(false);
 
             const upgraded = new Date(Date.now() + 5_000);
-            utimesSync(fake.path, upgraded, upgraded);
+            utimesSync(cursorAgentIdentityPath(fake.path), upgraded, upgraded);
 
             // Older live session republishes its pre-upgrade catalog after the
             // binary on disk has already changed.
@@ -259,7 +272,7 @@ describe('checkSpawnModel', () => {
             expect(captureCursorCatalogOriginIdentity()).not.toBeNull();
 
             const upgraded = new Date(Date.now() + 5_000);
-            utimesSync(fake.path, upgraded, upgraded);
+            utimesSync(cursorAgentIdentityPath(fake.path), upgraded, upgraded);
 
             seedCursorModelsCache({
                 success: true,

@@ -7,9 +7,13 @@ import { executableCandidates, getAgentLaunchCommand, resolveExecutable } from '
 import { getAgentAvailability } from './agentAvailability'
 
 async function makeExecutable(directory: string, name: string): Promise<string> {
-    const path = join(directory, name)
-    await writeFile(path, '#!/bin/sh\nexit 0\n')
-    await chmod(path, 0o755)
+    const windows = process.platform === 'win32'
+    const fileName = windows && !name.includes('.') ? `${name}.cmd` : name
+    const path = join(directory, fileName)
+    await writeFile(path, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n')
+    if (!windows) {
+        await chmod(path, 0o755)
+    }
     return path
 }
 
