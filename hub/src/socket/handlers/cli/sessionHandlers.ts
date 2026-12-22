@@ -179,7 +179,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         const parsed = liveTextSchema.safeParse(data)
         if (!parsed.success || !resolveSessionAccess(parsed.data.sid).ok) return
         const { sid, ...delta } = parsed.data
-        liveText?.handleDelta(sid, delta)
+        liveText?.handleDelta(sid, delta, socket.id)
     })
 
     socket.on('live-text-end', (data: unknown) => {

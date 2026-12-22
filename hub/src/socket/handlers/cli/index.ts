@@ -158,8 +158,7 @@ export function registerCliHandlers(socket: CliSocketWithData, deps: CliHandlers
     const sessionId = typeof auth?.sessionId === 'string' ? auth.sessionId : null
     if (sessionId && resolveSessionAccess(sessionId).ok) {
         socket.join(`session:${sessionId}`)
-        // A (re)connecting CLI sends its open streams again from the start.
-        liveText?.clear(sessionId)
+        // The CLI that writes this session answers with its open streams from the start.
         if (liveText?.isWatched(sessionId)) socket.emit('live-text:watch', { sessionId, active: true })
     }
 
@@ -229,7 +228,7 @@ export function registerCliHandlers(socket: CliSocketWithData, deps: CliHandlers
     })
 
     socket.on('disconnect', () => {
-        if (sessionId) liveText?.handleProducerGone(sessionId)
+        liveText?.handleProducerGone(socket.id)
         rpcRegistry.unregisterAll(socket)
         cleanupTerminalHandlers(socket, { terminalRegistry, terminalNamespace })
     })

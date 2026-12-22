@@ -137,29 +137,23 @@ export class SharedCodexProjection {
             }
         } else if (method === 'turn/completed') {
             this.liveItems.clear();
-            this.storeUnfinishedText('');
-        }
-    }
-
-    /** Store text whose turn ended without completing the item. */
-    private storeUnfinishedText(turnPrefix: string): void {
-        const prefix = this.messageId('');
-        for (const { streamId, text } of this.session.liveText.interrupt(prefix + turnPrefix)) {
-            const key = streamId.slice(prefix.length);
-            const turnId = key.slice(0, key.indexOf(':'));
-            this.send({ type: 'message', message: text, ...(turnId !== 'thread' ? { turn_id: turnId } : {}) }, key);
+            this.storeUnfinishedText();
         }
     }
 
     /**
-     * Store the text of a turn whose end HAPI will not see. The turn may still
-     * finish without HAPI, so this is a live snapshot under its own local id:
-     * the completed message replaces it if a later history replay has one.
+     * Store text that was shown but whose item has not completed: the turn was
+     * interrupted, or HAPI stops watching it. Native history may still bring
+     * the full item, so this is a live snapshot under its own local id, which
+     * the completed message replaces.
      */
-    storeTextOnClose(): void {
+    storeUnfinishedText(turnPrefix = ''): void {
         if (this.parentThreadId) return;
-        for (const { streamId, text } of this.session.liveText.interrupt()) {
-            this.session.sendAgentMessage({ type: 'message', message: text, id: streamId, streamSnapshot: true, live: true }, `${streamId}:partial`);
+        const prefix = this.messageId('');
+        for (const { streamId, text } of this.session.liveText.interrupt(prefix + turnPrefix)) {
+            const turnId = streamId.slice(prefix.length, streamId.indexOf(':', prefix.length));
+            this.session.sendAgentMessage({ type: 'message', message: text, id: streamId, streamSnapshot: true, live: true,
+                ...(turnId !== 'thread' ? { turn_id: turnId } : {}) }, `${streamId}:partial`);
         }
     }
 
@@ -482,7 +476,7 @@ export class SharedCodexProjection {
             }
             // The turn ended while HAPI was disconnected, and its history lacks
             // an item whose text was already shown.
-            if (!this.parentThreadId && string(turn.id) && ['completed', 'interrupted', 'failed'].includes(String(turn.status))) {
+            if (string(turn.id) && ['completed', 'interrupted', 'failed'].includes(String(turn.status))) {
                 this.storeUnfinishedText(`${turn.id}:`);
             }
         }

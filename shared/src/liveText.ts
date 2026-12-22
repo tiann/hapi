@@ -30,7 +30,7 @@ export function applyLiveTextDelta(current: string | undefined, delta: Pick<Live
     return known >= delta.text.length ? current : current + delta.text.slice(known)
 }
 
-/** Live streams that this completed message replaces. */
+/** Live streams that this stored message replaces. */
 export function getCompletedLiveStreamIds(value: unknown): string[] {
     const record = unwrapRoleWrappedRecordEnvelope(value)
     if (record?.role !== 'agent' || !isObject(record.content)) return []
@@ -41,6 +41,6 @@ export function getCompletedLiveStreamIds(value: unknown): string[] {
             ? data.liveStreamIds.filter((id): id is string => typeof id === 'string')
             : []
     }
-    if (record.content.type !== AGENT_MESSAGE_PAYLOAD_TYPE || data.live === true) return []
+    if (record.content.type !== AGENT_MESSAGE_PAYLOAD_TYPE) return []
     return (data.type === 'message' || data.type === 'reasoning') && typeof data.id === 'string' ? [data.id] : []
 }

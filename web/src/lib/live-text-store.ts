@@ -7,6 +7,8 @@ export type LiveTextView = {
     blocks: readonly string[]
     open: string
     openInFence: boolean
+    /** Link reference definitions seen so far. */
+    definitions: string
     /** The message that replaces this stream, once it has arrived. */
     completedBy: string | null
 }
@@ -50,6 +52,7 @@ function publish(): void {
             blocks: stream.markdown.blocks,
             open: stream.markdown.open,
             openInFence: stream.markdown.inFence,
+            definitions: stream.markdown.definitions,
             completedBy: stream.completedBy
         }))
         for (const listener of session.listeners) listener()
@@ -60,7 +63,9 @@ function publish(): void {
 function schedulePublish(sessionId: string): void {
     dirty.add(sessionId)
     if (publishTimer !== null) return
-    publishTimer = setTimeout(publish, Math.max(0, publishIntervalMs - (Date.now() - lastPublishAt)))
+    // The clock can move backwards, so never wait longer than one interval.
+    const elapsed = Math.max(0, Date.now() - lastPublishAt)
+    publishTimer = setTimeout(publish, Math.max(0, publishIntervalMs - elapsed))
 }
 
 export function applyLiveText(sessionId: string, delta: LiveTextDelta): void {

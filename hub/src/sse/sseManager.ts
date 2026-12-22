@@ -369,8 +369,10 @@ export class SSEManager {
     broadcastLive(sessionId: string, event: SyncEvent): void {
         let serialized: string | undefined
         for (const connection of this.connections.values()) {
-            if (!connection.live || connection.sessionId !== sessionId) continue
+            if (!connection.liveReady || connection.sessionId !== sessionId) continue
+            // Hidden pages keep the text they had, so they still need its end.
             if (event.type === 'message-delta') {
+                if (!connection.live) continue
                 if (connection.inflightBytes > LIVE_BACKLOG_BYTES) {
                     connection.liveStale = true
                     continue

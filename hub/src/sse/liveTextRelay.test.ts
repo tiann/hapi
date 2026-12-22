@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test'
+import { describe, expect, it, jest } from 'bun:test'
 import type { SyncEvent } from '../sync/syncEngine'
 import { VisibilityTracker } from '../visibility/visibilityTracker'
 import { LiveTextRelay } from './liveTextRelay'
@@ -22,7 +22,7 @@ function setup() {
         const texts = () => events.flatMap((event) => event.type === 'message-delta' ? [[event.offset, event.text]] : [])
         return { events, ids, texts }
     }
-    const delta = (offset: number, text: string) => relay.handleDelta('s', { streamId: 'a', kind: 'text', offset, text })
+    const delta = (offset: number, text: string) => relay.handleDelta('s', { streamId: 'a', kind: 'text', offset, text }, 'cli')
     return { tracker, sse, relay, watch, connect, delta }
 }
 
@@ -48,6 +48,26 @@ describe('LiveTextRelay', () => {
         relay.handleCompleted('s', ['a'])
         expect(connect('third', { sessionId: 's' }).events).toEqual([])
         relay.stop()
+    })
+
+    it('ends a stream on hidden pages too, and only its own producer can lose it', () => {
+        jest.useFakeTimers()
+        try {
+            const { tracker, sse, relay, connect, delta } = setup()
+            const viewer = connect('viewer', { sessionId: 's' })
+            const other = connect('other', { sessionId: 's' })
+            delta(0, 'Hello')
+            relay.handleProducerGone('denied socket')
+            jest.advanceTimersByTime(20_000)
+            delta(5, ' again')
+            expect(viewer.texts().at(-1)).toEqual([5, ' again'])
+            tracker.setVisibility('viewer', 'default', 'hidden')
+            sse.refreshLive('viewer')
+            relay.handleProducerGone('cli')
+            jest.advanceTimersByTime(20_000)
+            expect([viewer, other].map(({ events }) => events.at(-1)?.type)).toEqual(['message-delta-end', 'message-delta-end'])
+            relay.stop()
+        } finally { jest.useRealTimers() }
     })
 
     it('skips frames for a backed-up viewer and then sends the full text', async () => {

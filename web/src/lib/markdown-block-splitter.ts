@@ -1,4 +1,5 @@
 const FENCE = /^ {0,3}(`{3,}|~{3,})/
+const DEFINITION = /^ {0,3}\[(?!\^)[^\]]+\]:\s*\S/
 const LIST_ITEM = /^ {0,3}(?:[-*+]|\d{1,9}[.)])\s/
 
 /**
@@ -8,6 +9,8 @@ const LIST_ITEM = /^ {0,3}(?:[-*+]|\d{1,9}[.)])\s/
 export class MarkdownBlockSplitter {
     blocks: readonly string[] = []
     open = ''
+    /** Link reference definitions of the whole text, one per line. */
+    definitions = ''
     /** Position in `open` up to which complete lines were already scanned. */
     private scanned = 0
     private fence: string | null = null
@@ -53,6 +56,8 @@ export class MarkdownBlockSplitter {
             this.fence = marker
         } else if (line.trim() === '$$') {
             this.math = !this.math
+        } else if (!this.math && DEFINITION.test(line)) {
+            this.definitions += `${line}\n`
         }
         this.afterBlank = !line.trim() && this.open.trim() !== ''
     }

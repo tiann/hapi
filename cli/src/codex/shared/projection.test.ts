@@ -164,19 +164,16 @@ describe('shared history projection', () => {
         await projection.history({ turns: [{ id: 'turn', status: 'inProgress', items: [] }] });
         expect(send).toHaveBeenCalledTimes(1);
         await projection.history({ turns: [{ id: 'turn', status: 'interrupted', items: [] }] });
-        expect(send.mock.lastCall![0]).toMatchObject({ message: 'shown', id: 'codex:thread:turn:two:agent_message' });
+        expect(send).toHaveBeenLastCalledWith({ type: 'message', message: 'shown', id: 'codex:thread:turn:two:agent_message', turn_id: 'turn',
+            streamSnapshot: true, live: true }, 'codex:thread:turn:two:agent_message:partial');
 
         await start('three');
         await delta('three', 'partial');
         await notify('turn/completed', { turn: { id: 'turn', status: 'interrupted' } });
-        expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: 'message', message: 'partial' }), 'codex:thread:turn:three:agent_message');
-
-        // Codex may finish this turn without HAPI, so the partial must stay replaceable.
-        await start('four');
-        await delta('four', 'cut off');
-        projection.storeTextOnClose();
-        expect(send).toHaveBeenLastCalledWith({ type: 'message', message: 'cut off', id: 'codex:thread:turn:four:agent_message',
-            streamSnapshot: true, live: true }, 'codex:thread:turn:four:agent_message:partial');
+        expect(send.mock.lastCall![1]).toBe('codex:thread:turn:three:agent_message:partial');
+        // The end of the turn can arrive before the full item: the final id must stay free for it.
+        await projection.history({ turns: [{ id: 'turn', status: 'completed', items: [{ type: 'agentMessage', id: 'three', text: 'partial and the rest' }] }] });
+        expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ message: 'partial and the rest' }), 'codex:thread:turn:three:agent_message');
     });
     it.each([undefined, 'root'])('projects async questions as actionable cards, including active snapshots (parent: %s)', async parentThreadId => {
         const send = vi.fn();

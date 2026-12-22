@@ -21,6 +21,8 @@ type Timer = ReturnType<typeof setTimeout>
  */
 export class LiveTextRelay {
     private readonly streams = new Map<string, Map<string, { kind: LiveTextKind; text: string }>>()
+    /** The connection each session's open streams came from. */
+    private readonly producers = new Map<string, string>()
     private readonly watched = new Set<string>()
     private readonly unwatchTimers = new Map<string, Timer>()
     private readonly producerTimers = new Map<string, Timer>()
@@ -41,14 +43,17 @@ export class LiveTextRelay {
         return this.watched.has(sessionId)
     }
 
-    handleDelta(sessionId: string, delta: LiveTextDelta): void {
-        this.clearTimer(this.producerTimers, sessionId)
+    handleDelta(sessionId: string, delta: LiveTextDelta, producer: string): void {
         if (!this.watched.has(sessionId)) return
+        if (this.producers.get(sessionId) !== producer) {
+            // A new connection sends every open stream again from the start.
+            this.clear(sessionId)
+            this.producers.set(sessionId, producer)
+        }
         let streams = this.streams.get(sessionId)
         const current = streams?.get(delta.streamId)
         if (!current && (streams?.size ?? 0) >= LIVE_TEXT_MAX_STREAMS) return
         const text = applyLiveTextDelta(current?.text, delta)
-        // The CLI restarts every open stream at offset 0 after a reconnect.
         if (text === null || text === current?.text) return
         if (text.length > LIVE_TEXT_MAX_CHARS) {
             this.handleEnd(sessionId, delta.streamId)
@@ -72,12 +77,15 @@ export class LiveTextRelay {
 
     clear(sessionId: string): void {
         this.clearTimer(this.producerTimers, sessionId)
+        this.producers.delete(sessionId)
         for (const streamId of [...this.streams.get(sessionId)?.keys() ?? []]) this.handleEnd(sessionId, streamId)
     }
 
-    handleProducerGone(sessionId: string): void {
-        if (!this.streams.has(sessionId)) return
-        this.setTimer(this.producerTimers, sessionId, PRODUCER_GRACE_MS, () => this.clear(sessionId))
+    handleProducerGone(producer: string): void {
+        for (const [sessionId, current] of this.producers) {
+            if (current !== producer) continue
+            this.setTimer(this.producerTimers, sessionId, PRODUCER_GRACE_MS, () => this.clear(sessionId))
+        }
     }
 
     stop(): void {
@@ -86,6 +94,7 @@ export class LiveTextRelay {
             timers.clear()
         }
         this.streams.clear()
+        this.producers.clear()
         this.watched.clear()
     }
 
@@ -100,7 +109,7 @@ export class LiveTextRelay {
         if (!this.watched.has(sessionId)) return
         this.setTimer(this.unwatchTimers, sessionId, UNWATCH_DELAY_MS, () => {
             this.watched.delete(sessionId)
-            this.streams.delete(sessionId)
+            this.clear(sessionId)
             this.sendWatch(sessionId, false)
         })
     }

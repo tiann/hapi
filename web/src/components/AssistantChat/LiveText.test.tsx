@@ -1,4 +1,4 @@
-import { act, render } from '@testing-library/react'
+import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
 import { applyLiveText } from '@/lib/live-text-store'
@@ -11,10 +11,20 @@ vi.mock('@assistant-ui/react', async (importOriginal) => ({
 
 describe('LiveText', () => {
     beforeEach(() => { vi.useFakeTimers() })
-    afterEach(() => { vi.useRealTimers() })
+    afterEach(() => { cleanup(); vi.runAllTimers(); vi.useRealTimers() })
 
     it.each(['AGENT_NOTI', 'AGENT_NOTIFY_SUMMARY {"status":', 'AGENT_NOTIFY_SUMMARY {"status":"done"}\n'])('hides the footer %j', (footer) => {
         expect(hideLiveSummaryFooter(`Done.\n${footer}`).trim()).toBe('Done.')
+    })
+
+    it('links a reference whose definition comes in a later block', () => {
+        const { container } = render(<I18nProvider><LiveText sessionId="r" /></I18nProvider>)
+        act(() => {
+            applyLiveText('r', { streamId: 'a', kind: 'text', offset: 0, text: 'See [setup][guide].\n\nMore.\n\n[guide]: https://example.com/setup\n' })
+            vi.advanceTimersByTime(200)
+        })
+        expect(container.querySelector('a')?.textContent).toBe('setup')
+        expect(container.textContent).not.toContain('example.com')
     })
 
     it('shows finished and open blocks, and keeps them while hidden', () => {

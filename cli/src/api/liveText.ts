@@ -115,7 +115,8 @@ export class LiveTextPublisher {
 
     private schedule(): void {
         if (this.timer) return
-        const wait = FLUSH_INTERVAL_MS - (Date.now() - this.lastFlushAt)
+        // The clock can move backwards, so never wait longer than one interval.
+        const wait = FLUSH_INTERVAL_MS - Math.max(0, Date.now() - this.lastFlushAt)
         if (wait <= 0) {
             this.flush()
             return

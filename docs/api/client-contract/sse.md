@@ -124,7 +124,8 @@ Hub-side delivery (`SSEManager.shouldSend`):
 | `connection-changed` | the connection itself |
 | `heartbeat` | every connection |
 | `toast` | every **visible** connection in the namespace, regardless of filter (no `id`, never replayed) |
-| `message-delta`, `message-delta-end` | **visible** connections with a matching `sessionId`; never `all=true` connections (no `id`, never replayed) |
+| `message-delta` | **visible** connections with a matching `sessionId`; never `all=true` connections (no `id`, never replayed) |
+| `message-delta-end` | connections with a matching `sessionId`, visible or not; never `all=true` connections (no `id`, never replayed) |
 | `message-received`, `scheduled-matured` | `all=true` connections + matching `sessionId` connections |
 | `session-added` / `session-updated` / `session-removed` / `session-ended` / `messages-invalidated` / `messages-consumed` / `messages-indeterminate` / `messages-requeued` / `message-cancelled` | `all=true` connections + matching `sessionId` connections |
 | `machine-updated`, `machine-agy-models-updated` | `all=true` connections + matching `machineId` connections |
@@ -233,8 +234,8 @@ Client rules:
 
 - `offset` counts UTF-16 code units. `offset: 0` replaces the whole stream. Otherwise append `text` where `offset` equals the current length, and skip any part you already have.
 - If `offset` is past the current length, text is missing. Drop the stream and ignore it until the next `offset: 0`.
-- After every connect, and whenever the connection becomes visible, the hub sends each open stream once at `offset: 0`. Clear your live streams on `connection-changed` and when you report `hidden`.
-- A completed message replaces the streams it names: `data.id` for `codex` content of type `message` or `reasoning`, and `data.liveStreamIds` for `output` content. Remove the live text in the same render that shows the message.
+- After every connect, and whenever the connection becomes visible, the hub sends each open stream once at `offset: 0`. Clear your live streams on `connection-changed`. Keep them while hidden: ends and completed messages still arrive.
+- A stored message replaces the streams it names: `data.id` for `codex` content of type `message` or `reasoning`, and `data.liveStreamIds` for `output` content. Remove the live text in the same render that shows the message.
 - Live text is never stored. Do not use it for notifications, unread state, cursors or search.
 
 Reference: `shared/src/liveText.ts`, `web/src/lib/live-text-store.ts`.
