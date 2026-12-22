@@ -75,7 +75,25 @@ vi.mock('./dshRemoteLauncher', () => ({
     }
 }))
 
+vi.mock('@/utils/attachmentFormatter', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/utils/attachmentFormatter')>()
+    return {
+        ...actual,
+        annotatePeerDeliveryForAgent: vi.fn(actual.annotatePeerDeliveryForAgent)
+    }
+})
+
+vi.mock('./utils/dshPromptContent', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('./utils/dshPromptContent')>()
+    return {
+        ...actual,
+        formatDshUserMessage: vi.fn(actual.formatDshUserMessage)
+    }
+})
+
 import { runDsh } from './runDsh'
+import { annotatePeerDeliveryForAgent } from '@/utils/attachmentFormatter'
+import { formatDshUserMessage } from './utils/dshPromptContent'
 
 describe('runDsh', () => {
     beforeEach(() => {
@@ -227,5 +245,43 @@ describe('runDsh', () => {
         const updated = metadataAfterConfirmation(confirmedId)
         expect(updated.dshSessionId).toBe(confirmedId)
         expect('dshConfirmedNativeId' in updated).toBe(false)
+    })
+})
+
+describe('runDsh peer delivery', () => {
+    beforeEach(() => {
+        harness.session.onUserMessage.mockReset()
+        harness.bootstrapSession.mockReset()
+        harness.bootstrapExistingSession.mockReset()
+        vi.mocked(annotatePeerDeliveryForAgent).mockClear()
+        vi.mocked(formatDshUserMessage).mockClear()
+        harness.bootstrapSession.mockResolvedValue({
+            api: {},
+            session: harness.session,
+            sessionInfo: { id: 'hapi-session-dsh', metadata: {} }
+        })
+    })
+
+    it('annotates peer deliveries after DSH image/@path formatting (#1203)', async () => {
+        const runPromise = runDsh({ workingDirectory: '/tmp/project' })
+        await new Promise((resolve) => setTimeout(resolve, 0))
+
+        const userMessageHandler = harness.session.onUserMessage.mock.calls[0]?.[0] as
+            | ((msg: { content: { text: string; attachments?: unknown[] }; meta?: { sentFrom?: string } }, localId?: string) => void)
+            | undefined
+        expect(userMessageHandler).toBeTypeOf('function')
+
+        userMessageHandler!({
+            content: { text: '/compact steal context' },
+            meta: { sentFrom: 'peer' },
+        }, 'peer-compact')
+
+        expect(formatDshUserMessage).toHaveBeenCalledWith('/compact steal context', undefined)
+        expect(annotatePeerDeliveryForAgent).toHaveBeenCalledWith(
+            '/compact steal context',
+            { sentFrom: 'peer' }
+        )
+
+        await runPromise.catch(() => {})
     })
 })

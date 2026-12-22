@@ -9,7 +9,7 @@ import { withRetry } from '@/utils/time';
 import { listSlashCommands } from '@/modules/common/slashCommands';
 import { listSkills, type ListSkillsResponse } from '@/modules/common/skills';
 import { normalizeCodexModel } from '@/modules/common/codexModels';
-import { formatMessageWithAttachments } from '@/utils/attachmentFormatter';
+import { formatUserMessageForAgent } from '@/utils/attachmentFormatter';
 import { withNativeSessionId } from '@hapi/protocol';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { ImplementCodexPlanRequestSchema, type ImplementCodexPlanResult } from '@hapi/protocol/apiTypes';
@@ -153,8 +153,17 @@ export class SharedCodexRoot {
                 if (this.host.attached) await this.refresh();
                 if (this.closed || this.stopping) return;
                 const id = localId ?? randomUUID();
-                const text = formatMessageWithAttachments(message.content.text, message.content.attachments);
-                const resolved = text.trim().startsWith('/') ? await this.queue.command(id, () => this.command(text)) : text;
+                // Peer deliveries: annotate From:/Name: and skip slash resolvers so
+                // control syntax in peer text stays inert (#1203 / #1618).
+                const isPeerDelivery = message.meta?.sentFrom === 'peer';
+                const text = formatUserMessageForAgent(
+                    message.content.text,
+                    message.content.attachments,
+                    message.meta
+                );
+                const resolved = !isPeerDelivery && text.trim().startsWith('/')
+                    ? await this.queue.command(id, () => this.command(text))
+                    : text;
                 if (resolved === null) { this.session.emitMessagesConsumed([id], { clearQueuedThinkingGrace: true }); return; }
                 // Compute the batch key now: this.settings may have changed
                 // while this message waited behind earlier queued work (e.g. a
@@ -169,7 +178,11 @@ export class SharedCodexRoot {
                     allowedTools: message.meta?.allowedTools ?? null,
                     disallowedTools: message.meta?.disallowedTools ?? null
                 });
-                await this.queue.enqueue(id, buildUserInputFromMessage(resolved), this.interrupted,
+                // Peer text must not be re-parsed for @"path" mentions or $skill
+                // triggers — those are control syntax for an operator, not data
+                // from another agent (#1203 / #1618).
+                const input = isPeerDelivery ? [{ type: 'text' as const, text: resolved }] : buildUserInputFromMessage(resolved)
+                await this.queue.enqueue(id, input, this.interrupted,
                     text.trim().startsWith('/') || message.meta?.isNativeQueuedMessage ? undefined : batchKey);
             }).catch(error => this.notice(`Message not confirmed: ${error instanceof Error ? error.message : error}. Inspect the queue before retrying.`));
         });

@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { compress } from 'hono/compress'
 import { z } from 'zod'
 import {
+    CliPeerDeliverRequestSchema,
     CreateOrLoadMachineRequestSchema,
     CreateOrLoadSessionRequestSchema,
     ClearOpencodeSessionCallbackRequestSchema,
@@ -12,6 +13,7 @@ import {
     upsertGithubPrIntoExternalRefs,
     withoutArchivedLifecycleFields,
 } from '@hapi/protocol'
+import { resolvePeerMetaFromSourceSession } from './messages'
 import { getConfiguration, type ConfigSource } from '../../configuration'
 import { readAgentTitlePolicy } from '../../config/agentTitlePolicy'
 import { readAutoBridgeTransientModelErrorsEnabled } from '../../config/autoBridgeTransientModelErrors'
@@ -596,7 +598,52 @@ app.post('/sessions/:id/prepare-local-resume', async (c) => {
         }
     })
 
-    app.post('/sessions/:id/migrate-to-acp', async (c) => {
+
+    /**
+     * Soft peer nametag delivery (#1203). Path `:id` is the claimed source for
+     * chip / From: UX under shared CLI_API_TOKEN trust (same as other
+     * `/cli/sessions/:id/*` routes). Not a crypto identity proof.
+     */
+    app.post('/sessions/:id/peer-messages', async (c) => {
+        const engine = getSyncEngine()
+        if (!engine) {
+            return c.json({ error: 'Not ready' }, 503)
+        }
+        const sourceSessionId = c.req.param('id')
+        const namespace = c.get('namespace')
+        const source = resolveSessionForNamespace(engine, sourceSessionId, namespace)
+        if (!source.ok) {
+            return c.json({ error: source.error }, source.status)
+        }
+
+        const body = await c.req.json().catch(() => null)
+        const parsed = CliPeerDeliverRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body', issues: parsed.error.flatten() }, 400)
+        }
+
+        const target = resolveSessionForNamespace(engine, parsed.data.targetSessionId, namespace)
+        if (!target.ok) {
+            return c.json({ error: target.error }, target.status)
+        }
+        if (!target.session.active) {
+            return c.json({ error: 'Session is not active' }, 409)
+        }
+
+        const peer = resolvePeerMetaFromSourceSession(engine, namespace, source.sessionId)
+        // Do not forward deliveryMode: peer-messages + /steer confirmation
+        // (CLI ping_peer) expect a normal queue row. Pi native-steers body
+        // deliveryMode=steer on emit and breaks that ACK path (#1203).
+        await engine.sendMessage(target.sessionId, {
+            text: parsed.data.text,
+            localId: parsed.data.localId,
+            sentFrom: 'peer',
+            peer,
+        })
+        return c.json({ ok: true })
+    })
+
+        app.post('/sessions/:id/migrate-to-acp', async (c) => {
         const engine = getSyncEngine()
         if (!engine) {
             return c.json({ error: 'Not ready' }, 503)

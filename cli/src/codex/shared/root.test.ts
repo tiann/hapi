@@ -131,7 +131,9 @@ async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; cr
 session, root, native, rpc, send, events, consumed, uncertain, sessionReady,
         ledger: async () => JSON.parse(await readFile(join(directory, 'sid.queue.json'), 'utf8')),
         retry: (id: string) => retryMessage?.(id),
-        submit: (text: string, id: string) => userMessage?.({ role: 'user', content: { type: 'text', text } }, id), metadata: () => metadata, state: () => state, updateState,
+        submit: (text: string, id: string, meta?: Record<string, unknown>) =>
+            userMessage?.({ role: 'user', content: { type: 'text', text }, ...(meta ? { meta } : {}) } as never, id),
+        metadata: () => metadata, state: () => state, updateState,
         drain: () => (root as unknown as { notifications: Promise<void> }).notifications,
         reconnect: () => reconnect?.(),
         emitHubArchived: () => { for (const listener of hubArchivedListeners) listener(); },
@@ -1670,4 +1672,20 @@ describe('prompt hook block', () => {
             await blockedTurn(f, hook);
             expect(f.events.mock.calls.map(([event]) => event).filter(event => String(event.message ?? '').includes('prompt hook'))).toEqual([]);
         });
+});
+
+it('keeps peer-delivered text literal — no @"path" mention or $skill parsing (#1203 / #1618)', async () => {
+    const f = await fixture();
+    await f.root.activate();
+    f.submit('see @"not/a/real/path" for details', 'peer-1', {
+        sentFrom: 'peer',
+        peer: { sourceSessionId: 'aaaaaaaa-1111-1111-1111-111111111111' }
+    });
+    await vi.waitFor(() => expect(f.native.queue.length).toBe(1));
+    const input = f.native.queue[0]!.input as Array<{ type: string; text?: string }>;
+    expect(Array.isArray(input)).toBe(true);
+    // A real mention/skill parse would split this into multiple typed parts
+    // (type: 'mention') instead of leaving the peer's text as one literal part.
+    expect(input.every(part => part.type === 'text')).toBe(true);
+    expect(input.map(part => part.text ?? '').join('')).toContain('@"not/a/real/path"');
 });
