@@ -65,19 +65,10 @@ export function executableCandidates(
 
     const pathValue = options.pathValue ?? env.PATH ?? process.env.PATH ?? ''
     const pathDelimiter = isWindows ? ';' : delimiter
-    const pathCandidates = pathValue
+    return pathValue
         .split(pathDelimiter)
         .filter(Boolean)
         .flatMap((directory) => extensions.map((extension) => pathApi.join(directory, command + extension)))
-    // Cursor starts through cmd.exe on Windows, which searches `.` before PATH
-    // unless NoDefaultCurrentDirectoryInExePath is set.
-    if (isWindows && env.NoDefaultCurrentDirectoryInExePath === undefined) {
-        return [
-            ...extensions.map((extension) => pathApi.join(cwd, command + extension)),
-            ...pathCandidates,
-        ]
-    }
-    return pathCandidates
 }
 
 export function resolveExecutable(

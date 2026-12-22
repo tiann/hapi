@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import lockfile from 'proper-lockfile';
 import type { CursorModelsResponse } from '@hapi/protocol/apiTypes';
@@ -43,7 +44,10 @@ const SHARED_CACHE_VERSION = 2;
 
 export type CursorExecutableIdentity = {
     path: string;
+    realPath: string;
     mtimeMs: number;
+    size: number;
+    ino: number;
 };
 
 type SharedCacheEnvelope = {
@@ -51,6 +55,7 @@ type SharedCacheEnvelope = {
     capturedAt?: number;
     revision?: number;
     cursorExecutable?: CursorExecutableIdentity | null;
+    cursorProfile?: string | null;
     response: CursorModelsResponse;
 };
 
@@ -69,6 +74,7 @@ export type SharedCursorModelsCacheEnvelope = {
     capturedAt?: number;
     revision?: number;
     cursorExecutable: CursorExecutableIdentity | null;
+    cursorProfile: string | null;
     response: CursorModelsResponse;
 };
 
@@ -100,6 +106,7 @@ function readSharedCacheEnvelope(): SharedCacheEnvelope | null {
             capturedAt: typeof parsed.capturedAt === 'number' ? parsed.capturedAt : undefined,
             revision: typeof parsed.revision === 'number' ? parsed.revision : undefined,
             cursorExecutable: parsed.cursorExecutable ?? null,
+            cursorProfile: typeof parsed.cursorProfile === 'string' ? parsed.cursorProfile : null,
             response
         };
         onSharedCacheReadForTests?.();
@@ -120,7 +127,15 @@ export function getResolvedCursorExecutableIdentity(
     }
     try {
         const path = resolve(cwd, resolved);
-        return { path, mtimeMs: statSync(path).mtimeMs };
+        const realPath = realpathSync(path);
+        const stats = statSync(realPath);
+        return {
+            path,
+            realPath,
+            mtimeMs: stats.mtimeMs,
+            size: stats.size,
+            ino: stats.ino
+        };
     } catch {
         return null;
     }
@@ -128,10 +143,30 @@ export function getResolvedCursorExecutableIdentity(
 
 export function readSharedCursorModelsCacheExecutableIdentity(): CursorExecutableIdentity | null {
     const identity = readSharedCacheEnvelope()?.cursorExecutable;
-    if (!identity || typeof identity.path !== 'string' || typeof identity.mtimeMs !== 'number') {
+    if (
+        !identity
+        || typeof identity.path !== 'string'
+        || typeof identity.realPath !== 'string'
+        || typeof identity.mtimeMs !== 'number'
+        || typeof identity.size !== 'number'
+        || typeof identity.ino !== 'number'
+    ) {
         return null;
     }
     return identity;
+}
+
+/** Effective Cursor profile directory used for catalog provenance. */
+export function getCursorCatalogProfileDir(): string {
+    const fromEnv = (typeof process.env.CURSOR_CONFIG_DIR === 'string'
+        && process.env.CURSOR_CONFIG_DIR.length > 0
+        ? process.env.CURSOR_CONFIG_DIR
+        : undefined)
+        ?? (typeof process.env.HAPI_CURSOR_MCP_CONFIG_DIR === 'string'
+            && process.env.HAPI_CURSOR_MCP_CONFIG_DIR.length > 0
+            ? process.env.HAPI_CURSOR_MCP_CONFIG_DIR
+            : undefined);
+    return resolve(getInvokedCwd(), fromEnv ?? join(homedir(), '.cursor'));
 }
 
 /** Cross-process catalog for New Session while an ACP lock blocks `agent --list-models`. */
@@ -148,6 +183,7 @@ export function readSharedCursorModelsCacheEnvelope(): SharedCursorModelsCacheEn
         capturedAt: envelope.capturedAt,
         revision: envelope.revision,
         cursorExecutable: envelope.cursorExecutable ?? null,
+        cursorProfile: envelope.cursorProfile ?? null,
         response: envelope.response
     };
 }
@@ -161,16 +197,28 @@ export function captureCursorCatalogOriginIdentity(
             options.cwd ? { cwd: options.cwd } : {}
         );
         catalogCapturedAt = Date.now();
+        catalogOriginProfile = getCursorCatalogProfileDir();
     }
     return catalogOriginExecutable;
 }
 
-function liveCatalogCapture(): { capturedAt: number; cursorExecutable: CursorExecutableIdentity | null } {
+let catalogOriginProfile: string | null | undefined;
+
+function liveCatalogCapture(): {
+    capturedAt: number;
+    cursorExecutable: CursorExecutableIdentity | null;
+    cursorProfile: string | null;
+} {
     if (catalogOriginExecutable === undefined || catalogCapturedAt === undefined) {
         catalogOriginExecutable = getResolvedCursorExecutableIdentity();
         catalogCapturedAt = Date.now();
+        catalogOriginProfile = getCursorCatalogProfileDir();
     }
-    return { capturedAt: catalogCapturedAt, cursorExecutable: catalogOriginExecutable };
+    return {
+        capturedAt: catalogCapturedAt,
+        cursorExecutable: catalogOriginExecutable,
+        cursorProfile: catalogOriginProfile ?? getCursorCatalogProfileDir()
+    };
 }
 
 /** Age of the on-disk catalog in ms, or null when there is no cache file. */
@@ -322,6 +370,9 @@ export function writeSharedCursorModelsCache(
                 cursorExecutable: options.preserveCapture
                     ? (existing?.cursorExecutable ?? null)
                     : live.cursorExecutable,
+                cursorProfile: options.preserveCapture
+                    ? (existing?.cursorProfile ?? null)
+                    : live.cursorProfile,
                 response
             };
             const tmp = `${path}.${process.pid}.tmp`;
@@ -350,6 +401,7 @@ export function writeSharedCursorModelsCache(
 export function _resetCursorCatalogCaptureForTests(): void {
     catalogOriginExecutable = undefined;
     catalogCapturedAt = undefined;
+    catalogOriginProfile = undefined;
 }
 
 export function _setCursorCatalogCaptureCapturedAtForTests(capturedAt: number): void {
@@ -359,6 +411,7 @@ export function _setCursorCatalogCaptureCapturedAtForTests(capturedAt: number): 
 export function _resetSharedCursorModelsCacheForTests(): void {
     catalogOriginExecutable = undefined;
     catalogCapturedAt = undefined;
+    catalogOriginProfile = undefined;
     onSharedCacheReadForTests = null;
     onBeforeSharedCacheRenameForTests = null;
     const path = getSharedCachePath();

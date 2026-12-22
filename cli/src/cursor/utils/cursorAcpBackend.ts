@@ -5,7 +5,7 @@ import { cursorSpawnModelId } from '@hapi/protocol';
 import { SAFE_WORKTREE_NAME } from '@hapi/protocol/apiTypes';
 import type { WorktreeMetadata } from '@hapi/protocol/types';
 import { AcpSdkBackend } from '@/agent/backends/acp';
-import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
+import { getAgentLaunchCommand, resolveExecutable } from '@/agent/agentLaunchCommand';
 
 function filterEnv(env: NodeJS.ProcessEnv): Record<string, string> {
     const result: Record<string, string> = {};
@@ -90,8 +90,9 @@ export function cursorNativeWorktreeMetadata(repoPath: string, worktree: boolean
 }
 
 export function createCursorAcpBackend(opts: CursorAcpBackendOptions): AcpSdkBackend {
+    const launchCommand = getAgentLaunchCommand('cursor');
     return new AcpSdkBackend({
-        command: getAgentLaunchCommand('cursor'),
+        command: resolveExecutable(launchCommand, { cwd: opts.cwd }) ?? launchCommand,
         args: buildCursorAcpArgs(opts),
         env: filterEnv(process.env),
         flavor: 'cursor',
