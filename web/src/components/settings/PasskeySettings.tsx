@@ -30,8 +30,12 @@ export function PasskeyRow(props: { passkey: PasskeySummary; onDelete: () => voi
                     {passkey.rpId}
                     {' · '}
                     {t('settings.passkeys.created', { date: formatSessionListDate(new Date(passkey.createdAt)) })}
-                    {lastUsed ? ` · ${t('settings.passkeys.lastUsed', { time: lastUsed })}` : ''}
                 </div>
+                {lastUsed && (
+                    <div className="truncate text-xs text-[var(--app-hint)]">
+                        {t('settings.passkeys.lastUsed', { time: lastUsed })}
+                    </div>
+                )}
                 {!passkey.valid && (
                     <div className="text-xs text-red-500">{t('settings.passkeys.revoked')}</div>
                 )}
