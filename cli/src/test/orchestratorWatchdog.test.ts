@@ -54,4 +54,14 @@ describe('installOrchestratorWatchdog', () => {
 
         expect(worker.kill).not.toHaveBeenCalled()
     })
+
+    it('registers one disconnect listener when installed twice on the same worker', () => {
+        const worker = fakeWorker({ connected: true })
+
+        installOrchestratorWatchdog(worker)
+        installOrchestratorWatchdog(worker)
+        worker.emit('disconnect')
+
+        expect(worker.kill).toHaveBeenCalledTimes(1)
+    })
 })

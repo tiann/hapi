@@ -57,11 +57,16 @@ export class Logger {
   private bytesWrittenToFile = 0
   private capSentinelWritten = false
   private capNoticeReserveBytes: number | null = null
+  private localWritesSuspended = false
 
   constructor(
     public readonly logFilePath = getSessionLogPath(),
     // Overridable only so tests can exercise the cap without writing 100MB.
-    private readonly maxLogFileBytes: number = MAX_LOG_FILE_BYTES
+    private readonly maxLogFileBytes: number = MAX_LOG_FILE_BYTES,
+    // Overridable only so tests can simulate a partial append + ENOSPC.
+    private readonly appendFile: (path: string, data: string | Uint8Array) => void = (path, data) => {
+      appendFileSync(path, data)
+    }
   ) {
     // Remote logging enabled only when explicitly set with API URL
     if (process.env.DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING
@@ -242,21 +247,33 @@ export class Logger {
     const noticeBytes = this.reservedCapNoticeBytes()
     const writeBudget = Math.max(0, this.maxLogFileBytes - noticeBytes)
 
-    if (this.capSentinelWritten || this.bytesWrittenToFile + recordBytes > writeBudget) {
+    if (this.localWritesSuspended || this.capSentinelWritten || this.bytesWrittenToFile + recordBytes > writeBudget) {
       this.writeCapSentinelIfFits()
       return
     }
 
     // Handle async file path
     try {
-      appendFileSync(this.logFilePath, logLine)
+      this.appendFile(this.logFilePath, logLine)
       this.bytesWrittenToFile += recordBytes
     } catch (appendError) {
+      // appendFileSync can persist a prefix and then throw ENOSPC. The
+      // success-only counter would then understate the file, and later
+      // writes could pass the cap once space returns.
+      this.reconcileBytesWrittenFromDisk()
       if (process.env.DEBUG) {
         console.error('[DEV MODE ONLY THROWING] Failed to append to log file:', appendError)
         throw appendError
       }
       // In production, fail silently to avoid disturbing Claude session
+    }
+  }
+
+  private reconcileBytesWrittenFromDisk(): void {
+    try {
+      this.bytesWrittenToFile = statSync(this.logFilePath).size
+    } catch {
+      this.localWritesSuspended = true
     }
   }
 
@@ -282,10 +299,10 @@ export class Logger {
       return
     }
     try {
-      appendFileSync(this.logFilePath, notice)
+      this.appendFile(this.logFilePath, notice)
       this.bytesWrittenToFile += actualNoticeBytes
     } catch {
-      // Best-effort only.
+      this.reconcileBytesWrittenFromDisk()
     }
   }
 }

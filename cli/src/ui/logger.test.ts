@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Logger } from './logger'
@@ -111,5 +111,40 @@ describe('Logger size cap', () => {
             delete process.env.HAPI_API_URL
             vi.unstubAllGlobals()
         }
+    })
+
+    it('reconciles the byte counter after a partial append failure so later writes cannot pass the cap', () => {
+        scratchDir = mkdtempSync(join(tmpdir(), 'hapi-logger-test-'))
+        const logFilePath = join(scratchDir, 'test.log')
+        const cap = 500
+        let failNextAppend = false
+        const logger = new Logger(logFilePath, cap, (path, data) => {
+            if (!failNextAppend) {
+                appendFileSync(path, data)
+                return
+            }
+            failNextAppend = false
+            const buf = typeof data === 'string' ? Buffer.from(data) : Buffer.from(data)
+            appendFileSync(path, buf.subarray(0, Math.max(1, Math.floor(buf.length / 2))))
+            throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
+        })
+
+        logger.debug('tiny')
+        const sizeBefore = statSync(logFilePath).size
+
+        failNextAppend = true
+        try {
+            logger.debug('T'.repeat(240))
+        } catch {
+            // DEBUG mode may rethrow; production swallows.
+        }
+
+        expect(statSync(logFilePath).size).toBeGreaterThan(sizeBefore)
+
+        for (let i = 0; i < 200; i++) {
+            logger.debug('resume after partial write', { i })
+        }
+
+        expect(statSync(logFilePath).size).toBeLessThanOrEqual(cap)
     })
 })

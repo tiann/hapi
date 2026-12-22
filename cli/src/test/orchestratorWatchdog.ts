@@ -9,6 +9,8 @@ export type OrchestratorWatchdogTarget = {
     kill: (pid: number, signal: NodeJS.Signals) => unknown
 }
 
+const installedTargets = new WeakSet<OrchestratorWatchdogTarget>()
+
 export function installOrchestratorWatchdog(
     target: OrchestratorWatchdogTarget = process
 ): void {
@@ -17,6 +19,13 @@ export function installOrchestratorWatchdog(
     if (target.connected === undefined) {
         return
     }
+
+    // setupFiles reruns for each test file when Vitest reuses a fork
+    // (--no-isolate). Installing twice must not stack disconnect listeners.
+    if (installedTargets.has(target)) {
+        return
+    }
+    installedTargets.add(target)
 
     const terminate = () => {
         try {
