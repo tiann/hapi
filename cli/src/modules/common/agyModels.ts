@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand'
+import { applyAgyFileTokenStorage } from '@/agy/utils/agyTokenStorage'
 import { windowsSystemTool } from '@/utils/windowsSystemTools'
 import { AGY_MODEL_LABELS, AGY_MODEL_PRESETS } from '@hapi/protocol'
 import type { AgyModelsResponse } from '@hapi/protocol/apiTypes'
@@ -205,13 +206,14 @@ function checkOutputForAuthError(output: string): string | null {
 // Build the env for the one-shot `agy models` probe. Auth must be as robust as
 // the headless transport's, or the probe fails on hosts where the OS keyring is
 // flaky or locked (headless runners):
-//  - GEMINI_FORCE_FILE_STORAGE makes agy read the saved OAuth file token directly
+//  - applyAgyFileTokenStorage makes agy read the saved OAuth file token directly
 //    instead of the keyring — the same hardening the headless spawn applies.
 //    Without it the probe spins for ~12 s and exits with "Please sign in to view available
 //    models" even when the user IS signed in, which surfaces as a failed fetch.
 //  - SSH_* is stripped so agy doesn't fall into a degraded SSH-session auth path.
 function buildAgyProbeEnv(): NodeJS.ProcessEnv {
-    const env: NodeJS.ProcessEnv = { ...process.env, GEMINI_FORCE_FILE_STORAGE: 'true' }
+    const env: NodeJS.ProcessEnv = { ...process.env }
+    applyAgyFileTokenStorage(env)
     for (const key of Object.keys(env)) {
         if (key.startsWith('SSH_')) delete env[key]
     }
