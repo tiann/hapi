@@ -3,6 +3,7 @@ import { access, open, readdir, readFile, realpath, stat } from 'fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'path';
 import { homedir } from 'os';
 import { parse as parseYaml } from 'yaml';
+import { getAgentDirectoryTraits, resolveDirRef } from './agentDirectories';
 
 export interface SkillSummary {
     name: string;
@@ -49,83 +50,29 @@ function normalizeFlavor(flavor?: string): string {
 }
 
 function getAgentConfigDir(flavor?: string): string {
-    const normalizedFlavor = normalizeFlavor(flavor);
-    switch (normalizedFlavor) {
-        case 'claude':
-            return process.env.CLAUDE_CONFIG_DIR || join(getHomeDirectory(), '.claude');
-        case 'codex':
-            return process.env.CODEX_HOME || join(getHomeDirectory(), '.codex');
-        case 'grok':
-            return process.env.GROK_HOME || join(getHomeDirectory(), '.grok');
-        case 'dsh':
-            // DSH resolves its harness home from $DSH_HOME, then ~/.dsh.
-            return process.env.DSH_HOME || join(getHomeDirectory(), '.dsh');
-        case 'agy':
-            return join(getHomeDirectory(), '.gemini', 'config');
-        default:
-            return join(getHomeDirectory(), `.${normalizedFlavor}`);
-    }
+    const traits = getAgentDirectoryTraits(normalizeFlavor(flavor));
+    // `||` on a normalized flavor (an empty override falls back to the default config home)
+    // is this module's pre-table behavior; slashCommands.ts deliberately reads with `??` instead.
+    const override = traits.configDirEnvVar === null ? undefined : process.env[traits.configDirEnvVar];
+    return override || join(getHomeDirectory(), ...traits.configDirSegments);
 }
 
 function getUserSkillsRoots(flavor?: string): string[] {
+    const traits = getAgentDirectoryTraits(normalizeFlavor(flavor));
     const home = getHomeDirectory();
-    const roots = [join(home, '.agents', 'skills')];
-    switch (normalizeFlavor(flavor)) {
-        case 'claude':
-            roots.push(join(getAgentConfigDir(flavor), 'skills'));
-            break;
-        case 'codex':
-            roots.push(join(getAgentConfigDir(flavor), 'skills'));
-            break;
-        case 'grok':
-            roots.push(join(getAgentConfigDir(flavor), 'skills'));
-            break;
-        case 'copilot':
-            roots.push(join(getAgentConfigDir(flavor), 'skills'));
-            break;
-        case 'dsh':
-            // Mirrors DSH's own skill-filesystem provider: $DSH_HOME/skills.
-            roots.push(join(getAgentConfigDir(flavor), 'skills'));
-            break;
-        case 'agy':
-            roots.push(join(getAgentConfigDir(flavor), 'skills'));
-            roots.push(join(home, '.gemini', 'antigravity-cli', 'skills'));
-            break;
-    }
-    return roots;
-}
-
-function getAdminSkillsRoot(): string {
-    return join('/etc', 'codex', 'skills');
+    const configDir = getAgentConfigDir(flavor);
+    return [
+        join(home, '.agents', 'skills'),
+        ...traits.userSkillRoots.map((root) => resolveDirRef(root, home, configDir)),
+    ];
 }
 
 function getProjectSkillsRoots(directory: string, flavor?: string): string[] {
-    const roots = [join(directory, '.agents', 'skills')];
-    switch (normalizeFlavor(flavor)) {
-        case 'claude':
-            roots.push(join(directory, '.claude', 'skills'));
-            break;
-        case 'codex':
-            roots.push(join(directory, '.codex', 'skills'));
-            break;
-        case 'grok':
-            roots.push(join(directory, '.grok', 'skills'));
-            break;
-        case 'copilot':
-            roots.push(join(directory, '.copilot', 'skills'));
-            roots.push(join(directory, '.github', 'skills'));
-            break;
-        case 'dsh':
-            // Mirrors DSH's own skill-filesystem provider: <project>/.dsh/skills.
-            roots.push(join(directory, '.dsh', 'skills'));
-            break;
-        case 'agy':
-            roots.push(join(directory, '.agent', 'skills'));
-            roots.push(join(directory, '_agents', 'skills'));
-            roots.push(join(directory, '_agent', 'skills'));
-            break;
-    }
-    return roots;
+    const traits = getAgentDirectoryTraits(normalizeFlavor(flavor));
+    return [
+        join(directory, '.agents', 'skills'),
+        ...traits.projectSkillRoots.map((segments) => join(directory, ...segments)),
+    ];
 }
 
 async function pathExists(path: string): Promise<boolean> {
@@ -1294,16 +1241,16 @@ async function discoverSkills(workingDirectory?: string, options: { flavor?: str
         const orderedDirs = await discoverAgySkillDirs(workingDirectory);
         candidateSkills = await readSkillsFromDirs(orderedDirs);
     } else {
+        const traits = getAgentDirectoryTraits(flavor);
         const projectRoots = await listProjectSkillsRoots(workingDirectory, flavor);
         const userRoots = getUserSkillsRoots(flavor);
         const pluginRoots = await listPluginCacheSkillsRoots(flavor);
-        const adminRoot = getAdminSkillsRoot();
-        const includeAdminRoots = flavor === 'codex';
+        const adminRoot = traits.adminSkillRoot;
         const [projectSkillDirs, userSkillDirs, pluginSkillDirs, adminSkillDirs] = await Promise.all([
             Promise.all(projectRoots.map(async (root) => await listTopLevelSkillDirs(root, { includeCodexSystem: shouldIncludeCodexSystem(root, flavor) }))).then((dirs) => dirs.flat()),
             Promise.all(userRoots.map(async (root) => await listTopLevelSkillDirs(root, { includeCodexSystem: shouldIncludeCodexSystem(root, flavor) }))).then((dirs) => dirs.flat()),
             Promise.all(pluginRoots.map(async (root) => await listTopLevelSkillDirs(root, { includeCodexSystem: false }))).then((dirs) => dirs.flat()),
-            includeAdminRoots ? listTopLevelSkillDirs(adminRoot, { includeCodexSystem: true }) : [],
+            adminRoot ? listTopLevelSkillDirs(join(...adminRoot), { includeCodexSystem: true }) : [],
         ]);
 
         const [projectSkills, userSkills, pluginSkills, adminSkills] = await Promise.all([

@@ -3,7 +3,8 @@ import { compareSessionSummaries } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import type { SessionSummary } from '@/types/api'
 import { queryKeys } from '@/lib/query-keys'
-import { beginInitialSessionSchedules, isNewerSessionListEvent, reconcileSessionSchedule, type CachedSessionsResponse } from '@/lib/sessionSchedule'
+import { applySessionMembership, readSessionList } from '@/lib/sessionListRead'
+import { beginInitialSessionSchedules, reconcileSessionSchedule, type CachedSessionsResponse } from '@/lib/sessionSchedule'
 import { reconcileDelayedListSession } from '@/lib/sessionPatch'
 import { reconcileAttachedJobsFromCache } from './reconcileAttachedJobs'
 
@@ -27,12 +28,19 @@ export function useSessions(api: ApiClient | null, options: UseSessionsOptions =
             const initialSchedules = queryClient.getQueryData(queryKeys.sessions) === undefined
                 ? beginInitialSessionSchedules(queryClient)
                 : undefined
-            const response = await api.getSessions().finally(initialSchedules?.close)
+            let readResult
+            try {
+                readResult = await readSessionList(queryClient, () => api.getSessions())
+            } finally {
+                initialSchedules?.close()
+            }
+            const { response, events } = readResult
+            // SSE may have delivered newer input while this GET was in flight.
+            // Retain its monotonic ordering clock, not deleted rows or stale data.
             const current = queryClient.getQueryData<CachedSessionsResponse>(queryKeys.sessions)
             const cached = new Map(current?.sessions.map(s => [s.id, s]))
-            const sessions: CachedSessionsResponse['sessions'] = response.sessions.map(session => {
+            const fetched = response.sessions.map(session => {
                 const prior = cached.get(session.id)
-                cached.delete(session.id)
                 const reconciled = reconcileSessionSchedule(
                     reconcileDelayedListSession(prior, session),
                     response.sessionScheduleCursor,
@@ -44,12 +52,7 @@ export function useSessions(api: ApiClient | null, options: UseSessionsOptions =
                     initialSchedules?.take(session.id, response.sessionScheduleCursor)
                 )
             })
-            // Only rows inserted after this snapshot can legitimately be missing from it.
-            for (const session of cached.values()) {
-                if (isNewerSessionListEvent(session.sessionListInsertionEventId, response.sessionScheduleCursor)) {
-                    sessions.push(session)
-                }
-            }
+            const sessions = applySessionMembership(queryClient, fetched, cached, events)
             sessions.sort(compareSessionSummaries)
             if (initialSchedules?.needsRecovery()) {
                 const initialQuery = queryClient.getQueryCache().find({ queryKey: queryKeys.sessions, exact: true })

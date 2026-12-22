@@ -26,6 +26,7 @@ import type {
     SyncEvent
 } from '@/types/api'
 import { observeSessionDetail } from '@/lib/sessionDetailRead'
+import { observeSessionMembership } from '@/lib/sessionListRead'
 import { queryKeys } from '@/lib/query-keys'
 import { applySessionSchedule, bufferInitialSessionSchedule, deferInitialSessionListInvalidation, type CachedSessionsResponse } from '@/lib/sessionSchedule'
 import { applyAgyCatalogAnnouncement } from '@/lib/agyCatalogAnnouncement'
@@ -506,7 +507,7 @@ export function useSSE(options: {
             scheduleInvalidationFlush()
         }
 
-        const upsertSessionSummary = (session: Session, eventId: string) => {
+        const upsertSessionSummary = (session: Session) => {
             queryClient.setQueryData<CachedSessionsResponse | undefined>(queryKeys.sessions, (previous) => {
                 if (!previous) {
                     return previous
@@ -641,8 +642,7 @@ export function useSSE(options: {
                         : Math.max(existing?.lastUserMessageAt ?? 0, session.lastUserMessageAt),
                     futureScheduledMessageCount: existing?.futureScheduledMessageCount ?? 0,
                     nextScheduledAt: existing?.nextScheduledAt ?? null,
-                    sessionScheduleEventId: existing?.sessionScheduleEventId,
-                    sessionListInsertionEventId: existing ? existing.sessionListInsertionEventId : eventId || undefined
+                    sessionScheduleEventId: existing?.sessionScheduleEventId
                 }
                 const nextSessions = previous.sessions.slice()
                 if (existingIndex >= 0) {
@@ -897,7 +897,7 @@ export function useSSE(options: {
             })
         }
 
-        const handleSyncEvent = (event: SyncEvent, eventId: string) => {
+        const handleSyncEvent = (event: SyncEvent, cursor: string) => {
             lastActivityAtRef.current = Date.now()
 
             if (event.type === 'heartbeat') {
@@ -937,12 +937,12 @@ export function useSSE(options: {
                     const next = applySessionSchedule(
                         previous,
                         event.sessionId,
-                        eventId,
+                        cursor,
                         event.sessionSchedule,
                         queryClient.getQueryState(queryKeys.sessions)?.fetchStatus === 'fetching'
                     )
                     if (!next) {
-                        if (previous || !bufferInitialSessionSchedule(queryClient, event.sessionId, eventId, event.sessionSchedule)) {
+                        if (previous || !bufferInitialSessionSchedule(queryClient, event.sessionId, cursor, event.sessionSchedule)) {
                             queueSessionListInvalidation()
                         }
                     } else if (next !== previous) {
@@ -997,19 +997,21 @@ export function useSSE(options: {
 
             if (event.type === 'session-added' || event.type === 'session-updated' || event.type === 'session-removed') {
                 if (event.type === 'session-removed') {
+                    if (!observeSessionMembership(queryClient, event.sessionId, null, cursor)) return
                     removeSessionSummary(event.sessionId)
                     void queryClient.removeQueries({ queryKey: queryKeys.session(event.sessionId) })
                     clearMessageWindow(event.sessionId)
                     queueScratchlistStatusInvalidation()
                 } else if (isSessionRecord(event.data) && event.data.id === event.sessionId) {
                     const incoming = event.data
+                    if (event.type === 'session-added' && !observeSessionMembership(queryClient, event.sessionId, incoming, cursor)) return
                     observeSessionDetail(queryClient, event.sessionId, incoming)
                     queryClient.setQueryData<SessionResponse>(queryKeys.session(event.sessionId), previous => ({ session: {
                         ...incoming,
                         contentRevision: Math.max(previous?.session.contentRevision ?? 0, incoming.contentRevision ?? 0),
                         readState: mergeReadState(previous?.session.readState, incoming.readState)
                     } }))
-                    upsertSessionSummary(event.data, eventId)
+                    upsertSessionSummary(event.data)
                     if (event.type === 'session-added') {
                         queueScratchlistStatusInvalidation()
                     }

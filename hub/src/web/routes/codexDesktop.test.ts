@@ -1209,6 +1209,7 @@ describe('Codex Desktop import routes', () => {
             expect(merged?.blockedAckKeys ?? []).not.toContain(notifyBlockerKey(base + 1_000))
             expect(merged?.lastNotifyStatus).toBe('blocked')
         } finally {
+            engine.stop()
             store.close()
         }
     })
@@ -1279,6 +1280,7 @@ describe('Codex Desktop import routes', () => {
             // key for the signal it just inherited.
             expect(merged?.blockedAckKeys ?? []).toContain(notifyBlockerKeyFn(base + 1_000))
         } finally {
+            engine.stop()
             store.close()
         }
     })
@@ -1356,6 +1358,7 @@ describe('Codex Desktop import routes', () => {
             expect(merged?.lastNotifyAt).toBe(base + 9_000)
             expect(merged?.blockedAckKeys ?? []).not.toContain(notifyBlockerKeyFn(base + 9_000))
         } finally {
+            engine.stop()
             store.close()
         }
     })
@@ -1431,6 +1434,7 @@ describe('Codex Desktop import routes', () => {
             expect(merged?.lastNotifyStatus).toBe('blocked')
             expect(merged?.lastNotifyAt).toBe(base + 9_000)
         } finally {
+            engine.stop()
             store.close()
         }
     })
@@ -1513,6 +1517,7 @@ describe('Codex Desktop import routes', () => {
             // self-answered copy of the same text.
             expect(merged?.lastNotifyStatus).toBe('blocked')
         } finally {
+            engine.stop()
             store.close()
         }
     })
@@ -1593,6 +1598,7 @@ describe('Codex Desktop import routes', () => {
             // The LATER footer, not the older one from the longer sibling.
             expect(merged?.lastNotifyAt).toBe(base + 50_000)
         } finally {
+            engine.stop()
             store.close()
         }
     })
@@ -1664,6 +1670,7 @@ describe('Codex Desktop import routes', () => {
             const merged = store.sessions.getSessionByNamespace(canonical.id, 'default')
             expect(merged?.lastNotifyStatus).toBe('blocked')
         } finally {
+            engine.stop()
             store.close()
         }
     })
@@ -1728,6 +1735,7 @@ describe('Codex Desktop import routes', () => {
             const merged = store.sessions.getSessionByNamespace(canonical.id, 'default')
             expect(merged?.lastNotifyStatus).toBe('stalled')
         } finally {
+            engine.stop()
             store.close()
         }
     })
@@ -1797,6 +1805,7 @@ describe('Codex Desktop import routes', () => {
             expect(merged?.lastNotifyStatus).toBe('blocked')
             expect(merged?.lastNotifyAt).toBe(base + 10_000)
         } finally {
+            engine.stop()
             store.close()
         }
     })
@@ -1872,6 +1881,7 @@ describe('Codex Desktop import routes', () => {
             // not just emptied of keys.
             expect(merged?.blockedAckAt).toBeNull()
         } finally {
+            engine.stop()
             store.close()
         }
     })
@@ -1950,6 +1960,7 @@ describe('Codex Desktop import routes', () => {
             expect(merged?.blockedAckKeys ?? []).toContain(notifyBlockerKey(earlierAt))
             expect(merged?.blockedAckAt).toBe(base + 1_000)
         } finally {
+            engine.stop()
             store.close()
         }
     })
@@ -2025,6 +2036,7 @@ describe('Codex Desktop import routes', () => {
             expect(merged?.lastNotifyStatus).toBe('blocked')
             expect(merged?.blockedAckKeys ?? []).not.toContain(notifyBlockerKey(base))
         } finally {
+            engine.stop()
             store.close()
         }
     })
@@ -2098,6 +2110,7 @@ describe('Codex Desktop import routes', () => {
             expect(merged?.lastNotifyStatus).toBe('blocked')
             expect(merged?.blockedAckKeys ?? []).not.toContain(notifyBlockerKey(base))
         } finally {
+            engine.stop()
             store.close()
         }
     })
@@ -2177,6 +2190,7 @@ describe('Codex Desktop import routes', () => {
             const merged = store.sessions.getSessionByNamespace(canonical.id, 'default')
             expect(merged?.blockedAckKeys ?? []).toContain(notifyBlockerKey(base))
         } finally {
+            engine.stop()
             store.close()
         }
     })
@@ -2251,6 +2265,7 @@ describe('Codex Desktop import routes', () => {
             const merged = store.sessions.getSessionByNamespace(canonical.id, 'default')
             expect(merged?.blockedAckKeys ?? []).toContain(notifyBlockerKey(base))
         } finally {
+            engine.stop()
             store.close()
         }
     })
@@ -2320,6 +2335,7 @@ describe('Codex Desktop import routes', () => {
             const stillSeparateDuplicate = store.sessions.getSessionByNamespace(duplicate.id, 'default')
             expect(stillSeparateDuplicate?.blockedAckKeys ?? []).toContain(notifyBlockerKey(base))
         } finally {
+            engine.stop()
             store.close()
         }
     })
@@ -2387,6 +2403,7 @@ describe('Codex Desktop import routes', () => {
             const merged = store.sessions.getSessionByNamespace(canonical.id, 'default')
             expect(merged?.lastNotifyStatus).toBe('blocked')
         } finally {
+            engine.stop()
             store.close()
         }
     })
@@ -2495,6 +2512,7 @@ describe('Codex Desktop import routes', () => {
             expect(merged?.lastNotifyStatus).toBe('blocked')
             expect(merged?.lastNotifyNote).toBe('needs X')
         } finally {
+            engine.stop()
             store.close()
         }
     })
@@ -2586,6 +2604,7 @@ describe('Codex Desktop import routes', () => {
             // sibling's unrelated-by-proof resolution.
             expect(merged?.lastNotifyStatus).toBe('blocked')
         } finally {
+            engine.stop()
             store.close()
         }
     })
@@ -2705,6 +2724,7 @@ describe('Codex Desktop import routes', () => {
             expect(merged?.blockedAckKeys ?? []).not.toContain(notifyBlockerKey(base + 2_000))
             expect(merged?.lastNotifyStatus).toBe('blocked')
         } finally {
+            engine.stop()
             store.close()
         }
     })
@@ -2800,6 +2820,7 @@ describe('Codex Desktop import routes', () => {
             expect(prompts).toHaveLength(1)
             expect(blockedStatus()).toBe('blocked')
         } finally {
+            engine.stop()
             store.close()
         }
     })
@@ -2889,6 +2910,7 @@ describe('Codex Desktop import routes', () => {
             // And the blocker is still there, because nothing answered it.
             expect(blockedStatus()).toBe('blocked')
         } finally {
+            engine.stop()
             store.close()
         }
     })

@@ -5,7 +5,6 @@ import { queryKeys } from './query-keys'
 
 type CachedSessionSummary = SessionSummary & {
     sessionScheduleEventId?: string
-    sessionListInsertionEventId?: string
 }
 export type CachedSessionsResponse = Omit<SessionsResponse, 'sessions'> & { sessions: CachedSessionSummary[] }
 

@@ -298,7 +298,7 @@ describe('SessionReceiptService: what settles a receipt', () => {
 
         // The background work ending is itself a reason to look again sooner.
         const other = h.service.register('worker', { ...request(), taskLocalId: 'task-2' })
-        childTakes(h, 'worker', 'task-2', ['Second one done.'])
+        childTakes(h, 'worker', 'task-2', ['Second one done.'], 600)
         beat(h, 'worker', false, true, { background: true })
         await settle()
         expect(h.pendingTimers()).toEqual([RECEIPT_BACKGROUND_IDLE_MS])
@@ -702,6 +702,211 @@ describe('SessionReceiptService: what the child reports itself', () => {
         expect(h.sent[0].text).toContain('Finished.')
     })
 
+    it('a worker that resumes on its own after the receipt went out sends its new reply as one follow-up (#2930)', async () => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker')
+        const receipt = h.service.register('worker', request())
+        childTakes(h, 'worker', 'task-1', ['Started the review; waiting on it in the background.'])
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.sent).toHaveLength(1)
+        expect(h.store.sessionReceipts.get(receipt.id)?.state).toBe('delivered')
+
+        // The same turn's marker seen again changes nothing.
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.sent).toHaveLength(1)
+
+        // The background job finished; the worker took another turn by itself.
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Review passed; merged.' } }, undefined, null, 900)
+        h.service.onTurnEndMarker('worker')
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.sent).toHaveLength(2)
+        expect(h.sent[1].sessionId).toBe('home')
+        expect(h.sent[1].text).toContain('Review passed; merged.')
+        expect(h.sent[1].localId.startsWith(buildSessionReceiptMessageLocalId(receipt.id))).toBe(true)
+
+        // A parent no longer running (archived, say) is not woken for a follow-up.
+        h.sessions.set('home', { ...h.sessions.get('home')!, active: false })
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'One more note.' } }, undefined, null, 920)
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.sent).toHaveLength(2)
+        expect(h.wakes).toEqual([])
+        h.sessions.set('home', { ...h.sessions.get('home')!, active: true })
+
+        // Once someone sends the worker a new prompt, its later turn ends are that prompt's: nothing more for
+        // this task, not even text from before the prompt, which may be from a turn that never finished.
+        h.store.messages.addMessage('worker', { role: 'user', content: { type: 'text', text: 'next task' } }, 'task-2', null, 950)
+        h.store.messages.markMessagesInvoked('worker', ['task-2'], 950)
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Next task done.' } }, undefined, null, 960)
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.sent).toHaveLength(2)
+    })
+
+    it('a follow-up stops at a later prompt with no text, and a reply that comes back to an earlier one still goes out', async () => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker')
+        h.service.register('worker', request())
+        childTakes(h, 'worker', 'task-1', ['Blocked.'])
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        for (const [at, text] of [[600, 'Retrying.'], [700, 'Blocked.'], [710, 'Retrying.'], [720, 'Retrying.']] as const) {
+            h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text } }, undefined, null, at)
+            h.service.onTurnEndMarker('worker')
+            await settle()
+        }
+        // Every change goes out, the same transition a second time too; an unchanged reply does not.
+        expect(h.sent.map((m) => m.text.includes('Retrying.') ? 'Retrying.' : 'Blocked.'))
+            .toEqual(['Blocked.', 'Retrying.', 'Blocked.', 'Retrying.'])
+
+        // An attachment-only prompt is still a new prompt: its answer is not this task's.
+        h.store.messages.addMessage('worker', { role: 'user', content: { type: 'text', text: '', attachments: [{ id: 'a', filename: 'x.png' }] } }, 'task-2', null, 800)
+        h.store.messages.markMessagesInvoked('worker', ['task-2'], 800)
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Nice picture.' } }, undefined, null, 810)
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.sent).toHaveLength(4)
+    })
+
+    it('a turn that ends while the first receipt is still going out is followed up once it went', async () => {
+        let finishWake: (ok: boolean) => void = () => {}
+        const h = makeHarness({ wake: () => new Promise<boolean>((resolve) => { finishWake = resolve }) })
+        session(h, 'home', { active: false })
+        session(h, 'worker')
+        h.service.register('worker', request())
+        childTakes(h, 'worker', 'task-1', ['Interim.'])
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.wakes).toEqual(['home'])
+
+        // The worker's idle update was lost: the hub still thinks it is working.
+        h.sessions.set('worker', { ...h.sessions.get('worker')!, thinking: true })
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Final.' } }, undefined, null, 900)
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        h.sessions.set('home', { ...h.sessions.get('home')!, active: true })
+        finishWake(true)
+        await settle()
+        await settle()
+        expect(h.sent.map((m) => m.text.includes('Final.') ? 'Final.' : 'Interim.')).toEqual(['Interim.', 'Final.'])
+    })
+
+    it('a turn that ends while the first receipt waits to retry a failed wake is followed up once it went', async () => {
+        let online = false
+        const h = makeHarness({ wake: () => online })
+        session(h, 'home', { active: false })
+        session(h, 'worker')
+        const receipt = h.service.register('worker', request())
+        childTakes(h, 'worker', 'task-1', ['Interim.'])
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.store.sessionReceipts.get(receipt.id)?.state).toBe('pending')
+
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Final.' } }, undefined, null, 900)
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.sent).toEqual([])
+
+        online = true
+        h.sessions.set('home', { ...h.sessions.get('home')!, active: true })
+        h.fire()
+        await settle()
+        await settle()
+        expect(h.sent.map((m) => m.text.includes('Final.') ? 'Final.' : 'Interim.')).toEqual(['Interim.', 'Final.'])
+    })
+
+    it('a held turn end survives the first receipt being found already sent on its retry', async () => {
+        let finishWake: (ok: boolean) => void = () => {}
+        const h = makeHarness({ wake: () => new Promise<boolean>((resolve) => { finishWake = resolve }) })
+        session(h, 'home', { active: false })
+        session(h, 'worker')
+        h.service.register('worker', request())
+        childTakes(h, 'worker', 'task-1', ['Interim.'])
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Final.' } }, undefined, null, 900)
+        h.service.onTurnEndMarker('worker')
+        await settle()
+
+        // The first receipt is stored, then its send reports a failure: the retry finds it already there.
+        const deps = (h.service as unknown as { deps: { sendMessage: (...args: unknown[]) => Promise<void> } }).deps
+        const send = deps.sendMessage
+        deps.sendMessage = async (...args: unknown[]) => {
+            deps.sendMessage = send
+            await send(...args)
+            throw new Error('ack lost')
+        }
+        h.sessions.set('home', { ...h.sessions.get('home')!, active: true })
+        finishWake(true)
+        await settle()
+        h.fire()
+        await settle()
+        await settle()
+        expect(h.sent.map((m) => m.text.includes('Final.') ? 'Final.' : 'Interim.')).toEqual(['Interim.', 'Final.'])
+    })
+
+    it('a follow-up stored just before a restart is not sent again by the next turn end', async () => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker')
+        h.service.register('worker', request())
+        childTakes(h, 'worker', 'task-1', ['Interim.'])
+        h.service.onTurnEndMarker('worker')
+        await settle()
+
+        // The message is stored, then the hub dies before recording it.
+        const deps = (h.service as unknown as { deps: { sendMessage: (...args: unknown[]) => Promise<void> } }).deps
+        const send = deps.sendMessage
+        deps.sendMessage = async (...args: unknown[]) => {
+            await send(...args)
+            throw new Error('hub went down')
+        }
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Final.' } }, undefined, null, 900)
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.sent).toHaveLength(2)
+
+        deps.sendMessage = send
+        h.timers.clear()
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.sent).toHaveLength(2)
+    })
+
+    it('a follow-up the parent refused for a moment is tried again', async () => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker')
+        h.service.register('worker', request())
+        childTakes(h, 'worker', 'task-1', ['Interim.'])
+        h.service.onTurnEndMarker('worker')
+        await settle()
+
+        const deps = (h.service as unknown as { deps: { sendMessage: (...args: unknown[]) => Promise<void> } }).deps
+        const send = deps.sendMessage
+        deps.sendMessage = async () => { throw new Error('history action in progress') }
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Final.' } }, undefined, null, 900)
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.sent).toHaveLength(1)
+        expect(h.pendingTimers()).toEqual([15_000])
+
+        // Meanwhile the worker started on something else and has not finished it.
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Half a thought' } }, undefined, null, 950)
+        deps.sendMessage = send
+        h.fire()
+        await settle()
+        expect(h.sent).toHaveLength(2)
+        expect(h.sent[1].text).toContain('Final.')
+        expect(h.sent[1].text).not.toContain('Half a thought')
+        expect(h.pendingTimers()).toEqual([])
+    })
+
     it('reports a worker that read the message and then died without a word when its session ends', async () => {
         const h = makeHarness()
         session(h, 'home')
@@ -724,6 +929,83 @@ describe('SessionReceiptService across a hub restart', () => {
     }
     afterEach(() => {
         for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+    })
+
+    it('a follow-up waiting to retry when the hub went down goes out once the caller is back', async () => {
+        const dbPath = restartableDir()
+        const first = makeHarness({ dbPath })
+        session(first, 'home')
+        session(first, 'worker')
+        first.service.register('worker', request())
+        childTakes(first, 'worker', 'task-1', ['Interim.'])
+        first.service.onTurnEndMarker('worker')
+        await settle()
+        expect(first.sent).toHaveLength(1)
+
+        // The final reply and its ready marker land, but the parent refuses the follow-up.
+        const deps = (first.service as unknown as { deps: { sendMessage: (...args: unknown[]) => Promise<void> } }).deps
+        deps.sendMessage = async () => { throw new Error('history action in progress') }
+        first.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Final.' } }, undefined, null, 900)
+        first.store.messages.addMessage('worker', { role: 'agent', content: { type: 'event', data: { type: 'ready' } } }, undefined, null, 901)
+        first.service.onTurnEndMarker('worker')
+        await settle()
+        expect(first.sent).toHaveLength(1)
+        // The worker moves on to a new prompt before the hub restarts.
+        first.store.messages.addMessage('worker', { role: 'user', content: { type: 'text', text: 'next' } }, 'task-2', null, 950)
+        first.store.messages.markMessagesInvoked('worker', ['task-2'], 950)
+        first.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Half a thought' } }, undefined, null, 960)
+        // And an autonomous turn left unfinished after that.
+        first.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Still going' } }, undefined, null, 970)
+        first.service.dispose()
+        first.store.close()
+
+        // The retry timer died with the old hub; the caller reconnects a moment after the new one starts.
+        const second = makeHarness({ dbPath, load: true })
+        session(second, 'worker', { active: false })
+        second.sessions.set('home', { id: 'home', name: 'home', active: false, thinking: false })
+        await settle()
+        expect(second.sent).toEqual([])
+        second.sessions.set('home', { id: 'home', name: 'home', active: true, thinking: false })
+        second.fire()
+        await settle()
+        await settle()
+        expect(second.sent).toHaveLength(1)
+        expect(second.sent[0].text).toContain('Final.')
+        expect(second.sent[0].text).not.toContain('Half a thought')
+        expect(second.sent[0].text).not.toContain('Still going')
+        // Recovered once: another pass does not repeat it.
+        second.service.sweep()
+        await settle()
+        expect(second.sent).toHaveLength(1)
+        second.store.close()
+    })
+
+    it('a follow-up held behind an initial receipt still waiting when the hub went down goes out after it', async () => {
+        const dbPath = restartableDir()
+        const first = makeHarness({ dbPath, wake: () => false })
+        session(first, 'home', { active: false })
+        session(first, 'worker')
+        const receipt = first.service.register('worker', request())
+        childTakes(first, 'worker', 'task-1', ['Interim.'])
+        first.service.onTurnEndMarker('worker')
+        await settle()
+        first.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Final.' } }, undefined, null, 900)
+        first.store.messages.addMessage('worker', { role: 'agent', content: { type: 'event', data: { type: 'ready' } } }, undefined, null, 901)
+        first.service.onTurnEndMarker('worker')
+        await settle()
+        expect(first.sent).toEqual([])
+        first.service.dispose()
+        first.store.close()
+
+        const second = makeHarness({ dbPath, load: true })
+        session(second, 'worker', { active: false })
+        second.sessions.set('home', { id: 'home', name: 'home', active: true, thinking: false })
+        second.fire()
+        await settle()
+        await settle()
+        expect(second.sent.map((m) => m.text.includes('Final.') ? 'Final.' : 'Interim.')).toEqual(['Interim.', 'Final.'])
+        expect(second.store.sessionReceipts.get(receipt.id)?.state).toBe('delivered')
+        second.store.close()
     })
 
     it('a worker still on its turn when the hub went down is reported when that turn ends, not before', async () => {
