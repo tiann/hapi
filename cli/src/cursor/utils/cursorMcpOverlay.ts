@@ -22,7 +22,7 @@ import {
 import { homedir } from 'node:os';
 import { join, resolve as resolvePath } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import spawn from 'cross-spawn';
 import { logger } from '@/ui/logger';
 import { resolveHapiHomeDir } from '@/configuration';
 import { resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
@@ -157,7 +157,7 @@ function defaultEnableCursorMcp(cwd: string, id: string, cursorDir: string): Ena
             stderr: 'Cursor executable could not be resolved for MCP enable',
         };
     }
-    return spawnSync(command, ['mcp', 'enable', id], {
+    return spawn.sync(command, ['mcp', 'enable', id], {
         cwd,
         encoding: 'utf-8',
         timeout: 30_000,

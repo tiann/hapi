@@ -20,7 +20,12 @@ const DEFAULT_COMMANDS: Record<AgentFlavor, string> = {
 }
 
 function isAbsoluteLaunchPath(value: string): boolean {
-    return isAbsolute(value) || win32.isAbsolute(value)
+    if (process.platform === 'win32') {
+        // Drive-qualified or UNC only. Current-drive `\foo` / `/foo` would
+        // change meaning if the child changes directories.
+        return /^[a-zA-Z]:[\\/]/.test(value) || value.startsWith('\\\\')
+    }
+    return isAbsolute(value)
 }
 
 /** Operator-selected Cursor executable. Relative values fail closed. */
@@ -64,7 +69,7 @@ export function getCursorResolveCwd(
     env: LaunchEnvironment = process.env,
 ): string {
     const fromEnv = env[HAPI_CURSOR_RESOLVE_CWD_ENV]?.trim()
-    if (fromEnv && (isAbsolute(fromEnv) || win32.isAbsolute(fromEnv))) {
+    if (fromEnv && isAbsoluteLaunchPath(fromEnv)) {
         return fromEnv
     }
     return process.cwd()

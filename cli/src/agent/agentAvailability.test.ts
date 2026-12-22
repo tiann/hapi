@@ -106,6 +106,33 @@ describe('agent executable resolution', () => {
         })).toEqual({ agent: 'cursor', available: false, reason: 'invalid_configuration' })
     })
 
+    it('fails closed when HAPI_CURSOR_PATH is absolute only on the other OS', async () => {
+        const workspace = await mkdtemp(join(tmpdir(), 'hapi-cursor-cross-abs-'))
+        const foreign = process.platform === 'win32' ? '/opt/cursor/agent' : 'C:/Tools/agent'
+        const relativeDir = process.platform === 'win32'
+            ? join(workspace, 'opt', 'cursor')
+            : join(workspace, 'C:', 'Tools')
+        await mkdir(relativeDir, { recursive: true })
+        await makeExecutable(relativeDir, 'agent')
+        const previousResolveCwd = process.env.HAPI_CURSOR_RESOLVE_CWD
+        process.env.HAPI_CURSOR_RESOLVE_CWD = workspace
+        try {
+            expect(resolveCursorLaunchCommand({
+                HAPI_CURSOR_PATH: foreign,
+                HAPI_CURSOR_RESOLVE_CWD: workspace,
+                PATH: '',
+            })).toBeNull()
+            expect(getAgentAvailability('cursor', {
+                HAPI_CURSOR_PATH: foreign,
+                HAPI_CURSOR_RESOLVE_CWD: workspace,
+                PATH: '',
+            })).toEqual({ agent: 'cursor', available: false, reason: 'invalid_configuration' })
+        } finally {
+            if (previousResolveCwd === undefined) delete process.env.HAPI_CURSOR_RESOLVE_CWD
+            else process.env.HAPI_CURSOR_RESOLVE_CWD = previousResolveCwd
+        }
+    })
+
     it('reports missing executables without invoking them', () => {
         expect(getAgentAvailability('grok', { PATH: '' })).toEqual({
             agent: 'grok',

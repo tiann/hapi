@@ -60,4 +60,21 @@ describe('cursorLocal launch command', () => {
             command: selected
         }))
     })
+
+    it('spawns the selected executable without a Windows shell so spaced paths stay intact', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'hapi-cursor local spaced-'))
+        const selected = await makeExecutable(directory, 'cursor-agent')
+        process.env.HAPI_CURSOR_PATH = selected
+
+        await cursorLocal({
+            abort: new AbortController().signal,
+            chatId: null,
+            path: directory
+        })
+
+        expect(spawnWithTerminalGuard).toHaveBeenCalledWith(expect.objectContaining({
+            command: selected,
+            shell: false
+        }))
+    })
 })

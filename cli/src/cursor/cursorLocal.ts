@@ -97,6 +97,7 @@ export async function cursorLocal(opts: {
         installHint: 'Cursor Agent CLI (curl https://cursor.com/install -fsS | bash)',
         includeCause: true,
         logExit: true,
-        shell: process.platform === 'win32'
+        // cross-spawn quotes Windows .cmd paths; shell:true splits on spaces.
+        shell: false
     });
 }
