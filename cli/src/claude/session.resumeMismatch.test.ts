@@ -237,7 +237,31 @@ describe('Session.onSessionFound resume mismatch (#1933)', () => {
         expect(session.sessionId).toBeNull()
         expect(metadata.claudeSessionId).toBeUndefined()
         expect(session.getClaudeResumeSessionId()).toBeNull()
+        expect(metadata.claudeSessionIdHistory).toEqual([requested])
         expect(updateMetadata).toHaveBeenCalled()
+    })
+
+    it('proves rewind against the durable resume id after a mismatch', () => {
+        const requested = 'c66b46bc-7647-491a-9cd4-06ba640b9910'
+        const minted = '3e0eb081-1111-4111-8111-111111111111'
+        const { session } = makeSession({ sessionId: requested })
+
+        session.onSessionFound(minted)
+
+        expect(session.sessionId).toBe(minted)
+        expect(session.getClaudeResumeSessionId()).toBe(requested)
+        expect(session.getClaudeRewindProofSessionId()).toBe(requested)
+    })
+
+    it('proves rewind against the live session id when no durable resume pointer is set', () => {
+        const { session } = makeSession({
+            sessionId: null,
+            claudeArgs: ['--resume', 'native-a']
+        })
+        session.sessionId = 'native-a'
+
+        expect(session.getClaudeResumeSessionId()).toBeNull()
+        expect(session.getClaudeRewindProofSessionId()).toBe('native-a')
     })
 
     it('ignores stale metadata.claudeSessionId immediately after /clear', () => {

@@ -54,19 +54,28 @@ describe('resolveClaudeResumeGuardId', () => {
     })
 
     it('falls back to --resume from claudeArgs when session id is null', () => {
-        expect(resolveClaudeResumeGuardId(null, ['--resume', 'args-only-id'])).toBe('args-only-id')
-        expect(extractResumeIdFromClaudeArgs(['--model', 'x', '--resume', 'aaaa-bbbb-cccc'])).toBe('aaaa-bbbb-cccc')
+        const id = 'c66b46bc-7647-491a-9cd4-06ba640b9910'
+        expect(resolveClaudeResumeGuardId(null, ['--resume', id])).toBe(id)
+        expect(extractResumeIdFromClaudeArgs(['--model', 'x', '--resume', id])).toBe(id)
     })
 
-    it('ignores --resume without a dashed session id value', () => {
+    it('ignores --resume without a UUID value', () => {
         expect(extractResumeIdFromClaudeArgs(['--resume', '--verbose'])).toBeNull()
         expect(extractResumeIdFromClaudeArgs(['--resume'])).toBeNull()
+        expect(extractResumeIdFromClaudeArgs(['--resume', 'release-plan'])).toBeNull()
+        expect(extractResumeIdFromClaudeArgs(['--resume', 'aaaa-bbbb-cccc'])).toBeNull()
+    })
+
+    it('reads UUID resume aliases -r and --resume=', () => {
+        const id = 'c66b46bc-7647-491a-9cd4-06ba640b9910'
+        expect(extractResumeIdFromClaudeArgs(['-r', id])).toBe(id)
+        expect(extractResumeIdFromClaudeArgs([`--resume=${id}`])).toBe(id)
     })
 })
 
 describe('resolveClaudeLocalResumeGuardId', () => {
     it('uses an explicit --resume id over the stored session id', () => {
-        expect(resolveClaudeLocalResumeGuardId('session-a', ['--resume', 'session-b'])).toBe('session-b')
+        expect(resolveClaudeLocalResumeGuardId('session-a', ['--resume', 'c66b46bc-7647-491a-9cd4-06ba640b9910'])).toBe('c66b46bc-7647-491a-9cd4-06ba640b9910')
     })
 
     it('clears the guard when --continue overrides a stored id', () => {

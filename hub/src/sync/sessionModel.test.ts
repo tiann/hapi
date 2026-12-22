@@ -3993,8 +3993,7 @@ describe('session model', () => {
             expect(probeArgs as unknown).toEqual([
                 'claude-machine',
                 '/tmp/project',
-                'c66b46bc-7647-491a-9cd4-06ba640b9910',
-                '/home/claude-owner'
+                'c66b46bc-7647-491a-9cd4-06ba640b9910'
             ])
             expect(spawnCalled).toBe(false)
         } finally {

@@ -146,6 +146,21 @@ describe('claudeLocal resume probe (#1933)', () => {
             '/workspace'
         )
     })
+
+    it('does not treat a picker --resume search as a transcript id', async () => {
+        harness.claudeCheckSession.mockReturnValue(false)
+
+        await claudeLocal({
+            abort: new AbortController().signal,
+            sessionId: null,
+            path: '/workspace',
+            hookSettingsPath: '/tmp/hooks.json',
+            claudeArgs: ['--resume', 'release-plan']
+        })
+
+        expect(harness.spawn).toHaveBeenCalled()
+        expect(harness.claudeCheckSession).not.toHaveBeenCalled()
+    })
 })
 
 describe('claudeLocal permission mode arguments', () => {

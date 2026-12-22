@@ -1167,6 +1167,7 @@ async function fetchInspectSessionMessages(
     http: AxiosInstance
 ): Promise<InspectMessagesFetch> {
     const out: InspectPeerMessage[] = []
+    const deferred: InspectPeerMessage[] = []
     const seenIds = new Set<string>()
     let rowsScanned = 0
     let snippetsSkipped = 0
@@ -1175,6 +1176,8 @@ async function fetchInspectSessionMessages(
     let hasMore = false
     let beforeAt: number | undefined
     let beforeSeq: number | undefined
+    let epoch: number | null = null
+    let epochRestarts = 0
 
     for (let pageIndex = 0; pageIndex < MAX_INSPECT_PAGES; pageIndex++) {
         const params: Record<string, unknown> = { limit }
@@ -1200,6 +1203,29 @@ async function fetchInspectSessionMessages(
 
         const rows = Array.isArray(response.data?.messages) ? response.data.messages : []
         const page = isObject(response.data?.page) ? response.data.page : null
+        if (typeof page?.epoch === 'number') {
+            if (epoch === null) {
+                epoch = page.epoch
+            } else if (page.epoch !== epoch) {
+                if (epochRestarts >= 1) {
+                    throw new PingPeerError('not_found', `message epoch changed again while inspecting ${sessionId}`)
+                }
+                epochRestarts += 1
+                out.length = 0
+                deferred.length = 0
+                seenIds.clear()
+                rowsScanned = 0
+                snippetsSkipped = 0
+                messageTotal = null
+                snapshotHeadSeq = null
+                hasMore = false
+                beforeAt = undefined
+                beforeSeq = undefined
+                epoch = null
+                pageIndex = -1
+                continue
+            }
+        }
         if (typeof page?.totalCount === 'number') {
             messageTotal = page.totalCount
         }
@@ -1218,13 +1244,22 @@ async function fetchInspectSessionMessages(
             if (rowId && seenIds.has(rowId)) {
                 continue
             }
+            const snippet = extractInspectMessageSnippet(row.content)
             // Latest pages pin queued rows even when their position is older
             // than the page cursor. Defer those until pagination reaches them
             // so they cannot consume snippet slots ahead of newer text.
             if (isOlderThanPageCursor(row, page)) {
+                if (snippet && !(rowId && deferred.some((item) => item.id === rowId))) {
+                    deferred.push({
+                        ...snippet,
+                        id: rowId ?? snippet.id,
+                        createdAt: typeof row.createdAt === 'number' ? row.createdAt : null
+                    })
+                } else if (!snippet) {
+                    snippetsSkipped += 1
+                }
                 continue
             }
-            const snippet = extractInspectMessageSnippet(row.content)
             if (!snippet) {
                 snippetsSkipped += 1
                 continue
@@ -1254,6 +1289,17 @@ async function fetchInspectSessionMessages(
         }
         beforeAt = page.nextBeforeAt
         beforeSeq = page.nextBeforeSeq
+    }
+
+    // Newer scanned text wins. If the page budget ends before older queued
+    // rows are reached, fill remaining slots from the deferred latest-page pins.
+    if (out.length < limit) {
+        for (const item of deferred) {
+            if (out.length >= limit) break
+            if (seenIds.has(item.id)) continue
+            seenIds.add(item.id)
+            out.push(item)
+        }
     }
 
     // Present oldest→newest for readable reports (we collected newest-first).

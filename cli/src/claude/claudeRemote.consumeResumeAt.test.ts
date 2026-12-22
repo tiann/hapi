@@ -191,7 +191,7 @@ describe('claudeRemote one-shot boundary flags', () => {
                 path: process.cwd(),
                 mcpServers: {},
                 claudeEnvVars: {},
-                claudeArgs: ['--resume', 'source-session-id', '--fork-session', '--resume-session-at', 'boundary-uuid'],
+                claudeArgs: ['--resume', 'aaaaaaaa-1111-4111-8111-111111111111', '--fork-session', '--resume-session-at', 'boundary-uuid'],
                 allowedTools: [],
                 hookSettingsPath: '/tmp/hook.json',
                 canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }),

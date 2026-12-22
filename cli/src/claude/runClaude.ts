@@ -519,7 +519,7 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
     const handleNativeInputSubmitted = (nativePromptUuid?: string) => {
         const intent = pendingRewind;
         if (!intent) return;
-        const nativeSessionId = currentSessionRef.current?.sessionId
+        const nativeSessionId = currentSessionRef.current?.getClaudeRewindProofSessionId()
             ?? session.getMetadata()?.claudeSessionId
             ?? null;
         if (!nativeSessionId) return;

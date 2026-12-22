@@ -177,6 +177,19 @@ export class Session extends AgentSessionBase<EnhancedMode> {
     };
 
     /**
+     * Transcript whose turns can prove a rewind. After a resume mismatch the
+     * live sessionId follows minted B, but the next launch still resumes A.
+     */
+    getClaudeRewindProofSessionId = (): string | null => {
+        const durable = this.getClaudeResumeSessionId();
+        if (durable) return durable;
+        if (typeof this.sessionId === 'string' && this.sessionId.trim().length > 0) {
+            return this.sessionId.trim();
+        }
+        return null;
+    };
+
+    /**
      * Arm the mismatch guard from the resume id about to be passed to Claude.
      * Call immediately before each local/remote launch.
      */
@@ -244,13 +257,25 @@ export class Session extends AgentSessionBase<EnhancedMode> {
      * resume the transcript the user just discarded.
      */
     clearSessionId = (): void => {
+        const retiredId = this.durableResumeId ?? this.sessionId;
         this.sessionId = null;
         this.resumeGuardId = null;
         this.durableResumeId = null;
-        this.client.updateMetadata((metadata) => ({
-            ...metadata,
-            claudeSessionId: undefined
-        }));
+        this.client.updateMetadata((metadata) => {
+            const previous = typeof metadata.claudeSessionId === 'string'
+                ? metadata.claudeSessionId
+                : retiredId ?? undefined;
+            const history = appendClaudeSessionIdHistory(
+                metadata.claudeSessionIdHistory,
+                previous,
+                ''
+            );
+            return {
+                ...metadata,
+                claudeSessionId: undefined,
+                ...(history.length > 0 ? { claudeSessionIdHistory: history } : {})
+            };
+        });
         logger.debug('[Session] Session ID cleared');
     };
 

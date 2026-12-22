@@ -6854,8 +6854,7 @@ export class SyncEngine {
                 const transcriptStatus = await this.rpcGateway.getClaudeTranscriptStatus(
                     targetMachine.id,
                     directory,
-                    resumeToken,
-                    metadata.homeDir
+                    resumeToken
                 )
                 if (!transcriptStatus.onDisk) {
                     return {
