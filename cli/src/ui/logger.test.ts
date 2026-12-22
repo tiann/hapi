@@ -58,6 +58,11 @@ describe('Logger size cap', () => {
 
         expect(statSync(logFilePath).size).toBeLessThanOrEqual(cap)
         expect(readFileSync(logFilePath, 'utf8')).not.toContain('X'.repeat(50))
+
+        logger.debug('short after oversized')
+        const contents = readFileSync(logFilePath, 'utf8')
+        expect(contents).toContain('short after oversized')
+        expect(statSync(logFilePath).size).toBeLessThanOrEqual(cap)
     })
 
     it('counts multibyte UTF-8 records against the remaining budget', () => {
@@ -66,10 +71,17 @@ describe('Logger size cap', () => {
         const cap = 180
         const logger = new Logger(logFilePath, cap)
 
-        // U+1F4A9 is 4 UTF-8 bytes; a length-based check would under-count.
-        logger.debug('💩'.repeat(80))
+        logger.debug('tiny')
+        const sizeBefore = statSync(logFilePath).size
 
+        // U+1F4A9 is 4 UTF-8 bytes. Fifty of them are 200 bytes, so a
+        // length-based check would treat the record as fitting in a 180-byte
+        // cap while the UTF-8 size does not.
+        logger.debug('💩'.repeat(50))
+
+        expect(statSync(logFilePath).size).toBe(sizeBefore)
         expect(statSync(logFilePath).size).toBeLessThanOrEqual(cap)
+        expect(readFileSync(logFilePath, 'utf8')).not.toContain('💩')
     })
 
     it('logs normally while under the cap', () => {

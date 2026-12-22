@@ -58,6 +58,7 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
     // unbounded unhandledRejection -> markCrash -> cleanupAndExit cascade.
     // Once exiting, every further call is a no-op.
     let exiting = false
+    let exitAttemptStarted = false
     let crashLogged = false
 
     const logPrefix = `[${options.logTag}]`
@@ -174,6 +175,10 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
             exitCode = 1
         }
 
+        // Fatal events during the cleanup await still need to update the
+        // crash state. Once the actual exit attempt begins, ignore them.
+        exitAttemptStarted = true
+
         try {
             process.exit(exitCode)
         } catch (error) {
@@ -248,13 +253,13 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
         })
 
         process.on('uncaughtException', (error) => {
-            if (exiting) return
+            if (exitAttemptStarted) return
             markCrash(error)
             void cleanupAndExit(1)
         })
 
         process.on('unhandledRejection', (reason) => {
-            if (exiting) return
+            if (exitAttemptStarted) return
             markCrash(reason)
             void cleanupAndExit(1)
         })

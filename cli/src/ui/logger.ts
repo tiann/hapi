@@ -261,7 +261,16 @@ export class Logger {
       return
     }
 
-    if (this.capSentinelWritten || this.bytesWrittenToFile + recordBytes > writeBudget) {
+    if (this.capSentinelWritten) {
+      return
+    }
+
+    if (this.bytesWrittenToFile + recordBytes > writeBudget) {
+      // One oversized record must not silence later records that still fit.
+      // Only an exhausted remaining budget ends local writes.
+      if (recordBytes > writeBudget) {
+        return
+      }
       this.writeCapSentinelIfFits()
       return
     }

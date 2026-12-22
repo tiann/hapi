@@ -326,6 +326,50 @@ describe('createRunnerLifecycle exit-retry loop (postmortem 2026-12-01)', () => 
         ;(logger.debug as ReturnType<typeof vi.fn>).mockReset()
     })
 
+    it('records a fatal error that arrives while graceful cleanup is still in flight', async () => {
+        let releaseFlush: (() => void) | undefined
+        const session = createMockApiSession()
+        session.flush = vi.fn(() => new Promise<void>((resolve) => {
+            releaseFlush = resolve
+        })) as unknown as typeof session.flush
+        const lifecycle = createRunnerLifecycle({ session, logTag: 'test' })
+        const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
+
+        const before = {
+            uncaughtException: process.listeners('uncaughtException'),
+            unhandledRejection: process.listeners('unhandledRejection'),
+            SIGTERM: process.listeners('SIGTERM'),
+            SIGINT: process.listeners('SIGINT'),
+        }
+        lifecycle.registerProcessHandlers()
+        const added = {
+            uncaughtException: process.listeners('uncaughtException').filter((listener) => !before.uncaughtException.includes(listener)),
+            unhandledRejection: process.listeners('unhandledRejection').filter((listener) => !before.unhandledRejection.includes(listener)),
+            SIGTERM: process.listeners('SIGTERM').filter((listener) => !before.SIGTERM.includes(listener)),
+            SIGINT: process.listeners('SIGINT').filter((listener) => !before.SIGINT.includes(listener)),
+        }
+
+        try {
+            const shutdown = lifecycle.cleanupAndExit()
+            await vi.waitFor(() => {
+                expect(session.flush).toHaveBeenCalled()
+            })
+
+            expect(added.uncaughtException).toHaveLength(1)
+            added.uncaughtException[0](new Error('fatal during cleanup'), 'uncaughtException')
+            releaseFlush?.()
+            await shutdown
+
+            expect(exitSpy).toHaveBeenCalledWith(1)
+        } finally {
+            for (const listener of added.uncaughtException) process.removeListener('uncaughtException', listener)
+            for (const listener of added.unhandledRejection) process.removeListener('unhandledRejection', listener)
+            for (const listener of added.SIGTERM) process.removeListener('SIGTERM', listener)
+            for (const listener of added.SIGINT) process.removeListener('SIGINT', listener)
+            exitSpy.mockRestore()
+        }
+    })
+
     it('still SIGKILLs when process.exit throws and the fallback diagnostic also throws', async () => {
         const { logger } = await import('@/ui/logger')
         ;(logger.debug as ReturnType<typeof vi.fn>).mockImplementation(() => {
