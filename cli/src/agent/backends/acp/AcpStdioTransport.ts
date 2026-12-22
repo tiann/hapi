@@ -69,13 +69,8 @@ export type AcpStderrError = {
 
 /** Cursor ACP may be launched as `agent` or as the resolved absolute binary. */
 export function isCursorAgentCliCommand(command: string): boolean {
-    const base = basename(command).toLowerCase();
-    return base === 'agent'
-        || base === 'agent.cmd'
-        || base === 'agent.exe'
-        || base === 'cursor-agent'
-        || base === 'cursor-agent.cmd'
-        || base === 'cursor-agent.exe';
+    const base = basename(command).toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/i, '');
+    return base === 'agent' || base === 'cursor-agent';
 }
 
 /** @internal Exported for regression tests. */
@@ -137,9 +132,11 @@ export class AcpStdioTransport {
         args?: string[];
         env?: Record<string, string>;
         cwd?: string;
+        flavor?: string;
         spawnProcess?: typeof spawn;
     }): Promise<AcpStdioTransport> {
-        const shouldGuardAgentCli = isCursorAgentCliCommand(options.command);
+        const shouldGuardAgentCli = options.flavor === 'cursor'
+            || isCursorAgentCliCommand(options.command);
         if (shouldGuardAgentCli) {
             await acquireAgentCliSpawnLease(resolveHapiHomeDir());
             try {

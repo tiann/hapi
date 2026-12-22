@@ -676,6 +676,48 @@ describe('listCursorModels', () => {
         expect(result.cliModelSkus?.some((row) => row.modelId === 'composer-2.5-fast')).toBe(true);
     });
 
+    test('passes the resolved Cursor profile into the CLI list-models probe', async () => {
+        const custom = mkdtempSync(join(tmpdir(), 'hapi-cursor-list-profile-'));
+        const previousNative = process.env.CURSOR_CONFIG_DIR;
+        const previousAlias = process.env.HAPI_CURSOR_MCP_CONFIG_DIR;
+        try {
+            delete process.env.CURSOR_CONFIG_DIR;
+            process.env.HAPI_CURSOR_MCP_CONFIG_DIR = custom;
+            acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+                success: false,
+                error: 'no wires'
+            });
+            spawnMock.mockImplementation(() => ({
+                stdout: {
+                    on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                        if (event === 'data') {
+                            handler(Buffer.from('composer-2.5 - Composer 2.5\n'));
+                        }
+                    })
+                },
+                stderr: { on: vi.fn() },
+                on: vi.fn((event: string, handler: (code: number) => void) => {
+                    if (event === 'exit') {
+                        setTimeout(() => handler(0), 0);
+                    }
+                }),
+                kill: vi.fn()
+            }));
+
+            await listCursorModels();
+
+            expect(spawnMock).toHaveBeenCalled();
+            const spawnEnv = spawnMock.mock.calls[0]?.[2]?.env as NodeJS.ProcessEnv | undefined;
+            expect(spawnEnv?.CURSOR_CONFIG_DIR).toBe(custom);
+        } finally {
+            if (previousNative === undefined) delete process.env.CURSOR_CONFIG_DIR;
+            else process.env.CURSOR_CONFIG_DIR = previousNative;
+            if (previousAlias === undefined) delete process.env.HAPI_CURSOR_MCP_CONFIG_DIR;
+            else process.env.HAPI_CURSOR_MCP_CONFIG_DIR = previousAlias;
+            rmSync(custom, { recursive: true, force: true });
+        }
+    });
+
     test('does not cache CLI slug probe when ACP probe returns no wires', async () => {
         acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
             success: false,

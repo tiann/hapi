@@ -6,6 +6,7 @@ import { SAFE_WORKTREE_NAME } from '@hapi/protocol/apiTypes';
 import type { WorktreeMetadata } from '@hapi/protocol/types';
 import { AcpSdkBackend } from '@/agent/backends/acp';
 import { getCursorResolveCwd, resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
+import { getCursorCatalogProfileDir } from '@/modules/common/cursorModelsSharedCache';
 
 function filterEnv(env: NodeJS.ProcessEnv): Record<string, string> {
     const result: Record<string, string> = {};
@@ -97,7 +98,12 @@ export function createCursorAcpBackend(opts: CursorAcpBackendOptions): AcpSdkBac
     return new AcpSdkBackend({
         command,
         args: buildCursorAcpArgs(opts),
-        env: filterEnv(process.env),
+        env: {
+            ...filterEnv(process.env),
+            // Cursor reads CURSOR_CONFIG_DIR, not the HAPI alias. Export the
+            // same absolute profile the catalog capture records.
+            CURSOR_CONFIG_DIR: getCursorCatalogProfileDir(),
+        },
         flavor: 'cursor',
         textChunkMode: 'delta',
         spawnCwd: opts.cwd,
