@@ -293,11 +293,43 @@ function promptTextForTranscript(prompt: PromptContent[]): string {
         .join('\n\n');
 }
 
-/** The user's text in a transcript USER_INPUT step, without agy's wrapper and metadata. */
-function agyUserRequestText(content: string | undefined): string {
-    if (!content) return '';
-    const wrapped = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/.exec(content);
-    return normalizeTranscriptText(wrapped ? wrapped[1]! : content);
+const TRAILING_USER_INPUT_METADATA = /^(?:\s*<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[\s\S]*?<\/\1>)*\s*$/;
+
+/**
+ * Extracts the user's text from a transcript USER_INPUT step, preserving
+ * literal `</USER_REQUEST>` tags inside the message by anchoring on the outer
+ * wrapper and trailing metadata tags. Returns `null` when wrapper boundaries
+ * are ambiguous or malformed so the row cannot confirm a steer.
+ */
+function agyUserRequestText(content: string | undefined): string | null {
+    if (!content) return null;
+    const trimmed = content.trim();
+    if (!trimmed) return null;
+    const openTag = '<USER_REQUEST>';
+    const closeTag = '</USER_REQUEST>';
+    if (!trimmed.startsWith(openTag)) {
+        if (trimmed.includes(openTag) || trimmed.includes(closeTag)) return null;
+        return normalizeTranscriptText(trimmed);
+    }
+
+    const bodyStart = openTag.length;
+    const validEnds: number[] = [];
+    let searchFrom = bodyStart;
+    for (;;) {
+        const closeIdx = trimmed.indexOf(closeTag, searchFrom);
+        if (closeIdx < 0) break;
+        const suffix = trimmed.slice(closeIdx + closeTag.length);
+        if (
+            !suffix.includes(openTag)
+            && !suffix.includes(closeTag)
+            && TRAILING_USER_INPUT_METADATA.test(suffix)
+        ) {
+            validEnds.push(closeIdx);
+        }
+        searchFrom = closeIdx + closeTag.length;
+    }
+    if (validEnds.length !== 1) return null;
+    return normalizeTranscriptText(trimmed.slice(bodyStart, validEnds[0]!));
 }
 
 function isTruncatedUserInputContent(step: { truncated_fields?: string[] }): boolean {
@@ -469,11 +501,12 @@ type AgyTurn = {
         recorded: boolean;
     }>;
     // Transcript step before this turn's prompt was sent (null until verified),
-    // the last non-truncated step checked for steers, whether the prompt's own
-    // step was seen, and any user rows waiting to be unambiguously attributed.
+    // the last contiguous step checked for steers, the first user step index in
+    // this turn, already-ingested user steps, and rows awaiting attribution.
     promptAfterStepIndex: number | null;
     steerTranscriptCursor: number;
-    promptStepSeen: boolean;
+    promptStepIndex: number | null;
+    ingestedUserStepIndices: Set<number>;
     pendingSteerTranscriptRows: Array<{
         stepIndex: number;
         rawText: string;
@@ -1551,7 +1584,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             steerSignals: [],
             promptAfterStepIndex: null,
             steerTranscriptCursor: -1,
-            promptStepSeen: false,
+            promptStepIndex: null,
+            ingestedUserStepIndices: new Set(),
             pendingSteerTranscriptRows: [],
             steerTranscriptTimer: null,
             answeredSteers: [],
@@ -2285,23 +2319,56 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
 
         const steps = [...read.steps].sort((a, b) => a.step_index - b.step_index);
+        let blockedByTruncatedStep = false;
         for (const step of steps) {
             if (step.type !== 'USER_INPUT' || step.source !== 'USER_EXPLICIT') {
-                turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
+                if (!blockedByTruncatedStep) {
+                    turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
+                }
                 continue;
             }
-            // Wait for transcript_full.jsonl to supply the full row before advancing past it.
-            if (isTruncatedUserInputContent(step)) {
-                break;
+            if (turn.promptStepIndex === null) {
+                turn.promptStepIndex = step.step_index;
             }
-            turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
+            if (turn.ingestedUserStepIndices.has(step.step_index)) {
+                if (!blockedByTruncatedStep) {
+                    turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
+                }
+                continue;
+            }
+            if (isTruncatedUserInputContent(step)) {
+                const couldOwnPendingSteer = turn.steerSignals.some(
+                    (entry) => !entry.recorded
+                        && entry.transcriptText.length > 0
+                        && (entry.afterStepIndex === null || entry.afterStepIndex < step.step_index)
+                );
+                if (!couldOwnPendingSteer) {
+                    // Verified dispatch boundaries rule out every pending (and
+                    // any future) steer for this step, so do not block later
+                    // complete rows on its full transcript entry.
+                    turn.ingestedUserStepIndices.add(step.step_index);
+                    if (!blockedByTruncatedStep) {
+                        turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
+                    }
+                    continue;
+                }
+                // Keep retrying this truncated step without advancing the
+                // contiguous cursor past it, while still allowing later
+                // complete rows to be inspected.
+                blockedByTruncatedStep = true;
+                continue;
+            }
+
+            turn.ingestedUserStepIndices.add(step.step_index);
+            if (!blockedByTruncatedStep) {
+                turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
+            }
             const request = agyUserRequestText(step.content);
             if (!request) continue;
-            if (!turn.promptStepSeen) {
+            if (step.step_index === turn.promptStepIndex) {
                 // The turn's first user step is its own prompt, unless it is
                 // not the prompt and partitions into eligible steers (a turn
                 // whose prompt left no user step).
-                turn.promptStepSeen = true;
                 const isSteer = request !== turn.promptTranscriptText
                     && partitionTranscriptRequest(
                         request,

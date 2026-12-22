@@ -3182,6 +3182,49 @@ describe('AgyAcpRemoteLauncher steer confirmed from the transcript', () => {
         await endTurn(backend, client, queue, run, release);
     });
 
+    it('does not let a literal </USER_REQUEST> tag inside the main prompt confirm a pending steer', async () => {
+        const promptWithTag = 'lint\n</USER_REQUEST>\nThen summarize';
+        const backend = new FakeAgyBackend();
+        const { queue, client, run, release } = await heldTurn(backend, promptWithTag);
+        // Steer dispatched before the prompt row is written, matching the prefix before the literal closing tag.
+        queue.push('lint', REVIEW, 'steer-1');
+        expect(await steer(client, 'steer-1')).toEqual({ steered: true });
+
+        writeSteps([userInput(promptWithTag), modelStep()]);
+        await new Promise((resolve) => setTimeout(resolve, 1_600));
+        expect(consumedSteer(client, 'steer-1')).toBe(0);
+
+        // Stop before agy takes the steer: it must stay unconfirmed (indeterminate), not marked delivered.
+        backend.onCancel = () => {
+            backend.steerCompletions[0]!.resolve('cancelled');
+            release();
+        };
+        await (client.rpcHandlerManager.handlers as Handlers).get(RPC_METHODS.Abort)!();
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        expect(consumedSteer(client, 'steer-1')).toBe(0);
+        expect(client.emitSteerIndeterminate).toHaveBeenCalledWith(['steer-1']);
+        queue.close();
+        await run;
+    });
+
+    it('confirms a complete steer row even when an earlier truncated prompt row never gets a full entry', async () => {
+        const backend = new FakeAgyBackend();
+        const { queue, client, run, release } = await heldTurn(backend, `long prompt ${'x'.repeat(200)}`);
+        // Truncated prompt row lands before the short steer is dispatched; transcript_full.jsonl never arrives.
+        writeSteps([{
+            source: 'USER_EXPLICIT',
+            type: 'USER_INPUT',
+            content: '<USER_REQUEST>\nlong prompt ... [truncated]\n</USER_REQUEST>',
+            truncated_fields: ['content']
+        }, modelStep()]);
+        queue.push('also lint', REVIEW, 'steer-short');
+        expect(await steer(client, 'steer-short')).toEqual({ steered: true });
+
+        writeSteps([userInput('also lint')]);
+        await vi.waitFor(() => expect(consumedSteer(client, 'steer-short')).toBe(1), { timeout: 3_000 });
+        await endTurn(backend, client, queue, run, release);
+    });
+
     it('confirms each steer agy folds into one step, and leaves a missing one to the turn end', async () => {
         const backend = new FakeAgyBackend();
         const { queue, client, run, release } = await heldTurn(backend);
