@@ -201,7 +201,10 @@ describe('cursorModelsSharedCache', () => {
             const payloadDir = join(root, 'versions', '2026.01.01-aaaaaaa');
             mkdirSync(payloadDir, { recursive: true });
             writeFileSync(join(root, 'cursor-agent.ps1'), '# official launcher\n');
-            writeFileSync(shim, '@echo off\r\nset "SCRIPT_DIR=%~dp0"\r\npowershell -File "%SCRIPT_DIR%\\cursor-agent.ps1" %*\r\n');
+            writeFileSync(
+                shim,
+                '@echo off\r\nset "SCRIPT_DIR=%~dp0"\r\nif "%SCRIPT_DIR:~-1%"=="\\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"\r\npowershell -File "%SCRIPT_DIR%\\cursor-agent.ps1" %*\r\n'
+            );
             writeFileSync(join(payloadDir, 'node.exe'), 'node-v1');
             writeFileSync(join(payloadDir, 'index.js'), 'index-v1');
 
@@ -377,6 +380,34 @@ describe('cursorModelsSharedCache', () => {
             writeFileSync(
                 shim,
                 `@echo off\r\nset "SCRIPT_DIR=${other}"\r\npowershell -File "%SCRIPT_DIR%\\cursor-agent.ps1" %*\r\n`
+            );
+
+            expect(cursorExecutableIdentityFromResolvedPath(shim)).toBeNull();
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+            rmSync(other, { recursive: true, force: true });
+        }
+    });
+
+    test('refuses identity when SCRIPT_DIR is overridden by a conditional set', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-script-dir-if-'));
+        const other = mkdtempSync(join(tmpdir(), 'hapi-cursor-script-dir-if-real-'));
+        try {
+            const shim = join(root, 'agent.cmd');
+            const unusedPayload = join(root, 'versions', '2026.01.01-aaaaaaa');
+            mkdirSync(unusedPayload, { recursive: true });
+            writeFileSync(join(root, 'cursor-agent.ps1'), '# unused sibling launcher\n');
+            writeFileSync(join(unusedPayload, 'node.exe'), 'node-unused');
+            writeFileSync(join(unusedPayload, 'index.js'), 'unused-v1');
+
+            const otherPayload = join(other, 'versions', '2026.01.01-aaaaaaa');
+            mkdirSync(otherPayload, { recursive: true });
+            writeFileSync(join(other, 'cursor-agent.ps1'), '# real launcher\n');
+            writeFileSync(join(otherPayload, 'node.exe'), 'node-real');
+            writeFileSync(join(otherPayload, 'index.js'), 'real-v1');
+            writeFileSync(
+                shim,
+                `@echo off\r\nset "SCRIPT_DIR=%~dp0"\r\nif defined HAPI_CURSOR_OVERRIDE set "SCRIPT_DIR=${other}"\r\npowershell -File "%SCRIPT_DIR%\\cursor-agent.ps1" %*\r\n`
             );
 
             expect(cursorExecutableIdentityFromResolvedPath(shim)).toBeNull();

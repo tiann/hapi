@@ -211,11 +211,24 @@ function readLauncherText(filePath: string): string | null {
 }
 
 function shimAssignsScriptDirFromOwnDirectory(text: string): boolean {
-    const assignments = [...text.matchAll(/^\s*set\s+"?SCRIPT_DIR"?\s*=\s*"?([^"\r\n]*)"?/gim)];
+    const assignments = [...text.matchAll(/\bset\s+"?SCRIPT_DIR"?\s*=\s*"?([^"&\r\n]*)"?/gi)];
     if (assignments.length === 0) {
         return false;
     }
-    return assignments.every((match) => /^%~dp0\\?$/i.test(match[1].trim()));
+    let sawOwnDirectory = false;
+    for (const match of assignments) {
+        const value = match[1].trim();
+        if (/^%~dp0\\?$/i.test(value)) {
+            sawOwnDirectory = true;
+            continue;
+        }
+        // Official launcher only strips a trailing slash after assigning %~dp0.
+        if (/^%SCRIPT_DIR:~0,-1%$/i.test(value)) {
+            continue;
+        }
+        return false;
+    }
+    return sawOwnDirectory;
 }
 
 function invokedOfficialCursorPowerShellLauncher(shimPath: string): string | null {
