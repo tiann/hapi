@@ -20,7 +20,7 @@ vi.mock('@/modules/searchContent/searchContent', async (importOriginal) => {
     }
 })
 
-import { handleSearchContentCommand, parseSearchContentArgs } from './searchContent'
+import { handleSearchContentCommand, parseSearchContentArgs, searchContentCommand } from './searchContent'
 
 describe('parseSearchContentArgs', () => {
     it('parses query, limit, and session-id', () => {
@@ -105,5 +105,29 @@ describe('handleSearchContentCommand', () => {
             limit: 50,
             sessionId: undefined,
         })
+    })
+})
+
+describe('searchContentCommand.run error path', () => {
+    beforeEach(() => {
+        searchSessionContent.mockReset()
+        initializeToken.mockClear()
+        delete process.env.HAPI_DISABLE_PEER_TOOLS
+        vi.spyOn(console, 'error').mockImplementation(() => undefined)
+        vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
+    })
+
+    it('strips terminal controls from hub-provided error text before printing to stderr', async () => {
+        // A backend error whose text carries a raw ESC sequence — e.g. echoed
+        // from a response body that isn't guaranteed to be clean.
+        searchSessionContent.mockRejectedValue(
+            new SearchContentError('backend_failed', 'content search failed: before\x1b[2Jafter')
+        )
+
+        await searchContentCommand.run({ commandArgs: ['orphanReap'] } as never)
+
+        const errorCalls = vi.mocked(console.error).mock.calls
+        const printed = errorCalls.map((call) => call.join(' ')).join('\n')
+        expect(printed).not.toContain('\x1b')
     })
 })

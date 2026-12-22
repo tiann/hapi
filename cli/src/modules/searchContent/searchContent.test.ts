@@ -126,7 +126,7 @@ describe('formatSearchContentMatches', () => {
         expect(text).toContain('end')
     })
 
-    it('describes the count as message matches, not a session count', () => {
+    it('describes the count as matching sessions, not a message count', () => {
         const text = formatSearchContentMatches(
             {
                 matches: [{
@@ -146,7 +146,7 @@ describe('formatSearchContentMatches', () => {
             },
             { query: 'hello' }
         )
-        expect(text).toContain('message match')
+        expect(text).toContain('matching session')
     })
 })
 

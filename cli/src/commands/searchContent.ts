@@ -1,4 +1,5 @@
 import chalk from 'chalk'
+import { stripTerminalControls } from '@hapi/protocol/peerDisplayTitle'
 import { isPeerToolsDisabled } from '@/modules/common/peerTools'
 import { initializeToken } from '@/ui/tokenInit'
 import {
@@ -127,13 +128,16 @@ export const searchContentCommand: CommandDefinition = {
         try {
             await handleSearchContentCommand(commandArgs)
         } catch (error) {
+            // The message can carry hub-provided text (e.g. a backend error
+            // body) — strip terminal controls before it reaches stderr, same
+            // as the untrusted fields in the formatted results above.
             if (isSearchContentError(error)) {
-                console.error(chalk.red('hapi search-content:'), error.message)
+                console.error(chalk.red('hapi search-content:'), stripTerminalControls(error.message))
                 failSearchContent(error)
             }
             console.error(
                 chalk.red('hapi search-content:'),
-                error instanceof Error ? error.message : 'Unknown error'
+                stripTerminalControls(error instanceof Error ? error.message : 'Unknown error')
             )
             failSearchContent(error)
         }

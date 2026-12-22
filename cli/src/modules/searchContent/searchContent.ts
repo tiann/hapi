@@ -1,11 +1,20 @@
 /**
  * Session-credentialed fleet content search (MCP `search_content`).
  *
- * Wraps GET/POST `/api/sessions/content-search` using the same CLI_API_TOKEN →
+ * Wraps POST `/api/sessions/content-search` using the same CLI_API_TOKEN →
  * JWT exchange as `search_peers` / `ping_peer` (shared helpers from
- * `pingPeer.ts` — no second JWT dance). Never treats auth or backend failure
- * as an empty match list: a hand-minted or expired JWT returning 401/403 must
- * surface as an error, not an indistinguishable "no matches".
+ * `pingPeer.ts` — no second JWT dance). Always POST, even for a single/no
+ * session scope: a GET would put the query text in the hub's access logs.
+ * Never treats auth or backend failure as an empty match list: a hand-minted
+ * or expired JWT returning 401/403 must surface as an error, not an
+ * indistinguishable "no matches".
+ *
+ * One result per matching session, not per matching message: the hub's
+ * query keeps only the highest-ranked message per session
+ * (`hub/src/store/messageContentSearch.ts`'s `session_rank = 1`), so a
+ * session with several matching messages still contributes exactly one row
+ * with one representative snippet — even when `sessionId` scopes to that
+ * one session.
  */
 
 import type { AxiosInstance } from 'axios'
@@ -52,7 +61,7 @@ export type SearchContentMatch = {
 
 export type SearchContentResult = {
     matches: SearchContentMatch[]
-    /** Hub-reported match count when present; otherwise matches.length. */
+    /** Count of matching sessions (one snippet per session) — not a message count. */
     total: number
     /** Hub's own search hit an internal cap — more matches may exist beyond `limit`. */
     hasPotentiallyIncompleteResults: boolean
@@ -327,6 +336,10 @@ export function formatSearchContentMatches(
 ): string {
     const maxRows = options.maxRows ?? result.matches.length
     const rows = result.matches.slice(0, maxRows)
+    // The query is caller-typed, not foreign content, but sanitize it anyway
+    // before echoing it — defense in depth, same bar as the other dynamic
+    // fields below.
+    const query = normalizeDisplayedPeerTitle(options.query.trim())
     // Distinct from `more` below: the hub's own search hit its internal cap
     // before returning anything, so matches may exist even when rows/total
     // say otherwise — can be true alongside a genuinely empty page.
@@ -335,16 +348,19 @@ export function formatSearchContentMatches(
         : ''
     if (rows.length === 0) {
         return (
-            `No transcript matches for '${options.query.trim()}'. ` +
+            `No transcript matches for '${query}'. ` +
             `(This is a real empty result — auth/backend succeeded.) ${TRIGRAM_HINT}` +
             incomplete
         )
     }
 
     const lines = rows.map((match, index) => {
-        const label = match.name
+        // Session name/path is foreign content (another session's own
+        // metadata) — same sanitize-before-display bar as the snippet below.
+        const rawLabel = match.name
             ?? (match.path ? match.path.split('/').filter(Boolean).pop() ?? null : null)
             ?? match.sessionId.slice(0, 8)
+        const label = normalizeDisplayedPeerTitle(rawLabel)
         const when = match.createdAt
             ? new Date(match.createdAt).toISOString()
             : '?'
@@ -366,9 +382,12 @@ export function formatSearchContentMatches(
         : ''
 
     return (
-        // "message match(es)": result.total counts matched messages, which
-        // can include more than one per session — not a session count.
-        `Found ${result.total} message match(es) across session transcripts for '${options.query.trim()}':\n` +
+        // "matching session(s)", not "message match(es)": the hub's query
+        // keeps only the top-ranked (session_rank = 1) message per session,
+        // so result.total is a session count — a session with several
+        // matching messages still contributes exactly one row/one snippet.
+        `Found ${result.total} matching session(s) for '${query}' ` +
+        `(one representative snippet per session):\n` +
         lines.join('\n') +
         more +
         incomplete +
