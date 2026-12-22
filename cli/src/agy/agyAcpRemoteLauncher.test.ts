@@ -4577,6 +4577,138 @@ describe('AgyAcpRemoteLauncher steer confirmed from the transcript', () => {
             }
         }
     );
+
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+        'keeps unknown-boundary entries competing during pre-turn scans so a combined row cannot spend separate bounded steers',
+        async () => {
+            writeSteps([modelStep()]);
+            const transcriptPath = join(logsDir, 'transcript.jsonl');
+            chmodSync(logsDir, 0o000);
+            try {
+                const { session, queue, client } = makeSession();
+                const backend = new FakeAgyBackend();
+                const releases: Array<() => void> = [];
+                backend.promptScripts.push(
+                    async (onUpdate) => {
+                        onUpdate({ type: 'tool_call', id: 't1', name: 'run_command', input: {}, status: 'in_progress' });
+                        await new Promise<void>((resolve) => { releases.push(resolve); });
+                    },
+                    async (onUpdate) => {
+                        onUpdate({ type: 'tool_call', id: 't2', name: 'run_command', input: {}, status: 'in_progress' });
+                        await new Promise<void>((resolve) => { releases.push(resolve); });
+                    }
+                );
+
+                // Turn 1 starts while unreadable and sends `alpha\n\nbeta` as an unknown-boundary input.
+                queue.push('alpha\n\nbeta', REVIEW, 'turn-1');
+                const { run } = launch(session, [backend], { brainDir });
+                await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+
+                // Transcript recovers mid-turn, then separate bounded `alpha` and `beta` steers are dispatched.
+                chmodSync(logsDir, 0o700);
+                chmodSync(transcriptPath, 0o600);
+                queue.push('alpha', REVIEW, 'steer-t1-alpha');
+                queue.push('beta', REVIEW, 'steer-t1-beta');
+                expect(await steer(client, 'steer-t1-alpha')).toEqual({ steered: true });
+                expect(await steer(client, 'steer-t1-beta')).toEqual({ steered: true });
+
+                releases[0]!();
+                backend.steerCompletions[0]!.resolve('end_turn');
+                backend.steerCompletions[1]!.resolve('end_turn');
+                await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+
+                // The combined `alpha\n\nbeta` row lands between turns before Turn 2 starts.
+                // Pre-turn reconciliation must treat the unknown-boundary `alpha\n\nbeta` entry as
+                // a competing explanation and MUST NOT spend the bounded `alpha` and `beta` entries.
+                writeSteps([userInput('alpha\n\nbeta'), modelStep()]);
+
+                // Turn 2 starts with prompt `alpha` and dispatches steer `beta` before Turn 1's individual rows flush.
+                queue.push('alpha', REVIEW, 'turn-2');
+                await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
+                queue.push('beta', REVIEW, 'steer-t2-beta');
+                expect(await steer(client, 'steer-t2-beta')).toEqual({ steered: true });
+
+                // Turn 1's delayed individual `alpha` and `beta` rows flush during Turn 2.
+                writeSteps([userInput('alpha'), userInput('beta')]);
+                await new Promise((resolve) => setTimeout(resolve, 1_500));
+                expect(consumedSteer(client, 'steer-t2-beta')).toBe(0);
+
+                // Stop drops Turn 2's steer: must remain indeterminate, not falsely confirmed.
+                backend.onCancel = () => {
+                    backend.steerCompletions[2]!.resolve('cancelled');
+                    releases[1]!();
+                };
+                await (client.rpcHandlerManager.handlers as Handlers).get(RPC_METHODS.Abort)!();
+                await vi.waitFor(() => expect(
+                    sessionEvents(client).filter((e) => (e as { type?: string }).type === 'ready')
+                ).toHaveLength(2));
+                expect(consumedSteer(client, 'steer-t2-beta')).toBe(0);
+                expect(client.emitSteerIndeterminate).toHaveBeenCalledWith(['steer-t2-beta']);
+                queue.close();
+                await run;
+            } finally {
+                chmodSync(logsDir, 0o700);
+                chmodSync(transcriptPath, 0o600);
+            }
+        }
+    );
+
+    it('accounts for an already-observed row of two identical steers at turn cleanup so the next turn confirms when the second old row flushes', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        const releases: Array<() => void> = [];
+        backend.promptScripts.push(
+            async (onUpdate) => {
+                onUpdate({ type: 'tool_call', id: 't1', name: 'run_command', input: {}, status: 'in_progress' });
+                await new Promise<void>((resolve) => { releases.push(resolve); });
+            },
+            async (onUpdate) => {
+                onUpdate({ type: 'tool_call', id: 't2', name: 'run_command', input: {}, status: 'in_progress' });
+                await new Promise<void>((resolve) => { releases.push(resolve); });
+            }
+        );
+
+        // Turn 1: prompt observed, two identical steers sent, only one row observed before Stop.
+        queue.push('turn 1 prompt', REVIEW, 'turn-1');
+        const { run } = launch(session, [backend], { brainDir });
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+        writeSteps([userInput('turn 1 prompt'), modelStep()]);
+
+        queue.push('same text', REVIEW, 'steer-t1-a');
+        queue.push('same text', REVIEW, 'steer-t1-b');
+        expect(await steer(client, 'steer-t1-a')).toEqual({ steered: true });
+        expect(await steer(client, 'steer-t1-b')).toEqual({ steered: true });
+        writeSteps([userInput('same text')]);
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        expect(consumedSteer(client, 'steer-t1-a')).toBe(0);
+        expect(consumedSteer(client, 'steer-t1-b')).toBe(0);
+
+        backend.onCancel = () => {
+            backend.steerCompletions[0]!.resolve('cancelled');
+            backend.steerCompletions[1]!.resolve('cancelled');
+            releases[0]!();
+        };
+        await (client.rpcHandlerManager.handlers as Handlers).get(RPC_METHODS.Abort)!();
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+
+        // Turn 2: same-text prompt and same-text steer; Turn 1's second row flushes,
+        // followed by Turn 2's own prompt and steer rows.
+        queue.push('same text', REVIEW, 'turn-2');
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
+        queue.push('same text', REVIEW, 'steer-t2');
+        expect(await steer(client, 'steer-t2')).toEqual({ steered: true });
+
+        writeSteps([userInput('same text'), userInput('same text'), userInput('same text')]);
+        await vi.waitFor(() => expect(consumedSteer(client, 'steer-t2')).toBe(1), { timeout: 3_000 });
+
+        backend.steerCompletions[2]!.resolve('end_turn');
+        releases[1]!();
+        await vi.waitFor(() => expect(
+            sessionEvents(client).filter((e) => (e as { type?: string }).type === 'ready')
+        ).toHaveLength(2));
+        queue.close();
+        await run;
+    });
 });
 
 describe('AgyAcpRemoteLauncher questions (agy ask_question)', () => {

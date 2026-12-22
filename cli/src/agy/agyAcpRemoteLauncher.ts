@@ -2438,29 +2438,41 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         stepIndex: number,
         allowUnknownBoundary: boolean
     ): boolean {
-        const counts = this.priorTurnUnseenTextCounts(stepIndex, allowUnknownBoundary);
-        if (counts.size === 0) return false;
-        const partition = partitionTranscriptRequest(request, counts);
+        // Always include unknown-boundary entries as competing explanations so
+        // pre-turn scans never spend bounded entries on a row that could belong
+        // to an unreadable-turn input (e.g. `alpha\n\nbeta` vs `alpha` + `beta`).
+        const allCounts = this.priorTurnUnseenTextCounts(stepIndex, true);
+        if (allCounts.size === 0) return false;
+        const partition = partitionTranscriptRequest(request, allCounts);
         if (partition.kind === 'none') return false;
-        if (partition.kind === 'unique') {
+        if (partition.kind === 'ambiguous') {
+            return allowUnknownBoundary;
+        }
+        if (!allowUnknownBoundary) {
+            const boundedCounts = this.priorTurnUnseenTextCounts(stepIndex, false);
             for (const [text, used] of partition.counts) {
-                for (let k = 0; k < used; k += 1) {
-                    let bestIdx = -1;
-                    let bestBoundary = Number.POSITIVE_INFINITY;
-                    for (let i = 0; i < this.priorTurnUnseenEntries.length; i += 1) {
-                        const entry = this.priorTurnUnseenEntries[i]!;
-                        if (entry.text !== text) continue;
-                        if (entry.afterStepIndex === null) {
-                            if (!allowUnknownBoundary) continue;
-                            if (bestIdx === -1) bestIdx = i;
-                        } else if (entry.afterStepIndex < stepIndex && entry.afterStepIndex < bestBoundary) {
-                            bestBoundary = entry.afterStepIndex;
-                            bestIdx = i;
-                        }
+                if ((boundedCounts.get(text) ?? 0) < used) {
+                    return false;
+                }
+            }
+        }
+        for (const [text, used] of partition.counts) {
+            for (let k = 0; k < used; k += 1) {
+                let bestIdx = -1;
+                let bestBoundary = Number.NEGATIVE_INFINITY;
+                for (let i = 0; i < this.priorTurnUnseenEntries.length; i += 1) {
+                    const entry = this.priorTurnUnseenEntries[i]!;
+                    if (entry.text !== text) continue;
+                    if (entry.afterStepIndex === null) {
+                        if (!allowUnknownBoundary) continue;
+                        if (bestIdx === -1) bestIdx = i;
+                    } else if (entry.afterStepIndex < stepIndex && entry.afterStepIndex > bestBoundary) {
+                        bestBoundary = entry.afterStepIndex;
+                        bestIdx = i;
                     }
-                    if (bestIdx >= 0) {
-                        this.priorTurnUnseenEntries.splice(bestIdx, 1);
-                    }
+                }
+                if (bestIdx >= 0) {
+                    this.priorTurnUnseenEntries.splice(bestIdx, 1);
                 }
             }
         }
@@ -2745,7 +2757,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
         const unrecordedImageSteers = turn.steerSignals
             .filter((entry) => !entry.recorded && !entry.transcriptText)
-            .sort((a, b) => (a.afterStepIndex ?? Number.POSITIVE_INFINITY) - (b.afterStepIndex ?? Number.POSITIVE_INFINITY));
+            .sort((a, b) => (b.afterStepIndex ?? Number.NEGATIVE_INFINITY) - (a.afterStepIndex ?? Number.NEGATIVE_INFINITY));
         const observedEmptySteps = [...new Set(turn.observedPostPromptEmptyStepIndices)].sort((a, b) => a - b);
         const matchedImageSteers = new Set<AgyTurn['steerSignals'][number]>();
         for (const stepIndex of observedEmptySteps) {
@@ -2755,13 +2767,51 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             );
             if (owner) matchedImageSteers.add(owner);
         }
+        // Account for uniquely partitioned post-prompt text rows already
+        // observed in this turn (e.g. 1 row observed for 2 identical steers)
+        // so the next turn reserves only the remaining unseen sends rather
+        // than double-counting the observed row past `lastUnseenScanStepIndex`.
+        const unrecordedTextSteers = turn.steerSignals
+            .filter((entry) => !entry.recorded && entry.transcriptText.length > 0)
+            .sort((a, b) => (b.afterStepIndex ?? Number.NEGATIVE_INFINITY) - (a.afterStepIndex ?? Number.NEGATIVE_INFINITY));
+        const matchedTextSteers = new Set<AgyTurn['steerSignals'][number]>();
+        const observedTextDemands = new Map<string, number[]>();
+        const accountedPendingSteps = new Set<number>();
+        for (const row of turn.pendingSteerTranscriptRows) {
+            if (!row.demands) continue;
+            accountedPendingSteps.add(row.stepIndex);
+            for (const [text, count] of row.demands) {
+                if (count <= 0) continue;
+                let steps = observedTextDemands.get(text);
+                if (!steps) {
+                    steps = [];
+                    observedTextDemands.set(text, steps);
+                }
+                for (let k = 0; k < count; k += 1) {
+                    steps.push(row.stepIndex);
+                }
+            }
+        }
+        for (const [text, steps] of observedTextDemands) {
+            steps.sort((a, b) => a - b);
+            for (const stepIndex of steps) {
+                const owner = unrecordedTextSteers.find(
+                    (entry) => entry.transcriptText === text
+                        && !matchedTextSteers.has(entry)
+                        && (entry.afterStepIndex === null || entry.afterStepIndex < stepIndex)
+                );
+                if (owner) matchedTextSteers.add(owner);
+            }
+        }
         for (const entry of turn.steerSignals) {
             if (entry.recorded) continue;
             if (entry.transcriptText) {
-                this.priorTurnUnseenEntries.push({
-                    text: entry.transcriptText,
-                    afterStepIndex: entry.afterStepIndex
-                });
+                if (!matchedTextSteers.has(entry)) {
+                    this.priorTurnUnseenEntries.push({
+                        text: entry.transcriptText,
+                        afterStepIndex: entry.afterStepIndex
+                    });
+                }
             } else if (!matchedImageSteers.has(entry)) {
                 this.priorTurnUnseenEntries.push({
                     text: null,
@@ -2774,9 +2824,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             turn.promptAfterStepIndex ?? -1,
             turn.steerTranscriptCursor
         );
-        const pendingSteps = new Set(turn.pendingSteerTranscriptRows.map((row) => row.stepIndex));
+        const unaccountedPendingSteps = new Set(
+            turn.pendingSteerTranscriptRows
+                .filter((row) => !accountedPendingSteps.has(row.stepIndex))
+                .map((row) => row.stepIndex)
+        );
         for (const stepIndex of turn.ingestedUserStepIndices) {
-            if (stepIndex > this.lastUnseenScanStepIndex && !pendingSteps.has(stepIndex)) {
+            if (stepIndex > this.lastUnseenScanStepIndex && !unaccountedPendingSteps.has(stepIndex)) {
                 this.priorTurnIngestedStepIndices.add(stepIndex);
             }
         }
