@@ -137,7 +137,7 @@ public enum NewSessionLogic {
         case .claude, .grok: return .bypassPermissions
         case .agy: return .alwaysProceed
         case .codex, .copilot, .cursor, .gemini, .kimi, .opencode: return .yolo
-        case .dsh, .pi, .other: return nil
+        case .dsh, .museai, .pi, .other: return nil
         }
     }
 
@@ -191,7 +191,7 @@ public enum NewSessionLogic {
             modelReasoningEffort: (sendsReasoningEffort && form.modelReasoningEffort != "default")
                 ? form.modelReasoningEffort
                 : nil,
-            yolo: (agent == .dsh || usesNativePermissionSelect(agent)) ? nil : form.yolo,
+            yolo: (agent == .dsh || agent == .museai || usesNativePermissionSelect(agent)) ? nil : form.yolo,
             permissionMode: usesNativePermissionSelect(agent) ? form.permissionMode : nil,
             sessionType: form.sessionType,
             worktreeName: (form.sessionType == .worktree && !trimmedWorktreeName.isEmpty)

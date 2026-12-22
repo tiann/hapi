@@ -4,6 +4,7 @@ import {
     AttachmentMetadataSchema,
     CodexCollaborationModeSchema,
     CopilotAgentModeSchema,
+    MuseaiOperatingModeSchema,
     DecryptedMessageSchema,
     ExternalRefSchema,
     ExternalRefsSchema,
@@ -501,6 +502,12 @@ export const SessionCopilotAgentModeRequestSchema = z.object({
 })
 
 export type SessionCopilotAgentModeRequest = z.infer<typeof SessionCopilotAgentModeRequestSchema>
+
+export const SessionMuseaiModeRequestSchema = z.object({
+    mode: MuseaiOperatingModeSchema
+})
+
+export type SessionMuseaiModeRequest = z.infer<typeof SessionMuseaiModeRequestSchema>
 
 export const SessionModelRequestSchema = z.object({
     model: z.union([
@@ -1025,6 +1032,7 @@ export const SpawnSessionRequestSchema = z.object({
     serviceTier: z.enum(['fast', 'standard']).optional(),
     collaborationMode: CodexCollaborationModeSchema.optional(),
     copilotAgentMode: CopilotAgentModeSchema.optional(),
+    museaiMode: MuseaiOperatingModeSchema.optional(),
     startingMode: z.enum(['remote', 'pty']).optional(),
     /** Session that asked for this spawn (spawn_peer). The hub derives the new
      *  session's group leader from it; an unknown id leaves the session ungrouped. */

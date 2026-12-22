@@ -97,7 +97,7 @@ extension AgentFlavor {
             return [.default, .auto, .plan, .bypassPermissions]
         case .opencode:
             return [.default, .plan, .yolo]
-        case .dsh:
+        case .dsh, .museai:
             return []
         case .agy:
             return [.requestReview, .acceptEdits, .plan, .alwaysProceed]

@@ -187,7 +187,7 @@ object NewSessionLogic {
             } else {
                 null
             },
-            yolo = if (agent == "dsh" || usesNativePermissionSelect(agent)) null else form.yolo,
+            yolo = if (agent == "dsh" || agent == "museai" || usesNativePermissionSelect(agent)) null else form.yolo,
             permissionMode = if (usesNativePermissionSelect(agent)) form.permissionMode else null,
             sessionType = form.sessionType,
             worktreeName = if (form.sessionType == SESSION_TYPE_WORKTREE) {

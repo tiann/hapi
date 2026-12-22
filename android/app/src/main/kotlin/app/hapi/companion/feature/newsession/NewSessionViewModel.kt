@@ -1783,7 +1783,7 @@ class NewSessionViewModel(
         // stays visible, labeled unavailable, with the explanatory hint).
         val grokAutoUnsupported = agent == "grok" && grokCatalog?.autoPermissionSupported == false
         val permission: PermissionUi = when {
-            agent == "pi" || agent == "dsh" -> PermissionUi.Managed
+            agent == "pi" || agent == "dsh" || agent == "museai" -> PermissionUi.Managed
             usesNativePermissionSelect(agent) -> PermissionUi.NativeSelect(
                 options = PermissionModes.forFlavor(agent).map { mode ->
                     if (mode.wireId == "auto" && grokAutoUnsupported) {

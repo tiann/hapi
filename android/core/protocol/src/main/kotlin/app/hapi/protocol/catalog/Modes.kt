@@ -97,6 +97,7 @@ object PermissionModes {
         "grok" -> GROK
         "opencode" -> OPENCODE
         "dsh" -> emptyList()
+        "museai" -> emptyList()
         "agy" -> AGY
         "cursor" -> CURSOR
         "pi" -> emptyList()

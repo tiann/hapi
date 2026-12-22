@@ -35,6 +35,17 @@ describe('resolvePermissionModeForFlavor', () => {
     it('falls back to AGY request-review instead of Claude default', () => {
         expect(resolvePermissionModeForFlavor('default', 'agy')).toBe('request-review')
     })
+
+    it('keeps museai launch modes including stock yolo', () => {
+        expect(resolvePermissionModeForFlavor('yolo', 'museai')).toBe('yolo')
+        expect(resolvePermissionModeForFlavor('default', 'museai')).toBe('default')
+        expect(resolvePermissionModeForFlavor('read-only', 'museai')).toBe('read-only')
+        expect(resolvePermissionModeForFlavor('safe-yolo', 'museai')).toBe('safe-yolo')
+    })
+
+    it('maps Claude bypassPermissions onto museai launch yolo', () => {
+        expect(resolvePermissionModeForFlavor('bypassPermissions', 'museai')).toBe('yolo')
+    })
 })
 
 describe('mergePeerSpawnDefaults', () => {
@@ -132,5 +143,9 @@ describe('PeerSpawnDefaultsSchema', () => {
 
     it('accepts creatable agents', () => {
         expect(PeerSpawnDefaultsSchema.safeParse({ agent: 'codex' }).success).toBe(true)
+    })
+
+    it('accepts museai as a spawn default agent', () => {
+        expect(PeerSpawnDefaultsSchema.safeParse({ agent: 'museai' }).success).toBe(true)
     })
 })

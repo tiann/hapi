@@ -31,6 +31,14 @@ describe('agent config descriptors', () => {
         }))
     })
 
+    test('offers Muse.ai permission modes, including Yolo, as a selectable field', () => {
+        expect(getAgentConfigDescriptor('museai').fields).toContainEqual(expect.objectContaining({
+            id: 'permission',
+            kind: 'select',
+            availability: 'both'
+        }))
+    })
+
     test('reports DSH permission as managed by its ACP composition', () => {
         const descriptor = getAgentConfigDescriptor('dsh')
         expect(descriptor.fields).toEqual([expect.objectContaining({
