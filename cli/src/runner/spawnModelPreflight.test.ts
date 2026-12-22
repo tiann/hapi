@@ -131,6 +131,28 @@ describe('checkSpawnModel', () => {
         expect(checkSpawnModel('cursor', 'gpt-5')).toEqual({ ok: true });
     });
 
+    it('allows a missing model when a crashed writer left the catalog lock behind', () => {
+        const fake = installFakeCursorAgent();
+        try {
+            seedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[thinking]' }],
+                currentModelId: 'composer-2.5[thinking]'
+            });
+            expect(checkSpawnModel('cursor', 'gpt-5').ok).toBe(false);
+
+            writeFileSync(
+                join(testHapiHome, 'cache', 'cursor-models.json.lock'),
+                JSON.stringify({ pid: 2_147_483_646, token: 'dead-owner' }),
+                'utf8'
+            );
+
+            expect(checkSpawnModel('cursor', 'gpt-5')).toEqual({ ok: true });
+        } finally {
+            fake.restore();
+        }
+    });
+
     it('allows a missing model when the Cursor executable is newer than a still-fresh catalog', () => {
         const fake = installFakeCursorAgent();
         try {

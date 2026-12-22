@@ -14,6 +14,7 @@ import {
     captureCursorCatalogOriginIdentity,
     getResolvedCursorExecutableIdentity,
     getSharedCursorModelsCacheAgeMs,
+    isSharedCursorModelsCacheLockAbandoned,
     readSharedCursorModelsCache,
     readSharedCursorModelsCacheEnvelope,
     writeSharedCursorModelsCache,
@@ -505,7 +506,7 @@ export function getCachedCursorModelIds(): string[] {
     // identity recorded at capture, both are dropped: a catalog that predates
     // a Cursor upgrade would reject an id that is now valid.
     const envelope = readSharedCursorModelsCacheEnvelope();
-    if (envelope && isEnvelopeTrusted(envelope)) {
+    if (envelope && isEnvelopeTrusted(envelope) && !isSharedCursorModelsCacheLockAbandoned()) {
         // In-memory rows can belong to an earlier capture. Once a fresh disk
         // catalog is trusted, only that snapshot may reject or allow a spawn.
         sources.push(envelope.response.availableModels, envelope.response.cliModelSkus);
@@ -532,11 +533,9 @@ export function seedCursorModelsCache(response: ListCursorModelsResponse): void 
     const sourceEnvelope = readSharedCursorModelsCacheEnvelope();
     // An older session's live write is skipped when a newer capture is already
     // on disk. SKU follow-up must enrich that surviving snapshot, not republish
-    // the skipped rows under the newer capture metadata.
-    const enrichResponse = sourceEnvelope
-        && catalogAvailableModelIds(sourceEnvelope.response) !== catalogAvailableModelIds(response)
-        ? sourceEnvelope.response
-        : response;
+    // the skipped rows under the newer capture metadata. Matching model ids are
+    // not enough: the surviving envelope can still carry a different current model.
+    const enrichResponse = sourceEnvelope?.response ?? response;
     void applyInMemoryCache(enrichResponse, 'enrichment', sourceEnvelope);
 }
 
