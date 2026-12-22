@@ -20,6 +20,7 @@ import {
     notifyFooterOccurrenceAckKey
 } from './sessionCache'
 import { clampNotifyNote, NOTIFY_NOTE_MAX_CHARS } from '@hapi/protocol'
+import { deriveNotifyStateFromMessages } from './workGraphNotifyIngest'
 
 // stop() before any store GC/close so SyncEngine's 5s inactivity tick
 // cannot throw "Cannot use a closed database" between tests (#2970).
@@ -5847,6 +5848,301 @@ describe('transferBlockedAck across a merge that copies its own messages (#1717)
             .toContain(`notify:${at}`)
         expect(cache.getSession(session.id)?.blockedAck).toBeTruthy()
         engine.stop()
+        store.close()
+    })
+
+    it('does not rescan the full transcript while replaying an over-cap untimestamped import (#2998)', () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, { emit: (_event: SyncEvent) => {} } as EventPublisher)
+        const session = cache.getOrCreateSession(
+            'notify-ack-import-over-cap-no-full-scan',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const at = 1_700_000_000_501
+        const footerMessage = (status: string, action?: string) => ({
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: {
+                        content: [{
+                            type: 'text',
+                            text: `Turn.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                version: 1,
+                                status,
+                                ...(action ? { action } : {})
+                            })}`
+                        }]
+                    }
+                }
+            }
+        })
+        const rows = []
+        for (let i = 0; i < 70; i += 1) {
+            const blocked = i % 2 === 1
+            rows.push(store.messages.addMessage(
+                session.id,
+                footerMessage(blocked ? 'blocked' : 'done', blocked ? `Waiting on acme/app#${i}` : undefined),
+                `import-row-${i}`,
+                undefined,
+                at,
+                at
+            ))
+        }
+        let fullScans = 0
+        const realAll = store.messages.getAllMessages.bind(store.messages)
+        store.messages.getAllMessages = (sessionId: string) => {
+            fullScans += 1
+            return realAll(sessionId)
+        }
+        for (const [i, row] of rows.entries()) {
+            const blocked = i % 2 === 1
+            cache.setSessionLastNotify(session.id, {
+                status: blocked ? 'blocked' : 'done',
+                at,
+                note: blocked ? `Waiting on acme/app#${i}` : null,
+                receivedAt: row.receivedAt,
+                messageId: row.id,
+                ...(blocked
+                    ? { sourceKey: notifyFooterSourceKey({ action: `Waiting on acme/app#${i}` }) }
+                    : {})
+            }, { excludeMessageId: row.id })
+        }
+        expect(fullScans).toBe(0)
+        store.close()
+    })
+
+    it('keeps a dismissed Claude footer dismissed when rewind retains both native-uuid copies (#2998)', async () => {
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
+        const session = engine.getOrCreateSession(
+            'claude-footer-replay-rewind',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const at = 1_700_000_000_511
+        const footer = 'Stuck.\nAGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({ version: 1, status: 'blocked', action: 'Waiting on acme/app#42' })
+        const content = {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    uuid: 'claude-footer-uuid-rewind',
+                    message: { content: [{ type: 'text', text: footer }] }
+                }
+            }
+        }
+        const first = store.messages.addMessage(session.id, content, undefined, null, at, at)
+        engine.handleRealtimeEvent({
+            type: 'message-received',
+            sessionId: session.id,
+            message: {
+                id: first.id,
+                seq: first.seq,
+                localId: first.localId,
+                content: first.content,
+                createdAt: first.createdAt,
+                receivedAt: first.receivedAt,
+                invokedAt: first.invokedAt
+            }
+        })
+        const cache = engine['sessionCache'] as SessionCache
+        cache.setSessionBlockedAck(
+            session.id,
+            'handled out of band',
+            at + 1_000,
+            `notify:${at}`,
+            cache.getSession(session.id)?.notifyUpdatedAt
+        )
+        const replay = store.messages.addMessage(session.id, content, undefined, null, at, at + 2_000)
+        engine.handleRealtimeEvent({
+            type: 'message-received',
+            sessionId: session.id,
+            message: {
+                id: replay.id,
+                seq: replay.seq,
+                localId: replay.localId,
+                content: replay.content,
+                createdAt: replay.createdAt,
+                receivedAt: replay.receivedAt,
+                invokedAt: replay.invokedAt
+            }
+        })
+        store.messages.addMessage(
+            session.id,
+            { role: 'user', content: { type: 'text', text: 'later turn' } },
+            'later-turn',
+            undefined,
+            at + 3_000,
+            at + 3_000
+        )
+        store.messages.truncateMessagesFromLocalId(session.id, 'later-turn')
+        const derived = deriveNotifyStateFromMessages(store.messages.getAllMessages(session.id))
+        expect(derived.signal?.messageId).toBe(replay.id)
+        cache.replaceNotifyAfterTruncate(
+            session.id,
+            derived.signal,
+            derived.boundaryAt ?? 0,
+            derived.authorCutoff
+        )
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
+            .toContain(`notify:${at}`)
+        expect(cache.getSession(session.id)?.blockedAck).toBeTruthy()
+        engine.stop()
+        store.close()
+    })
+
+    it('does not publish a restored footer until its dismissal correction commits (#2998)', () => {
+        const events: SyncEvent[] = []
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, { emit: (event: SyncEvent) => { events.push(event) } } as EventPublisher)
+        const at = 1_700_000_000_521
+        const session = cache.getOrCreateSession(
+            'notify-ack-rewind-atomic',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const footerMessage = (action: string) => ({
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: {
+                        content: [{
+                            type: 'text',
+                            text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                version: 1,
+                                status: 'blocked',
+                                action
+                            })}`
+                        }]
+                    }
+                }
+            }
+        })
+        const messageA = store.messages.addMessage(
+            session.id, footerMessage('Waiting on acme/app#41'), 'footer-a', undefined, at, at
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#41',
+            sourceKey: notifyFooterSourceKey({ action: 'Waiting on acme/app#41' }),
+            messageId: messageA.id
+        })
+        const messageB = store.messages.addMessage(
+            session.id, footerMessage('Waiting on acme/app#99'), 'footer-b', undefined, at, at
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#99',
+            sourceKey: notifyFooterSourceKey({ action: 'Waiting on acme/app#99' }),
+            messageId: messageB.id
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'handled out of band',
+            at + 1_000,
+            `notify:${at}`,
+            cache.getSession(session.id)?.notifyUpdatedAt
+        )
+        events.length = 0
+        store.messages.truncateMessagesFromLocalId(session.id, 'footer-b')
+        cache.replaceNotifyAfterTruncate(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#41',
+            messageId: messageA.id
+        })
+        expect(events.filter((event) => event.type === 'session-updated')).toHaveLength(1)
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
+            .not.toContain(`notify:${at}`)
+        store.close()
+    })
+
+    it('rolls back a restored footer when the dismissal correction cannot commit (#2998)', () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, { emit: (_event: SyncEvent) => {} } as EventPublisher)
+        const at = 1_700_000_000_522
+        const session = cache.getOrCreateSession(
+            'notify-ack-rewind-rollback',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const footerMessage = (action: string) => ({
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: {
+                        content: [{
+                            type: 'text',
+                            text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                version: 1,
+                                status: 'blocked',
+                                action
+                            })}`
+                        }]
+                    }
+                }
+            }
+        })
+        const messageA = store.messages.addMessage(
+            session.id, footerMessage('Waiting on acme/app#41'), 'footer-a', undefined, at, at
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#41',
+            sourceKey: notifyFooterSourceKey({ action: 'Waiting on acme/app#41' }),
+            messageId: messageA.id
+        })
+        const messageB = store.messages.addMessage(
+            session.id, footerMessage('Waiting on acme/app#99'), 'footer-b', undefined, at, at
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#99',
+            sourceKey: notifyFooterSourceKey({ action: 'Waiting on acme/app#99' }),
+            messageId: messageB.id
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'handled out of band',
+            at + 1_000,
+            `notify:${at}`,
+            cache.getSession(session.id)?.notifyUpdatedAt
+        )
+        const realClear = store.sessions.clearSessionBlockedAck.bind(store.sessions)
+        const realSet = store.sessions.setSessionBlockedAck.bind(store.sessions)
+        store.sessions.clearSessionBlockedAck = () => false
+        store.sessions.setSessionBlockedAck = () => false
+        store.messages.truncateMessagesFromLocalId(session.id, 'footer-b')
+        cache.replaceNotifyAfterTruncate(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#41',
+            messageId: messageA.id
+        })
+        store.sessions.clearSessionBlockedAck = realClear
+        store.sessions.setSessionBlockedAck = realSet
+        const stored = store.sessions.getSessionByNamespace(session.id, 'default')
+        expect(stored?.lastNotifyNote).toBe('Waiting on acme/app#99')
+        expect(stored?.blockedAckKeys ?? []).toContain(`notify:${at}`)
         store.close()
     })
 
