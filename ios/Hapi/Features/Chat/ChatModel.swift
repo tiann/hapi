@@ -770,6 +770,7 @@ final class ChatModel {
     private func pipelineLoop() async {
         while !Task.isCancelled {
             let revision = inputRevision
+            var pauses = 0
             if let window = windowState {
                 let detail = hub.sessionStore.detail(for: sessionId)
                 let summary = hub.sessionStore.sessions.first { $0.id == sessionId }
@@ -828,19 +829,25 @@ final class ChatModel {
                     machines: machines,
                     streamingIds: current.streamingIds
                 )
-                if !live.isEmpty {
-                    try? await Task.sleep(for: Self.updateInterval(for: live))
-                    guard !Task.isCancelled else { return }
-                }
+                pauses = Self.pauses(for: live)
             }
             // No suspension between this check and parking, so a concurrent
             // scheduleRecompute either lands before it (loop again) or finds
             // pipelineTask nil and starts a fresh loop — never lost.
+            if pauses == 0, inputRevision == revision {
+                pipelineTask = nil
+                return
+            }
+            // Only live text waits longer; a stored message ends the wait.
+            repeat {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard !Task.isCancelled else { return }
+                pauses -= 1
+            } while pauses > 0 && !needsReduction
             if inputRevision == revision {
                 pipelineTask = nil
                 return
             }
-            try? await Task.sleep(for: .milliseconds(100))
         }
     }
 
@@ -876,9 +883,10 @@ final class ChatModel {
         })
     }
 
-    /// Long live text is laid out again as a whole, so it updates less often.
-    private static func updateInterval(for live: LiveText) -> Duration {
-        .milliseconds(min(400, 100 + live.streams.reduce(0) { $0 + $1.length } / 100))
+    /// Pauses of 100 ms after an update. Long live text is laid out again as a
+    /// whole, so it updates less often.
+    private static func pauses(for live: LiveText) -> Int {
+        live.isEmpty ? 0 : min(4, 1 + live.streams.reduce(0) { $0 + $1.length } / 10_000)
     }
 
     private func apply(

@@ -26,7 +26,8 @@ public struct LiveTextStream: Equatable, Sendable, Identifiable {
     public let id: String
     public let kind: LiveTextKind
     public fileprivate(set) var text: String
-    /// Length of `text` in UTF-16 code units, the unit of `offset`.
+    /// UTF-16 length received on this connection. After a reconnect `text` is
+    /// longer until the hub has sent the old part again.
     public fileprivate(set) var length: Int
     fileprivate var isStale = false
 
@@ -51,6 +52,11 @@ public struct LiveText: Equatable, Sendable {
     public mutating func apply(_ delta: LiveTextDelta) {
         let index = streams.firstIndex { $0.id == delta.streamId }
         if delta.offset == 0 {
+            if let index, streams[index].isStale, streams[index].text.utf16.starts(with: delta.text.utf16) {
+                streams[index].length = delta.text.utf16.count
+                streams[index].isStale = false
+                return
+            }
             let stream = LiveTextStream(id: delta.streamId, kind: delta.kind,
                                         text: delta.text, length: delta.text.utf16.count)
             if let index { streams[index] = stream } else { streams.append(stream) }
@@ -65,8 +71,13 @@ public struct LiveText: Equatable, Sendable {
         }
         let units = delta.text.utf16
         guard known < units.count else { return }
-        streams[index].text += known == 0 ? delta.text : String(decoding: units.dropFirst(known), as: UTF16.self)
-        streams[index].length += units.count - known
+        let new = units.dropFirst(known)
+        let shown = streams[index].text.utf16
+        if !shown.dropFirst(streams[index].length).starts(with: new) {
+            let received = shown.prefix(streams[index].length)
+            streams[index].text = String(decoding: Array(received) + Array(new), as: UTF16.self)
+        }
+        streams[index].length += new.count
     }
 
     public mutating func end(_ streamId: String) {

@@ -42,6 +42,12 @@ struct LiveTextTests {
         live.apply(delta(0, "open again", id: "s2"))
         live.removeStale()
         #expect(live.streams.map(\.text) == ["open again"])
+        // A long text comes back in several parts and never gets shorter.
+        live.markStale()
+        live.apply(delta(0, "open", id: "s2"))
+        #expect(live.streams.map(\.text) == ["open again"])
+        live.apply(delta(4, " again, more", id: "s2"))
+        #expect(live.streams.map(\.text) == ["open again, more"])
     }
 
     @Test("stored messages name the streams they replace")
