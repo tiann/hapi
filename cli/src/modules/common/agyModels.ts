@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand'
-import { applyAgyFileTokenStorage } from '@/agy/utils/agyTokenStorage'
+import { applyAgyFileTokenStorage, checkAgyTokenStorages } from '@/agy/utils/agyTokenStorage'
 import { windowsSystemTool } from '@/utils/windowsSystemTools'
 import { AGY_MODEL_LABELS, AGY_MODEL_PRESETS } from '@hapi/protocol'
 import type { AgyModelsResponse } from '@hapi/protocol/apiTypes'
@@ -211,9 +211,9 @@ function checkOutputForAuthError(output: string): string | null {
 //    Without it the probe spins for ~12 s and exits with "Please sign in to view available
 //    models" even when the user IS signed in, which surfaces as a failed fetch.
 //  - SSH_* is stripped so agy doesn't fall into a degraded SSH-session auth path.
-function buildAgyProbeEnv(): NodeJS.ProcessEnv {
+function buildAgyProbeEnv(useTokenFile: boolean): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = { ...process.env }
-    applyAgyFileTokenStorage(env)
+    applyAgyFileTokenStorage(env, useTokenFile)
     for (const key of Object.keys(env)) {
         if (key.startsWith('SSH_')) delete env[key]
     }
@@ -288,7 +288,7 @@ function stopStartupProbe(child: ChildProcess): void {
 // Run one `agy` invocation and hand back everything it wrote. Both streams are
 // joined because agy splits the listing (stdout) from its progress line
 // (stderr), and the auth failure can surface on either.
-function probeAgyModels(args: string[], signal?: AbortSignal): Promise<AgyModelsProbe> {
+function probeAgyModels(args: string[], useTokenFile: boolean, signal?: AbortSignal): Promise<AgyModelsProbe> {
     return new Promise((resolve) => {
         if (signal?.aborted) {
             resolve({ unreachable: true })
@@ -296,7 +296,7 @@ function probeAgyModels(args: string[], signal?: AbortSignal): Promise<AgyModels
         }
         const child = spawn(getAgentLaunchCommand('agy'), args, {
             stdio: ['ignore', 'pipe', 'pipe'],
-            env: buildAgyProbeEnv(),
+            env: buildAgyProbeEnv(useTokenFile),
             windowsHide: process.platform === 'win32',
             ...(signal && process.platform !== 'win32' ? { detached: true } : {}),
         })
@@ -358,11 +358,19 @@ function probeAgyModels(args: string[], signal?: AbortSignal): Promise<AgyModels
 // picker always matches what agy currently offers — no redeploy when agy changes
 // models. The hardcoded mirror is only a fallback (timeout / spawn error /
 // unparseable output). An auth failure is surfaced so the UI can prompt sign-in.
-async function fetchAgyCatalog(signal?: AbortSignal): Promise<AgyCatalogFetch> {
+function fetchAgyCatalog(signal?: AbortSignal): Promise<AgyCatalogFetch> {
+    return checkAgyTokenStorages(
+        process.env,
+        (useTokenFile) => fetchAgyCatalogFrom(useTokenFile, signal),
+        ({ kind }) => kind === 'live' ? 'signed-in' : kind === 'auth-error' ? 'signed-out' : 'inconclusive'
+    )
+}
+
+async function fetchAgyCatalogFrom(useTokenFile: boolean, signal?: AbortSignal): Promise<AgyCatalogFetch> {
     // `--output-format` is a global flag: it has to come before the subcommand,
     // and agy only accepts the `=` form here. Releases that predate it ignore
     // the flag and print the table, which the text parser still understands.
-    const probe = await probeAgyModels(['--output-format=json', 'models'], signal)
+    const probe = await probeAgyModels(['--output-format=json', 'models'], useTokenFile, signal)
     if ('unreachable' in probe) {
         return { kind: 'unavailable' }
     }
@@ -386,7 +394,7 @@ async function fetchAgyCatalog(signal?: AbortSignal): Promise<AgyCatalogFetch> {
     // it would emit no models at all and leave the picker on the mirror, so ask
     // once more without the flag before giving up on the live list. This only
     // costs a second invocation on builds that produced nothing usable.
-    const retry = await probeAgyModels(['models'], signal)
+    const retry = await probeAgyModels(['models'], useTokenFile, signal)
     if ('unreachable' in retry) {
         return { kind: 'unavailable' }
     }

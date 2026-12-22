@@ -6,12 +6,15 @@ import { applyAgyFileTokenStorage } from './agyTokenStorage';
  * SSH session markers would switch agy to a degraded auth path, but the agent
  * socket stays for tool subprocesses.
  */
-export function buildAgyAcpEnv(source: NodeJS.ProcessEnv = process.env): Record<string, string> {
+export function buildAgyAcpEnv(
+    source: NodeJS.ProcessEnv = process.env,
+    useTokenFile?: boolean
+): Record<string, string> {
     const env: Record<string, string> = {};
     for (const [key, value] of Object.entries(source)) {
         if (value !== undefined) env[key] = value;
     }
-    applyAgyFileTokenStorage(env);
+    applyAgyFileTokenStorage(env, useTokenFile);
     for (const key of ['SSH_CLIENT', 'SSH_CONNECTION', 'SSH_TTY']) {
         delete env[key];
     }
